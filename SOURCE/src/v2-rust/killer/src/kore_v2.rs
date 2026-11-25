@@ -2983,7 +2983,8 @@ impl KoreReader {
     /// Read all rows (all columns, all chunks).
     /// Streams chunk-by-chunk with parallel per-column decode to reduce peak memory.
     /// Automatically filters out deleted rows if a delete bitmap is present.
-    pub fn read_all(&self) -> Vec<Vec<KVal>> {
+    /// A column worker that cannot be started or that panics is an error (the process keeps running).
+    pub fn read_all(&self) -> Result<Vec<Vec<KVal>>, String> {
         let mut rows = Vec::with_capacity(cap_hint(self.nrows));
         let mut global_row = 0usize;
         #[cfg(test)]
@@ -2993,15 +2994,15 @@ impl KoreReader {
             // Decode all columns for this chunk in parallel
             let chunk_cols: Vec<Vec<KVal>> = std::thread::scope(|s| {
                 let handles: Vec<_> = (0..self.ncols).map(|ci| {
-                    s.spawn(move || {
+                    std::thread::Builder::new().spawn_scoped(s, move || {
                         #[cfg(test)]
                         if inject_panic && ci == 0 { panic!("injected kore decode worker panic"); }
                         let meta = &self.col_meta[chunk_idx][ci];
                         self.decode_col_block(ci, meta, chunk_nrows, chunk_idx)
                     })
                 }).collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            });
+                join_workers(handles, "decode")
+            })?;
             // Transpose this chunk immediately — chunk_cols freed after each iteration
             for ri in 0..chunk_nrows {
                 if self.is_row_active(global_row) {
@@ -3013,13 +3014,14 @@ impl KoreReader {
                 global_row += 1;
             }
         }
-        rows
+        Ok(rows)
     }
 
     /// Stream rows chunk-by-chunk for minimal memory usage.
     /// Calls `f` with each row; never holds more than one chunk in memory.
     /// Automatically filters out deleted rows if a delete bitmap is present.
-    pub fn for_each_row<F: FnMut(Vec<KVal>) + Send>(&self, mut f: F) {
+    /// A column worker that cannot be started or that panics is an error, like for [`Self::read_all`].
+    pub fn for_each_row<F: FnMut(Vec<KVal>) + Send>(&self, mut f: F) -> Result<(), String> {
         let mut global_row = 0usize;
         #[cfg(test)]
         let inject_panic = tests::KORE_WORKER_PANIC.with(|c| c.get());
@@ -3027,15 +3029,15 @@ impl KoreReader {
             let chunk_nrows = self.chunk_nrows[chunk_idx];
             let chunk_cols: Vec<Vec<KVal>> = std::thread::scope(|s| {
                 let handles: Vec<_> = (0..self.ncols).map(|ci| {
-                    s.spawn(move || {
+                    std::thread::Builder::new().spawn_scoped(s, move || {
                         #[cfg(test)]
                         if inject_panic && ci == 0 { panic!("injected kore decode worker panic"); }
                         let meta = &self.col_meta[chunk_idx][ci];
                         self.decode_col_block(ci, meta, chunk_nrows, chunk_idx)
                     })
                 }).collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            });
+                join_workers(handles, "decode")
+            })?;
             for ri in 0..chunk_nrows {
                 if self.is_row_active(global_row) {
                     let row: Vec<KVal> = chunk_cols.iter()
@@ -3046,6 +3048,7 @@ impl KoreReader {
                 global_row += 1;
             }
         }
+        Ok(())
     }
 
     /// Read columns using an evolved target schema.
@@ -3662,6 +3665,33 @@ fn norm_val(v: &str) -> String {
 /// Each chunk is encoded and flushed immediately (peak memory ~50 MB).
 /// No global dictionary — BDict uses per-chunk local dicts.
 /// Header nrows/nchunks patched via seek after final flush.
+/// Join the per-column worker threads of one chunk. A worker that could not be started or that panicked is an
+/// error (with the panic message when there is one) instead of a panic in the caller; every started worker is
+/// joined first, so the enclosing `thread::scope` never re-raises a panic.
+fn join_workers<T>(handles: Vec<std::io::Result<std::thread::ScopedJoinHandle<'_, T>>>, what: &str) -> Result<Vec<T>, String> {
+    let mut out = Vec::with_capacity(handles.len());
+    let mut first_err = None;
+    for h in handles {
+        let r = match h {
+            Ok(h) => h.join().map_err(|p| {
+                let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+                format!("kore {} worker panicked: {}", what, msg.unwrap_or_else(|| "unknown panic".into()))
+            }),
+            Err(e) => Err(format!("cannot start a kore {} worker thread: {}", what, e)),
+        };
+        match r {
+            Ok(v) => out.push(v),
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
+
 pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
     use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
     let chunk_size = DEFAULT_CHUNK_SIZE;
@@ -3790,7 +3820,7 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                     let vals: &[KVal] = &chunk_ref[ci];
                     let file_fscale = fscales[ci];
                     let d = dict;
-                    s.spawn(move || {
+                    std::thread::Builder::new().spawn_scoped(s, move || {
                         #[cfg(test)]
                         if inject_panic && ci == 0 { panic!("injected kore encode worker panic"); }
                         // Per-chunk adaptive float scale: detect from actual chunk values
@@ -3896,8 +3926,8 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                         (codec as u8, stats, bloom, compressed)
                     })
                 }).collect();
-                handles.into_iter().map(|h| h.join().unwrap()).collect()
-            })
+                join_workers(handles, "encode")
+            })?
         };
 
         // Phase 1b: Try derived column detection for Float columns
@@ -4221,7 +4251,7 @@ fn parse_field_fast(ktype: KType, raw: &str) -> KVal {
 /// Convert a KORE v2 file back to CSV.
 pub fn kore_to_csv(kore_path: &str, csv_path: &str) -> Result<String, String> {
     let reader = KoreReader::open(kore_path)?;
-    let rows = reader.read_all();
+    let rows = reader.read_all()?;
 
     let mut out = String::with_capacity(reader.nrows * reader.ncols * 8);
     // Header
@@ -4276,16 +4306,17 @@ mod tests {
         csv_to_kore(&csv, &kore).unwrap();
         let reader = KoreReader::open(&kore).unwrap();
         KORE_WORKER_PANIC.with(|c| c.set(true));
-        let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = reader.read_all();
-        }));
-        let each = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = reader.for_each_row(|_| {});
-        }));
+        let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.read_all().map(|r| r.len())));
+        let each = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader.for_each_row(|_| {})));
         KORE_WORKER_PANIC.with(|c| c.set(false));
+        let ok_after = reader.read_all().map(|r| r.len());
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(all.is_ok(), "read_all() panicked instead of returning Err");
-        assert!(each.is_ok(), "for_each_row() panicked instead of returning Err");
+        let all = all.expect("read_all() panicked instead of returning Err");
+        let each = each.expect("for_each_row() panicked instead of returning Err");
+        assert!(all.unwrap_err().contains("injected kore decode worker panic"));
+        assert!(each.is_err());
+        // the reader still works once the workers behave
+        assert_eq!(ok_after, Ok(3));
     }
 
     #[test]
@@ -4460,7 +4491,7 @@ mod tests {
         assert_eq!(ids[4].as_i64(), 5);
 
         // Test full read
-        let all = reader.read_all();
+        let all = reader.read_all().unwrap();
         assert_eq!(all.len(), 5);
         assert_eq!(all[0][1].as_str(), "Alice");
 

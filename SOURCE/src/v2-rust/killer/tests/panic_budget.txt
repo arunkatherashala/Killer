@@ -43,7 +43,7 @@ src/killer_ui/layout.rs 1
 src/killer_ui/reactive.rs 4
 src/killer_ui/renderer3d.rs 1
 src/killer_ui/test_bed.rs 4
-src/kore_v2.rs 16
+src/kore_v2.rs 13
 src/lang_builtins.rs 5
 src/llm.rs 1
 src/log_builtins.rs 1

@@ -12151,7 +12151,7 @@ The fact that you shared this means something. What's underneath it  what are 
             _ => return Err(VmError::runtime_error("kore_checkout: version must be a number".to_string())),
         };
         match crate::kore_txn::checkout(&path, ver) {
-            Ok(reader) => Ok(Self::rows_to_value(reader.read_all())),
+            Ok(reader) => Ok(Self::rows_to_value(reader.read_all().map_err(VmError::runtime_error)?)),
             Err(e)     => Err(VmError::runtime_error(format!("kore_checkout error: {}", e))),
         }
     }
@@ -12167,7 +12167,7 @@ The fact that you shared this means something. What's underneath it  what are 
             _ => return Err(VmError::runtime_error("kore_as_of: timestamp must be a number".to_string())),
         };
         match crate::kore_txn::as_of(&path, ts) {
-            Ok(reader) => Ok(Self::rows_to_value(reader.read_all())),
+            Ok(reader) => Ok(Self::rows_to_value(reader.read_all().map_err(VmError::runtime_error)?)),
             Err(e)     => Err(VmError::runtime_error(format!("kore_as_of error: {}", e))),
         }
     }
@@ -12334,7 +12334,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let path = args[0].to_string();
         let reader = crate::kore_v2::KoreReader::open(&path)
             .map_err(|e| VmError::runtime_error(format!("kore2_read open error: {}", e)))?;
-        Ok(Self::rows_to_value(reader.read_all()))
+        Ok(Self::rows_to_value(reader.read_all().map_err(VmError::runtime_error)?))
     }
 
     fn builtin_kore2_read_col(args: &[Value]) -> Result<Value, VmError> {
