@@ -179,6 +179,16 @@ mod tests {
     }
 
     #[test]
+    fn test_mul_repeat_string_is_capped_like_the_runtime() {
+        // 300 MB is over the 256 MB string limit of `"x" * n` in the VM
+        let e = Operations::mul(&Value::Str("x".to_string()), &Value::Number(300_000_000.0)).unwrap_err();
+        assert!(e.to_string().contains("too large"), "{}", e);
+        let e = Operations::mul(&Value::Number(150_000_000.0), &Value::Str("ab".to_string())).unwrap_err();
+        assert!(e.to_string().contains("too large"), "{}", e);
+        assert_eq!(Operations::mul(&Value::Str("ab".to_string()), &Value::Number(0.0)).unwrap(), Value::Str(String::new()));
+    }
+
+    #[test]
     fn test_comparison() {
         assert_eq!(Operations::gt(5.0, 3.0), Value::Bool(true));
         assert_eq!(Operations::lt(5.0, 3.0), Value::Bool(false));
