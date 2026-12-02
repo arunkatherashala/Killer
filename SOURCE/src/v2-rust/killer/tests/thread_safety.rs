@@ -12,21 +12,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
+    let (stdout, stderr) = run_env(src, &[]);
+    format!("{}{}", stdout, stderr).trim().to_string()
+}
+
+/// Run `src` with extra environment variables; returns (stdout, stderr) with `\n` line ends.
+fn run_env(src: &str, env: &[(&str, &str)]) -> (String, String) {
     let dir: PathBuf = std::env::temp_dir().join(format!("killer_ts_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.killer");
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
-        .arg(&path)
-        .arg("--run")
-        .current_dir(&dir)
-        .output()
-        .unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer_super"));
+    cmd.arg(&path).arg("--run").current_dir(&dir);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-        .replace("\r\n", "\n")
-        .trim()
-        .to_string()
+    (
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+    )
 }
 
 #[test]
@@ -119,6 +125,34 @@ c
 9
 c
 10");
+}
+
+// A Rust panic inside a task (not a thrown script error) is forced with the debug-only hooks
+// `KILLER_TEST_PANIC_IN_TASK` (a task whose first argument is that string panics on its thread) and
+// `KILLER_TEST_PANIC_IN_MUTEX` (`mutex_add` with that delta panics while it holds the mutex store lock).
+// Release builds abort on panic and have no hooks, so these tests only run in debug builds.
+
+#[test]
+fn a_panicking_task_leaves_other_tasks_and_the_script_working() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let src = "fn work(tag, x) {\n  return x * 10\n}\nfuts = []\ni = 0\nwhile i < 8 {\n  tag = \"ok\"\n  if i == 3 {\n    tag = \"PANIC_HERE\"\n  }\n  push(futs, async_spawn(work, tag, i))\n  i = i + 1\n}\ntotal = 0\nerrs = 0\nmsg = \"\"\nfor f in futs {\n  try {\n    total = total + async_await(f)\n  } catch e {\n    errs = errs + 1\n    msg = str(e)\n  }\n}\nprintln(total)\nprintln(errs)\nprintln(contains(msg, \"panicked\"))\nh = spawn work(\"PANIC_HERE\", 1)\ntry {\n  x = await h\n  println(\"no error\")\n} catch e {\n  println(\"spawn failed\")\n}\nprintln(await spawn work(\"ok\", 4))\nprintln(async_await(async_spawn(work, \"ok\", 5)))\nprintln(\"main continues\")\n";
+    let (stdout, stderr) = run_env(src, &[("KILLER_TEST_PANIC_IN_TASK", "PANIC_HERE")]);
+    assert_eq!(stdout.trim(), "250\n1\ntrue\nspawn failed\n40\n50\nmain continues", "stderr: {}", stderr);
+    // the hook really fired (a Rust panic, reported by the default panic hook on stderr)
+    assert!(stderr.contains("KILLER_TEST_PANIC_IN_TASK"), "stderr: {}", stderr);
+}
+
+#[test]
+fn a_task_panicking_while_holding_the_mutex_store_does_not_poison_mutexes() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let src = "fn add(m, d) {\n  return mutex_add(m, d)\n}\nfn batch(m) {\n  futs = []\n  i = 0\n  while i < 6 {\n    push(futs, async_spawn(add, m, 1))\n    i = i + 1\n  }\n  for f in futs {\n    async_await(f)\n  }\n}\nm = mutex_new(0)\nbatch(m)\ntry {\n  async_await(async_spawn(add, m, 1000))\n  println(\"no error\")\n} catch e {\n  println(\"bad task failed\")\n}\nbatch(m)\nprintln(mutex_get(m))\nprintln(mutex_add(m, 1))\nmutex_set(m, 100)\nprintln(mutex_get(m))\nm2 = mutex_new(\"fresh\")\nprintln(mutex_get(m2))\nprintln(mutex_free(m2))\n";
+    let (stdout, stderr) = run_env(src, &[("KILLER_TEST_PANIC_IN_MUTEX", "1000")]);
+    assert_eq!(stdout.trim(), "bad task failed\n12\n13\n100\nfresh\ntrue", "stderr: {}", stderr);
+    assert!(stderr.contains("KILLER_TEST_PANIC_IN_MUTEX"), "stderr: {}", stderr);
 }
 
 // ---------------------------------------------------------------- Value::detached itself

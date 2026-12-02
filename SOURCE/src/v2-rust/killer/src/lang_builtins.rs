@@ -293,6 +293,7 @@ fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let id = handle(&a[0])?;
             let delta = num(&a[1], name)?;
             let mut store = mutex_store().lock().map_err(|_| poisoned())?;
+            crate::vm::test_panic_point(crate::vm::TestPanic::Mutex, |want| want.parse::<f64>().ok() == Some(delta));
             match store.get_mut(&id) {
                 Some(slot) => match decode(slot)? {
                     Value::Number(n) => {

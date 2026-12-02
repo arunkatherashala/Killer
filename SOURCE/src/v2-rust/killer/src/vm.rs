@@ -515,6 +515,38 @@ struct TaskContext {
 /// Only address space is reserved; pages are committed as they are touched.
 const SPAWN_STACK_BYTES: usize = 128 * 1024 * 1024;
 
+/// Places where a debug build can be told to panic on purpose (see [`test_panic_point`]).
+#[derive(Clone, Copy)]
+pub(crate) enum TestPanic {
+    /// `KILLER_TEST_PANIC_IN_TASK=<s>`: a spawned task whose first argument is the string `<s>` panics on its thread.
+    Task,
+    /// `KILLER_TEST_PANIC_IN_MUTEX=<n>`: `mutex_add(m, <n>)` panics while it holds the mutex store lock.
+    Mutex,
+}
+
+/// Test hook of debug builds only: a real Rust panic at `site` when its environment variable is set and `hit`
+/// accepts the variable's value. Used by `tests/thread_safety.rs` to prove that a panicking task (or a lock left
+/// poisoned by one) does not break the other tasks or the script. Release builds abort on panic and compile this
+/// to nothing; the variables are read once per process.
+#[cfg(debug_assertions)]
+pub(crate) fn test_panic_point(site: TestPanic, hit: impl FnOnce(&str) -> bool) {
+    static TASK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    static MUTEX: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let (cell, var) = match site {
+        TestPanic::Task => (&TASK, "KILLER_TEST_PANIC_IN_TASK"),
+        TestPanic::Mutex => (&MUTEX, "KILLER_TEST_PANIC_IN_MUTEX"),
+    };
+    if let Some(want) = cell.get_or_init(|| std::env::var(var).ok()) {
+        if hit(want) {
+            std::panic::panic_any(format!("{} test hook", var));
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+pub(crate) fn test_panic_point(_site: TestPanic, _hit: impl FnOnce(&str) -> bool) {}
+
 /// Start `run_spawned_task` on a new OS thread. When the thread cannot be created the future is
 /// resolved with an error instead of panicking the caller.
 fn spawn_task_thread(
@@ -562,6 +594,7 @@ fn run_spawned_task(
         let mut root = Scope::default();
         root.extend(task.globals.iter().cloned());
         child.scopes.push(root);
+        test_panic_point(TestPanic::Task, |want| matches!(args.first(), Some(Value::Str(s)) if s == want));
         let result = match child.call_value_nested(&func, args, &task.program) {
             Ok(v) => v.detached(),
             // keep the thrown value itself (`throw {"code": 1}`), else the error text
