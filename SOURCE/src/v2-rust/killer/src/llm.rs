@@ -2219,7 +2219,7 @@ fn eval_simple_math(expr: &str) -> Result<f64, String> {
     parse_add_sub(&flat, &mut 0)
 }
 
-/// Deepest nesting of parentheses, unary signs and `^` chains the arithmetic parser accepts (each level is a few
+/// Deepest nesting the arithmetic parser accepts: every `(`, unary sign and `^` counts one level (each level is a few
 /// recursive calls; without a limit `"(" * 1000000` overflowed the stack and aborted the process).
 const MAX_MATH_DEPTH: usize = 256;
 
@@ -2234,7 +2234,10 @@ impl MathDepth {
     fn enter() -> Result<MathDepth, String> {
         let d = MATH_DEPTH.with(|c| c.get());
         if d >= MAX_MATH_DEPTH {
-            return Err(format!("expression is nested too deeply (limit {} levels)", MAX_MATH_DEPTH));
+            return Err(format!(
+                "expression is nested too deeply (limit {} levels of parentheses, signs and ^)",
+                MAX_MATH_DEPTH
+            ));
         }
         MATH_DEPTH.with(|c| c.set(d + 1));
         Ok(MathDepth)
@@ -2279,11 +2282,13 @@ fn parse_mul_div(s: &str, pos: &mut usize) -> Result<f64, String> {
 
 /// Right-associative exponentiation: `2^3^2` → 2^(3^2) = 512.
 fn parse_pow(s: &str, pos: &mut usize) -> Result<f64, String> {
-    let _depth = MathDepth::enter()?;
     let base = parse_unary(s, pos)?;
     if s.as_bytes().get(*pos) == Some(&b'^') {
         *pos += 1;
-        let exp = parse_pow(s, pos)?;
+        let exp = {
+            let _depth = MathDepth::enter()?;
+            parse_pow(s, pos)?
+        };
         let r = base.powf(exp);
         if r.is_nan() {
             return Err("undefined exponentiation (e.g. negative base to a non-integer power)".into());
@@ -2295,7 +2300,11 @@ fn parse_pow(s: &str, pos: &mut usize) -> Result<f64, String> {
 }
 
 fn parse_unary(s: &str, pos: &mut usize) -> Result<f64, String> {
-    let _depth = MathDepth::enter()?;
+    // one level per parenthesis or sign (a plain number needs none)
+    let _depth = match s.as_bytes().get(*pos) {
+        Some(b'(' | b'+' | b'-') => Some(MathDepth::enter()?),
+        _ => None,
+    };
     if s.as_bytes().get(*pos) == Some(&b'(') {
         *pos += 1;
         let v = parse_add_sub(s, pos)?;
