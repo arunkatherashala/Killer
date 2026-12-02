@@ -501,7 +501,7 @@ pub fn format_spec(value: &Value, spec: &str) -> Result<String, String> {
                     }
                 }
             }
-            let mut s = format!("{}", value);
+            let mut s = crate::size_caps::display("", value).map_err(crate::size_caps::message)?;
             if let Some(p) = prec {
                 s = s.chars().take(p).collect();
             }
@@ -1078,6 +1078,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                         return err(format!("format(): placeholder {} has no argument", index));
                     };
                     let text = format_spec(value, style).map_err(|e| VmError::runtime_error(format!("format(): {}", e)))?;
+                    crate::size_caps::check_string("format()", out.len().saturating_add(text.len()))?;
                     out.push_str(&text);
                     i += close + 1;
                 } else {

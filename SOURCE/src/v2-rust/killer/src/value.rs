@@ -961,8 +961,8 @@ impl DisplayGuard {
     fn enter() -> Option<DisplayGuard> {
         DISPLAY_STATE.with(|c| {
             let (depth, budget) = c.get();
-            let budget = if depth == 0 { 2_000_000 } else { budget };
-            if depth >= 64 || budget == 0 {
+            let budget = if depth == 0 { DISPLAY_BUDGET } else { budget };
+            if depth >= DISPLAY_MAX_DEPTH || budget == 0 {
                 return None;
             }
             c.set((depth + 1, budget - 1));
@@ -977,6 +977,259 @@ impl Drop for DisplayGuard {
             let (depth, budget) = c.get();
             c.set((depth.saturating_sub(1), budget));
         });
+    }
+}
+
+/// Containers nested deeper than this print as `[...]` / `{...}` (see [`DisplayGuard`]).
+const DISPLAY_MAX_DEPTH: u32 = 64;
+/// Containers one top-level `Display` shows in full; later ones print as `[...]` / `{...}`.
+const DISPLAY_BUDGET: u32 = 2_000_000;
+
+/// A lower bound of the length of the `Display` text of values, computed without formatting anything, so that
+/// `str()`, concatenation, `format`, `join` and printing can refuse a result over the string limit (or an eval
+/// memory cap) before they spend time and memory building it.
+///
+/// The walk mirrors `Display` where it matters: the same depth limit and container budget (a part `Display`
+/// would cut to `[...]` is counted as such), and a container that is reached several times (the
+/// `[[1] * 1000000] * 2000` shape: one list shared 2000 times) is measured once and then reused, so the cost is
+/// that of the distinct data, not of the text. Only containers whose measurement took some work are remembered,
+/// which keeps small values allocation-free. Scalars count their exact length where it is cheap (strings,
+/// integers, booleans) and a minimum otherwise (3 for other numbers, 1 for the rest). The walk stops as soon as
+/// the total passes `stop_at`, and at the first value whose text it does not predict (a cell, signal or task
+/// error); what it counted until then is still a lower bound.
+pub(crate) struct DisplayLen {
+    /// container address -> (text bytes, containers inside including itself, nesting height)
+    /// (created on first use: small values never allocate)
+    memo: Option<HashMap<usize, (usize, u32, u32)>>,
+    budget: u32,
+    total: usize,
+    stop_at: usize,
+    stopped: bool,
+}
+
+/// What one walked value contributed besides its bytes.
+struct Walked {
+    containers: u32,
+    height: u32,
+    /// printed in full (nothing cut by the depth limit or the budget, the walk not stopped): reusable
+    whole: bool,
+    work: usize,
+}
+
+const LEAF: Walked = Walked { containers: 0, height: 0, whole: true, work: 1 };
+const CUT: Walked = Walked { containers: 0, height: 0, whole: false, work: 1 };
+const OPENED: Walked = Walked { containers: 1, height: 1, whole: true, work: 1 };
+
+/// Measured containers that took less work than this are not remembered (cheap to measure again).
+const MEMO_MIN_WORK: usize = 32;
+
+impl Walked {
+    #[inline]
+    fn add(&mut self, child: &Walked) {
+        self.containers = self.containers.saturating_add(child.containers);
+        self.height = self.height.max(child.height + 1);
+        self.whole &= child.whole;
+        self.work = self.work.saturating_add(child.work);
+    }
+}
+
+#[inline]
+fn int_len(i: i64) -> usize {
+    let mut x = i.unsigned_abs();
+    let mut n = 1 + (i < 0) as usize;
+    while x >= 10 {
+        x /= 10;
+        n += 1;
+    }
+    n
+}
+
+#[inline]
+fn number_len(n: f64) -> usize {
+    // the same test as `Display` for whole numbers; anything else prints at least 3 characters ("0.5", "NaN", "inf")
+    if n.fract() == 0.0 && n.abs() < 9.0e18 {
+        int_len(n as i64)
+    } else {
+        3
+    }
+}
+
+impl DisplayLen {
+    pub(crate) fn new(stop_at: usize) -> Self {
+        DisplayLen { memo: None, budget: 0, total: 0, stop_at, stopped: false }
+    }
+
+    /// Bytes counted so far (a lower bound of the text; more than `stop_at` means "too large").
+    #[inline]
+    pub(crate) fn total(&self) -> usize {
+        self.total
+    }
+
+    /// Count `n` bytes of text that is not a value (a separator, a string piece).
+    #[inline]
+    pub(crate) fn add_bytes(&mut self, n: usize) {
+        self.total = self.total.saturating_add(n);
+    }
+
+    /// Count the text of `v` printed as one `Display` call (with the budget `Display` would start from); returns
+    /// the running total.
+    pub(crate) fn add_value(&mut self, v: &Value) -> usize {
+        if self.total > self.stop_at {
+            return self.total;
+        }
+        let (depth, budget) = DISPLAY_STATE.with(|c| c.get());
+        self.budget = if depth == 0 { DISPLAY_BUDGET } else { budget };
+        self.stopped = false;
+        self.walk(v, depth);
+        self.total
+    }
+
+    #[inline]
+    fn halted(&self) -> bool {
+        self.stopped || self.total > self.stop_at
+    }
+
+    /// The remembered measurement of a container, if it is still valid here (printed in full at `depth` with
+    /// the budget that is left).
+    fn reuse(&mut self, key: usize, depth: u32) -> Option<Walked> {
+        let &(bytes, containers, height) = self.memo.as_ref()?.get(&key)?;
+        if depth.saturating_add(height) > DISPLAY_MAX_DEPTH || self.budget < containers {
+            return None;
+        }
+        self.budget -= containers;
+        self.add_bytes(bytes);
+        Some(Walked { containers, height, whole: true, work: 1 })
+    }
+
+    /// False when `Display` shows this container as `[...]` / `{...}`; otherwise it takes one unit of budget.
+    fn enter(&mut self, depth: u32) -> bool {
+        if depth >= DISPLAY_MAX_DEPTH || self.budget == 0 {
+            self.add_bytes(5);
+            return false;
+        }
+        self.budget -= 1;
+        true
+    }
+
+    fn remember(&mut self, key: usize, start: usize, w: &Walked) {
+        if w.whole && !self.halted() && w.work >= MEMO_MIN_WORK {
+            let bytes = self.total - start;
+            self.memo.get_or_insert_with(HashMap::new).insert(key, (bytes, w.containers, w.height));
+        }
+    }
+
+    fn walk(&mut self, v: &Value, depth: u32) -> Walked {
+        match v {
+            Value::Str(s) => {
+                self.add_bytes(s.len());
+                LEAF
+            }
+            Value::Number(n) => {
+                self.add_bytes(number_len(*n));
+                LEAF
+            }
+            Value::Integer(i) => {
+                self.add_bytes(int_len(*i));
+                LEAF
+            }
+            Value::Bool(b) => {
+                self.add_bytes(if *b { 4 } else { 5 });
+                LEAF
+            }
+            Value::Null => {
+                self.add_bytes(4);
+                LEAF
+            }
+            Value::Array(a) => {
+                let key = a.rc_ptr();
+                if let Some(w) = self.reuse(key, depth) {
+                    return w;
+                }
+                if !self.enter(depth) {
+                    return CUT;
+                }
+                let start = self.total;
+                let items = a.0.borrow();
+                // brackets and separators
+                self.add_bytes(2 + 2 * items.len().saturating_sub(1));
+                let mut w = OPENED;
+                for item in items.iter() {
+                    if self.halted() {
+                        w.whole = false;
+                        break;
+                    }
+                    let c = self.walk(item, depth + 1);
+                    w.add(&c);
+                }
+                drop(items);
+                self.remember(key, start, &w);
+                w
+            }
+            Value::Dict(d) => {
+                let key = d.rc_ptr();
+                if let Some(w) = self.reuse(key, depth) {
+                    return w;
+                }
+                if !self.enter(depth) {
+                    return CUT;
+                }
+                let start = self.total;
+                let map = d.0.borrow();
+                self.add_bytes(2 + 2 * map.len().saturating_sub(1));
+                let mut w = OPENED;
+                for (k, item) in map.iter() {
+                    if self.halted() {
+                        w.whole = false;
+                        break;
+                    }
+                    // `key: value`
+                    self.add_bytes(k.len() + 2);
+                    let c = self.walk(item, depth + 1);
+                    w.add(&c);
+                }
+                drop(map);
+                self.remember(key, start, &w);
+                w
+            }
+            Value::Set(s) => {
+                let key = Rc::as_ptr(&s.0) as *const u8 as usize;
+                if let Some(w) = self.reuse(key, depth) {
+                    return w;
+                }
+                if !self.enter(depth) {
+                    return CUT;
+                }
+                let start = self.total;
+                let members = s.0.borrow();
+                self.add_bytes(2 + 2 * members.len().saturating_sub(1));
+                let mut w = OPENED;
+                for m in members.iter() {
+                    if self.halted() {
+                        w.whole = false;
+                        break;
+                    }
+                    self.add_bytes(match m {
+                        SetKey::Num(bits) => number_len(f64::from_bits(*bits)),
+                        SetKey::Str(s) => s.len(),
+                        SetKey::Bool(b) => if *b { 4 } else { 5 },
+                    });
+                    w.work += 1;
+                }
+                drop(members);
+                self.remember(key, start, &w);
+                w
+            }
+            // their text depends on contents this walk does not follow: stop counting here
+            Value::Cell(_) | Value::Signal { .. } | Value::TaskError(_) => {
+                self.stopped = true;
+                CUT
+            }
+            // every other value prints at least one character
+            _ => {
+                self.add_bytes(1);
+                LEAF
+            }
+        }
     }
 }
 

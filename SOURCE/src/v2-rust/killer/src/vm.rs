@@ -267,10 +267,13 @@ fn repeat_sequence(lhs: &Value, rhs: &Value) -> Option<Result<Value, VmError>> {
         Value::Str(s) => crate::memcap::reserve(s.len() * n).map(|_| Value::Str(s.repeat(n))),
         Value::Array(a) if (a.len() as u128) * (n as u128) > 1 << 24 => Err(VmError::runtime_error("repeated list is too large".to_string())),
         Value::Array(a) => {
-            if let Err(e) = crate::memcap::reserve(a.len() * n * std::mem::size_of::<Value>()) {
+            // every copy of a string element is a new string: count that text too, not only the slots
+            let text: usize = a.borrow().iter().map(|v| if let Value::Str(s) = v { s.len() } else { 0 }).sum();
+            let items = a.to_vec();
+            let bytes = (a.len() * std::mem::size_of::<Value>()).saturating_add(text).saturating_mul(n);
+            if let Err(e) = crate::memcap::reserve(bytes) {
                 return Some(Err(e));
             }
-            let items = a.to_vec();
             let mut out = Vec::with_capacity(items.len() * n);
             for _ in 0..n {
                 out.extend(items.iter().cloned());
@@ -3219,6 +3222,10 @@ impl VirtualMachine {
                         let text = self.display_value(&value, program)?;
                         println!("{text}");
                     } else {
+                        // written out piece by piece, so only checked (a text over the string limit is refused)
+                        if !matches!(value, Value::Str(_) | Value::Number(_) | Value::Integer(_) | Value::Bool(_) | Value::Null) {
+                            crate::size_caps::check_display("println()", &value)?;
+                        }
                         println!("{value}");
                     }
                 }
@@ -3232,15 +3239,12 @@ impl VirtualMachine {
                         values.push(self.pop_value()?);
                     }
                     values.reverse();
-                    let mut parts = Vec::with_capacity(values.len());
-                    for v in values.iter() {
-                        parts.push(if matches!(v, Value::Object(_)) {
-                            self.display_value(v, program)?
-                        } else {
-                            format!("{}", v)
-                        });
+                    for v in values.iter_mut() {
+                        if matches!(v, Value::Object(_)) {
+                            *v = Value::Str(self.display_value(v, program)?);
+                        }
                     }
-                    let output = parts.join(" ");
+                    let output = crate::size_caps::join("println()", &values, " ")?;
                     println!("{output}");
                     // Return buffer to pool for reuse
                     self.value_buffer_pool.return_buffer(values);
@@ -3697,7 +3701,7 @@ impl VirtualMachine {
                                     "str() expects 1 argument".to_string(),
                                 ));
                             }
-                            Value::Str(args[0].to_string())
+                            Value::Str(crate::size_caps::display("str()", &args[0])?)
                         }
                         "int" => {
                             if args.len() != 1 {
@@ -7835,11 +7839,11 @@ impl VirtualMachine {
             for hook in ["toString", "__str__"] {
                 if let Some((start, _)) = self.find_method_in_class(&class_name, hook, program) {
                     let text = self.call_method_nested(value.clone(), start, Vec::new(), program)?;
-                    return Ok(format!("{}", text));
+                    return crate::size_caps::display("string conversion", &text);
                 }
             }
         }
-        Ok(format!("{}", value))
+        crate::size_caps::display("string conversion", value)
     }
 
     /// Helper to convert a value to a number

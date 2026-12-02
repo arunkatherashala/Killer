@@ -12,7 +12,7 @@
 use crate::error::VmError;
 use crate::value::Value;
 use crate::vm::{check_string_size, MAX_STRING_BYTES};
-use std::borrow::Cow;
+use crate::value::DisplayLen;
 
 /// Most elements a builtin builds into one list from a string or a count (same as `range`).
 pub const MAX_LIST_LEN: usize = crate::builtin::MAX_RANGE_LEN;
@@ -29,7 +29,18 @@ fn list_too_large(what: &str) -> VmError {
 
 #[cold]
 fn string_too_large(what: &str) -> VmError {
+    if what.is_empty() {
+        return VmError::runtime_error("the result string is too large (limit 256 MB)".to_string());
+    }
     VmError::runtime_error(format!("{}: the result string is too large (limit 256 MB)", what))
+}
+
+/// The message of a runtime error without the "Runtime error:" prefix (for builtins that report text errors).
+pub fn message(e: VmError) -> String {
+    match e {
+        VmError::RuntimeError { message, .. } => message,
+        other => other.to_string(),
+    }
 }
 
 /// A string of `bytes` bytes may be built by `what` (fixed limit and memory cap); the error names the builtin.
@@ -96,30 +107,118 @@ pub fn replace(what: &str, s: &str, old: &str, new: &str) -> Result<String, VmEr
     Ok(s.replace(old, new))
 }
 
-/// The printed form of every item joined with `sep`, after checking the size of the result.
+/// The printed form of every item joined with `sep` (`join`, and the line `println` writes), after checking the
+/// size of the result: a lower bound of the whole text is measured first without formatting anything (see
+/// [`DisplayLen`]: a list shared by many items is measured once), then the items are written straight into the
+/// result, which stops at the string limit even where the bound was low.
 pub fn join(what: &str, items: &[Value], sep: &str) -> Result<String, VmError> {
-    let mut parts: Vec<Cow<'_, str>> = Vec::with_capacity(items.len());
-    let mut total = 0usize;
+    let mut len = DisplayLen::new(MAX_STRING_BYTES);
     for (i, v) in items.iter().enumerate() {
-        let p = match v {
-            Value::Str(s) => Cow::Borrowed(s.as_str()),
-            other => Cow::Owned(other.to_string()),
-        };
-        total = total.saturating_add(p.len()).saturating_add(if i > 0 { sep.len() } else { 0 });
-        if total > MAX_STRING_BYTES {
+        if i > 0 {
+            len.add_bytes(sep.len());
+        }
+        match v {
+            Value::Str(s) => len.add_bytes(s.len()),
+            other => {
+                len.add_value(other);
+            }
+        }
+        if len.total() > MAX_STRING_BYTES {
             return Err(string_too_large(what));
         }
-        parts.push(p);
     }
-    check_string(what, total)?;
-    let mut out = String::with_capacity(total);
-    for (i, p) in parts.iter().enumerate() {
+    check_string(what, len.total())?;
+    let mut out = Capped::new(what, String::with_capacity(len.total()), MAX_STRING_BYTES);
+    for (i, v) in items.iter().enumerate() {
         if i > 0 {
-            out.push_str(sep);
+            out.push_str(sep)?;
         }
-        out.push_str(p);
+        out.push_value(v)?;
     }
-    Ok(out)
+    Ok(out.out)
+}
+
+/// The printed form of `v` (`str()`, `to_string`, concatenation, `format`), refused with a "too large" error,
+/// before it is built, when it would pass the string limit or the memory cap of an active `eval`.
+#[inline]
+pub fn display(what: &str, v: &Value) -> Result<String, VmError> {
+    match v {
+        Value::Str(s) => {
+            crate::memcap::reserve(s.len())?;
+            Ok(s.clone())
+        }
+        Value::Number(_) | Value::Integer(_) | Value::Bool(_) | Value::Null => Ok(v.to_string()),
+        _ => display_slow(what, v),
+    }
+}
+
+fn display_slow(what: &str, v: &Value) -> Result<String, VmError> {
+    let bound = check_display(what, v)?;
+    let mut out = Capped::new(what, String::with_capacity(bound), MAX_STRING_BYTES);
+    out.push_value(v)?;
+    Ok(out.out)
+}
+
+/// For text that is written out piece by piece instead of being built (`println(value)`): the error `display`
+/// would give, without building anything. Returns the lower bound of the length.
+pub fn check_display(what: &str, v: &Value) -> Result<usize, VmError> {
+    let bound = DisplayLen::new(MAX_STRING_BYTES).add_value(v);
+    if bound > MAX_STRING_BYTES {
+        return Err(string_too_large(what));
+    }
+    crate::memcap::reserve(bound)?;
+    Ok(bound)
+}
+
+/// A string written through `std::fmt` that refuses to grow past `limit` bytes and asks the memory cap before
+/// every growth of its buffer, so a `Display` that would produce more text stops at the limit.
+struct Capped<'w> {
+    what: &'w str,
+    out: String,
+    limit: usize,
+    err: Option<VmError>,
+}
+
+impl<'w> Capped<'w> {
+    fn new(what: &'w str, out: String, limit: usize) -> Self {
+        Capped { what, out, limit, err: None }
+    }
+
+    fn push_str(&mut self, s: &str) -> Result<(), VmError> {
+        std::fmt::Write::write_str(self, s).map_err(|_| self.failure())
+    }
+
+    fn push_value(&mut self, v: &Value) -> Result<(), VmError> {
+        match v {
+            Value::Str(s) => self.push_str(s),
+            other => std::fmt::write(self, format_args!("{}", other)).map_err(|_| self.failure()),
+        }
+    }
+
+    #[cold]
+    fn failure(&mut self) -> VmError {
+        self.err.take().unwrap_or_else(|| string_too_large(self.what))
+    }
+}
+
+impl std::fmt::Write for Capped<'_> {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let need = self.out.len().saturating_add(s.len());
+        if need > self.limit {
+            return Err(std::fmt::Error);
+        }
+        if need > self.out.capacity() {
+            let grow = need.max(self.out.capacity().saturating_mul(2)).min(self.limit);
+            if let Err(e) = crate::memcap::reserve(grow) {
+                self.err = Some(e);
+                return Err(std::fmt::Error);
+            }
+            self.out.reserve_exact(grow - self.out.len());
+        }
+        self.out.push_str(s);
+        Ok(())
+    }
 }
 
 /// A string that is built piece by piece (regular-expression replacement): `push` fails once the result would go
@@ -171,6 +270,38 @@ mod tests {
         let items = vec![Value::Number(1.0), Value::Str("x".into()), Value::Bool(true)];
         assert_eq!(join("t", &items, ", ").unwrap(), "1, x, true");
         assert_eq!(join("t", &[], ", ").unwrap(), "");
+    }
+
+    #[test]
+    fn printed_length_bound_never_exceeds_the_text() {
+        use crate::value::{SharedArray, SharedDict};
+        let n = |x: f64| Value::Number(x);
+        let inner = Value::from(vec![n(1.0), n(-23.0), Value::Str("abc".into()), Value::Bool(false), Value::Null]);
+        let dict = SharedDict::empty();
+        dict.insert("key".into(), inner.clone());
+        dict.insert("f".into(), n(0.25));
+        let shared = Value::from((0..100).map(|_| inner.clone()).collect::<Vec<_>>());
+        let selfref = SharedArray::new(vec![n(1.0)]);
+        selfref.push(Value::Array(selfref.clone()));
+        let deep = (0..100).fold(Value::from(vec![n(7.0)]), |acc, _| Value::from(vec![acc.clone(), acc]));
+        let cases = vec![
+            (inner.clone(), true),
+            (Value::Dict(dict), false),
+            (shared, true),
+            (Value::from(vec![n(f64::NAN), n(1e300), n(0.5), Value::Integer(-1234)]), false),
+            (Value::Array(selfref), false),
+            // 2^100 paths: cut by the depth limit and the container budget, exactly as `Display` does
+            (deep, false),
+        ];
+        for (v, exact) in cases {
+            let text = v.to_string();
+            let bound = DisplayLen::new(usize::MAX).add_value(&v);
+            assert!(bound <= text.len(), "bound {} > {} for {}", bound, text.len(), &text[..text.len().min(80)]);
+            if exact {
+                assert_eq!(bound, text.len(), "{}", text);
+            }
+            assert_eq!(display("str()", &v).unwrap(), text);
+        }
     }
 
     #[test]

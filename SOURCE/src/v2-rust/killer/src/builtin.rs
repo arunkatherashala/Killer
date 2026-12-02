@@ -197,9 +197,7 @@ impl BuiltinFunctions {
             47 => Self::char_code_at(args),
             48 => Self::replace(args),
             49 => { // println/print
-                let s = if args.is_empty() { String::new() } else {
-                    args.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(" ")
-                };
+                let s = crate::size_caps::join("println()", args, " ")?;
                 println!("{}", s);
                 Ok(Value::Null)
             }
@@ -318,14 +316,7 @@ impl BuiltinFunctions {
 
             // Print functions  println(x) prints with newline, same as VM Print instruction
             "println" | "print" => {
-                let s = if args.is_empty() {
-                    String::new()
-                } else {
-                    args.iter()
-                        .map(|v| format!("{}", v))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                };
+                let s = crate::size_caps::join("println()", args, " ")?;
                 println!("{}", s);
                 Ok(Value::Null)
             }
@@ -1476,7 +1467,7 @@ impl BuiltinFunctions {
                 "str() expects 1 argument".to_string(),
             ));
         }
-        Ok(Value::Str(args[0].to_string()))
+        Ok(Value::Str(crate::size_caps::display("str()", &args[0])?))
     }
 
     fn int(args: &[Value]) -> Result<Value, VmError> {
