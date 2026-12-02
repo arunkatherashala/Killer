@@ -5672,6 +5672,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn math_nesting_limit_counts_each_parenthesis_sign_and_power_once() {
+        let parens = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+        assert_eq!(eval_simple_math(&parens(MAX_MATH_DEPTH)), Ok(1.0));
+        let e = eval_simple_math(&parens(MAX_MATH_DEPTH + 1)).unwrap_err();
+        assert!(e.contains(&format!("limit {}", MAX_MATH_DEPTH)), "{}", e);
+        assert_eq!(eval_simple_math(&format!("{}1", "-".repeat(MAX_MATH_DEPTH))), Ok(1.0));
+        assert!(eval_simple_math(&format!("{}1", "-".repeat(MAX_MATH_DEPTH + 1))).is_err());
+        assert_eq!(eval_simple_math(&format!("1{}", "^1".repeat(MAX_MATH_DEPTH))), Ok(1.0));
+        assert!(eval_simple_math(&format!("1{}", "^1".repeat(MAX_MATH_DEPTH + 1))).is_err());
+        assert_eq!(eval_simple_math("((1+2)*3)^2"), Ok(81.0));
+        assert_eq!(eval_simple_math("-(2^-2)"), Ok(-0.25));
+    }
+
+    #[test]
     fn test_json_string_escaping() {
         let s = json_string("Hello \"world\"\nline2");
         assert!(s.contains("\\\""));
