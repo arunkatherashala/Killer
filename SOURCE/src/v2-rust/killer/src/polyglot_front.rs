@@ -546,9 +546,15 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                         continue;
                     }
                     if c == b'{' {
-                        *depth.last_mut().unwrap() += 1;
+                        if let Some(d) = depth.last_mut() {
+                            *d += 1;
+                        }
                     } else if c == b'}' {
-                        let d = depth.last_mut().unwrap();
+                        // `depth` starts as [1] and is only popped above its last level, so it is never empty
+                        let Some(d) = depth.last_mut() else {
+                            i += 1;
+                            continue;
+                        };
                         *d -= 1;
                         if *d == 0 {
                             if depth.len() == 1 {
@@ -718,7 +724,7 @@ fn parse_header(seg: &str, at: usize, lines: &View, line: usize, allow_next_line
     }
     if t.is_empty() && allow_next_line_brace && line + 1 < lines.len() && lines.get(line + 1).trim() == "{" {
         let next = lines.get(line + 1);
-        let col = next.find('{').unwrap() + 1;
+        let col = next.find('{').map_or(1, |p| p + 1);
         return Some((lang, args, 1, col, 0));
     }
     None

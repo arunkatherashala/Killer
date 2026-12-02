@@ -950,8 +950,17 @@ fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: b
     let job = job::Job::for_child(&child);
     let total = Arc::new(AtomicUsize::new(0));
     let over = Arc::new(AtomicBool::new(false));
-    let t_out = pump(child.stdout.take().expect("piped"), total.clone(), cap, over.clone(), echo);
-    let t_err = pump(child.stderr.take().expect("piped"), total.clone(), cap, over.clone(), false);
+    let (out_pipe, err_pipe) = match (child.stdout.take(), child.stderr.take()) {
+        (Some(o), Some(e)) => (o, e),
+        _ => {
+            // both were requested as pipes above; if the OS did not give them, do not leave the child running
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(LimitFail::Spawn(std::io::Error::new(std::io::ErrorKind::Other, "child process pipes were not created")));
+        }
+    };
+    let t_out = pump(out_pipe, total.clone(), cap, over.clone(), echo);
+    let t_err = pump(err_pipe, total.clone(), cap, over.clone(), false);
     let expired = |start: &Instant| timeout.map_or(false, |t| start.elapsed() >= t);
     let mut nap = Duration::from_millis(1);
     let status = loop {
@@ -1117,7 +1126,11 @@ fn execute(rt: &'static LangRuntime, code: &str, args: Option<&BlockArgs>, echo:
         }
         Kind::Java => {
             let file = ctx.wd.write(lang, "KillerMain.java", &wrap_java_if_needed(code))?;
-            let mut c = Command::new(&javac.as_ref().expect("resolved").path);
+            let javac_path = match &javac {
+                Some(j) => j.path.clone(),
+                None => resolve_javac()?.path,
+            };
+            let mut c = Command::new(&javac_path);
             c.arg("-encoding").arg("UTF-8").arg("-d").arg(&ctx.wd.0).arg(file);
             ctx.compile(c)?;
             let mut r = Command::new(&exe.path);
