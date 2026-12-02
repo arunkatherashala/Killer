@@ -93,10 +93,11 @@ impl PreTokenizer {
                 let mut i = 0;
                 while i < chars.len() {
                     let end = match self {
-                        PreTokenizer::Gpt2 => gpt2_at(&chars, i),
+                        // StarCoder is handled by the outer match; grouping it with GPT-2 keeps this
+                        // match total without a panic site (the GPT-2 rule is also its second pass).
+                        PreTokenizer::Gpt2 | PreTokenizer::StarCoder => gpt2_at(&chars, i),
                         PreTokenizer::Llama3 => llama3_at(&chars, i, 3),
                         PreTokenizer::Qwen2 => llama3_at(&chars, i, 1),
-                        PreTokenizer::StarCoder => unreachable!(),
                     };
                     // Every character matches some alternative; `max` guarantees progress anyway.
                     let end = end.max(i + 1).min(chars.len());
