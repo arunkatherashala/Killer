@@ -246,6 +246,17 @@ fn mutex_store() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Str
     STORE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
+/// The store, locked. A task that panicked while holding the lock leaves it poisoned; the map is still consistent
+/// (every operation replaces a whole entry, so a panic leaves the old or the new text), so the poison is cleared
+/// instead of failing every later `mutex_*` call of every task and of the script.
+fn lock_store() -> std::sync::MutexGuard<'static, std::collections::HashMap<u64, String>> {
+    let store = mutex_store();
+    store.lock().unwrap_or_else(|poisoned| {
+        store.clear_poison();
+        poisoned.into_inner()
+    })
+}
+
 fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let handle = |v: &Value| -> Result<u64, VmError> {
@@ -256,19 +267,18 @@ fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
     };
     let encode = |v: &Value| crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error);
     let decode = |s: &str| crate::json_lang::parse(s).map_err(VmError::runtime_error);
-    let poisoned = || VmError::runtime_error("mutex is poisoned".to_string());
     match name {
         "mutex_new" => {
             let a = arity(name, args, 1, 1)?;
             let text = encode(&a[0])?;
             let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            mutex_store().lock().map_err(|_| poisoned())?.insert(id, text);
+            lock_store().insert(id, text);
             Ok(Value::Number(id as f64))
         }
         "mutex_get" => {
             let a = arity(name, args, 1, 1)?;
             let id = handle(&a[0])?;
-            let store = mutex_store().lock().map_err(|_| poisoned())?;
+            let store = lock_store();
             match store.get(&id) {
                 Some(text) => decode(text),
                 None => err("mutex_get(): unknown or freed mutex"),
@@ -278,7 +288,7 @@ fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let a = arity(name, args, 2, 2)?;
             let id = handle(&a[0])?;
             let text = encode(&a[1])?;
-            let mut store = mutex_store().lock().map_err(|_| poisoned())?;
+            let mut store = lock_store();
             match store.get_mut(&id) {
                 Some(slot) => {
                     *slot = text;
@@ -292,7 +302,7 @@ fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let a = arity(name, args, 2, 2)?;
             let id = handle(&a[0])?;
             let delta = num(&a[1], name)?;
-            let mut store = mutex_store().lock().map_err(|_| poisoned())?;
+            let mut store = lock_store();
             crate::vm::test_panic_point(crate::vm::TestPanic::Mutex, |want| want.parse::<f64>().ok() == Some(delta));
             match store.get_mut(&id) {
                 Some(slot) => match decode(slot)? {
@@ -309,7 +319,7 @@ fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
         _ => {
             let a = arity(name, args, 1, 1)?;
             let id = handle(&a[0])?;
-            let removed = mutex_store().lock().map_err(|_| poisoned())?.remove(&id).is_some();
+            let removed = lock_store().remove(&id).is_some();
             Ok(Value::Bool(removed))
         }
     }
