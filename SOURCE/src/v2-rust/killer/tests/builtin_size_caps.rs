@@ -228,19 +228,28 @@ fn deeply_nested_math_eval_is_an_error_not_a_stack_overflow() {
 
 #[test]
 fn printed_form_over_the_string_limit_is_refused() {
-    // 300 references to one 1 MB string: 300 MB of text from 1 MB of data
-    too_large("len(str(['x' * 1000000] * 300))");
-    too_large("len(to_string(['x' * 1000000] * 300))");
-    too_large("len('' + ['x' * 1000000] * 300)");
-    too_large("len(format('{}', ['x' * 1000000] * 300))");
-    too_large("len(join([['x' * 1000000] * 100] * 3, ','))");
+    // one list of 1000 strings of 1 KB (1 MB of data) shared 300 times: 300 MB of text
+    // (a list of strings repeated holds copies of the strings, so `['x' * 1000000] * 300` is 300 MB of data
+    // already; that shape is covered by `printed_form_of_huge_shared_structures_fails_fast`)
+    too_large("len(str([['x' * 1000] * 1000] * 300))");
+    too_large("len(to_string([['x' * 1000] * 1000] * 300))");
+    too_large("len('' + [['x' * 1000] * 1000] * 300)");
+    too_large("len(format('{}', [['x' * 1000] * 1000] * 300))");
+    too_large("len(join([[['x' * 1000] * 1000] * 100] * 3, ','))");
 }
 
 #[test]
 fn printed_form_under_an_eval_memory_cap_is_checked_first() {
-    refused_up_front("len(str(['x' * 1000000] * 200))", 64, 1);
-    refused_up_front("len('' + ['x' * 1000000] * 200)", 64, 1);
-    refused_up_front("len(join([['x' * 1000000] * 100] * 2, ','))", 64, 1);
+    refused_up_front("len(str([['x' * 1000] * 1000] * 200))", 64, 2);
+    refused_up_front("len('' + [['x' * 1000] * 1000] * 200)", 64, 2);
+    refused_up_front("len(join([[['x' * 1000] * 1000] * 100] * 2, ','))", 64, 2);
+}
+
+#[test]
+fn repeating_a_list_of_strings_counts_the_copied_text() {
+    // each repeat copies the strings: 200 MB of data from a 1 MB string, under a 64 MB cap
+    refused_up_front("len(['x' * 1000000] * 200)", 64, 1);
+    refused_up_front("len(str(['x' * 1000000] * 2000))", 400, 1);
 }
 
 #[test]
