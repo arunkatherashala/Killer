@@ -30,7 +30,9 @@ impl Operations {
         match (lhs, rhs) {
             (Value::Number(l), Value::Number(r)) => Ok(Value::Number(l * r)),
             (Value::Str(s), Value::Number(n)) | (Value::Number(n), Value::Str(s)) => {
+                // same limit (256 MB, and an active eval memory cap) as `"x" * n` in the VM
                 let count = *n as usize;
+                crate::vm::check_string_size(s.len().saturating_mul(count))?;
                 Ok(Value::Str(s.repeat(count)))
             }
             _ => Err(VmError::runtime_error("Type error in *".to_string())),
