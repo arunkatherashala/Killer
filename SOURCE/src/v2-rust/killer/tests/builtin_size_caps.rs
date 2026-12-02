@@ -223,3 +223,86 @@ fn deeply_nested_math_eval_is_an_error_not_a_stack_overflow() {
     assert_eq!(o.text.matches("caught").count(), 3, "{}", o.text);
     assert!(o.text.contains("81"), "{}", o.text);
 }
+
+// ---------------------------------------------------------------- printed form of values
+
+#[test]
+fn printed_form_over_the_string_limit_is_refused() {
+    // 300 references to one 1 MB string: 300 MB of text from 1 MB of data
+    too_large("len(str(['x' * 1000000] * 300))");
+    too_large("len(to_string(['x' * 1000000] * 300))");
+    too_large("len('' + ['x' * 1000000] * 300)");
+    too_large("len(format('{}', ['x' * 1000000] * 300))");
+    too_large("len(join([['x' * 1000000] * 100] * 3, ','))");
+}
+
+#[test]
+fn printed_form_under_an_eval_memory_cap_is_checked_first() {
+    refused_up_front("len(str(['x' * 1000000] * 200))", 64, 1);
+    refused_up_front("len('' + ['x' * 1000000] * 200)", 64, 1);
+    refused_up_front("len(join([['x' * 1000000] * 100] * 2, ','))", 64, 1);
+}
+
+#[test]
+fn modest_printed_forms_are_unchanged() {
+    big(|| {
+        for (code, want) in [
+            ("str([1, 'a', [2.5, {'k': 3}], true, null])", "[1, a, [2.5, {k: 3}], true, null]"),
+            ("len(str([[1] * 1000] * 100))", "300200"),
+            ("len(str(['ab' * 1000] * 1000))", "2002000"),
+            ("join([[1, 2], [3]], ';')", "[1, 2];[3]"),
+            ("'n=' + [1, 2]", "n=[1, 2]"),
+            ("format('{} {}', [1], {'a': [2]})", "[1] {a: [2]}"),
+        ] {
+            let (r, _) = measured(code, Some(64));
+            assert_eq!(r.as_deref(), Ok(want), "{code}");
+        }
+    });
+}
+
+/// The shapes found by review: a few MB of data whose printed form is gigabytes. Each must fail
+/// with a size error in well under a second of work (the limit below is generous for loaded
+/// debug builds); before the fix `str(big)` ran for minutes towards 6 GB.
+#[test]
+fn printed_form_of_huge_shared_structures_fails_fast() {
+    let blocks: [(&str, &str); 10] = [
+        ("strs", "s = str(['x' * 1000000] * 300)"),
+        ("str", "s = str(big)"),
+        ("to_string", "s = to_string(big)"),
+        ("concat", "s = \"a\" + big"),
+        ("format", "s = format(\"{}\", big)"),
+        ("println", "println(big)"),
+        ("join", "s = join([[1] * 1000000] * 200, \",\")"),
+        ("dict", "s = str([{\"k\": [1] * 1000000}] * 2000)"),
+        ("nested", "s = str([[[1] * 1000] * 1000] * 2000)"),
+        ("evalcap", "s = eval(\"len(str(['x' * 1000000] * 2000))\", null, {\"max_memory_mb\": 400})"),
+    ];
+    let mut src = String::from("big = [[1] * 1000000] * 2000\n");
+    for (label, stmt) in blocks {
+        src.push_str(&format!(
+            "t = time_now()\ntry {{\n  {stmt}\n  println(\"{label}: no error\")\n}} catch e {{\n  println(\"{label}: caught \" + str(e))\n}}\nprintln(\"{label} ms \" + str(int((time_now() - t) * 1000)))\n"
+        ));
+    }
+    let dir = common::scratch_dir("size_caps_print");
+    let script = dir.join("print.killer");
+    std::fs::write(&script, src).unwrap();
+    let o = common::run_killer(&[script.as_os_str()], &dir, std::time::Duration::from_secs(30));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(common::crash_reason(&o).is_none(), "crashed: {:?}\n{}", common::crash_reason(&o), o.text);
+    for (label, _) in blocks {
+        let caught = o.text.lines().find(|l| l.starts_with(&format!("{label}: "))).unwrap_or("");
+        assert!(
+            caught.contains("caught") && (caught.contains("too large") || caught.contains("memory limit")),
+            "{label}: {caught}\n{}",
+            o.text
+        );
+        let ms: u64 = o
+            .text
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{label} ms ")))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(u64::MAX);
+        eprintln!("{label}: {ms} ms");
+        assert!(ms < 5000, "{label} took {ms} ms\n{}", o.text);
+    }
+}
