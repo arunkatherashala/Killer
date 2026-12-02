@@ -827,13 +827,28 @@ fn at_signs_in_strings_do_not_make_compiling_quadratic() {
     };
     let (plain, with_at) = (source(false), source(true));
     assert_eq!(plain.lines().count(), 60_000);
-    // alternate and keep the faster of two runs each, so load from parallel tests evens out
-    let (mut base, mut at) = (std::time::Duration::MAX, std::time::Duration::MAX);
-    for _ in 0..2 {
-        base = base.min(time(&plain));
-        at = at.min(time(&with_at));
+    // Compare the two sources back to back, in pairs. The speed of the machine changes during the run
+    // (parallel tests; a hybrid CPU slows a busy thread down after its first seconds, which made the
+    // first compile of the process about 2x faster than the later ones), so keeping the fastest run of
+    // each source favoured whichever ran first. One compile that is not measured comes first; then a
+    // pair is measured in the same conditions, the pairs alternate which source goes first, and a
+    // quadratic pass is over the bound in every pair.
+    time(&plain);
+    let mut pairs = Vec::new();
+    for round in 0..3 {
+        let (at, base) = if round % 2 == 0 {
+            let base = time(&plain);
+            (time(&with_at), base)
+        } else {
+            let at = time(&with_at);
+            (at, time(&plain))
+        };
+        let bound = base.mul_f64(1.5) + std::time::Duration::from_secs(1);
+        eprintln!("60k lines, pair {}: {:?} with '@', {:?} without (bound {:?})", round + 1, at, base, bound);
+        pairs.push((at, base, bound));
+        if at <= bound {
+            return;
+        }
     }
-    eprintln!("60k lines: {:?} with '@', {:?} without", at, base);
-    let bound = base.mul_f64(1.5) + std::time::Duration::from_secs(1);
-    assert!(at <= bound, "60k lines: {:?} with '@' in strings vs {:?} without (bound {:?})", at, base, bound);
+    panic!("60k lines: '@' in strings over 1.5x + 1 s of the same text without '@' in every pair (with '@', without, bound): {:?}", pairs);
 }
