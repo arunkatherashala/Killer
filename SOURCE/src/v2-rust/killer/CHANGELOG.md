@@ -53,6 +53,10 @@ All notable changes to `killer-native` are documented here.
 ### Fixed
 - `Cargo.toml` `readme` field now correctly points to `README.md` at the crate root
 - Duplicate entries removed from `module_names_in_order.json`
+- The printed form of values (`str`, `to_string`, string concatenation and K-strings, `format`, `%` formatting, `println`/`print`, `join`) is measured before it is built and refused with a "too large" error past the 256 MB string limit or an `eval` memory cap. Shared nested lists made gigabytes of text from a few MB of data: `str([[1] * 1000000] * 2000)` ran for minutes toward 6 GB, and now fails in about 20 ms (debug build). `join` no longer builds each item in full before checking the total. Repeating a list of strings (`['x' * 1000000] * 2000`) counts the copied text against an `eval` memory cap.
+- `mutex_*` keep working after a task panicked while holding the mutex store lock (it was "mutex is poisoned" for the rest of the process). Tests now force a real Rust panic inside a task (debug-only `KILLER_TEST_PANIC_IN_TASK` / `KILLER_TEST_PANIC_IN_MUTEX`) and check that the other tasks and the script carry on.
+- `math_eval` counts each parenthesis, unary sign and `^` as one nesting level, so 256 parentheses are accepted, matching the "limit 256 levels" message (before, one parenthesis counted as two levels).
+- `Operations::mul` string repeat checks the 256 MB limit before it builds the string.
 
 ---
 
