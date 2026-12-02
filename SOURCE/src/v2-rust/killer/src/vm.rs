@@ -267,10 +267,13 @@ fn repeat_sequence(lhs: &Value, rhs: &Value) -> Option<Result<Value, VmError>> {
         Value::Str(s) => crate::memcap::reserve(s.len() * n).map(|_| Value::Str(s.repeat(n))),
         Value::Array(a) if (a.len() as u128) * (n as u128) > 1 << 24 => Err(VmError::runtime_error("repeated list is too large".to_string())),
         Value::Array(a) => {
-            if let Err(e) = crate::memcap::reserve(a.len() * n * std::mem::size_of::<Value>()) {
+            // every copy of a string element is a new string: count that text too, not only the slots
+            let text: usize = a.borrow().iter().map(|v| if let Value::Str(s) = v { s.len() } else { 0 }).sum();
+            let items = a.to_vec();
+            let bytes = (a.len() * std::mem::size_of::<Value>()).saturating_add(text).saturating_mul(n);
+            if let Err(e) = crate::memcap::reserve(bytes) {
                 return Some(Err(e));
             }
-            let items = a.to_vec();
             let mut out = Vec::with_capacity(items.len() * n);
             for _ in 0..n {
                 out.extend(items.iter().cloned());
@@ -515,6 +518,38 @@ struct TaskContext {
 /// Only address space is reserved; pages are committed as they are touched.
 const SPAWN_STACK_BYTES: usize = 128 * 1024 * 1024;
 
+/// Places where a debug build can be told to panic on purpose (see [`test_panic_point`]).
+#[derive(Clone, Copy)]
+pub(crate) enum TestPanic {
+    /// `KILLER_TEST_PANIC_IN_TASK=<s>`: a spawned task whose first argument is the string `<s>` panics on its thread.
+    Task,
+    /// `KILLER_TEST_PANIC_IN_MUTEX=<n>`: `mutex_add(m, <n>)` panics while it holds the mutex store lock.
+    Mutex,
+}
+
+/// Test hook of debug builds only: a real Rust panic at `site` when its environment variable is set and `hit`
+/// accepts the variable's value. Used by `tests/thread_safety.rs` to prove that a panicking task (or a lock left
+/// poisoned by one) does not break the other tasks or the script. Release builds abort on panic and compile this
+/// to nothing; the variables are read once per process.
+#[cfg(debug_assertions)]
+pub(crate) fn test_panic_point(site: TestPanic, hit: impl FnOnce(&str) -> bool) {
+    static TASK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    static MUTEX: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let (cell, var) = match site {
+        TestPanic::Task => (&TASK, "KILLER_TEST_PANIC_IN_TASK"),
+        TestPanic::Mutex => (&MUTEX, "KILLER_TEST_PANIC_IN_MUTEX"),
+    };
+    if let Some(want) = cell.get_or_init(|| std::env::var(var).ok()) {
+        if hit(want) {
+            std::panic::panic_any(format!("{} test hook", var));
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+pub(crate) fn test_panic_point(_site: TestPanic, _hit: impl FnOnce(&str) -> bool) {}
+
 /// Start `run_spawned_task` on a new OS thread. When the thread cannot be created the future is
 /// resolved with an error instead of panicking the caller.
 fn spawn_task_thread(
@@ -562,6 +597,7 @@ fn run_spawned_task(
         let mut root = Scope::default();
         root.extend(task.globals.iter().cloned());
         child.scopes.push(root);
+        test_panic_point(TestPanic::Task, |want| matches!(args.first(), Some(Value::Str(s)) if s == want));
         let result = match child.call_value_nested(&func, args, &task.program) {
             Ok(v) => v.detached(),
             // keep the thrown value itself (`throw {"code": 1}`), else the error text
@@ -3247,6 +3283,10 @@ impl VirtualMachine {
                         let text = self.display_value(&value, program)?;
                         println!("{text}");
                     } else {
+                        // written out piece by piece, so only checked (a text over the string limit is refused)
+                        if !matches!(value, Value::Str(_) | Value::Number(_) | Value::Integer(_) | Value::Bool(_) | Value::Null) {
+                            crate::size_caps::check_display("println()", &value)?;
+                        }
                         println!("{value}");
                     }
                 }
@@ -3260,15 +3300,12 @@ impl VirtualMachine {
                         values.push(self.pop_value()?);
                     }
                     values.reverse();
-                    let mut parts = Vec::with_capacity(values.len());
-                    for v in values.iter() {
-                        parts.push(if matches!(v, Value::Object(_)) {
-                            self.display_value(v, program)?
-                        } else {
-                            format!("{}", v)
-                        });
+                    for v in values.iter_mut() {
+                        if matches!(v, Value::Object(_)) {
+                            *v = Value::Str(self.display_value(v, program)?);
+                        }
                     }
-                    let output = parts.join(" ");
+                    let output = crate::size_caps::join("println()", &values, " ")?;
                     println!("{output}");
                     // Return buffer to pool for reuse
                     self.value_buffer_pool.return_buffer(values);
@@ -3725,7 +3762,7 @@ impl VirtualMachine {
                                     "str() expects 1 argument".to_string(),
                                 ));
                             }
-                            Value::Str(args[0].to_string())
+                            Value::Str(crate::size_caps::display("str()", &args[0])?)
                         }
                         "int" => {
                             if args.len() != 1 {
@@ -3927,7 +3964,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1], &args[2]) {
                                 (Value::Str(s), Value::Str(old), Value::Str(new)) => {
-                                    Value::Str(s.replace(old.as_str(), new.as_str()))
+                                    Value::Str(crate::size_caps::replace("replace()", s, old, new)?)
                                 }
                                 _ => return Err(VmError::runtime_error(
                                     "replace() expects strings".to_string(),
@@ -3996,7 +4033,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Array(arr), Value::Str(sep)) => {
-                                    Value::Str(arr.join_strings(sep.as_str()))
+                                    Value::Str(arr.join_strings(sep.as_str())?)
                                 }
                                 _ => return Err(VmError::runtime_error(
                                     "join() expects array and separator".to_string(),
@@ -5633,7 +5670,7 @@ impl VirtualMachine {
                                             ))
                                         }
                                     };
-                                    Value::Str(s.replace(old.as_str(), new.as_str()))
+                                    Value::Str(crate::size_caps::replace("replace()", s, old, new)?)
                                 }
                                 "split" if args.len() == 1 => {
                                     let sep = match &args[0] {
@@ -5644,11 +5681,7 @@ impl VirtualMachine {
                                             ))
                                         }
                                     };
-                                    Value::from(
-                                        s.split(sep.as_str())
-                                            .map(|part| Value::Str(part.to_string()))
-                                            .collect::<Vec<_>>(),
-                                    )
+                                    Value::from(crate::size_caps::collect_strings("split()", s.split(sep.as_str()))?)
                                 }
                                 // -- KORE dot-notation converters -------------
                                 // "file.kore".to_csv("out.csv")
@@ -5879,7 +5912,7 @@ impl VirtualMachine {
                                         ))
                                     }
                                 };
-                                self.stack.push(Value::Str(arr.join_strings(sep.as_str())));
+                                self.stack.push(Value::Str(arr.join_strings(sep.as_str())?));
                             } else if method_name == "includes" {
                                 if args.len() != 1 {
                                     return Err(VmError::runtime_error("includes() expects 1 argument".to_string()));
@@ -7867,11 +7900,11 @@ impl VirtualMachine {
             for hook in ["toString", "__str__"] {
                 if let Some((start, _)) = self.find_method_in_class(&class_name, hook, program) {
                     let text = self.call_method_nested(value.clone(), start, Vec::new(), program)?;
-                    return Ok(format!("{}", text));
+                    return crate::size_caps::display("string conversion", &text);
                 }
             }
         }
-        Ok(format!("{}", value))
+        crate::size_caps::display("string conversion", value)
     }
 
     /// Helper to convert a value to a number

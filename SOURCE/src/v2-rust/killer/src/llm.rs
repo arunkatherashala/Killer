@@ -2219,6 +2219,37 @@ fn eval_simple_math(expr: &str) -> Result<f64, String> {
     parse_add_sub(&flat, &mut 0)
 }
 
+/// Deepest nesting the arithmetic parser accepts: every `(`, unary sign and `^` counts one level (each level is a few
+/// recursive calls; without a limit `"(" * 1000000` overflowed the stack and aborted the process).
+const MAX_MATH_DEPTH: usize = 256;
+
+thread_local! {
+    static MATH_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One level of parser recursion; released when dropped.
+struct MathDepth;
+
+impl MathDepth {
+    fn enter() -> Result<MathDepth, String> {
+        let d = MATH_DEPTH.with(|c| c.get());
+        if d >= MAX_MATH_DEPTH {
+            return Err(format!(
+                "expression is nested too deeply (limit {} levels of parentheses, signs and ^)",
+                MAX_MATH_DEPTH
+            ));
+        }
+        MATH_DEPTH.with(|c| c.set(d + 1));
+        Ok(MathDepth)
+    }
+}
+
+impl Drop for MathDepth {
+    fn drop(&mut self) {
+        MATH_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
 fn parse_add_sub(s: &str, pos: &mut usize) -> Result<f64, String> {
     let mut left = parse_mul_div(s, pos)?;
     while *pos < s.len() {
@@ -2254,7 +2285,10 @@ fn parse_pow(s: &str, pos: &mut usize) -> Result<f64, String> {
     let base = parse_unary(s, pos)?;
     if s.as_bytes().get(*pos) == Some(&b'^') {
         *pos += 1;
-        let exp = parse_pow(s, pos)?;
+        let exp = {
+            let _depth = MathDepth::enter()?;
+            parse_pow(s, pos)?
+        };
         let r = base.powf(exp);
         if r.is_nan() {
             return Err("undefined exponentiation (e.g. negative base to a non-integer power)".into());
@@ -2266,6 +2300,11 @@ fn parse_pow(s: &str, pos: &mut usize) -> Result<f64, String> {
 }
 
 fn parse_unary(s: &str, pos: &mut usize) -> Result<f64, String> {
+    // one level per parenthesis or sign (a plain number needs none)
+    let _depth = match s.as_bytes().get(*pos) {
+        Some(b'(' | b'+' | b'-') => Some(MathDepth::enter()?),
+        _ => None,
+    };
     if s.as_bytes().get(*pos) == Some(&b'(') {
         *pos += 1;
         let v = parse_add_sub(s, pos)?;
@@ -5640,6 +5679,20 @@ mod utf8_safety_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn math_nesting_limit_counts_each_parenthesis_sign_and_power_once() {
+        let parens = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+        assert_eq!(eval_simple_math(&parens(MAX_MATH_DEPTH)), Ok(1.0));
+        let e = eval_simple_math(&parens(MAX_MATH_DEPTH + 1)).unwrap_err();
+        assert!(e.contains(&format!("limit {}", MAX_MATH_DEPTH)), "{}", e);
+        assert_eq!(eval_simple_math(&format!("{}1", "-".repeat(MAX_MATH_DEPTH))), Ok(1.0));
+        assert!(eval_simple_math(&format!("{}1", "-".repeat(MAX_MATH_DEPTH + 1))).is_err());
+        assert_eq!(eval_simple_math(&format!("1{}", "^1".repeat(MAX_MATH_DEPTH))), Ok(1.0));
+        assert!(eval_simple_math(&format!("1{}", "^1".repeat(MAX_MATH_DEPTH + 1))).is_err());
+        assert_eq!(eval_simple_math("((1+2)*3)^2"), Ok(81.0));
+        assert_eq!(eval_simple_math("-(2^-2)"), Ok(-0.25));
+    }
 
     #[test]
     fn test_json_string_escaping() {
