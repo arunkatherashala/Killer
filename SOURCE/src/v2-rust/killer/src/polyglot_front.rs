@@ -737,7 +737,7 @@ fn find_block(seg: &str, prefix_out: &str, line_start: bool, carry: &mut Carry, 
     while k < b.len() {
         let (i, c) = b[k];
         if let Carry::Triple(q) = *carry {
-            if seg[i..].starts_with(&q.to_string().repeat(3)) {
+            if seg.as_bytes()[i..].starts_with(&[q as u8; 3]) {
                 *carry = Carry::Normal;
                 k += 3;
             } else {
@@ -751,8 +751,7 @@ fn find_block(seg: &str, prefix_out: &str, line_start: bool, carry: &mut Carry, 
             return Ok(None);
         }
         if c == '"' || c == '\'' {
-            let triple = c.to_string().repeat(3);
-            if seg[i..].starts_with(&triple) {
+            if seg.as_bytes()[i..].starts_with(&[c as u8; 3]) {
                 *carry = Carry::Triple(c);
                 k += 3;
                 continue;
@@ -812,10 +811,17 @@ pub fn extract(source: &str) -> Result<String, String> {
         return Ok(source.to_string());
     }
     let lines: Vec<&str> = source.split('\n').collect();
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut out: Vec<std::borrow::Cow<str>> = Vec::with_capacity(lines.len());
     let mut carry = Carry::Normal;
     let mut li = 0;
     while li < lines.len() {
+        // no `@` and no `'''` / `"""`: nothing to replace and the lexer state stays as it is
+        let line = lines[li];
+        if !line.contains('@') && !line.contains("'''") && !line.contains("\"\"\"") {
+            out.push(std::borrow::Cow::Borrowed(line));
+            li += 1;
+            continue;
+        }
         let mut cur = String::new();
         let mut seg = lines[li].to_string();
         let mut line_start = true;
@@ -841,9 +847,9 @@ pub fn extract(source: &str) -> Result<String, String> {
                 }
             }
         }
-        out.push(cur);
+        out.push(std::borrow::Cow::Owned(cur));
         for _ in 0..extra {
-            out.push(String::new());
+            out.push(std::borrow::Cow::Borrowed(""));
         }
         li += 1 + extra;
     }
@@ -915,6 +921,12 @@ mod tests {
         assert_eq!(extract(s).unwrap(), s);
         let t = "t = \"\"\"\n@python { q }\n\"\"\"";
         assert_eq!(extract(t).unwrap(), t);
+        // lines without `@` are copied as they are; the triple-quoted string they are part of still
+        // hides the header inside it and ends before the real block
+        let u = "u = '''\nplain\n@python { q }\nstill text '''\nx = @python {\nprint(1)\n}\ny = \"@a\"";
+        let out = extract(u).unwrap();
+        assert!(out.starts_with("u = '''\nplain\n@python { q }\nstill text '''\nx = polyglot_exec(\"python\", \""), "{out}");
+        assert!(out.ends_with("\")\n\n\ny = \"@a\""), "{out}");
     }
 
     #[test]
