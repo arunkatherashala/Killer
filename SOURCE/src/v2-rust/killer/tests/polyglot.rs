@@ -794,6 +794,72 @@ fn optional_runtimes_run_when_present() {
     }
 }
 
+// --- Phase 2, item 1: memory and CPU limits -----------------------------------------------------
+
+/// A python that the limits can hold: installed, and not a Windows Store app alias (an alias
+/// starts the real interpreter outside the block's Job Object, so Windows limits cannot reach it;
+/// the resolver prefers a regular interpreter, so this only skips when the alias is all there is).
+fn contained_python() -> bool {
+    if !works("python") {
+        eprintln!("skip: the python runtime is not available here");
+        return false;
+    }
+    if row_is_app_alias(&python_row(&[])) {
+        eprintln!("skip: only a Windows Store app alias python is installed; job limits cannot contain it");
+        return false;
+    }
+    true
+}
+
+#[test]
+fn memory_limit_stops_a_2gb_allocation() {
+    if cfg!(target_os = "macos") {
+        eprintln!("skip: macOS does not enforce address-space rlimits");
+        return;
+    }
+    if !contained_python() {
+        return;
+    }
+    let src = "try {\n    x = @python {\n        b = bytearray(2 * 1024 * 1024 * 1024)\n        print(len(b))\n    }\n    println(\"no limit: \" + x)\n} catch e {\n    println(\"caught: \" + str(e))\n}\n";
+    let (o, took) = run_watch(src, &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256")], None, WATCH);
+    assert!(o.stdout.contains("caught: POLYGLOT_E_LIMIT"), "{}", o.all());
+    assert!(o.stdout.contains("memory limit (256 MB)") && o.stdout.contains("KILLER_POLYGLOT_MAX_MEMORY_MB"), "{}", o.all());
+    assert!(took < std::time::Duration::from_secs(60), "took {:?}", took);
+}
+
+#[test]
+fn cpu_limit_stops_a_spinning_block() {
+    if !contained_python() {
+        return;
+    }
+    let src = "try {\n    x = @python {\n        while True:\n            pass\n    }\n} catch e {\n    println(\"caught: \" + str(e))\n}\n";
+    let (o, took) = run_watch(src, &[("KILLER_POLYGLOT_MAX_CPU_S", "2"), ("KILLER_POLYGLOT_TIMEOUT", "90")], None, WATCH);
+    assert!(o.stdout.contains("caught: POLYGLOT_E_LIMIT") && o.stdout.contains("CPU time limit (2 s)"), "{}", o.all());
+    assert!(o.stdout.contains("KILLER_POLYGLOT_MAX_CPU_S"), "{}", o.all());
+    // far below the 90 s timeout: the CPU limit stopped it, not the wall clock
+    assert!(took < std::time::Duration::from_secs(45), "took {:?}", took);
+}
+
+#[test]
+fn normal_blocks_run_under_tight_limits() {
+    if !contained_python() {
+        return;
+    }
+    let src = "a = @python { print(sum(range(1000))) }\nb = @python {\n    import time\n    time.sleep(3)\n    print('slept')\n}\nprintln(a + \" \" + b)\n";
+    // sleeping uses no CPU: a 2 s CPU limit does not stop a 3 s sleep
+    let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2")], None, WATCH);
+    assert_eq!(o.stdout, "499500 slept", "{}", o.all());
+    // 0 = no limit
+    let (o, _) = run_watch("println(@python { print(len(bytearray(64 * 1024 * 1024))) })\n", &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "0"), ("KILLER_POLYGLOT_MAX_CPU_S", "0")], None, WATCH);
+    assert_eq!(o.stdout, "67108864", "{}", o.all());
+}
+
+#[test]
+fn doctor_prints_the_memory_and_cpu_limits() {
+    let o = cli(&["doctor"], &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "300"), ("KILLER_POLYGLOT_MAX_CPU_S", "7")]);
+    assert!(o.stdout.contains("max memory: 300 MB") && o.stdout.contains("max CPU: 7 s"), "{}", o.all());
+}
+
 // --- Item 13: docs name every polyglot variable the code reads ----------------------------------
 
 #[test]
@@ -801,7 +867,7 @@ fn operations_doc_lists_every_polyglot_variable() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ops = std::fs::read_to_string(root.join("docs").join("OPERATIONS.md")).unwrap();
     let src = std::fs::read_to_string(root.join("src").join("polyglot.rs")).unwrap();
-    for name in ["KILLER_POLYGLOT_ALLOW", "KILLER_PROFILE", "KILLER_POLYGLOT_TIMEOUT", "KILLER_POLYGLOT_MAX_OUTPUT", "KILLER_POLYGLOT_ENV_PASS", "KILLER_POLYGLOT_AI", "KILLER_AUDIT_LOG", "KILLER_AUDIT_CODE"] {
+    for name in ["KILLER_POLYGLOT_ALLOW", "KILLER_PROFILE", "KILLER_POLYGLOT_TIMEOUT", "KILLER_POLYGLOT_MAX_OUTPUT", "KILLER_POLYGLOT_ENV_PASS", "KILLER_POLYGLOT_AI", "KILLER_AUDIT_LOG", "KILLER_AUDIT_CODE", "KILLER_POLYGLOT_MAX_MEMORY_MB", "KILLER_POLYGLOT_MAX_CPU_S"] {
         assert!(src.contains(&format!("\"{}\"", name)), "{name} is documented but not read in src/polyglot.rs");
         assert!(ops.contains(&format!("`{}`", name)), "{name} is read in src/polyglot.rs but not documented in OPERATIONS.md");
     }

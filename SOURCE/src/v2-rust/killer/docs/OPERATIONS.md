@@ -54,6 +54,8 @@ Read once from the environment at first use; a script's `env_set` cannot change 
 | `KILLER_PROFILE` | unset | `strict`, `prod` or `production`: polyglot blocks are denied unless `KILLER_POLYGLOT_ALLOW` lists the language |
 | `KILLER_POLYGLOT_TIMEOUT` | 60 (s) | wall-clock limit of a block's run step; compile steps (javac, rustc, gcc) get twice this. Fractions allowed; `0` = no limit. On expiry the process tree is killed and the error is `POLYGLOT_E_TIMEOUT` |
 | `KILLER_POLYGLOT_MAX_OUTPUT` | 8388608 (bytes) | cap on stdout + stderr of one step; above it the process tree is killed (`POLYGLOT_E_OUTPUT_LIMIT`) |
+| `KILLER_POLYGLOT_MAX_MEMORY_MB` | 1024 | memory limit of each step, `0` = no limit. Windows: committed memory per process and for the whole process tree (Job Object); Linux: `RLIMIT_DATA` per process (private writable memory, so the address-space reservations of node, Java and Go do not count); other Unix: `RLIMIT_AS` (macOS does not enforce it). An allocation over the limit fails inside the block; the error is `POLYGLOT_E_LIMIT ... memory limit` (Windows: reported by the job; Unix: recognised from the runtime's out-of-memory message on stderr) |
+| `KILLER_POLYGLOT_MAX_CPU_S` | the run timeout | CPU time limit of a run step in seconds (compile steps twice this), `0` = no limit. Windows: user-mode CPU of the whole process tree together (Job Object); Unix: `RLIMIT_CPU` per process (`SIGXCPU`, then `SIGKILL` one second later). The error is `POLYGLOT_E_LIMIT ... CPU time limit` |
 | `KILLER_POLYGLOT_ENV_PASS` | unset | comma list of extra environment variables passed to blocks. Otherwise a block only gets `PATH`, `SYSTEMROOT`, `SystemDrive`, `TEMP`, `TMP`, `TMPDIR`, `HOME`, `USERPROFILE`, `LANG`, `LC_ALL`, `TZ`, `RUSTUP_HOME`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, the OS basics (Windows: `WINDIR`, `COMSPEC`, `PATHEXT`, `ProgramFiles*`, `ProgramData`, `APPDATA`, `LOCALAPPDATA`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `OS`, `USERNAME`; Unix: `USER`, `LOGNAME`), plus `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`, `KILLER_CWD` and `KILLER_ARGS` / `KILLER_ARGS_FILE` |
 | `KILLER_POLYGLOT_AI` | off | send a failing block's code and stderr to the AI assist layer (also needs the LLM and network capabilities); the suggestion goes to `nova_assist_log()` |
 | `KILLER_POLYGLOT_<LANG>` | PATH search, absolute only | absolute path of the runtime for one language (`KILLER_POLYGLOT_PYTHON`, `KILLER_POLYGLOT_JAVA`, `KILLER_POLYGLOT_JAVAC`, `KILLER_POLYGLOT_CPP`, ...); a relative path is an error. Short forms `KILLER_PYTHON`, `KILLER_NODE`, `KILLER_BASH`, `KILLER_SH`, `KILLER_RUBY`, `KILLER_PERL`, `KILLER_PHP`, `KILLER_LUA` |
@@ -69,8 +71,8 @@ directory (`%LOCALAPPDATA%\Microsoft\WindowsApps\python3.exe`) only when no regu
 alias starts its children outside the block's Job Object, so a timeout cannot kill them: both commands then print
 `warning: python is a Windows Store app alias (...)` (`"app_alias":true` in `--json`), and `POLYGLOT_E_TIMEOUT` /
 `POLYGLOT_E_OUTPUT_LIMIT` say the block's process was killed but child processes may still be running. Fix: install
-a regular `python.exe` (python.org installer) or set `KILLER_POLYGLOT_PYTHON` to one. Memory limits are not built: on Unix wrap the process
-(`sh -c 'ulimit -v 1048576; exec killer run app.killer'`); on Windows there is no equivalent without a new dependency.
+a regular `python.exe` (python.org installer) or set `KILLER_POLYGLOT_PYTHON` to one. The same applies to the memory
+and CPU limits: the alias's real interpreter runs outside the Job Object, so they do not hold it.
 
 ### Resource limits
 

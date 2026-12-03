@@ -4,6 +4,13 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Polyglot blocks
+- Memory and CPU limits for `@lang { }` blocks, without new dependencies: `KILLER_POLYGLOT_MAX_MEMORY_MB` (default
+  1024) and `KILLER_POLYGLOT_MAX_CPU_S` (default: the run timeout), `0` = no limit. Windows sets them on the block's
+  Job Object (committed memory per process and per job, per-job user CPU time); Unix uses `setrlimit` before `exec`
+  (`RLIMIT_DATA` on Linux, `RLIMIT_AS` elsewhere, `RLIMIT_CPU`). A block over a limit fails with the new
+  `POLYGLOT_E_LIMIT`, which names the memory or the CPU limit. `killer doctor` prints both.
+
 ### Robustness
 - A Rust panic caused by a script no longer ends the process. The release profile unwinds (`panic = "unwind"`,
   was `"abort"`) and the VM boundaries catch the panic (`src/panic_guard.rs`): it becomes the runtime error

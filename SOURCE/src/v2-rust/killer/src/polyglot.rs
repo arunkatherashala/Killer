@@ -16,6 +16,7 @@
 //!   * a wall-clock timeout and an output cap; when either is hit the process tree is killed, and
 //!     the error says whether that was proven (a Windows Store app alias runtime cannot be
 //!     contained, so a regular interpreter on PATH is preferred over one);
+//!   * memory and CPU limits ([`Limits`]: the Job Object on Windows, `setrlimit` on Unix);
 //!   * errors with stable `POLYGLOT_E_*` codes that carry the exit code.
 //!
 //! This is hygiene, not a sandbox: the child runs with the OS account's full permissions.
@@ -152,6 +153,17 @@ pub enum PolyglotError {
     OutputTooLarge { lang: String, limit: usize, tree_killed: bool, app_alias: bool },
     PolicyDenied { lang: String, reason: String },
     Spawn { lang: String, detail: String },
+    /// The block hit `KILLER_POLYGLOT_MAX_MEMORY_MB` or `KILLER_POLYGLOT_MAX_CPU_S`.
+    Limit { lang: String, resource: Resource, stderr: String },
+}
+
+/// A resource limit a block can hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Resource {
+    /// Megabytes of memory.
+    Memory(u64),
+    /// Seconds of CPU time.
+    Cpu(f64),
 }
 
 /// Longest stderr / stdout excerpt carried in an error message.
@@ -181,6 +193,7 @@ impl PolyglotError {
             PolyglotError::OutputTooLarge { .. } => "POLYGLOT_E_OUTPUT_LIMIT",
             PolyglotError::PolicyDenied { .. } => "POLYGLOT_E_POLICY_DENIED",
             PolyglotError::Spawn { .. } => "POLYGLOT_E_SPAWN",
+            PolyglotError::Limit { .. } => "POLYGLOT_E_LIMIT",
         }
     }
 }
@@ -228,6 +241,16 @@ impl std::fmt::Display for PolyglotError {
             PolyglotError::OutputTooLarge { lang, limit, tree_killed, app_alias } => write!(f, "{code}: @{lang} output limit exceeded ({limit} bytes){} (raise KILLER_POLYGLOT_MAX_OUTPUT)", killed_text(lang, *tree_killed, *app_alias)),
             PolyglotError::PolicyDenied { lang, reason } => write!(f, "{code}: @{lang} is not allowed: {reason}"),
             PolyglotError::Spawn { lang, detail } => write!(f, "{code}: could not start @{lang}: {detail}"),
+            PolyglotError::Limit { lang, resource, stderr } => {
+                match resource {
+                    Resource::Memory(mb) => write!(f, "{code}: @{lang} exceeded its memory limit ({mb} MB) (raise KILLER_POLYGLOT_MAX_MEMORY_MB; 0 = no limit)")?,
+                    Resource::Cpu(s) => write!(f, "{code}: @{lang} exceeded its CPU time limit ({s} s) (raise KILLER_POLYGLOT_MAX_CPU_S; 0 = no limit)")?,
+                }
+                if !stderr.trim().is_empty() {
+                    write!(f, ":\n{}", snippet(stderr, SNIPPET_BYTES))?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -264,10 +287,41 @@ pub struct Settings {
     pub audit_log: Option<PathBuf>,
     /// `KILLER_AUDIT_CODE=1`: include the block source in audit lines and the assist disk log.
     pub audit_code: bool,
+    /// `KILLER_POLYGLOT_MAX_MEMORY_MB` (`None` = no limit).
+    pub max_memory_mb: Option<u64>,
+    /// `KILLER_POLYGLOT_MAX_CPU_S` (`None` = no limit); defaults to the run timeout.
+    pub max_cpu: Option<Duration>,
 }
 
 pub const DEFAULT_TIMEOUT_S: u64 = 60;
 pub const DEFAULT_MAX_OUTPUT: usize = 8 * 1024 * 1024;
+pub const DEFAULT_MAX_MEMORY_MB: u64 = 1024;
+
+/// Memory and CPU limits of one step (`None` = no limit).
+///
+/// Windows: the step's Job Object gets `JOB_OBJECT_LIMIT_PROCESS_MEMORY` and
+/// `JOB_OBJECT_LIMIT_JOB_MEMORY` (committed memory, per process and for the whole tree) and a
+/// per-job user-mode CPU time limit (all processes of the tree together). Unix: `setrlimit` in the
+/// child before `exec`: `RLIMIT_DATA` on Linux (private writable memory: it does not count the
+/// large address-space reservations of V8, the JVM or Go, which `RLIMIT_AS` would), `RLIMIT_AS`
+/// elsewhere (macOS does not enforce it), and `RLIMIT_CPU` (per process: each child of the block
+/// gets its own budget).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Limits {
+    pub memory_mb: Option<u64>,
+    pub cpu: Option<Duration>,
+}
+
+impl Limits {
+    pub fn memory_bytes(&self) -> Option<u64> {
+        self.memory_mb.map(|mb| mb.saturating_mul(1024 * 1024))
+    }
+
+    /// Whole seconds for `RLIMIT_CPU` (at least 1).
+    pub fn cpu_secs(&self) -> Option<u64> {
+        self.cpu.map(|d| (d.as_secs_f64().ceil() as u64).max(1))
+    }
+}
 
 fn truthy(v: &Option<String>) -> bool {
     matches!(v.as_deref().map(|s| s.trim().to_lowercase()).as_deref(), Some("1") | Some("true") | Some("yes") | Some("on"))
@@ -295,7 +349,19 @@ impl Settings {
         };
         let max_output = get("KILLER_POLYGLOT_MAX_OUTPUT").and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(DEFAULT_MAX_OUTPUT);
         let env_pass = get("KILLER_POLYGLOT_ENV_PASS").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+        let max_memory_mb = match get("KILLER_POLYGLOT_MAX_MEMORY_MB").and_then(|v| v.trim().parse::<u64>().ok()) {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(DEFAULT_MAX_MEMORY_MB),
+        };
+        let max_cpu = match get("KILLER_POLYGLOT_MAX_CPU_S").and_then(|v| v.trim().parse::<f64>().ok()) {
+            Some(s) if s == 0.0 => None,
+            Some(s) if s > 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
+            _ => timeout,
+        };
         Settings {
+            max_memory_mb,
+            max_cpu,
             strict,
             allow,
             timeout,
@@ -309,6 +375,16 @@ impl Settings {
 
     fn compile_timeout(&self) -> Option<Duration> {
         self.timeout.map(|t| t * 2)
+    }
+
+    /// Limits of a run step.
+    pub fn run_limits(&self) -> Limits {
+        Limits { memory_mb: self.max_memory_mb, cpu: self.max_cpu }
+    }
+
+    /// Limits of a compile step: twice the CPU time, like the timeout.
+    pub fn compile_limits(&self) -> Limits {
+        Limits { memory_mb: self.max_memory_mb, cpu: self.max_cpu.map(|c| c * 2) }
     }
 }
 
@@ -375,7 +451,7 @@ fn probe(path: &Path, args: &[&str]) -> Option<String> {
     cmd.args(args);
     scrub_env(&mut cmd, settings());
     cmd.current_dir(std::env::temp_dir());
-    let c = run_limited(&mut cmd, Some(Duration::from_secs(30)), 64 * 1024, false).ok()?;
+    let c = run_limited(&mut cmd, Some(Duration::from_secs(30)), 64 * 1024, false, Limits::default()).ok()?;
     if c.code != Some(0) {
         return None;
     }
@@ -564,6 +640,8 @@ struct Captured {
     code: Option<i32>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    /// A memory or CPU limit ended the step.
+    limit: Option<Resource>,
 }
 
 /// `bool` in `Timeout` / `Overflow`: the whole process tree was killed (see [`kill_tree`]).
@@ -621,52 +699,182 @@ mod job {
         peak_job_memory_used: usize,
     }
 
+    /// JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    #[repr(C)]
+    #[derive(Default)]
+    struct Accounting {
+        total_user_time: i64,
+        total_kernel_time: i64,
+        this_period_total_user_time: i64,
+        this_period_total_kernel_time: i64,
+        total_page_fault_count: u32,
+        total_processes: u32,
+        active_processes: u32,
+        total_terminated_processes: u32,
+    }
+
+    /// JOBOBJECT_ASSOCIATE_COMPLETION_PORT
+    #[repr(C)]
+    struct AssociatePort {
+        completion_key: *mut c_void,
+        completion_port: Handle,
+    }
+
+    const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: i32 = 1;
+    const JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION: i32 = 7;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const JOB_OBJECT_LIMIT_JOB_TIME: u32 = 0x4;
+    const JOB_OBJECT_LIMIT_PROCESS_MEMORY: u32 = 0x100;
+    const JOB_OBJECT_LIMIT_JOB_MEMORY: u32 = 0x200;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    const JOB_OBJECT_MSG_END_OF_JOB_TIME: u32 = 1;
+    const JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT: u32 = 9;
+    const JOB_OBJECT_MSG_JOB_MEMORY_LIMIT: u32 = 10;
+    /// What the job's processes exit with when the per-job CPU time runs out.
+    pub const ERROR_NOT_ENOUGH_QUOTA: i32 = 1816;
 
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
         fn SetInformationJobObject(job: Handle, class: i32, info: *const c_void, len: u32) -> i32;
+        fn QueryInformationJobObject(job: Handle, class: i32, info: *mut c_void, len: u32, ret_len: *mut u32) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
         fn CloseHandle(h: Handle) -> i32;
+        fn CreateIoCompletionPort(file: Handle, existing: Handle, key: usize, threads: u32) -> Handle;
+        fn GetQueuedCompletionStatus(port: Handle, bytes: *mut u32, key: *mut usize, overlapped: *mut *mut c_void, millis: u32) -> i32;
     }
 
-    pub struct Job(Handle);
+    pub struct Job {
+        h: Handle,
+        /// Completion port that receives the job's limit messages (null when none could be made).
+        port: Handle,
+        limits: super::Limits,
+    }
 
-    fn set_flags(h: Handle, flags: u32) -> bool {
+    fn set_info(h: Handle, flags: u32, l: &super::Limits) -> bool {
         let mut info = ExtendedLimit::default();
         info.basic.limit_flags = flags;
+        if let Some(b) = l.memory_bytes() {
+            info.basic.limit_flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
+            let b = usize::try_from(b).unwrap_or(usize::MAX);
+            info.process_memory_limit = b;
+            info.job_memory_limit = b;
+        }
+        if let Some(c) = l.cpu {
+            info.basic.limit_flags |= JOB_OBJECT_LIMIT_JOB_TIME;
+            // 100 ns units; Windows adds the time the job has used so far, so setting it again
+            // gives the job a fresh budget (the persistent worker does that per block)
+            info.basic.per_job_user_time_limit = i64::try_from(c.as_nanos() / 100).unwrap_or(i64::MAX);
+        }
         // SAFETY: `h` is a job handle this module owns; `info` is a live, correctly laid out
         // JOBOBJECT_EXTENDED_LIMIT_INFORMATION and the length passed is its size.
         unsafe { SetInformationJobObject(h, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &info as *const ExtendedLimit as *const c_void, std::mem::size_of::<ExtendedLimit>() as u32) != 0 }
     }
 
     impl Job {
-        /// A new job holding `child`, or `None` when Windows refuses (the caller then falls back
-        /// to `taskkill /T`). A process the child starts before it is assigned (a few
-        /// microseconds after spawn) is not in the job.
-        pub fn for_child(child: &std::process::Child) -> Option<Job> {
+        /// A new job holding `child`, with `limits`, or `None` when Windows refuses (the caller
+        /// then falls back to `taskkill /T`, and the limits are not enforced). A process the child
+        /// starts before it is assigned (a few microseconds after spawn) is not in the job, and the
+        /// child runs without limits for those microseconds.
+        pub fn for_child(child: &std::process::Child, limits: super::Limits) -> Option<Job> {
             // SAFETY: null attributes and name are allowed; the returned handle is checked.
             let h = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if h.is_null() {
                 return None;
             }
-            let job = Job(h);
+            let mut job = Job { h, port: std::ptr::null_mut(), limits };
+            if limits.memory_mb.is_some() || limits.cpu.is_some() {
+                // INVALID_HANDLE_VALUE (-1) with no existing port: a new port not tied to a file
+                // SAFETY: plain call; the returned handle is checked and owned by `job` (closed in drop).
+                let port = unsafe { CreateIoCompletionPort(-1isize as Handle, std::ptr::null_mut(), 0, 1) };
+                if !port.is_null() {
+                    job.port = port;
+                    let assoc = AssociatePort { completion_key: std::ptr::null_mut(), completion_port: port };
+                    // SAFETY: `job.h` is the job created above; `assoc` is a live, correctly laid out
+                    // JOBOBJECT_ASSOCIATE_COMPLETION_PORT and the length passed is its size.
+                    let ok = unsafe { SetInformationJobObject(job.h, JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION, &assoc as *const AssociatePort as *const c_void, std::mem::size_of::<AssociatePort>() as u32) } != 0;
+                    if !ok {
+                        // SAFETY: `port` was created above and is closed once; `job.port` is cleared.
+                        unsafe { CloseHandle(port) };
+                        job.port = std::ptr::null_mut();
+                    }
+                }
+            }
             // SAFETY: `child.as_raw_handle()` is the child's process handle, valid while `child`
-            // lives (it is borrowed for this call); `job.0` is the handle created above.
-            if !set_flags(job.0, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) || unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as Handle) } == 0 {
-                return None; // dropping `job` closes the handle; the child is not in it
+            // lives (it is borrowed for this call); `job.h` is the handle created above.
+            if !set_info(job.h, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, &limits) || unsafe { AssignProcessToJobObject(job.h, child.as_raw_handle() as Handle) } == 0 {
+                return None; // dropping `job` closes the handles; the child is not in it
             }
             Some(job)
         }
 
+        /// Give the job a fresh CPU time budget (the limits again: Windows counts the time used
+        /// so far on top of a newly set per-job limit).
+        #[allow(dead_code)] // the persistent worker (next change) uses it
+        pub fn renew(&self) -> bool {
+            set_info(self.h, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, &self.limits)
+        }
+
+        /// Total user-mode CPU time of every process that ran in the job, in 100 ns units.
+        fn user_time(&self) -> Option<i64> {
+            let mut a = Accounting::default();
+            // SAFETY: `self.h` is a valid job handle; `a` is a live, correctly laid out
+            // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION and the length passed is its size.
+            let ok = unsafe { QueryInformationJobObject(self.h, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &mut a as *mut Accounting as *mut c_void, std::mem::size_of::<Accounting>() as u32, std::ptr::null_mut()) } != 0;
+            ok.then_some(a.total_user_time)
+        }
+
+        /// Did a process of the job hit a limit? Memory: Windows posts a message on the job's
+        /// completion port when an allocation would pass a memory limit (the allocation fails).
+        /// CPU: the job's processes were killed with `ERROR_NOT_ENOUGH_QUOTA` (`exit_code`), or the
+        /// job's user time reached the limit. `cpu_base` is the user time before this step (the
+        /// worker's earlier blocks).
+        pub fn hit(&self, exit_code: Option<i32>, cpu_base: i64) -> Option<super::Resource> {
+            let mut mem = false;
+            let mut cpu = false;
+            if !self.port.is_null() {
+                loop {
+                    let (mut msg, mut key, mut ov) = (0u32, 0usize, std::ptr::null_mut::<c_void>());
+                    // SAFETY: `self.port` is a valid completion port owned by `self`; the three
+                    // out pointers are live locals; a zero timeout only drains queued messages.
+                    if unsafe { GetQueuedCompletionStatus(self.port, &mut msg, &mut key, &mut ov, 0) } == 0 {
+                        break;
+                    }
+                    match msg {
+                        JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT | JOB_OBJECT_MSG_JOB_MEMORY_LIMIT => mem = true,
+                        JOB_OBJECT_MSG_END_OF_JOB_TIME => cpu = true,
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(c) = self.limits.cpu {
+                let limit = i64::try_from(c.as_nanos() / 100).unwrap_or(i64::MAX);
+                let used = self.user_time().map_or(0, |t| t - cpu_base);
+                if exit_code == Some(ERROR_NOT_ENOUGH_QUOTA) || used >= limit {
+                    cpu = true;
+                }
+            }
+            if mem {
+                self.limits.memory_mb.map(super::Resource::Memory)
+            } else if cpu {
+                self.limits.cpu.map(|c| super::Resource::Cpu(c.as_secs_f64()))
+            } else {
+                None
+            }
+        }
+
+        /// The job's user time so far (100 ns units), the base for [`Job::hit`].
+        #[allow(dead_code)] // the persistent worker (next change) uses it
+        pub fn cpu_used(&self) -> i64 {
+            self.user_time().unwrap_or(0)
+        }
+
         /// Kill every process in the job. `true` when Windows reports success.
         pub fn terminate(&self) -> bool {
-            // SAFETY: `self.0` is a valid job handle owned by `self`.
-            unsafe { TerminateJobObject(self.0, 1) != 0 }
+            // SAFETY: `self.h` is a valid job handle owned by `self`.
+            unsafe { TerminateJobObject(self.h, 1) != 0 }
         }
 
         /// Is process `pid` in this job? A process that no longer exists counts as held (it
@@ -679,27 +887,32 @@ mod job {
                 return unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
             }
             let mut inside: i32 = 0;
-            // SAFETY: `h` is a valid process handle with query rights, `self.0` a valid job
+            // SAFETY: `h` is a valid process handle with query rights, `self.h` a valid job
             // handle and `inside` a live BOOL.
-            let ok = unsafe { IsProcessInJob(h, self.0, &mut inside) } != 0;
+            let ok = unsafe { IsProcessInJob(h, self.h, &mut inside) } != 0;
             // SAFETY: `h` was opened above and is closed once.
             unsafe { CloseHandle(h) };
             ok && inside != 0
         }
 
         /// Close the job without killing what is still running in it (the normal end of a block:
-        /// background processes it started behave as on Unix, where they also survive).
+        /// background processes it started behave as on Unix, where they also survive, and keep
+        /// the memory and CPU limits).
         pub fn release(self) {
-            set_flags(self.0, 0);
-            // `drop` closes the handle
+            set_info(self.h, 0, &self.limits);
+            // `drop` closes the handles
         }
     }
 
     impl Drop for Job {
         fn drop(&mut self) {
-            // SAFETY: `self.0` is a valid handle owned by `self` and closed exactly once, here.
+            // SAFETY: `self.h` (and `self.port` when not null) are valid handles owned by `self`
+            // and closed exactly once, here.
             unsafe {
-                CloseHandle(self.0);
+                CloseHandle(self.h);
+                if !self.port.is_null() {
+                    CloseHandle(self.port);
+                }
             }
         }
     }
@@ -837,7 +1050,7 @@ mod job {
     pub struct Job;
 
     impl Job {
-        pub fn for_child(_child: &std::process::Child) -> Option<Job> {
+        pub fn for_child(_child: &std::process::Child, _limits: super::Limits) -> Option<Job> {
             None
         }
 
@@ -935,19 +1148,102 @@ fn pump<R: Read + Send + 'static>(mut r: R, total: Arc<AtomicUsize>, cap: usize,
     })
 }
 
+/// Unix: set the memory and CPU rlimits in the child, between `fork` and `exec`. A limit above the
+/// current hard limit is lowered to it (raising a hard limit needs privileges).
+#[cfg(unix)]
+#[allow(unsafe_code)] // pre_exec, getrlimit / setrlimit
+fn apply_rlimits(cmd: &mut Command, limits: Limits) {
+    use std::os::unix::process::CommandExt;
+    let mem = limits.memory_bytes();
+    let cpu = limits.cpu_secs();
+    if mem.is_none() && cpu.is_none() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    let mem_resource = libc::RLIMIT_DATA;
+    #[cfg(not(target_os = "linux"))]
+    let mem_resource = libc::RLIMIT_AS;
+    let pre = move || -> std::io::Result<()> {
+        // soft, hard
+        let mut set = |resource, soft: u64, hard: u64| -> std::io::Result<()> {
+            let mut cur = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: `cur` is a live rlimit; getrlimit is async-signal-safe.
+            if unsafe { libc::getrlimit(resource, &mut cur) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let cap = |v: u64| -> libc::rlim_t {
+                let v = v as libc::rlim_t;
+                if cur.rlim_max != libc::RLIM_INFINITY && v > cur.rlim_max { cur.rlim_max } else { v }
+            };
+            let new = libc::rlimit { rlim_cur: cap(soft), rlim_max: cap(hard) };
+            // SAFETY: `new` is a live rlimit; setrlimit is async-signal-safe.
+            if unsafe { libc::setrlimit(resource, &new) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        if let Some(b) = mem {
+            set(mem_resource, b, b)?;
+        }
+        if let Some(c) = cpu {
+            // SIGXCPU at the soft limit, SIGKILL one second later if it is ignored
+            set(libc::RLIMIT_CPU, c, c.saturating_add(1))?;
+        }
+        Ok(())
+    };
+    // SAFETY: the closure runs in the forked child before `exec`; it only calls getrlimit and
+    // setrlimit (async-signal-safe), allocates nothing and touches no lock.
+    unsafe {
+        cmd.pre_exec(pre);
+    }
+}
+
+/// Words a runtime prints when an allocation failed (Python, C, C++, Rust, Java, Node, Ruby, Go).
+/// Unix cannot tell from outside that `RLIMIT_DATA` / `RLIMIT_AS` stopped the block, so a non-zero
+/// exit with one of these on stderr, while a memory limit is set, counts as hitting it.
+pub fn looks_out_of_memory(stderr: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "MemoryError", "Cannot allocate memory", "out of memory", "Out of memory", "bad_alloc", "memory allocation of", "OutOfMemoryError", "failed to allocate", "NoMemoryError",
+        "failed to reserve", "cannot allocate",
+    ];
+    MARKERS.iter().any(|m| stderr.contains(m))
+}
+
+/// Which limit (if any) ended a step that exited with `status` (Unix: `SIGXCPU` is the CPU limit;
+/// a memory limit is recognised from stderr, see [`looks_out_of_memory`]).
+#[cfg(unix)]
+fn unix_limit_hit(status: Option<std::process::ExitStatus>, stderr: &[u8], limits: Limits) -> Option<Resource> {
+    use std::os::unix::process::ExitStatusExt;
+    let st = status?;
+    if st.success() {
+        return None;
+    }
+    if let (Some(c), Some(sig)) = (limits.cpu, st.signal()) {
+        if sig == libc::SIGXCPU {
+            return Some(Resource::Cpu(c.as_secs_f64()));
+        }
+    }
+    match limits.memory_mb {
+        Some(mb) if looks_out_of_memory(&String::from_utf8_lossy(stderr)) => Some(Resource::Memory(mb)),
+        _ => None,
+    }
+}
+
 /// Run `cmd` with stdin closed and both pipes drained concurrently. Kills the process tree when
 /// `timeout` passes or stdout + stderr exceed `cap` bytes. `echo` prints stdout lines as they come.
-fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: bool) -> Result<Captured, LimitFail> {
+/// `limits` caps memory and CPU time (see [`Limits`]); `Captured::limit` says which one ended it.
+fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: bool, limits: Limits) -> Result<Captured, LimitFail> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        apply_rlimits(cmd, limits);
     }
     let app_alias = crate::tool_path::is_app_alias(Path::new(cmd.get_program()));
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(LimitFail::Spawn)?;
-    let job = job::Job::for_child(&child);
+    let job = job::Job::for_child(&child, limits);
     let total = Arc::new(AtomicUsize::new(0));
     let over = Arc::new(AtomicBool::new(false));
     let (out_pipe, err_pipe) = match (child.stdout.take(), child.stderr.take()) {
@@ -993,10 +1289,17 @@ fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: b
     if over.load(Ordering::SeqCst) {
         return Err(LimitFail::Overflow(cap, kill_tree(&mut child, job.as_ref(), app_alias)));
     }
+    let code = status.and_then(|s| s.code());
+    #[cfg(windows)]
+    let limit = if code == Some(0) { None } else { job.as_ref().and_then(|j| j.hit(code, 0)) };
+    #[cfg(unix)]
+    let limit = unix_limit_hit(status, &stderr, limits);
+    #[cfg(not(any(windows, unix)))]
+    let limit = None;
     if let Some(j) = job {
         j.release();
     }
-    Ok(Captured { code: status.and_then(|s| s.code()), stdout, stderr })
+    Ok(Captured { code, stdout, stderr, limit })
 }
 
 // --- Execution ---------------------------------------------------------------------------------
@@ -1023,7 +1326,7 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn step(&self, mut cmd: Command, stage: &'static str, timeout: Option<Duration>) -> Result<Captured, PolyglotError> {
+    fn step(&self, mut cmd: Command, stage: &'static str, timeout: Option<Duration>, limits: Limits) -> Result<Captured, PolyglotError> {
         scrub_env(&mut cmd, self.s);
         if let Ok(cwd) = std::env::current_dir() {
             cmd.env("KILLER_CWD", cwd);
@@ -1034,7 +1337,8 @@ impl Ctx<'_> {
         cmd.current_dir(&self.wd.0);
         let lang = self.rt.name.to_string();
         let echo = self.echo && stage.is_empty();
-        match run_limited(&mut cmd, timeout, self.s.max_output, echo) {
+        match run_limited(&mut cmd, timeout, self.s.max_output, echo, limits) {
+            Ok(Captured { limit: Some(resource), stderr, .. }) => Err(PolyglotError::Limit { lang, resource, stderr: String::from_utf8_lossy(&stderr).into_owned() }),
             Ok(c) => Ok(c),
             Err(LimitFail::Spawn(e)) => Err(PolyglotError::Spawn { lang, detail: e.to_string() }),
             Err(LimitFail::Timeout(t, k)) => Err(PolyglotError::Timeout { lang, secs: t.as_secs_f64(), tree_killed: k.tree, app_alias: k.app_alias }),
@@ -1043,7 +1347,7 @@ impl Ctx<'_> {
     }
 
     fn compile(&self, cmd: Command) -> Result<(), PolyglotError> {
-        let c = self.step(cmd, "compile", self.s.compile_timeout())?;
+        let c = self.step(cmd, "compile", self.s.compile_timeout(), self.s.compile_limits())?;
         if c.code == Some(0) {
             return Ok(());
         }
@@ -1157,7 +1461,7 @@ fn execute(rt: &'static LangRuntime, code: &str, args: Option<&BlockArgs>, echo:
             Command::new(out)
         }
     };
-    let c = ctx.step(run_cmd, "", s.timeout)?;
+    let c = ctx.step(run_cmd, "", s.timeout, s.run_limits())?;
     Ok(RunOutput {
         stdout: String::from_utf8_lossy(&c.stdout).trim_end().to_string(),
         stderr: String::from_utf8_lossy(&c.stderr).into_owned(),
@@ -1453,10 +1757,12 @@ fn policy_summary(s: &Settings) -> String {
         Allow::Unset => "allow all, warn once (default)".to_string(),
     };
     format!(
-        "policy: {}\ntimeout: {}\nmax output: {} bytes\nenv pass-through: {}\nAI assist: {}\naudit log: {}\n",
+        "policy: {}\ntimeout: {}\nmax output: {} bytes\nmax memory: {}\nmax CPU: {}\nenv pass-through: {}\nAI assist: {}\naudit log: {}\n",
         policy,
         s.timeout.map_or("none".to_string(), |t| format!("{} s run, {} s compile", t.as_secs_f64(), t.as_secs_f64() * 2.0)),
         s.max_output,
+        s.max_memory_mb.map_or("none".to_string(), |m| format!("{} MB", m)),
+        s.max_cpu.map_or("none".to_string(), |c| format!("{} s run, {} s compile", c.as_secs_f64(), c.as_secs_f64() * 2.0)),
         if s.env_pass.is_empty() { "-".to_string() } else { s.env_pass.join(",") },
         if s.ai { "on (KILLER_POLYGLOT_AI)" } else { "off" },
         s.audit_log.as_ref().map_or("-".to_string(), |p| p.display().to_string())
@@ -1724,6 +2030,59 @@ mod tests {
     }
 
     #[test]
+    fn settings_parse_memory_and_cpu_limits() {
+        let s = settings_with(&[]);
+        assert_eq!(s.max_memory_mb, Some(DEFAULT_MAX_MEMORY_MB));
+        assert_eq!(s.max_cpu, s.timeout, "the CPU limit defaults to the run timeout");
+        let s = settings_with(&[("KILLER_POLYGLOT_TIMEOUT", "5")]);
+        assert_eq!(s.max_cpu, Some(Duration::from_secs(5)));
+        let s = settings_with(&[("KILLER_POLYGLOT_TIMEOUT", "0")]);
+        assert_eq!(s.max_cpu, None);
+        let s = settings_with(&[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2.5")]);
+        assert_eq!(s.run_limits(), Limits { memory_mb: Some(256), cpu: Some(Duration::from_millis(2500)) });
+        assert_eq!(s.compile_limits().cpu, Some(Duration::from_secs(5)));
+        assert_eq!(s.run_limits().memory_bytes(), Some(256 * 1024 * 1024));
+        assert_eq!(s.run_limits().cpu_secs(), Some(3));
+        let s = settings_with(&[("KILLER_POLYGLOT_MAX_MEMORY_MB", "0"), ("KILLER_POLYGLOT_MAX_CPU_S", "0")]);
+        assert_eq!(s.run_limits(), Limits::default());
+        // garbage falls back to the defaults
+        let s = settings_with(&[("KILLER_POLYGLOT_MAX_MEMORY_MB", "lots"), ("KILLER_POLYGLOT_MAX_CPU_S", "-1")]);
+        assert_eq!((s.max_memory_mb, s.max_cpu), (Some(DEFAULT_MAX_MEMORY_MB), s.timeout));
+    }
+
+    #[test]
+    fn limit_errors_name_the_resource_and_the_variable() {
+        let m = PolyglotError::Limit { lang: "python".into(), resource: Resource::Memory(256), stderr: "MemoryError".into() };
+        assert_eq!(m.code(), "POLYGLOT_E_LIMIT");
+        assert!(m.to_string().starts_with("POLYGLOT_E_LIMIT: @python exceeded its memory limit (256 MB) (raise KILLER_POLYGLOT_MAX_MEMORY_MB; 0 = no limit):\nMemoryError"), "{m}");
+        let c = PolyglotError::Limit { lang: "bash".into(), resource: Resource::Cpu(2.0), stderr: String::new() }.to_string();
+        assert_eq!(c, "POLYGLOT_E_LIMIT: @bash exceeded its CPU time limit (2 s) (raise KILLER_POLYGLOT_MAX_CPU_S; 0 = no limit)");
+        assert!(!ai_assist_allowed(true, &PolyglotError::Limit { lang: "python".into(), resource: Resource::Cpu(1.0), stderr: String::new() }));
+    }
+
+    #[test]
+    fn out_of_memory_messages_are_recognised() {
+        assert!(looks_out_of_memory("Traceback (most recent call last):\n  File \"x\", line 1\nMemoryError"));
+        assert!(looks_out_of_memory("terminate called after throwing an instance of 'std::bad_alloc'"));
+        assert!(looks_out_of_memory("memory allocation of 1073741824 bytes failed"));
+        assert!(looks_out_of_memory("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"));
+        assert!(!looks_out_of_memory("NameError: name 'x' is not defined"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_cpu_limit_is_sigxcpu() {
+        use std::os::unix::process::ExitStatusExt;
+        let l = Limits { memory_mb: Some(64), cpu: Some(Duration::from_secs(2)) };
+        let xcpu = std::process::ExitStatus::from_raw(libc::SIGXCPU);
+        assert_eq!(unix_limit_hit(Some(xcpu), b"", l), Some(Resource::Cpu(2.0)));
+        let fail = std::process::ExitStatus::from_raw(1 << 8);
+        assert_eq!(unix_limit_hit(Some(fail), b"MemoryError", l), Some(Resource::Memory(64)));
+        assert_eq!(unix_limit_hit(Some(fail), b"MemoryError", Limits::default()), None);
+        assert_eq!(unix_limit_hit(Some(std::process::ExitStatus::from_raw(0)), b"MemoryError", l), None);
+    }
+
+    #[test]
     fn override_variable_names() {
         assert_eq!(override_vars("python"), vec!["KILLER_POLYGLOT_PYTHON".to_string(), "KILLER_PYTHON".to_string()]);
         assert_eq!(override_vars("cpp"), vec!["KILLER_POLYGLOT_CPP".to_string()]);
@@ -1770,7 +2129,7 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         let mut c = Command::new(&me);
         c.arg("--list");
-        match run_limited(&mut c, Some(Duration::from_secs(60)), 64, false) {
+        match run_limited(&mut c, Some(Duration::from_secs(60)), 64, false, Limits::default()) {
             Err(LimitFail::Overflow(64, _)) => {}
             other => panic!("expected overflow, got {}", match other { Ok(_) => "ok", Err(LimitFail::Timeout(..)) => "timeout", Err(LimitFail::Spawn(_)) => "spawn", _ => "?" }),
         }

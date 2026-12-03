@@ -2421,7 +2421,11 @@ d = json_parse(@python { import json; print(json.dumps({"a": 1})) })
 * **Limits:** 60 s per run step (twice that for compile steps) and 8 MiB of output; then the process tree is killed
   (Unix: the process group; Windows: a Job Object plus the descendants found by parent process id, which also
   reaches children that outlived their parent). The error says the tree was killed only when that is proven;
-  otherwise it says the block's process was killed but child processes may still be running.
+  otherwise it says the block's process was killed but child processes may still be running. Memory is limited
+  to 1024 MB (`KILLER_POLYGLOT_MAX_MEMORY_MB`) and CPU time to the run timeout (`KILLER_POLYGLOT_MAX_CPU_S`); a
+  block over either fails with `POLYGLOT_E_LIMIT` naming the memory or the CPU limit. On Windows both hold the
+  whole process tree (Job Object); on Unix they are `setrlimit` limits of each process (Linux counts private
+  writable memory, `RLIMIT_DATA`).
 * **Windows Store aliases:** the `python3.exe` / `python.exe` app execution aliases in
   `%LOCALAPPDATA%\Microsoft\WindowsApps` (and anything else under a `WindowsApps` directory) start their children
   outside the Job Object, so a timeout cannot contain them. A regular interpreter anywhere on PATH is used before
@@ -2430,7 +2434,8 @@ d = json_parse(@python { import json; print(json.dumps({"a": 1})) })
   KILLER_POLYGLOT_PYTHON to a regular python.exe".
 * **Errors** are catchable with `try` / `catch` and start with a stable code: `POLYGLOT_E_UNKNOWN_LANG`,
   `POLYGLOT_E_RUNTIME_MISSING`, `POLYGLOT_E_POLICY_DENIED`, `POLYGLOT_E_TIMEOUT`, `POLYGLOT_E_OUTPUT_LIMIT`,
-  `POLYGLOT_E_SPAWN`, `POLYGLOT_E_EXIT` (with `exit code N` and the last 2 KiB of stderr).
+  `POLYGLOT_E_SPAWN`, `POLYGLOT_E_LIMIT` (memory or CPU limit), `POLYGLOT_E_EXIT` (with `exit code N` and the
+  last 2 KiB of stderr).
 * **Functions:** `polyglot_exec(lang, code)` (stdout or an error), `polyglot_run(lang, code)` (a dict with `stdout`,
   `stderr` and `code`; a non-zero exit is not an error), `polyglot_stream(lang, code)` (prints lines as they arrive),
   `polyglot_check(lang)`, `polyglot_list()`.
