@@ -361,6 +361,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_body_lines_keep_their_own_line() {
+        // `return w` used to be matched by its text and mapped to the line above (`w = v * v`)
+        let (out, map) = lift_mapped("x = 1\nout = map(xs, fn(v) {\n  w = v * v\n  return w\n})\n");
+        assert_eq!(out, "x = 1\nfn __lambda_0(v) {\n  w = v * v\n  return w\n}\nout = map(xs, __lambda_0)\n");
+        assert_eq!(&map[..6], &[0, 1, 2, 3, 4, 1]);
+        // a body that starts after blank lines, and nested lambdas
+        let (_, map) = lift_mapped("f = fn(a) {\n\n  b = a\n  return b\n}\n");
+        assert_eq!(&map[..5], &[0, 2, 3, 4, 0]);
+        let (out, map) = lift_mapped("f = fn(a) {\n  g = fn(b) {\n    return b\n  }\n  return g\n}\n");
+        let lines: Vec<&str> = out.lines().collect();
+        let at = |t: &str| map[lines.iter().position(|l| l.trim() == t).unwrap()];
+        assert_eq!((at("return b"), at("return g")), (2, 4), "{out}");
+    }
+
+    #[test]
     fn line_map_follows_lifted_lambdas() {
         let (out, map) = lift_mapped("f = fn(a) {\n  return a * 3\n}\nprintln(f(4))\n");
         assert_eq!(out, "fn __lambda_0(a) {\n  return a * 3\n}\nf = __lambda_0\nprintln(f(4))\n");

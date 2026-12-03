@@ -839,4 +839,13 @@ mod tests {
         assert_eq!(enclosing(&r, 3), Some(0));
         assert_eq!(enclosing(&r, 1), None);
     }
+
+    #[test]
+    fn function_ranges_include_multi_line_lambdas() {
+        let src = "fn f(xs) {\n  ys = map(xs, fn(v) {\n    return v\n  })\n  zs = map(xs, fn(v) { return v })\n  return ys\n}\nasync fn h() {\n  return 1\n}\n";
+        let r = function_ranges(src);
+        assert_eq!(r, vec![("f".to_string(), 1, 7), ("<lambda>".to_string(), 2, 4), ("h".to_string(), 8, 10)]);
+        assert_eq!(enclosing(&r, 3), Some(1));
+        assert_eq!(enclosing(&r, 5), Some(0));
+    }
 }
