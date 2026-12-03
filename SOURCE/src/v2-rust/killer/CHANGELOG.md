@@ -48,14 +48,11 @@ All notable changes to `killer-native` are documented here.
   lsp:<method> | dap:<command> | mcp:<tool>>` (`tests/panic_boundary.rs`).
 - A hostile `.kore` file can no longer make the reader allocate hundreds of MB. Everything a file declares (the
   decompressed sizes in its Huffman / range-coder block headers, raw and LZ77 block lengths, dictionary, decoded
-  rows x columns) is charged to a per-file budget before it is allocated: min(max(file size x 4096, 64 MiB), 1 GiB)
-  by default, `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
+  rows x columns) is charged to a per-file budget before it is allocated (default: see the next entry),
+  `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
   `KILLER_KORE_MAX_BYTES`. Over budget, opening fails with `... allocation budget of N bytes ...`. Each block
   decompression (LZ77 included) is capped by the budget, and dictionary / RLE string blocks whose repeated text
-  would exceed it decode as nulls with a warning. Behaviour change: decoded rows cost about 40 bytes per value, so a
-  legitimate file over 1 GiB decoded (about 9M rows x 3 columns) or an extremely compressible one (1M rows x 3
-  constant columns is 1858 bytes on disk, 120 MB decoded) needs `KILLER_KORE_MAX_BYTES`; 1M rows of mixed data
-  (2.8 MB on disk) opens with the default.
+  would exceed it decode as nulls with a warning.
 - The `.kore` allocation budget is now based on the value counts a file declares, not on its length. The default is
   a quarter of physical memory, clamped to 1 GiB .. 16 GiB (2 GiB if it cannot be read), so 1M rows x 3 constant
   columns (1.4 KB on disk, 120 MB decoded) and 10M-row files load without `KILLER_KORE_MAX_BYTES` (which still
