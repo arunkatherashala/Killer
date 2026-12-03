@@ -4,6 +4,33 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### LLM providers (`src/llm.rs`, `Conversation`, `AIRuntime`, tool calling)
+- `json_mode` / `with_json_mode(true)` / `Conversation::say_json` now reach the provider: OpenAI and Groq get
+  `response_format: {"type":"json_object"}`, Ollama `format: "json"`, and every provider a JSON-only system
+  instruction (before, the flag was stored and never sent).
+- Replies are parsed as JSON (`json_lang`) instead of by searching for the first `"content":` / `"text":` key.
+  An OpenAI reply that only requests tool calls (`content: null`) is a clear error naming the tool calls (before:
+  "cannot parse"); content sent as a list of parts is joined; `"error": null` is not an error; an Anthropic reply
+  returns all of its text blocks in order (before: only the first), skipping thinking and tool_use blocks, and a
+  reply with no text block is an error naming the block types; token counts come from the `usage` object.
+- A non-2xx reply that is not provider JSON (a gateway's HTML page, Ollama's plain-text 404) says
+  `HTTP <status>: ...`. A `base_url` ending in `/` works for chat completions (it already did for embeddings).
+- Embeddings: pretty-printed replies (`"embedding": [ ... ]`) parse; an empty or non-numeric vector is an error
+  (an empty one was returned as a success); the model name is JSON-escaped in the request.
+- `Conversation::say` / `say_json`: a failed turn no longer leaves its user message in the history (it was sent
+  again, two user messages in a row, with the next turn).
+- `AIRuntime` (`ai_generate`, `ai_embed`): the cache key was the prompt's length, so two different prompts of the
+  same length got each other's answers; it is now the whole prompt plus provider, model and sampling options.
+- `TOOL_CALL:` lines from a model are parsed with the JSON parser (escaped quotes, `]` and nested JSON in
+  arguments used to cut the arguments short); the `TOOL_CALL` / `TOOL_RESULT` lines fed back to the model are
+  fully escaped, and a tool result cut at 500 bytes stays one valid JSON string.
+- Tests: `tests/ai_integration_tests.rs` replaces the 11 tests removed with the archived stub modules with 21 tests
+  of the real client code against a fake provider on 127.0.0.1 (`tests/fake_llm`, shared with `tests/llm_live.rs`):
+  exact request bodies and headers for OpenAI, Anthropic, Groq and Ollama, usage, multi-turn history, JSON mode,
+  concurrent clients, 15 kinds of malformed or truncated reply per provider, a hung provider with a 1 s timeout,
+  truncated streams, keys kept off the curl command line, the tool registry, and two `killer_super` scripts (a RAG
+  pipeline and a tool-using agent loop against a fake Ollama). Unit tests for the cache key and tool-call parsing.
+
 ### Debugger (`killer debug`, `killer_dap`)
 - A breakpoint on a short line of an anonymous function (`return w` in `map([3], fn(v) {
  w = v*v
