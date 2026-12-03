@@ -291,6 +291,23 @@ pub struct Program {
     /// Call parameters are frame slots `0..arity` (`LoadSlot`/`StoreSlot`), not the named `arg0`,
     /// `arg1`, ... of the older scheme. Callers bind accordingly (see docs/call_frames.md).
     pub param_slots: bool,
+    /// Debug info: names of the frame slots of each function body, `(first instruction, end, names)`
+    /// where `names[i]` is the source name of slot `i` ("" when it has none, e.g. a loop temporary).
+    /// Bodies nest (a closure is compiled inside its parent); the innermost range wins. Only the
+    /// debugger reads it.
+    pub slot_names: Vec<(usize, usize, Vec<String>)>,
+}
+
+impl Program {
+    /// Source names of the frame slots of the function whose body contains instruction `ip`.
+    pub fn slot_names_at(&self, ip: usize) -> &[String] {
+        self.slot_names
+            .iter()
+            .filter(|(start, end, _)| *start <= ip && ip < *end)
+            .min_by_key(|(start, end, _)| end - start)
+            .map(|(_, _, names)| names.as_slice())
+            .unwrap_or(&[])
+    }
 }
 
 /// Compact instruction-index -> (file, line) table. Entries are sorted by `start`; an entry
@@ -627,6 +644,7 @@ impl Program {
             live_vars: HashMap::new(),
             line_table: LineTable::default(),
             param_slots: false,
+            slot_names: Vec::new(),
         })
     }
 }

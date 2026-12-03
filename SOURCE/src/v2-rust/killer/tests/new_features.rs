@@ -44,7 +44,7 @@ fn debugger_steps_into_a_call_and_shows_the_call_stack_and_locals() {
     assert!(ok, "{err}");
     assert!(out.contains("c = a + b"), "stopped inside add: {out}");
     assert!(out.contains("called from") && out.contains(":6"), "call stack: {out}");
-    assert!(out.contains("arg0 = 1") && out.contains("arg1 = 2"), "locals: {out}");
+    assert!(out.contains("a = 1") && out.contains("b = 2"), "locals by source name: {out}");
     assert!(out.contains("3\n") && out.contains("done"), "program output: {out}");
 }
 
@@ -63,6 +63,40 @@ fn debugger_next_steps_over_a_call() {
     assert!(ok, "{err}");
     assert!(!out.contains("c = a + b"), "next must not enter add: {out}");
     assert!(out.contains("done"));
+}
+
+/// A closure with read-only captures (kept in frame slots after its parameter) and an anonymous
+/// `fn(v)` passed to `map`: `locals` names every slot after the source.
+const CLOSURES: &str = "fn make(base, step) {\n  return fn(x) {\n    y = x + base\n    return y * step\n  }\n}\nf = make(10, 2)\nprintln(f(5))\nsq = map([3], fn(v) {\n  w = v * v\n  return w\n})\nprintln(sq)\n";
+
+#[test]
+fn debugger_names_captured_variables_and_lambda_parameters() {
+    let file = script(CLOSURES);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("debug")
+        .arg(&file)
+        .args(["--break", "3", "--break", "10"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"c\nlocals\nc\nlocals\nc\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    let (text, err) = (lf(&out.stdout), lf(&out.stderr));
+    assert!(out.status.success(), "{err}");
+    let shown = |part: &str, want: &str| part.lines().any(|l| l.trim_start_matches("(kdb) ") == want);
+    let inner = text.split(":3:").nth(1).unwrap_or("").split(":10:").next().unwrap_or("");
+    for want in ["x = 5", "base = 10", "step = 2"] {
+        assert!(shown(inner, want), "closure locals must show {want}: {text}");
+    }
+    let lambda = text.split(":10:").nth(1).unwrap_or("");
+    for want in ["v = 3"] {
+        assert!(shown(lambda, want), "lambda locals must show {want}: {text}");
+    }
+    assert!(!text.contains("slot ") && !text.contains("arg0"), "no unnamed slots: {text}");
+    assert!(text.contains("30\n") && text.contains("[9]"), "program output: {text}");
 }
 
 #[test]

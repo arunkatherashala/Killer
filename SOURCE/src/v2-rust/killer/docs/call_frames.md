@@ -42,8 +42,8 @@ function with `n` parameters are the frame slots `0..n`:
 
 | Consumer | How it gets parameter names now |
 |----------|--------------------------------|
-| `killer debug` `locals` | `debug_locals(nparams)` labels the first `nparams` slots `argN`; `nparams` comes from the declaration around the current line (`dap::params_at_line`) |
-| DAP `variables` | the `__dl` checkpoint also reports the frame's slots as `__slotN`; the adapter maps them to the names in the declaration |
+| `killer debug` `locals` | `debug_locals(names)` labels each slot with `Program::slot_names_at(ip)`: debug info the compiler records per function body (parameters, read-only captures, locals; `slot N` only for temporaries) |
+| DAP `variables` | the `__dl` checkpoint also reports the frame's slots as `__slot:NAME` from the same debug info (`__slotN` for an unnamed slot) |
 | closures capturing a parameter | the compiler emits `LoadSlot(i)` then a named `Store` before `ConstFunc`, as it did with `Load("argN")` |
 | generators | `MakeGenerator` already moves the whole locals frame (slots included) into the generator and back on every resume |
 | error messages | unchanged: they name the source variable from the line table, not `argN` |

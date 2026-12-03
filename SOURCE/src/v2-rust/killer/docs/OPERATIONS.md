@@ -101,8 +101,7 @@ a regular `python.exe` (python.org installer) or set `KILLER_POLYGLOT_PYTHON` to
 
 ### Compiler switches (debugging only, any value sets them)
 
-`KILLER_NO_FUSION`, `KILLER_NO_PARAM_SLOTS`, `KILLER_NO_RO_CAPTURES`, `KILLER_NO_CAP_SLOTS`, `KILLER_X_NOELIDE`,
-`KILLER_X_NORANGE`, `KILLER_X_NOLOOK`. They turn optimizations off to bisect a miscompile; not for production.
+`KILLER_NO_FUSION`, `KILLER_NO_PARAM_SLOTS`, `KILLER_NO_RO_CAPTURES`, `KILLER_NO_CAP_SLOTS`. They turn optimizations off to bisect a miscompile; not for production.
 
 ### Installer (`install.sh`)
 
