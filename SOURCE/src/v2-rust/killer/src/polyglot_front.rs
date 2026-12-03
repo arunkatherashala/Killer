@@ -22,9 +22,12 @@ pub const BLOCK_PREFIX: &str = "__kpoly_hex__";
 pub fn decode(code: &str) -> std::borrow::Cow<'_, str> {
     if let Some(hex) = code.strip_prefix(BLOCK_PREFIX) {
         if hex.len() % 2 == 0 {
-            let bytes: Option<Vec<u8>> = (0..hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+            // on bytes, not `&hex[i..i + 2]`: a non-ASCII character would put `i` inside it
+            let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+            let bytes: Option<Vec<u8>> = hex
+                .as_bytes()
+                .chunks(2)
+                .map(|p| Some(digit(p[0])? << 4 | digit(p[1])?))
                 .collect();
             if let Some(b) = bytes {
                 return std::borrow::Cow::Owned(String::from_utf8_lossy(&b).into_owned());

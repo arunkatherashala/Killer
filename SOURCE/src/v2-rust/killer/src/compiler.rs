@@ -4356,6 +4356,7 @@ fn compile_expr_str(
     state: &mut CompilerState,
     context: &CompileContext,
 ) -> Result<(), VmError> {
+    let _depth = crate::limits::ExprDepth::enter(line_no)?;
     let expr = expr.trim();
 
     // One complete `"..."` literal: none of the operator splits below can apply (they only look outside
