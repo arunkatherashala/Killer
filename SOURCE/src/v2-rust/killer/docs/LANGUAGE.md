@@ -1471,7 +1471,8 @@ try { pg_query(c, "SELECT * FROM nope") } catch e { println(e) }   # ...ERROR: r
 pg_close(c)
 ```
 
-Authentication is SCRAM-SHA-256 with the server's signature checked (a server that skips its proof is refused).
+Authentication is SCRAM-SHA-256 with the server's signature checked (a server that skips its proof is refused;
+an iteration count above 1,000,000 is refused, PostgreSQL's default is 4096).
 MD5 (weak) and cleartext passwords are refused unless `allow_md5` / `allow_cleartext` is set; `trust` needs no
 password. The password is used as its UTF-8 bytes without SASLprep normalization (ASCII passwords are unaffected).
 A server error is a catchable error containing the severity, message, SQLSTATE, detail and hint; the connection stays

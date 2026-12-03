@@ -98,7 +98,8 @@ test `live_server_when_killer_pg_url_is_set` in `tests/pg_client.rs`; it creates
   certificate authentication are not supported. `trust` connects without a password.
 * **Limits:** connect timeout 10 s, 30 s per read (`timeout_ms`, 0 = none; set `statement_timeout` on the server for
   long queries), 64 MiB per server message, 256 MiB of estimated row memory per result (column names count once per
-  row), 256 KiB of column names per result, SCRAM iteration count at most 10 million.
+  row), 256 KiB of column names per result, SCRAM iteration count at most 1 million (the server's
+  `scram_iterations` default is 4096).
   Exceeding a limit, a malformed message or the server hanging up breaks that connection (an error, never a crash).
 * **Not there:** connection pooling, cancel requests, COPY, LISTEN/NOTIFY, binary formats, automatic reconnect. One
   connection per handle, used by the thread that opened it. Needs the network capability.

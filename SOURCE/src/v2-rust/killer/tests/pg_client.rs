@@ -724,6 +724,16 @@ fn malformed_handshakes_are_errors_not_panics() {
             let nonce = txt.split("r=").nth(1).unwrap().to_string();
             fk.auth(11, format!("r={nonce}srv,s=AAAA,i=4000000000").as_bytes());
         })),
+        ("iteration count above the 1 million cap", Box::new(|fk: &mut Fake| {
+            let mut m = Vec::new();
+            cstr(&mut m, "SCRAM-SHA-256");
+            m.push(0);
+            fk.auth(10, &m);
+            let body = fk.expect(b'p');
+            let txt = String::from_utf8_lossy(&body).to_string();
+            let nonce = txt.split("r=").nth(1).unwrap().to_string();
+            fk.auth(11, format!("r={nonce}srv,s=AAAA,i=10000000").as_bytes());
+        })),
         ("garbage server-first", Box::new(|fk: &mut Fake| {
             let mut m = Vec::new();
             cstr(&mut m, "SCRAM-SHA-256");
@@ -747,6 +757,9 @@ fn malformed_handshakes_are_errors_not_panics() {
         assert!(e.contains("pg_connect"), "{name}: {e}");
         if name == "startup ErrorResponse" {
             assert!(e.contains("3D000"), "{e}");
+        }
+        if name.starts_with("iteration count above") {
+            assert!(e.contains("10000000 is outside 1..=1000000"), "{e}");
         }
         h.join().unwrap_or_else(|_| panic!("{name}: fake server failed"));
     }

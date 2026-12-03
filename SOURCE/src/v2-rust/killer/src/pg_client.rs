@@ -15,7 +15,8 @@
 //!   the dict or in `opts`: `allow_md5`, `allow_cleartext` (both false by default), `connect_timeout_ms` (10000),
 //!   `timeout_ms` (30000 per read; 0 waits forever), `application_name`, `sslmode`.
 //! * Authentication: SCRAM-SHA-256 (RFC 5802 / RFC 7677) with the server signature checked; a server that reports
-//!   success without proving it knows the password is refused. MD5 and cleartext passwords are refused unless
+//!   success without proving it knows the password is refused. A SCRAM iteration count above 1,000,000 is refused
+//!   (PostgreSQL uses 4096). MD5 and cleartext passwords are refused unless
 //!   `allow_md5` / `allow_cleartext` is set (MD5 is weak; cleartext sends the password itself). The password is used
 //!   as its UTF-8 bytes (no SASLprep normalization; ASCII passwords are unaffected). `trust` auth needs no password.
 //! * No TLS: the connection is plaintext. `sslmode=disable|allow|prefer` (or none) connect without TLS;
@@ -57,8 +58,9 @@ pub const MAX_COLUMN_NAME_BYTES: usize = 256 << 10;
 /// Estimated memory per row (the row vector, its dict) and per value (the Option<String>, the dict entry, the Value).
 const ROW_OVERHEAD: usize = 128;
 const VALUE_OVERHEAD: usize = 64;
-/// Largest SCRAM iteration count accepted from a server (a hostile server could otherwise stall the client).
-const MAX_SCRAM_ITERATIONS: u32 = 10_000_000;
+/// Largest SCRAM iteration count accepted from a server: a hostile server could otherwise keep the client busy in
+/// PBKDF2 for minutes (10 million took about 100 s in a debug build). PostgreSQL's default is 4096.
+const MAX_SCRAM_ITERATIONS: u32 = 1_000_000;
 const PROTOCOL_3: i32 = 196_608;
 
 pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
