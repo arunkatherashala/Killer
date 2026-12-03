@@ -419,6 +419,7 @@ fn route_events() {
 #[cfg(windows)]
 mod sys {
     use super::*;
+    use crate::win32_sys::{self as w32, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetModuleHandleW, LoadCursorW, PeekMessageW, ShowWindow, TranslateMessage};
 
     type Hwnd = isize;
 
@@ -436,17 +437,6 @@ mod sys {
         class_name: *const u16,
     }
     #[repr(C)]
-    struct Msg {
-        hwnd: Hwnd,
-        message: u32,
-        wparam: usize,
-        lparam: isize,
-        time: u32,
-        pt_x: i32,
-        pt_y: i32,
-        private: u32,
-    }
-    #[repr(C)]
     struct Rect {
         left: i32,
         top: i32,
@@ -457,24 +447,12 @@ mod sys {
     #[link(name = "user32")]
     extern "system" {
         fn RegisterClassW(c: *const WndClassW) -> u16;
-        fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
-        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Hwnd, menu: isize, inst: isize, param: *const u8) -> Hwnd;
-        fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
-        fn DestroyWindow(h: Hwnd) -> i32;
-        fn PeekMessageW(m: *mut Msg, h: Hwnd, min: u32, max: u32, remove: u32) -> i32;
-        fn TranslateMessage(m: *const Msg) -> i32;
-        fn DispatchMessageW(m: *const Msg) -> isize;
         fn SendMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
         fn SetWindowTextW(h: Hwnd, t: *const u16) -> i32;
         fn GetWindowTextW(h: Hwnd, buf: *mut u16, max: i32) -> i32;
         fn GetWindowTextLengthW(h: Hwnd) -> i32;
         fn MessageBoxW(h: Hwnd, text: *const u16, title: *const u16, kind: u32) -> i32;
-        fn LoadCursorW(inst: isize, name: usize) -> isize;
         fn AdjustWindowRect(r: *mut Rect, style: u32, menu: i32) -> i32;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> isize;
     }
     #[link(name = "gdi32")]
     extern "system" {
@@ -513,7 +491,7 @@ mod sys {
                 EVENTS.with(|e| e.borrow_mut().push((h, u32::MAX, 0)));
                 0
             }
-            _ => DefWindowProcW(h, m, w, l),
+            _ => DefWindowProcW(h as w32::HWND, m, w, l),
         }
     }
 
@@ -523,7 +501,7 @@ mod sys {
 
     pub fn create_window(title: &str, w: i32, h: i32) -> Result<isize, VmError> {
         unsafe {
-            let inst = GetModuleHandleW(std::ptr::null());
+            let inst = GetModuleHandleW(std::ptr::null()) as isize;
             let class = w16("KillerWindow");
             if !REGISTERED.with(|r| std::mem::replace(&mut *r.borrow_mut(), true)) {
                 let c = WndClassW {
@@ -533,7 +511,7 @@ mod sys {
                     wnd_extra: 0,
                     instance: inst,
                     icon: 0,
-                    cursor: LoadCursorW(0, 32512),
+                    cursor: LoadCursorW(std::ptr::null_mut(), w32::IDC_ARROW) as isize,
                     background: 6, // COLOR_WINDOW + 1
                     menu: std::ptr::null(),
                     class_name: class.as_ptr(),
@@ -543,7 +521,7 @@ mod sys {
             let mut r = Rect { left: 0, top: 0, right: w, bottom: h };
             AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, 0);
             let t = w16(title);
-            let hwnd = CreateWindowExW(0, class.as_ptr(), t.as_ptr(), WS_OVERLAPPEDWINDOW, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, r.right - r.left, r.bottom - r.top, 0, 0, inst, std::ptr::null());
+            let hwnd = CreateWindowExW(0, class.as_ptr(), t.as_ptr(), WS_OVERLAPPEDWINDOW, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, r.right - r.left, r.bottom - r.top, std::ptr::null_mut(), std::ptr::null_mut(), inst as w32::HINSTANCE, std::ptr::null_mut()) as isize;
             if hwnd == 0 {
                 return err("cannot create a window (is a desktop available?)");
             }
@@ -563,7 +541,7 @@ mod sys {
         };
         unsafe {
             let (c, t) = (w16(class), w16(text));
-            let hw = CreateWindowExW(0, c.as_ptr(), t.as_ptr(), WS_CHILD | WS_VISIBLE | style, x, y, w, h, parent, id as isize, GetModuleHandleW(std::ptr::null()), std::ptr::null());
+            let hw = CreateWindowExW(0, c.as_ptr(), t.as_ptr(), WS_CHILD | WS_VISIBLE | style, x, y, w, h, parent as w32::HWND, id as usize as w32::HMENU, GetModuleHandleW(std::ptr::null()), std::ptr::null_mut()) as isize;
             if hw == 0 {
                 return err(format!("cannot create a {}", kind));
             }
@@ -574,12 +552,12 @@ mod sys {
 
     pub fn show(h: isize) {
         unsafe {
-            ShowWindow(h, 5);
+            ShowWindow(h as w32::HWND, 5);
         }
     }
     pub fn destroy(h: isize) {
         unsafe {
-            DestroyWindow(h);
+            DestroyWindow(h as w32::HWND);
         }
         pump_once();
     }
@@ -590,8 +568,8 @@ mod sys {
     }
     pub fn pump_once() {
         unsafe {
-            let mut m = std::mem::zeroed::<Msg>();
-            while PeekMessageW(&mut m, 0, 0, 0, 1) != 0 {
+            let mut m = std::mem::zeroed::<w32::MSG>();
+            while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, 1) != 0 {
                 TranslateMessage(&m);
                 DispatchMessageW(&m);
             }

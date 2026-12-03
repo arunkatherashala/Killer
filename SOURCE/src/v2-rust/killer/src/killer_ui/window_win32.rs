@@ -21,24 +21,22 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::framebuffer::Framebuffer;
+use crate::win32_sys::{BOOL, HCURSOR, HINSTANCE, HWND, IDC_ARROW, LPARAM, LRESULT, MSG, WPARAM};
+#[cfg(target_os = "windows")]
+use crate::win32_sys::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetModuleHandleW, LoadCursorW, PeekMessageW, ShowWindow,
+    TranslateMessage,
+};
 
 // ── Win32 type aliases ───────────────────────────────────────────────────────
 
-type HWND = *mut c_void;
 type HDC = *mut c_void;
-type HINSTANCE = *mut c_void;
 type HBRUSH = *mut c_void;
-type HCURSOR = *mut c_void;
 type HICON = *mut c_void;
-type HMENU = *mut c_void;
-type LPARAM = isize;
-type WPARAM = usize;
-type LRESULT = isize;
 type ATOM = u16;
 type UINT = u32;
 type DWORD = u32;
 type LONG = i32;
-type BOOL = i32;
 type BYTE = u8;
 type WORD = u16;
 
@@ -56,17 +54,6 @@ struct WNDCLASSEXW {
     lpszMenuName: *const u16,
     lpszClassName: *const u16,
     hIconSm: HICON,
-}
-
-#[repr(C)]
-struct MSG {
-    hwnd: HWND,
-    message: UINT,
-    wParam: WPARAM,
-    lParam: LPARAM,
-    time: DWORD,
-    pt_x: LONG,
-    pt_y: LONG,
 }
 
 #[repr(C)]
@@ -130,7 +117,6 @@ const WM_TIMER: UINT = 0x0113;
 
 const PM_REMOVE: UINT = 0x0001;
 const SW_SHOW: i32 = 5;
-const IDC_ARROW: *const u16 = 32512 as *const u16;
 const COLOR_WINDOW: i32 = 5;
 const BI_RGB: DWORD = 0;
 const DIB_RGB_COLORS: UINT = 0;
@@ -150,25 +136,13 @@ const VK_DOWN: usize = 0x28;
 #[cfg(target_os = "windows")]
 #[allow(dead_code)]
 extern "system" {
-    fn GetModuleHandleW(lpModuleName: *const u16) -> HINSTANCE;
     fn RegisterClassExW(lpWndClass: *const WNDCLASSEXW) -> ATOM;
-    fn CreateWindowExW(
-        dwExStyle: DWORD, lpClassName: *const u16, lpWindowName: *const u16, dwStyle: DWORD,
-        x: i32, y: i32, nWidth: i32, nHeight: i32,
-        hWndParent: HWND, hMenu: HMENU, hInstance: HINSTANCE, lpParam: *mut c_void,
-    ) -> HWND;
-    fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
     fn UpdateWindow(hWnd: HWND) -> BOOL;
-    fn PeekMessageW(lpMsg: *mut MSG, hWnd: HWND, wMsgFilterMin: UINT, wMsgFilterMax: UINT, wRemoveMsg: UINT) -> BOOL;
-    fn TranslateMessage(lpMsg: *const MSG) -> BOOL;
-    fn DispatchMessageW(lpMsg: *const MSG) -> LRESULT;
-    fn DefWindowProcW(hWnd: HWND, Msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
     fn PostQuitMessage(nExitCode: i32);
     fn BeginPaint(hWnd: HWND, lpPaint: *mut PAINTSTRUCT) -> HDC;
     fn EndPaint(hWnd: HWND, lpPaint: *const PAINTSTRUCT) -> BOOL;
     fn InvalidateRect(hWnd: HWND, lpRect: *const RECT, bErase: BOOL) -> BOOL;
     fn GetClientRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
-    fn LoadCursorW(hInstance: HINSTANCE, lpCursorName: *const u16) -> HCURSOR;
     fn SetTimer(hWnd: HWND, nIDEvent: usize, uElapse: UINT, lpTimerFunc: *const c_void) -> usize;
     fn KillTimer(hWnd: HWND, uIDEvent: usize) -> BOOL;
     fn StretchDIBits(
@@ -176,13 +150,13 @@ extern "system" {
         xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32,
         lpBits: *const u8, lpbmi: *const BITMAPINFOHEADER, iUsage: UINT, rop: DWORD,
     ) -> i32;
-    fn DestroyWindow(hWnd: HWND) -> BOOL;
 }
 
 #[cfg(not(target_os = "windows"))]
 mod ffi_stub {
     #![allow(unused)]
     use super::*;
+    use crate::win32_sys::HMENU;
     pub unsafe fn GetModuleHandleW(_: *const u16) -> HINSTANCE { std::ptr::null_mut() }
     pub unsafe fn RegisterClassExW(_: *const WNDCLASSEXW) -> ATOM { 0 }
     pub unsafe fn CreateWindowExW(_:DWORD,_:*const u16,_:*const u16,_:DWORD,_:i32,_:i32,_:i32,_:i32,_:HWND,_:HMENU,_:HINSTANCE,_:*mut c_void) -> HWND { std::ptr::null_mut() }
