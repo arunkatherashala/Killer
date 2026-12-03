@@ -108,12 +108,15 @@ Notes:
 * Probes and scrapes are answered by reader threads and do not count as requests or towards `max_requests`.
 * **Workers and CPU.** `workers` defaults to min(CPUs, 8); set it to match the CPU limit (`workers: 2` for
   `cpu: "2"`). Each worker is an OS thread with its own copy of the script's globals, so memory grows with
-  `workers` x (size of the globals); measure with your data and set the memory limit with headroom. The release
-  binary aborts on an internal panic (`panic = "abort"`); Kubernetes restarts the container.
-* **Shutdown.** Killer has no SIGTERM handler: on SIGTERM the process ends at once and requests in flight are cut.
-  The `preStop` sleep keeps the pod serving while Kubernetes removes it from the endpoints; keep it shorter than
-  `terminationGracePeriodSeconds`. For a real drain, have the program call `server_stop()` (for example from a
-  route your preStop hook calls); `serve` then waits up to `drain_timeout`.
+  `workers` x (size of the globals); measure with your data and set the memory limit with headroom.
+* **Shutdown.** While `serve` runs, SIGTERM (and SIGINT) does what `server_stop()` does: the server stops
+  accepting, queued connections get `503`, `/readyz` answers `503`, and `serve` waits up to `drain_timeout`
+  (default 30 s) for requests in flight, then returns; the script goes on and the process exits `0` when it ends.
+  A second SIGTERM exits at once (status 143). Keep `preStop` sleep + `drain_timeout` below
+  `terminationGracePeriodSeconds`, or Kubernetes sends SIGKILL in the middle of the drain. The `preStop` sleep keeps
+  the pod serving while Kubernetes removes it from the endpoints. `handle_signals: false` turns the handler off
+  (SIGTERM then ends the process at once). Run Killer as PID 1 directly (exec form `CMD`/`ENTRYPOINT`, as the
+  `Dockerfile` does) or behind an init that forwards signals; a shell wrapper that does not `exec` swallows them.
 * **Metrics.** `/metrics` has no authentication. Do not route it through a public ingress. When the queue is full
   the scrape gets `503` (counted in `killer_http_rejected_total`); alert on that and on `up == 0`.
 * `readOnlyRootFilesystem: true` is meant for a server that writes nothing (not verified here, the image was never

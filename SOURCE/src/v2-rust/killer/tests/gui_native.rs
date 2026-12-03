@@ -88,3 +88,21 @@ fn real_win32_controls_behave_like_the_model() {
     assert!(ok, "{err}");
     assert_eq!(out, "win32\nBob true pear M\npicked pear\n6 Total: 2 Bob true\nskip\n");
 }
+
+
+/// A panic inside the window procedure (forced on its first three messages) is caught there: the messages get
+/// `DefWindowProcW`'s answer and the program runs to the end instead of aborting at the `extern "system"` boundary.
+#[cfg(windows)]
+#[test]
+fn a_panic_in_the_window_procedure_does_not_end_the_program() {
+    let src = APP.replace("message_box(\"T\", \"text\", \"yesno\")", "\"skip\"");
+    let envs = [("KILLER_GUI_HIDDEN", "1"), ("KILLER_TEST_PANIC_AT", "gui:wnd_proc"), ("KILLER_TEST_PANIC_TIMES", "3")];
+    let (ok, out, err) = run(&src, &envs, &["KILLER_GUI_HEADLESS"]);
+    if !ok && err.contains("cannot create a window") {
+        eprintln!("skipped: no desktop in this session: {err}");
+        return;
+    }
+    assert!(ok, "{err}");
+    assert_eq!(out, "win32\nBob true pear M\npicked pear\n6 Total: 2 Bob true\nskip\n");
+    assert!(err.contains("window procedure: internal error: KILLER_TEST_PANIC_AT test hook at gui:wnd_proc"), "{err}");
+}

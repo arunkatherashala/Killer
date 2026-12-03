@@ -12,7 +12,10 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   sockets and the TLS server front, `git` for git dependencies, PowerShell on Windows for the TLS server. Killer has no
   TLS stack of its own. Install and pin these on the host; point `KILLER_CURL` / `KILLER_OPENSSL` at absolute paths.
 * Release profile unwinds on panic: a Rust panic in script work (a request handler, an LSP/DAP request, an MCP tool
-  call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic outside
+  call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic on the HTTP
+  server's own threads (accept loop, readers, rejecter, the metrics and health endpoints) is logged (`serve: internal
+  error, connection dropped`) and costs only that connection; a panic in a GUI window procedure gets the default
+  message handling (it never unwinds across the Win32 callback). A panic outside
   those boundaries, a stack overflow or an allocation failure still ends the process, so run servers under a
   supervisor (systemd, a Windows service wrapper, `restart: always`) because Killer does not restart itself.
 * Platforms actually run in CI: x86-64 Windows, x86-64 Linux, Apple Silicon macOS ([PLATFORMS.md](PLATFORMS.md)). The
@@ -131,11 +134,14 @@ TLS helper child). Do not set them.
 `serve(port, handler, {metrics: true})` serves Prometheus text format 0.0.4 on `/metrics` (`metrics: "/path"` for
 another path). Off by default. Scrape it from the same network as the server (bind `host` accordingly; the endpoint has
 no authentication, so do not expose it publicly; put it on a path your reverse proxy does not forward). What is exported:
-`killer_http_requests_total{method,status}` (method from a fixed set of eight, never the path, so cardinality is
-bounded), `killer_http_request_duration_seconds` (histogram, buckets 5 ms to 10 s), `killer_http_in_flight`,
-`killer_http_queue_depth`, `killer_http_rejected_total` (queue full), `process_start_time_seconds`,
+`killer_http_requests_total{server,method,status}` (method from a fixed set of eight, never the path, so cardinality is
+bounded), `killer_http_request_duration_seconds{server}` (histogram, buckets 5 ms to 10 s), `killer_http_in_flight{server}`,
+`killer_http_queue_depth{server}`, `killer_http_rejected_total{server}` (queue full), `process_start_time_seconds`,
 `killer_build_info{version}`, plus the script's own `metric_inc` / `metric_set` series (at most 1000 label sets per
-metric and 1000 metrics). Details: [LANGUAGE.md](LANGUAGE.md#http-server-prometheus-metrics).
+metric and 1000 metrics). `server` is the `name` option of `serve`, else its port; each server of a process has its
+own series (at most 32 labels per process, later servers share `server="other"`). `process_start_time_seconds` comes
+from the OS on Windows and Linux, from the start of `main` elsewhere. Details:
+[LANGUAGE.md](LANGUAGE.md#http-server-prometheus-metrics).
 
 Alert on: `rate(killer_http_rejected_total[5m]) > 0` (queue full: add workers or replicas), a high
 `killer_http_queue_depth`, `up == 0` (when the queue is full the scrape itself is refused with `503`; this is deliberate,
@@ -150,6 +156,19 @@ worker; default half of `queue`). `health_check: fn` adds a script check to read
 Probes bypass the handler and do not count as requests. Point the liveness probe at `/healthz` and the readiness probe
 at `/readyz`; see [DEPLOYMENT.md](DEPLOYMENT.md) for Kubernetes YAML and
 [LANGUAGE.md](LANGUAGE.md#http-server-health-probes) for details.
+
+## Signals
+
+While `serve` runs (option `handle_signals`, default `true`) the first SIGTERM or SIGINT on Unix, or Ctrl+C,
+Ctrl+Break or closing the console window on Windows, does exactly what `server_stop()` does: stop accepting, answer
+queued connections `503`, answer `/readyz` `503`, wait up to `drain_timeout` (default 30 s) for handlers in flight,
+then `serve` returns and the script continues (exit status `0` when it ends normally). A log line at level info,
+`serve: shutdown signal received, draining`, marks it. A second signal ends the process at once: status 143
+(SIGTERM) / 130 (SIGINT) on Unix, `0xC000013A` on Windows. The handlers exist only while a `serve` call runs; the
+previous ones (the default: end the process) are put back when it returns, and a signal that was ignored before
+(`nohup`) stays ignored. Windows ends a process whose console is closed about 5 s after the event whatever the
+handler does, so a drain longer than that is cut there; logoff and shutdown events keep the default handling.
+`handle_signals: false` installs nothing. SIGHUP is not handled (no reload).
 
 ## Logging
 
@@ -166,6 +185,7 @@ sink, no syslog. Redirect stderr in your supervisor.
   (no Docker in CI); see [DEPLOYMENT.md](DEPLOYMENT.md) for the image and Kubernetes probe YAML.
 * **Signed releases**: none; verify with a pinned SHA-256.
 * **Real release run**: the release workflow has never run on a real tag; `install.ps1` is untested.
-* **Graceful shutdown/reload**: `server_stop()` exists inside a handler; there is no signal handling contract.
+* **Reload**: no in-place reload (no SIGHUP handling); restart the process. Graceful shutdown exists: see
+  [Signals](#signals).
 * **Clustering, HA, authn/authz for scripts written in Killer**: none.
 * **Long-run evidence**: `tests/memory_soak.rs` covers memory in cycles and tasks; there is no multi-day soak result.

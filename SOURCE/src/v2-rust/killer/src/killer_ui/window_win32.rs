@@ -232,7 +232,19 @@ pub fn window_size() -> (u32, u32) {
 
 // ── WndProc ──────────────────────────────────────────────────────────────────
 
+/// The window procedure the system calls. A panic in the body must not unwind across this
+/// `extern "system"` boundary: it is caught and the message gets `DefWindowProcW`'s answer.
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT {
+    crate::panic_guard::window_proc(
+        // SAFETY: the arguments are the ones the system passed to this window procedure.
+        || unsafe { wnd_proc_body(hwnd, msg, w, l) },
+        // SAFETY: as above; `DefWindowProcW` accepts any message for a window of this thread.
+        || unsafe { DefWindowProcW(hwnd, msg, w, l) },
+    )
+}
+
+unsafe fn wnd_proc_body(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT {
+    crate::panic_guard::test_panic_in("gui", "wnd_proc");
     match msg {
         WM_CLOSE => {
             push_event(WinEvent::Close);

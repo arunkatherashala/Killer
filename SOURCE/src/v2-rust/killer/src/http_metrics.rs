@@ -1,10 +1,19 @@
 //! Prometheus metrics for `serve` and for scripts.
 //!
-//! The server metrics are process-wide atomics (no lock on the request path): a request counter per
-//! method (a fixed set of eight, anything else is `OTHER`) and status code (100-599), a duration
-//! histogram with fixed buckets, the in-flight and queue-depth gauges, and the count of connections
-//! refused with `503` because the queue was full. [`render`] writes them in the Prometheus text
-//! exposition format 0.0.4, followed by the script's own metrics.
+//! The server metrics are kept per server ([`ServerMetrics`], atomics only, no lock on the request
+//! path): a request counter per method (a fixed set of eight, anything else is `OTHER`) and status code
+//! (100-599), a duration histogram with fixed buckets, the in-flight and queue-depth gauges, and the
+//! count of connections refused with `503` because the queue was full. Every series carries a `server`
+//! label: the `name` option of `serve`, else the port. A `serve` call with a label already used (the
+//! same port again, a restart in the same process) continues that label's series. At most
+//! [`MAX_SERVERS`] labels exist per process; servers beyond that share the label `other`, so the
+//! number of series stays bounded. [`render`] writes them in the Prometheus text exposition format
+//! 0.0.4, followed by the script's own metrics.
+//!
+//! `process_start_time_seconds` is read from the OS where that is cheap: `GetProcessTimes` on Windows,
+//! `/proc/self/stat` (start time in clock ticks after boot) plus `btime` from `/proc/stat` on Linux
+//! (whole seconds). Elsewhere (macOS, BSD) it is the moment the `killer` binary's `main` started
+//! ([`mark_process_start`]), a few milliseconds later.
 //!
 //! Script metrics: `metric_inc(name[, labels[, by]])` adds to a counter (or to a gauge that
 //! `metric_set` created), `metric_set(name, value[, labels])` sets a gauge, and `metrics_text()`
@@ -17,7 +26,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::VmError;
@@ -41,75 +50,171 @@ const ZERO: AtomicU64 = AtomicU64::new(0);
 #[allow(clippy::declare_interior_mutable_const)]
 const ROW: [AtomicU64; CODES] = [ZERO; CODES];
 
-static REQUESTS: [[AtomicU64; CODES]; 8] = [ROW; 8];
-/// Non-cumulative bucket counts (the last one is `+Inf`).
-static DURATION_BUCKETS: [AtomicU64; 12] = [ZERO; 12];
-static DURATION_SUM_NS: AtomicU64 = AtomicU64::new(0);
-static DURATION_COUNT: AtomicU64 = AtomicU64::new(0);
-static IN_FLIGHT: AtomicI64 = AtomicI64::new(0);
-static QUEUED: AtomicI64 = AtomicI64::new(0);
-static REJECTED: AtomicU64 = AtomicU64::new(0);
+/// Most distinct `server` label values per process; later servers share the label `other`.
+pub const MAX_SERVERS: usize = 32;
+/// Longest `name` option accepted for the `server` label.
+pub const MAX_SERVER_NAME: usize = 128;
+
+/// The metrics of one server (one `server` label value).
+pub struct ServerMetrics {
+    label: String,
+    requests: [[AtomicU64; CODES]; 8],
+    /// Non-cumulative bucket counts (the last one is `+Inf`).
+    buckets: [AtomicU64; 12],
+    sum_ns: AtomicU64,
+    count: AtomicU64,
+    in_flight: AtomicI64,
+    queued: AtomicI64,
+    rejected: AtomicU64,
+}
+
+static SERVERS: Mutex<Vec<Arc<ServerMetrics>>> = Mutex::new(Vec::new());
 static START: OnceLock<f64> = OnceLock::new();
 
+fn servers() -> std::sync::MutexGuard<'static, Vec<Arc<ServerMetrics>>> {
+    SERVERS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The metrics for the `server` label `label`, created on first use. Past [`MAX_SERVERS`] labels the
+/// shared `other` entry is returned.
+pub fn server(label: &str) -> Arc<ServerMetrics> {
+    let mut all = servers();
+    if let Some(m) = all.iter().find(|m| m.label == label) {
+        return Arc::clone(m);
+    }
+    let label = if all.len() >= MAX_SERVERS { "other" } else { label };
+    if let Some(m) = all.iter().find(|m| m.label == label) {
+        return Arc::clone(m);
+    }
+    let m = Arc::new(ServerMetrics {
+        label: label.to_string(),
+        requests: [ROW; 8],
+        buckets: [ZERO; 12],
+        sum_ns: AtomicU64::new(0),
+        count: AtomicU64::new(0),
+        in_flight: AtomicI64::new(0),
+        queued: AtomicI64::new(0),
+        rejected: AtomicU64::new(0),
+    });
+    all.push(Arc::clone(&m));
+    m
+}
+
 /// Record the process start time (the `killer` binary calls this first thing; otherwise the first
-/// use of the metrics records it).
+/// use of the metrics records it). Where the OS tells when the process was created, that is used.
 pub fn mark_process_start() {
-    let _ = START.get_or_init(now_secs);
+    let _ = START.get_or_init(|| os_process_start().unwrap_or_else(now_secs));
 }
 
 fn now_secs() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+/// When the OS created this process (unix seconds), where that is cheap to ask.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn os_process_start() -> Option<f64> {
+    type Handle = *mut std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn GetProcessTimes(h: Handle, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+    }
+    let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing; the four pointers are live
+    // u64s (a FILETIME is two u32 words, 8 bytes, and u64 is at least as aligned).
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) } != 0;
+    // FILETIME: 100 ns intervals since 1601-01-01; 11644473600 s separate that from the unix epoch
+    (ok && c > 0).then(|| c as f64 / 1e7 - 11_644_473_600.0).filter(|t| *t > 0.0)
+}
+
+/// When the OS created this process (unix seconds): `/proc/self/stat` field 22 (clock ticks after
+/// boot) plus `btime` from `/proc/stat`.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn os_process_start() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // the command name (field 2) is in parentheses and may contain spaces: count from the last ')'
+    let after = &stat[stat.rfind(')')? + 1..];
+    let ticks: f64 = after.split_whitespace().nth(19)?.parse().ok()?;
+    let boot: f64 = std::fs::read_to_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok())?;
+    // SAFETY: sysconf only reads a system constant.
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    (hz > 0).then(|| boot + ticks / hz as f64)
+}
+
+/// Not asked of the OS here (macOS would need `sysctl kern.proc.pid`): the time of `main` is used.
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn os_process_start() -> Option<f64> {
+    None
+}
+
 fn method_index(m: &str) -> usize {
     METHODS[..7].iter().position(|x| *x == m).unwrap_or(7)
 }
 
-/// Count one answered request (and its handling time when `took` is given).
-pub fn record(method: &str, status: u16, took: Option<Duration>) {
-    let code = (status as usize).clamp(100, 599) - 100;
-    REQUESTS[method_index(method)][code].fetch_add(1, Ordering::Relaxed);
-    if let Some(d) = took {
-        let s = d.as_secs_f64();
-        let b = BUCKETS.iter().position(|le| s <= *le).unwrap_or(BUCKETS.len());
-        DURATION_BUCKETS[b].fetch_add(1, Ordering::Relaxed);
-        DURATION_SUM_NS.fetch_add(d.as_nanos().min(u64::MAX as u128) as u64, Ordering::Relaxed);
-        DURATION_COUNT.fetch_add(1, Ordering::Relaxed);
+impl ServerMetrics {
+    /// The `server` label value.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Count one answered request (and its handling time when `took` is given).
+    pub fn record(&self, method: &str, status: u16, took: Option<Duration>) {
+        let code = (status as usize).clamp(100, 599) - 100;
+        self.requests[method_index(method)][code].fetch_add(1, Ordering::Relaxed);
+        if let Some(d) = took {
+            let s = d.as_secs_f64();
+            let b = BUCKETS.iter().position(|le| s <= *le).unwrap_or(BUCKETS.len());
+            self.buckets[b].fetch_add(1, Ordering::Relaxed);
+            self.sum_ns.fetch_add(d.as_nanos().min(u64::MAX as u128) as u64, Ordering::Relaxed);
+            self.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// One connection refused because the queue was full.
+    pub fn rejected(&self) {
+        self.rejected.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Requests of this server read in full and waiting for a worker.
+    pub fn queued(&self) -> i64 {
+        self.queued.load(Ordering::SeqCst)
+    }
+
+    pub fn queue_add(&self, n: i64) {
+        self.queued.fetch_add(n, Ordering::SeqCst);
+    }
+
+    /// Handlers of this server running now.
+    pub fn in_flight(&self) -> i64 {
+        self.in_flight.load(Ordering::SeqCst)
     }
 }
 
-/// One connection refused because the queue was full.
-pub fn rejected() {
-    REJECTED.fetch_add(1, Ordering::Relaxed);
-}
-
-/// Requests read in full and waiting for a worker (process-wide).
+/// Requests read in full and waiting for a worker, all servers of the process together.
 pub fn queued() -> i64 {
-    QUEUED.load(Ordering::SeqCst)
+    servers().iter().map(|m| m.queued()).sum()
 }
 
-pub fn queue_add(n: i64) {
-    QUEUED.fetch_add(n, Ordering::SeqCst);
-}
-
-/// Handlers running now (process-wide).
+/// Handlers running now, all servers of the process together.
 pub fn in_flight() -> i64 {
-    IN_FLIGHT.load(Ordering::SeqCst)
+    servers().iter().map(|m| m.in_flight()).sum()
 }
 
-/// Counts a running handler for as long as it lives (also on unwind).
-pub struct InFlight(());
+/// Counts a running handler of one server for as long as it lives (also on unwind).
+pub struct InFlight<'a>(&'a ServerMetrics);
 
-impl InFlight {
-    pub fn enter() -> InFlight {
-        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
-        InFlight(())
+impl<'a> InFlight<'a> {
+    pub fn enter(m: &'a ServerMetrics) -> InFlight<'a> {
+        m.in_flight.fetch_add(1, Ordering::SeqCst);
+        InFlight(m)
     }
 }
 
-impl Drop for InFlight {
+impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -339,32 +444,48 @@ fn labels_text(labels: &[(String, String)]) -> String {
 pub fn render() -> String {
     mark_process_start();
     let mut out = String::with_capacity(4096);
-    head(&mut out, "killer_http_requests_total", "counter", "HTTP requests answered, by method and status code.");
-    for (mi, m) in METHODS.iter().enumerate() {
-        for (ci, c) in REQUESTS[mi].iter().enumerate() {
-            let n = c.load(Ordering::Relaxed);
-            if n > 0 {
-                out.push_str(&format!("killer_http_requests_total{{method=\"{}\",status=\"{}\"}} {}\n", m, ci + 100, n));
+    let all: Vec<Arc<ServerMetrics>> = {
+        let mut v: Vec<Arc<ServerMetrics>> = servers().iter().map(Arc::clone).collect();
+        v.sort_by(|a, b| a.label.cmp(&b.label));
+        v
+    };
+    let srv_labels: Vec<String> = all.iter().map(|m| format!("server=\"{}\"", escape_label(&m.label))).collect();
+    head(&mut out, "killer_http_requests_total", "counter", "HTTP requests answered, by server, method and status code.");
+    for (m, srv) in all.iter().zip(&srv_labels) {
+        for (mi, method) in METHODS.iter().enumerate() {
+            for (ci, c) in m.requests[mi].iter().enumerate() {
+                let n = c.load(Ordering::Relaxed);
+                if n > 0 {
+                    out.push_str(&format!("killer_http_requests_total{{{},method=\"{}\",status=\"{}\"}} {}\n", srv, method, ci + 100, n));
+                }
             }
         }
     }
     head(&mut out, "killer_http_request_duration_seconds", "histogram", "Time from a worker taking a request to the reply being written.");
-    // the count is the sum of the buckets, so `+Inf` and `_count` always agree within one scrape
-    let mut cum = 0u64;
-    for (i, le) in BUCKETS.iter().enumerate() {
-        cum += DURATION_BUCKETS[i].load(Ordering::Relaxed);
-        out.push_str(&format!("killer_http_request_duration_seconds_bucket{{le=\"{}\"}} {}\n", le, cum));
+    for (m, srv) in all.iter().zip(&srv_labels) {
+        // the count is the sum of the buckets, so `+Inf` and `_count` always agree within one scrape
+        let mut cum = 0u64;
+        for (i, le) in BUCKETS.iter().enumerate() {
+            cum += m.buckets[i].load(Ordering::Relaxed);
+            out.push_str(&format!("killer_http_request_duration_seconds_bucket{{{},le=\"{}\"}} {}\n", srv, le, cum));
+        }
+        cum += m.buckets[BUCKETS.len()].load(Ordering::Relaxed);
+        out.push_str(&format!("killer_http_request_duration_seconds_bucket{{{},le=\"+Inf\"}} {}\n", srv, cum));
+        out.push_str(&format!("killer_http_request_duration_seconds_sum{{{}}} {}\n", srv, fmt_num(m.sum_ns.load(Ordering::Relaxed) as f64 / 1e9)));
+        out.push_str(&format!("killer_http_request_duration_seconds_count{{{}}} {}\n", srv, cum));
     }
-    cum += DURATION_BUCKETS[BUCKETS.len()].load(Ordering::Relaxed);
-    out.push_str(&format!("killer_http_request_duration_seconds_bucket{{le=\"+Inf\"}} {}\n", cum));
-    out.push_str(&format!("killer_http_request_duration_seconds_sum {}\n", fmt_num(DURATION_SUM_NS.load(Ordering::Relaxed) as f64 / 1e9)));
-    out.push_str(&format!("killer_http_request_duration_seconds_count {}\n", cum));
     head(&mut out, "killer_http_in_flight", "gauge", "Requests being handled by a worker now.");
-    out.push_str(&format!("killer_http_in_flight {}\n", in_flight().max(0)));
+    for (m, srv) in all.iter().zip(&srv_labels) {
+        out.push_str(&format!("killer_http_in_flight{{{}}} {}\n", srv, m.in_flight().max(0)));
+    }
     head(&mut out, "killer_http_queue_depth", "gauge", "Requests read in full and waiting for a free worker.");
-    out.push_str(&format!("killer_http_queue_depth {}\n", queued().max(0)));
+    for (m, srv) in all.iter().zip(&srv_labels) {
+        out.push_str(&format!("killer_http_queue_depth{{{}}} {}\n", srv, m.queued().max(0)));
+    }
     head(&mut out, "killer_http_rejected_total", "counter", "Connections answered 503 (or closed) because the request queue was full.");
-    out.push_str(&format!("killer_http_rejected_total {}\n", REJECTED.load(Ordering::Relaxed)));
+    for (m, srv) in all.iter().zip(&srv_labels) {
+        out.push_str(&format!("killer_http_rejected_total{{{}}} {}\n", srv, m.rejected.load(Ordering::Relaxed)));
+    }
     head(&mut out, "process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.");
     out.push_str(&format!("process_start_time_seconds {}\n", fmt_num((START.get().copied().unwrap_or(0.0) * 1000.0).round() / 1000.0)));
     head(&mut out, "killer_build_info", "gauge", "Killer build information; the value is always 1.");
@@ -426,9 +547,45 @@ mod tests {
 
     #[test]
     fn render_ends_with_newline_and_has_types() {
+        let _ = server("unit-render");
         let t = render();
         assert!(t.ends_with('\n'));
         assert!(t.contains("# TYPE killer_http_request_duration_seconds histogram\n"));
-        assert!(t.contains("killer_http_request_duration_seconds_bucket{le=\"+Inf\"}"));
+        assert!(t.contains("killer_http_request_duration_seconds_bucket{server=\"unit-render\",le=\"+Inf\"}"));
+    }
+
+    #[test]
+    fn two_servers_have_separate_series_and_the_labels_are_capped() {
+        let a = server("unit-a");
+        let b = server("unit-b");
+        let _busy = InFlight::enter(&a);
+        a.queue_add(3);
+        b.record("GET", 200, Some(Duration::from_millis(1)));
+        let t = render();
+        assert!(t.contains("killer_http_in_flight{server=\"unit-a\"} 1\n"), "{}", t);
+        assert!(t.contains("killer_http_in_flight{server=\"unit-b\"} 0\n"), "{}", t);
+        assert!(t.contains("killer_http_queue_depth{server=\"unit-a\"} 3\n"), "{}", t);
+        assert!(t.contains("killer_http_queue_depth{server=\"unit-b\"} 0\n"), "{}", t);
+        assert!(t.contains("killer_http_requests_total{server=\"unit-b\",method=\"GET\",status=\"200\"} 1\n"), "{}", t);
+        assert!(!t.contains("killer_http_requests_total{server=\"unit-a\""), "{}", t);
+        a.queue_add(-3);
+        // the same label is the same entry
+        assert!(Arc::ptr_eq(&a, &server("unit-a")));
+        // past the cap every new label shares `other`
+        let many: Vec<Arc<ServerMetrics>> = (0..MAX_SERVERS + 5).map(|i| server(&format!("unit-cap-{}", i))).collect();
+        assert!(servers().len() <= MAX_SERVERS + 1);
+        assert_eq!(many.last().map(|m| m.label().to_string()).as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn the_process_start_time_comes_from_the_os_where_supported() {
+        let now = now_secs();
+        match os_process_start() {
+            Some(t) => {
+                // this test process started before now, and not days ago
+                assert!(t <= now + 1.0 && t > now - 86400.0, "start {} now {}", t, now);
+            }
+            None => assert!(!cfg!(any(windows, target_os = "linux")), "the OS start time must be available here"),
+        }
     }
 }

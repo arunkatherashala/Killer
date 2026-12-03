@@ -478,7 +478,19 @@ mod sys {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// The window procedure the system calls. A panic in the body must not unwind across this
+    /// `extern "system"` boundary: it is caught and the message gets `DefWindowProcW`'s answer.
     unsafe extern "system" fn wnd_proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
+        crate::panic_guard::window_proc(
+            // SAFETY: the arguments are the ones the system passed to this window procedure.
+            || unsafe { wnd_proc_body(h, m, w, l) },
+            // SAFETY: as above; `DefWindowProcW` accepts any message for a window of this thread.
+            || unsafe { DefWindowProcW(h as w32::HWND, m, w, l) },
+        )
+    }
+
+    unsafe fn wnd_proc_body(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
+        crate::panic_guard::test_panic_in("gui", "wnd_proc");
         match m {
             WM_COMMAND => {
                 // low word of wparam: control id, high word: notification code

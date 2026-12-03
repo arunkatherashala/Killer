@@ -2195,10 +2195,16 @@ Server-Sent Events stream occupies one worker and the other requests keep being 
   waits up to `drain_timeout` (seconds, default 30) for handlers that are still running (a handler
   that runs longer is abandoned: `serve` returns and its reply may never be sent). With `workers: 1`
   the handler runs on the script's thread, so `serve` returns only once it has finished.
+- Signals: while `serve` runs, SIGTERM / SIGINT (Windows: Ctrl+C, Ctrl+Break, closing the console)
+  do exactly what `server_stop()` does, and `serve` returns after the drain so the script can clean up
+  and exit `0`. A second signal exits at once (status 143 / 130; `0xC000013A` on Windows). The
+  previous handlers are restored when `serve` returns. `handle_signals: false` leaves the signals
+  alone (the process then ends at once on SIGTERM). See [OPERATIONS.md](OPERATIONS.md#signals).
 - `stream_timeout` (seconds, default 300) bounds a Server-Sent Events reply.
 - Other options: `host`, `idle_timeout` (stops after that long with no connection and nothing in flight),
   `metrics` (Prometheus endpoint, see [HTTP server: Prometheus metrics](#http-server-prometheus-metrics)),
-  `health`, `ready_queue` and `health_check` (see [HTTP server: health probes](#http-server-health-probes)).
+  `health`, `ready_queue` and `health_check` (see [HTTP server: health probes](#http-server-health-probes)),
+  `name` (the `server` label of the metrics) and `handle_signals` (see Signals above).
 - `serve` returns the number of requests answered.
 
 **Handlers do not share global state (behaviour change).** With two or more workers (the default),
@@ -2238,17 +2244,22 @@ that read it: it does not call the handler, does not wait for a worker and does 
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `killer_http_requests_total{method, status}` | counter | requests answered by a worker. `method` is one of GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS or `OTHER`; `status` is the code (100-599). The path is never a label, so the number of series is bounded (8 x 500 at most). `408`/`400` from the readers count with method `OTHER`. Scrapes and probes are not counted. |
-| `killer_http_request_duration_seconds` | histogram | time from a worker taking a request to its reply being written (a Server-Sent Events reply counts its whole stream); buckets 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 s and `+Inf` |
-| `killer_http_in_flight` | gauge | handlers running now |
-| `killer_http_queue_depth` | gauge | requests read in full and waiting for a free worker |
-| `killer_http_rejected_total` | counter | connections answered `503` (or closed) because the queue was full |
-| `process_start_time_seconds` | gauge | when the process started (unix seconds) |
+| `killer_http_requests_total{server, method, status}` | counter | requests answered by a worker. `method` is one of GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS or `OTHER`; `status` is the code (100-599). The path is never a label, so the number of series is bounded (8 x 500 at most). `408`/`400` from the readers count with method `OTHER`. Scrapes and probes are not counted. |
+| `killer_http_request_duration_seconds{server}` | histogram | time from a worker taking a request to its reply being written (a Server-Sent Events reply counts its whole stream); buckets 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 s and `+Inf` |
+| `killer_http_in_flight{server}` | gauge | handlers running now |
+| `killer_http_queue_depth{server}` | gauge | requests read in full and waiting for a free worker |
+| `killer_http_rejected_total{server}` | counter | connections answered `503` (or closed) because the queue was full |
+| `process_start_time_seconds` | gauge | when the process started (unix seconds): asked of the OS on Windows (`GetProcessTimes`) and Linux (`/proc/self/stat` and the boot time, whole seconds); on macOS and other systems the moment `killer`'s `main` started |
 | `killer_build_info{version}` | gauge | always 1 |
 
-The counters are process-wide relaxed atomics: one request costs a few atomic adds and two clock reads,
-and no lock is taken. The counters only move while a server with `metrics` on is running; the gauges
-are process-wide (two servers in one process share them).
+The counters are relaxed atomics: one request costs a few atomic adds and two clock reads, and no lock
+is taken. The counters only move while a server with `metrics` on is running. **Every series is per
+server**: the `server` label is the `name` option of `serve` (a string of 1 to 128 bytes) or, without
+it, the port clients connect to. Two servers in one process (one started in an `async_spawn` task)
+have separate gauges and counters, and either server's endpoint shows both. A later `serve` with the
+same label (the same port again) continues that label's series. At most 32 labels exist per process;
+servers beyond that share `server="other"`, so the number of series stays bounded. `/readyz` reads
+its own server's queue depth.
 
 **Overload is not hidden.** When the queue is full the accept loop hands the connection to the
 rejecter, which answers `503` to everything, the scrape included, and counts it in

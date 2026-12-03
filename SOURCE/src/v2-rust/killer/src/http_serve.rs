@@ -35,7 +35,9 @@
 //! once the admitted ones are answered. `server_stop()` is process-wide (works from a handler or any
 //! task); it stops accepting at once, aborts reads and streams within about 200 ms, answers queued
 //! connections `503`, and waits up to `drain_timeout` (seconds, default 30) for handlers still running.
-//! `serve` returns the number of completed requests.
+//! `serve` returns the number of completed requests. While `serve` runs, SIGTERM / SIGINT (Windows: Ctrl+C,
+//! Ctrl+Break, closing the console) do the same as `server_stop()` and a second one exits at once
+//! (`handle_signals: false` turns this off; see [`crate::http_signals`]).
 //!
 //! **Built-in endpoints** (all off by default, answered by the reader thread without calling the
 //! handler): `metrics: true` (or a path) serves the Prometheus text format from [`crate::http_metrics`];
@@ -108,6 +110,11 @@ static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// True once `server_stop()` has been called (streams and reads poll this to wind down).
 pub fn stop_requested() -> bool {
     STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// What `server_stop()` does; also called from a signal handler, so it is one lock-free atomic store.
+pub(crate) fn request_stop() {
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn err<T>(msg: impl Into<String>) -> Result<T, VmError> {
@@ -503,6 +510,9 @@ struct Pool {
     last_accept_ms: AtomicU64,
     born: Instant,
     max_requests: Option<u64>,
+    /// This server's series (`server` label) in the metrics; the gauges are maintained even with
+    /// `metrics` off (readiness reads the queue depth).
+    metrics: Arc<crate::http_metrics::ServerMetrics>,
 }
 
 /// Per-request limits taken from the options.
@@ -539,6 +549,7 @@ fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
         return None;
     }
     if probes.metrics.as_deref() == Some(req.path.as_str()) {
+        crate::panic_guard::test_panic_in("http", "metrics");
         let mut r = text_resp(200, "text/plain; version=0.0.4; charset=utf-8", crate::http_metrics::render());
         r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
         return Some(r);
@@ -551,13 +562,16 @@ fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
         r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
         r
     };
+    if req.path == "/healthz" || req.path == "/readyz" {
+        crate::panic_guard::test_panic_in("http", "health");
+    }
     match req.path.as_str() {
         "/healthz" => Some(plain(200, "ok".to_string())),
         "/readyz" => {
             if stop_requested() || pool.closing.load(Ordering::SeqCst) {
                 return Some(plain(503, "not ready: the server is stopping".to_string()));
             }
-            let waiting = crate::http_metrics::queued();
+            let waiting = pool.metrics.queued();
             if waiting >= probes.ready_queue {
                 return Some(plain(503, format!("not ready: {} requests are waiting for a worker", waiting)));
             }
@@ -614,7 +628,7 @@ fn read_head_briefly(stream: &mut TcpStream) -> Vec<u8> {
 /// only because it is busy. Everything else, `/readyz` and the metrics endpoint included, gets the
 /// `503` and is counted in `killer_http_rejected_total`: overload is never hidden behind a probe
 /// that looks healthy.
-fn refuse_busy(mut stream: TcpStream, probes: &Probes, busy: &Resp) {
+fn refuse_busy(mut stream: TcpStream, probes: &Probes, metrics: &crate::http_metrics::ServerMetrics, busy: &Resp) {
     let buf = read_head_briefly(&mut stream);
     if probes.health {
         let end = find_seq(&buf, b"\r\n\r\n").unwrap_or(buf.len());
@@ -625,7 +639,7 @@ fn refuse_busy(mut stream: TcpStream, probes: &Probes, busy: &Resp) {
             }
         }
     }
-    crate::http_metrics::rejected();
+    metrics.rejected();
     reply_and_drain(stream, busy);
 }
 
@@ -662,39 +676,55 @@ const READER_STACK_BYTES: usize = 256 * 1024;
 fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiver<TcpStream>>, work: &std::sync::mpsc::Sender<Ready>) {
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
-        let Ok(mut stream) = next else { break };
+        let Ok(stream) = next else { break };
         let done = PendingGuard(Arc::clone(pool));
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-        if stop_requested() || pool.closing.load(Ordering::SeqCst) {
-            refuse(stream, &unavailable("the server is stopping"));
-            continue;
+        // a panic drops this connection (and its pending count, through the guard); the reader goes on
+        if let Err(e) = crate::panic_guard::catch(|| read_one(pool, lim, probes, work, stream, done)) {
+            connection_dropped("reader", &e);
         }
-        match read_request(&mut stream, Instant::now() + lim.read_limit, &pool.closing) {
-            Ok(req) => {
-                if let Some(resp) = probe_reply(&req, probes, pool) {
-                    write_resp(&mut stream, req.method == "HEAD", &resp);
-                    continue;
-                }
-                let probe = probes.hook && probes.health && is_get(&req) && req.path == "/readyz";
-                crate::http_metrics::queue_add(1);
-                // when the workers are gone the request is dropped (and the connection closed)
-                if work.send(Ready { stream, req, probe, _done: done }).is_err() {
-                    crate::http_metrics::queue_add(-1);
-                }
+    }
+}
+
+/// Log (level error) a panic caught on one of the server's own threads; only that connection was lost.
+fn connection_dropped(place: &str, message: &str) {
+    let fields = SharedDict::from_pairs(vec![("thread".to_string(), Value::Str(place.to_string())), ("error".to_string(), Value::Str(message.to_string()))]);
+    let _ = crate::log_builtins::call("log_error", &[Value::Str("serve: internal error, connection dropped".to_string()), Value::Dict(fields)]);
+}
+
+/// One connection on a reader: read the request in full, answer the built-in endpoints and errors, pass
+/// the rest to the workers.
+fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mpsc::Sender<Ready>, mut stream: TcpStream, done: PendingGuard) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    if stop_requested() || pool.closing.load(Ordering::SeqCst) {
+        refuse(stream, &unavailable("the server is stopping"));
+        return;
+    }
+    match read_request(&mut stream, Instant::now() + lim.read_limit, &pool.closing) {
+        Ok(req) => {
+            crate::panic_guard::test_panic_in("http", "reader");
+            if let Some(resp) = probe_reply(&req, probes, pool) {
+                write_resp(&mut stream, req.method == "HEAD", &resp);
+                return;
             }
-            Err(e) => {
-                if e == "timeout" {
-                    write_resp(&mut stream, false, &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()));
-                    if lim.metrics {
-                        crate::http_metrics::record("OTHER", 408, None);
-                    }
-                } else if e != "connection closed" && e != "server stopping" {
-                    write_resp(&mut stream, false, &text_resp(400, "text/plain; charset=utf-8", format!("Bad Request: {}", e)));
-                    if lim.metrics {
-                        crate::http_metrics::record("OTHER", 400, None);
-                    }
+            let probe = probes.hook && probes.health && is_get(&req) && req.path == "/readyz";
+            pool.metrics.queue_add(1);
+            // when the workers are gone the request is dropped (and the connection closed)
+            if work.send(Ready { stream, req, probe, _done: done }).is_err() {
+                pool.metrics.queue_add(-1);
+            }
+        }
+        Err(e) => {
+            if e == "timeout" {
+                write_resp(&mut stream, false, &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()));
+                if lim.metrics {
+                    pool.metrics.record("OTHER", 408, None);
+                }
+            } else if e != "connection closed" && e != "server stopping" {
+                write_resp(&mut stream, false, &text_resp(400, "text/plain; charset=utf-8", format!("Bad Request: {}", e)));
+                if lim.metrics {
+                    pool.metrics.record("OTHER", 400, None);
                 }
             }
         }
@@ -705,11 +735,11 @@ fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiv
 /// the duration histogram.
 fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req) {
     let started = if lim.metrics { Some(Instant::now()) } else { None };
-    let busy = crate::http_metrics::InFlight::enter();
+    let busy = crate::http_metrics::InFlight::enter(&pool.metrics);
     let status = handle_req_inner(vm, program, routes, handler, lim, pool, &mut stream, req);
     drop(busy);
     if let Some(t) = started {
-        crate::http_metrics::record(&req.method, status, Some(t.elapsed()));
+        pool.metrics.record(&req.method, status, Some(t.elapsed()));
     }
     // closed only now, so a client that has its reply sees the request in the next scrape
     drop(stream);
@@ -717,10 +747,10 @@ fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], hand
 
 /// A `/readyz` probe that reached a worker: call the `health_check` hook (at most 5 s) and answer
 /// `200` when it returns a truthy value, `503` otherwise. Not counted as a request.
-fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>, lim: Limits, mut stream: TcpStream, req: &Req) {
+fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req) {
     let ok = match hook {
         Some(f) => {
-            let _busy = crate::http_metrics::InFlight::enter();
+            let _busy = crate::http_metrics::InFlight::enter(&pool.metrics);
             let ms = if lim.request_ms == 0 { 5000 } else { lim.request_ms.min(5000) };
             matches!(vm.call_value_nested_with_deadline(f, Vec::new(), program, ms), Ok(v) if v.truthy())
         }
@@ -804,9 +834,9 @@ fn worker_loop(vm: &mut VirtualMachine, program: &Program, h: &Handlers, lim: Li
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
         let Ok(Ready { stream, req, probe, _done }) = next else { break };
-        crate::http_metrics::queue_add(-1);
+        pool.metrics.queue_add(-1);
         if probe {
-            handle_probe(vm, program, &h.hook, lim, stream, &req);
+            handle_probe(vm, program, &h.hook, lim, pool, stream, &req);
         } else {
             handle_req(vm, program, &h.routes, &h.handler, lim, pool, stream, &req);
         }
@@ -879,6 +909,12 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         Some(Value::Bool(b)) => b || hook.is_some(),
         Some(_) => return err(format!("{}(): health must be true or false", who)),
     };
+    // `handle_signals: false` leaves SIGTERM / SIGINT (Windows: Ctrl+C, Ctrl+Break, console close) alone
+    let handle_signals = match opts.as_ref().and_then(|o| o.get("handle_signals")) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => b,
+        Some(_) => return err(format!("{}(): handle_signals must be true or false", who)),
+    };
     let ready_queue = opt_count(opts.as_ref(), "ready_queue", queue.div_ceil(2).max(1), 1, MAX_QUEUE + 1, who)?;
     let probes = Arc::new(Probes { metrics: metrics_path, health, ready_queue: ready_queue as i64, hook: hook.is_some() });
     if lim.metrics || health {
@@ -914,9 +950,17 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         }
     }
     let _tls_guard = StopOnDrop(tls_stop.clone(), tls_active.clone());
+    // the `server` label of this server's metrics: the `name` option, else the port clients connect to
+    let name = match opts.as_ref().and_then(|o| o.get("name")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Str(n)) if !n.is_empty() && n.len() <= crate::http_metrics::MAX_SERVER_NAME => Some(n),
+        Some(_) => return err(format!("{}(): name must be a string of 1 to {} bytes", who, crate::http_metrics::MAX_SERVER_NAME)),
+    };
+    let mut public_port = port;
     let listener = if let Some((cert, key)) = tls_files {
         crate::net_tls_server::check_credentials(&cert, &key, who)?;
         let front = TcpListener::bind((host.as_str(), port)).map_err(|e| VmError::runtime_error(format!("{}: cannot bind {}:{}: {}", who, host, port, e)))?;
+        public_port = front.local_addr().map_or(port, |a| a.port());
         let inner = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
         let backend = inner.local_addr().map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
         crate::net_tls_server::spawn_front(front, backend, cert, key, tls_stop.clone(), tls_active.clone());
@@ -925,7 +969,13 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         TcpListener::bind((host.as_str(), port)).map_err(|e| VmError::runtime_error(format!("{}: cannot bind {}:{}: {}", who, host, port, e)))?
     };
     listener.set_nonblocking(true).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
+    if public_port == 0 {
+        public_port = listener.local_addr().map_or(0, |a| a.port());
+    }
+    let metrics_label = name.unwrap_or_else(|| public_port.to_string());
     STOP.store(false, Ordering::SeqCst);
+    // installed only now (after the flag is reset) and restored when `serve` returns
+    let _signals = handle_signals.then(crate::http_signals::install);
 
     let pool = Arc::new(Pool {
         closing: AtomicBool::new(false),
@@ -936,6 +986,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         last_accept_ms: AtomicU64::new(0),
         born: Instant::now(),
         max_requests,
+        metrics: crate::http_metrics::server(&metrics_label),
     });
     // Closing the pool on every way out (including `?` below) makes workers refuse what is left in the queue.
     struct CloseOnDrop(Arc<Pool>);
@@ -968,13 +1019,21 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     // (the flag says the queue was full, as opposed to a connection that arrived while closing)
     let (reject_tx, reject_rx) = sync_channel::<(TcpStream, bool)>(REJECT_BACKLOG);
     let reject_probes = Arc::clone(&probes);
+    let reject_metrics = Arc::clone(&pool.metrics);
     let _ = std::thread::Builder::new().name("killer-http-reject".to_string()).spawn(move || {
         let busy = unavailable("the server is busy (request queue full)");
         for (s, full) in reject_rx {
-            if full {
-                refuse_busy(s, &reject_probes, &busy);
-            } else {
-                refuse(s, &busy);
+            // a panic drops this connection; the rejecter goes on with the next one
+            let answered = crate::panic_guard::catch(|| {
+                crate::panic_guard::test_panic_in("http", "reject");
+                if full {
+                    refuse_busy(s, &reject_probes, &reject_metrics, &busy);
+                } else {
+                    refuse(s, &busy);
+                }
+            });
+            if let Err(e) = answered {
+                connection_dropped("rejecter", &e);
             }
         }
     });
@@ -995,6 +1054,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         let h = Handlers { routes, handler, hook };
         worker_loop(vm, program, &h, lim, &pool, &work_rx);
         pool.closing.store(true, Ordering::SeqCst);
+        note_signal(handle_signals, drain);
         match acceptor.join() {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return err(format!("{}: {}", who, e)),
@@ -1013,6 +1073,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     if let Err(e) = accept_loop(listener, tx, reject_tx, &pool, idle, limit) {
         return err(format!("{}: {}", who, e));
     }
+    note_signal(handle_signals, drain);
     // Drain. After max_requests the admitted requests are always answered (each is bounded by its own
     // request/stream timeout); after server_stop() handlers still running get `drain_timeout`.
     let mut deadline = if stop_requested() { Some(Instant::now() + drain) } else { None };
@@ -1026,6 +1087,14 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         std::thread::sleep(Duration::from_millis(5));
     }
     Ok(Value::Number(pool.completed.load(Ordering::SeqCst) as f64))
+}
+
+/// Log (level info) that the server stopped because of SIGTERM / SIGINT or a console control event.
+fn note_signal(handled: bool, drain: Duration) {
+    if handled && crate::http_signals::received() {
+        let fields = SharedDict::from_pairs(vec![("drain_timeout".to_string(), Value::Number(drain.as_secs_f64()))]);
+        let _ = crate::log_builtins::call("log_info", &[Value::Str("serve: shutdown signal received, draining".to_string()), Value::Dict(fields)]);
+    }
 }
 
 /// How often the accept loop's watchdog checks for `server_stop()`, a closed pool and `idle_timeout`.
@@ -1080,18 +1149,25 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
                     let _ = reject_tx.try_send((stream, false));
                     break Ok(());
                 }
-                pool.last_accept_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
-                // only this thread adds to `pending`, so the check and the add cannot race past `limit`
-                if pool.pending.load(Ordering::SeqCst) >= limit {
-                    // the rejecter is backed up too: just close the connection (counted as rejected)
-                    if reject_tx.try_send((stream, true)).is_err() {
-                        crate::http_metrics::rejected();
+                // a panic drops this connection and the loop keeps accepting
+                let handed = crate::panic_guard::catch(|| {
+                    crate::panic_guard::test_panic_in("http", "accept");
+                    pool.last_accept_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
+                    // only this thread adds to `pending`, so the check and the add cannot race past `limit`
+                    if pool.pending.load(Ordering::SeqCst) >= limit {
+                        // the rejecter is backed up too: just close the connection (counted as rejected)
+                        if reject_tx.try_send((stream, true)).is_err() {
+                            pool.metrics.rejected();
+                        }
+                    } else {
+                        pool.pending.fetch_add(1, Ordering::SeqCst);
+                        if tx.send(stream).is_err() {
+                            pool.pending.fetch_sub(1, Ordering::SeqCst);
+                        }
                     }
-                } else {
-                    pool.pending.fetch_add(1, Ordering::SeqCst);
-                    if tx.send(stream).is_err() {
-                        pool.pending.fetch_sub(1, Ordering::SeqCst);
-                    }
+                });
+                if let Err(e) = handed {
+                    connection_dropped("accept", &e);
                 }
             }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset) => {}
@@ -1138,7 +1214,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             Ok(Value::Null)
         }),
         "server_stop" => Some({
-            STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+            request_stop();
             Ok(Value::Null)
         }),
         "free_port" => Some(
