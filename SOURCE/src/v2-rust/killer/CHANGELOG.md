@@ -20,6 +20,11 @@ All notable changes to `killer-native` are documented here.
   LLaMA 3 (`llama-bpe`), Qwen2 (one digit per pre-token) and StarCoder families, selected by
   `tokenizer.ggml.pre`. Token ids for such models change (they were merged across word boundaries before). A
   missing or unsupported pre name falls back to GPT-2 splitting and prints a warning.
+- The pre-tokenizer classifies `\p{L}` / `\p{N}` / `\s` by General_Category / White_Space tables generated from
+  Unicode 15.0 (`src/inference/unicode_tables.rs`, `scripts/gen_unicode_tables.py`) instead of Rust's
+  `is_alphabetic` / `is_numeric`. Text with combining marks (Devanagari vowel signs, U+0301), circled letters or
+  Roman numerals now splits like the reference regex, so token ids for such text change. The LLaMA 3 / Qwen2
+  contractions also fold U+017F (long s) to `s`, as the reference `(?i:)` group does.
 - `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt` and `starcoder` GGUF models are rejected at load with
   `unsupported architecture <name>: ...` instead of running with LLaMA settings. Other unrecognised architectures
   still fall back to LLaMA, now with a warning.

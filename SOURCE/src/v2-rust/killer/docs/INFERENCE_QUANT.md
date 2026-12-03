@@ -43,11 +43,21 @@ against the file length with overflow-safe arithmetic when the file is opened. F
   - Missing or any other name: GPT-2 splitting with a warning on stderr (`KillerTokenizer::pre_warning`); ids can
     differ from the reference tokenizer.
 
-  Character classes: `\s` and `\p{N}` use Rust's `is_whitespace` / `is_numeric` (same sets as the reference);
-  `\p{L}` is `is_alphabetic && !is_numeric`, which also counts Other_Alphabetic combining marks (for example
-  Devanagari vowel signs) as letters, so text with such marks can split differently. The splits were checked against
-  Python `re` with ASCII class approximations on 12000 random ASCII strings (the `regex` module was not available);
-  non-ASCII cases are unit tested by hand-derived expectations only. Not compared with a real tokenizer.json.
+  Character classes: `\p{L}` = General_Category Lu/Ll/Lt/Lm/Lo, `\p{N}` = Nd/Nl/No, `\s` = White_Space, looked
+  up by binary search in `src/inference/unicode_tables.rs` (ASCII has a fast path). The tables are generated from
+  Python 3.12 `unicodedata` (Unicode 15.0.0) by `scripts/gen_unicode_tables.py`; rerun it to move to a newer
+  Unicode version. Rust's `char::is_alphabetic` is not used because Alphabetic also contains combining marks
+  (Devanagari vowel signs), circled letters such as U+24B6 and Roman numerals. The LLaMA 3 / Qwen2
+  `(?i:'s|'t|...)` contractions fold case like the reference regex (Python `re`, Oniguruma): ASCII plus U+017F
+  LATIN SMALL LETTER LONG S for `s`. llama.cpp uses ASCII-only `'[sS]|...` there, so `'ſt` splits as `'ſ`, `t`
+  here and as `'ſt` in llama.cpp; we follow the model's tokenizer.json regex.
+  Checked against a Python `re` reference that spells out the classes as explicit code point ranges: 200000 random
+  strings (gpt2, llama3, qwen2, starcoder; mixed ASCII, Devanagari, combining marks, circled letters, Roman
+  numerals, CJK, random code points) split identically; the old `is_alphabetic` classes mismatched 52258 of 80000.
+  The randomized check is `scripts/pretok_reference.py` plus the ignored test `corpus_matches_python_reference`
+  (`KILLER_PRETOK_CORPUS=<file>`).
+  Throughput with `rustc -O` is about the same as before (50 to 65 MB/s on mixed text, noisy machine). Still not
+  compared with a real tokenizer.json.
 - RoPE pairs (i, i+d/2) for Qwen2, Phi and Gemma and (i, i+1) for LLaMA/Mistral.
 - Architectures: `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt` and `starcoder` are rejected at load with
   `unsupported architecture <name>: ...` (they need fused QKV, parallel residual, LayerNorm with bias, GELU MLP or
