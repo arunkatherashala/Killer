@@ -167,6 +167,7 @@ mod tests {
             live_vars: HashMap::new(),
             line_table: Default::default(),
             param_slots: false,
+            slot_names: Vec::new(),
         };
 
         let cache = InstructionCache::new(&program);
@@ -189,6 +190,7 @@ mod tests {
             live_vars: HashMap::new(),
             line_table: Default::default(),
             param_slots: false,
+            slot_names: Vec::new(),
         };
 
         let mut cache = InstructionCache::new(&program);

@@ -164,19 +164,6 @@ pub fn function_ranges(source: &str) -> Vec<(String, usize, usize)> {
     out
 }
 
-/// Parameter names of the function declared around `line` (1-based) of `source`, in order.
-pub fn params_at_line(source: &str, line: usize) -> Vec<String> {
-    let ranges = function_ranges(source);
-    enclosing(&ranges, line)
-        .and_then(|i| source.lines().nth(ranges[i].1 - 1))
-        .map(|decl| {
-            let inner = decl.split_once('(').map(|x| x.1).unwrap_or("");
-            let inner = inner.split(')').next().unwrap_or("");
-            inner.split(',').filter_map(|p| p.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().filter(|w| !w.is_empty()).map(|w| w.to_string())).collect()
-        })
-        .unwrap_or_default()
-}
-
 fn enclosing(ranges: &[(String, usize, usize)], line: usize) -> Option<usize> {
     // innermost = the one with the latest start containing the line
     ranges
@@ -637,9 +624,19 @@ impl<W: Write> Session<W> {
                         inner.split(',').filter_map(|p| p.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().filter(|w| !w.is_empty()).map(|w| w.to_string())).collect()
                     })
                     .unwrap_or_default();
+                // frame slots only exist inside a call, also of an anonymous `fn(..)` the ranges do not know
+                let in_function = in_function || self.vars.iter().any(|(k, _)| k.starts_with("__slot:"));
                 let mut list: Vec<Value> = Vec::new();
+                let mut seen: HashSet<String> = HashSet::new();
                 for (k, v) in &self.vars {
                     if in_function && k == "args" {
+                        continue;
+                    }
+                    // `__slot:NAME`: a frame slot named by the compiler's debug info
+                    if let Some(name) = k.strip_prefix("__slot:") {
+                        if reference != 2 && seen.insert(name.to_string()) {
+                            list.push(obj(vec![("name", s(name)), ("value", s(v)), ("variablesReference", num(0))]));
+                        }
                         continue;
                     }
                     // `__slotN`: parameter N of the running function (parameters live in frame slots)
@@ -670,7 +667,7 @@ impl<W: Write> Session<W> {
                     // at the top level the single scope is the globals
                     let belongs_to_globals = if in_function { is_global_entry } else { true };
                     let wanted = if reference == 2 { belongs_to_globals } else { !belongs_to_globals };
-                    if wanted && !k.starts_with("__") {
+                    if wanted && !k.starts_with("__") && (belongs_to_globals || seen.insert(k.clone())) {
                         list.push(obj(vec![("name", s(k.trim_start_matches("::"))), ("value", s(v)), ("variablesReference", num(0))]));
                     }
                 }

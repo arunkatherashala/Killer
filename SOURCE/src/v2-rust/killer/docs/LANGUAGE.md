@@ -1487,8 +1487,9 @@ println(win.get("shown"))
 
 **Debugger.** `killer debug script.killer [--break LINE]...` stops at the first line and reads commands from standard
 input: `s` step into, `n` next (step over), `f` finish the function, `c` continue, `b N` / `d N` / `bl` breakpoints,
-`l [N]` list source, `bt` call stack, `locals`, `globals`, `p NAME`, `q` quit. Local variables of a function call
-show as `arg0`, `arg1`, ... and numbered slots, because the bytecode does not keep their names.
+`l [N]` list source, `bt` call stack, `locals`, `globals`, `p NAME`, `q` quit. `locals` shows the frame slots of
+the current call by their source names (parameters, also of anonymous `fn(..)`, the read-only variables a closure
+captured, locals), from the debug info the compiler keeps; only compiler temporaries show as `slot N`.
 
 ## TLS (`wss://`) and WebAssembly
 

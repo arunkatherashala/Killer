@@ -244,6 +244,8 @@ struct CompilerState {
     lc_temps: u16,
     /// Call parameters live in frame slots `0..arity` (see docs/call_frames.md); false = the old named `argN`.
     param_slots: bool,
+    /// Debug info: `(body start, body end, slot names)` per function (see `Program::slot_names`).
+    slot_names: Vec<(usize, usize, Vec<String>)>,
     function_arities: HashMap<usize, usize>,
     functions: HashMap<String, FunctionMeta>,
     /// Names of the function definitions currently being compiled (outermost first); nested
@@ -487,6 +489,9 @@ struct CompileContext {
     closure: ClosureInfo,
     /// Names created in a frame slot by `let` (block-scoped); plain assignments stay function-scoped.
     let_new: Vec<String>,
+    /// `(slot, name)` of the locals that went out of scope at the end of a block, for the debug info
+    /// (see `record_slot_names`).
+    slot_log: Vec<(u16, String)>,
 }
 
 /// Which variables of a function live in shared cells and which ones it received from an
@@ -676,6 +681,11 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         }).collect();
 
     // instruction -> original file/line, for runtime error messages (consulted only on errors)
+    let slot_names = state
+        .slot_names
+        .iter()
+        .map(|(start, end, names)| (old_to_new[(*start).min(n_old)], old_to_new[(*end).min(n_old)], names.clone()))
+        .collect();
     let mut line_table = crate::bytecode::LineTable::default();
     for (idx, line_no) in &state.line_marks {
         if let Some(l) = map.loc(*line_no) {
@@ -693,6 +703,7 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         live_vars: state.live_vars,
         line_table,
         param_slots,
+        slot_names,
     })
 }
 
@@ -869,6 +880,7 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
         live_vars: state.live_vars,
         line_table: Default::default(),
         param_slots: false,
+        slot_names: Vec::new(),
     })
 }
 
@@ -2176,6 +2188,7 @@ fn compile_expr(
                 try_depth: 0,
                 closure: Default::default(),
                 let_new: Vec::new(),
+                slot_log: Vec::new(),
             };
             
             // Compile function body
@@ -2820,6 +2833,45 @@ fn compile_block(
     Ok(())
 }
 
+/// Debug info for the function body `start..end`: the source name of each frame slot (parameters
+/// when they live in slots, then the read-only captures `caps`, then the locals, including the
+/// block-scoped ones that already went out of scope). A slot reused by several names gets `a|b`.
+fn record_slot_names(state: &mut CompilerState, start: usize, end: usize, params: &[String], caps: &[String], context: &CompileContext) {
+    let mut names: Vec<String> = Vec::new();
+    let mut put = |slot: usize, name: &str| {
+        if names.len() <= slot {
+            names.resize(slot + 1, String::new());
+        }
+        let cur = &mut names[slot];
+        if cur.is_empty() {
+            *cur = name.to_string();
+        } else if !cur.split('|').any(|n| n == name) {
+            cur.push('|');
+            cur.push_str(name);
+        }
+    };
+    let base = if state.param_slots { params.len() } else { 0 };
+    if state.param_slots {
+        for (i, p) in params.iter().enumerate() {
+            put(i, p);
+        }
+    }
+    for (j, c) in caps.iter().enumerate() {
+        put(base + j, c);
+    }
+    let mut locals: Vec<(u16, &String)> = context.slot_map.iter().map(|(n, &s)| (s, n)).collect();
+    locals.extend(context.slot_log.iter().map(|(s, n)| (*s, n)));
+    locals.sort();
+    for (s, n) in locals {
+        if !n.starts_with("__") {
+            put(s as usize, n);
+        }
+    }
+    if names.iter().any(|n| !n.is_empty()) {
+        state.slot_names.push((start, end, names));
+    }
+}
+
 /// Leave a block: names bound by `let` inside it go out of scope (shadowing), while variables
 /// created by plain assignment stay visible for the rest of the function (Python rule). Their
 /// slots must not be reused, so `next_slot` stays above them.
@@ -2836,6 +2888,11 @@ fn restore_block_scope(
         if !map.contains_key(name) && !lets.contains(name) {
             map.insert(name.clone(), slot);
             next = next.max(slot.saturating_add(1));
+        }
+    }
+    for (name, &slot) in context.slot_map.iter() {
+        if map.get(name) != Some(&slot) {
+            context.slot_log.push((slot, name.clone()));
         }
     }
     context.slot_map = map;
@@ -4878,6 +4935,7 @@ fn shadowed_context(context: &CompileContext, hide: &[String]) -> CompileContext
         try_depth: 0,
         closure: context.closure.clone(),
         let_new: Vec::new(),
+        slot_log: Vec::new(),
     }
 }
 
@@ -6281,6 +6339,7 @@ fn compile_fn_definition(
             loop_base: state.named_locals.len(),
         },
         let_new: Vec::new(),
+        slot_log: Vec::new(),
     };
     let param_list = params.clone();
     let arity = params.len();
@@ -6313,6 +6372,8 @@ fn compile_fn_definition(
 
     let after_fn = state.instructions.len();
     state.instructions[skip_jump_index] = Instruction::Jump(after_fn);
+    let cap_names: Vec<String> = slot_caps.iter().map(|(n, _, _)| n.clone()).collect();
+    record_slot_names(state, fn_start, after_fn, &param_list, &cap_names, &fn_context);
 
     if is_closure {
         // Make the captured values visible by name, build the function value, bind it to its name.
@@ -6513,6 +6574,7 @@ fn compile_class_definition(
                 try_depth: 0,
                 closure: Default::default(),
                 let_new: Vec::new(),
+                slot_log: Vec::new(),
             };
             for (index, param) in params.iter().enumerate() {
                 method_context.params.insert(param.clone(), index);
@@ -6541,6 +6603,8 @@ fn compile_class_definition(
                 state.instructions.push(Instruction::ConstNull);
             }
             state.instructions.push(Instruction::Ret);
+            let method_end = state.instructions.len();
+            record_slot_names(state, method_start, method_end, &params, &[], &method_context);
 
             method_info.push((method_name, params));
         } else {

@@ -3546,12 +3546,18 @@ impl VirtualMachine {
                                     .collect();
                                 // inside a function also report the top-level scope, marked with `::`
                                 let mut vars = vars;
-                                // parameters live in the first slots of the frame (`__slotN`, named by the adapter)
+                                // frame slots (parameters, read-only captures, locals): `__slot:NAME` from
+                                // the debug info, `__slotN` when the compiler left the slot unnamed
                                 if self.scopes.len() > 1 && program.param_slots {
                                     if let Some(frame) = self.locals_stack.last() {
+                                        let names = program.slot_names_at(self.ip);
                                         for (i, v) in frame.iter().enumerate() {
                                             if !matches!(v, Value::Unbound) {
-                                                vars.push((format!("__slot{i}"), format!("{}", v)));
+                                                let key = match names.get(i).filter(|n| !n.is_empty()) {
+                                                    Some(n) => format!("__slot:{n}"),
+                                                    None => format!("__slot{i}"),
+                                                };
+                                                vars.push((key, format!("{}", v)));
                                             }
                                         }
                                     }
@@ -6779,10 +6785,9 @@ impl VirtualMachine {
         self.profiling = true;
     }
 
-    /// Values of the current frame's local slots (the debugger shows them by number).
-    /// `nparams`: how many leading slots of the current frame are call parameters (programs that
-    /// keep parameters in slots); the debugger shows them as `arg0`, `arg1`, ... like the named scheme.
-    pub(crate) fn debug_locals(&self, nparams: usize) -> Vec<(String, Value)> {
+    /// Values of the current frame's local slots. `names[i]` is the source name of slot `i` from the
+    /// program's debug info (`Program::slot_names_at`); a slot without one is shown as `slot i`.
+    pub(crate) fn debug_locals(&self, names: &[String]) -> Vec<(String, Value)> {
         let mut out: Vec<(String, Value)> = Vec::new();
         // named variables of the innermost scope (parameters and locals of a function call), then numbered slots
         if self.scopes.len() > 1 {
@@ -6795,10 +6800,9 @@ impl VirtualMachine {
         if let Some(frame) = self.locals_stack.last() {
             for (i, v) in frame.iter().enumerate() {
                 if !matches!(v, Value::Unbound) {
-                    if i < nparams {
-                        out.push((format!("arg{}", i), v.clone()));
-                    } else {
-                        out.push((format!("slot {}", i), v.clone()));
+                    match names.get(i).filter(|n| !n.is_empty()) {
+                        Some(n) => out.push((n.clone(), v.clone())),
+                        None => out.push((format!("slot {}", i), v.clone())),
                     }
                 }
             }
