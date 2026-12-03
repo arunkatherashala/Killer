@@ -58,7 +58,7 @@ pub fn optimize_bytecode_with_map(instructions: &[Instruction]) -> (Vec<Instruct
 /// IndexRead` (also with `LoadSlot`) by a shortcut that does all three at once when it can (see
 /// `Instruction::LoadField`). The following instructions stay, so every jump target is still valid.
 fn add_lookahead_shortcuts(mut code: Vec<Instruction>) -> Vec<Instruction> {
-    if std::env::var_os("KILLER_NO_FUSION").is_some() || std::env::var_os("KILLER_X_NOLOOK").is_some() {
+    if std::env::var_os("KILLER_NO_FUSION").is_some() {
         return code;
     }
     for i in 0..code.len().saturating_sub(2) {

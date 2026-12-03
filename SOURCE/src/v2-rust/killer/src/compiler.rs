@@ -322,7 +322,7 @@ fn scope_neutral(ins: &Instruction) -> bool {
 
 /// `KILLER_NO_FUSION=1` compiles without the code-shrinking shortcuts (no-scope blocks, lazy
 /// `range` loops, fused instructions) so a program can be run both ways and the results compared
-/// (see tests/fusion_diff.rs). `KILLER_X_NOELIDE` / `KILLER_X_NORANGE` switch single ones off.
+/// (see tests/fusion_diff.rs).
 fn fusion_off() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| std::env::var_os("KILLER_NO_FUSION").is_some())
@@ -358,12 +358,10 @@ fn first_free_slot(state: &CompilerState, nparams: usize) -> u16 {
     if state.param_slots { nparams as u16 } else { 0 }
 }
 fn scope_elision_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !fusion_off() && std::env::var_os("KILLER_X_NOELIDE").is_none())
+    !fusion_off()
 }
 fn lazy_range_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !fusion_off() && std::env::var_os("KILLER_X_NORANGE").is_none())
+    !fusion_off()
 }
 
 /// Number of arguments (1 or 2) when `src` is exactly one call `range(...)`, else `None`.

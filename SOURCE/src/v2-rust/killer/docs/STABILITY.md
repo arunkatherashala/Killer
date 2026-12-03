@@ -36,7 +36,7 @@ a formal compatibility test against an older release: no such test exists.
   `killer-mcp` message surface, LLM provider options.
 * The Rust library API (`killer_native::*` modules). It is large, not curated, and about 190 files are not even
   compiled (see [STATUS.md](STATUS.md)). Embedders should expect breakage.
-* Compiler internals: bytecode, optimizer, the `KILLER_NO_*` / `KILLER_X_*` switches (debugging aids).
+* Compiler internals: bytecode, optimizer, the `KILLER_NO_*` switches (debugging aids).
 * Error message text (tests match some of it, but it is not a contract).
 
 ## How breaking changes are announced
