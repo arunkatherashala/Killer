@@ -123,6 +123,8 @@ fn run_script(src: &str, cwd: &Path, envs: &[(&str, &str)]) -> (bool, String) {
     (out.status.success(), text)
 }
 
+// the rustls backend (`--features tls-rustls`) runs no openssl tool for TLS sockets
+#[cfg(not(feature = "tls-rustls"))]
 #[test]
 fn tls_client_does_not_run_a_planted_openssl_from_cwd_or_a_relative_path() {
     let cwd = scratch();
@@ -147,6 +149,8 @@ fn http_client_does_not_run_a_planted_curl_and_override_must_be_absolute() {
     assert!(!ok && text.contains("KILLER_CURL must be an absolute path"), "{text}");
 }
 
+// the rustls backend (`--features tls-rustls`) runs no openssl tool for TLS sockets
+#[cfg(not(feature = "tls-rustls"))]
 #[test]
 fn script_that_changes_path_with_env_set_cannot_redirect_the_tool() {
     let cwd = scratch();
@@ -161,6 +165,8 @@ fn script_that_changes_path_with_env_set_cannot_redirect_the_tool() {
     assert!(text.contains("not found in any absolute PATH directory"), "the PATH edit must not be honoured: {text}");
 }
 
+// the rustls backend (`--features tls-rustls`) runs no openssl tool for TLS sockets
+#[cfg(not(feature = "tls-rustls"))]
 #[cfg(unix)]
 #[test]
 fn override_runs_exactly_the_given_absolute_program() {
