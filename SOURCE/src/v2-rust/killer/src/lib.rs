@@ -261,6 +261,7 @@ pub mod vm_debug;               // step debugger: `killer debug`
 pub mod vm_profile;             // VM profiler: call counts, self/inclusive time, line hits, flame graph
 pub mod http_sse;              // SSE replies for serve handlers
 pub mod http_serve;            // real HTTP server with Killer handlers
+pub mod http_metrics;          // Prometheus metrics for serve and scripts (metric_inc, metric_set)
 pub mod vec_builtins;          // dense vector store: vec_new/add/search/save, cosine, dot, top_k
 pub mod rag_builtins;          // chunk_text, chunk_by_sentence, count_tokens, build_rag_prompt
 pub mod embed_builtins;        // mock_embed, llm_embed_batch, llm_embed(opts, text)

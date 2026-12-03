@@ -1,0 +1,16 @@
+# Container HEALTHCHECK: GET /healthz on the local server over a raw socket, so the image needs no curl.
+# Exit 0 when the reply is 200, 1 otherwise (a refused connection throws, which also exits non-zero).
+# The server must run with health: true. Port: $PORT, default 8080.
+port = env("PORT")
+if port == null or port == "" {
+  port = "8080"
+}
+s = tcp_connect("127.0.0.1:" + port, 2000)
+nl = chr(13) + chr(10)
+sock_send(s, "GET /healthz HTTP/1.1" + nl + "Host: localhost" + nl + "Connection: close" + nl + nl)
+reply = sock_recv(s, 4096, 3000)
+sock_close(s)
+if reply != null and starts_with(reply, "HTTP/1.1 200") {
+  exit(0)
+}
+exit(1)

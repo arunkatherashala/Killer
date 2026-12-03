@@ -8,6 +8,7 @@ use crate::value::Value;
 
 pub fn is_builtin(name: &str) -> bool {
     crate::http_serve::NAMES.contains(&name)
+        || crate::http_metrics::NAMES.contains(&name)
         || crate::llm_stream::NAMES.contains(&name)
         || crate::vm_profile::NAMES.contains(&name)
         || name == "http_request"
@@ -35,6 +36,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
         return Some(crate::http_req::builtin_http_request(args));
     }
     crate::http_serve::call(name, args)
+        .or_else(|| crate::http_metrics::call(name, args))
         .or_else(|| crate::vec_builtins::call(name, args))
         .or_else(|| crate::rag_builtins::call(name, args))
         .or_else(|| crate::embed_builtins::call(name, args))

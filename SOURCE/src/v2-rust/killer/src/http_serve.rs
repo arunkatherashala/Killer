@@ -37,6 +37,15 @@
 //! connections `503`, and waits up to `drain_timeout` (seconds, default 30) for handlers still running.
 //! `serve` returns the number of completed requests.
 //!
+//! **Built-in endpoints** (all off by default, answered by the reader thread without calling the
+//! handler): `metrics: true` (or a path) serves the Prometheus text format from [`crate::http_metrics`];
+//! a connection that finds the queue full gets `503` from the rejecter even for the scrape, and is
+//! counted in `killer_http_rejected_total`, so overload shows instead of being hidden. `health: true`
+//! adds `/healthz` (liveness: `200` while the accept loop runs, even from the rejecter when the queue is
+//! full) and `/readyz` (readiness: `503` while stopping or once `ready_queue` read requests wait for a
+//! worker, default half the queue; with a `health_check` function the probe then goes to a worker,
+//! which calls it). Probes count neither towards `max_requests` nor in the request metrics.
+//!
 //! [`WorkerSeed`]: crate::vm::WorkerSeed
 
 use std::io::{Read, Write};
@@ -293,15 +302,18 @@ fn find_route(routes: &[Route], method: &str, path: &str) -> Option<(Value, Vec<
 /// The seed of one worker: a detached snapshot of the VM state plus copies of the catch-all
 /// handler and of this thread's routes, all copied in one walk so that route closures sharing a
 /// captured object (a store, a cache) still share it inside the worker.
-fn seed_worker(vm: &mut VirtualMachine, program: &Program, handler: &Option<Value>) -> (crate::vm::WorkerSeed, Option<Value>, Vec<Route>) {
+fn seed_worker(vm: &mut VirtualMachine, program: &Program, handler: &Option<Value>, hook: &Option<Value>) -> (crate::vm::WorkerSeed, Handlers) {
     let (meta, mut extra): (Vec<(String, Vec<String>)>, Vec<Value>) =
         ROUTES.with(|r| r.borrow().iter().map(|route| ((route.method.clone(), route.segments.clone()), route.handler.clone())).unzip());
+    extra.insert(0, hook.clone().unwrap_or(Value::Null));
     extra.insert(0, handler.clone().unwrap_or(Value::Null));
     let (seed, mut copies) = vm.worker_seed(program, &extra);
-    let rest = copies.split_off(1.min(copies.len()));
-    let handler = handler.as_ref().and(copies.into_iter().next());
+    let rest = copies.split_off(2.min(copies.len()));
+    let mut firsts = copies.into_iter();
+    let handler = handler.as_ref().and(firsts.next());
+    let hook = hook.as_ref().and(firsts.next());
     let routes = meta.into_iter().zip(rest).map(|((method, segments), handler)| Route { method, segments, handler }).collect();
-    (seed, handler, routes)
+    (seed, Handlers { routes, handler, hook })
 }
 
 // --- responses ----------------------------------------------------------------
@@ -500,6 +512,63 @@ struct Limits {
     request_ms: u64,
     debug: bool,
     stream_limit: Duration,
+    /// `metrics` option on: count requests and time them (a few relaxed atomic adds per request).
+    metrics: bool,
+}
+
+/// The built-in endpoints (`metrics`, `health`): answered by the reader that read the request, so
+/// they never wait for a worker or call the handler (except `/readyz` with a `health_check` hook).
+struct Probes {
+    /// Path of the Prometheus endpoint (`metrics: true` is `/metrics`); `None` = off (the default).
+    metrics: Option<String>,
+    /// `/healthz` and `/readyz` on (`health: true`).
+    health: bool,
+    /// `/readyz` answers 503 once this many read requests wait for a worker.
+    ready_queue: i64,
+    /// A `health_check` function: `/readyz` then goes to a worker, which calls it.
+    hook: bool,
+}
+
+fn is_get(req: &Req) -> bool {
+    req.method == "GET" || req.method == "HEAD"
+}
+
+/// The reply of a built-in endpoint, or `None` for a request the workers handle.
+fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
+    if !is_get(req) {
+        return None;
+    }
+    if probes.metrics.as_deref() == Some(req.path.as_str()) {
+        let mut r = text_resp(200, "text/plain; version=0.0.4; charset=utf-8", crate::http_metrics::render());
+        r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+        return Some(r);
+    }
+    if !probes.health {
+        return None;
+    }
+    let plain = |status: u16, body: String| {
+        let mut r = text_resp(status, "text/plain; charset=utf-8", body);
+        r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+        r
+    };
+    match req.path.as_str() {
+        "/healthz" => Some(plain(200, "ok".to_string())),
+        "/readyz" => {
+            if stop_requested() || pool.closing.load(Ordering::SeqCst) {
+                return Some(plain(503, "not ready: the server is stopping".to_string()));
+            }
+            let waiting = crate::http_metrics::queued();
+            if waiting >= probes.ready_queue {
+                return Some(plain(503, format!("not ready: {} requests are waiting for a worker", waiting)));
+            }
+            if probes.hook {
+                None
+            } else {
+                Some(plain(200, "ready".to_string()))
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Decrements the pending count when a worker is done with a connection (also on unwind).
@@ -520,6 +589,12 @@ fn unavailable(why: &str) -> Resp {
 /// half-closed and drained afterwards: closing a socket with unread data sends a reset, and the
 /// client would see "connection reset" instead of the reply.
 fn refuse(mut stream: TcpStream, r: &Resp) {
+    let _ = read_head_briefly(&mut stream);
+    reply_and_drain(stream, r);
+}
+
+/// Read what the client sends of its request head within 200 ms (for a polite refusal).
+fn read_head_briefly(stream: &mut TcpStream) -> Vec<u8> {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let mut buf = Vec::new();
@@ -531,6 +606,31 @@ fn refuse(mut stream: TcpStream, r: &Resp) {
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
     }
+    buf
+}
+
+/// The rejecter's answer to a connection that found the queue full. `/healthz` (when `health` is on)
+/// still gets `200`: the process is alive and accepting, and an orchestrator must not restart a pod
+/// only because it is busy. Everything else, `/readyz` and the metrics endpoint included, gets the
+/// `503` and is counted in `killer_http_rejected_total`: overload is never hidden behind a probe
+/// that looks healthy.
+fn refuse_busy(mut stream: TcpStream, probes: &Probes, busy: &Resp) {
+    let buf = read_head_briefly(&mut stream);
+    if probes.health {
+        let end = find_seq(&buf, b"\r\n\r\n").unwrap_or(buf.len());
+        if let Ok(req) = parse_head(&String::from_utf8_lossy(&buf[..end])) {
+            if is_get(&req) && req.path == "/healthz" {
+                reply_and_drain(stream, &text_resp(200, "text/plain; charset=utf-8", "ok".to_string()));
+                return;
+            }
+        }
+    }
+    crate::http_metrics::rejected();
+    reply_and_drain(stream, busy);
+}
+
+fn reply_and_drain(mut stream: TcpStream, r: &Resp) {
+    let mut chunk = [0u8; 4096];
     write_resp(&mut stream, false, r);
     let _ = stream.shutdown(std::net::Shutdown::Write);
     let until = Instant::now() + Duration::from_millis(200);
@@ -547,6 +647,8 @@ fn refuse(mut stream: TcpStream, r: &Resp) {
 struct Ready {
     stream: TcpStream,
     req: Req,
+    /// A `/readyz` probe for the `health_check` hook, not a request for the handler.
+    probe: bool,
     _done: PendingGuard,
 }
 
@@ -557,7 +659,7 @@ const READER_STACK_BYTES: usize = 256 * 1024;
 
 /// A reader thread: take accepted connections, read each request in full (bounded by
 /// `read_timeout`) and pass it to the workers; answer `408`/`400` itself.
-fn reader_loop(pool: &Arc<Pool>, lim: Limits, rx: &Mutex<Receiver<TcpStream>>, work: &std::sync::mpsc::Sender<Ready>) {
+fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiver<TcpStream>>, work: &std::sync::mpsc::Sender<Ready>) {
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
         let Ok(mut stream) = next else { break };
@@ -570,31 +672,78 @@ fn reader_loop(pool: &Arc<Pool>, lim: Limits, rx: &Mutex<Receiver<TcpStream>>, w
             continue;
         }
         match read_request(&mut stream, Instant::now() + lim.read_limit, &pool.closing) {
-            // when the workers are gone the request is dropped (and the connection closed)
-            Ok(req) => drop(work.send(Ready { stream, req, _done: done })),
+            Ok(req) => {
+                if let Some(resp) = probe_reply(&req, probes, pool) {
+                    write_resp(&mut stream, req.method == "HEAD", &resp);
+                    continue;
+                }
+                let probe = probes.hook && probes.health && is_get(&req) && req.path == "/readyz";
+                crate::http_metrics::queue_add(1);
+                // when the workers are gone the request is dropped (and the connection closed)
+                if work.send(Ready { stream, req, probe, _done: done }).is_err() {
+                    crate::http_metrics::queue_add(-1);
+                }
+            }
             Err(e) => {
                 if e == "timeout" {
                     write_resp(&mut stream, false, &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()));
+                    if lim.metrics {
+                        crate::http_metrics::record("OTHER", 408, None);
+                    }
                 } else if e != "connection closed" && e != "server stopping" {
                     write_resp(&mut stream, false, &text_resp(400, "text/plain; charset=utf-8", format!("Bad Request: {}", e)));
+                    if lim.metrics {
+                        crate::http_metrics::record("OTHER", 400, None);
+                    }
                 }
             }
         }
     }
 }
 
-/// One request on a worker: admit it against `max_requests`, call the handler on this worker's VM
-/// and write the reply.
+/// One request on a worker, counted in the gauges and (with `metrics` on) in the request counter and
+/// the duration histogram.
 fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req) {
+    let started = if lim.metrics { Some(Instant::now()) } else { None };
+    let busy = crate::http_metrics::InFlight::enter();
+    let status = handle_req_inner(vm, program, routes, handler, lim, pool, &mut stream, req);
+    drop(busy);
+    if let Some(t) = started {
+        crate::http_metrics::record(&req.method, status, Some(t.elapsed()));
+    }
+    // closed only now, so a client that has its reply sees the request in the next scrape
+    drop(stream);
+}
+
+/// A `/readyz` probe that reached a worker: call the `health_check` hook (at most 5 s) and answer
+/// `200` when it returns a truthy value, `503` otherwise. Not counted as a request.
+fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>, lim: Limits, mut stream: TcpStream, req: &Req) {
+    let ok = match hook {
+        Some(f) => {
+            let _busy = crate::http_metrics::InFlight::enter();
+            let ms = if lim.request_ms == 0 { 5000 } else { lim.request_ms.min(5000) };
+            matches!(vm.call_value_nested_with_deadline(f, Vec::new(), program, ms), Ok(v) if v.truthy())
+        }
+        None => true,
+    };
+    let (status, body) = if ok { (200, "ready") } else { (503, "not ready: health_check failed") };
+    let mut r = text_resp(status, "text/plain; charset=utf-8", body.to_string());
+    r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+    write_resp(&mut stream, req.method == "HEAD", &r);
+}
+
+/// One request on a worker: admit it against `max_requests`, call the handler on this worker's VM
+/// and write the reply. Returns the status sent.
+fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, stream: &mut TcpStream, req: &Req) -> u16 {
     if stop_requested() {
-        write_resp(&mut stream, req.method == "HEAD", &unavailable("the server is stopping"));
-        return;
+        write_resp(stream, req.method == "HEAD", &unavailable("the server is stopping"));
+        return 503;
     }
     let n = pool.admitted.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(m) = pool.max_requests {
         if n > m {
-            write_resp(&mut stream, req.method == "HEAD", &unavailable("the server is finishing its last requests"));
-            return;
+            write_resp(stream, req.method == "HEAD", &unavailable("the server is finishing its last requests"));
+            return 503;
         }
         if n == m {
             // the last admitted request: stop accepting, abort other reads, answer the queue 503
@@ -610,7 +759,7 @@ fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], hand
         Some(f) => match vm.call_value_nested_with_deadline(&f, vec![req_to_value(&req, &params)], program, lim.request_ms) {
             Ok(v) => match crate::http_sse::stream_reply(&v) {
                 Some(reply) => {
-                    crate::http_sse::write_stream(&mut stream, vm, program, &reply, lim.stream_limit);
+                    crate::http_sse::write_stream(stream, vm, program, &reply, lim.stream_limit);
                     None
                 }
                 None => Some(value_to_resp(&v).unwrap_or_else(|e| internal_error(&req, &e, lim.debug))),
@@ -623,19 +772,33 @@ fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], hand
             Err(e) => Some(internal_error(&req, &e, lim.debug)),
         },
     };
+    let status = resp.as_ref().map_or(200, |r| r.status);
     if let Some(resp) = resp {
-        write_resp(&mut stream, req.method == "HEAD", &resp);
+        write_resp(stream, req.method == "HEAD", &resp);
     }
     pool.completed.fetch_add(1, Ordering::SeqCst);
     pool.last_done_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
+    status
+}
+
+/// What a worker serves: the routes, the catch-all handler and the `health_check` hook.
+struct Handlers {
+    routes: Vec<Route>,
+    handler: Option<Value>,
+    hook: Option<Value>,
 }
 
 /// A worker thread: take read requests from the readers until every reader has finished.
-fn worker_loop(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, rx: &Mutex<Receiver<Ready>>) {
+fn worker_loop(vm: &mut VirtualMachine, program: &Program, h: &Handlers, lim: Limits, pool: &Pool, rx: &Mutex<Receiver<Ready>>) {
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
-        let Ok(Ready { stream, req, _done }) = next else { break };
-        handle_req(vm, program, routes, handler, lim, pool, stream, &req);
+        let Ok(Ready { stream, req, probe, _done }) = next else { break };
+        crate::http_metrics::queue_add(-1);
+        if probe {
+            handle_probe(vm, program, &h.hook, lim, stream, &req);
+        } else {
+            handle_req(vm, program, &h.routes, &h.handler, lim, pool, stream, &req);
+        }
     }
 }
 
@@ -678,14 +841,38 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let queue = opt_count(opts.as_ref(), "queue", DEFAULT_QUEUE, 0, MAX_QUEUE, who)?;
     // how long server_stop() waits for handlers still running before serve returns anyway
     let drain = Duration::from_secs_f64(opt_num(opts.as_ref(), "drain_timeout").unwrap_or(30.0).clamp(0.0, 86400.0));
-    let lim = Limits {
+    let mut lim = Limits {
         // overall time a client gets to send its request (head and body); 0 or less is not allowed
         read_limit: Duration::from_secs_f64(opt_num(opts.as_ref(), "read_timeout").unwrap_or(10.0).clamp(0.05, 3600.0)),
         // wall-clock deadline for one handler call (checked on loop back-edges); 0 turns it off
         request_ms: (opt_num(opts.as_ref(), "request_timeout").unwrap_or(60.0).clamp(0.0, 86400.0) * 1000.0) as u64,
         debug: matches!(opts.as_ref().and_then(|o| o.get("debug")), Some(Value::Bool(true))),
         stream_limit: Duration::from_secs_f64(opt_num(opts.as_ref(), "stream_timeout").unwrap_or(300.0).clamp(0.1, 86400.0)),
+        metrics: false,
     };
+    // `metrics: true` (or a path) serves the Prometheus text format; off by default
+    let metrics_path = match opts.as_ref().and_then(|o| o.get("metrics")) {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some("/metrics".to_string()),
+        Some(Value::Str(p)) if p.starts_with('/') && !p.contains(['?', '#', ' ']) => Some(p),
+        Some(_) => return err(format!("{}(): metrics must be true, false or a path starting with /", who)),
+    };
+    lim.metrics = metrics_path.is_some();
+    let hook = match opts.as_ref().and_then(|o| o.get("health_check")) {
+        None | Some(Value::Null) => None,
+        Some(f @ Value::Function { .. }) => Some(f),
+        Some(other) => return err(format!("{}(): health_check must be a function, got {}", who, other.type_name())),
+    };
+    let health = match opts.as_ref().and_then(|o| o.get("health")) {
+        None | Some(Value::Null) => hook.is_some(),
+        Some(Value::Bool(b)) => b || hook.is_some(),
+        Some(_) => return err(format!("{}(): health must be true or false", who)),
+    };
+    let ready_queue = opt_count(opts.as_ref(), "ready_queue", queue.div_ceil(2).max(1), 1, MAX_QUEUE + 1, who)?;
+    let probes = Arc::new(Probes { metrics: metrics_path, health, ready_queue: ready_queue as i64, hook: hook.is_some() });
+    if lim.metrics || health {
+        crate::http_metrics::mark_process_start();
+    }
     adopt_published_routes();
     if handler.is_none() && ROUTES.with(|r| r.borrow().is_empty()) {
         return err(format!("{}(): pass a handler function or register routes with route() first", who));
@@ -757,21 +944,27 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let limit = workers + queue;
     let readers = if once { 1 } else { limit.min(MAX_READERS.max(workers * 2)) };
     for i in 0..readers {
-        let (rx, pool, work) = (Arc::clone(&rx), Arc::clone(&pool), work_tx.clone());
+        let (rx, pool, work, probes) = (Arc::clone(&rx), Arc::clone(&pool), work_tx.clone(), Arc::clone(&probes));
         std::thread::Builder::new()
             .name(format!("killer-http-read-{}", i))
             .stack_size(READER_STACK_BYTES)
-            .spawn(move || reader_loop(&pool, lim, &rx, &work))
+            .spawn(move || reader_loop(&pool, lim, &probes, &rx, &work))
             .map_err(|e| VmError::runtime_error(format!("{}: cannot start reader thread: {}", who, e)))?;
     }
     // the workers stop once every reader has finished (and dropped its sender)
     drop(work_tx);
     // queue full: a single rejecter thread answers 503 so the accept loop never waits on a client
-    let (reject_tx, reject_rx) = sync_channel::<TcpStream>(REJECT_BACKLOG);
+    // (the flag says the queue was full, as opposed to a connection that arrived while closing)
+    let (reject_tx, reject_rx) = sync_channel::<(TcpStream, bool)>(REJECT_BACKLOG);
+    let reject_probes = Arc::clone(&probes);
     let _ = std::thread::Builder::new().name("killer-http-reject".to_string()).spawn(move || {
         let busy = unavailable("the server is busy (request queue full)");
-        for s in reject_rx {
-            refuse(s, &busy);
+        for (s, full) in reject_rx {
+            if full {
+                refuse_busy(s, &reject_probes, &busy);
+            } else {
+                refuse(s, &busy);
+            }
         }
     });
 
@@ -788,7 +981,8 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
             .map_err(|e| VmError::runtime_error(format!("{}: cannot start the accept thread: {}", who, e)))?;
         let routes: Vec<Route> =
             ROUTES.with(|r| r.borrow().iter().map(|route| Route { method: route.method.clone(), segments: route.segments.clone(), handler: route.handler.clone() }).collect());
-        worker_loop(vm, program, &routes, &handler, lim, &pool, &work_rx);
+        let h = Handlers { routes, handler, hook };
+        worker_loop(vm, program, &h, lim, &pool, &work_rx);
         pool.closing.store(true, Ordering::SeqCst);
         match acceptor.join() {
             Ok(Ok(())) => {}
@@ -800,9 +994,9 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
 
     for i in 0..workers {
         // every worker gets its own detached copy of the globals, the routes and the handler
-        let (seed, handler, routes) = seed_worker(vm, program, &handler);
+        let (seed, h) = seed_worker(vm, program, &handler, &hook);
         let (rx, pool) = (Arc::clone(&work_rx), Arc::clone(&pool));
-        seed.spawn(format!("killer-http-{}", i), move |wvm, prog| worker_loop(wvm, prog, &routes, &handler, lim, &pool, &rx))
+        seed.spawn(format!("killer-http-{}", i), move |wvm, prog| worker_loop(wvm, prog, &h, lim, &pool, &rx))
             .map_err(|e| VmError::runtime_error(format!("{}: cannot start worker thread: {}", who, e)))?;
     }
     if let Err(e) = accept_loop(listener, tx, reject_tx, &pool, idle, limit) {
@@ -835,7 +1029,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(20);
 /// put a sleep, 2-3.5 ms on Windows, on every request of a busy server). A small watchdog thread
 /// wakes the loop when it has to end: it sees `server_stop()`, the pool closing or the idle timeout
 /// within about `WATCH_EVERY` and then connects to the listener itself.
-fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, reject_tx: SyncSender<TcpStream>, pool: &Arc<Pool>, idle: Option<Duration>, limit: usize) -> Result<(), String> {
+fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, reject_tx: SyncSender<(TcpStream, bool)>, pool: &Arc<Pool>, idle: Option<Duration>, limit: usize) -> Result<(), String> {
     let mut wake = listener.local_addr().map_err(|e| format!("accept failed: {}", e))?;
     if wake.ip().is_unspecified() {
         wake.set_ip(if wake.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
@@ -872,14 +1066,16 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
             Ok((stream, _)) => {
                 if stop_requested() || pool.closing.load(Ordering::SeqCst) {
                     // the watchdog's wake-up, or a client that came in as the server closed
-                    let _ = reject_tx.try_send(stream);
+                    let _ = reject_tx.try_send((stream, false));
                     break Ok(());
                 }
                 pool.last_accept_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
                 // only this thread adds to `pending`, so the check and the add cannot race past `limit`
                 if pool.pending.load(Ordering::SeqCst) >= limit {
-                    // the rejecter is backed up too: just close the connection
-                    let _ = reject_tx.try_send(stream);
+                    // the rejecter is backed up too: just close the connection (counted as rejected)
+                    if reject_tx.try_send((stream, true)).is_err() {
+                        crate::http_metrics::rejected();
+                    }
                 } else {
                     pool.pending.fetch_add(1, Ordering::SeqCst);
                     if tx.send(stream).is_err() {

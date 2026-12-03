@@ -98,6 +98,7 @@ static ALLOC: killer_native::memcap::CountingAlloc = killer_native::memcap::Coun
 /// levels in a debug build, so every command runs on a thread with a large (lazily committed)
 /// stack, like `killer_super` does.
 fn main() {
+    killer_native::http_metrics::mark_process_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let worker_args = args.clone();
     let worker = std::thread::Builder::new()

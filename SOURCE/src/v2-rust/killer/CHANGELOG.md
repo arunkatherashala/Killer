@@ -22,6 +22,22 @@ All notable changes to `killer-native` are documented here.
 - `parity/FILE_INVENTORY.csv` regenerated for the current tree (391 files, 5 never compiled; archived files no longer listed at their old paths); `parity/inventory.py` counts `src/main.rs` as a binary. Root `tracker.csv` entries 194-198 got their missing date column.
 
 ### Added
+- Container image (not built in this repo): `Dockerfile` (multi-stage, `cargo build --release --locked --bin killer`,
+  `debian:trixie-slim` runtime with only the binary, user 10001, `EXPOSE 8080`, HEALTHCHECK on `/healthz` through
+  `docker/healthcheck.killer` without curl), `.dockerignore`, `docker/main.killer`, and `docs/DEPLOYMENT.md` with
+  Kubernetes liveness/readiness probes, resource limits and the relevant variables. `tests/dockerfile.rs` checks that
+  every `COPY` source exists and is in the build context and runs the healthcheck script against a live server.
+- Health probes for `serve`: opt-in `health: true` adds `/healthz` (liveness: `200` while the accept loop runs, also when
+  the queue is full) and `/readyz` (readiness: `503` while stopping, with a full queue, or once `ready_queue` requests,
+  default half the queue, wait for a worker). Both bypass the handler and do not count as requests. An optional
+  `health_check: fn` runs on a worker and decides readiness (`tests/http_health.rs`).
+- Prometheus metrics for `serve`: opt-in `metrics: true` (or `metrics: "/path"`) serves the text exposition format 0.0.4
+  with `killer_http_requests_total{method,status}`, `killer_http_request_duration_seconds` (histogram),
+  `killer_http_in_flight`, `killer_http_queue_depth`, `killer_http_rejected_total`, `process_start_time_seconds` and
+  `killer_build_info{version}`, all kept in relaxed atomics (no lock per request). Off by default; when the queue is
+  full the scrape gets `503` like every other request. Script metrics: `metric_inc(name[, labels[, by]])`,
+  `metric_set(name, value[, labels])` and `metrics_text()`, with name validation and at most 1000 label sets per
+  metric (`src/http_metrics.rs`, `tests/http_metrics.rs`).
 - `jwt_sign(claims, secret[, opts])` / `jwt_verify(token, secret[, opts])`: JSON Web Tokens with HS256 (default), HS384, HS512 (`src/jwt.rs`, `tests/jwt.rs`, RFC 7515 A.1 vector). `alg: none` is always refused, the alg must be in `opts.algorithms` (default `["HS256"]`), constant-time signature compare, `exp`/`nbf`/`iat` with 60 s leeway and `exp` required by default, `aud`/`iss` checks, strict base64url, 16 KiB token limit, secrets shorter than 32/48/64 bytes refused. RS256/ES256/PS256/EdDSA fail with "unsupported algorithm X: needs a public-key crate (not built)". No capability needed (pure computation). See docs/LANGUAGE.md, "JSON Web Tokens (JWT)".
 - Tooling: `killer new|init|add|remove|install|update|list|publish|check` in the `killer` driver (same code as `killer_pkg`); tests for `killer lsp` (hover, completion, definition of classes and variables), the VS Code extension files (`tests/vscode_extension.rs`), lockfile checksum verification when a registry and its checksum are both rewritten, `fmt` convergence over `examples/` with comments kept, and every lint suppression form.
 

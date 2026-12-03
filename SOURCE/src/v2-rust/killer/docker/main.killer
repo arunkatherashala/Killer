@@ -1,0 +1,12 @@
+# Default program of the container image: a minimal server with metrics and health probes.
+# Replace it with your own (mount over /app/main.killer, or `FROM killer` and COPY yours).
+# Listens on 0.0.0.0:$PORT (default 8080).
+port = env("PORT")
+if port == null or port == "" {
+  port = "8080"
+}
+fn handler(req) {
+  return {"status": 200, "body": {"hello": "killer", "path": req["path"]}}
+}
+log_info("listening", {"port": port})
+serve(int(port), handler, {"host": "0.0.0.0", "metrics": true, "health": true})
