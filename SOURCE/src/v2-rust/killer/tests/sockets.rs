@@ -155,7 +155,9 @@ fn tls_server() -> TlsServer {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    for _ in 0..100 {
+    // poll until openssl accepts (up to 60 s: it may start slowly while the rest of the suite runs)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
             break;
         }

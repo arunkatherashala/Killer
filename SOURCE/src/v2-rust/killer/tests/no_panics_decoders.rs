@@ -30,7 +30,8 @@ where
             let _ = tx.send(());
         })
         .unwrap();
-    match rx.recv_timeout(Duration::from_secs(20)) {
+    // a hang detector: generous, since a loaded machine runs a debug build several times slower
+    match rx.recv_timeout(Duration::from_secs(60)) {
         Ok(()) => {
             h.join().unwrap();
         }
@@ -38,7 +39,7 @@ where
             let e = h.join().err();
             panic!("{label}: decoder panicked: {:?}", e.and_then(|e| e.downcast_ref::<String>().cloned()));
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("{label}: decoder hung (>20s)"),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("{label}: decoder hung (>60s)"),
     }
 }
 
