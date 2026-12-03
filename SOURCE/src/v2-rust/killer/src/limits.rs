@@ -25,6 +25,7 @@ thread_local! {
 }
 
 /// One level of expression-compiler recursion; the level is given back on drop (also on `?` and unwinding).
+#[derive(Debug)]
 pub struct ExprDepth(());
 
 impl ExprDepth {
