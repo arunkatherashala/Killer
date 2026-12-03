@@ -96,7 +96,8 @@ test `live_server_when_killer_pg_url_is_set` in `tests/pg_client.rs`; it creates
   method `scram-sha-256`). The client checks the server's SCRAM signature. `md5` and `password` (cleartext) methods
   are refused unless the script passes `allow_md5: true` / `allow_cleartext: true`; GSSAPI, SSPI, Kerberos and
   certificate authentication are not supported. `trust` connects without a password.
-* **Limits:** connect timeout 10 s, 30 s per read (`timeout_ms`, 0 = none; set `statement_timeout` on the server for
+* **Limits:** connect timeout 10 s, 30 s for each whole call (`timeout_ms`: the login, or one query
+  with all its rows, however slowly the server sends them; 0 = none; set `statement_timeout` on the server for
   long queries), 64 MiB per server message, 256 MiB of estimated row memory per result (column names count once per
   row), 256 KiB of column names per result, SCRAM iteration count at most 1 million (the server's
   `scram_iterations` default is 4096).

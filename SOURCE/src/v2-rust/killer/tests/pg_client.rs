@@ -853,7 +853,70 @@ fn params_must_be_plain_values_and_sql_without_nul() {
     bad.push(char::from(0u8));
     let e = call("pg_query", &[c.clone(), s(&bad)]).unwrap_err();
     assert!(e.contains("NUL"), "{e}");
+    let e = call("pg_query", &[c.clone(), s("SELECT 1"), list(vec![Value::Null; 32768])]).unwrap_err();
+    assert!(e.contains("32768 parameters given") && e.contains("at most 32767"), "{e}");
     call("pg_close", &[c]).unwrap();
+    h.join().unwrap();
+}
+
+/// timeout_ms is a deadline for the whole call: a server that sends a valid answer one byte every 100 ms (so no
+/// single read ever waits long) must not stretch a query, or the login, past it.
+#[test]
+fn timeout_ms_bounds_the_whole_call_against_a_byte_at_a_time_server() {
+    fn trickle(fk: &mut Fake, bytes: &[u8]) {
+        for b in bytes {
+            if fk.s.write_all(&[*b]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    fn framed(t: u8, body: &[u8]) -> Vec<u8> {
+        frame(t, (body.len() + 4) as u32, body)
+    }
+    // a query: RowDescription, DataRow, CommandComplete and ReadyForQuery, about 60 bytes, so 6 s at this rate
+    let (url, h) = serve_logged_in(|fk| {
+        fk.expect(b'Q');
+        let mut t = 1i16.to_be_bytes().to_vec();
+        t.extend_from_slice(b"a\0");
+        t.extend_from_slice(&[0u8; 18]);
+        let mut d = 1i16.to_be_bytes().to_vec();
+        d.extend_from_slice(&5i32.to_be_bytes());
+        d.extend_from_slice(b"hello");
+        let mut all = framed(b'T', &t);
+        all.extend(framed(b'D', &d));
+        all.extend(framed(b'C', b"SELECT 1\0"));
+        all.extend(framed(b'Z', b"I"));
+        trickle(fk, &all);
+        while fk.read().is_some() {}
+    });
+    let c = call("pg_connect", &[s(&url), dict(&[("timeout_ms", Value::Number(1000.0))])]).unwrap();
+    let t0 = Instant::now();
+    let e = call("pg_query", &[c.clone(), s("SELECT a")]).unwrap_err();
+    let took = t0.elapsed();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(took < Duration::from_millis(3000), "query took {took:?}");
+    call("pg_close", &[c]).unwrap();
+    h.join().unwrap();
+    // the login: AuthenticationOk, ParameterStatus and ReadyForQuery trickled the same way
+    let (url, h) = serve(|mut fk| {
+        fk.startup();
+        let mut p = Vec::new();
+        cstr(&mut p, "server_version");
+        cstr(&mut p, "16.0");
+        let mut all = framed(b'R', &0i32.to_be_bytes());
+        for _ in 0..4 {
+            all.extend(framed(b'S', &p));
+        }
+        all.extend(framed(b'Z', b"I"));
+        trickle(&mut fk, &all);
+        while fk.read().is_some() {}
+    });
+    let t0 = Instant::now();
+    let e = call("pg_connect", &[s(&url), dict(&[("timeout_ms", Value::Number(1000.0))])]).unwrap_err();
+    let took = t0.elapsed();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(took < Duration::from_millis(3000), "login took {took:?}");
     h.join().unwrap();
 }
 

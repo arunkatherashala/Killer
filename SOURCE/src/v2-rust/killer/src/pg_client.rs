@@ -13,7 +13,8 @@
 //!   (`postgresql://` too; user, password and database are percent-decoded). The dict form has `host` (default
 //!   `localhost`), `port` (5432), `user` (required), `password`, `database` (default: the user name). Options, in
 //!   the dict or in `opts`: `allow_md5`, `allow_cleartext` (both false by default), `connect_timeout_ms` (10000),
-//!   `timeout_ms` (30000 per read; 0 waits forever), `application_name`, `sslmode`.
+//!   `timeout_ms` (30000; a deadline for each whole call: the login, or one query with all its rows, so a server
+//!   trickling bytes cannot stretch a call; 0 waits forever), `application_name`, `sslmode`.
 //! * Authentication: SCRAM-SHA-256 (RFC 5802 / RFC 7677) with the server signature checked; a server that reports
 //!   success without proving it knows the password is refused. A SCRAM iteration count above 1,000,000 is refused
 //!   (PostgreSQL uses 4096). MD5 and cleartext passwords are refused unless
@@ -44,7 +45,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const NAMES: &[&str] = &["pg_connect", "pg_query", "pg_exec", "pg_close"];
 
@@ -99,6 +100,33 @@ fn broken<T>(msg: impl Into<String>) -> Result<T, PgErr> {
 struct PgConn {
     stream: Option<TcpStream>,
     broken: Option<String>,
+    /// `timeout_ms` from pg_connect: the deadline for each call as a whole (0: none)
+    timeout_ms: u64,
+}
+
+/// When the current call must be finished; `None` waits forever (`timeout_ms: 0`).
+type Deadline = Option<Instant>;
+
+fn deadline_after(ms: u64) -> Deadline {
+    if ms == 0 {
+        None
+    } else {
+        Some(Instant::now() + Duration::from_millis(ms))
+    }
+}
+
+/// The time left before `dl`, or the timeout error once it has passed.
+fn time_left(dl: Deadline) -> Result<Option<Duration>, PgErr> {
+    match dl {
+        None => Ok(None),
+        Some(d) => {
+            let now = Instant::now();
+            if now >= d {
+                return broken("timed out: the server did not finish within timeout_ms");
+            }
+            Ok(Some((d - now).max(Duration::from_millis(1))))
+        }
+    }
 }
 
 thread_local! {
@@ -117,7 +145,8 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                 *n += 1;
                 id
             });
-            CONNS.with(|c| c.borrow_mut().insert(id, PgConn { stream: Some(stream), broken: None }));
+            let timeout_ms = cfg.timeout_ms;
+            CONNS.with(|c| c.borrow_mut().insert(id, PgConn { stream: Some(stream), broken: None, timeout_ms }));
             Ok(Value::Number(id as f64))
         }
         "pg_query" | "pg_exec" => {
@@ -135,9 +164,9 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                 Some(Value::Array(a)) => Some(params_text(&a.to_vec(), name)?),
                 Some(other) => return err(format!("{}(): params must be a list, got {}", name, other.type_name())),
             };
-            let result = with_conn(id, name, |s| match &params {
-                None => simple_query(s, &sql),
-                Some(p) => extended_query(s, &sql, p),
+            let result = with_conn(id, name, |s, dl| match &params {
+                None => simple_query(s, &sql, dl),
+                Some(p) => extended_query(s, &sql, p, dl),
             })?;
             if name == "pg_exec" {
                 Ok(Value::Number(affected(&result.tag) as f64))
@@ -172,7 +201,7 @@ fn handle(args: &[Value], who: &str) -> Result<u64, VmError> {
 
 /// Run `f` on connection `id`. The connection is taken out of the table meanwhile and put back afterwards; a
 /// protocol failure marks it broken (it is shut down and later calls fail with the original reason).
-fn with_conn(id: u64, who: &str, f: impl FnOnce(&mut TcpStream) -> Result<QueryResult, PgErr>) -> Result<QueryResult, VmError> {
+fn with_conn(id: u64, who: &str, f: impl FnOnce(&mut TcpStream, Deadline) -> Result<QueryResult, PgErr>) -> Result<QueryResult, VmError> {
     let conn = CONNS.with(|c| c.borrow_mut().remove(&id));
     let mut conn = match conn {
         Some(c) => c,
@@ -180,7 +209,7 @@ fn with_conn(id: u64, who: &str, f: impl FnOnce(&mut TcpStream) -> Result<QueryR
     };
     let outcome = match (&conn.broken, conn.stream.as_mut()) {
         (Some(why), _) => Err(PgErr::Broken(format!("the connection is broken ({}); pg_close it and connect again", why))),
-        (None, Some(s)) => f(s),
+        (None, Some(s)) => f(s, deadline_after(conn.timeout_ms)),
         (None, None) => Err(PgErr::Broken("the connection is closed".to_string())),
     };
     if let Err(PgErr::Broken(why)) = &outcome {
@@ -473,10 +502,37 @@ fn io_err(e: std::io::Error) -> PgErr {
     }
 }
 
-/// Read one backend message: (type byte, body). Never allocates more than the bytes that actually arrive.
-fn read_msg(s: &mut TcpStream) -> Result<(u8, Vec<u8>), PgErr> {
+/// One `read` that gives up at the deadline: the socket timeout is set to the time left before every read, so a
+/// server sending a byte at a time cannot stretch the call past `timeout_ms`.
+fn read_some(s: &mut TcpStream, buf: &mut [u8], dl: Deadline) -> Result<usize, PgErr> {
+    loop {
+        if let Some(left) = time_left(dl)? {
+            s.set_read_timeout(Some(left)).map_err(io_err)?;
+        }
+        match s.read(buf) {
+            Ok(n) => return Ok(n),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io_err(e)),
+        }
+    }
+}
+
+/// Read one backend message: (type byte, body). Never allocates more than the bytes that actually arrive (plus
+/// one 64 KiB chunk).
+fn read_msg(s: &mut TcpStream, dl: Deadline) -> Result<(u8, Vec<u8>), PgErr> {
     let mut head = [0u8; 5];
-    s.read_exact(&mut head).map_err(io_err)?;
+    let mut got = 0;
+    while got < head.len() {
+        let n = read_some(s, &mut head[got..], dl)?;
+        if n == 0 {
+            return broken(if got == 0 {
+                "the server closed the connection"
+            } else {
+                "the server closed the connection in the middle of a message"
+            });
+        }
+        got += n;
+    }
     let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
     if len < 4 {
         return broken(format!("malformed message from the server (length {} is below 4)", len));
@@ -485,10 +541,16 @@ fn read_msg(s: &mut TcpStream) -> Result<(u8, Vec<u8>), PgErr> {
     if body_len > MAX_MESSAGE {
         return broken(format!("the server sent a {} byte message; the limit is {} bytes", body_len, MAX_MESSAGE));
     }
-    let mut body = Vec::with_capacity(body_len.min(64 * 1024));
-    let got = Read::by_ref(s).take(body_len as u64).read_to_end(&mut body).map_err(io_err)?;
-    if got != body_len {
-        return broken("the server closed the connection in the middle of a message");
+    const CHUNK: usize = 64 * 1024;
+    let mut body = Vec::with_capacity(body_len.min(CHUNK));
+    while body.len() < body_len {
+        let start = body.len();
+        body.resize(start + (body_len - start).min(CHUNK), 0);
+        let n = read_some(s, &mut body[start..], dl)?;
+        if n == 0 {
+            return broken("the server closed the connection in the middle of a message");
+        }
+        body.truncate(start + n);
     }
     Ok((head[0], body))
 }
@@ -511,7 +573,10 @@ fn put_cstr(b: &mut Vec<u8>, s: &str) {
     b.push(0);
 }
 
-fn send(s: &mut TcpStream, bytes: &[u8]) -> Result<(), PgErr> {
+fn send(s: &mut TcpStream, bytes: &[u8], dl: Deadline) -> Result<(), PgErr> {
+    if let Some(left) = time_left(dl)? {
+        s.set_write_timeout(Some(left)).map_err(io_err)?;
+    }
     s.write_all(bytes).and_then(|_| s.flush()).map_err(io_err)
 }
 
@@ -578,7 +643,7 @@ fn connect(cfg: &Config) -> Result<TcpStream, PgErr> {
     let t = if cfg.timeout_ms == 0 { None } else { Some(Duration::from_millis(cfg.timeout_ms)) };
     s.set_read_timeout(t).map_err(io_err)?;
     s.set_write_timeout(t).map_err(io_err)?;
-    let r = login(&mut s, cfg);
+    let r = login(&mut s, cfg, deadline_after(cfg.timeout_ms));
     if r.is_err() {
         let _ = s.write_all(&[b'X', 0, 0, 0, 4]);
         let _ = s.shutdown(std::net::Shutdown::Both);
@@ -602,13 +667,13 @@ fn startup_message(cfg: &Config) -> Vec<u8> {
     m
 }
 
-fn login(s: &mut TcpStream, cfg: &Config) -> Result<(), PgErr> {
-    send(s, &startup_message(cfg))?;
+fn login(s: &mut TcpStream, cfg: &Config, dl: Deadline) -> Result<(), PgErr> {
+    send(s, &startup_message(cfg), dl)?;
     let mut scram: Option<Scram> = None;
     let mut scram_verified = false;
     let mut authenticated = false;
     loop {
-        let (t, body) = read_msg(s)?;
+        let (t, body) = read_msg(s, dl)?;
         match t {
             b'R' => {
                 let mut c = Cur::new(&body, "Authentication");
@@ -627,7 +692,7 @@ fn login(s: &mut TcpStream, cfg: &Config) -> Result<(), PgErr> {
                         need_password(cfg)?;
                         let mut b = Vec::new();
                         put_cstr(&mut b, &cfg.password);
-                        send(s, &msg(b'p', &b)?)?;
+                        send(s, &msg(b'p', &b)?, dl)?;
                     }
                     5 => {
                         let salt = c.bytes(4)?;
@@ -637,7 +702,7 @@ fn login(s: &mut TcpStream, cfg: &Config) -> Result<(), PgErr> {
                         need_password(cfg)?;
                         let mut b = Vec::new();
                         put_cstr(&mut b, &md5_password(&cfg.user, &cfg.password, salt));
-                        send(s, &msg(b'p', &b)?)?;
+                        send(s, &msg(b'p', &b)?, dl)?;
                     }
                     10 => {
                         if scram.is_some() {
@@ -661,7 +726,7 @@ fn login(s: &mut TcpStream, cfg: &Config) -> Result<(), PgErr> {
                         put_cstr(&mut b, "SCRAM-SHA-256");
                         b.extend_from_slice(&(first.len() as i32).to_be_bytes());
                         b.extend_from_slice(first.as_bytes());
-                        send(s, &msg(b'p', &b)?)?;
+                        send(s, &msg(b'p', &b)?, dl)?;
                         scram = Some(st);
                     }
                     11 => {
@@ -670,7 +735,7 @@ fn login(s: &mut TcpStream, cfg: &Config) -> Result<(), PgErr> {
                             _ => return broken("unexpected SASLContinue message from the server"),
                         };
                         let fin = st.client_final(c.rest(), cfg.password.as_bytes()).map_err(PgErr::Broken)?;
-                        send(s, &msg(b'p', fin.as_bytes())?)?;
+                        send(s, &msg(b'p', fin.as_bytes())?, dl)?;
                     }
                     12 => {
                         let st = match scram.as_ref() {
@@ -958,7 +1023,12 @@ fn affected(tag: &str) -> u64 {
 
 fn params_text(params: &[Value], who: &str) -> Result<Vec<Option<String>>, VmError> {
     if params.len() > i16::MAX as usize {
-        return err(format!("{}(): at most {} parameters", who, i16::MAX));
+        return err(format!(
+            "{}(): {} parameters given; this client allows at most {} per statement (the protocol's 16-bit count)",
+            who,
+            params.len(),
+            i16::MAX
+        ));
     }
     params
         .iter()
@@ -995,7 +1065,7 @@ impl Collector {
     }
 
     /// Handle one message; Ok(true) once ReadyForQuery arrived.
-    fn take(&mut self, s: &mut TcpStream, t: u8, body: &[u8]) -> Result<bool, PgErr> {
+    fn take(&mut self, s: &mut TcpStream, t: u8, body: &[u8], dl: Deadline) -> Result<bool, PgErr> {
         match t {
             b'T' => {
                 let mut c = Cur::new(body, "RowDescription");
@@ -1075,7 +1145,7 @@ impl Collector {
                 // COPY FROM STDIN is not supported: refuse it, the server then reports an error and gets ready
                 let mut b = Vec::new();
                 put_cstr(&mut b, "COPY FROM STDIN is not supported by the Killer PostgreSQL client");
-                send(s, &msg(b'f', &b)?)?;
+                send(s, &msg(b'f', &b)?, dl)?;
             }
             b'H' => {
                 if self.error.is_none() {
@@ -1097,24 +1167,24 @@ impl Collector {
     }
 }
 
-fn run_cycle(s: &mut TcpStream) -> Result<QueryResult, PgErr> {
+fn run_cycle(s: &mut TcpStream, dl: Deadline) -> Result<QueryResult, PgErr> {
     let mut col = Collector::new();
     loop {
-        let (t, body) = read_msg(s)?;
-        if col.take(s, t, &body)? {
+        let (t, body) = read_msg(s, dl)?;
+        if col.take(s, t, &body, dl)? {
             return col.finish();
         }
     }
 }
 
-fn simple_query(s: &mut TcpStream, sql: &str) -> Result<QueryResult, PgErr> {
+fn simple_query(s: &mut TcpStream, sql: &str, dl: Deadline) -> Result<QueryResult, PgErr> {
     let mut b = Vec::with_capacity(sql.len() + 1);
     put_cstr(&mut b, sql);
-    send(s, &msg(b'Q', &b)?)?;
-    run_cycle(s)
+    send(s, &msg(b'Q', &b)?, dl)?;
+    run_cycle(s, dl)
 }
 
-fn extended_query(s: &mut TcpStream, sql: &str, params: &[Option<String>]) -> Result<QueryResult, PgErr> {
+fn extended_query(s: &mut TcpStream, sql: &str, params: &[Option<String>], dl: Deadline) -> Result<QueryResult, PgErr> {
     let mut out = Vec::new();
     // Parse: unnamed statement, parameter types left to the server
     let mut b = Vec::new();
@@ -1144,8 +1214,8 @@ fn extended_query(s: &mut TcpStream, sql: &str, params: &[Option<String>]) -> Re
     out.extend_from_slice(&msg(b'D', &[b'P', 0])?);
     out.extend_from_slice(&msg(b'E', &[0, 0, 0, 0, 0])?);
     out.extend_from_slice(&msg(b'S', &[])?);
-    send(s, &out)?;
-    run_cycle(s)
+    send(s, &out, dl)?;
+    run_cycle(s, dl)
 }
 
 #[cfg(test)]

@@ -1449,7 +1449,8 @@ The URL form is `postgres://user:password@host:port/database` (or `postgresql://
 percent-decoded; URL parameters `sslmode`, `application_name`, `connect_timeout` in seconds). The dict form has
 `host` (default `localhost`), `port` (5432), `user` (required), `password`, `database` (default: the user name).
 Options, in the dict or in `opts`: `allow_md5`, `allow_cleartext` (both false), `connect_timeout_ms` (10000),
-`timeout_ms` (30000 per read, 0 waits forever), `application_name`, `sslmode`.
+`timeout_ms` (30000; a deadline for each whole call, the login or one query with all its rows; 0 waits forever),
+`application_name`, `sslmode`.
 
 `pg_query(conn, sql[, params])` returns `{"columns": [...], "rows": [...], "command": "SELECT 2", "row_count": 2}`.
 Each row is a dict from column name to the value **as text** (`null` for SQL NULL; convert with `int()` / `float()`);
