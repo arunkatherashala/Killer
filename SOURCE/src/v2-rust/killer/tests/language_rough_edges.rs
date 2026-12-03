@@ -60,3 +60,22 @@ fn closed_strings_and_triple_quotes_are_not_reported() {
     let out = run("x = foo(\n");
     assert!(!out.contains("unterminated string"), "{out}");
 }
+
+#[test]
+fn chan_poll_tells_an_empty_channel_from_a_received_null() {
+    let src = "ch = chan_new()\nprintln(chan_poll(ch))\nchan_send(ch, null)\nchan_send(ch, 7)\nprintln(chan_poll(ch))\nr = chan_poll(ch)\nok = r[0]\nv = r[1]\nprintln(ok)\nprintln(v)\nprintln(chan_poll(ch))\nchan_send(ch, null)\nprintln(chan_try_recv(ch))\nprintln(chan_try_recv(ch))\nchan_send(ch, 1)\nchan_close(ch)\nprintln(chan_poll(ch))\nprintln(chan_poll(ch))\n";
+    assert_eq!(run(src), "[false, null]\n[true, null]\ntrue\n7\n[false, null]\nnull\nnull\n[true, 1]\n[false, null]");
+}
+
+#[test]
+fn chan_poll_drains_values_sent_from_a_task() {
+    let src = "ch = chan_new()\nfn producer(c) {\n  chan_send(c, 1)\n  chan_send(c, null)\n  return 0\n}\nh = async_spawn(producer, ch)\nasync_await(h)\ngot = []\nwhile true {\n  r = chan_poll(ch)\n  if !r[0] {\n    break\n  }\n  push(got, r[1])\n}\nprintln(got)\n";
+    assert_eq!(run(src), "[1, null]");
+}
+
+#[test]
+fn out_of_range_index_reads_null_and_the_safe_alternatives() {
+    // documented behaviour (kept on purpose): reading past the end gives null, not an error
+    let src = "xs = [1, 2, 3]\nprintln(xs[5])\nprintln(xs[-4])\nprintln(5 < len(xs))\nprintln(xs[5] ?? \"none\")\nprintln(xs[1] ?? \"none\")\ni = 5\nprintln(xs[i] if -len(xs) <= i < len(xs) else \"none\")\nd = {\"a\": 1}\nprintln(d[\"b\"])\nprintln(get(d, \"b\", 0))\nprintln(\"b\" in d)\n";
+    assert_eq!(run(src), "null\nnull\nfalse\nnone\n2\nnone\nnull\n0\nfalse");
+}

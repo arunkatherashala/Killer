@@ -7772,7 +7772,7 @@ const BUILTINS: &[&str] = &[
     // Standard-library builtins that were implemented in builtin.rs but not callable from scripts
     "appendFile", "async_all", "async_await", "async_chain", "async_map", "async_race",
     "async_reject", "async_resolve", "async_sleep", "async_spawn", "async_timeout", "await_future",
-    "chan_close", "chan_new", "chan_recv", "chan_send", "chan_try_recv", "date_add",
+    "chan_close", "chan_new", "chan_poll", "chan_recv", "chan_send", "chan_try_recv", "date_add",
     "date_day", "date_diff", "date_format", "date_month", "date_now", "date_parse", "date_year",
     "deleteFile", "entries", "fileCopy", "fileExists", "fileSize", "filter", "http_delete",
     "http_get_json", "http_patch", "http_put", "http_with_headers", "join_thread", "json_encode",
