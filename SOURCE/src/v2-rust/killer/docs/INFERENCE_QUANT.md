@@ -43,13 +43,28 @@ against the file length with overflow-safe arithmetic when the file is opened. F
   - Missing or any other name: GPT-2 splitting with a warning on stderr (`KillerTokenizer::pre_warning`); ids can
     differ from the reference tokenizer.
 
-  Character classes: `\s` and `\p{N}` use Rust's `is_whitespace` / `is_numeric` (same sets as the reference);
-  `\p{L}` is `is_alphabetic && !is_numeric`, which also counts Other_Alphabetic combining marks (for example
-  Devanagari vowel signs) as letters, so text with such marks can split differently. The splits were checked against
-  Python `re` with ASCII class approximations on 12000 random ASCII strings (the `regex` module was not available);
-  non-ASCII cases are unit tested by hand-derived expectations only. Not compared with a real tokenizer.json.
-- RoPE pairs (i, i+d/2) for Qwen2, Phi and Gemma and (i, i+1) for LLaMA/Mistral.
-- Architectures: `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt` and `starcoder` are rejected at load with
-  `unsupported architecture <name>: ...` (they need fused QKV, parallel residual, LayerNorm with bias, GELU MLP or
-  ALiBi / learned positions, none of which the engine implements). Other unrecognised `general.architecture` values
-  still run with LLaMA settings and print a warning; the tensor name and shape checks still apply.
+  Character classes: `\p{L}` = General_Category Lu/Ll/Lt/Lm/Lo, `\p{N}` = Nd/Nl/No, `\s` = White_Space, looked
+  up by binary search in `src/inference/unicode_tables.rs` (ASCII has a fast path). The tables are generated from
+  Python 3.12 `unicodedata` (Unicode 15.0.0) by `scripts/gen_unicode_tables.py`; rerun it to move to a newer
+  Unicode version. Rust's `char::is_alphabetic` is not used because Alphabetic also contains combining marks
+  (Devanagari vowel signs), circled letters such as U+24B6 and Roman numerals. The LLaMA 3 / Qwen2
+  `(?i:'s|'t|...)` contractions fold case like the reference regex (Python `re`, Oniguruma): ASCII plus U+017F
+  LATIN SMALL LETTER LONG S for `s`. llama.cpp uses ASCII-only `'[sS]|...` there, so `'ſt` splits as `'ſ`, `t`
+  here and as `'ſt` in llama.cpp; we follow the model's tokenizer.json regex.
+  Checked against a Python `re` reference that spells out the classes as explicit code point ranges: 200000 random
+  strings (gpt2, llama3, qwen2, starcoder; mixed ASCII, Devanagari, combining marks, circled letters, Roman
+  numerals, CJK, random code points) split identically; the old `is_alphabetic` classes mismatched 52258 of 80000.
+  The randomized check is `scripts/pretok_reference.py` plus the ignored test `corpus_matches_python_reference`
+  (`KILLER_PRETOK_CORPUS=<file>`).
+  Throughput with `rustc -O` is about the same as before (50 to 65 MB/s on mixed text, noisy machine). Still not
+  compared with a real tokenizer.json.
+- RoPE pairs (i, i+d/2) for Qwen2 and (i, i+1) for LLaMA/Mistral.
+- Architectures are an allowlist: `general.architecture` must be `llama`, `mistral` or `qwen2` (a missing key
+  means `llama`). Those are the families whose blocks the engine implements (RMSNorm, separate Q/K/V with optional
+  Qwen2 biases, RoPE, SwiGLU, sequential residual). Every other name fails at load with
+  `unsupported architecture <name> (supported: llama, mistral, qwen2)`, plus the reason for well-known families:
+  `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt`, `starcoder` (fused QKV, parallel residual, LayerNorm with
+  bias, GELU MLP, ALiBi / learned positions), `qwen` (fused QKV), `qwen3` (Q/K norms), `stablelm` (LayerNorm,
+  partial RoPE), `phi2`, `phi3` (fused QKV and gate/up), `gemma`, `gemma2` (GeGLU, embedding scaling, soft-capping).
+  This holds even when the tensors have LLaMA names and shapes. Mixtral GGUFs use `llama` and fail the tensor check
+  (no MoE).

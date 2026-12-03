@@ -1,6 +1,6 @@
 // inference/engine.rs — Killer Native Transformer Inference Engine
 //
-// Runs LLaMA/Mistral/Phi/Gemma-family models loaded from GGUF files.
+// Runs LLaMA / Mistral / Qwen2 models loaded from GGUF files (see SUPPORTED_ARCHS).
 // No external dependencies — pure Rust matrix math, zero unsafe.
 //
 // Architecture: Transformer decoder-only (GPT-style)
@@ -16,11 +16,15 @@ use super::quant;
 // --- Architecture detect ------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ArchType { LLaMA, Qwen2, Phi, Gemma, Mistral, Unknown }
+pub enum ArchType { LLaMA, Qwen2, Mistral }
 
-/// Architectures whose block structure this engine does not implement. Running them with
-/// LLaMA settings would produce garbage, so loading fails with this reason instead.
-const UNSUPPORTED_ARCHS: &[(&str, &str)] = &[
+/// `general.architecture` values the engine implements: RMSNorm, separate Q/K/V (Qwen2 with
+/// optional Q/K/V biases), RoPE, SwiGLU FFN, sequential residual. Everything else is rejected
+/// at load, even when its tensor names happen to fit the LLaMA layout.
+pub const SUPPORTED_ARCHS: &[&str] = &["llama", "mistral", "qwen2"];
+
+/// Why some well-known families are not supported (added to the load error).
+const UNSUPPORTED_REASONS: &[(&str, &str)] = &[
     ("falcon", "fused QKV, parallel attention + MLP, LayerNorm with bias and GELU MLP are not implemented"),
     ("gptneox", "fused QKV, parallel residual (attention + MLP), LayerNorm with bias, partial-dimension NEOX RoPE and GELU MLP are not implemented"),
     ("gptj", "parallel attention + MLP, LayerNorm with bias, partial-dimension RoPE and GELU MLP are not implemented"),
@@ -28,41 +32,45 @@ const UNSUPPORTED_ARCHS: &[(&str, &str)] = &[
     ("bloom", "ALiBi positions, fused QKV, LayerNorm with bias and GELU MLP are not implemented"),
     ("mpt", "ALiBi positions, fused QKV, LayerNorm and GELU MLP are not implemented"),
     ("starcoder", "learned position embeddings, multi-query fused QKV, LayerNorm with bias and GELU MLP are not implemented"),
+    ("qwen", "Qwen1 uses fused QKV, which is not implemented"),
+    ("qwen3", "per-head Q/K RMSNorm is not implemented"),
+    ("stablelm", "LayerNorm with bias and partial-dimension RoPE are not implemented"),
+    ("phi2", "LayerNorm with bias, parallel attention + MLP, partial RoPE and GELU MLP are not implemented"),
+    ("phi3", "fused QKV and fused gate/up FFN are not implemented"),
+    ("gemma", "GeGLU (GELU) FFN and embedding scaling by sqrt(n_embd) are not implemented"),
+    ("gemma2", "GeGLU FFN, embedding scaling, post-norms and logit soft-capping are not implemented"),
 ];
 
 impl ArchType {
-    /// Map `general.architecture`. Known-incompatible families are an error; other unknown
-    /// names fall back to LLaMA settings with a warning (the tensor checks at load still apply).
+    /// Map `general.architecture` through the allowlist; any other name is an error
+    /// `unsupported architecture X (supported: llama, mistral, qwen2)[: reason]`.
     fn from_str(s: &str) -> Result<Self, String> {
-        Ok(match s {
-            "llama"   | "llama2"  | "llama3"           => ArchType::LLaMA,
-            "qwen2"   | "qwen"    | "qwen2_5"           => ArchType::Qwen2,
-            "phi"     | "phi2"    | "phi3"               => ArchType::Phi,
-            "gemma"   | "gemma2"                         => ArchType::Gemma,
-            "mistral" | "mixtral"                        => ArchType::Mistral,
+        match s {
+            "llama" => Ok(ArchType::LLaMA),
+            "mistral" => Ok(ArchType::Mistral),
+            "qwen2" => Ok(ArchType::Qwen2),
             _ => {
-                if let Some((name, why)) = UNSUPPORTED_ARCHS.iter().find(|(n, _)| *n == s) {
-                    return Err(format!(
-                        "unsupported architecture {}: {} (the engine runs LLaMA-family decoders only)",
-                        name, why));
+                let mut msg = format!("unsupported architecture {} (supported: {})", s, SUPPORTED_ARCHS.join(", "));
+                if let Some((_, why)) = UNSUPPORTED_REASONS.iter().find(|(n, _)| *n == s) {
+                    msg.push_str(": ");
+                    msg.push_str(why);
                 }
-                eprintln!("[Killer] warning: architecture '{}' is not recognised; using LLaMA settings", s);
-                ArchType::LLaMA
+                Err(msg)
             }
-        })
+        }
     }
 
-    /// RoPE pairing: true = NEOX style (rotate element i with i + head_dim/2: Qwen2, Phi,
-    /// Gemma), false = interleaved (i, i+1: LLaMA/Mistral, whose GGUF Q/K are pre-permuted).
+    /// RoPE pairing: true = NEOX style (rotate element i with i + head_dim/2: Qwen2), false =
+    /// interleaved (i, i+1: LLaMA/Mistral, whose GGUF Q/K are pre-permuted).
     pub fn rope_neox(&self) -> bool {
-        matches!(self, ArchType::Qwen2 | ArchType::Phi | ArchType::Gemma)
+        matches!(self, ArchType::Qwen2)
     }
 
-    /// Whether this architecture uses QKV attention biases.
-    /// Qwen2 and Phi-3 add learned bias vectors to Q, K, V projections.
+    /// Whether this architecture uses QKV attention biases (Qwen2 adds learned bias vectors
+    /// to the Q, K, V projections; they are applied when present).
     pub fn has_qkv_bias(&self) -> bool {
         // NOTE: K bias values range -130 to +121 but they are legitimate for Qwen2
-        matches!(self, ArchType::Qwen2 | ArchType::Phi)
+        matches!(self, ArchType::Qwen2)
     }
 }
 
@@ -591,7 +599,7 @@ impl KillerInference {
     ///
     /// Compatible models (free download from HuggingFace):
     ///   • TinyLlama-1.1B-Chat-v1.0.Q8_0.gguf   (~1.2 GB)
-    ///   • Phi-3-mini-4k-instruct-q4.gguf        (~2.2 GB)
+    ///   • Qwen2.5-0.5B-Instruct-Q8_0.gguf       (~0.5 GB)
     ///   • Mistral-7B-Instruct-v0.3.Q4_K_M.gguf  (~4.4 GB)
     pub fn load(path: &str) -> Result<Self, String> {
         eprintln!("[Killer] Loading: {}", path);
@@ -915,7 +923,7 @@ impl KillerInference {
         let kv_layer = &mut kv[layer];
         let use_bias = cfg.arch.has_qkv_bias();
 
-        // Q K V projections (+ bias when Qwen2 / Phi)
+        // Q K V projections (+ bias when Qwen2)
         let q = self.proj_maybe_bias(x, &format!("blk.{}.attn_q.weight",      layer),
                                          if use_bias { Some(format!("blk.{}.attn_q.bias", layer)) } else { None },
                                          q_dim,  cfg.n_embd)?;
@@ -1040,7 +1048,7 @@ impl KillerInference {
         })
     }
 
-    /// Projection with an optional bias vector (used by Qwen2 / Phi for QKV).
+    /// Projection with an optional bias vector (used by Qwen2 for QKV).
     fn proj_maybe_bias(&self, x: &[f32], weight: &str, bias: Option<String>,
                        out_dim: usize, in_dim: usize) -> Result<Vec<f32>, String> {
         let mut y = self.proj(x, weight, out_dim, in_dim)?;
@@ -1203,7 +1211,7 @@ mod tests {
 
     #[test]
     fn test_rope_pairing_per_arch() {
-        assert!(ArchType::Qwen2.rope_neox() && ArchType::Phi.rope_neox() && ArchType::Gemma.rope_neox());
+        assert!(ArchType::Qwen2.rope_neox());
         assert!(!ArchType::LLaMA.rope_neox() && !ArchType::Mistral.rope_neox());
     }
 
@@ -1289,14 +1297,33 @@ mod tests {
             tiny_gguf_arch(&p, 8, arch);
             let err = KillerInference::load(p.to_str().unwrap()).err()
                 .unwrap_or_else(|| panic!("{} must be rejected", arch));
-            assert!(err.contains(&format!("unsupported architecture {}:", arch)), "{}", err);
+            assert!(err.contains(&format!("unsupported architecture {} (supported: llama, mistral, qwen2): ", arch)), "{}", err);
         }
         // Supported LLaMA-family names still load.
-        for arch in ["llama", "mistral"] {
+        for arch in ["llama", "mistral", "qwen2"] {
             let p = dir.join(format!("{}.gguf", arch));
             tiny_gguf_arch(&p, 8, arch);
             assert!(KillerInference::load(p.to_str().unwrap()).is_ok(), "{}", arch);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Architectures are an allowlist: a name the engine does not implement is rejected even
+    /// when its tensors have LLaMA names and shapes (qwen3 adds Q/K norms, stablelm uses
+    /// LayerNorm and partial RoPE, gemma GELU and embedding scaling, phi3 fused QKV).
+    #[test]
+    fn load_rejects_architectures_outside_the_allowlist() {
+        let dir = std::env::temp_dir().join(format!("killer_arch_allow_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for arch in ["qwen3", "stablelm", "gemma", "gemma2", "phi2", "phi3", "qwen", "mixtral", "llama2", "nonsense"] {
+            let p = dir.join(format!("{}.gguf", arch));
+            tiny_gguf_arch(&p, 8, arch);
+            let err = KillerInference::load(p.to_str().unwrap()).err()
+                .unwrap_or_else(|| panic!("{} must be rejected", arch));
+            assert!(err.starts_with(&format!("unsupported architecture {} (supported: llama, mistral, qwen2)", arch)),
+                "{}", err);
+        }
+        assert!(ArchType::from_str("qwen2").is_ok() && ArchType::from_str("llama").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

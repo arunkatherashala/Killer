@@ -14,15 +14,32 @@ All notable changes to `killer-native` are documented here.
   shown once, inside the error; `RUST_BACKTRACE=1` also prints the standard report. JIT code never calls into Rust,
   so no panic unwinds through generated code. Debug builds have a test hook, `KILLER_TEST_PANIC_AT=<builtin name |
   lsp:<method> | dap:<command> | mcp:<tool>>` (`tests/panic_boundary.rs`).
+- A hostile `.kore` file can no longer make the reader allocate hundreds of MB. Everything a file declares (the
+  decompressed sizes in its Huffman / range-coder block headers, raw and LZ77 block lengths, dictionary, decoded
+  rows x columns) is charged to a per-file budget before it is allocated: min(max(file size x 4096, 64 MiB), 1 GiB)
+  by default, `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
+  `KILLER_KORE_MAX_BYTES`. Over budget, opening fails with `... allocation budget of N bytes ...`. Each block
+  decompression (LZ77 included) is capped by the budget, and dictionary / RLE string blocks whose repeated text
+  would exceed it decode as nulls with a warning. Behaviour change: decoded rows cost about 40 bytes per value, so a
+  legitimate file over 1 GiB decoded (about 9M rows x 3 columns) or an extremely compressible one (1M rows x 3
+  constant columns is 1858 bytes on disk, 120 MB decoded) needs `KILLER_KORE_MAX_BYTES`; 1M rows of mixed data
+  (2.8 MB on disk) opens with the default.
 
 ### Inference
 - Byte-level BPE models now split text into pre-tokens before merges, like the reference tokenizers: GPT-2,
   LLaMA 3 (`llama-bpe`), Qwen2 (one digit per pre-token) and StarCoder families, selected by
   `tokenizer.ggml.pre`. Token ids for such models change (they were merged across word boundaries before). A
   missing or unsupported pre name falls back to GPT-2 splitting and prints a warning.
-- `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt` and `starcoder` GGUF models are rejected at load with
-  `unsupported architecture <name>: ...` instead of running with LLaMA settings. Other unrecognised architectures
-  still fall back to LLaMA, now with a warning.
+- The pre-tokenizer classifies `\p{L}` / `\p{N}` / `\s` by General_Category / White_Space tables generated from
+  Unicode 15.0 (`src/inference/unicode_tables.rs`, `scripts/gen_unicode_tables.py`) instead of Rust's
+  `is_alphabetic` / `is_numeric`. Text with combining marks (Devanagari vowel signs, U+0301), circled letters or
+  Roman numerals now splits like the reference regex, so token ids for such text change. The LLaMA 3 / Qwen2
+  contractions also fold U+017F (long s) to `s`, as the reference `(?i:)` group does.
+- GGUF architectures are an allowlist: only `llama`, `mistral` and `qwen2` load. Every other
+  `general.architecture` (including `phi2`, `phi3`, `gemma`, `gemma2`, `qwen`, `qwen3`, `stablelm`, `falcon`,
+  `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt`, `starcoder`) is rejected with
+  `unsupported architecture <name> (supported: llama, mistral, qwen2)[: reason]` instead of running with LLaMA
+  settings. Breaking: phi/gemma names were accepted before and produced wrong output.
 
 ### Documentation
 - New: `docs/STABILITY.md` (stability and deprecation policy, past behaviour changes), `docs/OPERATIONS.md` (every `KILLER_*` variable, limits, what is missing), `docs/PERFORMANCE.md` (honest index of `bench/RESULTS.md`), `SOURCE/docs/project/THREAT_MODEL.md` (threat, mitigation, proof test, residual risk).

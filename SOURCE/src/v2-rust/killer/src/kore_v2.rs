@@ -541,6 +541,67 @@ const MAX_CHUNK_ROWS: usize = 1 << 24;
 /// Largest decompressed block any codec may produce (hostile-input bound).
 const MAX_DECOMPRESSED: usize = 1 << 28;
 
+/// Default per-file allocation budget: what a file declares (decompressed metadata and column
+/// blocks, dictionary, decoded rows) may be at most `file_len * KORE_EXPANSION` bytes, but
+/// never less than KORE_MIN_BUDGET nor more than KORE_MAX_BUDGET. Raise it with
+/// `KoreReadOptions::max_bytes` or `KILLER_KORE_MAX_BYTES`.
+const KORE_EXPANSION: usize = 4096;
+const KORE_MIN_BUDGET: usize = 64 << 20;
+const KORE_MAX_BUDGET: usize = 1 << 30;
+
+/// Options for `KoreReader::open_with` / `from_bytes_with`.
+#[derive(Debug, Clone, Default)]
+pub struct KoreReadOptions {
+    /// Allocation budget in bytes for this file. `None`: `KILLER_KORE_MAX_BYTES` if set,
+    /// else `default_kore_budget(file_len)`.
+    pub max_bytes: Option<usize>,
+}
+
+impl KoreReadOptions {
+    /// The budget that applies to a file of `file_len` bytes.
+    pub fn budget_for(&self, file_len: usize) -> usize {
+        if let Some(b) = self.max_bytes { return b; }
+        if let Some(b) = std::env::var("KILLER_KORE_MAX_BYTES").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+            return b;
+        }
+        default_kore_budget(file_len)
+    }
+}
+
+/// min(max(file_len * 4096, 64 MiB), 1 GiB).
+pub fn default_kore_budget(file_len: usize) -> usize {
+    file_len.saturating_mul(KORE_EXPANSION).clamp(KORE_MIN_BUDGET, KORE_MAX_BUDGET)
+}
+
+/// Running total of what a file declares, checked before each allocation it implies.
+struct AllocBudget { limit: usize, used: usize, file_len: usize }
+
+impl AllocBudget {
+    fn take(&mut self, n: usize, what: &str) -> Result<(), String> {
+        let used = self.used.saturating_add(n);
+        if used > self.limit {
+            return Err(format!(
+                "KORE file declares more decoded data than its allocation budget of {} bytes \
+                 ({} bytes by the {}; the file is {} bytes). Raise it with \
+                 KoreReadOptions::max_bytes or KILLER_KORE_MAX_BYTES if the file is trusted",
+                self.limit, used, what, self.file_len));
+        }
+        self.used = used;
+        Ok(())
+    }
+    fn remaining(&self) -> usize { self.limit.saturating_sub(self.used) }
+
+    /// Decompress a metadata block after charging its declared size; an undeclared (LZ77)
+    /// expansion is capped by what is left and charged afterwards.
+    fn decompress(&mut self, block: &[u8], what: &str) -> Result<Vec<u8>, String> {
+        let declared = block_declared_len(block);
+        self.take(declared, what)?;
+        let out = decompress_block_capped(block, declared.saturating_add(self.remaining()));
+        self.take(out.len().saturating_sub(declared), what)?;
+        Ok(out)
+    }
+}
+
 /// Pre-allocation hint for header-derived sizes: never trust a count read from the input.
 #[inline]
 fn cap_hint(n: usize) -> usize { n.min(1 << 16) }
@@ -713,21 +774,28 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn lz77_decompress(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(cap_hint(input.len().saturating_mul(2)));
+#[cfg(test)]
+fn lz77_decompress(input: &[u8]) -> Vec<u8> { lz77_decompress_capped(input, MAX_DECOMPRESSED) }
+
+/// LZ77 decode; output that would exceed `cap` bytes means a corrupt or hostile block and
+/// yields an empty result (nothing past the cap is allocated).
+fn lz77_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
+    let cap = cap.min(MAX_DECOMPRESSED);
+    let mut out = Vec::with_capacity(cap_hint(input.len().saturating_mul(2)).min(cap));
     let mut i = 0;
     while i < input.len() {
-        if out.len() > MAX_DECOMPRESSED { break; }
         if input[i] == 0xFF && i + 4 < input.len() {
             let off = u16::from_le_bytes([input[i+1], input[i+2]]) as usize;
             let len = u16::from_le_bytes([input[i+3], input[i+4]]) as usize;
             i += 5;
             if off == 0 && len == 1 {
+                if out.len() >= cap { return Vec::new(); }
                 out.push(0xFF);
             } else if off == 0 || out.len() < off {
                 // Invalid back-reference — skip (i already advanced above)
                 continue;
             } else {
+                if out.len().saturating_add(len) > cap { return Vec::new(); }
                 let base = out.len() - off;
                 // Use bulk copy when source doesn't overlap destination
                 if base + len <= out.len() {
@@ -747,6 +815,7 @@ fn lz77_decompress(input: &[u8]) -> Vec<u8> {
             let start = i;
             i += 1;
             while i < input.len() && input[i] != 0xFF { i += 1; }
+            if out.len().saturating_add(i - start) > cap { return Vec::new(); }
             out.extend_from_slice(&input[start..i]);
         }
     }
@@ -872,7 +941,47 @@ fn huffman_compress(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn huffman_decompress(input: &[u8]) -> Vec<u8> {
+#[cfg(test)]
+fn huffman_decompress(input: &[u8]) -> Vec<u8> { huffman_decompress_capped(input, MAX_DECOMPRESSED) }
+
+/// Decoded length a Huffman header declares (0 if the header is truncated).
+fn huffman_declared_len(input: &[u8]) -> usize {
+    let at = match input.first() {
+        None => return 0,
+        Some(0xFF) => 2 + 2 * input.get(1).copied().unwrap_or(0) as usize,
+        Some(0xFE) => 257,
+        Some(_) => 256,
+    };
+    u32_at(input, at)
+}
+
+/// Decoded length a range-coder header declares (0 if the header is truncated).
+fn range_declared_len(input: &[u8]) -> usize {
+    if input.len() < 2 { return 0; }
+    let active = u16::from_le_bytes([input[0], input[1]]) as usize;
+    u32_at(input, 2 + active * 3)
+}
+
+fn u32_at(b: &[u8], at: usize) -> usize {
+    b.get(at..at.saturating_add(4))
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .map_or(0, |a| u32::from_le_bytes(a) as usize)
+}
+
+/// Decompressed size a block (tag byte + payload) declares before it is decoded. Raw and
+/// LZ77 blocks declare nothing beyond their own length (LZ77 output is capped while
+/// decoding); Huffman and range-coded blocks carry the decoded length in their header.
+fn block_declared_len(block: &[u8]) -> usize {
+    let body = block.get(1..).unwrap_or(&[]);
+    match block.first() {
+        None => 0,
+        Some(0x01) | Some(0x03) => huffman_declared_len(body),
+        Some(0x04) | Some(0x05) => range_declared_len(body),
+        Some(_) => body.len(),
+    }
+}
+
+fn huffman_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
     if input.is_empty() { return Vec::new(); }
 
     // Detect header format from first byte
@@ -912,7 +1021,7 @@ fn huffman_decompress(input: &[u8]) -> Vec<u8> {
         }
     }
 
-    if orig_len > MAX_DECOMPRESSED { return Vec::new(); }
+    if orig_len > MAX_DECOMPRESSED.min(cap) { return Vec::new(); }
     // canonical code lengths are limited to 15 bits by the lookup table
     if code_lens.iter().any(|&l| l > 15) { return Vec::new(); }
     let bitstream = &input[bitstream_start..];
@@ -1068,7 +1177,10 @@ fn range_compress(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn range_decompress(input: &[u8]) -> Vec<u8> {
+#[cfg(test)]
+fn range_decompress(input: &[u8]) -> Vec<u8> { range_decompress_capped(input, MAX_DECOMPRESSED) }
+
+fn range_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
     if input.len() < 2 { return Vec::new(); }
     let mut p = 0usize;
     let active = u16::from_le_bytes([input[p], input[p + 1]]) as usize; p += 2;
@@ -1086,7 +1198,7 @@ fn range_decompress(input: &[u8]) -> Vec<u8> {
     if p + 3 >= input.len() { return Vec::new(); }
     let orig_len = u32::from_le_bytes([input[p], input[p+1], input[p+2], input[p+3]]) as usize;
     p += 4;
-    if orig_len > MAX_DECOMPRESSED { return Vec::new(); }
+    if orig_len > MAX_DECOMPRESSED.min(cap) { return Vec::new(); }
 
     // Single-symbol case
     if active == 1 {
@@ -1231,15 +1343,22 @@ fn compress_block(data: &[u8]) -> Vec<u8> {
     }
 }
 
-fn decompress_block(data: &[u8]) -> Vec<u8> {
+#[cfg(test)]
+fn decompress_block(data: &[u8]) -> Vec<u8> { decompress_block_capped(data, MAX_DECOMPRESSED) }
+
+/// Decompress a block, allocating at most `cap` bytes for any stage: a block that declares
+/// or expands to more decodes as empty (corrupt).
+fn decompress_block_capped(data: &[u8], cap: usize) -> Vec<u8> {
     if data.is_empty() { return Vec::new(); }
+    let body = &data[1..];
     match data[0] {
-        0x01 => lz77_decompress(&huffman_decompress(&data[1..])),
-        0x02 => data[1..].to_vec(), // raw passthrough — no compression was applied
-        0x03 => huffman_decompress(&data[1..]), // Huffman only — no LZ77
-        0x04 => range_decompress(&data[1..]),   // Range coder only
-        0x05 => lz77_decompress(&range_decompress(&data[1..])), // Range(LZ77)
-        _    => lz77_decompress(&data[1..]),
+        0x01 => lz77_decompress_capped(&huffman_decompress_capped(body, cap), cap),
+        // raw passthrough — no compression was applied
+        0x02 => if body.len() > cap { Vec::new() } else { body.to_vec() },
+        0x03 => huffman_decompress_capped(body, cap), // Huffman only — no LZ77
+        0x04 => range_decompress_capped(body, cap),   // Range coder only
+        0x05 => lz77_decompress_capped(&range_decompress_capped(body, cap), cap), // Range(LZ77)
+        _    => lz77_decompress_capped(body, cap),
     }
 }
 
@@ -1407,12 +1526,18 @@ fn encode_dict_rle(vals: &[&str], global_dict: &HashMap<String, u32>) -> Vec<u8>
     encode_rle_int(&indices)
 }
 
-fn decode_dict_rle(data: &[u8], pos: usize, nrows: usize, dict: &[String]) -> (Vec<String>, usize) {
+/// Total bytes of the strings `indices` select from `dict` (saturating).
+fn dict_text_bytes<I: IntoIterator<Item = usize>>(indices: I, dict: &[String]) -> usize {
+    indices.into_iter().fold(0usize, |acc, i| acc.saturating_add(dict.get(i).map_or(0, |s| s.len())))
+}
+
+fn decode_dict_rle(data: &[u8], pos: usize, nrows: usize, dict: &[String], max_bytes: usize) -> Option<(Vec<String>, usize)> {
     let (indices, p) = decode_rle_int(data, pos, nrows);
+    if dict_text_bytes(indices.iter().map(|&i| i as usize), dict) > max_bytes { return None; }
     let strs: Vec<String> = indices.iter()
         .map(|&i| dict.get(i as usize).cloned().unwrap_or_default())
         .collect();
-    (strs, p)
+    Some((strs, p))
 }
 
 // ── Codec 4: Bitpack (booleans: 8 per byte, LSB-first) ─────────────────────
@@ -1488,7 +1613,7 @@ fn encode_bdict(vals: &[&str]) -> Vec<u8> {
     buf
 }
 
-fn decode_bdict(data: &[u8], pos: usize, nrows: usize) -> (Vec<String>, usize) {
+fn decode_bdict(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Option<(Vec<String>, usize)> {
     let mut p = pos;
     let (n_unique, np) = read_varint(data, p); p = np;
     let n_unique = n_unique.min(data.len() as u64);
@@ -1500,10 +1625,10 @@ fn decode_bdict(data: &[u8], pos: usize, nrows: usize) -> (Vec<String>, usize) {
         p = end;
     }
     let bits_per = data.get(p).copied().unwrap_or(1) as usize; p = p.saturating_add(1);
-    if bits_per > 32 { return (Vec::new(), p); }
+    if bits_per > 32 { return Some((Vec::new(), p)); }
     let mask = (1u64 << bits_per) - 1;
 
-    let mut out = Vec::with_capacity(cap_hint(nrows));
+    let mut idxs: Vec<usize> = Vec::with_capacity(cap_hint(nrows));
     let mut bitbuf: u64 = 0;
     let mut bits_avail: u32 = 0;
     for _ in 0..nrows {
@@ -1515,9 +1640,11 @@ fn decode_bdict(data: &[u8], pos: usize, nrows: usize) -> (Vec<String>, usize) {
         let idx = (bitbuf & mask) as usize;
         bitbuf >>= bits_per;
         bits_avail = bits_avail.saturating_sub(bits_per as u32);
-        out.push(dict.get(idx).cloned().unwrap_or_default());
+        idxs.push(idx);
     }
-    (out, p)
+    if dict_text_bytes(idxs.iter().copied(), &dict) > max_bytes { return None; }
+    let out = idxs.iter().map(|&i| dict.get(i).cloned().unwrap_or_default()).collect();
+    Some((out, p))
 }
 
 // ── Codec 8: HUFFDICT (Huffman-coded dictionary indices) ────────────────────
@@ -1564,7 +1691,7 @@ fn encode_huffdict(vals: &[&str]) -> Vec<u8> {
     buf
 }
 
-fn decode_huffdict(data: &[u8], pos: usize, nrows: usize) -> (Vec<String>, usize) {
+fn decode_huffdict(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Option<(Vec<String>, usize)> {
     let mut p = pos;
     let (n_unique, np) = read_varint(data, p); p = np;
     let n_unique = n_unique.min(data.len() as u64);
@@ -1577,14 +1704,15 @@ fn decode_huffdict(data: &[u8], pos: usize, nrows: usize) -> (Vec<String>, usize
     }
 
     // Remaining data from pos p onwards is Huffman-compressed index stream
-    let indices = huffman_decompress(sub(data, p, data.len()));
+    let indices = huffman_decompress_capped(sub(data, p, data.len()), max_bytes);
+    if dict_text_bytes(indices.iter().take(nrows).map(|&i| i as usize), &dict) > max_bytes { return None; }
 
     let out: Vec<String> = indices.iter()
         .take(nrows)
         .map(|&idx| dict.get(idx as usize).cloned().unwrap_or_default())
         .collect();
 
-    (out, data.len())
+    Some((out, data.len()))
 }
 
 // ── Codec 6: CDELTA (constant-delta: base + step) ──────────────────────────
@@ -1713,25 +1841,31 @@ fn encode_rle_str(vals: &[&str]) -> Vec<u8> {
     buf
 }
 
-fn decode_rle_str(data: &[u8], pos: usize, nrows: usize) -> (Vec<String>, usize) {
+fn decode_rle_str(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Option<(Vec<String>, usize)> {
+    // Pass 1: the runs as (repeat count, byte range) and the text size they expand to.
     let (nruns, mut p) = read_varint(data, pos);
-    let mut out = Vec::with_capacity(cap_hint(nrows));
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+    let (mut rows, mut text) = (0usize, 0usize);
     for _ in 0..nruns.min(data.len() as u64) {
         if p >= data.len() { break; }
         let (cnt, p2) = read_varint(data, p);
         let (slen, p3) = read_varint(data, p2);
         let end = p3.saturating_add(slen as usize);
         let safe_end = end.min(data.len());
-        let s = if p3 <= safe_end {
-            String::from_utf8_lossy(&data[p3..safe_end]).into_owned()
-        } else {
-            String::new()
-        };
         p = end;
-        let take = (cnt.min(usize::MAX as u64) as usize).min(nrows.saturating_sub(out.len()));
+        let take = (cnt.min(usize::MAX as u64) as usize).min(nrows.saturating_sub(rows));
+        rows += take;
+        text = text.saturating_add(take.saturating_mul(safe_end.saturating_sub(p3)));
+        runs.push((take, p3, safe_end));
+    }
+    if text > max_bytes { return None; }
+    // Pass 2: materialise.
+    let mut out = Vec::with_capacity(cap_hint(rows));
+    for (take, start, end) in runs {
+        let s = if start <= end { String::from_utf8_lossy(&data[start..end]).into_owned() } else { String::new() };
         for _ in 0..take { out.push(s.clone()); }
     }
-    (out, p)
+    Some((out, p))
 }
 
 // ── Raw string encoding (len-prefix + utf8) ─────────────────────────────────
@@ -2179,6 +2313,7 @@ fn decode_column_data(
     codec: Codec,
     nrows: usize,
     dict: &[String],
+    max_bytes: usize,
 ) -> Vec<KVal> {
     match col.ktype {
         KType::Bool => {
@@ -2227,14 +2362,23 @@ fn decode_column_data(
             nums.into_iter().map(|n| KVal::Float(n as f64 / scale)).collect()
         }
         KType::Str => {
+            // Dictionary and RLE codecs repeat strings, so the decoded text can be far larger
+            // than the block; they return None when it would exceed the budget.
             let strs = match codec {
-                Codec::HuffDict=> decode_huffdict(data, 0, nrows).0,
-                Codec::BDict   => decode_bdict(data, 0, nrows).0,
-                Codec::DictRLE => decode_dict_rle(data, 0, nrows, dict).0,
-                Codec::RLE     => decode_rle_str(data, 0, nrows).0,
-                _              => decode_raw_str(data, 0, nrows).0,
+                Codec::HuffDict=> decode_huffdict(data, 0, nrows, max_bytes).map(|r| r.0),
+                Codec::BDict   => decode_bdict(data, 0, nrows, max_bytes).map(|r| r.0),
+                Codec::DictRLE => decode_dict_rle(data, 0, nrows, dict, max_bytes).map(|r| r.0),
+                Codec::RLE     => decode_rle_str(data, 0, nrows, max_bytes).map(|r| r.0),
+                _              => Some(decode_raw_str(data, 0, nrows).0),
             };
-            strs.into_iter().map(KVal::Str).collect()
+            match strs {
+                Some(s) => s.into_iter().map(KVal::Str).collect(),
+                None => {
+                    eprintln!("KORE: column '{}' block decodes to more than the allocation budget of {} bytes; returning nulls",
+                              col.name, max_bytes);
+                    vec![KVal::Null; nrows]
+                }
+            }
         }
         KType::Bytes => {
             let mut out = Vec::with_capacity(cap_hint(nrows));
@@ -2728,6 +2872,17 @@ pub struct KoreReader {
     delete_bitmap: Option<DeleteBitmap>,
     // Original file path (for sidecar file loading)
     file_path: Option<String>,
+    // Allocation budget: caps every block decompression and string materialisation
+    max_bytes: usize,
+}
+
+/// Declared decompressed size of the column block stored at `offset`
+/// ([crc32][comp_len][block]); 0 when the offset is out of range (it decodes as nulls).
+fn stored_block_declared_len(data: &[u8], offset: u64) -> usize {
+    let off = usize::try_from(offset).unwrap_or(usize::MAX);
+    let comp_len = u32_at(data, off.saturating_add(4));
+    let start = off.saturating_add(8);
+    block_declared_len(sub(data, start, start.saturating_add(comp_len)))
 }
 
 struct FooterColMeta {
@@ -2742,19 +2897,34 @@ struct FooterColMeta {
 impl KoreReader {
     /// Open a KORE v2 file and parse header + footer.
     /// NO column data is decoded until explicitly requested.
+    /// Uses the default allocation budget (see `KoreReadOptions`); loads the `.del` sidecar.
     pub fn open(path: &str) -> Result<Self, String> {
+        Self::open_with(path, &KoreReadOptions::default())
+    }
+
+    /// Parse a KORE v2 file held in memory, with the default allocation budget.
+    pub fn from_bytes(data: Vec<u8>) -> Result<Self, String> {
+        Self::from_bytes_with(data, &KoreReadOptions::default())
+    }
+
+    /// Open a file with explicit options (allocation budget).
+    pub fn open_with(path: &str, opts: &KoreReadOptions) -> Result<Self, String> {
         let data = std::fs::read(path)
             .map_err(|e| format!("Cannot read {}: {}", path, e))?;
-        let mut reader = Self::from_bytes(data)?;
+        let mut reader = Self::from_bytes_with(data, opts)?;
         reader.file_path = Some(path.to_string());
-        // Try to load delete bitmap sidecar
         if let Ok(bm) = DeleteBitmap::load(path) {
             reader.delete_bitmap = Some(bm);
         }
         Ok(reader)
     }
 
-    pub fn from_bytes(data: Vec<u8>) -> Result<Self, String> {
+    /// Parse a KORE v2 file. Everything the file declares (decompressed schema, dictionary,
+    /// footer and column blocks, the dictionary strings and the decoded rows) is charged to
+    /// an allocation budget (`KoreReadOptions::budget_for`) before it is allocated; a file
+    /// over budget is an error.
+    pub fn from_bytes_with(data: Vec<u8>, opts: &KoreReadOptions) -> Result<Self, String> {
+        let mut budget = AllocBudget { limit: opts.budget_for(data.len()), used: 0, file_len: data.len() };
         if data.len() < HEADER_SIZE + 12 {
             return Err("Not a valid KORE file (too short)".to_string());
         }
@@ -2778,7 +2948,7 @@ impl KoreReader {
         let schema_comp_len = u32::from_le_bytes(data[pos..pos+4].try_into().unwrap_or([0; 4])) as usize;
         pos += 4;
         if schema_comp_len > data.len() - pos { return Err("Truncated schema data".to_string()); }
-        let schema_raw = decompress_block(&data[pos..pos + schema_comp_len]);
+        let schema_raw = budget.decompress(&data[pos..pos + schema_comp_len], "schema")?;
         pos += schema_comp_len;
 
         // every column needs at least 3 schema bytes (name length, type, encrypted flag)
@@ -2802,7 +2972,7 @@ impl KoreReader {
         let dict_comp_len = u32::from_le_bytes(data[pos..pos+4].try_into().unwrap_or([0; 4])) as usize;
         pos += 4;
         if dict_comp_len > data.len() - pos { return Err("Truncated dict data".to_string()); }
-        let dict_raw = decompress_block(&data[pos..pos + dict_comp_len]);
+        let dict_raw = budget.decompress(&data[pos..pos + dict_comp_len], "dictionary")?;
         let _pos_after_dict = pos + dict_comp_len;
 
         let (dict_count, mut dp) = read_varint(&dict_raw, 0);
@@ -2810,6 +2980,8 @@ impl KoreReader {
         if dict_count > dict_raw.len() as u64 {
             return Err("Corrupt KORE dictionary (entry count exceeds dictionary size)".to_string());
         }
+        // the strings themselves fit in dict_raw (already charged); charge their headers
+        budget.take((dict_count as usize).saturating_mul(std::mem::size_of::<String>()), "dictionary entries")?;
         let mut dict = Vec::with_capacity(cap_hint(dict_count as usize));
         for _ in 0..dict_count {
             let (slen, np) = read_varint(&dict_raw, dp);
@@ -2830,7 +3002,7 @@ impl KoreReader {
         if footer_offset.checked_add(footer_comp_len).map_or(true, |e| e > data.len()) {
             return Err("Corrupt footer offset".to_string());
         }
-        let footer_raw = decompress_block(&data[footer_offset..footer_offset + footer_comp_len]);
+        let footer_raw = budget.decompress(&data[footer_offset..footer_offset + footer_comp_len], "footer")?;
 
         // Parse footer contents
         let mut fp = 0;
@@ -2870,6 +3042,10 @@ impl KoreReader {
         if total_rows > (1usize << 32) {
             return Err("Corrupt KORE footer (total row count too large)".to_string());
         }
+        // decoded rows: one Vec<KVal> per row (read_all) holding ncols values
+        let row_bytes = std::mem::size_of::<Vec<KVal>>()
+            .saturating_add(ft_ncols.saturating_mul(std::mem::size_of::<KVal>()));
+        budget.take(total_rows.saturating_mul(row_bytes), "decoded rows")?;
 
         let mut col_meta: Vec<Vec<FooterColMeta>> = Vec::with_capacity(cap_hint(ft_nchunks));
         for _chunk_idx in 0..ft_nchunks {
@@ -2883,6 +3059,7 @@ impl KoreReader {
                     footer_raw.get(fp..fp+4).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4])
                 );
                 fp += 4;
+                budget.take(stored_block_declared_len(&data, file_offset), "column blocks")?;
                 let codec = Codec::from_u8(footer_raw.get(fp).copied().unwrap_or(0));
                 fp += 1;
 
@@ -2922,6 +3099,7 @@ impl KoreReader {
             columns, dict, chunk_nrows, col_meta,
             delete_bitmap: None,
             file_path: None,
+            max_bytes: budget.limit,
         })
     }
 
@@ -3197,7 +3375,7 @@ impl KoreReader {
         }
 
         // Decompress: Huffman → LZ77
-        let decompressed = decompress_block(&self.data[data_start..data_end]);
+        let decompressed = decompress_block_capped(&self.data[data_start..data_end], self.max_bytes);
 
         // Decrypt if needed (AES-256-CTR — symmetric, same function for encrypt/decrypt)
         let decoded_data = if col.encrypted {
@@ -3212,7 +3390,7 @@ impl KoreReader {
             // For derived columns, we need source column values
             return self.decode_derived_block(&decoded_data, nrows, chunk_idx);
         }
-        decode_column_data(&decoded_data, col, meta.codec, nrows, &self.dict)
+        decode_column_data(&decoded_data, col, meta.codec, nrows, &self.dict, self.max_bytes)
     }
 
     /// Decode a derived column block — needs to read source columns from the same chunk.
@@ -4443,7 +4621,7 @@ mod tests {
     fn test_bdict_roundtrip() {
         let raw = vec!["red", "blue", "green", "red", "blue", "red", "green", "blue"];
         let encoded = encode_bdict(&raw);
-        let (decoded, _) = decode_bdict(&encoded, 0, raw.len());
+        let (decoded, _) = decode_bdict(&encoded, 0, raw.len(), usize::MAX).unwrap();
         let expected: Vec<String> = raw.iter().map(|s| s.to_string()).collect();
         assert_eq!(decoded, expected);
     }
@@ -4560,5 +4738,176 @@ mod tests {
         let clustered: Vec<i64> = (1000..1010).cycle().take(100).collect();
         let codec = select_int_codec(&clustered);
         assert!(matches!(codec, Codec::FOR | Codec::RLE | Codec::Delta));
+    }
+
+    // ── Allocation budget (hostile headers) ─────────────────────────────
+
+    /// One column block as stored in the file: [crc32][comp_len][block].
+    fn stored_block(block: &[u8]) -> Vec<u8> {
+        let mut b = crc32(block).to_le_bytes().to_vec();
+        b.extend((block.len() as u32).to_le_bytes());
+        b.extend_from_slice(block);
+        b
+    }
+
+    /// Hand-built KORE v2 file: `ncols` columns of `ktype`, raw (tag 0x02) schema and footer,
+    /// `dict_block` as the dictionary block, and one shared column block for every
+    /// (chunk, column) entry.
+    fn craft_kore(ktype: KType, ncols: usize, chunk_rows: &[u32], codec: Codec, col_block: &[u8], dict_block: &[u8]) -> Vec<u8> {
+        let mut f = vec![0u8; HEADER_SIZE];
+        f[0..4].copy_from_slice(KORE_MAGIC);
+        f[4] = KORE_V2;
+        f[6..8].copy_from_slice(&(ncols as u16).to_le_bytes());
+        let total: u64 = chunk_rows.iter().map(|&n| n as u64).sum();
+        f[8..16].copy_from_slice(&total.to_le_bytes());
+        f[16..20].copy_from_slice(&(chunk_rows.len() as u32).to_le_bytes());
+        f[20..24].copy_from_slice(&65536u32.to_le_bytes());
+        let mut schema = vec![0x02u8];
+        for c in 0..ncols {
+            let name = format!("c{}", c);
+            write_varint(&mut schema, name.len() as u64);
+            schema.extend(name.as_bytes());
+            schema.push(ktype as u8);
+            schema.push(0);
+        }
+        f.extend((schema.len() as u32).to_le_bytes());
+        f.extend(&schema);
+        f.extend((dict_block.len() as u32).to_le_bytes());
+        f.extend_from_slice(dict_block);
+        let block_off = f.len() as u64;
+        let stored = stored_block(col_block);
+        f.extend(&stored);
+        let mut footer = vec![0x02u8];
+        footer.extend((chunk_rows.len() as u32).to_le_bytes());
+        footer.extend((ncols as u16).to_le_bytes());
+        for &n in chunk_rows { footer.extend(n.to_le_bytes()); }
+        for _ in chunk_rows {
+            for _ in 0..ncols {
+                footer.extend(block_off.to_le_bytes());
+                footer.extend((stored.len() as u32).to_le_bytes());
+                footer.push(codec as u8);
+                footer.extend(0u32.to_le_bytes());
+                write_zvar(&mut footer, 0);
+                write_zvar(&mut footer, 0);
+                write_varint(&mut footer, 0);
+                write_varint(&mut footer, 0);
+                footer.extend([0u8; 512]);
+            }
+        }
+        let footer_off = f.len() as u64;
+        f.extend(&footer);
+        f.extend((footer.len() as u32).to_le_bytes());
+        f.extend(footer_off.to_le_bytes());
+        f
+    }
+
+    /// Range-coded block (tag 0x04) of one symbol repeated `n` times: 14 bytes that declare
+    /// `n` decompressed bytes.
+    fn range_bomb(n: u32) -> Vec<u8> {
+        let mut b = vec![0x04u8];
+        b.extend(1u16.to_le_bytes());
+        b.push(b'A');
+        b.extend((RC_SCALE as u16).to_le_bytes());
+        b.extend(n.to_le_bytes());
+        b.extend([0u8; 4]);
+        b
+    }
+
+    fn empty_dict() -> Vec<u8> { vec![0x02u8, 0] }
+
+    fn cdelta_block() -> Vec<u8> {
+        let mut raw = vec![0x02u8];
+        write_zvar(&mut raw, 1);
+        write_zvar(&mut raw, 1);
+        raw
+    }
+
+    #[test]
+    fn crafted_kore_baseline_opens_and_decodes() {
+        let f = craft_kore(KType::Int, 1, &[5], Codec::CDelta, &cdelta_block(), &empty_dict());
+        let r = KoreReader::from_bytes(f).unwrap();
+        let col = r.read_column("c0").unwrap();
+        assert_eq!(col.iter().map(|v| v.as_i64()).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn kore_budget_rejects_huge_declared_row_counts() {
+        // 64 chunks x 16M rows x 2 columns in a ~70 KB file: 2^31 values, tens of GB decoded.
+        let rows = vec![MAX_CHUNK_ROWS as u32; 64];
+        let f = craft_kore(KType::Int, 2, &rows, Codec::CDelta, &cdelta_block(), &empty_dict());
+        let err = KoreReader::from_bytes(f).err().expect("must be rejected at open");
+        assert!(err.contains("allocation budget"), "{}", err);
+    }
+
+    #[test]
+    fn kore_budget_rejects_range_coded_dictionary_bomb() {
+        // A 14-byte dictionary block declaring 200 MB.
+        let f = craft_kore(KType::Int, 1, &[5], Codec::CDelta, &cdelta_block(), &range_bomb(200_000_000));
+        let err = KoreReader::from_bytes(f).err().expect("must be rejected before decompressing");
+        assert!(err.contains("allocation budget"), "{}", err);
+    }
+
+    #[test]
+    fn kore_budget_rejects_range_coded_column_block_bomb() {
+        let f = craft_kore(KType::Str, 1, &[5], Codec::Raw, &range_bomb(200_000_000), &empty_dict());
+        let err = KoreReader::from_bytes(f).err().expect("must be rejected at open");
+        assert!(err.contains("allocation budget"), "{}", err);
+    }
+
+    #[test]
+    fn kore_budget_bounds_repeated_strings_at_decode() {
+        // RLE string block: one run of 200000 copies of a 1000-byte string (200 MB decoded)
+        // in a file of about 1.7 KB. The rows fit the budget; the strings do not.
+        let mut raw = vec![0x02u8];
+        write_varint(&mut raw, 1);
+        write_varint(&mut raw, 200_000);
+        write_varint(&mut raw, 1000);
+        raw.extend(std::iter::repeat(b'x').take(1000));
+        let f = craft_kore(KType::Str, 1, &[200_000], Codec::RLE, &raw, &empty_dict());
+        let r = KoreReader::from_bytes(f).unwrap();
+        let col = r.read_column("c0").unwrap();
+        assert_eq!(col.len(), 200_000);
+        assert!(col.iter().all(|v| v.is_null()), "an over-budget block must decode to nulls, not 200 MB of strings");
+        // A small run still decodes.
+        let mut small = vec![0x02u8];
+        write_varint(&mut small, 1);
+        write_varint(&mut small, 3);
+        write_varint(&mut small, 2);
+        small.extend(b"ab");
+        let f = craft_kore(KType::Str, 1, &[3], Codec::RLE, &small, &empty_dict());
+        let col = KoreReader::from_bytes(f).unwrap().read_column("c0").unwrap();
+        assert_eq!(col.iter().map(|v| v.as_str().to_string()).collect::<Vec<_>>(), ["ab", "ab", "ab"]);
+    }
+
+    #[test]
+    fn kore_budget_explicit_max_bytes() {
+        let f = craft_kore(KType::Int, 1, &[1000], Codec::CDelta, &cdelta_block(), &empty_dict());
+        let err = KoreReader::from_bytes_with(f.clone(), &KoreReadOptions { max_bytes: Some(1000) }).err()
+            .expect("1000 rows do not fit in 1000 bytes");
+        assert!(err.contains("allocation budget of 1000 bytes"), "{}", err);
+        let r = KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(1 << 20) }).unwrap();
+        assert_eq!(r.read_column("c0").unwrap().len(), 1000);
+        // An explicit large budget admits row counts the default rejects.
+        let rows = vec![MAX_CHUNK_ROWS as u32; 4];
+        let big = craft_kore(KType::Int, 1, &rows, Codec::CDelta, &cdelta_block(), &empty_dict());
+        assert!(KoreReader::from_bytes(big.clone()).is_err());
+        assert!(KoreReader::from_bytes_with(big, &KoreReadOptions { max_bytes: Some(usize::MAX) }).is_ok());
+    }
+
+    #[test]
+    fn capped_decompressors_stop_at_the_cap() {
+        // LZ77: 16 literal bytes, then 100 back-references of 65535 bytes each.
+        let mut lz = vec![0x00u8];
+        lz.extend(std::iter::repeat(b'a').take(16));
+        for _ in 0..100 {
+            lz.push(0xFF);
+            lz.extend(1u16.to_le_bytes());
+            lz.extend(65535u16.to_le_bytes());
+        }
+        assert_eq!(decompress_block_capped(&lz, usize::MAX).len(), 16 + 100 * 65535);
+        assert!(decompress_block_capped(&lz, 1 << 20).is_empty(), "LZ77 output over the cap is corrupt");
+        assert_eq!(decompress_block_capped(&range_bomb(5000), 5000).len(), 5000);
+        assert!(decompress_block_capped(&range_bomb(5001), 5000).is_empty());
+        assert_eq!(block_declared_len(&range_bomb(123_456)), 123_456);
     }
 }

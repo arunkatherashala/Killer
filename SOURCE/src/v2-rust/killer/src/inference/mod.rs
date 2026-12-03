@@ -7,12 +7,12 @@
 //   • Set env `KILLER_KV_Q8=1` (or `true` / `yes` / `on`) for int8 K/V + per-step f32 scales (~4× KV vs f32).
 //   • Or `GenerateConfig::with_kv_q8(true)` with `killer_generate`. Full `embed_text` stays f32 KV.
 //
-// Supported model families (all use the same LLaMA tensor naming convention):
+// Supported `general.architecture` values: llama, mistral, qwen2 (engine::SUPPORTED_ARCHS);
+// every other architecture (phi2/phi3, gemma, qwen3, stablelm, falcon, ...) is rejected at load.
 //   • TinyLlama 1.1B  (tinyllama-1.1b-chat-v1.0.Q8_0.gguf  — ~1.2 GB)
-//   • Phi-3 mini      (Phi-3-mini-4k-instruct-q4.gguf       — ~2.2 GB)
 //   • Mistral 7B      (Mistral-7B-Instruct-v0.3.Q4_K_M.gguf — ~4.4 GB)
-//   • Gemma 2B        (gemma-2b-it-q4_k_m.gguf              — ~1.7 GB)
 //   • LLaMA 3 8B      (Meta-Llama-3-8B-Instruct.Q4_K_M.gguf — ~4.9 GB)
+//   • Qwen2 / Qwen2.5 and the DeepSeek-R1-Distill-Qwen models below
 //
 // RLM (Reasoning Language Models):
 //   • DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf  ~1.1 GB
@@ -33,6 +33,7 @@ pub mod gguf;
 pub mod quant;
 pub mod tokenizer;
 pub mod pretokenizer;   // GPT-2 / LLaMA 3 / Qwen2 pre-token splitting before BPE merges
+pub mod unicode_tables; // generated \p{L} / \p{N} / White_Space tables for the pre-tokenizer
 pub mod sampler;
 pub mod engine;
 pub mod rlm;            // Reasoning Language Model — <think>...</think> support
