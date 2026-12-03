@@ -119,7 +119,7 @@ fn assigned_name(t: &str) -> Option<String> {
     }
     let rest = t[name.len()..].trim_start();
     let plain = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
-    let compound = ["+=", "-=", "*=", "/=", "%="].iter().any(|op| rest.starts_with(op));
+    let compound = crate::sugar::starts_with_compound_assign(rest);
     if plain || compound {
         Some(name)
     } else {

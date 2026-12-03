@@ -252,7 +252,7 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
                         let after: String = rest_trim.chars().skip(name.chars().count()).collect();
                         let after = after.trim_start();
                         let assigns = after.starts_with('=') && !after.starts_with("==")
-                            || ["+=", "-=", "*=", "/="].iter().any(|p| after.starts_with(p));
+                            || crate::sugar::starts_with_compound_assign(after);
                         if assigns && !syms.iter().any(|s| s.kind == SymKind::Variable && s.name == name) {
                             syms.push(Symbol {
                                 name: name.clone(),
