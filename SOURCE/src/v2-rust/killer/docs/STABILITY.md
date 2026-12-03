@@ -71,6 +71,7 @@ All are in `CHANGELOG.md`, `docs/RELEASE_NOTES.md` or the git history. "Test" is
 | `openssl` / `curl` lookup | bare name via PATH | absolute path only, relative PATH entries and cwd ignored | `KILLER_OPENSSL`, `KILLER_CURL` (absolute) | `tests/tool_resolution.rs` |
 | Old Rust `encryption` module | XOR labelled as AES | real ChaCha20-Poly1305; cannot read old output | none | `tests/crypto_vectors.rs` |
 | `base64_decode`, `hex_decode` | lenient / could panic | strict errors | none | `tests/crypto_vectors.rs` |
+| Rust panic caused by a script | release builds aborted the process (`panic = "abort"`); debug builds printed the panic and ended `killer run` with exit code 101 | release profile unwinds; the panic is a runtime error `internal error: <message> (panicked at <file:line:col>)` that `try`/`catch` can catch, an uncaught one ends `killer run` with exit code 1 like any error; HTTP handlers answer `500` and keep serving, LSP/DAP answer the request with an error, killer-mcp returns a tool error, `killer test` fails only that test. The panic is not printed a second time (`RUST_BACKTRACE=1` prints the full report too) | none | `tests/panic_boundary.rs`, `tests/thread_safety.rs` |
 | Plain-HTTP package registries | accepted | loopback only | `KILLER_ALLOW_INSECURE_REGISTRY=1` | unit test `plain_http_registry_needs_opt_in_unless_loopback` in `src/pkg_registry.rs` |
 | Dependencies | none | RustCrypto crates (`chacha20poly1305`, `sha2`, `hmac`, `pbkdf2`, `subtle`); `libc` on Unix | none | `Cargo.toml` |
 

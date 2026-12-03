@@ -4,6 +4,17 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Robustness
+- A Rust panic caused by a script no longer ends the process. The release profile unwinds (`panic = "unwind"`,
+  was `"abort"`) and the VM boundaries catch the panic (`src/panic_guard.rs`): it becomes the runtime error
+  `internal error: <message> (panicked at <file:line:col>)`, which a script's `try`/`catch` can catch. Covered:
+  the interpreter loop (also in `async_spawn` tasks), `killer run` and `run_killer_source`, the REPLs, `killer test`
+  (only the panicking test fails), `eval`/`exec`, each HTTP `serve` request (`500`, the worker keeps serving), each
+  LSP and DAP request (error reply, session kept) and each killer-mcp tool call (error result). The panic message is
+  shown once, inside the error; `RUST_BACKTRACE=1` also prints the standard report. JIT code never calls into Rust,
+  so no panic unwinds through generated code. Debug builds have a test hook, `KILLER_TEST_PANIC_AT=<builtin name |
+  lsp:<method> | dap:<command> | mcp:<tool>>` (`tests/panic_boundary.rs`).
+
 ### Inference
 - Byte-level BPE models now split text into pre-tokens before merges, like the reference tokenizers: GPT-2,
   LLaMA 3 (`llama-bpe`), Qwen2 (one digit per pre-token) and StarCoder families, selected by

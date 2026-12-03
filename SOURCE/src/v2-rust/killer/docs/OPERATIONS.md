@@ -11,8 +11,10 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
 * Run-time dependencies outside the binary: `curl` for every HTTP/HTTPS client call and LLM call, `openssl` for TLS
   sockets and the TLS server front, `git` for git dependencies, PowerShell on Windows for the TLS server. Killer has no
   TLS stack of its own. Install and pin these on the host; point `KILLER_CURL` / `KILLER_OPENSSL` at absolute paths.
-* Release profile uses `panic = "abort"`: an internal panic ends the process. Run under a supervisor (systemd, a
-  Windows service wrapper, `restart: always`) because Killer does not restart itself.
+* Release profile unwinds on panic: a Rust panic in script work (a request handler, an LSP/DAP request, an MCP tool
+  call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic outside
+  those boundaries, a stack overflow or an allocation failure still ends the process, so run servers under a
+  supervisor (systemd, a Windows service wrapper, `restart: always`) because Killer does not restart itself.
 * Platforms actually run in CI: x86-64 Windows, x86-64 Linux, Apple Silicon macOS ([PLATFORMS.md](PLATFORMS.md)). The
   JIT is x86-64 only; elsewhere the interpreter is used.
 * Running a server: `serve(port, handler, {host: "0.0.0.0"})` (default host `127.0.0.1`). Handlers run on a pool of
