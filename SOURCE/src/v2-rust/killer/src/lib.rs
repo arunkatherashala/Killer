@@ -49,6 +49,8 @@
 // v4.3 Refactoring: Source location tracking and safe mutex operations
 pub mod source_location;
 pub mod safe_mutex;
+// Panic boundaries (a Rust panic caused by a script becomes a Killer error) and the debug-only panic test hook
+pub mod panic_guard;
 
 // Cycle-collecting GC (tri-color mark-and-sweep on top of Rc<RefCell<>>)
 pub mod gc;

@@ -628,6 +628,7 @@ fn handle_tool_call(params: Option<&Json>) -> Json {
         None => return tool_text("tools/call missing name".into(), true),
     };
     let args = params.get("arguments").cloned().unwrap_or_else(|| Json::obj(&[]));
+    killer_native::panic_guard::test_panic_in("mcp", name);
 
     match name {
         "killer_version" => tool_text(

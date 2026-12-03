@@ -629,6 +629,7 @@ impl Server {
         let id = field(msg, "id");
         let is_request = !matches!(id, Value::Null);
         let params = field(msg, "params");
+        crate::panic_guard::test_panic_in("lsp", &method);
         let mut out = Vec::new();
         match method.as_str() {
             "initialize" => {

@@ -533,6 +533,7 @@ impl<W: Write> Session<W> {
     fn handle_request(&mut self, req: &Value, tx: &mpsc::Sender<Msg>) -> bool {
         let cmd = as_str(&get(req, "command")).unwrap_or_default();
         let args = get(req, "arguments");
+        crate::panic_guard::test_panic_in("dap", &cmd);
         match cmd.as_str() {
             "initialize" => {
                 self.respond(
