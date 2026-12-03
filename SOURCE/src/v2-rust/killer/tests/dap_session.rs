@@ -141,6 +141,45 @@ fn stop_on_entry_and_step_over_a_call() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Read-only captures live in frame slots after the parameters, and an anonymous `fn(v)` has no
+/// declaration the adapter could read names from: the debug info names them.
+#[test]
+fn captured_variables_and_lambda_parameters_are_shown_by_name() {
+    watchdog(120);
+    let (prog, path) = temp_prog(
+        "caps",
+        "fn make(base, step) {\n  return fn(x) {\n    y = x + base\n    return y * step\n  }\n}\nf = make(10, 2)\nprintln(f(5))\nsq = map([3], fn(v) {\n  w = v * v\n  return w\n})\nprintln(sq)\n",
+    );
+    let mut d = Dap::start();
+    d.request("initialize", "{}");
+    d.request("launch", &format!(r#"{{"program":"{path}"}}"#));
+    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}},{{"line":10}}]}}"#));
+    d.request("configurationDone", "{}");
+
+    d.until(&["\"event\":\"stopped\""]);
+    assert!(d.request("stackTrace", "{}").contains("\"line\":3"));
+    let locals = d.request("variables", r#"{"variablesReference":1}"#);
+    for (name, value) in [("x", "5"), ("base", "10"), ("step", "2")] {
+        assert!(locals.contains(&format!(r#""name":"{name}","value":"{value}""#)), "{name} = {value} in {locals}");
+    }
+    assert!(!locals.contains("slot"), "{locals}");
+    let globals = d.request("variables", r#"{"variablesReference":2}"#);
+    assert!(!globals.contains(r#""name":"x""#) && !globals.contains(r#""name":"base""#), "{globals}");
+
+    d.request("continue", "{}");
+    d.until(&["\"event\":\"stopped\""]);
+    assert!(d.request("stackTrace", "{}").contains("\"line\":10"));
+    let locals = d.request("variables", r#"{"variablesReference":1}"#);
+    assert!(locals.contains(r#""name":"v","value":"3""#), "{locals}");
+    assert!(!locals.contains("slot"), "{locals}");
+
+    d.request("continue", "{}");
+    d.until(&["\"event\":\"terminated\""]);
+    d.request("disconnect", "{}");
+    let _ = d.child.wait();
+    let _ = std::fs::remove_dir_all(prog.parent().unwrap());
+}
+
 /// Hang guard: a regression must fail the run, not block it forever on a pipe read.
 fn watchdog(secs: u64) {
     std::thread::spawn(move || {
