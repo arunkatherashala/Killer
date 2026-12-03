@@ -97,7 +97,8 @@ test `live_server_when_killer_pg_url_is_set` in `tests/pg_client.rs`; it creates
   are refused unless the script passes `allow_md5: true` / `allow_cleartext: true`; GSSAPI, SSPI, Kerberos and
   certificate authentication are not supported. `trust` connects without a password.
 * **Limits:** connect timeout 10 s, 30 s per read (`timeout_ms`, 0 = none; set `statement_timeout` on the server for
-  long queries), 64 MiB per server message, 256 MiB of row data per result, SCRAM iteration count at most 10 million.
+  long queries), 64 MiB per server message, 256 MiB of estimated row memory per result (column names count once per
+  row), 256 KiB of column names per result, SCRAM iteration count at most 10 million.
   Exceeding a limit, a malformed message or the server hanging up breaks that connection (an error, never a crash).
 * **Not there:** connection pooling, cancel requests, COPY, LISTEN/NOTIFY, binary formats, automatic reconnect. One
   connection per handle, used by the thread that opened it. Needs the network capability.

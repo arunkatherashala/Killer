@@ -31,7 +31,9 @@
 //!   (SQLSTATE 42P01)`; the connection stays usable. A protocol error (malformed or oversized message, the server
 //!   hanging up, a timeout) breaks the connection: later calls fail until `pg_close`.
 //! * Every length field from the server is bounds-checked; one message may be at most 64 MiB and one result at
-//!   most 256 MiB. Every call needs the network capability. Handles are per thread.
+//!   most 256 MiB of estimated memory (values, overhead, and the column names that every row dict repeats); the
+//!   column names of one result may total at most 256 KiB. Every call needs the network capability. Handles are
+//!   per thread.
 
 use crate::error::VmError;
 use crate::value::{SharedArray, SharedDict, Value};
@@ -47,8 +49,14 @@ pub const NAMES: &[&str] = &["pg_connect", "pg_query", "pg_exec", "pg_close"];
 
 /// Largest single backend message accepted.
 pub const MAX_MESSAGE: usize = 64 << 20;
-/// Largest total size of the rows of one query result.
+/// Largest estimated memory for the rows of one query result: the values, a per-value and per-row overhead, and the
+/// column names, which every row dict repeats (so many tiny rows under long names are charged what they will cost).
 pub const MAX_RESULT: usize = 256 << 20;
+/// Largest total length of the column names of one RowDescription (PostgreSQL names are at most 63 bytes).
+pub const MAX_COLUMN_NAME_BYTES: usize = 256 << 10;
+/// Estimated memory per row (the row vector, its dict) and per value (the Option<String>, the dict entry, the Value).
+const ROW_OVERHEAD: usize = 128;
+const VALUE_OVERHEAD: usize = 64;
 /// Largest SCRAM iteration count accepted from a server (a hostile server could otherwise stall the client).
 const MAX_SCRAM_ITERATIONS: u32 = 10_000_000;
 const PROTOCOL_3: i32 = 196_608;
@@ -132,7 +140,7 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
             if name == "pg_exec" {
                 Ok(Value::Number(affected(&result.tag) as f64))
             } else {
-                Ok(result.to_value())
+                Ok(result.into_value())
             }
         }
         "pg_close" => {
@@ -892,22 +900,23 @@ struct QueryResult {
 }
 
 impl QueryResult {
-    fn to_value(&self) -> Value {
+    /// Consumes the result so the values are moved, not copied (only the column names are repeated per row).
+    fn into_value(self) -> Value {
+        let count = if self.columns.is_empty() { affected(&self.tag) } else { self.rows.len() as u64 };
         let columns: Vec<Value> = self.columns.iter().map(|c| Value::Str(c.clone().into())).collect();
+        let names = &self.columns;
         let rows: Vec<Value> = self
             .rows
-            .iter()
+            .into_iter()
             .map(|r| {
-                let pairs = self
-                    .columns
+                let pairs = names
                     .iter()
-                    .zip(r.iter())
-                    .map(|(c, v)| (c.clone(), v.as_ref().map_or(Value::Null, |s| Value::Str(s.clone().into()))))
+                    .zip(r)
+                    .map(|(c, v)| (c.clone(), v.map_or(Value::Null, |s| Value::Str(s.into()))))
                     .collect();
                 Value::Dict(SharedDict::from_pairs(pairs))
             })
             .collect();
-        let count = if self.columns.is_empty() { affected(&self.tag) } else { self.rows.len() as u64 };
         Value::Dict(SharedDict::from_pairs(vec![
             ("columns".to_string(), Value::Array(SharedArray::new(columns))),
             ("rows".to_string(), Value::Array(SharedArray::new(rows))),
@@ -954,13 +963,16 @@ struct Collector {
     current: QueryResult,
     last: Option<QueryResult>,
     have_description: bool,
+    /// estimated memory of the rows so far (see MAX_RESULT)
     bytes: usize,
+    /// total length of the current column names, charged again for every row
+    names_bytes: usize,
     error: Option<String>,
 }
 
 impl Collector {
     fn new() -> Self {
-        Collector { current: QueryResult::default(), last: None, have_description: false, bytes: 0, error: None }
+        Collector { current: QueryResult::default(), last: None, have_description: false, bytes: 0, names_bytes: 0, error: None }
     }
 
     /// Handle one message; Ok(true) once ReadyForQuery arrived.
@@ -973,25 +985,36 @@ impl Collector {
                     return broken("malformed RowDescription message from the server (negative field count)");
                 }
                 let mut cols = Vec::with_capacity(n as usize);
+                let mut names_bytes = 0usize;
                 for _ in 0..n {
-                    cols.push(c.cstr()?);
+                    let name = c.cstr()?;
+                    names_bytes += name.len();
+                    if names_bytes > MAX_COLUMN_NAME_BYTES {
+                        return broken(format!("the server sent column names longer than {} bytes in total", MAX_COLUMN_NAME_BYTES));
+                    }
+                    cols.push(name);
                     c.bytes(18)?; // table oid, column number, type oid, type size, type modifier, format code
                 }
                 self.current = QueryResult { columns: cols, rows: Vec::new(), tag: String::new() };
+                self.names_bytes = names_bytes;
                 self.have_description = true;
             }
             b'D' => {
                 if !self.have_description {
                     return broken("the server sent a DataRow without a RowDescription");
                 }
-                self.bytes += body.len();
-                if self.bytes > MAX_RESULT {
-                    return broken(format!("the result is larger than {} bytes", MAX_RESULT));
-                }
                 let mut c = Cur::new(body, "DataRow");
                 let n = c.i16()?;
                 if n < 0 || n as usize != self.current.columns.len() {
                     return broken(format!("malformed DataRow message from the server ({} columns, {} expected)", n, self.current.columns.len()));
+                }
+                let cost = ROW_OVERHEAD + body.len() + n as usize * VALUE_OVERHEAD + self.names_bytes;
+                self.bytes = self.bytes.saturating_add(cost);
+                if self.bytes > MAX_RESULT {
+                    return broken(format!(
+                        "the result needs more than {} bytes of memory (values, column names repeated per row and overhead)",
+                        MAX_RESULT
+                    ));
                 }
                 let mut row = Vec::with_capacity(n as usize);
                 for _ in 0..n {

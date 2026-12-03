@@ -1476,7 +1476,8 @@ MD5 (weak) and cleartext passwords are refused unless `allow_md5` / `allow_clear
 password. The password is used as its UTF-8 bytes without SASLprep normalization (ASCII passwords are unaffected).
 A server error is a catchable error containing the severity, message, SQLSTATE, detail and hint; the connection stays
 usable. A protocol problem (malformed or oversized message, the server hanging up, a timeout) breaks the connection:
-later calls on it fail until `pg_close`. One server message may be at most 64 MiB, one result at most 256 MiB.
+later calls on it fail until `pg_close`. One server message may be at most 64 MiB, one result at most 256 MiB of estimated memory (values, overhead, and
+the column names that every row dict repeats), and the column names of one result at most 256 KiB in total.
 **There is no TLS**: `sslmode=require`, `verify-ca` and `verify-full` are an error; use a local TLS proxy (stunnel,
 pgbouncer, an SSH tunnel) for a server across a network, and plaintext only on trusted networks. Not supported:
 COPY, LISTEN/NOTIFY delivery, binary results, cancel requests, prepared statement reuse. Every call needs the network

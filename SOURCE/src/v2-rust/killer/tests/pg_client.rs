@@ -752,6 +752,36 @@ fn malformed_handshakes_are_errors_not_panics() {
     }
 }
 
+/// A hostile server must not turn a few bytes on the wire into gigabytes of memory: every row dict repeats the column
+/// names, so long names times many tiny NULL rows are charged what they cost, and the names themselves are capped.
+#[test]
+fn long_column_names_times_many_rows_are_refused_not_an_out_of_memory() {
+    // (name, column name length, rows sent, expected error text)
+    for (name, name_len, rows, want) in [
+        ("1 MiB column name", 1usize << 20, 400usize, "column names longer than"),
+        ("100 KiB column name, many NULL rows", 100 << 10, 3000, "bytes of memory"),
+    ] {
+        let (url, h) = serve_logged_in(move |fk| {
+            fk.expect(b'Q');
+            let col = "n".repeat(name_len);
+            fk.row_description(&[col.as_str()]);
+            for _ in 0..rows {
+                fk.data_row(&[None]);
+            }
+            fk.complete(&format!("SELECT {rows}"));
+            fk.ready(b'I');
+            let _ = fk.s.shutdown(std::net::Shutdown::Write);
+            while fk.read().is_some() {}
+        });
+        let c = connect(&url);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call("pg_query", &[c.clone(), s("SELECT 1")])));
+        let e = r.unwrap_or_else(|_| panic!("{name}: pg_query panicked")).expect_err(name);
+        assert!(e.contains(want), "{name}: {e}");
+        call("pg_close", &[c]).unwrap();
+        h.join().unwrap_or_else(|_| panic!("{name}: fake server failed"));
+    }
+}
+
 #[test]
 fn bad_configuration_is_a_clear_error() {
     for (cfg, want) in [
