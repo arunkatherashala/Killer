@@ -14,6 +14,16 @@ All notable changes to `killer-native` are documented here.
   shown once, inside the error; `RUST_BACKTRACE=1` also prints the standard report. JIT code never calls into Rust,
   so no panic unwinds through generated code. Debug builds have a test hook, `KILLER_TEST_PANIC_AT=<builtin name |
   lsp:<method> | dap:<command> | mcp:<tool>>` (`tests/panic_boundary.rs`).
+- A hostile `.kore` file can no longer make the reader allocate hundreds of MB. Everything a file declares (the
+  decompressed sizes in its Huffman / range-coder block headers, raw and LZ77 block lengths, dictionary, decoded
+  rows x columns) is charged to a per-file budget before it is allocated: min(max(file size x 4096, 64 MiB), 1 GiB)
+  by default, `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
+  `KILLER_KORE_MAX_BYTES`. Over budget, opening fails with `... allocation budget of N bytes ...`. Each block
+  decompression (LZ77 included) is capped by the budget, and dictionary / RLE string blocks whose repeated text
+  would exceed it decode as nulls with a warning. Behaviour change: decoded rows cost about 40 bytes per value, so a
+  legitimate file over 1 GiB decoded (about 9M rows x 3 columns) or an extremely compressible one (1M rows x 3
+  constant columns is 1858 bytes on disk, 120 MB decoded) needs `KILLER_KORE_MAX_BYTES`; 1M rows of mixed data
+  (2.8 MB on disk) opens with the default.
 
 ### Inference
 - Byte-level BPE models now split text into pre-tokens before merges, like the reference tokenizers: GPT-2,
