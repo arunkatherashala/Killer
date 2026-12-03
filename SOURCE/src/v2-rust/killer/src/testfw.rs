@@ -258,7 +258,9 @@ pub fn run_source(source: &str, selected: &[TestCase]) -> Result<Vec<(String, bo
         program_text.push_str(&format!("__ktest_run({}, {})\n", kstr(&t.name), t.func));
     }
     let src = program_text;
-    let outcome = std::panic::catch_unwind(move || -> Result<Vec<(String, bool, String, u64)>, String> {
+    // a panic inside one test is caught by the VM and fails that test (the `try` of `__ktest_run`); one outside
+    // the tests (compiler, top-level code) fails the file with the panic message
+    let outcome = crate::panic_guard::catch(move || -> Result<Vec<(String, bool, String, u64)>, String> {
         let program = crate::compiler::compile_killer_default(&src).map_err(|e| e.to_string())?;
         let mut vm = crate::vm::VirtualMachine::new();
         vm.run(&program).map_err(|e| e.to_string())?;
@@ -283,10 +285,7 @@ pub fn run_source(source: &str, selected: &[TestCase]) -> Result<Vec<(String, bo
         }
         Ok(out)
     });
-    match outcome {
-        Ok(r) => r,
-        Err(_) => Err("internal error: the test run panicked".to_string()),
-    }
+    outcome.and_then(|r| r)
 }
 
 fn is_legacy_test_file(path: &Path) -> bool {
@@ -338,11 +337,10 @@ pub fn run_file(path: &Path, filter: Option<&str>) -> Vec<TestResult> {
             return Vec::new();
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&file).to_string();
-        let result = std::panic::catch_unwind(|| crate::run_killer_source(&source));
-        let (ok, error) = match result {
-            Ok(Ok(())) => (true, String::new()),
-            Ok(Err(e)) => (false, e.to_string()),
-            Err(_) => (false, "panic".to_string()),
+        // run_killer_source turns a panic into an `internal error`
+        let (ok, error) = match crate::run_killer_source(&source) {
+            Ok(()) => (true, String::new()),
+            Err(e) => (false, e.to_string()),
         };
         return vec![TestResult { file, name, ok, error, millis: started.elapsed().as_millis() as u64 }];
     }

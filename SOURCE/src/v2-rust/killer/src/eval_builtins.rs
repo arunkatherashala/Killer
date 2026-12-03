@@ -148,7 +148,8 @@ fn run(who: &str, args: &[Value]) -> Result<Value, VmError> {
     DEADLINE.with(|d| d.set(Some(deadline)));
     let wall_ms = (deadline.saturating_duration_since(now).as_millis() as u64).max(1);
     let mem_guard = crate::memcap::enter(mem_mb);
-    let result = (|| -> Result<Value, VmError> {
+    // a panic (in the compiler, say) is an error of this call; DEPTH and DEADLINE are restored below either way
+    let result = crate::panic_guard::catch_vm(|| -> Result<Value, VmError> {
         let program = crate::compiler::compile_killer_default(&source).map_err(|e| shift(e, nested))?;
         let mut vm = crate::vm::VirtualMachine::new();
         // a fresh VM defaults to the trusted capability set: hand it the caller's instead, so eval cannot escalate
@@ -174,7 +175,8 @@ fn run(who: &str, args: &[Value]) -> Result<Value, VmError> {
             }
         }
         Ok(Value::Dict(SharedDict::new(out)))
-    })();
+    })
+    .and_then(|r| r);
     drop(mem_guard);
     DEPTH.with(|d| d.set(depth));
     DEADLINE.with(|d| d.set(outer_deadline));

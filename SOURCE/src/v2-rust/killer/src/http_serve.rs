@@ -605,7 +605,11 @@ fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], hand
         Some((h, p)) => (Some(h), p),
         None => (handler.clone(), Vec::new()),
     };
-    let resp = match target {
+    // A panic in the handler's code is already a runtime error of the call (the interpreter loop catches it);
+    // this catch covers the rest (building the request value, the reply, a stream) and puts the worker's VM
+    // back where it was, so the request is answered 500 and the worker serves the next one.
+    let cp = vm.checkpoint();
+    let outcome = crate::panic_guard::catch(|| match target {
         None => Some(text_resp(404, "text/plain; charset=utf-8", format!("Not Found: {} {}", req.method, req.path))),
         Some(f) => match vm.call_value_nested_with_deadline(&f, vec![req_to_value(&req, &params)], program, lim.request_ms) {
             Ok(v) => match crate::http_sse::stream_reply(&v) {
@@ -622,6 +626,13 @@ fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], hand
             )),
             Err(e) => Some(internal_error(&req, &e, lim.debug)),
         },
+    });
+    let resp = match outcome {
+        Ok(r) => r,
+        Err(message) => {
+            vm.restore_checkpoint(cp);
+            Some(internal_error(&req, &VmError::runtime_error(message), lim.debug))
+        }
     };
     if let Some(resp) = resp {
         write_resp(&mut stream, req.method == "HEAD", &resp);

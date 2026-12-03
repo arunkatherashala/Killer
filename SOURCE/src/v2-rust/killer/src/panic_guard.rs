@@ -1,8 +1,98 @@
 //! Panic boundaries: a Rust panic caused by a script becomes a Killer runtime error instead of ending the process.
 //!
+//! The release profile unwinds (`panic = "unwind"` in `Cargo.toml`), so [`catch`] works in every build. It is used
+//! where a script's work starts and ends:
+//! * the interpreter loop (`VirtualMachine::run_loop_from`): a panic in a builtin or an instruction becomes a
+//!   runtime error at that instruction, so the script's `try`/`catch` can catch it and the VM unwinds to the
+//!   handler exactly as for any other error (stacks, frames and scopes are cut back to where the `try` began);
+//! * `run_killer_source` (compile + run: `killer run`, the `killer-native` binary, legacy `killer test` files),
+//!   the REPLs (compile), `killer test` runs, `eval`/`exec`, each HTTP `serve` request, each LSP and DAP request
+//!   and each killer-mcp tool call.
+//!
+//! The error text is `internal error: <panic message> (panicked at <file>:<line>:<col>)`; uncaught, the usual
+//! script location is added. While a guard is active on a thread, the process panic hook records the message and
+//! the location for the guard instead of printing them, so the user sees them once, inside the Killer error. With
+//! `RUST_BACKTRACE` set (and not `0`) the standard report with its backtrace is printed as well. Panics outside a
+//! guard (another thread, code that is not running a script) go to the previous hook as before.
+//!
+//! Machine code made by the JIT never calls back into Rust: compiled functions call only other compiled functions
+//! and compiled loops are leaves (see `jit_fn.rs`, `jit_x86.rs`). So no Rust frame ever runs above a JIT frame and no
+//! panic can unwind through generated code.
+//!
 //! Test hook: in debug builds `KILLER_TEST_PANIC_AT=<site>` makes the named site panic on purpose (see
 //! [`test_panic_at`]). Sites are builtin names (`upper`, `len`, ...) and `lsp:<method>`, `dap:<command>`,
 //! `mcp:<tool>`. Release builds compile the hook to nothing, so users cannot trigger it.
+
+use std::cell::{Cell, RefCell};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+thread_local! {
+    /// How many [`catch`] calls are active on this thread.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Message and location of the last panic caught under a guard on this thread (set by the hook).
+    static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "panic".to_string()
+    }
+}
+
+fn backtrace_requested() -> bool {
+    std::env::var_os("RUST_BACKTRACE").map_or(false, |v| !v.is_empty() && v != "0")
+}
+
+fn install_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !DEPTH.try_with(|d| d.get() > 0).unwrap_or(false) {
+                return previous(info);
+            }
+            let msg = payload_text(info.payload());
+            let text = match info.location() {
+                Some(l) => format!("{} (panicked at {}:{}:{})", msg, l.file(), l.line(), l.column()),
+                None => msg,
+            };
+            let _ = LAST.try_with(|c| {
+                if let Ok(mut c) = c.try_borrow_mut() {
+                    *c = Some(text);
+                }
+            });
+            if backtrace_requested() {
+                previous(info);
+            }
+        }));
+    });
+}
+
+/// Run `f`; a panic inside it is returned as `Err("internal error: <message> (panicked at <location>)")`.
+///
+/// `f` is treated as unwind safe: the caller must reset or drop whatever `f` was changing when it returns `Err`.
+pub fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    install_hook();
+    DEPTH.with(|d| d.set(d.get() + 1));
+    let r = catch_unwind(AssertUnwindSafe(f));
+    DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    r.map_err(|payload| {
+        let recorded = LAST.with(|c| c.borrow_mut().take());
+        let text = recorded.unwrap_or_else(|| payload_text(&*payload));
+        // drop the payload here, inside no guard: a payload whose destructor panics would abort either way
+        drop(payload);
+        format!("internal error: {}", text)
+    })
+}
+
+/// [`catch`] with the panic as a Killer runtime error.
+pub fn catch_vm<R>(f: impl FnOnce() -> R) -> Result<R, crate::error::VmError> {
+    catch(f).map_err(crate::error::VmError::runtime_error)
+}
 
 /// The site named by `KILLER_TEST_PANIC_AT` (debug builds; read once per process), else `None`.
 #[cfg(debug_assertions)]

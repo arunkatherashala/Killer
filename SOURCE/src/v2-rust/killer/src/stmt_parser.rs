@@ -16,10 +16,13 @@ pub fn parse_killer_program(source: &str) -> Result<Vec<Stmt>, VmError> {
 
 /// Parse + [`crate::compiler::compile_killer_ast`] + VM run.
 pub fn run_killer_parsed(source: &str) -> Result<(), VmError> {
-    let stmts = parse_killer_program(source)?;
-    let program = crate::compiler::compile_killer_ast(&stmts)?;
-    let mut machine = crate::vm::VirtualMachine::new();
-    machine.run(&program)
+    // a panic in the parser, the compiler or the VM is an `internal error` (see `panic_guard`)
+    crate::panic_guard::catch_vm(|| {
+        let stmts = parse_killer_program(source)?;
+        let program = crate::compiler::compile_killer_ast(&stmts)?;
+        let mut machine = crate::vm::VirtualMachine::new();
+        machine.run(&program)
+    })?
 }
 
 struct Parser<'a> {

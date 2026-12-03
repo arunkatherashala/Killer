@@ -1,6 +1,7 @@
 //! Panic budget: the number of `.unwrap()`, `.expect(`, `panic!`, `unreachable!`, `todo!`
-//! and `unimplemented!` sites in NON-test code may never go UP.  With `panic = "abort"` in
-//! release, each site is a potential process kill; new code must use `?` / `Result`.
+//! and `unimplemented!` sites in NON-test code may never go UP.  A panic caused by a script is
+//! caught at the VM boundaries (`src/panic_guard.rs`) and becomes an `internal error`, but it is
+//! still a bug that fails the script's work; new code must use `?` / `Result`.
 //!
 //! Counting mirrors `scripts/count_panics.py` (comments, strings, `#[cfg(test)]` / `#[test]`
 //! items, tests/, benches/ and archive/ are ignored; `self.expect(..)` parser calls are not

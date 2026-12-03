@@ -446,19 +446,25 @@ pub use llm::{is_rlm_model_path, khlm_synth_context_char_limit};
 ///
 /// For the **token parser → full AST compiler** path (classes, richer `Stmt` coverage when parsed),
 /// use [`run_killer_parsed`]. See `SOURCE/docs/LANGUAGE_PIPELINE.md`.
+///
+/// A Rust panic in the compiler or the VM is returned as an `internal error` runtime error (the VM is dropped).
 pub fn run_killer_source(source: &str) -> std::result::Result<(), error::VmError> {
-    let program = compiler::compile_killer_default(source)?;
-    let mut machine = vm::VirtualMachine::new();
-    machine.run(&program)
+    panic_guard::catch_vm(|| {
+        let program = compiler::compile_killer_default(source)?;
+        let mut machine = vm::VirtualMachine::new();
+        machine.run(&program)
+    })?
 }
 
 /// Run a pre-built [`ast::Stmt`] program through the **AST** compiler → VM (classes, methods, full `Stmt` surface).
 ///
 /// Use when constructing the AST in Rust or when a future parser feeds [`ast::Stmt`].
 pub fn run_killer_ast(statements: &[ast::Stmt]) -> std::result::Result<(), error::VmError> {
-    let program = compiler::compile_killer_ast(statements)?;
-    let mut machine = vm::VirtualMachine::new();
-    machine.run(&program)
+    panic_guard::catch_vm(|| {
+        let program = compiler::compile_killer_ast(statements)?;
+        let mut machine = vm::VirtualMachine::new();
+        machine.run(&program)
+    })?
 }
 
 // Version string

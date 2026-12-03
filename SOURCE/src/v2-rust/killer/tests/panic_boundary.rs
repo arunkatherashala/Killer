@@ -60,11 +60,11 @@ fn run_reports_a_builtin_panic_as_a_killer_error_that_try_catch_catches() {
     // the uncaught second panic: a Killer error (exit 1, not the 101 of a panicking process) with the script line
     assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
     assert!(stderr.contains("Error:") && stderr.contains("internal error:") && stderr.contains(MARK), "stderr: {stderr}");
-    assert!(stderr.contains("line 9"), "the script location is reported: {stderr}");
+    assert!(stderr.contains("prog.killer:9"), "the script location is reported: {stderr}");
     // the Rust location is shown once, inside the error, and the default panic report is not printed as well
     assert_eq!(stderr.matches("panicked at").count(), 1, "stderr: {stderr}");
-    assert!(stderr.contains("src") && stderr.contains("builtin.rs") || stderr.contains("panic_guard.rs"), "stderr: {stderr}");
-    assert!(!stderr.contains("thread 'main' panicked"), "stderr: {stderr}");
+    assert!(stderr.contains("(panicked at src") && stderr.contains("panic_guard.rs:"), "stderr: {stderr}");
+    assert!(!stderr.contains("' panicked") && !stderr.contains("RUST_BACKTRACE"), "stderr: {stderr}");
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn mcp_tool_panic_is_a_tool_error_and_the_server_keeps_running() {
     m.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"killer_version","arguments":{}}}"#);
     let err = m.until("\"id\":2");
     assert!(err.contains("\"isError\":true") && err.contains("internal error") && err.contains(MARK), "{err}");
-    m.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"killer_compile","arguments":{"code":"x = 1\n"}}}"#);
+    m.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"killer_compile","arguments":{"source":"x = 1\n"}}}"#);
     let ok = m.until("\"id\":3");
     assert!(ok.contains("\"isError\":false"), "{ok}");
     m.send(r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#);
