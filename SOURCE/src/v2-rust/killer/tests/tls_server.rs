@@ -318,7 +318,7 @@ fn serve_over_https_runs_slow_handlers_in_parallel_on_the_worker_pool() {
     sleep_ms(3000)
     return "slow " + req["path"]
 }}
-n = serve({port}, h, {{"workers": 4, "max_requests": 7, "tls": {{"cert": "{cert}", "key": "{key}"}}}})
+n = serve({port}, h, {{"workers": 4, "max_requests": 10, "tls": {{"cert": "{cert}", "key": "{key}"}}}})
 println("served", n)
 "#
     );
@@ -350,14 +350,18 @@ println("served", n)
         }
         started.elapsed()
     };
-    // the TLS helpers cost time per connection (seconds on Windows): measure that with fast requests first
-    let overhead = parallel(&["/ping", "/ping", "/ping"], &|_| "pong".to_string());
+    // the TLS helpers cost time per connection (seconds on Windows): measure that with fast requests before
+    // and after the slow ones and take the larger, since the machine's speed drifts during the run (a hybrid
+    // CPU slows a busy process down after its first seconds; parallel tests come and go)
+    let before = parallel(&["/ping", "/ping", "/ping"], &|_| "pong".to_string());
     let slow = parallel(&["/a", "/b", "/c"], &|p| format!("slow {p}"));
+    let after = parallel(&["/ping", "/ping", "/ping"], &|_| "pong".to_string());
+    let overhead = before.max(after);
     // three 3 s handlers on four workers overlap (about overhead + 3 s); one at a time: overhead + 9 s
-    assert!(slow < overhead + std::time::Duration::from_secs(7), "slow {:?}, overhead {:?}", slow, overhead);
+    assert!(slow < overhead + std::time::Duration::from_secs(7), "slow {:?}, overhead {:?} (before {:?}, after {:?})", slow, overhead, before, after);
     let mut line = String::new();
     BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "served 7", "server report");
+    assert_eq!(line.trim(), "served 10", "server report");
     assert!(server.wait().unwrap().success());
     guard.0 = None;
     let _ = std::fs::remove_dir_all(file.parent().unwrap());

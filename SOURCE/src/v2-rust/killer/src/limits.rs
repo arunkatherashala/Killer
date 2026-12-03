@@ -39,7 +39,18 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
     // a line ended: restart the count unless the next token continues the expression
     let mut pending_reset = false;
     let (mut wbuf, mut wlen) = ([0u8; 3], 0usize);
-    for &c in &masked {
+    let mut at = 0usize;
+    while at < masked.len() {
+        let c = masked[at];
+        // within a run of `_` (the masked contents of a string) each further byte only lengthens the current
+        // word, so the run is skipped at once: a multi-megabyte literal is not walked through the full step
+        if c == b'_' && prev == b'_' && !pending_reset {
+            let run = masked[at..].iter().position(|&x| x != b'_').unwrap_or(masked.len() - at);
+            wlen += run;
+            at += run;
+            continue;
+        }
+        at += 1;
         // `and` / `or` as whole words
         if c.is_ascii_alphanumeric() || c == b'_' {
             if wlen < 3 {

@@ -32,7 +32,8 @@ pub struct SourceMap {
 
 /// Number of lines of `text` in the convention above.
 pub fn line_count(text: &str) -> usize {
-    text.bytes().filter(|&b| b == b'\n').count() + 1
+    // `matches(char)` searches with memchr; counting byte by byte is slow in debug builds on long texts
+    text.matches('\n').count() + 1
 }
 
 impl SourceMap {

@@ -817,7 +817,7 @@ pub fn extract(source: &str) -> Result<String, String> {
     while li < lines.len() {
         // no `@` and no `'''` / `"""`: nothing to replace and the lexer state stays as it is
         let line = lines[li];
-        if !line.contains('@') && !line.contains("'''") && !line.contains("\"\"\"") {
+        if !line.contains('@') && !crate::linemask::has(line, "'''") && !crate::linemask::has(line, "\"\"\"") {
             out.push(std::borrow::Cow::Borrowed(line));
             li += 1;
             continue;
@@ -828,7 +828,7 @@ pub fn extract(source: &str) -> Result<String, String> {
         let mut extra = 0usize;
         loop {
             let base = li + extra;
-            let hit = if carry == Carry::Normal || seg.contains("'''") || seg.contains("\"\"\"") {
+            let hit = if carry == Carry::Normal || crate::linemask::has(&seg, "'''") || crate::linemask::has(&seg, "\"\"\"") {
                 find_block(&seg, &cur, line_start, &mut carry, &View { lines: &lines, at: base, seg: &seg }, base)?
             } else {
                 None
@@ -878,11 +878,18 @@ impl<'a> View<'a> {
 /// e-mail address does not count) and followed by one?
 fn has_header_candidate(source: &str) -> bool {
     let b = source.as_bytes();
-    b.iter().enumerate().any(|(i, &c)| {
-        c == b'@'
-            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'@'))
+    // jump from `@` to `@` with memchr (a byte-by-byte scan of a long text is slow in debug builds)
+    let mut from = 0;
+    while let Some(p) = source[from..].find('@') {
+        let i = from + p;
+        if (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'@'))
             && b.get(i + 1).map_or(false, |&n| n.is_ascii_alphabetic() || n == b'_' || n >= 0x80)
-    })
+        {
+            return true;
+        }
+        from = i + 1;
+    }
+    false
 }
 
 #[cfg(test)]

@@ -653,24 +653,49 @@ fn handler(req) {{
     x = 1
   }}
 }}
-fn client(port) {{
+fn client(port, answered) {{
   base = "http://127.0.0.1:" + str(port)
-  http_request({{"url": base + "/ready", "retries": 6, "timeout": 10}})
-  return http_request({{"url": base + "/slow", "timeout": 30}})["status"]
+  # the server is a debug build that may start slowly while the rest of the suite runs: poll until it
+  # answers (up to about 60 s) rather than a few quick retries
+  ready = false
+  polls = 0
+  while !ready && polls < 600 {{
+    try {{
+      http_request({{"url": base + "/ready", "timeout": 10}})
+      ready = true
+    }} catch e {{
+      sleep_ms(100)
+      polls = polls + 1
+    }}
+  }}
+  status = http_request({{"url": base + "/slow", "timeout": 30}})["status"]
+  chan_send(answered, status)
+  return status
 }}
-fn stopper() {{
-  sleep_ms(5000)
+fn stopper(answered, stopping) {{
+  # stop once the slow request has had its 503 at its 0.4 s deadline (its handler never returns by itself)
+  chan_recv(answered)
+  sleep_ms(200)
+  chan_send(stopping, time_now())
   server_stop()
   return 1
 }}
-c = async_spawn(client, port)
-s = async_spawn(stopper)
+answered = chan_new()
+stopping = chan_new()
+c = async_spawn(client, port, answered)
+s = async_spawn(stopper, answered, stopping)
 n = serve(port, handler, {{"request_timeout": 0.4}})
+lag = time_now() - chan_recv(stopping)
 println("stopped", n, async_await(c))
+println("lag", lag)
 async_await(s)
 "#
     );
-    let started = Instant::now();
-    assert_eq!(run_timeout(&src, 40), "stopped 2 503");
-    assert!(started.elapsed() < Duration::from_secs(30));
+    let out = run_timeout(&src, 120);
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("stopped 2 503"), "{out}");
+    // serve returned soon after server_stop(): it did not wait for the runaway handler (the drain timeout is
+    // 30 s and the handler never ends); measured inside the script, so a slow start under load does not count
+    let lag: f64 = lines.next().and_then(|l| l.strip_prefix("lag ")).and_then(|v| v.trim().parse().ok()).unwrap_or(f64::MAX);
+    assert!(lag < 15.0, "serve returned {lag} s after server_stop()\n{out}");
 }

@@ -1979,9 +1979,7 @@ impl VirtualMachine {
                                 if l.len() + r.len() > MAX_ARRAY_LEN {
                                     return Err(VmError::runtime_error("list is too large".to_string()));
                                 }
-                                crate::memcap::reserve((l.len() + r.len()).saturating_mul(std::mem::size_of::<Value>()))?;
-                                let mut joined = l.to_vec();
-                                joined.extend(r.to_vec());
+                                let joined = crate::size_caps::concat_lists("", l, r)?;
                                 self.stack.push(Value::from(joined));
                             }
                             // Phase 11: Quality operators
@@ -4133,9 +4131,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Array(arr1), Value::Array(arr2)) => {
-                                    let mut v = arr1.to_vec();
-                                    v.extend(arr2.to_vec());
-                                    Value::from(v)
+                                    Value::from(crate::size_caps::concat_lists("concat()", arr1, arr2)?)
                                 }
                                 _ => return Err(VmError::runtime_error(
                                     "concat() expects two arrays".to_string(),
@@ -5990,8 +5986,7 @@ impl VirtualMachine {
                                     Value::Array(v) => v,
                                     _ => return Err(VmError::runtime_error("concat() expects array argument".to_string())),
                                 };
-                                let mut v = arr.to_vec();
-                                v.extend(rhs.to_vec());
+                                let v = crate::size_caps::concat_lists("concat()", arr, rhs)?;
                                 self.stack.push(Value::from(v));
                             } else if method_name == "indexOf" {
                                 if args.len() != 1 {

@@ -90,8 +90,8 @@ pub fn parse_test_header(line: &str) -> Option<(String, usize, usize)> {
 
 /// Rewrite `test "name" {` headers into function headers (one output line per input line).
 pub fn lower(source: &str) -> String {
-    let needs_prelude = source.contains("assert_throws(") && !source.contains("fn assert_throws");
-    if !source.contains("test") && !needs_prelude {
+    let needs_prelude = crate::linemask::has(source, "assert_throws(") && !crate::linemask::has(source, "fn assert_throws");
+    if !crate::linemask::has(source, "test") && !needs_prelude {
         return source.to_string();
     }
     let mut seen: Vec<String> = Vec::new();

@@ -196,7 +196,7 @@ pub fn lift(src: &str) -> String {
 /// one global rightmost-first pass would.
 pub fn lift_mapped(src: &str) -> (String, Vec<usize>) {
     let total_lines = crate::sourcemap::line_count(src);
-    if !src.contains("=>") && !contains_anonymous_fn(src) {
+    if !crate::linemask::has(src, "=>") && !contains_anonymous_fn(src) {
         return (src.to_string(), (0..total_lines).collect());
     }
     let cuts = segment_starts(src);

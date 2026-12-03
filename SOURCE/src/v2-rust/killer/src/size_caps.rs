@@ -83,6 +83,59 @@ pub fn collect_list<I: Iterator<Item = Value>>(what: &str, items: I) -> Result<V
     Ok(out)
 }
 
+/// Most bytes one list built by joining lists may hold: its element slots plus the text of the strings and byte
+/// buffers it copies (each copy of a string element is a new string). 320 MB is about 7 million elements of 48
+/// bytes: joining lists of millions of numbers works, while a loop that doubles a list stops at 2^22 elements
+/// (192 MB) in a fraction of a second instead of building gigabytes first.
+pub const MAX_JOINED_LIST_BYTES: usize = 320 << 20;
+
+/// Estimated bytes of a list holding copies of `parts`: one slot per element plus the copied string/byte text.
+/// Stops counting once the estimate passes `limit` (the answer is then only known to be above it).
+fn joined_list_bytes(parts: &[&[Value]], limit: usize) -> usize {
+    let slots: usize = parts.iter().map(|p| p.len()).fold(0usize, |a, n| a.saturating_add(n));
+    let mut bytes = slots.saturating_mul(std::mem::size_of::<Value>());
+    for p in parts {
+        for v in p.iter() {
+            if bytes > limit {
+                return bytes;
+            }
+            match v {
+                Value::Str(s) => bytes = bytes.saturating_add(s.len()),
+                Value::Bytes(b) => bytes = bytes.saturating_add(b.len()),
+                _ => {}
+            }
+        }
+    }
+    bytes
+}
+
+/// The elements of `a` followed by those of `b` (`concat`, `a.concat(b)`, `a + b`), after checking the size of
+/// the result against [`MAX_JOINED_LIST_BYTES`] and the eval memory cap BEFORE copying anything: doubling a list
+/// in a loop then stops in a fraction of a second instead of first building gigabytes.
+pub fn concat_lists(what: &str, a: &crate::value::SharedArray, b: &crate::value::SharedArray) -> Result<Vec<Value>, VmError> {
+    let (l, r) = (a.borrow(), b.borrow());
+    concat_slices(what, &l, &r)
+}
+
+/// [`concat_lists`] for borrowed elements.
+pub fn concat_slices(what: &str, l: &[Value], r: &[Value]) -> Result<Vec<Value>, VmError> {
+    let bytes = joined_list_bytes(&[l, r], MAX_JOINED_LIST_BYTES);
+    if bytes > MAX_JOINED_LIST_BYTES {
+        let prefix = if what.is_empty() { String::new() } else { format!("{}: ", what) };
+        return Err(VmError::runtime_error(format!(
+            "{}the result list is too large ({} elements; limit {} MB)",
+            prefix,
+            l.len().saturating_add(r.len()),
+            MAX_JOINED_LIST_BYTES >> 20
+        )));
+    }
+    crate::memcap::reserve(bytes)?;
+    let mut out = Vec::with_capacity(l.len() + r.len());
+    out.extend_from_slice(l);
+    out.extend_from_slice(r);
+    Ok(out)
+}
+
 /// The list of the characters of `s` (`split(s, "")`, `list(s)`); a too-long string is refused before any work.
 pub fn chars_list(what: &str, s: &str) -> Result<Vec<Value>, VmError> {
     if s.len() > MAX_LIST_LEN && s.chars().count() > MAX_LIST_LEN {

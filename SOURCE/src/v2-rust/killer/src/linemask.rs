@@ -137,7 +137,58 @@ pub struct Opts {
 }
 
 /// Mask strings (and optionally comments) in `src`. Line breaks are always kept.
+///
+/// Works span by span: the text between spans is copied as it is and each span is filled in bulk (one
+/// `repeat` per line of a string), so a multi-megabyte string literal costs a few block copies instead of
+/// a few operations per character (every structural pass masks the whole source, some several times).
 pub fn mask(src: &str, o: Opts) -> String {
+    let sb = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut fill_buf = [0u8; 4];
+    let fill: &str = o.fill.encode_utf8(&mut fill_buf);
+    let mut pos = 0;
+    for s in spans(src) {
+        out.push_str(&src[pos..s.start]);
+        match s.kind {
+            Kind::Str => {
+                let opener = sb[s.start];
+                let ql = if opener != b'`' && sb.get(s.start + 1) == Some(&opener) && sb.get(s.start + 2) == Some(&opener) { 3 } else { 1 };
+                let closed = s.end - s.start >= 2 * ql && sb[s.end - ql..s.end].iter().all(|&x| x == opener);
+                let open_end = (s.start + ql).min(s.end);
+                let close_start = if closed { s.end - ql } else { s.end };
+                if o.keep_quotes {
+                    out.push_str(&src[s.start..open_end]);
+                    push_filled(&mut out, &src[open_end..close_start], fill, o.per_byte);
+                    out.push_str(&src[close_start..s.end]);
+                } else {
+                    push_filled(&mut out, &src[s.start..s.end], fill, o.per_byte);
+                }
+            }
+            Kind::Comment if o.blank_comments => push_filled(&mut out, &src[s.start..s.end], " ", o.per_byte),
+            Kind::Comment => out.push_str(&src[s.start..s.end]),
+        }
+        pos = s.end;
+    }
+    out.push_str(&src[pos..]);
+    out
+}
+
+/// `seg` with every character except line breaks replaced by `fill` (once per byte or once per character).
+fn push_filled(out: &mut String, seg: &str, fill: &str, per_byte: bool) {
+    for (n, piece) in seg.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let count = if per_byte { piece.len() } else { piece.chars().count() };
+        if count > 0 {
+            out.push_str(&fill.repeat(count));
+        }
+    }
+}
+
+/// The character-by-character form of [`mask`], kept as the reference the tests compare it with.
+#[cfg(test)]
+fn mask_reference(src: &str, o: Opts) -> String {
     let sp = spans(src);
     let mut out = String::with_capacity(src.len());
     let mut k = 0;
@@ -193,6 +244,81 @@ pub fn mask_source(src: &str) -> Vec<u8> {
 /// found in the result are valid in `line`.
 pub fn mask_strings(line: &str, fill: char) -> String {
     mask(line, Opts { fill, keep_quotes: true, blank_comments: false, per_byte: true })
+}
+
+/// `hay.contains(needle)`, found by jumping between occurrences of one byte of the needle with
+/// `str::find(char)` (a memchr scan) and comparing only there. The passes probe the whole source for keywords
+/// before doing any work, a dozen probes each; `str::contains` walks every byte of the text for every probe and
+/// is slow in debug builds (70 ms for a 2 MB string literal), while this skips text without that byte at
+/// memchr speed. The byte is the needle's first punctuation byte when it has one (`(` of `open(`, rare in
+/// ordinary text), else its first byte.
+pub fn has(hay: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if !needle.is_ascii() {
+        return hay.contains(needle);
+    }
+    let k = n.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(0);
+    let pivot = n[k] as char;
+    let h = hay.as_bytes();
+    let mut from = 0;
+    while let Some(p) = hay[from..].find(pivot) {
+        let at = from + p;
+        if at >= k && h[at - k..].starts_with(n) {
+            return true;
+        }
+        // the pivot is ASCII, so the next byte starts a character
+        from = at + 1;
+    }
+    false
+}
+
+/// For byte-wise scanners inside one string literal of `text`: the next byte, at or after a position, that can
+/// end a plain run of the string's text, its quote `q` or (with `escapes`) a backslash. Found with `str::find`
+/// (memchr) rather than byte by byte, and the next quote is remembered, so a string with many escapes is still
+/// searched once. Use one value per string (or per quote character) of one text.
+pub struct StringRun {
+    q: u8,
+    escapes: bool,
+    next_q: Option<usize>,
+}
+
+impl StringRun {
+    pub fn new(q: u8, escapes: bool) -> Self {
+        StringRun { q, escapes, next_q: None }
+    }
+
+    /// The smallest `j >= i` with `text[j] == q`, or a backslash when escapes are on; `text.len()` when none.
+    /// `i` may point into the middle of a character (scanners step over escaped bytes one at a time).
+    pub fn next_stop(&mut self, text: &str, mut i: usize) -> usize {
+        let b = text.as_bytes();
+        // continuation bytes are never a quote or a backslash: step to the next character boundary
+        while i < b.len() && (b[i] & 0xC0) == 0x80 {
+            i += 1;
+        }
+        if i >= b.len() {
+            return b.len();
+        }
+        let q = match self.next_q {
+            Some(q) if q >= i => q,
+            _ => {
+                let q = text[i..].find(self.q as char).map_or(b.len(), |p| i + p);
+                self.next_q = Some(q);
+                q
+            }
+        };
+        if !self.escapes {
+            return q;
+        }
+        text[i..q].find('\\').map_or(q, |p| i + p)
+    }
+}
+
+/// [`has`] for several needles: true when any of them occurs.
+pub fn has_any(hay: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| has(hay, n))
 }
 
 /// Byte offset of the first comment on `line` (a `//`, `--` or `#` comment outside strings), if any.
@@ -335,5 +461,75 @@ mod tests {
     fn spans_report_kinds_and_offsets() {
         let s = spans("a = \"x\" // c");
         assert_eq!(s, vec![Span { start: 4, end: 7, kind: Kind::Str }, Span { start: 8, end: 12, kind: Kind::Comment }]);
+    }
+
+    #[test]
+    fn string_run_stops_where_a_byte_scan_stops() {
+        let alphabet = ['"', '\'', '`', '\\', 'a', 'é', '→', ' '];
+        let mut seed: u64 = 0x7777_1234_abcd_0001;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..3000 {
+            let len = (next() % 20) as usize;
+            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let b = text.as_bytes();
+            for (q, escapes) in [(b'"', true), (b'\'', true), (b'`', false)] {
+                let mut run = StringRun::new(q, escapes);
+                // positions only ever increase, as in the scanners
+                for i in 0..=b.len() {
+                    let want = (i..b.len()).find(|&j| b[j] == q || (escapes && b[j] == b'\\')).unwrap_or(b.len());
+                    assert_eq!(run.next_stop(&text, i), want, "{text:?} from {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn has_agrees_with_contains() {
+        let alphabet = ['a', 'b', '(', ' ', '_', 'é', '\n'];
+        let needles = ["a", "ab", "b(", "(a", "a b", "__", "open(", "éa", "", "((", "a_b("];
+        let mut seed: u64 = 0x0bad_5eed_1234_5678;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..5000 {
+            let len = (next() % 20) as usize;
+            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            for n in needles {
+                assert_eq!(has(&text, n), text.contains(n), "{text:?} / {n:?}");
+            }
+            assert_eq!(has_any(&text, &needles[..3]), needles[..3].iter().any(|n| text.contains(n)));
+        }
+    }
+
+    /// The bulk `mask` gives exactly what the character-by-character form gives, for every option, on random
+    /// texts made of quotes, escapes, comment markers, line breaks and multi-byte characters.
+    #[test]
+    fn bulk_mask_matches_the_reference_on_random_text() {
+        let alphabet = ['"', '\'', '`', '\\', '\n', '\r', '#', '/', '-', ' ', 'a', 'f', 'k', 'é', '→', '(', ']'];
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..4000 {
+            let len = (next() % 40) as usize;
+            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            for fill in ['_', ' ', '\u{1}', 'é'] {
+                for bits in 0..8u8 {
+                    let o = Opts { fill, keep_quotes: bits & 1 != 0, blank_comments: bits & 2 != 0, per_byte: bits & 4 != 0 };
+                    assert_eq!(mask(&text, o), mask_reference(&text, o), "round {round}: {text:?} with {o:?}");
+                }
+            }
+        }
     }
 }

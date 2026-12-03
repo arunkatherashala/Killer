@@ -59,6 +59,8 @@ fn is_ident(c: char) -> bool {
 fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut Vec<(usize, usize)>) -> String {
     let chars: Vec<char> = source.chars().collect();
     let n = chars.len();
+    // ASCII text: a character index is also a byte index into `source`
+    let ascii = source.is_ascii();
     let mut out = String::with_capacity(source.len() + 16);
     let mut i = 0;
 
@@ -72,7 +74,15 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
 
     while i < n {
         // start of a line: embedded-language blocks are copied untouched
-        if i == 0 || chars[i - 1] == '\n' {
+        // (only a line whose first non-blank character is `@` can be a header: other lines are not copied out)
+        let header_candidate = (i == 0 || chars[i - 1] == '\n') && {
+            let mut first = i;
+            while first < n && chars[first] != '\n' && chars[first].is_whitespace() {
+                first += 1;
+            }
+            first < n && chars[first] == '@'
+        };
+        if header_candidate {
             let end = line_end(i);
             let line: String = chars[i..end].iter().collect();
             let trimmed = line.trim();
@@ -139,15 +149,12 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
                 i = if closed { j + 3 } else { j };
                 continue;
             }
-            // single- or double-quoted string on one line
+            // single- or double-quoted string on one line: the body is `chars[i + 1..j]`
             let mut j = i + 1;
-            let mut body = String::new();
             let mut closed = false;
             while j < n {
                 let d = chars[j];
                 if d == '\\' && j + 1 < n {
-                    body.push(d);
-                    body.push(chars[j + 1]);
                     j += 2;
                     continue;
                 }
@@ -158,13 +165,17 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
                 if d == '\n' {
                     break;
                 }
-                body.push(d);
                 j += 1;
             }
             if c == '"' {
-                // keep double-quoted strings exactly as written
+                // keep double-quoted strings exactly as written (copied as one slice when character and
+                // byte offsets agree, so a long literal is not rebuilt character by character)
                 out.push('"');
-                out.push_str(&body);
+                if ascii {
+                    out.push_str(&source[i + 1..j]);
+                } else {
+                    out.extend(&chars[i + 1..j]);
+                }
                 if closed {
                     out.push('"');
                     i = j + 1;
@@ -173,6 +184,7 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
                 }
             } else {
                 out.push('"');
+                let body: String = if ascii { source[i + 1..j].to_string() } else { chars[i + 1..j].iter().collect() };
                 out.push_str(&single_to_double(&body));
                 out.push('"');
                 i = if closed { j + 1 } else { j };
@@ -350,29 +362,37 @@ fn mask_strings(line: &str) -> String {
 
 /// Parse a leading assignment target `name`, `a.b.c`, `a[i]`, `a[i][j]`, `this.x[i]` from `s`.
 /// Returns the byte length of the target, or `None`.
+///
+/// Walks only the target itself (byte offsets, one character decoded at a time); the line is masked only when
+/// the target has an index, so `let s = "<megabytes>"` costs a few characters, not a copy and a mask of the line.
 fn target_len(s: &str) -> Option<usize> {
-    let b: Vec<char> = s.chars().collect();
-    // brackets are counted on the masked text, so a `]` or `[` inside a string key (`d["a]b"]`) does not count
-    let m: Vec<char> = crate::linemask::mask(s, crate::linemask::Opts { fill: '\u{1}', keep_quotes: true, blank_comments: false, per_byte: false }).chars().collect();
-    let mut i = 0;
-    if i >= b.len() || !(b[i].is_alphabetic() || b[i] == '_') {
+    let at = |i: usize| s.get(i..).and_then(|r| r.chars().next());
+    let skip_ident = |mut i: usize| {
+        while let Some(c) = at(i).filter(|&c| is_ident(c)) {
+            i += c.len_utf8();
+        }
+        i
+    };
+    let starts_name = |c: Option<char>| c.map_or(false, |c| c.is_alphabetic() || c == '_');
+    if !starts_name(at(0)) {
         return None;
     }
-    while i < b.len() && is_ident(b[i]) {
-        i += 1;
-    }
+    let mut i = skip_ident(0);
+    // brackets are counted on the masked text, so a `]` or `[` inside a string key (`d["a]b"]`) does not count;
+    // one fill byte per byte keeps the offsets of `s`
+    let mut masked: Option<Vec<u8>> = None;
     loop {
-        if i < b.len() && b[i] == '.' && i + 1 < b.len() && (b[i + 1].is_alphabetic() || b[i + 1] == '_') {
-            i += 1;
-            while i < b.len() && is_ident(b[i]) {
-                i += 1;
-            }
-        } else if i < b.len() && b[i] == '[' {
+        if at(i) == Some('.') && starts_name(at(i + 1)) {
+            i = skip_ident(i + 1);
+        } else if at(i) == Some('[') {
+            let m = masked.get_or_insert_with(|| {
+                crate::linemask::mask(s, crate::linemask::Opts { fill: '\u{1}', keep_quotes: true, blank_comments: false, per_byte: true }).into_bytes()
+            });
             let mut depth = 0;
-            while i < b.len() {
-                if m[i] == '[' {
+            while i < m.len() {
+                if m[i] == b'[' {
                     depth += 1;
-                } else if m[i] == ']' {
+                } else if m[i] == b']' {
                     depth -= 1;
                     if depth == 0 {
                         i += 1;
@@ -388,7 +408,7 @@ fn target_len(s: &str) -> Option<usize> {
             break;
         }
     }
-    Some(b[..i].iter().map(|c| c.len_utf8()).sum())
+    Some(i)
 }
 
 /// `a[next()] += 1` expands to `a[next()] = a[next()] + (1)`, which would call `next()` twice. Every
@@ -637,16 +657,29 @@ fn one_line_blocks(code: &str, masked: &str) -> Option<Vec<(usize, usize)>> {
 }
 
 /// Byte index of the first comment start (`#` after whitespace, `//`, `--`) outside strings.
+///
+/// Each of the three markers is looked for with `str::find` (memchr), so the masked contents of a long string
+/// are skipped in bulk; the earliest marker that really starts a comment wins.
 fn find_comment(masked: &str, _original: &str) -> Option<usize> {
     let b = masked.as_bytes();
-    for i in 0..b.len() {
-        let c = b[i];
-        let prev_space = i == 0 || b[i - 1].is_ascii_whitespace();
-        if (c == b'#' && prev_space) || (c == b'/' && i + 1 < b.len() && b[i + 1] == b'/') || (c == b'-' && i + 1 < b.len() && b[i + 1] == b'-') {
-            return Some(i);
+    let starts_comment = |i: usize| match b[i] {
+        b'#' => i == 0 || b[i - 1].is_ascii_whitespace(),
+        c => i + 1 < b.len() && b[i + 1] == c,
+    };
+    let mut best: Option<usize> = None;
+    for marker in ['#', '/', '-'] {
+        let limit = best.unwrap_or(b.len());
+        let mut from = 0;
+        // every marker is ASCII, so `from` (one past a marker) and `limit` (a marker or the end) are boundaries
+        while let Some(p) = masked[from..limit].find(marker) {
+            if starts_comment(from + p) {
+                best = Some(from + p);
+                break;
+            }
+            from += p + 1;
         }
     }
-    None
+    best
 }
 
 /// Byte index of the first plain `=` that is an assignment (not `==`, `<=`, `>=`, `!=`, `=>`).
@@ -810,6 +843,67 @@ mod unicode_tests {
     fn mask_has_the_same_byte_length() {
         for s in ["", "abc", "x = \"é→—\"", "a \"b\\\"c\" d", "\"unterminated é"] {
             assert_eq!(mask_strings(s).len(), s.len(), "{:?}", s);
+        }
+    }
+
+    /// The character-vector form of `target_len` used before (kept as the reference).
+    fn target_len_reference(s: &str) -> Option<usize> {
+        let b: Vec<char> = s.chars().collect();
+        let m: Vec<char> = crate::linemask::mask(s, crate::linemask::Opts { fill: '\u{1}', keep_quotes: true, blank_comments: false, per_byte: false }).chars().collect();
+        let mut i = 0;
+        if i >= b.len() || !(b[i].is_alphabetic() || b[i] == '_') {
+            return None;
+        }
+        while i < b.len() && is_ident(b[i]) {
+            i += 1;
+        }
+        loop {
+            if i < b.len() && b[i] == '.' && i + 1 < b.len() && (b[i + 1].is_alphabetic() || b[i + 1] == '_') {
+                i += 1;
+                while i < b.len() && is_ident(b[i]) {
+                    i += 1;
+                }
+            } else if i < b.len() && b[i] == '[' {
+                let mut depth = 0;
+                while i < b.len() {
+                    if m[i] == '[' {
+                        depth += 1;
+                    } else if m[i] == ']' {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                if depth != 0 {
+                    return None;
+                }
+            } else {
+                break;
+            }
+        }
+        Some(b[..i].iter().map(|c| c.len_utf8()).sum())
+    }
+
+    #[test]
+    fn target_len_matches_the_reference_on_random_text() {
+        let alphabet = ['a', 'é', '_', '1', '.', '[', ']', '"', '\'', '\\', ' ', '+', '=', '→', '#'];
+        let mut seed: u64 = 0x1234_5678_9abc_def1;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..20000 {
+            let len = (next() % 16) as usize;
+            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            assert_eq!(target_len(&text), target_len_reference(&text), "{text:?}");
+        }
+        for text in ["x", "a.b.c += 1", "d[\"a]b\"] = 2", "é[0][1]++", "this.x[i] = 3", "a[", "a.1", "_ = 1"] {
+            assert_eq!(target_len(text), target_len_reference(text), "{text:?}");
         }
     }
 }

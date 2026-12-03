@@ -200,7 +200,7 @@ fn lower_after_macros(src: &str) -> (String, Vec<usize>) {
 /// `label: do { ... } while cond` becomes `label: while true { ... }` (with the do-while flag), so the label pass
 /// sees an ordinary loop. `None` when there is no labeled `do`.
 fn lower_labeled_do_whiles(src: &str) -> Option<(String, Vec<usize>)> {
-    if !src.contains("do") {
+    if !crate::linemask::has(src, "do") {
         return None;
     }
     let m = mask(src);
@@ -248,7 +248,7 @@ fn lower_mapped_inner(src: &str) -> (String, Vec<usize>) {
     let text = String::from_utf8_lossy(&probe).to_string();
     let mut counter = Counter(0);
     // labeled loops first: they only rewrite loop headers, jumps and the line after an inner loop
-    let labeled = if text.contains("for") || text.contains("while") { lower_labels_mapped(src, &mut counter) } else { None };
+    let labeled = if crate::linemask::has_any(&text, &["for", "while"]) { lower_labels_mapped(src, &mut counter) } else { None };
     let (src_owned, label_map) = match labeled {
         Some((t, m)) => (t, Some(m)),
         None => (src.to_string(), None),
@@ -256,7 +256,7 @@ fn lower_mapped_inner(src: &str) -> (String, Vec<usize>) {
     let src2 = src_owned.as_str();
     let probe = mask(src2);
     let text = String::from_utf8_lossy(&probe).to_string();
-    let has_any = ["match", "switch", "do", "for", "with", "get", "set", "enum", "abstract", "interface", "implements", "} =", "}="].iter().any(|k| text.contains(k));
+    let has_any = crate::linemask::has_any(&text, &["match", "switch", "do", "for", "with", "get", "set", "enum", "abstract", "interface", "implements", "} =", "}="]);
     let (out, map) = if has_any {
         lower_with_map(src2, &mut counter)
     } else {
@@ -1284,7 +1284,7 @@ fn assigns_at(m: &[u8], after_name: usize) -> bool {
 /// the contents of a constant list or dict can still change (as in JavaScript). Returns the source with the
 /// word `const` removed (line numbers unchanged).
 pub fn check_consts(src: &str) -> Result<String, crate::error::VmError> {
-    if !src.contains("const") {
+    if !crate::linemask::has(src, "const") {
         return Ok(src.to_string());
     }
     let m = mask(src);
@@ -1680,7 +1680,7 @@ mod tests {
 /// is a compile error (a subclass counts as "elsewhere"). Line numbers are unchanged. Returns `src` untouched when
 /// there is no `private`.
 pub fn check_private(src: &str) -> Result<String, crate::error::VmError> {
-    if !src.contains("private") {
+    if !crate::linemask::has(src, "private") {
         return Ok(src.to_string());
     }
     let m = mask(src);
@@ -1827,7 +1827,7 @@ struct Macro {
 /// A one-line body used inside an expression is wrapped in parentheses. Macros are hygienic: names the body itself
 /// introduces are renamed per expansion (`hygienic_body`), `$name` opts out. Expansion is limited to 16 levels (a macro that expands to itself stops there).
 fn expand_macros(src: &str) -> Option<(String, Vec<usize>)> {
-    if !src.contains("macro") {
+    if !crate::linemask::has(src, "macro") {
         return None;
     }
     let m = mask(src);
