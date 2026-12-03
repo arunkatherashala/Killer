@@ -329,9 +329,10 @@ impl KoreReader {
             let cnr = self.chunk_nrows[chunk_idx];
             if row_idx < offset + cnr {
                 let local_row = row_idx - offset;
+                let text = self.text_budget();
                 let row: Vec<KVal> = (0..self.ncols).map(|ci| {
                     let meta = &self.col_meta[chunk_idx][ci];
-                    let vals = self.decode_col_block(ci, meta, cnr, chunk_idx);
+                    let vals = self.decode_col_block(ci, meta, cnr, chunk_idx, &text);
                     vals.into_iter().nth(local_row).unwrap_or(KVal::Null)
                 }).collect();
                 return Some(row);
@@ -355,9 +356,10 @@ impl KoreReader {
             if chunk_end <= start { continue; }
             if chunk_start >= end { break; }
             // Decode all columns for this chunk
+            let text = self.text_budget();
             let chunk_cols: Vec<Vec<KVal>> = (0..self.ncols).map(|ci| {
                 let meta = &self.col_meta[chunk_idx][ci];
-                self.decode_col_block(ci, meta, cnr, chunk_idx)
+                self.decode_col_block(ci, meta, cnr, chunk_idx, &text)
             }).collect();
             let local_start = if start > chunk_start { start - chunk_start } else { 0 };
             let local_end = if end < chunk_end { end - chunk_start } else { cnr };
@@ -541,42 +543,122 @@ const MAX_CHUNK_ROWS: usize = 1 << 24;
 /// Largest decompressed block any codec may produce (hostile-input bound).
 const MAX_DECOMPRESSED: usize = 1 << 28;
 
-/// Default per-file allocation budget: what a file declares (decompressed metadata and column
-/// blocks, dictionary, decoded rows) may be at most `file_len * KORE_EXPANSION` bytes, but
-/// never less than KORE_MIN_BUDGET nor more than KORE_MAX_BUDGET. Raise it with
+/// Default per-file allocation budget. A file declares how many values it holds (header row
+/// count, per-chunk row counts in the footer, decompressed block sizes, dictionary size); the
+/// reader charges what those declarations imply (about 40 bytes per decoded value, plus the
+/// blocks and the dictionary) to this budget before allocating anything, and then checks that
+/// the data really decodes to what was declared. The budget is a real memory limit, not a
+/// multiple of the file size: a quarter of physical memory, between KORE_MIN_BUDGET and
+/// KORE_MAX_BUDGET (KORE_FALLBACK_BUDGET when physical memory cannot be read), so a tiny but
+/// extremely compressible file (1M constant rows) loads, and a file that claims more than the
+/// machine can hold is refused before any allocation. Override with
 /// `KoreReadOptions::max_bytes` or `KILLER_KORE_MAX_BYTES`.
-const KORE_EXPANSION: usize = 4096;
-const KORE_MIN_BUDGET: usize = 64 << 20;
-const KORE_MAX_BUDGET: usize = 1 << 30;
+const KORE_MIN_BUDGET: u64 = 1 << 30;
+const KORE_MAX_BUDGET: u64 = 16 << 30;
+const KORE_FALLBACK_BUDGET: u64 = 2 << 30;
+
+/// Per-block plausibility, checked on each block's declared decompressed size at open and on
+/// its real size when it decompresses. A block of a fixed-width column (Int, Float, Bool) can
+/// hold at most KORE_FIXED_BYTES_PER_VALUE bytes per value its chunk declares (no codec
+/// writes more: a run is two varints) plus KORE_FIXED_BLOCK_SLACK; that bound always applies.
+/// A variable-width block (strings, bytes, nested values) and the schema / dictionary / footer
+/// blocks have no per-value bound: with the default budget they may expand at most
+/// KORE_BLOCK_EXPANSION times their compressed size, or to KORE_BLOCK_FLOOR, whichever is
+/// larger (more than any real block of this writer); an explicit budget (`max_bytes`,
+/// `KILLER_KORE_MAX_BYTES`) lifts that ratio, as the file is then trusted.
+const KORE_FIXED_BYTES_PER_VALUE: usize = 21;
+const KORE_FIXED_BLOCK_SLACK: usize = 1024;
+const KORE_BLOCK_EXPANSION: usize = 1 << 16;
+const KORE_BLOCK_FLOOR: usize = 16 << 20;
 
 /// Options for `KoreReader::open_with` / `from_bytes_with`.
 #[derive(Debug, Clone, Default)]
 pub struct KoreReadOptions {
     /// Allocation budget in bytes for this file. `None`: `KILLER_KORE_MAX_BYTES` if set,
-    /// else `default_kore_budget(file_len)`.
+    /// else `default_kore_budget()`.
     pub max_bytes: Option<usize>,
 }
 
 impl KoreReadOptions {
-    /// The budget that applies to a file of `file_len` bytes.
-    pub fn budget_for(&self, file_len: usize) -> usize {
-        if let Some(b) = self.max_bytes { return b; }
-        if let Some(b) = std::env::var("KILLER_KORE_MAX_BYTES").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
-            return b;
-        }
-        default_kore_budget(file_len)
+    /// The budget that applies to a file (independent of its length).
+    pub fn budget(&self) -> usize { self.explicit_budget().unwrap_or_else(default_kore_budget) }
+
+    /// `max_bytes`, else `KILLER_KORE_MAX_BYTES`; `None` means the default budget.
+    fn explicit_budget(&self) -> Option<usize> {
+        self.max_bytes.or_else(|| {
+            std::env::var("KILLER_KORE_MAX_BYTES").ok().and_then(|v| v.trim().parse::<usize>().ok())
+        })
     }
+
+    /// Former API: the budget no longer depends on the file length.
+    pub fn budget_for(&self, _file_len: usize) -> usize { self.budget() }
 }
 
-/// min(max(file_len * 4096, 64 MiB), 1 GiB).
-pub fn default_kore_budget(file_len: usize) -> usize {
-    file_len.saturating_mul(KORE_EXPANSION).clamp(KORE_MIN_BUDGET, KORE_MAX_BUDGET)
+/// A quarter of physical memory, clamped to [1 GiB, 16 GiB]; 2 GiB if it cannot be read.
+pub fn default_kore_budget() -> usize {
+    static CACHE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let b = physical_memory_bytes()
+            .map(|m| (m / 4).clamp(KORE_MIN_BUDGET, KORE_MAX_BUDGET))
+            .unwrap_or(KORE_FALLBACK_BUDGET);
+        usize::try_from(b).unwrap_or(usize::MAX).min(isize::MAX as usize / 2)
+    })
 }
+
+/// Installed physical memory in bytes, if the OS reports it.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn physical_memory_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32, memory_load: u32, total_phys: u64, avail_phys: u64, total_page_file: u64,
+        avail_page_file: u64, total_virtual: u64, avail_virtual: u64, avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32; }
+    let mut st = MemoryStatusEx {
+        length: std::mem::size_of::<MemoryStatusEx>() as u32, memory_load: 0, total_phys: 0, avail_phys: 0,
+        total_page_file: 0, avail_page_file: 0, total_virtual: 0, avail_virtual: 0, avail_extended_virtual: 0,
+    };
+    // SAFETY: `st` is a live MEMORYSTATUSEX (same layout, repr(C)) with dwLength set, as the API requires.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut st) } != 0;
+    (ok && st.total_phys > 0).then_some(st.total_phys)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios",
+          target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+#[allow(unsafe_code)]
+fn physical_memory_bytes() -> Option<u64> {
+    // SAFETY: sysconf only reads system constants.
+    let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+    (pages > 0 && size > 0).then(|| (pages as u64).saturating_mul(size as u64))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios",
+              target_os = "freebsd", target_os = "netbsd", target_os = "openbsd")))]
+fn physical_memory_bytes() -> Option<u64> { None }
 
 /// Running total of what a file declares, checked before each allocation it implies.
-struct AllocBudget { limit: usize, used: usize, file_len: usize }
+struct AllocBudget { limit: usize, used: usize, file_len: usize, explicit: bool }
 
 impl AllocBudget {
+    /// Largest decompressed size accepted for one block of `comp_len` compressed bytes that
+    /// the counts the file declares allow to reach `allowance` bytes (see KORE_BLOCK_EXPANSION).
+    fn block_cap(&self, comp_len: usize, allowance: usize) -> usize {
+        if self.explicit { return self.limit; }
+        comp_len.saturating_mul(KORE_BLOCK_EXPANSION).max(KORE_BLOCK_FLOOR).max(allowance).min(self.limit)
+    }
+
+    fn check_block(&self, declared: usize, comp_len: usize, cap: usize, what: &str) -> Result<(), String> {
+        if declared > cap {
+            return Err(format!(
+                "KORE {} block declares {} decoded bytes from {} compressed bytes, more than its allocation budget \
+                 allows for one block ({} bytes). Raise it with KoreReadOptions::max_bytes or KILLER_KORE_MAX_BYTES \
+                 if the file is trusted", what, declared, comp_len, cap));
+        }
+        Ok(())
+    }
+
     fn take(&mut self, n: usize, what: &str) -> Result<(), String> {
         let used = self.used.saturating_add(n);
         if used > self.limit {
@@ -591,14 +673,35 @@ impl AllocBudget {
     }
     fn remaining(&self) -> usize { self.limit.saturating_sub(self.used) }
 
-    /// Decompress a metadata block after charging its declared size; an undeclared (LZ77)
-    /// expansion is capped by what is left and charged afterwards.
-    fn decompress(&mut self, block: &[u8], what: &str) -> Result<Vec<u8>, String> {
+    /// Decompress a metadata block after checking its declared size against `block_cap` and
+    /// charging it; an undeclared (LZ77) expansion is capped by the same limits and charged
+    /// afterwards.
+    fn decompress(&mut self, block: &[u8], allowance: usize, what: &str) -> Result<Vec<u8>, String> {
         let declared = block_declared_len(block);
+        let cap = self.block_cap(block.len(), allowance);
+        self.check_block(declared, block.len(), cap, what)?;
         self.take(declared, what)?;
-        let out = decompress_block_capped(block, declared.saturating_add(self.remaining()));
+        let out = decompress_block_capped(block, cap.min(declared.saturating_add(self.remaining())));
+        if out.is_empty() && block.len() > 1 && declared > 0 {
+            return Err(format!("Corrupt KORE {} block (does not decompress within {} bytes)", what, cap));
+        }
         self.take(out.len().saturating_sub(declared), what)?;
         Ok(out)
+    }
+}
+
+/// Bytes of repeated string text (dictionary / RLE codecs) one read call may materialise,
+/// shared by every block and worker thread of that call: what the file's budget has left
+/// after its declared rows and blocks.
+struct TextBudget(std::sync::atomic::AtomicUsize);
+
+impl TextBudget {
+    fn new(n: usize) -> Self { TextBudget(std::sync::atomic::AtomicUsize::new(n)) }
+    fn remaining(&self) -> usize { self.0.load(std::sync::atomic::Ordering::Relaxed) }
+    /// Take `n` bytes; false (nothing taken) when fewer are left.
+    fn reserve(&self, n: usize) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.fetch_update(SeqCst, SeqCst, |r| r.checked_sub(n)).is_ok()
     }
 }
 
@@ -1531,9 +1634,9 @@ fn dict_text_bytes<I: IntoIterator<Item = usize>>(indices: I, dict: &[String]) -
     indices.into_iter().fold(0usize, |acc, i| acc.saturating_add(dict.get(i).map_or(0, |s| s.len())))
 }
 
-fn decode_dict_rle(data: &[u8], pos: usize, nrows: usize, dict: &[String], max_bytes: usize) -> Option<(Vec<String>, usize)> {
+fn decode_dict_rle(data: &[u8], pos: usize, nrows: usize, dict: &[String], text: &TextBudget) -> Option<(Vec<String>, usize)> {
     let (indices, p) = decode_rle_int(data, pos, nrows);
-    if dict_text_bytes(indices.iter().map(|&i| i as usize), dict) > max_bytes { return None; }
+    if !text.reserve(dict_text_bytes(indices.iter().map(|&i| i as usize), dict)) { return None; }
     let strs: Vec<String> = indices.iter()
         .map(|&i| dict.get(i as usize).cloned().unwrap_or_default())
         .collect();
@@ -1613,7 +1716,7 @@ fn encode_bdict(vals: &[&str]) -> Vec<u8> {
     buf
 }
 
-fn decode_bdict(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Option<(Vec<String>, usize)> {
+fn decode_bdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> Option<(Vec<String>, usize)> {
     let mut p = pos;
     let (n_unique, np) = read_varint(data, p); p = np;
     let n_unique = n_unique.min(data.len() as u64);
@@ -1642,7 +1745,7 @@ fn decode_bdict(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Opti
         bits_avail = bits_avail.saturating_sub(bits_per as u32);
         idxs.push(idx);
     }
-    if dict_text_bytes(idxs.iter().copied(), &dict) > max_bytes { return None; }
+    if !text.reserve(dict_text_bytes(idxs.iter().copied(), &dict)) { return None; }
     let out = idxs.iter().map(|&i| dict.get(i).cloned().unwrap_or_default()).collect();
     Some((out, p))
 }
@@ -1691,7 +1794,7 @@ fn encode_huffdict(vals: &[&str]) -> Vec<u8> {
     buf
 }
 
-fn decode_huffdict(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Option<(Vec<String>, usize)> {
+fn decode_huffdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> Option<(Vec<String>, usize)> {
     let mut p = pos;
     let (n_unique, np) = read_varint(data, p); p = np;
     let n_unique = n_unique.min(data.len() as u64);
@@ -1704,8 +1807,9 @@ fn decode_huffdict(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> O
     }
 
     // Remaining data from pos p onwards is Huffman-compressed index stream
-    let indices = huffman_decompress_capped(sub(data, p, data.len()), max_bytes);
-    if dict_text_bytes(indices.iter().take(nrows).map(|&i| i as usize), &dict) > max_bytes { return None; }
+    // one index byte per row: never more than the rows the chunk declares
+    let indices = huffman_decompress_capped(sub(data, p, data.len()), nrows.max(1));
+    if !text.reserve(dict_text_bytes(indices.iter().take(nrows).map(|&i| i as usize), &dict)) { return None; }
 
     let out: Vec<String> = indices.iter()
         .take(nrows)
@@ -1841,7 +1945,7 @@ fn encode_rle_str(vals: &[&str]) -> Vec<u8> {
     buf
 }
 
-fn decode_rle_str(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Option<(Vec<String>, usize)> {
+fn decode_rle_str(data: &[u8], pos: usize, nrows: usize, text_budget: &TextBudget) -> Option<(Vec<String>, usize)> {
     // Pass 1: the runs as (repeat count, byte range) and the text size they expand to.
     let (nruns, mut p) = read_varint(data, pos);
     let mut runs: Vec<(usize, usize, usize)> = Vec::new();
@@ -1858,7 +1962,7 @@ fn decode_rle_str(data: &[u8], pos: usize, nrows: usize, max_bytes: usize) -> Op
         text = text.saturating_add(take.saturating_mul(safe_end.saturating_sub(p3)));
         runs.push((take, p3, safe_end));
     }
-    if text > max_bytes { return None; }
+    if !text_budget.reserve(text) { return None; }
     // Pass 2: materialise.
     let mut out = Vec::with_capacity(cap_hint(rows));
     for (take, start, end) in runs {
@@ -2313,9 +2417,9 @@ fn decode_column_data(
     codec: Codec,
     nrows: usize,
     dict: &[String],
-    max_bytes: usize,
-) -> Vec<KVal> {
-    match col.ktype {
+    text: &TextBudget,
+) -> Result<Vec<KVal>, String> {
+    Ok(match col.ktype {
         KType::Bool => {
             match codec {
                 Codec::RLE => {
@@ -2363,21 +2467,21 @@ fn decode_column_data(
         }
         KType::Str => {
             // Dictionary and RLE codecs repeat strings, so the decoded text can be far larger
-            // than the block; they return None when it would exceed the budget.
+            // than the block; they reserve it from the read call's text budget first and
+            // return None when it does not fit.
+            let left = text.remaining();
             let strs = match codec {
-                Codec::HuffDict=> decode_huffdict(data, 0, nrows, max_bytes).map(|r| r.0),
-                Codec::BDict   => decode_bdict(data, 0, nrows, max_bytes).map(|r| r.0),
-                Codec::DictRLE => decode_dict_rle(data, 0, nrows, dict, max_bytes).map(|r| r.0),
-                Codec::RLE     => decode_rle_str(data, 0, nrows, max_bytes).map(|r| r.0),
+                Codec::HuffDict=> decode_huffdict(data, 0, nrows, text).map(|r| r.0),
+                Codec::BDict   => decode_bdict(data, 0, nrows, text).map(|r| r.0),
+                Codec::DictRLE => decode_dict_rle(data, 0, nrows, dict, text).map(|r| r.0),
+                Codec::RLE     => decode_rle_str(data, 0, nrows, text).map(|r| r.0),
                 _              => Some(decode_raw_str(data, 0, nrows).0),
             };
             match strs {
                 Some(s) => s.into_iter().map(KVal::Str).collect(),
-                None => {
-                    eprintln!("KORE: column '{}' block decodes to more than the allocation budget of {} bytes; returning nulls",
-                              col.name, max_bytes);
-                    vec![KVal::Null; nrows]
-                }
+                None => return Err(format!(
+                    "column '{}' block decodes to more string text than the {} bytes left in the allocation budget",
+                    col.name, left)),
             }
         }
         KType::Bytes => {
@@ -2402,7 +2506,7 @@ fn decode_column_data(
             }
             out
         }
-    }
+    })
 }
 
 // ============================================================================
@@ -2872,17 +2976,29 @@ pub struct KoreReader {
     delete_bitmap: Option<DeleteBitmap>,
     // Original file path (for sidecar file loading)
     file_path: Option<String>,
-    // Allocation budget: caps every block decompression and string materialisation
-    max_bytes: usize,
+    // What the allocation budget has left after the declared rows, blocks and metadata: the repeated
+    // string text one read call may materialise
+    text_bytes: usize,
 }
 
-/// Declared decompressed size of the column block stored at `offset`
-/// ([crc32][comp_len][block]); 0 when the offset is out of range (it decodes as nulls).
-fn stored_block_declared_len(data: &[u8], offset: u64) -> usize {
+/// (declared decompressed size, compressed size) of the column block stored at `offset`
+/// ([crc32][comp_len][block]); (0, 0) when the offset is out of range (reading it fails).
+fn stored_block_declared_len(data: &[u8], offset: u64) -> (usize, usize) {
     let off = usize::try_from(offset).unwrap_or(usize::MAX);
     let comp_len = u32_at(data, off.saturating_add(4));
     let start = off.saturating_add(8);
-    block_declared_len(sub(data, start, start.saturating_add(comp_len)))
+    let block = sub(data, start, start.saturating_add(comp_len));
+    (block_declared_len(block), block.len())
+}
+
+/// Most bytes a column block of `nrows` values of `ktype` can legitimately decompress to,
+/// from the counts alone (`None`: variable-width values, no bound per value).
+fn fixed_width_block_bound(ktype: KType, nrows: usize) -> Option<usize> {
+    match ktype {
+        KType::Int | KType::Float | KType::Bool =>
+            Some(nrows.saturating_mul(KORE_FIXED_BYTES_PER_VALUE).saturating_add(KORE_FIXED_BLOCK_SLACK)),
+        _ => None,
+    }
 }
 
 struct FooterColMeta {
@@ -2890,6 +3006,9 @@ struct FooterColMeta {
     #[allow(dead_code)]
     comp_len: u32,
     codec: Codec,
+    // largest decompressed size accepted for this block (checked at open on its declared
+    // size, and again on what it really decompresses to)
+    max_decoded: usize,
     stats: ColStats,
     bloom: Bloom,
 }
@@ -2921,10 +3040,17 @@ impl KoreReader {
 
     /// Parse a KORE v2 file. Everything the file declares (decompressed schema, dictionary,
     /// footer and column blocks, the dictionary strings and the decoded rows) is charged to
-    /// an allocation budget (`KoreReadOptions::budget_for`) before it is allocated; a file
-    /// over budget is an error.
+    /// an allocation budget (`KoreReadOptions::budget`) before it is allocated; a file
+    /// over budget is an error. The header row count is checked first, before any block is
+    /// decompressed, and must agree with the footer's chunk row counts; at read time each
+    /// block must decode to the row count its chunk declares (`read_all` / `for_each_row`
+    /// fail otherwise).
     pub fn from_bytes_with(data: Vec<u8>, opts: &KoreReadOptions) -> Result<Self, String> {
-        let mut budget = AllocBudget { limit: opts.budget_for(data.len()), used: 0, file_len: data.len() };
+        let explicit = opts.explicit_budget();
+        let mut budget = AllocBudget {
+            limit: explicit.unwrap_or_else(default_kore_budget), used: 0, file_len: data.len(),
+            explicit: explicit.is_some(),
+        };
         if data.len() < HEADER_SIZE + 12 {
             return Err("Not a valid KORE file (too short)".to_string());
         }
@@ -2942,13 +3068,27 @@ impl KoreReader {
         let chunk_size = u32::from_le_bytes(data[20..24].try_into().unwrap_or([0; 4])) as usize;
         let created    = u64::from_le_bytes(data[24..32].try_into().unwrap_or([0; 8]));
 
+        // decoded rows: one Vec<KVal> per row (read_all) holding ncols values. Checked on the
+        // header's counts before anything is decompressed (cheap rejection of a lying header),
+        // charged below on the footer's counts, which must agree.
+        let row_bytes = std::mem::size_of::<Vec<KVal>>()
+            .saturating_add(ncols.saturating_mul(std::mem::size_of::<KVal>()));
+        let header_rows_bytes = nrows.saturating_mul(row_bytes);
+        if header_rows_bytes > budget.limit {
+            return Err(format!(
+                "KORE file declares more decoded data than its allocation budget of {} bytes \
+                 ({} rows x {} columns in the header, {} bytes decoded; the file is {} bytes). \
+                 Raise it with KoreReadOptions::max_bytes or KILLER_KORE_MAX_BYTES if the file is trusted",
+                budget.limit, nrows, ncols, header_rows_bytes, data.len()));
+        }
+
         // ── Parse schema ─────────────────────────────────────────────────
         let mut pos = HEADER_SIZE;
         if pos + 4 > data.len() { return Err("Truncated schema length".to_string()); }
         let schema_comp_len = u32::from_le_bytes(data[pos..pos+4].try_into().unwrap_or([0; 4])) as usize;
         pos += 4;
         if schema_comp_len > data.len() - pos { return Err("Truncated schema data".to_string()); }
-        let schema_raw = budget.decompress(&data[pos..pos + schema_comp_len], "schema")?;
+        let schema_raw = budget.decompress(&data[pos..pos + schema_comp_len], 0, "schema")?;
         pos += schema_comp_len;
 
         // every column needs at least 3 schema bytes (name length, type, encrypted flag)
@@ -2972,7 +3112,7 @@ impl KoreReader {
         let dict_comp_len = u32::from_le_bytes(data[pos..pos+4].try_into().unwrap_or([0; 4])) as usize;
         pos += 4;
         if dict_comp_len > data.len() - pos { return Err("Truncated dict data".to_string()); }
-        let dict_raw = budget.decompress(&data[pos..pos + dict_comp_len], "dictionary")?;
+        let dict_raw = budget.decompress(&data[pos..pos + dict_comp_len], 0, "dictionary")?;
         let _pos_after_dict = pos + dict_comp_len;
 
         let (dict_count, mut dp) = read_varint(&dict_raw, 0);
@@ -3002,7 +3142,9 @@ impl KoreReader {
         if footer_offset.checked_add(footer_comp_len).map_or(true, |e| e > data.len()) {
             return Err("Corrupt footer offset".to_string());
         }
-        let footer_raw = budget.decompress(&data[footer_offset..footer_offset + footer_comp_len], "footer")?;
+        // a footer entry per (chunk, column): 21 bytes, a 512-byte bloom filter, min/max stats
+        let footer_allowance = nchunks.saturating_mul(ncols).saturating_mul(1024);
+        let footer_raw = budget.decompress(&data[footer_offset..footer_offset + footer_comp_len], footer_allowance, "footer")?;
 
         // Parse footer contents
         let mut fp = 0;
@@ -3042,15 +3184,15 @@ impl KoreReader {
         if total_rows > (1usize << 32) {
             return Err("Corrupt KORE footer (total row count too large)".to_string());
         }
-        // decoded rows: one Vec<KVal> per row (read_all) holding ncols values
-        let row_bytes = std::mem::size_of::<Vec<KVal>>()
-            .saturating_add(ft_ncols.saturating_mul(std::mem::size_of::<KVal>()));
+        if total_rows != nrows {
+            return Err(format!("Corrupt KORE file (header declares {} rows, footer chunks {})", nrows, total_rows));
+        }
         budget.take(total_rows.saturating_mul(row_bytes), "decoded rows")?;
 
         let mut col_meta: Vec<Vec<FooterColMeta>> = Vec::with_capacity(cap_hint(ft_nchunks));
-        for _chunk_idx in 0..ft_nchunks {
+        for chunk_idx in 0..ft_nchunks {
             let mut chunk_cols = Vec::with_capacity(cap_hint(ft_ncols));
-            for _ci in 0..ft_ncols {
+            for ci in 0..ft_ncols {
                 let file_offset = u64::from_le_bytes(
                     footer_raw.get(fp..fp+8).unwrap_or(&[0; 8]).try_into().unwrap_or([0; 8])
                 );
@@ -3059,9 +3201,27 @@ impl KoreReader {
                     footer_raw.get(fp..fp+4).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4])
                 );
                 fp += 4;
-                budget.take(stored_block_declared_len(&data, file_offset), "column blocks")?;
                 let codec = Codec::from_u8(footer_raw.get(fp).copied().unwrap_or(0));
                 fp += 1;
+                // the block must be plausible for the rows its chunk declares
+                let (declared, stored_len) = stored_block_declared_len(&data, file_offset);
+                let what = || format!("column '{}' chunk {}", columns[ci].name, chunk_idx);
+                let max_decoded = match fixed_width_block_bound(columns[ci].ktype, chunk_nrows[chunk_idx]) {
+                    Some(bound) => {
+                        if declared > bound {
+                            return Err(format!(
+                                "Corrupt KORE {} block (declares {} decoded bytes for {} {:?} values, at most {} possible)",
+                                what(), declared, chunk_nrows[chunk_idx], columns[ci].ktype, bound));
+                        }
+                        bound.min(budget.limit)
+                    }
+                    None => {
+                        let cap = budget.block_cap(stored_len, 0);
+                        if declared > cap { budget.check_block(declared, stored_len, cap, &what())?; }
+                        cap
+                    }
+                };
+                budget.take(declared, "column blocks")?;
 
                 let null_count = u32::from_le_bytes(
                     footer_raw.get(fp..fp+4).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4])
@@ -3086,7 +3246,7 @@ impl KoreReader {
                 fp = bloom_end.max(fp.min(footer_raw.len()));
 
                 chunk_cols.push(FooterColMeta {
-                    file_offset, comp_len, codec,
+                    file_offset, comp_len, codec, max_decoded,
                     stats: ColStats { null_count, min_i64, max_i64, min_str, max_str },
                     bloom,
                 });
@@ -3099,7 +3259,7 @@ impl KoreReader {
             columns, dict, chunk_nrows, col_meta,
             delete_bitmap: None,
             file_path: None,
-            max_bytes: budget.limit,
+            text_bytes: budget.remaining(),
         })
     }
 
@@ -3119,10 +3279,11 @@ impl KoreReader {
         let ci = self.columns.iter().position(|c| c.name == col_name)?;
         let mut out = Vec::with_capacity(cap_hint(self.nrows));
         let mut global_row = 0usize;
+        let text = self.text_budget();
         for chunk_idx in 0..self.nchunks {
             let meta = &self.col_meta[chunk_idx][ci];
             let chunk_nrows = self.chunk_nrows[chunk_idx];
-            let vals = self.decode_col_block(ci, meta, chunk_nrows, chunk_idx);
+            let vals = self.decode_col_block(ci, meta, chunk_nrows, chunk_idx, &text);
             if self.delete_bitmap.is_some() {
                 for v in vals {
                     if self.is_row_active(global_row) { out.push(v); }
@@ -3167,8 +3328,10 @@ impl KoreReader {
         let mut global_row = 0usize;
         #[cfg(test)]
         let inject_panic = tests::KORE_WORKER_PANIC.with(|c| c.get());
+        let text_all = self.text_budget();
         for chunk_idx in 0..self.nchunks {
             let chunk_nrows = self.chunk_nrows[chunk_idx];
+            let text = &text_all;
             // Decode all columns for this chunk in parallel
             let chunk_cols: Vec<Vec<KVal>> = std::thread::scope(|s| {
                 let handles: Vec<_> = (0..self.ncols).map(|ci| {
@@ -3176,11 +3339,11 @@ impl KoreReader {
                         #[cfg(test)]
                         if inject_panic && ci == 0 { panic!("injected kore decode worker panic"); }
                         let meta = &self.col_meta[chunk_idx][ci];
-                        self.decode_col_block(ci, meta, chunk_nrows, chunk_idx)
+                        self.try_decode_col_block(ci, meta, chunk_nrows, chunk_idx, text)
                     })
                 }).collect();
                 join_workers(handles, "decode")
-            })?;
+            })?.into_iter().collect::<Result<_, String>>()?;
             // Transpose this chunk immediately — chunk_cols freed after each iteration
             for ri in 0..chunk_nrows {
                 if self.is_row_active(global_row) {
@@ -3205,17 +3368,20 @@ impl KoreReader {
         let inject_panic = tests::KORE_WORKER_PANIC.with(|c| c.get());
         for chunk_idx in 0..self.nchunks {
             let chunk_nrows = self.chunk_nrows[chunk_idx];
+            // one chunk is held at a time: its text budget is fresh
+            let text_chunk = self.text_budget();
+            let text = &text_chunk;
             let chunk_cols: Vec<Vec<KVal>> = std::thread::scope(|s| {
                 let handles: Vec<_> = (0..self.ncols).map(|ci| {
                     std::thread::Builder::new().spawn_scoped(s, move || {
                         #[cfg(test)]
                         if inject_panic && ci == 0 { panic!("injected kore decode worker panic"); }
                         let meta = &self.col_meta[chunk_idx][ci];
-                        self.decode_col_block(ci, meta, chunk_nrows, chunk_idx)
+                        self.try_decode_col_block(ci, meta, chunk_nrows, chunk_idx, text)
                     })
                 }).collect();
                 join_workers(handles, "decode")
-            })?;
+            })?.into_iter().collect::<Result<_, String>>()?;
             for ri in 0..chunk_nrows {
                 if self.is_row_active(global_row) {
                     let row: Vec<KVal> = chunk_cols.iter()
@@ -3260,6 +3426,7 @@ impl KoreReader {
         };
 
         let mut result_rows = Vec::new();
+        let text = self.text_budget();
 
         for chunk_idx in 0..self.nchunks {
             let meta = &self.col_meta[chunk_idx][ci];
@@ -3280,7 +3447,7 @@ impl KoreReader {
             }
 
             // ── Decode filter column first to find matches ────────────────
-            let filter_col = self.decode_col_block(ci, meta, chunk_nrows, chunk_idx);
+            let filter_col = self.decode_col_block(ci, meta, chunk_nrows, chunk_idx, &text);
             let mut matching_indices: Vec<usize> = Vec::new();
             for ri in 0..chunk_nrows {
                 if self.eval_predicate(&filter_col[ri], op, filter_val, self.columns[ci].ktype) {
@@ -3296,7 +3463,7 @@ impl KoreReader {
                     chunk_cols.push(filter_col.clone());
                 } else {
                     let cmeta = &self.col_meta[chunk_idx][cj];
-                    chunk_cols.push(self.decode_col_block(cj, cmeta, chunk_nrows, chunk_idx));
+                    chunk_cols.push(self.decode_col_block(cj, cmeta, chunk_nrows, chunk_idx, &text));
                 }
             }
             for &ri in &matching_indices {
@@ -3351,12 +3518,22 @@ impl KoreReader {
 
     // ── Internal helpers ─────────────────────────────────────────────────
 
-    fn decode_col_block(&self, ci: usize, meta: &FooterColMeta, nrows: usize, chunk_idx: usize) -> Vec<KVal> {
+    /// A fresh text budget for one read call (see `text_bytes`).
+    fn text_budget(&self) -> TextBudget { TextBudget::new(self.text_bytes) }
+
+    /// Decode one column block, or say why it cannot be: its stored block is missing or
+    /// truncated, fails its CRC, does not decompress, holds fewer values than the chunk
+    /// declares, or its repeated strings exceed `text`. Never returns more than `nrows` values.
+    fn try_decode_col_block(&self, ci: usize, meta: &FooterColMeta, nrows: usize, chunk_idx: usize,
+                            text: &TextBudget) -> Result<Vec<KVal>, String> {
         let col = &self.columns[ci];
         let offset = usize::try_from(meta.file_offset).unwrap_or(usize::MAX);
 
         // Read: [crc32(4)] [comp_len(4)] [compressed_data]
-        if offset.checked_add(8).map_or(true, |e| e > self.data.len()) { return vec![KVal::Null; nrows]; }
+        if offset.checked_add(8).map_or(true, |e| e > self.data.len()) {
+            return Err(format!("column '{}' chunk {}: block offset {} is past the end of the file",
+                               col.name, chunk_idx, offset));
+        }
         let stored_crc = u32::from_le_bytes(
             self.data[offset..offset+4].try_into().unwrap_or([0; 4])
         );
@@ -3364,18 +3541,26 @@ impl KoreReader {
             self.data[offset+4..offset+8].try_into().unwrap_or([0; 4])
         ) as usize;
         let data_start = offset + 8;
-        let data_end = data_start.saturating_add(comp_len).min(self.data.len());
+        let data_end = data_start.saturating_add(comp_len);
+        if data_end > self.data.len() {
+            return Err(format!("column '{}' chunk {}: block is truncated ({} of {} bytes)",
+                               col.name, chunk_idx, self.data.len() - data_start, comp_len));
+        }
 
         // CRC32 integrity check
         let actual_crc = crc32(&self.data[data_start..data_end]);
         if actual_crc != stored_crc {
-            eprintln!("KORE: CRC32 mismatch for column '{}' chunk (expected {:08X}, got {:08X})",
-                      col.name, stored_crc, actual_crc);
-            return vec![KVal::Null; nrows];
+            return Err(format!("CRC32 mismatch for column '{}' chunk {} (expected {:08X}, got {:08X})",
+                               col.name, chunk_idx, stored_crc, actual_crc));
         }
 
         // Decompress: Huffman → LZ77
-        let decompressed = decompress_block_capped(&self.data[data_start..data_end], self.max_bytes);
+        let decompressed = decompress_block_capped(&self.data[data_start..data_end], meta.max_decoded);
+        // every codec writes at least one byte for a non-empty chunk
+        if decompressed.is_empty() && nrows > 0 {
+            return Err(format!("column '{}' chunk {}: block does not decompress (corrupt, or larger than the {} bytes allowed for it)",
+                               col.name, chunk_idx, meta.max_decoded));
+        }
 
         // Decrypt if needed (AES-256-CTR — symmetric, same function for encrypt/decrypt)
         let decoded_data = if col.encrypted {
@@ -3386,21 +3571,40 @@ impl KoreReader {
         };
 
         // Decode column data
-        if meta.codec == Codec::Derived {
+        let mut vals = if meta.codec == Codec::Derived {
             // For derived columns, we need source column values
-            return self.decode_derived_block(&decoded_data, nrows, chunk_idx);
+            self.decode_derived_block(&decoded_data, nrows, chunk_idx, text)
+        } else {
+            decode_column_data(&decoded_data, col, meta.codec, nrows, &self.dict, text)
+                .map_err(|e| format!("{} (chunk {})", e, chunk_idx))?
+        };
+        // the block must hold the row count its chunk declares
+        if vals.len() < nrows {
+            return Err(format!("column '{}' chunk {}: block holds {} values, the footer declares {}",
+                               col.name, chunk_idx, vals.len(), nrows));
         }
-        decode_column_data(&decoded_data, col, meta.codec, nrows, &self.dict, self.max_bytes)
+        vals.truncate(nrows);
+        Ok(vals)
+    }
+
+    /// Lenient `try_decode_col_block`: a block that cannot be decoded is `nrows` nulls and a
+    /// warning on stderr (used by the column / row / filter readers, which return no error).
+    fn decode_col_block(&self, ci: usize, meta: &FooterColMeta, nrows: usize, chunk_idx: usize,
+                        text: &TextBudget) -> Vec<KVal> {
+        self.try_decode_col_block(ci, meta, nrows, chunk_idx, text).unwrap_or_else(|e| {
+            eprintln!("KORE: {}; returning nulls", e);
+            vec![KVal::Null; nrows]
+        })
     }
 
     /// Decode a derived column block — needs to read source columns from the same chunk.
-    fn decode_derived_block(&self, data: &[u8], nrows: usize, chunk_idx: usize) -> Vec<KVal> {
+    fn decode_derived_block(&self, data: &[u8], nrows: usize, chunk_idx: usize, text: &TextBudget) -> Vec<KVal> {
         decode_derived(data, nrows, &|src_ci: usize| -> Vec<f64> {
             if src_ci >= self.ncols { return vec![0.0; nrows]; }
             let src_meta = &self.col_meta[chunk_idx][src_ci];
             // a derived column may not depend on another derived column (also stops cycles)
             if src_meta.codec == Codec::Derived { return vec![0.0; nrows]; }
-            let src_vals = self.decode_col_block(src_ci, src_meta, nrows, chunk_idx);
+            let src_vals = self.decode_col_block(src_ci, src_meta, nrows, chunk_idx, text);
             src_vals.iter().map(|v| v.as_f64()).collect()
         })
     }
@@ -4621,7 +4825,7 @@ mod tests {
     fn test_bdict_roundtrip() {
         let raw = vec!["red", "blue", "green", "red", "blue", "red", "green", "blue"];
         let encoded = encode_bdict(&raw);
-        let (decoded, _) = decode_bdict(&encoded, 0, raw.len(), usize::MAX).unwrap();
+        let (decoded, _) = decode_bdict(&encoded, 0, raw.len(), &TextBudget::new(usize::MAX)).unwrap();
         let expected: Vec<String> = raw.iter().map(|s| s.to_string()).collect();
         assert_eq!(decoded, expected);
     }
@@ -4856,18 +5060,21 @@ mod tests {
 
     #[test]
     fn kore_budget_bounds_repeated_strings_at_decode() {
-        // RLE string block: one run of 200000 copies of a 1000-byte string (200 MB decoded)
-        // in a file of about 1.7 KB. The rows fit the budget; the strings do not.
+        // RLE string block: one run of 1M copies of a 40000-byte string (40 GB decoded, over
+        // the 16 GiB maximum default budget) in a file of about 41 KB. The rows (56 MB) fit
+        // the budget; the strings do not.
         let mut raw = vec![0x02u8];
         write_varint(&mut raw, 1);
-        write_varint(&mut raw, 200_000);
-        write_varint(&mut raw, 1000);
-        raw.extend(std::iter::repeat(b'x').take(1000));
-        let f = craft_kore(KType::Str, 1, &[200_000], Codec::RLE, &raw, &empty_dict());
+        write_varint(&mut raw, 1_000_000);
+        write_varint(&mut raw, 40_000);
+        raw.extend(std::iter::repeat(b'x').take(40_000));
+        let f = craft_kore(KType::Str, 1, &[1_000_000], Codec::RLE, &raw, &empty_dict());
         let r = KoreReader::from_bytes(f).unwrap();
         let col = r.read_column("c0").unwrap();
-        assert_eq!(col.len(), 200_000);
-        assert!(col.iter().all(|v| v.is_null()), "an over-budget block must decode to nulls, not 200 MB of strings");
+        assert_eq!(col.len(), 1_000_000);
+        assert!(col.iter().all(|v| v.is_null()), "an over-budget block must decode to nulls, not 40 GB of strings");
+        let err = r.read_all().err().expect("read_all reports the over-budget block");
+        assert!(err.contains("more string text than"), "{}", err);
         // A small run still decodes.
         let mut small = vec![0x02u8];
         write_varint(&mut small, 1);
@@ -4887,8 +5094,9 @@ mod tests {
         assert!(err.contains("allocation budget of 1000 bytes"), "{}", err);
         let r = KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(1 << 20) }).unwrap();
         assert_eq!(r.read_column("c0").unwrap().len(), 1000);
-        // An explicit large budget admits row counts the default rejects.
-        let rows = vec![MAX_CHUNK_ROWS as u32; 4];
+        // An explicit large budget admits row counts the default rejects (2^30 rows, 60 GB
+        // decoded, over the 16 GiB maximum default).
+        let rows = vec![MAX_CHUNK_ROWS as u32; 64];
         let big = craft_kore(KType::Int, 1, &rows, Codec::CDelta, &cdelta_block(), &empty_dict());
         assert!(KoreReader::from_bytes(big.clone()).is_err());
         assert!(KoreReader::from_bytes_with(big, &KoreReadOptions { max_bytes: Some(usize::MAX) }).is_ok());
@@ -4909,5 +5117,152 @@ mod tests {
         assert_eq!(decompress_block_capped(&range_bomb(5000), 5000).len(), 5000);
         assert!(decompress_block_capped(&range_bomb(5001), 5000).is_empty());
         assert_eq!(block_declared_len(&range_bomb(123_456)), 123_456);
+    }
+
+    // ── Budget from declared counts (OPEN_ITEMS #63) ─────────────────────
+
+    fn temp_kore_path(tag: &str) -> String {
+        std::env::temp_dir()
+            .join(format!("killer_kore_budget_{}_{}.kore", tag, std::process::id()))
+            .to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn kore_budget_default_is_a_memory_limit_not_a_file_ratio() {
+        let b = default_kore_budget();
+        assert!(b >= KORE_MIN_BUDGET.min(usize::MAX as u64) as usize, "{}", b);
+        assert!(b as u64 <= KORE_MAX_BUDGET, "{}", b);
+        // the same for every file length
+        let o = KoreReadOptions { max_bytes: None };
+        if std::env::var_os("KILLER_KORE_MAX_BYTES").is_none() {
+            assert_eq!(o.budget_for(10), o.budget_for(1 << 40));
+            assert_eq!(o.budget(), b);
+        }
+    }
+
+    #[test]
+    fn kore_budget_million_constant_rows_load_with_default() {
+        // 1M rows x 3 constant columns: a file of a few KB that decodes to about 120 MB.
+        // The former file-size heuristic (file x 4096, at least 64 MiB) refused it.
+        const N: usize = 1_000_000;
+        let cols = vec![KColumn::new("id", KType::Int), KColumn::new("name", KType::Str), KColumn::new("x", KType::Float)];
+        let col_vals = vec![
+            vec![KVal::Int(7); N],
+            vec![KVal::Str("constant".to_string()); N],
+            vec![KVal::Float(1.5); N],
+        ];
+        let path = temp_kore_path("const1m");
+        KoreWriter::new(cols).write_columns(&path, &col_vals, N).expect("write");
+        drop(col_vals);
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(bytes.len() < 16 * 1024, "file is {} bytes", bytes.len());
+        let old_budget = bytes.len().saturating_mul(4096).clamp(64 << 20, 1 << 30);
+        let decoded = N * (std::mem::size_of::<Vec<KVal>>() + 3 * std::mem::size_of::<KVal>());
+        assert!(decoded > old_budget, "the case must be one the old heuristic refused");
+        let r = KoreReader::from_bytes_with(bytes, &KoreReadOptions { max_bytes: Some(default_kore_budget()) })
+            .expect("loads with the default budget");
+        let rows = r.read_all().expect("read_all");
+        assert_eq!(rows.len(), N);
+        assert!(rows.iter().all(|row| row.len() == 3
+            && row[0].as_i64() == 7 && row[1].as_str() == "constant" && row[2].as_f64() == 1.5));
+    }
+
+    #[test]
+    fn kore_budget_rejects_lying_header_cheaply() {
+        // The header claims 2^40 rows: refused from the 64-byte header alone, before the
+        // schema, dictionary or footer is looked at (they are garbage here).
+        let mut f = craft_kore(KType::Int, 3, &[5], Codec::CDelta, &cdelta_block(), &empty_dict());
+        f[8..16].copy_from_slice(&(1u64 << 40).to_le_bytes());
+        for b in &mut f[HEADER_SIZE..] { *b = 0xFF; }
+        let t = std::time::Instant::now();
+        let err = KoreReader::from_bytes(f).err().expect("rejected");
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        assert!(err.contains("allocation budget") && err.contains("1099511627776 rows x 3 columns in the header"), "{}", err);
+
+        // A header row count within the budget must still agree with the footer's chunks.
+        let mut f = craft_kore(KType::Int, 1, &[5], Codec::CDelta, &cdelta_block(), &empty_dict());
+        f[8..16].copy_from_slice(&1_000_000u64.to_le_bytes());
+        let err = KoreReader::from_bytes(f).err().expect("rejected");
+        assert!(err.contains("header declares 1000000 rows, footer chunks 5"), "{}", err);
+    }
+
+    #[test]
+    fn kore_footer_row_counts_are_checked_against_decoded_values() {
+        // RLE int block with one run of 5 values; the footer says the chunk has 1000 rows.
+        let mut raw = vec![0x02u8];
+        write_varint(&mut raw, 1);
+        write_varint(&mut raw, 5);
+        write_zvar(&mut raw, 9);
+        let f = craft_kore(KType::Int, 1, &[1000], Codec::RLE, &raw, &empty_dict());
+        let r = KoreReader::from_bytes(f).unwrap();
+        let err = r.read_all().err().expect("read_all must fail");
+        assert!(err.contains("block holds 5 values, the footer declares 1000"), "{}", err);
+        assert!(r.for_each_row(|_| {}).is_err());
+        // the lenient readers return the declared number of nulls (no short column, no panic)
+        let col = r.read_column("c0").unwrap();
+        assert_eq!(col.len(), 1000);
+        assert!(col.iter().all(|v| v.is_null()));
+        assert!(r.filter_pushdown("c0", "=", &KVal::Int(9)).is_empty());
+    }
+
+    #[test]
+    fn kore_truncated_files_error_cleanly() {
+        let cols = vec![KColumn::new("id", KType::Int), KColumn::new("s", KType::Str), KColumn::new("f", KType::Float)];
+        let rows: Vec<Vec<KVal>> = (0..300).map(|i| vec![
+            KVal::Int(i * 7 % 13), KVal::Str(format!("v{}", i % 11)), KVal::Float(i as f64 / 4.0),
+        ]).collect();
+        let path = temp_kore_path("trunc");
+        KoreWriter::with_chunk_size(cols, 100).write(&path, &rows).expect("write");
+        let full = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let show = |rs: &[Vec<KVal>]| rs.iter().map(|r| r.iter().map(|v| v.display()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(show(&KoreReader::from_bytes(full.clone()).unwrap().read_all().unwrap()), show(&rows));
+        for len in 0..full.len() {
+            let res = KoreReader::from_bytes(full[..len].to_vec()).and_then(|r| r.read_all());
+            assert!(res.is_err(), "a file truncated to {} of {} bytes must not read", len, full.len());
+        }
+        // a column block whose stored length runs past the end of the file
+        let mut f = craft_kore(KType::Int, 1, &[5], Codec::CDelta, &cdelta_block(), &empty_dict());
+        let block_off = f.windows(4).position(|w| w == crc32(&cdelta_block()).to_le_bytes()).unwrap();
+        f[block_off + 4..block_off + 8].copy_from_slice(&1_000_000u32.to_le_bytes());
+        f[block_off..block_off + 4].copy_from_slice(&0u32.to_le_bytes());
+        let r = KoreReader::from_bytes(f).unwrap();
+        let err = r.read_all().err().expect("truncated block");
+        assert!(err.contains("truncated"), "{}", err);
+    }
+
+    #[test]
+    fn kore_text_budget_is_shared_by_the_blocks_of_one_read() {
+        // 4 chunks share one RLE block of 1000 copies of a 1000-byte string: 1 MB of text per
+        // block, 4 MB for the read. Each block fits a 3 MB budget; together they do not.
+        let mut raw = vec![0x02u8];
+        write_varint(&mut raw, 1);
+        write_varint(&mut raw, 1000);
+        write_varint(&mut raw, 1000);
+        raw.extend(std::iter::repeat(b'y').take(1000));
+        let f = craft_kore(KType::Str, 1, &[1000; 4], Codec::RLE, &raw, &empty_dict());
+        let r = KoreReader::from_bytes_with(f.clone(), &KoreReadOptions { max_bytes: Some(3 << 20) }).unwrap();
+        let err = r.read_all().err().expect("4 MB of text in a 3 MB budget");
+        assert!(err.contains("more string text than"), "{}", err);
+        // streaming holds one chunk at a time, so it fits
+        let mut n = 0;
+        r.for_each_row(|row| { assert_eq!(row[0].as_str().len(), 1000); n += 1; }).unwrap();
+        assert_eq!(n, 4000);
+        let r = KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(8 << 20) }).unwrap();
+        assert_eq!(r.read_all().unwrap().len(), 4000);
+    }
+
+    #[test]
+    fn kore_block_sizes_are_checked_against_declared_counts() {
+        // An Int block can hold at most 21 bytes per declared value: 5 rows cannot need 200 MB.
+        let f = craft_kore(KType::Int, 1, &[5], Codec::Delta, &range_bomb(200_000_000), &empty_dict());
+        let err = KoreReader::from_bytes(f.clone()).err().expect("rejected at open");
+        assert!(err.contains("at most 1129 possible"), "{}", err);
+        // ... even with an explicit budget: it is corrupt, not merely large.
+        assert!(KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(usize::MAX) }).is_err());
+        // A variable-width block over the default expansion opens with an explicit budget.
+        let f = craft_kore(KType::Str, 1, &[5], Codec::Raw, &range_bomb(200_000_000), &empty_dict());
+        assert!(KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(1 << 30) }).is_ok());
     }
 }

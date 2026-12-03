@@ -117,7 +117,7 @@ installed there): the argument vectors are unit-tested and an end-to-end test ru
 | Variable | Default | Meaning |
 |---|---|---|
 | `KILLER_EVAL_MAX_MEMORY` | 256 (MB) | memory cap of `eval`/`exec`, 1 to 2048; other values are an error. Live check only in the CLI binaries or with the `mem-cap` feature |
-| `KILLER_KORE_MAX_BYTES` | min(max(file size x 4096, 64 MiB), 1 GiB) | allocation budget of one `.kore` file: the decompressed sizes its blocks declare, its dictionary and its decoded rows must fit, checked before allocating (over budget: open fails); also caps each block decompression and repeated-string decode at read time. `KoreReadOptions::max_bytes` sets it per call |
+| `KILLER_KORE_MAX_BYTES` | a quarter of physical memory, 1 GiB to 16 GiB (2 GiB if unknown); independent of the file size | allocation budget of one `.kore` file, from the counts it declares: its decoded rows (about 40 bytes per value: 1M rows x 3 columns is 120 MB), block and dictionary sizes must fit, checked before allocating (over budget: open fails; the header row count is checked first, before any decompression). Each block must also be plausible for its chunk's row count (fixed-width columns at most 21 bytes per value; other blocks at most 65536x expansion or 16 MiB, a ratio an explicit value lifts) and must decode to exactly that count. The repeated string text of one read call shares what is left. `KoreReadOptions::max_bytes` sets it per call |
 | `KILLER_CHAN_RECV_TIMEOUT_SECS` | 30 | how long a channel receive may block, 1 to 3600 (invalid values fall back to 30) |
 | `KILLER_MCP_RUN_TIMEOUT_S` | 30 | wall-clock budget of `killer_run` in `killer-mcp` |
 | `KILLER_KHLM_SYNTH_CONTEXT_CHARS` | 12000 | characters of external context fed to RLM synthesis, clamped 512 to 120000 |
@@ -184,7 +184,7 @@ test `live_server_when_killer_pg_url_is_set` in `tests/pg_client.rs`; it creates
 * `eval`/`exec`: 50M steps, 30 s, 8 nested levels, memory cap above (`tests/eval_safety.rs`, `tests/eval_memory*.rs`).
 * Recursion depth, allocation size and nesting limits give catchable errors (`tests/robustness.rs`).
 * `serve`: 64 KB headers, 16 MB body, `read_timeout` 10 s, `request_timeout` 60 s, `stream_timeout` 300 s, `workers` min(CPUs, 8) (at most 256), `queue` 1024, `drain_timeout` 30 s; TLS front 128 connections.
-* `.kore` files: 16M rows per chunk, 256 MiB per decompressed block, and a per-file allocation budget (`KILLER_KORE_MAX_BYTES` above; `src/kore_v2.rs` tests `kore_budget_*`).
+* `.kore` files: 16M rows per chunk, 256 MiB per decompressed block, and a per-file allocation budget (`KILLER_KORE_MAX_BYTES` above; `src/kore_v2.rs` tests `kore_budget_*`, `kore_block_sizes_*`, `kore_truncated_*`). Measured (release, 32 GB machine): 1M rows x 3 constant columns (1.4 KB file) open 2 ms, `read_all` 0.5 s, 155 MiB peak; 10M rows x 3 columns (24 KB file, 1.2 GB decoded, refused before) `read_all` 5.8 s, 1.5 GiB peak; `for_each_row` on either stays under 16 MiB.
 * `killer-mcp`: 8 MiB message, 64 nesting levels. Package registry client 64 MB / 120 s.
 * **No** process-wide memory, CPU or file-descriptor limit: use the operating system (cgroups, ulimit, job objects).
 

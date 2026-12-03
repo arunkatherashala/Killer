@@ -65,14 +65,23 @@ All notable changes to `killer-native` are documented here.
   lsp:<method> | dap:<command> | mcp:<tool>>` (`tests/panic_boundary.rs`).
 - A hostile `.kore` file can no longer make the reader allocate hundreds of MB. Everything a file declares (the
   decompressed sizes in its Huffman / range-coder block headers, raw and LZ77 block lengths, dictionary, decoded
-  rows x columns) is charged to a per-file budget before it is allocated: min(max(file size x 4096, 64 MiB), 1 GiB)
-  by default, `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
+  rows x columns) is charged to a per-file budget before it is allocated (default: see the next entry),
+  `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
   `KILLER_KORE_MAX_BYTES`. Over budget, opening fails with `... allocation budget of N bytes ...`. Each block
   decompression (LZ77 included) is capped by the budget, and dictionary / RLE string blocks whose repeated text
-  would exceed it decode as nulls with a warning. Behaviour change: decoded rows cost about 40 bytes per value, so a
-  legitimate file over 1 GiB decoded (about 9M rows x 3 columns) or an extremely compressible one (1M rows x 3
-  constant columns is 1858 bytes on disk, 120 MB decoded) needs `KILLER_KORE_MAX_BYTES`; 1M rows of mixed data
-  (2.8 MB on disk) opens with the default.
+  would exceed it decode as nulls with a warning.
+- The `.kore` allocation budget is now based on the value counts a file declares, not on its length. The default is
+  a quarter of physical memory, clamped to 1 GiB .. 16 GiB (2 GiB if it cannot be read), so 1M rows x 3 constant
+  columns (1.4 KB on disk, 120 MB decoded) and 10M-row files load without `KILLER_KORE_MAX_BYTES` (which still
+  overrides it, as does `KoreReadOptions::max_bytes`). A lying file still cannot make the reader allocate without
+  bound: the header row count is checked against the budget before anything is decompressed and must equal the
+  footer's chunk row counts; a fixed-width (Int / Float / Bool) column block may declare at most 21 bytes per row
+  of its chunk, other blocks at most 65536x their compressed size or 16 MiB with the default budget (LZ77 output is
+  capped the same way); each block must decode to the row count its chunk declares; and the repeated string text
+  of one read call is reserved from one budget shared by all its blocks (it was per block). Behaviour change:
+  `read_all` / `for_each_row` (`kore_checkout`, `kore_as_of`, ...) now fail on a block that is truncated, fails its
+  CRC, does not decompress, holds fewer values than declared or exceeds the text budget (it decoded as nulls);
+  `read_column`, `read_row` and `filter_pushdown` still return the declared number of nulls with a warning.
 
 ### Inference
 - Byte-level BPE models now split text into pre-tokens before merges, like the reference tokenizers: GPT-2,
