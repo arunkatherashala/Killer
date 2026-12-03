@@ -208,6 +208,15 @@ fn download_image_as_data_uri(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
         return Err("HTTPS required".into());
     }
+    let mut spec = crate::http_req::ReqSpec::new("GET", url);
+    spec.timeout_s = 90.0;
+    image_data_uri(&spec)
+}
+
+/// Fetch `spec.url` and return it as a base64 data URI (MIME type from the magic bytes).
+#[allow(dead_code)]
+fn image_data_uri(spec: &crate::http_req::ReqSpec) -> Result<String, String> {
+    let url = spec.url.as_str();
     // Write to OS temp dir to avoid cluttering the working directory
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -659,6 +668,103 @@ fn get_str_arg(args: &[Value], idx: usize, name: &str) -> Result<String, VmError
         Some(Value::Str(s)) => Ok(s.clone()),
         Some(_) => Err(VmError::runtime_error(format!("argument '{}' must be a string", name))),
         None    => Err(VmError::runtime_error(format!("missing argument '{}'", name))),
+    }
+}
+
+#[cfg(test)]
+mod download_redirects {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// A loopback HTTP server on a port in 20000..32000 (below every OS's ephemeral range) that answers
+    /// every request with `respond(path)`. Returns the port and the number of requests served so far.
+    fn serve(respond: fn(&str) -> Vec<u8>) -> (u16, Arc<AtomicUsize>) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let start = 20000 + ((std::process::id() as usize * 53 + NEXT.fetch_add(97, Ordering::SeqCst)) % 11000) as u16;
+        let mut found = None;
+        for step in 0..12000u16 {
+            let port = 20000 + (start - 20000 + step) % 12000;
+            if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                found = Some((port, l));
+                break;
+            }
+        }
+        let (port, listener) = found.expect("no free port in 20000..32000");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut c) = conn else { continue };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match c.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                let text = String::from_utf8_lossy(&req).to_string();
+                let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let _ = c.write_all(&respond(&path));
+            }
+        });
+        (port, hits)
+    }
+
+    fn spec(port: u16, path: &str) -> crate::http_req::ReqSpec {
+        let mut s = crate::http_req::ReqSpec::new("GET", &format!("http://127.0.0.1:{}{}", port, path));
+        // the fake server itself is on loopback; every redirect target must still pass the guard on its own
+        s.allow_private = true;
+        s.timeout_s = 20.0;
+        s
+    }
+
+    fn redirect(to: &str) -> Vec<u8> {
+        format!("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", to).into_bytes()
+    }
+
+    fn png_body() -> Vec<u8> {
+        let mut body = b"\x89PNG\r\n\x1a\n".to_vec();
+        body.extend(0u8..=255);
+        body
+    }
+
+    #[test]
+    fn redirect_to_the_metadata_address_is_refused_before_connecting() {
+        let (port, hits) = serve(|_| redirect("http://169.254.169.254/latest/meta-data/"));
+        let t0 = std::time::Instant::now();
+        let err = super::image_data_uri(&spec(port, "/img.png")).expect_err("a redirect to 169.254.169.254 must be refused");
+        assert!(err.contains("SSRF") && err.contains("169.254.169.254"), "refused by the SSRF guard, got: {}", err);
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "only the first URL is fetched");
+        // refused up front, not after a connection attempt to the target
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "took {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn redirect_to_an_https_metadata_name_is_refused() {
+        let (port, hits) = serve(|_| redirect("https://metadata.google.internal/computeMetadata/v1/"));
+        let err = super::image_data_uri(&spec(port, "/a")).expect_err("must be refused");
+        assert!(err.contains("SSRF"), "got: {}", err);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn same_host_redirect_is_followed_and_the_bytes_are_kept() {
+        fn respond(path: &str) -> Vec<u8> {
+            if path == "/start" {
+                return redirect("/final.png");
+            }
+            let body = png_body();
+            let mut r = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+            r.extend(body);
+            r
+        }
+        let (port, hits) = serve(respond);
+        let uri = super::image_data_uri(&spec(port, "/start")).expect("download");
+        assert_eq!(uri, format!("data:image/png;base64,{}", super::base64_encode(&png_body())));
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 }
 
