@@ -54,9 +54,14 @@ Read once from the environment at first use; a script's `env_set` cannot change 
 | Variable | Default | Meaning |
 |---|---|---|
 | `KILLER_POLYGLOT_ALLOW` | unset | comma list of languages allowed (`python,bash`; aliases count: `js` = `node`), `all` / `*`, or `none`. When set, nothing else is allowed and the one-time warning is not printed |
-| `KILLER_PROFILE` | unset | `strict`, `prod` or `production`: polyglot blocks are denied unless `KILLER_POLYGLOT_ALLOW` lists the language |
+| `KILLER_PROFILE` | unset | `strict`, `prod` or `production`: polyglot blocks are denied unless `KILLER_POLYGLOT_ALLOW` lists the language and `KILLER_POLYGLOT_SANDBOX` is not `none` |
+| `KILLER_POLYGLOT_SANDBOX` | `none` | where blocks run: `none` (on the host, no isolation), `docker`, `podman` or `bwrap` (Linux). Any other value denies every block (`POLYGLOT_E_POLICY_DENIED`). A missing sandbox program is `POLYGLOT_E_RUNTIME_MISSING` naming `KILLER_POLYGLOT_DOCKER` / `KILLER_POLYGLOT_PODMAN` / `KILLER_POLYGLOT_BWRAP` (absolute path overrides; otherwise absolute PATH entries only). Timeouts, the output cap and the audit log apply to the sandbox process. See below |
+| `KILLER_POLYGLOT_WORKER` | off | `1`: `@python` blocks run in one persistent python process per Killer process (about 12 ms instead of about 170 ms per trivial block on the Windows development machine). Each block gets a fresh namespace; imported modules stay loaded. Only with `KILLER_POLYGLOT_SANDBOX=none`; `polyglot_stream` and other languages still start a process per block. A timeout, the output cap or the CPU limit kills the worker and the next block starts a new one. See LANGUAGE.md "Polyglot blocks" |
+| `KILLER_POLYGLOT_IMAGE_<LANG>` | see below | image a `docker` / `podman` sandbox runs the language in (`KILLER_POLYGLOT_IMAGE_PYTHON=python:3.12-slim`) |
 | `KILLER_POLYGLOT_TIMEOUT` | 60 (s) | wall-clock limit of a block's run step; compile steps (javac, rustc, gcc) get twice this. Fractions allowed; `0` = no limit. On expiry the process tree is killed and the error is `POLYGLOT_E_TIMEOUT` |
 | `KILLER_POLYGLOT_MAX_OUTPUT` | 8388608 (bytes) | cap on stdout + stderr of one step; above it the process tree is killed (`POLYGLOT_E_OUTPUT_LIMIT`) |
+| `KILLER_POLYGLOT_MAX_MEMORY_MB` | 1024 | memory limit of each step, `0` = no limit. Windows: committed memory per process and for the whole process tree (Job Object); Linux: `RLIMIT_DATA` per process (private writable memory, so the address-space reservations of node, Java and Go do not count); other Unix: `RLIMIT_AS` (macOS does not enforce it). An allocation over the limit fails inside the block; the error is `POLYGLOT_E_LIMIT ... memory limit` (Windows: reported by the job; Unix: recognised from the runtime's out-of-memory message on stderr) |
+| `KILLER_POLYGLOT_MAX_CPU_S` | the run timeout | CPU time limit of a run step in seconds (compile steps twice this), `0` = no limit. Windows: user-mode CPU of the whole process tree together (Job Object); Unix: `RLIMIT_CPU` per process (`SIGXCPU`, then `SIGKILL` one second later). The error is `POLYGLOT_E_LIMIT ... CPU time limit` |
 | `KILLER_POLYGLOT_ENV_PASS` | unset | comma list of extra environment variables passed to blocks. Otherwise a block only gets `PATH`, `SYSTEMROOT`, `SystemDrive`, `TEMP`, `TMP`, `TMPDIR`, `HOME`, `USERPROFILE`, `LANG`, `LC_ALL`, `TZ`, `RUSTUP_HOME`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, the OS basics (Windows: `WINDIR`, `COMSPEC`, `PATHEXT`, `ProgramFiles*`, `ProgramData`, `APPDATA`, `LOCALAPPDATA`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `OS`, `USERNAME`; Unix: `USER`, `LOGNAME`), plus `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`, `KILLER_CWD` and `KILLER_ARGS` / `KILLER_ARGS_FILE` |
 | `KILLER_POLYGLOT_AI` | off | send a failing block's code and stderr to the AI assist layer (also needs the LLM and network capabilities); the suggestion goes to `nova_assist_log()` |
 | `KILLER_POLYGLOT_<LANG>` | PATH search, absolute only | absolute path of the runtime for one language (`KILLER_POLYGLOT_PYTHON`, `KILLER_POLYGLOT_JAVA`, `KILLER_POLYGLOT_JAVAC`, `KILLER_POLYGLOT_CPP`, ...); a relative path is an error. Short forms `KILLER_PYTHON`, `KILLER_NODE`, `KILLER_BASH`, `KILLER_SH`, `KILLER_RUBY`, `KILLER_PERL`, `KILLER_PHP`, `KILLER_LUA` |
@@ -72,8 +77,34 @@ directory (`%LOCALAPPDATA%\Microsoft\WindowsApps\python3.exe`) only when no regu
 alias starts its children outside the block's Job Object, so a timeout cannot kill them: both commands then print
 `warning: python is a Windows Store app alias (...)` (`"app_alias":true` in `--json`), and `POLYGLOT_E_TIMEOUT` /
 `POLYGLOT_E_OUTPUT_LIMIT` say the block's process was killed but child processes may still be running. Fix: install
-a regular `python.exe` (python.org installer) or set `KILLER_POLYGLOT_PYTHON` to one. Memory limits are not built: on Unix wrap the process
-(`sh -c 'ulimit -v 1048576; exec killer run app.killer'`); on Windows there is no equivalent without a new dependency.
+a regular `python.exe` (python.org installer) or set `KILLER_POLYGLOT_PYTHON` to one. The same applies to the memory
+and CPU limits: the alias's real interpreter runs outside the Job Object, so they do not hold it.
+
+### Polyglot sandbox backends (`KILLER_POLYGLOT_SANDBOX`)
+
+| Value | Command | Needs |
+|---|---|---|
+| `none` | the runtime on the host | nothing; no isolation |
+| `docker` | `docker run --rm --name killer_<id> --pull never --network none --read-only --tmpfs /tmp:rw,exec,nosuid,size=256m --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --cpus 1 --memory <MB>m --memory-swap <MB>m --ulimit cpu=<s>:<s+1> [--user <uid>:<gid> on Unix] -e HOME=/tmp -e <names> -v <private work dir>:/work:rw -w /work <image> <runtime> /work/<file>` | docker and the image, pulled beforehand (`docker pull python:3-slim`): `--pull never` keeps a block from fetching images |
+| `podman` | the same with `podman` (no `--user`: rootless podman maps the container root to the caller) | podman and the image |
+| `bwrap` | `bwrap --unshare-all --die-with-parent --new-session --ro-bind /usr /usr ... --proc /proc --dev /dev --tmpfs /tmp --bind <private work dir> /work --chdir /work --setenv HOME /tmp ... -- <host runtime> /work/<file>` | Linux, bubblewrap, unprivileged user namespaces; the host runtime (its install prefix is bound read-only when it is outside `/usr`) |
+
+Default images: python `python:3-slim`, node `node:lts-slim`, ruby `ruby:slim`, perl `perl:slim`, php `php:cli`, bash
+`bash:latest`, sh `alpine:latest`, go `golang:alpine`, java `eclipse-temurin:21`, rust `rust:slim`, c / cpp
+`gcc:latest`, r `r-base:latest`, elixir `elixir:slim`, haskell `haskell:slim`, swift `swift:slim`, powershell
+`mcr.microsoft.com/powershell:latest`; other languages need `KILLER_POLYGLOT_IMAGE_<LANG>`. Inside the image the
+runtime is the language's first program name (`python3`, `node`, `gcc`, `javac` + `java`, `pwsh`). Compiled
+languages compile and run inside the image (two containers). Block values (`KILLER_ARGS`, `KILLER_ARGS_FILE` as
+`/work/killer_args.json`) and `KILLER_POLYGLOT_ENV_PASS` variables are passed with `-e NAME`, so their values are
+not on the command line; `KILLER_CWD` is not passed (the host directory is not visible). The engine client keeps
+`DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`,
+`CONTAINERS_CONF`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `DBUS_SESSION_BUS_ADDRESS`. On a
+timeout or the output cap the client is killed and `<engine> rm -f killer_<id>` removes the container (killing the
+client alone leaves it running). The temp directory must not contain `:` (a container volume cannot name it).
+Memory and CPU limits: containers get `--memory` / `--ulimit cpu` from the limits above; under bwrap the `setrlimit`
+limits are inherited. Not tested on this project's Windows development machine (docker, podman and bwrap are not
+installed there): the argument vectors are unit-tested and an end-to-end test runs a stand-in engine;
+`tests/polyglot.rs` runs real docker / podman / bwrap only where they are installed.
 
 ### Resource limits
 

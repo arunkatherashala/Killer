@@ -584,14 +584,19 @@ fn allow_none_and_strict_profile_deny() {
 }
 
 #[test]
-fn strict_profile_with_an_allow_list_runs_and_aliases_match() {
-    need!("python");
-    let src = "println(@python3 { print(1) })\nprintln(@python { print(2) })\n";
+fn strict_profile_needs_a_sandbox_and_aliases_match() {
+    let src = "try {\n    x = @python3 { print(1) }\n    println(x)\n} catch e {\n    println(str(e))\n}\n";
+    // the allow list admits `python3` (an alias of python), but a strict profile also needs a sandbox
     let (o, _) = run_watch(src, &[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "python3")], None, WATCH);
-    assert_eq!(o.stdout, "1\n2", "{}", o.all());
-    // `js` in the list admits `@node` (the runtime may be missing here: only the policy is checked)
-    let (o, _) = run_watch("try {\n    x = @node { console.log(1) }\n} catch e {\n    println(str(e))\n}\n", &[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "js")], None, WATCH);
-    assert!(!o.all().contains("POLYGLOT_E_POLICY_DENIED"), "{}", o.all());
+    assert!(o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED") && o.stdout.contains("KILLER_POLYGLOT_SANDBOX is none"), "{}", o.all());
+    assert!(!o.stdout.contains("KILLER_POLYGLOT_ALLOW does not list it"), "{}", o.all());
+    // with a sandbox the policy admits it; `js` in the list admits `@node`. The sandbox program is
+    // missing here (an absolute path that does not exist), so the run stops at RUNTIME_MISSING.
+    let missing = unique("no_docker").with_extension("exe");
+    let m = missing.to_string_lossy().to_string();
+    let env = [("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "js"), ("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", m.as_str())];
+    let (o, _) = run_watch("try {\n    x = @node { console.log(1) }\n} catch e {\n    println(str(e))\n}\n", &env, None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING"), "{}", o.all());
 }
 
 #[test]
@@ -794,6 +799,412 @@ fn optional_runtimes_run_when_present() {
     }
 }
 
+// --- Phase 2, item 1: memory and CPU limits -----------------------------------------------------
+
+/// A python that the limits can hold: installed, and not a Windows Store app alias (an alias
+/// starts the real interpreter outside the block's Job Object, so Windows limits cannot reach it;
+/// the resolver prefers a regular interpreter, so this only skips when the alias is all there is).
+fn contained_python() -> bool {
+    if !works("python") {
+        eprintln!("skip: the python runtime is not available here");
+        return false;
+    }
+    if row_is_app_alias(&python_row(&[])) {
+        eprintln!("skip: only a Windows Store app alias python is installed; job limits cannot contain it");
+        return false;
+    }
+    true
+}
+
+#[test]
+fn memory_limit_stops_a_2gb_allocation() {
+    if cfg!(target_os = "macos") {
+        eprintln!("skip: macOS does not enforce address-space rlimits");
+        return;
+    }
+    if !contained_python() {
+        return;
+    }
+    let src = "try {\n    x = @python {\n        b = bytearray(2 * 1024 * 1024 * 1024)\n        print(len(b))\n    }\n    println(\"no limit: \" + x)\n} catch e {\n    println(\"caught: \" + str(e))\n}\n";
+    let (o, took) = run_watch(src, &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256")], None, WATCH);
+    assert!(o.stdout.contains("caught: POLYGLOT_E_LIMIT"), "{}", o.all());
+    assert!(o.stdout.contains("memory limit (256 MB)") && o.stdout.contains("KILLER_POLYGLOT_MAX_MEMORY_MB"), "{}", o.all());
+    assert!(took < std::time::Duration::from_secs(60), "took {:?}", took);
+}
+
+#[test]
+fn cpu_limit_stops_a_spinning_block() {
+    if !contained_python() {
+        return;
+    }
+    let src = "try {\n    x = @python {\n        while True:\n            pass\n    }\n} catch e {\n    println(\"caught: \" + str(e))\n}\n";
+    let (o, took) = run_watch(src, &[("KILLER_POLYGLOT_MAX_CPU_S", "2"), ("KILLER_POLYGLOT_TIMEOUT", "90")], None, WATCH);
+    assert!(o.stdout.contains("caught: POLYGLOT_E_LIMIT") && o.stdout.contains("CPU time limit (2 s)"), "{}", o.all());
+    assert!(o.stdout.contains("KILLER_POLYGLOT_MAX_CPU_S"), "{}", o.all());
+    // far below the 90 s timeout: the CPU limit stopped it, not the wall clock
+    assert!(took < std::time::Duration::from_secs(45), "took {:?}", took);
+}
+
+#[test]
+fn normal_blocks_run_under_tight_limits() {
+    if !contained_python() {
+        return;
+    }
+    let src = "a = @python { print(sum(range(1000))) }\nb = @python {\n    import time\n    time.sleep(3)\n    print('slept')\n}\nprintln(a + \" \" + b)\n";
+    // sleeping uses no CPU: a 2 s CPU limit does not stop a 3 s sleep
+    let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2")], None, WATCH);
+    assert_eq!(o.stdout, "499500 slept", "{}", o.all());
+    // 0 = no limit
+    let (o, _) = run_watch("println(@python { print(len(bytearray(64 * 1024 * 1024))) })\n", &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "0"), ("KILLER_POLYGLOT_MAX_CPU_S", "0")], None, WATCH);
+    assert_eq!(o.stdout, "67108864", "{}", o.all());
+}
+
+#[test]
+fn doctor_prints_the_memory_and_cpu_limits() {
+    let o = cli(&["doctor"], &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "300"), ("KILLER_POLYGLOT_MAX_CPU_S", "7")]);
+    assert!(o.stdout.contains("max memory: 300 MB") && o.stdout.contains("max CPU: 7 s"), "{}", o.all());
+}
+
+// --- Phase 2, item 2: sandbox backends ---------------------------------------------------------
+
+const TRY_PY: &str = "try {\n    x = @python { print('in sandbox') }\n    println(x)\n} catch e {\n    println(str(e))\n}\n";
+
+#[test]
+fn missing_sandbox_program_is_runtime_missing() {
+    let missing = unique("no_engine").with_extension("exe");
+    let m = missing.to_string_lossy().to_string();
+    for (sb, var) in [("docker", "KILLER_POLYGLOT_DOCKER"), ("podman", "KILLER_POLYGLOT_PODMAN")] {
+        let (o, _) = run_watch(TRY_PY, &[("KILLER_POLYGLOT_SANDBOX", sb), (var, m.as_str())], None, WATCH);
+        assert!(o.stdout.starts_with(&format!("POLYGLOT_E_RUNTIME_MISSING: {sb} runtime not found")), "{sb}: {}", o.all());
+        assert!(o.stdout.contains(&format!("KILLER_POLYGLOT_SANDBOX={sb} for @python")) && o.stdout.contains(var), "{sb}: {}", o.all());
+        assert!(!o.stdout.contains("in sandbox"), "{}", o.all());
+    }
+    if !cfg!(target_os = "linux") {
+        let (o, _) = run_watch(TRY_PY, &[("KILLER_POLYGLOT_SANDBOX", "bwrap")], None, WATCH);
+        assert!(o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING: bwrap runtime not found") && o.stdout.contains("Linux only"), "{}", o.all());
+    }
+}
+
+#[test]
+fn unknown_sandbox_value_denies_every_block() {
+    let (o, _) = run_watch(TRY_PY, &[("KILLER_POLYGLOT_SANDBOX", "chroot")], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED") && o.stdout.contains("KILLER_POLYGLOT_SANDBOX=chroot is not one of"), "{}", o.all());
+}
+
+#[test]
+fn language_without_a_default_image_names_the_variable() {
+    let Some(engine) = fake_engine() else { return };
+    let e = engine.to_string_lossy().to_string();
+    let src = "try {\n    x = @zig { const std = @import(\"std\"); }\n} catch e {\n    println(str(e))\n}\n";
+    let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", e.as_str())], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING") && o.stdout.contains("KILLER_POLYGLOT_IMAGE_ZIG"), "{}", o.all());
+}
+
+/// A stand-in for `docker` / `podman`, compiled with the rustc on PATH: prints every argument it
+/// got (one `ARG` line each), the `KILLER_ARGS` it sees, and the block file it finds through the
+/// `-v` mount; appends its command line to `$FAKE_ENGINE_LOG`; sleeps when the block says
+/// `FAKE_SLEEP`. `None` (with a `skip:` line) when rustc is missing.
+fn fake_engine() -> Option<std::path::PathBuf> {
+    static ENGINE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("killer pgt fake engine {}", std::process::id()));
+            std::fs::create_dir_all(&dir).ok()?;
+            let src = dir.join("fake_engine.rs");
+            std::fs::write(
+                &src,
+                r#"use std::io::Write;
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|s| s.as_str()) == Some("--version") {
+        println!("Fake engine version 1.0");
+        return;
+    }
+    if let Ok(log) = std::env::var("FAKE_ENGINE_LOG") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+            let _ = writeln!(f, "{}", args.join("\u{1f}"));
+        }
+    }
+    if args.first().map(|s| s.as_str()) != Some("run") {
+        return;
+    }
+    let mount = args.iter().position(|a| a == "-v").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    let host_dir = mount.strip_suffix(":/work:rw").unwrap_or("").to_string();
+    let last = args.last().cloned().unwrap_or_default();
+    let code = std::fs::read_to_string(std::path::Path::new(&host_dir).join(last.trim_start_matches("/work/"))).unwrap_or_default();
+    if code.contains("FAKE_SLEEP") {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    for a in &args {
+        println!("ARG {}", a);
+    }
+    println!("ENV KILLER_ARGS={}", std::env::var("KILLER_ARGS").unwrap_or_default());
+    println!("CODE {}", code.trim());
+}
+"#,
+            )
+            .ok()?;
+            let exe = dir.join(if cfg!(windows) { "fake engine.exe" } else { "fake engine" });
+            let ok = Command::new("rustc").arg(&src).arg("-o").arg(&exe).arg("--edition").arg("2021").output().map(|o| o.status.success()).unwrap_or(false);
+            if !ok {
+                eprintln!("skip: rustc could not build the fake container engine");
+                return None;
+            }
+            Some(exe)
+        })
+        .clone()
+}
+
+/// `ARG` lines of a fake engine run, in order.
+fn engine_args(stdout: &str) -> Vec<String> {
+    stdout.lines().filter_map(|l| l.strip_prefix("ARG ")).map(str::to_string).collect()
+}
+
+#[test]
+fn docker_sandbox_runs_the_block_through_an_argument_vector() {
+    let Some(engine) = fake_engine() else { return };
+    let e = engine.to_string_lossy().to_string();
+    // a temp directory with a space: the work directory (and so the -v source) contains one
+    let tmp = std::env::temp_dir().join(format!("killer pgt tmp {}", NEXT.fetch_add(1, Ordering::SeqCst)));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let t = tmp.to_string_lossy().to_string();
+    let src = "v = \"it's \\\"q\\\" $HOME `id`\"\nr = @python(v) { print('hello from the block') }\nprintln(r)\n";
+    let env = [("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", e.as_str()), ("KILLER_POLYGLOT_MAX_MEMORY_MB", "300"), ("KILLER_POLYGLOT_MAX_CPU_S", "7"), ("TMP", t.as_str()), ("TEMP", t.as_str()), ("TMPDIR", t.as_str())];
+    let (o, _) = run_watch(src, &env, None, WATCH);
+    let args = engine_args(&o.stdout);
+    assert!(args.len() > 20, "{}", o.all());
+    assert_eq!(args[0], "run", "{}", o.all());
+    for pair in [["--network", "none"], ["--memory", "300m"], ["--memory-swap", "300m"], ["--ulimit", "cpu=7:8"], ["--pids-limit", "256"], ["--cpus", "1"], ["--pull", "never"], ["-w", "/work"], ["-e", "KILLER_ARGS"]] {
+        assert!(args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]), "{:?} missing: {:?}", pair, args);
+    }
+    for flag in ["--rm", "--read-only"] {
+        assert!(args.iter().any(|a| a == flag), "{flag}: {:?}", args);
+    }
+    let mount = args.iter().position(|a| a == "-v").map(|i| args[i + 1].clone()).unwrap_or_default();
+    assert!(mount.starts_with(&t) && mount.ends_with(":/work:rw"), "the private work directory under the spaced temp dir is one argument: {mount}");
+    assert_eq!(&args[args.len() - 3..], &["python:3-slim".to_string(), "python3".to_string(), "/work/block.py".to_string()], "{:?}", args);
+    // the value reaches the block through the environment, not the command line
+    assert!(o.stdout.contains("ENV KILLER_ARGS={\"v\":\"it's \\\"q\\\" $HOME `id`\"}"), "{}", o.all());
+    assert!(!args.iter().any(|a| a.contains("$HOME")), "{:?}", args);
+    assert!(o.stdout.contains("CODE ") && o.stdout.contains("print('hello from the block')"), "the block file is in the mounted directory: {}", o.all());
+    // the work directory is removed afterwards
+    let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "{:?}", left);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn docker_sandbox_compiles_inside_the_image() {
+    let Some(engine) = fake_engine() else { return };
+    let e = engine.to_string_lossy().to_string();
+    let log = unique("engine_log");
+    let l = log.to_string_lossy().to_string();
+    let env = [("KILLER_POLYGLOT_SANDBOX", "podman"), ("KILLER_POLYGLOT_PODMAN", e.as_str()), ("KILLER_POLYGLOT_IMAGE_C", "my registry/gcc:13"), ("KILLER_POLYGLOT_ENV_PASS", "FAKE_ENGINE_LOG"), ("FAKE_ENGINE_LOG", l.as_str())];
+    let (o, _) = run_watch("r = @c { printf(\"%d\\n\", 6 * 7); }\nprintln(r)\n", &env, None, WATCH);
+    let calls: Vec<Vec<String>> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(|l| l.split('\u{1f}').map(str::to_string).collect()).collect();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(calls.len(), 2, "compile and run: {:?} {}", calls, o.all());
+    let at = |c: &Vec<String>| c.iter().position(|a| a == "my registry/gcc:13").map(|i| c[i + 1..].to_vec()).unwrap_or_default();
+    assert_eq!(at(&calls[0]), ["gcc", "/work/block.c", "-o", "/work/block_bin", "-Wall"], "{:?}", calls[0]);
+    assert_eq!(at(&calls[1]), ["/work/block_bin"], "{:?}", calls[1]);
+    // podman gets no --user (rootless podman maps the container root to the caller)
+    assert!(!calls[0].iter().any(|a| a == "--user"), "{:?}", calls[0]);
+    assert!(calls[0].windows(2).any(|w| w[0] == "-e" && w[1] == "FAKE_ENGINE_LOG"), "{:?}", calls[0]);
+}
+
+#[test]
+fn docker_sandbox_timeout_removes_the_container() {
+    let Some(engine) = fake_engine() else { return };
+    let e = engine.to_string_lossy().to_string();
+    let log = unique("engine_log");
+    let l = log.to_string_lossy().to_string();
+    let env = [("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", e.as_str()), ("KILLER_POLYGLOT_TIMEOUT", "2"), ("KILLER_POLYGLOT_ENV_PASS", "FAKE_ENGINE_LOG"), ("FAKE_ENGINE_LOG", l.as_str())];
+    let (o, took) = run_watch("try {\n    x = @python { print('FAKE_SLEEP') }\n} catch e {\n    println(str(e))\n}\n", &env, None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_TIMEOUT"), "{}", o.all());
+    assert!(took < std::time::Duration::from_secs(40), "took {:?}", took);
+    let calls: Vec<Vec<String>> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(|l| l.split('\u{1f}').map(str::to_string).collect()).collect();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(calls.len(), 2, "{:?}", calls);
+    let name = calls[0].iter().position(|a| a == "--name").map(|i| calls[0][i + 1].clone()).unwrap_or_default();
+    assert!(name.starts_with("killer_"), "{:?}", calls[0]);
+    assert_eq!(calls[1], vec!["rm".to_string(), "-f".to_string(), name], "the container is removed after the client is killed");
+}
+
+/// A real engine with the python image pulled, or `None` (with a `skip:` line).
+fn real_engine(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let exe = std::env::split_paths(&path).map(|d| d.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() })).find(|p| p.is_file())?;
+    let ok = Command::new(&exe).args(["image", "inspect", "python:3-slim"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        eprintln!("skip: {name} is installed but the python:3-slim image is not pulled (or the engine is not running)");
+        return None;
+    }
+    Some(exe.to_string_lossy().into_owned())
+}
+
+#[test]
+fn real_container_sandbox_has_no_network_and_a_read_only_root() {
+    let mut ran = false;
+    for name in ["docker", "podman"] {
+        let Some(exe) = real_engine(name) else { continue };
+        ran = true;
+        let src = "r = @python {\n    import os, socket\n    try:\n        socket.create_connection(('1.1.1.1', 53), timeout=3)\n        print('network: yes')\n    except OSError:\n        print('network: no')\n    try:\n        open('/etc/killer_probe', 'w')\n        print('root: writable')\n    except OSError:\n        print('root: read-only')\n    open('/work/out.txt', 'w').write('x')\n    print('cwd:', os.getcwd())\n}\nprintln(r)\n";
+        let var = format!("KILLER_POLYGLOT_{}", name.to_uppercase());
+        let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_SANDBOX", name), (var.as_str(), exe.as_str())], None, WATCH);
+        assert_eq!(o.stdout, "network: no\nroot: read-only\ncwd: /work", "{name}: {}", o.all());
+    }
+    if !ran {
+        eprintln!("skip: neither docker nor podman (with python:3-slim) is available here");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_sandbox_has_no_network_and_works_in_work() {
+    if !works("python") {
+        eprintln!("skip: the python runtime is not available here");
+        return;
+    }
+    let Some(bwrap) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("bwrap")).find(|p| p.is_file())) else {
+        eprintln!("skip: bwrap is not installed here");
+        return;
+    };
+    let b = bwrap.to_string_lossy().to_string();
+    if !Command::new(&bwrap).args(["--unshare-all", "--ro-bind", "/", "/", "true"]).status().map(|s| s.success()).unwrap_or(false) {
+        eprintln!("skip: bwrap cannot create namespaces here (unprivileged user namespaces disabled?)");
+        return;
+    }
+    // a file in the host's /tmp: the sandbox has its own /tmp
+    let marker = unique("bwrap_marker");
+    std::fs::write(&marker, b"x").unwrap();
+    let src = format!("r = @python {{\n    import os, socket\n    try:\n        socket.create_connection(('1.1.1.1', 53), timeout=3)\n        print('network: yes')\n    except OSError:\n        print('network: no')\n    print('cwd:', os.getcwd())\n    print('host tmp visible:', os.path.exists('{}'))\n}}\nprintln(r)\n", marker.display());
+    let (o, _) = run_watch(&src, &[("KILLER_POLYGLOT_SANDBOX", "bwrap"), ("KILLER_POLYGLOT_BWRAP", b.as_str())], None, WATCH);
+    let _ = std::fs::remove_file(&marker);
+    assert_eq!(o.stdout, "network: no\ncwd: /work\nhost tmp visible: False", "{}", o.all());
+}
+
+// --- Phase 2, item 3: persistent python worker -------------------------------------------------
+
+const WORKER_ON: (&str, &str) = ("KILLER_POLYGLOT_WORKER", "1");
+
+#[test]
+fn worker_runs_blocks_in_one_process_with_fresh_namespaces() {
+    need!("python");
+    let src = "a = @python {\n    import os\n    secret_var = 5\n    os.environ['KILLER_PGT_LEAK'] = '1'\n    os.chdir('..')\n    print(os.getpid())\n}\nb = @python {\n    import os\n    print(os.getpid(), 'secret_var' in globals(), 'KILLER_PGT_LEAK' in os.environ, os.path.basename(os.getcwd()).startswith('killer_nova_galaxy'))\n}\nprintln(a)\nprintln(b)\n";
+    let (o, _) = run_watch(src, &[WORKER_ON], None, WATCH);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", o.all());
+    // same interpreter; no variable, environment change or working directory carried over
+    assert_eq!(lines[1], format!("{} False False True", lines[0]), "{}", o.all());
+    // without the worker every block is a new process
+    let (o, _) = run_watch(src, &[], None, WATCH);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert!(lines.len() == 2 && !lines[1].starts_with(&format!("{} ", lines[0])), "{}", o.all());
+}
+
+#[test]
+fn worker_errors_values_and_child_output_match_normal_blocks() {
+    need!("python");
+    let src = "n = \"it's \\\"x\\\"\"\nprintln(@python(n) { print('got ' + n) })\ntry {\n    @python {\n        raise ValueError('boom')\n    }\n} catch e {\n    println(str(e))\n}\ntry {\n    @python {\n        import sys\n        sys.exit(3)\n    }\n} catch e {\n    println(str(e))\n}\ntry {\n    @python {\n        import os\n        os._exit(4)\n    }\n} catch e {\n    println(str(e))\n}\nprintln(@python {\n    import subprocess, sys\n    subprocess.run([sys.executable, '-c', 'print(42)'])\n    sys.stderr.write('to stderr')\n    print('still here')\n})\nr = polyglot_run(\"python\", \"import sys; sys.stderr.write('e'); print('o'); sys.exit(2)\")\nprintln(r[\"stdout\"] + \" \" + r[\"stderr\"] + \" \" + str(r[\"code\"]))\n";
+    for env in [&[WORKER_ON][..], &[][..]] {
+        let (o, _) = run_watch(src, env, None, WATCH);
+        let all = o.all();
+        assert!(o.stdout.starts_with("got it's \"x\""), "{env:?}: {all}");
+        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 1:\nTraceback (most recent call last):"), "{env:?}: {all}");
+        assert!(o.stdout.contains("block.py\", line 1, in <module>") && o.stdout.contains("ValueError: boom"), "{env:?}: {all}");
+        assert!(!o.stdout.contains("<string>"), "the worker's own frame is not in the traceback: {all}");
+        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 3"), "{env:?}: {all}");
+        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 4"), "{env:?}: {all}");
+        assert!(o.stdout.contains("42\nstill here"), "output of a child process is captured: {env:?}: {all}");
+        assert!(o.stdout.ends_with("o e 2"), "{env:?}: {all}");
+    }
+}
+
+#[test]
+fn worker_timeout_kills_it_and_the_next_block_gets_a_new_one() {
+    need!("python");
+    let src = "a = @python { import os; print(os.getpid()) }\ntry {\n    @python {\n        import time\n        time.sleep(60)\n    }\n} catch e {\n    println(str(e))\n}\nb = @python { import os; print(os.getpid()) }\nprintln(a == b)\n";
+    let (o, took) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_TIMEOUT", "2")], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_TIMEOUT: @python timed out after 2 s"), "{}", o.all());
+    assert!(o.stdout.ends_with("false"), "a new worker after the timeout: {}", o.all());
+    assert!(took < std::time::Duration::from_secs(40), "took {:?}", took);
+}
+
+#[test]
+fn worker_output_cap_env_scrub_and_audit() {
+    need!("python");
+    let src = "try {\n    x = @python { print('x' * 50000000) }\n} catch e {\n    println(str(e))\n}\nprintln(@python {\n    import os\n    print('SECRET_TEST_PG' in os.environ, 'KILLER_CWD' in os.environ)\n})\n";
+    let log = unique("audit").with_extension("jsonl");
+    let l = log.to_string_lossy().to_string();
+    let (o, _) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_MAX_OUTPUT", "1048576"), ("SECRET_TEST_PG", "leak"), ("KILLER_AUDIT_LOG", l.as_str())], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_OUTPUT_LIMIT"), "{}", &o.all()[..o.all().len().min(400)]);
+    assert!(o.stdout.ends_with("False True"), "{}", &o.all()[..o.all().len().min(400)]);
+    let lines: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(lines.len(), 2, "{:?}", lines);
+    assert!(lines[0].contains("POLYGLOT_E_OUTPUT_LIMIT") && lines[1].contains("\"outcome\":\"ok\""), "{:?}", lines);
+}
+
+#[test]
+fn worker_obeys_the_policy() {
+    let (o, _) = run_watch(TRY_PY, &[WORKER_ON, ("KILLER_POLYGLOT_ALLOW", "bash")], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED"), "{}", o.all());
+}
+
+#[test]
+fn worker_memory_and_cpu_limits() {
+    if cfg!(target_os = "macos") {
+        eprintln!("skip: macOS does not enforce address-space rlimits");
+        return;
+    }
+    if !contained_python() {
+        return;
+    }
+    let src = "try {\n    x = @python {\n        b = bytearray(2 * 1024 * 1024 * 1024)\n        print(len(b))\n    }\n} catch e {\n    println(str(e))\n}\ntry {\n    x = @python {\n        while True:\n            pass\n    }\n} catch e {\n    println(str(e))\n}\nprintln(@python { print('after') })\n";
+    let (o, took) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2"), ("KILLER_POLYGLOT_TIMEOUT", "90")], None, WATCH);
+    assert!(o.stdout.contains("POLYGLOT_E_LIMIT: @python exceeded its memory limit (256 MB)"), "{}", o.all());
+    assert!(o.stdout.contains("POLYGLOT_E_LIMIT: @python exceeded its CPU time limit (2 s)"), "{}", o.all());
+    assert!(o.stdout.ends_with("after"), "{}", o.all());
+    assert!(took < std::time::Duration::from_secs(60), "took {:?}", took);
+}
+
+/// 50 trivial python blocks; returns the wall time of the whole `killer run`.
+fn fifty_blocks(env: &[(&str, &str)]) -> std::time::Duration {
+    let mut src = String::new();
+    for i in 0..50 {
+        src.push_str(&format!("x{} = @python {{ print({}) }}\n", i, i));
+    }
+    src.push_str("println(x49)\n");
+    let (o, took) = run_watch(&src, env, None, WATCH);
+    assert_eq!(o.stdout, "49", "{}", o.all());
+    took
+}
+
+#[test]
+fn worker_makes_python_blocks_faster() {
+    need!("python");
+    // warm-up (file cache, the first interpreter start), then pairs in alternating order: this
+    // machine's speed changes during a run, so a fixed order would favour one side
+    fifty_blocks(&[]);
+    fifty_blocks(&[WORKER_ON]);
+    let mut pairs = Vec::new();
+    for round in 0..3 {
+        let (spawn, worker) = if round % 2 == 0 {
+            let s = fifty_blocks(&[]);
+            (s, fifty_blocks(&[WORKER_ON]))
+        } else {
+            let w = fifty_blocks(&[WORKER_ON]);
+            (fifty_blocks(&[]), w)
+        };
+        eprintln!("50 python blocks, pair {}: {:?} one process per block, {:?} worker", round + 1, spawn, worker);
+        pairs.push((spawn, worker));
+        if worker < spawn {
+            return;
+        }
+    }
+    panic!("the worker was not faster in any pair (one process per block, worker): {:?}", pairs);
+}
+
 // --- Item 13: docs name every polyglot variable the code reads ----------------------------------
 
 #[test]
@@ -801,11 +1212,11 @@ fn operations_doc_lists_every_polyglot_variable() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ops = std::fs::read_to_string(root.join("docs").join("OPERATIONS.md")).unwrap();
     let src = std::fs::read_to_string(root.join("src").join("polyglot.rs")).unwrap();
-    for name in ["KILLER_POLYGLOT_ALLOW", "KILLER_PROFILE", "KILLER_POLYGLOT_TIMEOUT", "KILLER_POLYGLOT_MAX_OUTPUT", "KILLER_POLYGLOT_ENV_PASS", "KILLER_POLYGLOT_AI", "KILLER_AUDIT_LOG", "KILLER_AUDIT_CODE"] {
+    for name in ["KILLER_POLYGLOT_ALLOW", "KILLER_PROFILE", "KILLER_POLYGLOT_TIMEOUT", "KILLER_POLYGLOT_MAX_OUTPUT", "KILLER_POLYGLOT_ENV_PASS", "KILLER_POLYGLOT_AI", "KILLER_AUDIT_LOG", "KILLER_AUDIT_CODE", "KILLER_POLYGLOT_MAX_MEMORY_MB", "KILLER_POLYGLOT_MAX_CPU_S", "KILLER_POLYGLOT_SANDBOX", "KILLER_POLYGLOT_WORKER"] {
         assert!(src.contains(&format!("\"{}\"", name)), "{name} is documented but not read in src/polyglot.rs");
         assert!(ops.contains(&format!("`{}`", name)), "{name} is read in src/polyglot.rs but not documented in OPERATIONS.md");
     }
-    assert!(ops.contains("KILLER_POLYGLOT_<LANG>"));
+    assert!(ops.contains("KILLER_POLYGLOT_<LANG>") && ops.contains("KILLER_POLYGLOT_IMAGE_<LANG>"));
 }
 
 // --- Review: the block pre-pass is linear in the file size ---------------------------------------

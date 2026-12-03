@@ -2432,7 +2432,11 @@ d = json_parse(@python { import json; print(json.dumps({"a": 1})) })
 * **Limits:** 60 s per run step (twice that for compile steps) and 8 MiB of output; then the process tree is killed
   (Unix: the process group; Windows: a Job Object plus the descendants found by parent process id, which also
   reaches children that outlived their parent). The error says the tree was killed only when that is proven;
-  otherwise it says the block's process was killed but child processes may still be running.
+  otherwise it says the block's process was killed but child processes may still be running. Memory is limited
+  to 1024 MB (`KILLER_POLYGLOT_MAX_MEMORY_MB`) and CPU time to the run timeout (`KILLER_POLYGLOT_MAX_CPU_S`); a
+  block over either fails with `POLYGLOT_E_LIMIT` naming the memory or the CPU limit. On Windows both hold the
+  whole process tree (Job Object); on Unix they are `setrlimit` limits of each process (Linux counts private
+  writable memory, `RLIMIT_DATA`).
 * **Windows Store aliases:** the `python3.exe` / `python.exe` app execution aliases in
   `%LOCALAPPDATA%\Microsoft\WindowsApps` (and anything else under a `WindowsApps` directory) start their children
   outside the Job Object, so a timeout cannot contain them. A regular interpreter anywhere on PATH is used before
@@ -2441,13 +2445,28 @@ d = json_parse(@python { import json; print(json.dumps({"a": 1})) })
   KILLER_POLYGLOT_PYTHON to a regular python.exe".
 * **Errors** are catchable with `try` / `catch` and start with a stable code: `POLYGLOT_E_UNKNOWN_LANG`,
   `POLYGLOT_E_RUNTIME_MISSING`, `POLYGLOT_E_POLICY_DENIED`, `POLYGLOT_E_TIMEOUT`, `POLYGLOT_E_OUTPUT_LIMIT`,
-  `POLYGLOT_E_SPAWN`, `POLYGLOT_E_EXIT` (with `exit code N` and the last 2 KiB of stderr).
+  `POLYGLOT_E_SPAWN`, `POLYGLOT_E_LIMIT` (memory or CPU limit), `POLYGLOT_E_EXIT` (with `exit code N` and the
+  last 2 KiB of stderr).
 * **Functions:** `polyglot_exec(lang, code)` (stdout or an error), `polyglot_run(lang, code)` (a dict with `stdout`,
   `stderr` and `code`; a non-zero exit is not an error), `polyglot_stream(lang, code)` (prints lines as they arrive),
   `polyglot_check(lang)`, `polyglot_list()`.
+* **Persistent worker:** with `KILLER_POLYGLOT_WORKER=1` every `@python` block of a Killer process runs in one
+  long-lived python process instead of a new interpreter per block (50 trivial blocks: about 0.75 s instead of
+  about 8.6 s on the Windows development machine). Each block runs in a fresh namespace, so its variables,
+  functions and classes are not visible in the next block, and `os.environ`, the working directory, `sys.path`,
+  `sys.argv` and `sys.stdout` / `sys.stderr` are reset. Shared between blocks: imported modules (and their
+  module-level state), the process id, threads or files a block leaves behind. Output, errors, exit codes
+  (`sys.exit(3)`, `os._exit(4)`), values passed in, the environment scrub, the policy, the audit log, the timeout,
+  the output cap and the memory and CPU limits behave as without the worker; a timeout, the output cap or the CPU
+  limit kills the worker and the next block starts a new one. On Unix a block could raise its own CPU soft limit
+  (the worker sets it per block from inside). Not used for `polyglot_stream`, other languages or a sandbox.
+* **Sandbox:** `KILLER_POLYGLOT_SANDBOX=docker|podman|bwrap` runs every block in a container (an image per
+  language, `KILLER_POLYGLOT_IMAGE_<LANG>`, no network, read-only root, the private directory at `/work`) or under
+  bubblewrap on Linux (no network, read-only system directories). The default, `none`, runs the block on the host.
+  The commands are in OPERATIONS.md.
 * **Permissions:** blocks need the process capability. `killer run` allows them and warns once per process;
-  `KILLER_PROFILE=strict` denies them unless `KILLER_POLYGLOT_ALLOW` lists the language. A block runs with your OS
-  account's full permissions: it is not a sandbox.
+  `KILLER_PROFILE=strict` denies them unless `KILLER_POLYGLOT_ALLOW` lists the language and a sandbox is set. With
+  `KILLER_POLYGLOT_SANDBOX=none` a block runs with your OS account's full permissions.
 
 ## Standard library
 

@@ -4,6 +4,27 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Polyglot blocks
+- Memory and CPU limits for `@lang { }` blocks, without new dependencies: `KILLER_POLYGLOT_MAX_MEMORY_MB` (default
+  1024) and `KILLER_POLYGLOT_MAX_CPU_S` (default: the run timeout), `0` = no limit. Windows sets them on the block's
+  Job Object (committed memory per process and per job, per-job user CPU time); Unix uses `setrlimit` before `exec`
+  (`RLIMIT_DATA` on Linux, `RLIMIT_AS` elsewhere, `RLIMIT_CPU`). A block over a limit fails with the new
+  `POLYGLOT_E_LIMIT`, which names the memory or the CPU limit. `killer doctor` prints both.
+- Sandbox backends: `KILLER_POLYGLOT_SANDBOX=none|docker|podman|bwrap` (default `none`). docker / podman run each
+  step in a container (`--network none --read-only --tmpfs /tmp --cap-drop ALL --pids-limit 256 --cpus 1 --memory`,
+  the private work directory at `/work`, `--pull never`) from `KILLER_POLYGLOT_IMAGE_<LANG>` or a default image
+  (`python:3-slim`, ...); bwrap (Linux) unshares every namespace and binds the system directories read-only. The
+  engine program is resolved by absolute path only (`KILLER_POLYGLOT_DOCKER`, ...); a missing one is
+  `POLYGLOT_E_RUNTIME_MISSING`; after a timeout the container is removed. Behaviour change: `KILLER_PROFILE=strict`
+  (or `prod`) now also requires a sandbox other than `none` (`POLYGLOT_E_POLICY_DENIED` otherwise), and an unknown
+  `KILLER_POLYGLOT_SANDBOX` value denies every block.
+- Persistent python worker: `KILLER_POLYGLOT_WORKER=1` runs every `@python` block of a process in one long-lived
+  interpreter (length-prefixed frames over stdin / stdout; the block's fds 1 and 2 go to files in its private
+  directory, so child-process output is captured). Each block gets a fresh namespace; environment, working
+  directory, `sys.path` and `sys.argv` are reset. Same scrub, policy, audit, timeout, output cap and limits; a
+  timeout kills and later restarts the worker. 50 trivial blocks: median 8.6 s without, 0.75 s with the worker
+  (about 170 ms vs 12 ms per block, debug build, Windows).
+
 ### Robustness
 - A Rust panic caused by a script no longer ends the process. The release profile unwinds (`panic = "unwind"`,
   was `"abort"`) and the VM boundaries catch the panic (`src/panic_guard.rs`): it becomes the runtime error
