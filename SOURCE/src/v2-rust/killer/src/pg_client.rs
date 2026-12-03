@@ -305,7 +305,8 @@ fn apply_dict(d: &SharedDict, cfg: &mut Config, connection: bool) -> Result<(), 
     Ok(())
 }
 
-fn percent_decode(s: &str) -> Result<String, String> {
+/// Percent-decode one URL part. Errors name the part (`what`) but never echo its text: it may be the password.
+fn percent_decode(s: &str, what: &str) -> Result<String, String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -314,7 +315,7 @@ fn percent_decode(s: &str) -> Result<String, String> {
             let hex = |c: u8| (c as char).to_digit(16);
             match (b.get(i + 1).and_then(|c| hex(*c)), b.get(i + 2).and_then(|c| hex(*c))) {
                 (Some(h), Some(l)) => out.push((h * 16 + l) as u8),
-                _ => return Err(format!("bad percent escape in '{}'", s)),
+                _ => return Err(format!("bad percent escape in the {} of the URL", what)),
             }
             i += 3;
         } else {
@@ -322,7 +323,7 @@ fn percent_decode(s: &str) -> Result<String, String> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| format!("percent-decoded '{}' is not UTF-8", s))
+    String::from_utf8(out).map_err(|_| format!("the percent-decoded {} of the URL is not UTF-8", what))
 }
 
 fn parse_url(url: &str, cfg: &mut Config) -> Result<(), String> {
@@ -345,10 +346,10 @@ fn parse_url(url: &str, cfg: &mut Config) -> Result<(), String> {
     if let Some(u) = userinfo {
         match u.split_once(':') {
             Some((name, pass)) => {
-                cfg.user = percent_decode(name)?;
-                cfg.password = percent_decode(pass)?;
+                cfg.user = percent_decode(name, "user name")?;
+                cfg.password = percent_decode(pass, "password")?;
             }
-            None => cfg.user = percent_decode(u)?,
+            None => cfg.user = percent_decode(u, "user name")?,
         }
     }
     let (host, port) = if let Some(after) = hostport.strip_prefix('[') {
@@ -362,21 +363,26 @@ fn parse_url(url: &str, cfg: &mut Config) -> Result<(), String> {
             None => (hostport.to_string(), None),
         }
     };
+    if host.contains(':') && !hostport.starts_with('[') {
+        // not echoed: without an '@' this may be `user:password`
+        return Err("bad host in the URL (put an IPv6 address in [brackets]; percent-encode ':' and '@' in the password)".to_string());
+    }
     if !host.is_empty() {
-        cfg.host = percent_decode(&host)?;
+        cfg.host = percent_decode(&host, "host")?;
     }
     if let Some(p) = port {
         match p.parse::<u16>() {
             Ok(n) if n > 0 => cfg.port = n,
-            _ => return Err(format!("bad port '{}'", p)),
+            // not echoed: in `postgres://user:secret/db` (no '@') the "port" is the password
+            _ => return Err("bad port in the URL (expected 1 to 65535)".to_string()),
         }
     }
     if !path.is_empty() {
-        cfg.database = percent_decode(path)?;
+        cfg.database = percent_decode(path, "database name")?;
     }
     for pair in query.unwrap_or("").split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let v = percent_decode(v)?;
+        let v = percent_decode(v, "query string")?;
         match k {
             "sslmode" => check_sslmode(&v)?,
             "application_name" => cfg.application_name = Some(v),
@@ -1197,6 +1203,34 @@ mod tests {
         assert_eq!((c.host.as_str(), c.port), ("db.example", 5432));
         assert!(parse_url("postgres://u@h:0/x", &mut base()).is_err());
         assert!(parse_url("postgres://u@[::1/x", &mut base()).is_err());
+    }
+
+    #[test]
+    fn url_errors_never_echo_the_password_or_user_info() {
+        let base = || Config {
+            host: "localhost".into(),
+            port: 5432,
+            user: String::new(),
+            password: String::new(),
+            database: String::new(),
+            application_name: None,
+            allow_md5: false,
+            allow_cleartext: false,
+            connect_timeout_ms: 10_000,
+            timeout_ms: 30_000,
+        };
+        for url in [
+            "postgres://alice:Sup3rS%ecret@127.0.0.1/db",
+            "postgres://alice:Sup3rS%zzecret@127.0.0.1/db",
+            "postgres://alice:Sup3rSecret/db",
+            "postgres://alice:Sup3rSecret:9/db",
+            "postgres://Sup3rS%ecret@127.0.0.1/db",
+            "postgres://alice:Sup3rSecret@[::1/db",
+        ] {
+            let e = parse_url(url, &mut base()).unwrap_err();
+            assert!(!e.contains("Sup3r") && !e.contains("ecret"), "{url}: {e}");
+            assert!(!e.contains("alice"), "{url}: {e}");
+        }
     }
 
     #[test]

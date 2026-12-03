@@ -796,6 +796,11 @@ fn bad_configuration_is_a_clear_error() {
         let e = call("pg_connect", &[s(cfg)]).unwrap_err();
         assert!(e.contains(want), "{cfg}: {e}");
     }
+    // errors about the URL never echo the password (or the user info it may hide in)
+    for cfg in ["postgres://alice:Hunter2%ec@127.0.0.1:20001/x", "postgres://alice:Hunter2/x", "postgres://alice:Hunter2:5/x"] {
+        let e = call("pg_connect", &[s(cfg)]).unwrap_err();
+        assert!(e.contains("pg_connect") && !e.contains("Hunter2"), "{cfg}: {e}");
+    }
     let e = call("pg_connect", &[dict(&[("host", s("127.0.0.1"))])]).unwrap_err();
     assert!(e.contains("user"), "{e}");
     let e = call("pg_query", &[Value::Number(424242.0), s("SELECT 1")]).unwrap_err();
