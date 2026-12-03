@@ -92,6 +92,23 @@ fn measured(code: &str, mb: Option<i64>) -> (Result<String, String>, i64) {
     (r, PEAK.with(|p| p.get()) / MB)
 }
 
+/// `measured` for statements: runs `code` with `exec` and returns the printed value of its variable `out`.
+fn measured_exec(code: &str, mb: Option<i64>) -> (Result<String, String>, i64) {
+    let mut args = vec![Value::Str(code.to_string()), Value::Null];
+    if let Some(mb) = mb {
+        args.push(opts(mb));
+    }
+    LIVE.with(|l| l.set(0));
+    PEAK.with(|p| p.set(0));
+    TRACK.with(|t| t.set(true));
+    let r = BuiltinFunctions::call("exec", &args).map_err(|e| format!("{e}")).and_then(|v| match v {
+        Value::Dict(d) => d.get("out").map(|v| format!("{v}")).ok_or_else(|| format!("no `out` in {d:?}")),
+        other => Err(format!("exec returned {other}")),
+    });
+    TRACK.with(|t| t.set(false));
+    (r, PEAK.with(|p| p.get()) / MB)
+}
+
 /// Run on a thread with a large stack, like the interpreter's own main thread.
 fn big<F: FnOnce() + Send + 'static>(f: F) {
     std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(f).unwrap().join().unwrap();
@@ -182,6 +199,51 @@ fn splitlines_list_and_regex_find_all_are_checked_while_building() {
 fn overlapping_chunks_are_checked_while_building() {
     // ~100k windows of ~1000 characters each from a 100 KB text: about 100 MB of output
     refused_up_front("len(chunk_text('a ' * 50000, 1000, 999))", 16, 1);
+}
+
+/// Doubling a list with `concat` / `.concat` / `+` must stop at the byte limit of joined lists (320 MB:
+/// 2^22 slots of 48 bytes is 192 MB, 2^23 would be 384 MB) without first building the over-limit list.
+/// Before the fix `concat` only refused past 2^26 elements: it built a 3 GB list (15 s in debug) first.
+#[test]
+fn doubling_a_list_stops_at_the_joined_list_limit() {
+    for step in ["a = concat(a, a)", "a = a.concat(a)", "a = a + a"] {
+        big(move || {
+            let code = format!(
+                "a = [1]\nerr = ''\ntry {{\n  for i in range(0, 60) {{ {step} }}\n}} catch e {{\n  err = str(e)\n}}\nout = str(len(a)) + ' ' + err"
+            );
+            let t = std::time::Instant::now();
+            let (r, peak) = measured_exec(&code, Some(2048));
+            eprintln!("{step}: {:?} in {:?}, peak {peak} MB", r, t.elapsed());
+            let r = r.unwrap_or_else(|e| panic!("{step}: {e}"));
+            assert!(r.contains("too large"), "{step}: {r}");
+            let len: usize = r.split(' ').next().unwrap().parse().unwrap();
+            assert!(len <= 1 << 22, "{step}: built a list of {len} elements before refusing: {r}");
+            assert!(peak < 700, "{step}: allocated {peak} MB before refusing");
+        });
+    }
+}
+
+#[test]
+fn concat_counts_the_copied_text_and_the_eval_cap() {
+    // 300k strings of 1 KB (about 314 MB with the slots): two copies are over the 320 MB limit
+    big(|| {
+        let (r, peak) = measured_exec("a = ['x' * 1000] * 300000\nout = len(concat(a, a))", Some(2048));
+        assert!(matches!(&r, Err(m) if m.contains("too large")), "{r:?}");
+        assert!(peak < 450, "allocated {peak} MB before refusing");
+    });
+    // two lists of a million numbers are 96 MB; joining them (96 MB more) is over a 150 MB cap
+    refused_up_front("len(concat(range(1000000), range(1000000)))", 150, 96);
+    refused_up_front("len(range(1000000).concat(range(1000000)))", 150, 96);
+}
+
+#[test]
+fn concat_of_millions_of_numbers_still_works() {
+    big(|| {
+        let (r, _) = measured_exec("a = range(3000000)\nb = concat(a, a)\nout = str(len(b)) + ' ' + str(b[5999999])", Some(2048));
+        assert_eq!(r.as_deref(), Ok("6000000 2999999"));
+        let (r, _) = measured_exec("a = range(3000000)\nout = str(len(a + a)) + ' ' + str(len(a.concat(range(3500000))))", Some(2048));
+        assert_eq!(r.as_deref(), Ok("6000000 6500000"));
+    });
 }
 
 #[test]

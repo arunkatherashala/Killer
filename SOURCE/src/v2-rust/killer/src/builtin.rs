@@ -1977,12 +1977,7 @@ impl BuiltinFunctions {
         }
         match (&args[0], &args[1]) {
             (Value::Array(arr1), Value::Array(arr2)) => {
-                if arr1.len().saturating_add(arr2.len()) > (1usize << 26) {
-                    return Err(VmError::runtime_error("concat(): result would exceed 67108864 elements".to_string()));
-                }
-                let mut v = arr1.to_vec();
-                v.extend(arr2.to_vec());
-                Ok(Value::from(v))
+                Ok(Value::from(crate::size_caps::concat_lists("concat()", arr1, arr2)?))
             }
             _ => Err(VmError::runtime_error(
                 "concat() expects two arrays".to_string(),

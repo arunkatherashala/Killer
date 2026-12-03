@@ -315,9 +315,7 @@ impl ObjectManager {
                         "concat() expects array argument".to_string(),
                     )),
                 };
-                let mut out = arr.to_vec();
-                out.extend(rhs.to_vec());
-                Ok(Value::from(out))
+                Ok(Value::from(crate::size_caps::concat_slices("concat()", arr, &rhs.borrow())?))
             }
             "indexOf" => {
                 if args.len() != 1 {
