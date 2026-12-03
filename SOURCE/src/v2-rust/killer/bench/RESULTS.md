@@ -375,3 +375,29 @@ name (they show as unnamed slots after the parameters; the names still resolve i
 not slot-bound, and `eval`/`debug` in a body disables the optimisation anyway); the text scan is conservative but textual:
 a future statement form that writes a variable without matching one of the patterns would be a miscompile (the
 `KILLER_NO_RO_CAPTURES` switch exists to bisect such a report).
+
+## Round 8 (branch wt-str2: shared strings, `KStr`)
+
+Release `killer_super`, old = 87b3ec0, new = this branch. Wall and CPU seconds (kernel+user, GetProcessTimes), median of 9
+runs alternating old/new after a warm-up (this machine runs the first heavy run of a process about 2x faster than later
+ones, so absolute numbers move between sets; compare within a row). Includes process start-up.
+
+| Benchmark | old wall | new wall | old CPU | new CPU | Change (wall) |
+|-----------|---------:|---------:|--------:|--------:|--------------:|
+| str_index_long (212,992 ASCII chars, `s[i]` + `len(s)` per step) | 1.596 | 0.206 | 1.312 | 0.078 | -87% |
+| str_index | 0.372 | 0.240 | 0.125 | 0.094 | -35% |
+| str_index_unicode | 0.373 | 0.318 | 0.156 | 0.109 | -15% |
+| split_join | 0.328 | 0.304 | 0.234 | 0.234 | noise |
+| word_freq | 0.627 | 0.586 | 0.469 | 0.422 | -7% (noise level) |
+| dict_ops | 0.831 | 0.785 | 0.609 | 0.625 | noise |
+| json_bench | 0.256 | 0.264 | 0.203 | 0.203 | noise |
+| sorted_key | 0.377 | 0.370 | 0.234 | 0.234 | noise |
+| nested_data | 0.668 | 0.764 | 0.500 | 0.516 | noise (15-run re-check: 0.720 -> 0.675) |
+| str_concat | 0.217 | 0.231 | 0.094 | 0.109 | noise (15-run re-check: 0.148 -> 0.137) |
+| fib(32) | 0.202 | 0.189 | 0.094 | 0.078 | unchanged (JIT untouched) |
+| 5M-iteration while loop | 0.863 | 0.836 | 0.641 | 0.656 | unchanged |
+
+What changed: `Value::Str(KStr)`. A first version (every string in an `Arc<{String, chars}>`) made string creation two
+allocations and cost split_join +35% CPU (0.266 -> 0.359); storing strings of up to 22 bytes inline in the handle removed
+that. `len(s)` reads the cached count, `s[i]` on an ASCII string is a byte read, `s[a:b]` slices bytes; the remaining
+O(n) case is indexing a non-ASCII string (block-skipping scan, as before).
