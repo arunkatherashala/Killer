@@ -21,7 +21,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin};
+#[cfg(not(feature = "tls-rustls"))]
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,6 +40,25 @@ enum Sock {
 enum Conn {
     Tcp(TcpStream),
     Tls(Box<TlsPipe>),
+    /// with `--features tls-rustls`: TLS in-process (`net_rustls.rs`) instead of an `openssl` child
+    #[cfg(feature = "tls-rustls")]
+    Rustls(Box<RustlsConn>),
+}
+
+#[cfg(feature = "tls-rustls")]
+struct RustlsConn {
+    r: crate::net_rustls::ReadHalf,
+    w: crate::net_rustls::WriteHalf,
+    addr: String,
+    /// server side: on close, give the client a moment to read the rest and close first (like the helper's `graceful`)
+    server: bool,
+}
+
+#[cfg(feature = "tls-rustls")]
+impl Drop for RustlsConn {
+    fn drop(&mut self) {
+        self.w.close(if self.server { Some(Duration::from_secs(2)) } else { None });
+    }
 }
 
 struct TlsPipe {
@@ -72,33 +93,54 @@ impl Conn {
                 t.timeout = d;
                 Ok(())
             }
+            #[cfg(feature = "tls-rustls")]
+            Conn::Rustls(t) => {
+                t.r.set_timeout(d);
+                Ok(())
+            }
         }
     }
     fn local(&self) -> std::io::Result<String> {
         match self {
             Conn::Tcp(s) => s.local_addr().map(|a| a.to_string()),
             Conn::Tls(_) => Ok("(tls)".to_string()),
+            #[cfg(feature = "tls-rustls")]
+            Conn::Rustls(_) => Ok("(tls)".to_string()),
         }
     }
     fn peer(&self) -> std::io::Result<String> {
         match self {
             Conn::Tcp(s) => s.peer_addr().map(|a| a.to_string()),
             Conn::Tls(t) => Ok(t.addr.clone()),
+            #[cfg(feature = "tls-rustls")]
+            Conn::Rustls(t) => Ok(t.addr.clone()),
         }
     }
     /// What `openssl` said (certificate or network errors), for messages after a TLS connection closed early.
     fn tls_hint(&self) -> String {
+        let e = self.tls_errors();
         match self {
-            Conn::Tls(t) => {
-                let e = t.errors.lock().map(|g| g.trim().to_string()).unwrap_or_default();
+            Conn::Tcp(_) => String::new(),
+            _ => {
                 if e.is_empty() {
                     String::new()
                 } else {
                     format!(" (TLS: {})", e.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("; "))
                 }
             }
+        }
+    }
+    /// Everything the TLS side reported so far (empty for plain TCP).
+    fn tls_errors(&self) -> String {
+        match self {
+            Conn::Tls(t) => t.errors.lock().map(|g| g.trim().to_string()).unwrap_or_default(),
+            #[cfg(feature = "tls-rustls")]
+            Conn::Rustls(t) => t.w.errors(),
             Conn::Tcp(_) => String::new(),
         }
+    }
+    fn is_tls(&self) -> bool {
+        !matches!(self, Conn::Tcp(_))
     }
 }
 
@@ -123,6 +165,8 @@ impl Read for Conn {
                 t.pending.drain(..n);
                 Ok(n)
             }
+            #[cfg(feature = "tls-rustls")]
+            Conn::Rustls(t) => t.r.read(buf),
         }
     }
 }
@@ -135,12 +179,16 @@ impl Write for Conn {
                 Some(w) => w.write(buf),
                 None => Err(std::io::Error::new(ErrorKind::BrokenPipe, "the TLS connection is closed")),
             },
+            #[cfg(feature = "tls-rustls")]
+            Conn::Rustls(t) => t.w.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             Conn::Tcp(s) => s.flush(),
             Conn::Tls(t) => t.stdin.as_mut().map_or(Ok(()), |w| w.flush()),
+            #[cfg(feature = "tls-rustls")]
+            Conn::Rustls(t) => t.w.flush(),
         }
     }
 }
@@ -155,10 +203,28 @@ fn tls_connect(addr: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmE
     if host.starts_with('-') || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return err(format!("{}(): bad host name", who));
     }
+    #[cfg(feature = "tls-rustls")]
+    {
+        if let Some(f) = ca_file {
+            if !std::path::Path::new(f).is_file() {
+                return err(format!("{}(): the ca_file '{}' does not exist", who, f));
+            }
+        }
+        let _ = port;
+        let sock = connect(addr, 10_000, who)?;
+        let (r, w) = crate::net_rustls::client(sock, &host, ca_file, who)?;
+        Ok(Conn::Rustls(Box::new(RustlsConn { r, w, addr: addr.to_string(), server: false })))
+    }
+    #[cfg(not(feature = "tls-rustls"))]
+    tls_connect_openssl(addr, &host, &port, ca_file, who)
+}
+
+#[cfg(not(feature = "tls-rustls"))]
+fn tls_connect_openssl(addr: &str, host: &str, port: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmError> {
     let openssl = crate::tool_path::openssl().map_err(|e| VmError::runtime_error(format!("{}(): TLS needs the `openssl` command-line tool: {}", who, e)))?;
     let mut cmd = Command::new(openssl);
     cmd.arg("s_client").arg("-quiet").arg("-connect").arg(format!("{}:{}", host, port)).arg("-servername").arg(&host);
-    cmd.arg("-verify_return_error").arg("-verify_hostname").arg(&host);
+    cmd.arg("-verify_return_error").arg("-verify_hostname").arg(host);
     if let Some(f) = ca_file {
         if !std::path::Path::new(f).is_file() {
             return err(format!("{}(): the ca_file '{}' does not exist", who, f));
@@ -177,6 +243,7 @@ fn tls_connect(addr: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmE
 }
 
 /// Wrap a TLS child process (plain text read from its stdout on a helper thread, stderr collected) as a connection.
+#[cfg_attr(feature = "tls-rustls", allow(dead_code))]
 fn pipe_conn(child: Child, stdin: Option<ChildStdin>, mut out: impl Read + Send + 'static, mut errp: impl Read + Send + 'static, addr: String, graceful: bool) -> Conn {
     let (tx, rx) = channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -211,8 +278,16 @@ fn wrap_accepted(id: u64, raw: TcpStream, who: &str) -> Result<Conn, VmError> {
         None => Ok(Conn::Tcp(raw)),
         Some((cert, key)) => {
             let peer = raw.peer_addr().map(|a| a.to_string()).unwrap_or_default();
-            let t = crate::net_tls_server::terminate(raw, &cert, &key, who)?;
-            Ok(pipe_conn(t.child, Some(t.stdin), t.stdout, t.stderr, peer, true))
+            #[cfg(feature = "tls-rustls")]
+            {
+                let (r, w) = crate::net_rustls::server(raw, &cert, &key, who)?;
+                Ok(Conn::Rustls(Box::new(RustlsConn { r, w, addr: peer, server: true })))
+            }
+            #[cfg(not(feature = "tls-rustls"))]
+            {
+                let t = crate::net_tls_server::terminate(raw, &cert, &key, who)?;
+                Ok(pipe_conn(t.child, Some(t.stdin), t.stdout, t.stderr, peer, true))
+            }
         }
     }
 }
@@ -461,10 +536,7 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
         "tls_error" => {
             let id = handle(args, name)?;
             with_sock(id, name, |s| match s {
-                Sock::Tcp { stream, .. } | Sock::Ws { stream, .. } => match stream {
-                    Conn::Tls(t) => Ok(Value::Str(t.errors.lock().map(|g| g.trim().to_string()).unwrap_or_default())),
-                    Conn::Tcp(_) => Ok(Value::Str(String::new())),
-                },
+                Sock::Tcp { stream, .. } | Sock::Ws { stream, .. } => Ok(Value::Str(stream.tls_errors())),
                 _ => err("tls_error(): not a TCP or WebSocket connection"),
             })
         }
@@ -530,7 +602,7 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
             TLS_CFG.with(|c| c.borrow_mut().remove(&id));
             if let Some(Sock::Ws { mut stream, mut buf, client, closed: false }) = removed {
                 let _ = stream.write_all(&frame(8, &[], client));
-                if matches!(stream, Conn::Tls(_)) {
+                if stream.is_tls() {
                     // finish the closing handshake so the TLS child has sent the close frame before it is stopped
                     let mut done = false;
                     let _ = ws_read(&mut stream, &mut buf, client, &mut done, 1500);

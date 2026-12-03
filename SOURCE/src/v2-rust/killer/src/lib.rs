@@ -281,6 +281,8 @@ pub mod jwt;                  // jwt_sign / jwt_verify (HS256/384/512)
 pub mod eval_builtins;         // eval(code, vars) / exec(code, vars)
 pub mod net_sock;              // real TCP / UDP / WebSocket sockets
 pub mod net_tls_server;       // TLS listener side (openssl s_server per connection)
+#[cfg(feature = "tls-rustls")]
+pub mod net_rustls;           // TLS through rustls instead of the openssl helpers (`--features tls-rustls`)
 pub mod tool_path;               // absolute-path lookup of openssl / curl / powershell (no cwd, no relative PATH)
 pub mod lang_builtins;         // everyday builtins: ord/chr, padding, logs, stats, base64, sets
 pub mod text_util;             // UTF-8 safe truncation helpers
