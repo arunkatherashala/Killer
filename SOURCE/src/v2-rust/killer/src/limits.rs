@@ -12,6 +12,40 @@ use crate::error::VmError;
 pub const MAX_NESTING: usize = 200;
 /// Most binary operators in one operand sequence (between commas / brackets / statement ends).
 pub const MAX_OPERATORS: usize = 1000;
+/// Deepest recursion of the expression compiler. [`MAX_NESTING`] bounds brackets, but prefix words
+/// (`not not ... x`, `await await ...`), chained conditionals (`a if c else b if d else ...`) and
+/// lambdas whose bodies hold more lambdas (`|a| x = |a| x = ...`) recurse without any bracket; with
+/// no bound they overflowed the native stack. 200 nested brackets inside an operator use about 400
+/// levels, so real code stays far below this; at roughly 50 KB per level (debug build) the limit fits
+/// the 128 MB stack of `spawn` threads, where `eval` compiles too.
+pub const MAX_EXPR_DEPTH: usize = 1000;
+
+thread_local! {
+    static EXPR_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One level of expression-compiler recursion; the level is given back on drop (also on `?` and unwinding).
+#[derive(Debug)]
+pub struct ExprDepth(());
+
+impl ExprDepth {
+    pub fn enter(line: usize) -> Result<ExprDepth, VmError> {
+        let d = EXPR_DEPTH.with(|c| c.get());
+        if d >= MAX_EXPR_DEPTH {
+            return Err(VmError::parse_error_simple(format!(
+                "Line {line}: expression is nested too deeply (more than {MAX_EXPR_DEPTH} levels of operators, conditionals or lambdas)"
+            )));
+        }
+        EXPR_DEPTH.with(|c| c.set(d + 1));
+        Ok(ExprDepth(()))
+    }
+}
+
+impl Drop for ExprDepth {
+    fn drop(&mut self) {
+        EXPR_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
 
 fn too_long(line: usize) -> VmError {
     VmError::parse_error_simple(format!(
@@ -22,7 +56,8 @@ fn too_long(line: usize) -> VmError {
 /// Check `source` against the structural limits. Strings and comments are ignored.
 ///
 /// Operators counted per expression: arithmetic, bitwise, comparison (`<`, `>`, `==`, `!=`),
-/// `&&` / `||` / `and` / `or`, `??` and `?`. The compiler splits chains of them by rescanning the
+/// `&&` / `||` / `and` / `or`, `??`, `?` and the `else` of inline conditionals. Runs of the prefix
+/// words `not` / `await` are limited like runs of `!` / `~`. The compiler splits chains of them by rescanning the
 /// rest of the text, so an unbounded `a and b and c ...` chain was quadratic (8000 terms: 25 s).
 /// The count restarts at every statement: at `;`, `,`, and at a line end that does not continue
 /// the expression (inside `{ }` blocks too, so a long function body is not one expression).
@@ -36,9 +71,12 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
     let mut line = 1usize;
     let mut prev: u8 = b'\n'; // previous non-space byte
     let mut prefix_run = 0usize; // length of the current run of `!` / `~`
+    // length of the current run of the prefix words `not` / `await` (`not not not x`): each one is
+    // a level of compiler recursion without a bracket
+    let mut word_run = 0usize;
     // a line ended: restart the count unless the next token continues the expression
     let mut pending_reset = false;
-    let (mut wbuf, mut wlen) = ([0u8; 3], 0usize);
+    let (mut wbuf, mut wlen) = ([0u8; 5], 0usize);
     let mut at = 0usize;
     while at < masked.len() {
         let c = masked[at];
@@ -53,12 +91,26 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
         at += 1;
         // `and` / `or` as whole words
         if c.is_ascii_alphanumeric() || c == b'_' {
-            if wlen < 3 {
+            if wlen < 5 {
                 wbuf[wlen] = c;
             }
             wlen += 1;
         } else {
-            if (wlen == 3 && wbuf == *b"and") || (wlen == 2 && wbuf[..2] == *b"or") {
+            if wlen > 0 {
+                if (wlen == 3 && wbuf[..3] == *b"not") || (wlen == 5 && wbuf == *b"await") {
+                    word_run += 1;
+                    if word_run > MAX_NESTING {
+                        return Err(VmError::parse_error_simple(format!(
+                            "Line {line}: too many `not` / `await` in a row (limit {MAX_NESTING})"
+                        )));
+                    }
+                } else {
+                    word_run = 0;
+                }
+            }
+            // `else` of an inline conditional (`a if c else b if d else ...`) chains like an operator;
+            // after a block's `}` (statement `if` / `else`) the count has just restarted
+            if (wlen == 3 && wbuf[..3] == *b"and") || (wlen == 2 && wbuf[..2] == *b"or") || (wlen == 4 && wbuf[..4] == *b"else") {
                 if let Some(last) = counts.last_mut() {
                     *last += 1;
                     if *last > MAX_OPERATORS {
@@ -82,6 +134,9 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
         }
         if matches!(c, b' ' | b'\t' | b'\r') {
             continue;
+        }
+        if !(c.is_ascii_alphanumeric() || c == b'_') {
+            word_run = 0;
         }
         if pending_reset {
             pending_reset = false;
@@ -216,6 +271,35 @@ y = a.b(c)[0].d
         let e = check_source(&src).unwrap_err().to_string();
         assert!(e.contains("nesting is too deep"), "{e}");
         assert!(check_source(&format!("x = {}1{}\n", "(".repeat(150), ")".repeat(150))).is_ok());
+    }
+
+    #[test]
+    fn prefix_word_runs_and_conditional_chains_are_refused() {
+        // fuzz_smoke: `not not ... x` / `await await ...` recursed once per word with no bracket
+        for w in ["not ", "await "] {
+            let e = check_source(&format!("x = {}1\n", w.repeat(5000))).unwrap_err().to_string();
+            assert!(e.contains("in a row"), "{w}: {e}");
+            assert!(check_source(&format!("x = {}1\n", w.repeat(150))).is_ok(), "{w}");
+            // separated by other tokens they are no run
+            assert!(check_source(&format!("x = {}1\n", format!("{w}a and ").repeat(400))).is_ok(), "{w}");
+        }
+        assert!(check_source("nothing = not notable\nawaited = await f()\n").is_ok());
+        let e = check_source(&format!("x = {}1\n", "1 if c else ".repeat(3000))).unwrap_err().to_string();
+        assert!(e.contains("expression is too long"), "{e}");
+        // a statement `if` / `else if` chain is not one expression
+        let chain: String = (0..3000).map(|i| format!("if a == {i} {{\n  x = 1\n}} else ")).collect();
+        assert!(check_source(&format!("fn f(a) {{\n{chain}{{\n  x = 2\n}}\n}}\n")).is_ok());
+    }
+
+    #[test]
+    fn expression_depth_is_bounded_and_given_back() {
+        let mut held = Vec::new();
+        for _ in 0..MAX_EXPR_DEPTH {
+            held.push(ExprDepth::enter(1).unwrap());
+        }
+        assert!(ExprDepth::enter(7).unwrap_err().to_string().contains("Line 7: expression is nested too deeply"));
+        held.clear();
+        assert!(ExprDepth::enter(1).is_ok());
     }
 
     #[test]

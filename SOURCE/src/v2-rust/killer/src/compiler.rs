@@ -4356,6 +4356,7 @@ fn compile_expr_str(
     state: &mut CompilerState,
     context: &CompileContext,
 ) -> Result<(), VmError> {
+    let _depth = crate::limits::ExprDepth::enter(line_no)?;
     let expr = expr.trim();
 
     // One complete `"..."` literal: none of the operator splits below can apply (they only look outside
@@ -8576,7 +8577,6 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
     while line_index < source_lines.len() {
         let line_no = line_index + 1;
         let mut text = source_lines[line_index].trim().to_string();
-        let first_line = line_index;
         line_index += 1;
         if text.is_empty() || text.starts_with('#') || text.starts_with("//") {
             continue;
@@ -8668,7 +8668,12 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
                     }
                     // a dictionary literal spread over several lines
                     if brace_opens_literal(&current) {
-                        if let Some((joined, last)) = join_multiline_literal(&source_lines, first_line, &text, i) {
+                        // `text` already holds the source lines up to `line_index - 1` (a literal
+                        // joined before): continue from there. Joining again from the statement's
+                        // first line re-appended those lines, whose `}` closed the new `{` every
+                        // time, so the text grew without end (fuzz_smoke: `d = {"a": 1, "{""bad"`
+                        // then `} x [{"c":`).
+                        if let Some((joined, last)) = join_multiline_literal(&source_lines, line_index - 1, &text, i) {
                             text = joined;
                             next_quote = None;
                             line_index = last + 1;

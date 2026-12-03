@@ -112,8 +112,10 @@ pub fn parse_csv(args: &[Value]) -> Result<Value, VmError> {
         Some(h) => h,
         None => return Ok(Value::from(Vec::<Value>::new())),
     };
-    for (i, h) in headers.iter().enumerate() {
-        if headers[..i].contains(h) {
+    // a set, not `headers[..i].contains(h)`: that was quadratic (20,000 columns took seconds)
+    let mut seen = std::collections::HashSet::with_capacity(headers.len());
+    for h in &headers {
+        if !seen.insert(h.as_str()) {
             return err(format!("parse_csv(): duplicate header name '{}'", h));
         }
     }
@@ -195,11 +197,13 @@ pub fn to_csv(args: &[Value]) -> Result<Value, VmError> {
         return Ok(Value::Str(out));
     }
     let mut headers: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for r in &rows {
         match r {
             Value::Dict(d) => {
                 for (k, _) in d.iter() {
-                    if !headers.contains(&k) {
+                    if !seen.contains(&k) {
+                        seen.insert(k.clone());
                         headers.push(k);
                     }
                 }

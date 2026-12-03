@@ -49,7 +49,7 @@ src/llm.rs 1
 src/log_builtins.rs 1
 src/mcp_minjson.rs 1
 src/ml_module.rs 11
-src/net_sock.rs 5
+src/net_sock.rs 4
 src/net_tls_server.rs 3
 src/nova.rs 5
 src/nova_trit_codec.rs 2
@@ -75,4 +75,4 @@ src/version.rs 2
 src/vm.rs 10
 src/vm_profile.rs 1
 src/wasm_compile.rs 7
-TOTAL 235
+TOTAL 234

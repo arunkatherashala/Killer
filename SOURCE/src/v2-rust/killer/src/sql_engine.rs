@@ -1924,6 +1924,11 @@ fn save(db: &Db) -> Result<(), VmError> {
     std::fs::rename(&tmp, path).map_err(|e| VmError::runtime_error(format!("sql: cannot write {}: {}", path, e)))
 }
 
+/// Parse a saved database file, returning the number of tables (for the fuzz targets).
+pub(crate) fn load_table_count(text: &str) -> Result<usize, VmError> {
+    load(text).map(|t| t.len())
+}
+
 fn load(text: &str) -> Result<Vec<(String, Table)>, VmError> {
     let mut lines = text.lines();
     if lines.next().map(|l| l.trim()) != Some("KILLERSQL 1") {

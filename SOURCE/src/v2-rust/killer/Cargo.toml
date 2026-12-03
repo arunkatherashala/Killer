@@ -35,6 +35,7 @@ exclude = [
     "cargo_test_result.log",
     "module_names_in_order.json",
     "speed_test.rs",
+    "fuzz/",
 ]
 
 [lib]
