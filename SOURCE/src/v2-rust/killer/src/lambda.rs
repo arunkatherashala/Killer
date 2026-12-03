@@ -58,6 +58,8 @@ struct Found {
     params: String,
     /// Function body text (statements), already wrapped for `fn name(params) { ... }`.
     body: String,
+    /// Byte offset in the source where the body text starts (for the line map).
+    body_at: usize,
 }
 
 /// The lambda whose start is furthest right (so nested ones are handled innermost-first).
@@ -79,6 +81,7 @@ fn find_last(src: &str, m: &[u8]) -> Option<Found> {
                                 end: end_brace + 1,
                                 params: src[p + 1..close].to_string(),
                                 body: src[b + 1..end_brace].to_string(),
+                                body_at: b + 1,
                             });
                         }
                     }
@@ -172,12 +175,13 @@ fn arrow_at(src: &str, m: &[u8], arrow: usize) -> Option<Found> {
     }
     // a block body `=> { ... }` is used as is
     let body = src[body_start..body_end].trim();
-    let body_text = if body.starts_with('{') && body.ends_with('}') && matching(m, body_start) == Some(body_end - 1) {
-        src[body_start + 1..body_end - 1].to_string()
+    let block = body.starts_with('{') && body.ends_with('}') && matching(m, body_start) == Some(body_end - 1);
+    let (body_text, body_at) = if block {
+        (src[body_start + 1..body_end - 1].to_string(), body_start + 1)
     } else {
-        format!("return {}", body)
+        (format!("return {}", body), body_start)
     };
-    Some(Found { start, end: body_end, params, body: body_text })
+    Some(Found { start, end: body_end, params, body: body_text, body_at })
 }
 
 /// Lift every lambda in `src`. Returns the source unchanged when there are none.
@@ -305,18 +309,16 @@ fn lift_segment(segment: &str, mut map: Vec<usize>, counter: &mut usize) -> (Str
         // from, closing brace -> last line of the lambda; the statement line keeps its origin
         let start_line = text[..found.start].bytes().filter(|&b| b == b'\n').count();
         let end_line = start_line + text[found.start..found.end].bytes().filter(|&b| b == b'\n').count();
-        let region: Vec<&str> = text[line_start..found.end].split('\n').collect();
+        // body line k sits on line `first_body + k` of the text (the leading line breaks trimmed
+        // off the body are counted back in); searching for the line's text instead matched short
+        // lines such as `return w` to the line above, so a breakpoint on them never hit
+        let trimmed = found.body.len() - found.body.trim_start_matches(|c| c == '\n' || c == '\r').len();
+        let first_body = start_line
+            + text[found.start..found.body_at].bytes().filter(|&b| b == b'\n').count()
+            + found.body[..trimmed].bytes().filter(|&b| b == b'\n').count();
         let mut def_map = vec![map[start_line.min(map.len() - 1)]];
-        let mut cursor = 0usize;
-        for bl in body.split('\n') {
-            let t = bl.trim();
-            let t = t.strip_prefix("return ").unwrap_or(t);
-            if t.len() >= 2 {
-                if let Some(off) = region[cursor..].iter().position(|r| r.contains(t)) {
-                    cursor += off;
-                }
-            }
-            def_map.push(map[(start_line + cursor).min(map.len() - 1)]);
+        for k in 0..body.split('\n').count() {
+            def_map.push(map[(first_body + k).min(end_line).min(map.len() - 1)]);
         }
         def_map.push(map[end_line.min(map.len() - 1)]);
         let mut next_map: Vec<usize> = Vec::with_capacity(map.len() + def_map.len());
@@ -357,6 +359,21 @@ fn contains_anonymous_fn(src: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_body_lines_keep_their_own_line() {
+        // `return w` used to be matched by its text and mapped to the line above (`w = v * v`)
+        let (out, map) = lift_mapped("x = 1\nout = map(xs, fn(v) {\n  w = v * v\n  return w\n})\n");
+        assert_eq!(out, "x = 1\nfn __lambda_0(v) {\n  w = v * v\n  return w\n}\nout = map(xs, __lambda_0)\n");
+        assert_eq!(&map[..6], &[0, 1, 2, 3, 4, 1]);
+        // a body that starts after blank lines, and nested lambdas
+        let (_, map) = lift_mapped("f = fn(a) {\n\n  b = a\n  return b\n}\n");
+        assert_eq!(&map[..5], &[0, 2, 3, 4, 0]);
+        let (out, map) = lift_mapped("f = fn(a) {\n  g = fn(b) {\n    return b\n  }\n  return g\n}\n");
+        let lines: Vec<&str> = out.lines().collect();
+        let at = |t: &str| map[lines.iter().position(|l| l.trim() == t).unwrap()];
+        assert_eq!((at("return b"), at("return g")), (2, 4), "{out}");
+    }
 
     #[test]
     fn line_map_follows_lifted_lambdas() {

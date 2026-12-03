@@ -34,6 +34,8 @@ pub struct DebugSession {
     breakpoints: BTreeSet<u32>,
     mode: Mode,
     last: Option<(String, u32, usize)>,
+    /// `frames[d]`: the line last seen at call depth `d` (for a caller: the line of its pending call)
+    frames: Vec<(String, u32)>,
     sources: HashMap<String, Vec<String>>,
     input: Box<dyn BufRead>,
     script: String,
@@ -41,7 +43,7 @@ pub struct DebugSession {
 
 impl DebugSession {
     pub fn new(breakpoints: Vec<u32>, input: Box<dyn BufRead>, script: String) -> Self {
-        DebugSession { breakpoints: breakpoints.into_iter().collect(), mode: Mode::Step, last: None, sources: HashMap::new(), input, script }
+        DebugSession { breakpoints: breakpoints.into_iter().collect(), mode: Mode::Step, last: None, frames: Vec::new(), sources: HashMap::new(), input, script }
     }
 
     fn line_text(&mut self, file: &str, line: u32) -> String {
@@ -84,21 +86,33 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
         return Ok(()); // embedded libraries (<std>/...) are not stepped through
     }
     let depth = vm.call_stack_depth();
-    let new_location = match &s.last {
-        Some((f, l, d)) => *f != file || *l != line || *d != depth,
-        None => true,
-    };
+    // A call entered at the same depth and line as the previous one (`map` running a one-line
+    // callback again, a self tail call) is a new visit too: notice it by the function's entry.
+    let entered = program.function_arities.contains_key(&vm.ip);
+    let last_depth = s.last.as_ref().map(|l| l.2);
+    let new_location = entered
+        || match &s.last {
+            Some((f, l, d)) => *f != file || *l != line || *d != depth,
+            None => true,
+        };
     if !new_location {
         return Ok(());
     }
+    // Back from a call into the rest of the line that made it: the same visit of that line, so a
+    // breakpoint on it does not fire again and `next` over it does not stop there a second time.
+    let resumed = last_depth.map_or(false, |d| d > depth)
+        && s.frames.get(depth).map_or(false, |(f, l)| *f == file && *l == line);
     s.last = Some((file.clone(), line, depth));
+    s.frames.truncate(depth);
+    s.frames.resize(depth, (String::new(), 0));
+    s.frames.push((file.clone(), line));
     let by_mode = match s.mode {
         Mode::Step => true,
-        Mode::Next(d) => depth <= d,
+        Mode::Next(d) => if resumed { depth < d } else { depth <= d },
         Mode::Finish(d) => depth < d,
         Mode::Continue => false,
     };
-    let hit = s.breakpoints.contains(&line);
+    let hit = !resumed && s.breakpoints.contains(&line);
     if !(by_mode || hit) {
         return Ok(());
     }

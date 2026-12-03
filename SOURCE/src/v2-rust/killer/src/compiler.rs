@@ -6577,6 +6577,10 @@ fn compile_fn_definition(
 
     let after_fn = state.instructions.len();
     state.instructions[skip_jump_index] = Instruction::Jump(after_fn);
+    // the code after the body (a closure's captures and function value, run in the enclosing frame)
+    // belongs to the `fn` line, not to the body's last line: the debugger stopped on that line
+    // a second time, in the enclosing frame, while the closure was being created
+    state.line_marks.push((after_fn, line_no));
     let cap_names: Vec<String> = slot_caps.iter().map(|(n, _, _)| n.clone()).collect();
     record_slot_names(state, fn_start, after_fn, &param_list, &cap_names, &fn_context);
 

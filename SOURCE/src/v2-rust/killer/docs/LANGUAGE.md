@@ -1533,6 +1533,9 @@ input: `s` step into, `n` next (step over), `f` finish the function, `c` continu
 `l [N]` list source, `bt` call stack, `locals`, `globals`, `p NAME`, `q` quit. `locals` shows the frame slots of
 the current call by their source names (parameters, also of anonymous `fn(..)`, the read-only variables a closure
 captured, locals), from the debug info the compiler keeps; only compiler temporaries show as `slot N`.
+Callbacks run by builtins (`map`, `filter`, `reduce`, `sort`, ...) are ordinary calls: a breakpoint in one stops at
+every call, `n` on the line that calls the builtin does not enter the callback, and `f` inside it returns to that
+line. Returning from a call into the rest of the calling line does not fire that line's breakpoint again.
 
 ## TLS (`wss://`) and WebAssembly
 
@@ -2146,7 +2149,9 @@ with one-line docs, go-to-definition and the document outline. `editors/vscode` 
 (syntax highlighting, snippets including `test` blocks, and the language client); see its README for
 installation. **Debugger.** `killer_dap` is a Debug Adapter Protocol server (stdio) with line
 breakpoints, step in/over/out, continue and variable inspection; point any DAP client at it. It reports
-only the innermost scope plus globals and a single stack frame.
+only the innermost scope plus globals and a single stack frame. Step over / out compare the real call depth, so
+they also handle callbacks passed to `map` / `filter` / `sort` and recursive calls; a stop inside a multi-line
+anonymous function is named `<lambda>`.
 
 ## Resource limits and capabilities
 

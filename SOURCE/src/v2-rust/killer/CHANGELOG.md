@@ -4,6 +4,23 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Debugger (`killer debug`, `killer_dap`)
+- A breakpoint on a short line of an anonymous function (`return w` in `map([3], fn(v) {
+ w = v*v
+ return w
+})`)
+  now stops: lambda lifting had mapped such lines to the line above (it located body lines by their text, and lines
+  under two characters after `return ` were never matched). Runtime error locations in lambdas are fixed with it.
+- A breakpoint on the last line of a closure body stops once per call: the code that builds the closure value (in the
+  enclosing frame) was attributed to that line, so it also stopped while the closure was being defined.
+- `killer debug`: returning from a call into the rest of the calling line no longer fires that line's breakpoint again
+  or stops a `next` there; each call of a one-line callback (`map(xs, fn(v) { return v * v })`) is a new stop.
+- `killer_dap`: checkpoints carry the call depth (the VM debug event is now `(line, depth, vars)`); `next` / `stepOut`
+  compare depths instead of guessing from named-function line ranges, so `next` no longer stops inside `map` / `filter`
+  callbacks, `stepOut` leaves a callback, and `next` in a recursive function stays in its call. Multi-line lambdas
+  appear as `<lambda>` in `stackTrace`, with their own parameter names.
+- Tests: `tests/new_features.rs` (`debugger_*`), `tests/dap_session.rs` (callbacks, recursion).
+
 ### Polyglot blocks
 - Memory and CPU limits for `@lang { }` blocks, without new dependencies: `KILLER_POLYGLOT_MAX_MEMORY_MB` (default
   1024) and `KILLER_POLYGLOT_MAX_CPU_S` (default: the run timeout), `0` = no limit. Windows sets them on the block's

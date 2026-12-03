@@ -906,7 +906,7 @@ pub fn builtin_lsp_format(args: &[Value]) -> Result<Value, VmError> {
 //   - dap_stop()       → terminate VM thread, clean up session
 // ──────────────────────────────────────────────────────────────────────────────
 
-type DapEvent = (usize, Vec<(String, String)>);
+type DapEvent = crate::vm::DbgEvent;
 
 static DAP_STATE: Mutex<Option<DapSession>> = Mutex::new(None);
 
@@ -943,7 +943,7 @@ impl DapSession {
         }
         // Wait for next event (with 10 s timeout to handle programs with slow I/O)
         match self.ev_rx.recv_timeout(std::time::Duration::from_secs(10)) {
-            Ok((line, vars)) => {
+            Ok((line, _depth, vars)) => {
                 self.current_line = line;
                 self.current_vars = vars;
                 self.state = DapState::Paused;
@@ -1001,7 +1001,7 @@ pub fn builtin_dap_start(args: &[Value]) -> Result<Value, VmError> {
 
     // Receive the first checkpoint the VM hits automatically
     match session.ev_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-        Ok((line, vars)) => {
+        Ok((line, _depth, vars)) => {
             session.current_line = line;
             session.current_vars = vars;
         }
