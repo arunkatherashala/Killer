@@ -124,9 +124,18 @@ For security concerns or to report issues:
 
 ## Trust model for external helper programs and `eval`
 
-Killer has no TLS or HTTP stack of its own. TLS (`tcp_connect_tls`, `ws_connect("wss://...")`, `tls_listen`, `serve`
-with TLS) runs the `openssl` command-line tool, HTTP (`http_*`, LLM and vision calls) runs `curl`, and on Windows the
-TLS server also uses `powershell.exe`.
+Killer has no HTTP client stack of its own, and the default build has no TLS stack. TLS (`tcp_connect_tls`,
+`ws_connect("wss://...")`, `tls_listen`, `serve` with TLS) runs the `openssl` command-line tool, HTTP (`http_*`, LLM and
+vision calls) runs `curl`, and on Windows the TLS server also uses `powershell.exe`.
+
+**Optional rustls backend (`--features tls-rustls`, off by default).** TLS sockets and the TLS server run in-process
+through rustls 0.23 (`ring` crypto provider); no `openssl` or `powershell` helper is started. The client verifies the
+chain against the Mozilla roots bundled at build time (webpki-roots; the OS store is not used, so a corporate CA must be
+given with `ca_file`) plus the `ca_file`, and checks the host name; expired, not-yet-valid, wrongly named and untrusted
+certificates are refused, and there is no insecure mode for sockets (an `insecure` option is ignored). One deliberate
+exception matches `openssl`: a self-signed certificate that carries the CA flag (what `openssl req -x509` makes) is
+accepted as the server's own certificate only when the identical certificate is in `ca_file`, and its host name is still
+checked. Updating the bundled roots needs a rebuild. `http_request` still uses `curl` in every build.
 
 **How the program is found.** It is resolved once to an absolute path and never started by bare name.
 - `KILLER_OPENSSL` / `KILLER_CURL`, when set, must be an absolute path to an existing file. A relative value is an error.

@@ -55,8 +55,9 @@ The row-by-row history is in the root `tracker.csv`; the Python comparison is in
 | TCP sockets | yes | `tcp_listen`, `tcp_connect`, `sock_send`, `sock_recv` | tests/sockets.rs |
 | UDP sockets | yes | `udp_bind`, `udp_send`, `udp_recv` | tests/sockets.rs |
 | WebSocket client and server | yes | `ws://`, and `wss://` through TLS; text messages | tests/sockets.rs, tests/tls_server.rs |
-| TLS client sockets | yes | `tcp_connect_tls`, `wss://`; verified through the system `openssl` command | tests/sockets.rs, tests/tool_resolution.rs; needs system `openssl` |
-| TLS servers (HTTPS, `wss://`) | yes | `tls_listen` / `tls_accept`, `serve(..., {tls: {cert, key}})`, `ws_accept` on a TLS listener; one `openssl s_server` child per connection; needs `openssl` on the PATH | tests/tls_server.rs; needs system `openssl` |
+| TLS client sockets | yes | `tcp_connect_tls`, `wss://`; verified through the system `openssl` command (default build) or in-process through rustls (`--features tls-rustls`: bundled Mozilla roots plus `ca_file`, host name checked, no way to turn checks off) | tests/sockets.rs, tests/tls_verify.rs (hostname mismatch, expired, self-signed, `insecure` ignored), tests/tool_resolution.rs; default build needs system `openssl` |
+| TLS servers (HTTPS, `wss://`) | yes | `tls_listen` / `tls_accept`, `serve(..., {tls: {cert, key}})`, `ws_accept` on a TLS listener; default build: one `openssl s_server` child per connection, needs `openssl` on the PATH; `--features tls-rustls`: in-process rustls, PEM chain + PKCS#8/RSA/EC key | tests/tls_server.rs; default build needs system `openssl` |
+| rustls TLS backend | optional (off by default) | cargo feature `tls-rustls` (rustls 0.23 with the `ring` provider, webpki-roots, rustls-pki-types) replaces the `openssl` helpers for TLS sockets and the TLS server; handshakes are in-process (about 7 ms instead of about 1.3 s per client connection in a debug build on Windows). `http_request` and LLM calls still use `curl` | `cargo test --features tls-rustls` (tests/tls_server.rs, tests/sockets.rs, tests/tls_verify.rs); tested on Windows here, CI runs the TLS tests with the feature on Windows, Linux and macOS |
 | SQL database | yes | `sql_open` / `sql_exec` / `sql_query`: SQL with joins (INNER, LEFT, CROSS), aliases, subqueries, GROUP BY / HAVING, DISTINCT; file or memory | tests/sql_joins.rs, tests/language_additions.rs |
 | Process control, environment | partial | | tests/capabilities.rs (gating only); behaviour not separately tested by name |
 | Graphical windows (GUI) | yes | native widgets with `window(...)` (label, button, input, checkbox, list, combo, `message_box`): real Win32 controls on Windows, a headless model elsewhere or with `KILLER_GUI_HEADLESS=1`; the browser window `gui_show` / `gui_open` works everywhere. Real windows were created and driven in tests but never looked at on a screen | tests/gui_native.rs (programmatic only) |
@@ -92,7 +93,7 @@ The row-by-row history is in the root `tracker.csv`; the Python comparison is in
 1. WebAssembly for dicts, sets, lambdas and lists of strings.
 2. Native GUI widgets beyond the vertical stack; SQL RIGHT/FULL joins, UNION and window functions.
 3. Live LLM provider tests (need an API key) and a run of the release workflow (needs a tag).
-4. A TLS stack inside Killer (rustls or similar): TLS needs the system `openssl` and HTTPS needs `curl`.
+4. A TLS stack inside Killer in the default build: TLS needs the system `openssl` (or a build with `--features tls-rustls`) and the HTTP client always needs `curl`.
 5. Database drivers for PostgreSQL, MongoDB and others; Kafka, Spark; a message queue (archived 7-21 line stubs, see STATUS.md).
 6. Observability: OpenTelemetry and distributed tracing exporters (Prometheus metrics are built).
 7. Authentication standards: JWT with public keys (RS256, ES256, PS256, EdDSA; HS256/HS384/HS512 are built), JWE, JWKS fetching, OAuth2, OIDC, RBAC/ABAC (archived stubs only).

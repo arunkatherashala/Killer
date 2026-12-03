@@ -1,5 +1,6 @@
 //! TLS server side, built the same way as the TLS client in `net_sock.rs`: no crates, the system `openssl` tool does
-//! the cryptography.
+//! the cryptography. With `--features tls-rustls` the credentials check and the `serve` front use `net_rustls.rs`
+//! instead (in-process, no helper processes).
 //!
 //! For every accepted TCP connection one `openssl s_server -naccept 1` child process is started on a private
 //! loopback port. A bridge thread copies the raw (encrypted) bytes between the client socket and that port, and the

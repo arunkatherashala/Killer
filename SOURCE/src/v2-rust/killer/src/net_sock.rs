@@ -8,9 +8,10 @@
 //!        sock_recv_line(s[, ms]) sock_addr(s) sock_peer(s) sock_close(s)
 //! UDP:   udp_bind(addr) udp_send(s, addr, text) udp_recv(s[, max, ms]) -> {"data", "from"}
 //! WS:    ws_connect(url[, opts]) ws_accept(listener[, ms]) ws_send(s, text) ws_recv(s[, ms]) ws_close(s)
-//! TLS:   tcp_connect_tls(addr[, opts]) and ws_connect("wss://...") connect through the system `openssl s_client`,
-//!        which verifies the certificate chain and the host name; opts {"ca_file": path} trusts an extra CA file.
-//!        tls_error(s) returns what openssl reported (for example a certificate failure) once such a connection closed.
+//! TLS:   tcp_connect_tls(addr[, opts]) and ws_connect("wss://...") connect through the system `openssl s_client`
+//!        (or, built with `--features tls-rustls`, in-process through rustls: `net_rustls.rs`), which verifies the
+//!        certificate chain and the host name; opts {"ca_file": path} trusts an extra CA file.
+//!        tls_error(s) returns what the TLS side reported (for example a certificate failure) once such a connection closed.
 //!
 //! A receive that times out returns `null`; `sock_recv` returns `""` once the peer has closed.
 //! `call` returns `None` for names this module does not own.
@@ -193,8 +194,9 @@ impl Write for Conn {
     }
 }
 
-/// Open a verified TLS connection to `host:port` with `openssl s_client`. `ca_file` adds a trusted certificate
-/// authority file (for a private or test CA). The system trust store is used otherwise.
+/// Open a verified TLS connection to `host:port` with `openssl s_client` (with `tls-rustls`: rustls, bundled Mozilla
+/// roots). `ca_file` adds a trusted certificate authority file (for a private or test CA). The system trust store is
+/// used otherwise (by the `openssl` backend).
 fn tls_connect(addr: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmError> {
     let (host, port) = match addr.rsplit_once(':') {
         Some((h, p)) if !h.is_empty() && p.parse::<u16>().is_ok() => (h.trim_matches(|c| c == '[' || c == ']').to_string(), p.to_string()),
