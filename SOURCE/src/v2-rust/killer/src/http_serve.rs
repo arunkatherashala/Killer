@@ -48,6 +48,14 @@
 //! worker, default half the queue; with a `health_check` function the probe then goes to a worker,
 //! which calls it). Probes count neither towards `max_requests` nor in the request metrics.
 //!
+//! **Admission.** A connection holds one of the `workers + queue` places from its accept until just
+//! before its final reply is written (a stream holds it until it ends), so a client that has its
+//! answer and connects again at once is never refused because of its own previous connection.
+//!
+//! Test hook (debug builds only): with `KILLER_TEST_LISTEN_FILE=<path>`, `serve` writes the port it
+//! listens on to that file once the listener is bound. Tests start servers on port 0 and wait for the
+//! file: no port collisions and no probe connection (which would use up a place or a panic site).
+//!
 //! [`WorkerSeed`]: crate::vm::WorkerSeed
 
 use std::io::{Read, Write};
@@ -502,8 +510,12 @@ struct Pool {
     admitted: AtomicU64,
     /// Requests answered; the value `serve` returns.
     completed: AtomicU64,
-    /// Connections queued or being handled by a worker.
+    /// Connections queued or being handled that still hold one of the `workers + queue` places the
+    /// accept loop admits against. A connection gives its place back just before its final reply is
+    /// written, so a client that has its answer and connects again at once is never refused for it.
     pending: AtomicUsize,
+    /// Connections handed to the readers and not yet closed (what draining and `idle_timeout` wait for).
+    open: AtomicUsize,
     /// Milliseconds since `born` at which the last request was answered (for `idle_timeout`).
     last_done_ms: AtomicU64,
     /// Milliseconds since `born` at which the last connection was accepted (for `idle_timeout`).
@@ -585,11 +597,28 @@ fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
     }
 }
 
-/// Decrements the pending count when a worker is done with a connection (also on unwind).
-struct PendingGuard(Arc<Pool>);
+/// One admitted connection: holds its place in `pending` until `release` (called just before the
+/// final reply is written) or the drop, and counts in `open` until the drop (also on unwind).
+struct PendingGuard {
+    pool: Arc<Pool>,
+    holds_place: bool,
+}
+impl PendingGuard {
+    fn new(pool: &Arc<Pool>) -> Self {
+        PendingGuard { pool: Arc::clone(pool), holds_place: true }
+    }
+    /// Give the connection's place back (once). Called before the last write on the connection: the
+    /// client can only see its reply after this, so its next connection finds the place free.
+    fn release(&mut self) {
+        if std::mem::take(&mut self.holds_place) {
+            self.pool.pending.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        self.0.pending.fetch_sub(1, Ordering::SeqCst);
+        self.release();
+        self.pool.open.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -657,13 +686,13 @@ fn reply_and_drain(mut stream: TcpStream, r: &Resp) {
 }
 
 /// A request read in full by a reader thread, on its way to a worker. The guard keeps the
-/// connection counted as pending until the worker is done with it.
+/// connection counted as pending until the worker writes its reply (or drops it).
 struct Ready {
     stream: TcpStream,
     req: Req,
     /// A `/readyz` probe for the `health_check` hook, not a request for the handler.
     probe: bool,
-    _done: PendingGuard,
+    done: PendingGuard,
 }
 
 /// Most reader threads one server starts. Readers are plain threads (no VM) that read requests, so
@@ -677,7 +706,7 @@ fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiv
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
         let Ok(stream) = next else { break };
-        let done = PendingGuard(Arc::clone(pool));
+        let done = PendingGuard::new(pool);
         // a panic drops this connection (and its pending count, through the guard); the reader goes on
         if let Err(e) = crate::panic_guard::catch(|| read_one(pool, lim, probes, work, stream, done)) {
             connection_dropped("reader", &e);
@@ -693,11 +722,12 @@ fn connection_dropped(place: &str, message: &str) {
 
 /// One connection on a reader: read the request in full, answer the built-in endpoints and errors, pass
 /// the rest to the workers.
-fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mpsc::Sender<Ready>, mut stream: TcpStream, done: PendingGuard) {
+fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mpsc::Sender<Ready>, mut stream: TcpStream, mut done: PendingGuard) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     if stop_requested() || pool.closing.load(Ordering::SeqCst) {
+        done.release();
         refuse(stream, &unavailable("the server is stopping"));
         return;
     }
@@ -705,17 +735,19 @@ fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mp
         Ok(req) => {
             crate::panic_guard::test_panic_in("http", "reader");
             if let Some(resp) = probe_reply(&req, probes, pool) {
+                done.release();
                 write_resp(&mut stream, req.method == "HEAD", &resp);
                 return;
             }
             let probe = probes.hook && probes.health && is_get(&req) && req.path == "/readyz";
             pool.metrics.queue_add(1);
             // when the workers are gone the request is dropped (and the connection closed)
-            if work.send(Ready { stream, req, probe, _done: done }).is_err() {
+            if work.send(Ready { stream, req, probe, done }).is_err() {
                 pool.metrics.queue_add(-1);
             }
         }
         Err(e) => {
+            done.release();
             if e == "timeout" {
                 write_resp(&mut stream, false, &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()));
                 if lim.metrics {
@@ -733,10 +765,10 @@ fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mp
 
 /// One request on a worker, counted in the gauges and (with `metrics` on) in the request counter and
 /// the duration histogram.
-fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req) {
+fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req, done: &mut PendingGuard) {
     let started = if lim.metrics { Some(Instant::now()) } else { None };
     let busy = crate::http_metrics::InFlight::enter(&pool.metrics);
-    let status = handle_req_inner(vm, program, routes, handler, lim, pool, &mut stream, req);
+    let status = handle_req_inner(vm, program, routes, handler, lim, pool, &mut stream, req, done);
     drop(busy);
     if let Some(t) = started {
         pool.metrics.record(&req.method, status, Some(t.elapsed()));
@@ -747,7 +779,7 @@ fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], hand
 
 /// A `/readyz` probe that reached a worker: call the `health_check` hook (at most 5 s) and answer
 /// `200` when it returns a truthy value, `503` otherwise. Not counted as a request.
-fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req) {
+fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req, done: &mut PendingGuard) {
     let ok = match hook {
         Some(f) => {
             let _busy = crate::http_metrics::InFlight::enter(&pool.metrics);
@@ -759,19 +791,23 @@ fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>
     let (status, body) = if ok { (200, "ready") } else { (503, "not ready: health_check failed") };
     let mut r = text_resp(status, "text/plain; charset=utf-8", body.to_string());
     r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
+    done.release();
     write_resp(&mut stream, req.method == "HEAD", &r);
 }
 
 /// One request on a worker: admit it against `max_requests`, call the handler on this worker's VM
-/// and write the reply. Returns the status sent.
-fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, stream: &mut TcpStream, req: &Req) -> u16 {
+/// and write the reply. Returns the status sent. The connection's place is given back just before a
+/// reply is written (a stream keeps it until it ends).
+fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, stream: &mut TcpStream, req: &Req, done: &mut PendingGuard) -> u16 {
     if stop_requested() {
+        done.release();
         write_resp(stream, req.method == "HEAD", &unavailable("the server is stopping"));
         return 503;
     }
     let n = pool.admitted.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(m) = pool.max_requests {
         if n > m {
+            done.release();
             write_resp(stream, req.method == "HEAD", &unavailable("the server is finishing its last requests"));
             return 503;
         }
@@ -815,6 +851,7 @@ fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route]
     };
     let status = resp.as_ref().map_or(200, |r| r.status);
     if let Some(resp) = resp {
+        done.release();
         write_resp(stream, req.method == "HEAD", &resp);
     }
     pool.completed.fetch_add(1, Ordering::SeqCst);
@@ -833,12 +870,12 @@ struct Handlers {
 fn worker_loop(vm: &mut VirtualMachine, program: &Program, h: &Handlers, lim: Limits, pool: &Pool, rx: &Mutex<Receiver<Ready>>) {
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
-        let Ok(Ready { stream, req, probe, _done }) = next else { break };
+        let Ok(Ready { stream, req, probe, mut done }) = next else { break };
         pool.metrics.queue_add(-1);
         if probe {
-            handle_probe(vm, program, &h.hook, lim, pool, stream, &req);
+            handle_probe(vm, program, &h.hook, lim, pool, stream, &req, &mut done);
         } else {
-            handle_req(vm, program, &h.routes, &h.handler, lim, pool, stream, &req);
+            handle_req(vm, program, &h.routes, &h.handler, lim, pool, stream, &req, &mut done);
         }
     }
 }
@@ -972,6 +1009,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     if public_port == 0 {
         public_port = listener.local_addr().map_or(0, |a| a.port());
     }
+    announce_listening(public_port);
     let metrics_label = name.unwrap_or_else(|| public_port.to_string());
     STOP.store(false, Ordering::SeqCst);
     // installed only now (after the flag is reset) and restored when `serve` returns
@@ -982,6 +1020,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         admitted: AtomicU64::new(0),
         completed: AtomicU64::new(0),
         pending: AtomicUsize::new(0),
+        open: AtomicUsize::new(0),
         last_done_ms: AtomicU64::new(0),
         last_accept_ms: AtomicU64::new(0),
         born: Instant::now(),
@@ -1077,7 +1116,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     // Drain. After max_requests the admitted requests are always answered (each is bounded by its own
     // request/stream timeout); after server_stop() handlers still running get `drain_timeout`.
     let mut deadline = if stop_requested() { Some(Instant::now() + drain) } else { None };
-    while pool.pending.load(Ordering::SeqCst) > 0 {
+    while pool.open.load(Ordering::SeqCst) > 0 {
         if deadline.is_none() && stop_requested() {
             deadline = Some(Instant::now() + drain);
         }
@@ -1126,7 +1165,7 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
                     if let Some(d) = idle {
                         let ms = |a: &AtomicU64| pool.born + Duration::from_millis(a.load(Ordering::SeqCst));
                         let last = ms(&pool.last_accept_ms).max(ms(&pool.last_done_ms));
-                        if pool.pending.load(Ordering::SeqCst) == 0 && last.elapsed() >= d {
+                        if pool.open.load(Ordering::SeqCst) == 0 && last.elapsed() >= d {
                             pool.closing.store(true, Ordering::SeqCst);
                         }
                     }
@@ -1161,8 +1200,10 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
                         }
                     } else {
                         pool.pending.fetch_add(1, Ordering::SeqCst);
+                        pool.open.fetch_add(1, Ordering::SeqCst);
                         if tx.send(stream).is_err() {
                             pool.pending.fetch_sub(1, Ordering::SeqCst);
+                            pool.open.fetch_sub(1, Ordering::SeqCst);
                         }
                     }
                 });
@@ -1181,6 +1222,23 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
     drop(reject_tx);
     result
 }
+
+/// The `KILLER_TEST_LISTEN_FILE` hook (debug builds): write the listening port, under another name first
+/// and then renamed, so a reader never sees half of it.
+#[cfg(debug_assertions)]
+fn announce_listening(port: u16) {
+    if let Some(path) = std::env::var_os("KILLER_TEST_LISTEN_FILE").filter(|p| !p.is_empty()) {
+        let path = std::path::PathBuf::from(path);
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, port.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+fn announce_listening(_port: u16) {}
 
 /// VM-level entry: handles `serve` and `serve_once` (they need to call back into bytecode).
 pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Program) -> Option<Result<Value, VmError>> {

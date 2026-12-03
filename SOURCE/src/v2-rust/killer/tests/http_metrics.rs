@@ -31,6 +31,56 @@ fn free_port() -> u16 {
     panic!("no free port in 20000..32000")
 }
 
+/// A file a handler writes when it starts (`file_write("<lit>", "1")` in the script), so a test waits until
+/// the handler runs instead of sleeping a fixed time and hoping. Removed on drop.
+struct Started(std::path::PathBuf);
+
+impl Started {
+    fn new() -> Started {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!("killer_started_{}_{}_{}.txt", module_path!(), std::process::id(), n));
+        let _ = std::fs::remove_file(&p);
+        Started(p)
+    }
+
+    /// The path for a Killer string literal (forward slashes, nothing to escape).
+    fn lit(&self) -> String {
+        self.0.to_string_lossy().replace('\\', "/")
+    }
+
+    fn wait(&self) {
+        let started = Instant::now();
+        while !self.0.exists() {
+            assert!(started.elapsed() < Duration::from_secs(60), "the handler never started ({})", self.0.display());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Connect and send a GET on this thread, read the reply on another. The server accepts connections in the
+/// order they were made, so a connection made after this returns is accepted after this one.
+fn send_get(port: u16, path: &str, timeout_s: u64) -> std::thread::JoinHandle<(u16, String)> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
+    let nl = crlf();
+    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes()).expect("send");
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let sep = format!("{nl}{nl}");
+        let body = text.find(&sep).map(|i| text[i + 4..].to_string()).unwrap_or_default();
+        (status, body)
+    })
+}
+
 struct Server {
     child: Option<Child>,
     path: std::path::PathBuf,
@@ -492,9 +542,12 @@ serve({port}, h, {{"workers": 4, "metrics": true}})
 #[test]
 fn a_full_queue_counts_rejections_and_the_scrape_gets_503_too() {
     let port = free_port();
+    let started = Started::new();
+    let marker = started.lit();
     let srv = start(&format!(
         r#"fn h(req) {{
   if req["path"] == "/slow" {{
+    file_write("{marker}", "1")
     sleep_ms(5000)
     return "slow"
   }}
@@ -507,9 +560,9 @@ println("served", n)
     wait_ready(port);
     // A takes the only worker, B waits in the queue (size 1); C and the scrape find the queue full
     let a = std::thread::spawn(move || get(port, "/slow", 120));
-    std::thread::sleep(Duration::from_millis(1500));
-    let b = std::thread::spawn(move || get(port, "/b", 120));
-    std::thread::sleep(Duration::from_millis(1500));
+    started.wait();
+    // B is accepted before every later connection: it takes the queue's only place
+    let b = send_get(port, "/b", 120);
     assert_eq!(get(port, "/c", 60).0, 503);
     let busy = get(port, "/metrics", 60);
     assert_eq!(busy.0, 503, "the scrape must not hide an overload: {:?}", busy);

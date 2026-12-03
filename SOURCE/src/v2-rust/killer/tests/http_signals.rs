@@ -34,6 +34,38 @@ fn free_port() -> u16 {
     panic!("no free port in 20000..32000")
 }
 
+/// A file a handler writes when it starts (`file_write("<lit>", "1")` in the script), so a test waits until
+/// the handler runs instead of sleeping a fixed time and hoping. Removed on drop.
+struct Started(std::path::PathBuf);
+
+impl Started {
+    fn new() -> Started {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!("killer_started_{}_{}_{}.txt", module_path!(), std::process::id(), n));
+        let _ = std::fs::remove_file(&p);
+        Started(p)
+    }
+
+    /// The path for a Killer string literal (forward slashes, nothing to escape).
+    fn lit(&self) -> String {
+        self.0.to_string_lossy().replace('\\', "/")
+    }
+
+    fn wait(&self) {
+        let started = Instant::now();
+        while !self.0.exists() {
+            assert!(started.elapsed() < Duration::from_secs(60), "the handler never started ({})", self.0.display());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 struct Server {
     child: Option<Child>,
     script: PathBuf,
@@ -158,10 +190,13 @@ fn wait_closed(port: u16, secs: u64) {
     }
 }
 
-fn slow_server(port: u16, slow_ms: u64, opts: &str) -> String {
+/// `started` is written when `/slow` begins.
+fn slow_server(port: u16, slow_ms: u64, opts: &str, started: &Started) -> String {
+    let marker = started.lit();
     format!(
         r#"fn h(req) {{
   if req["path"] == "/slow" {{
+    file_write("{marker}", "1")
     sleep_ms({slow_ms})
     return "slow done"
   }}
@@ -178,10 +213,11 @@ println("after serve")
 /// are refused, and the script goes on after `serve` and exits 0.
 fn drains_on(which: &str) {
     let port = free_port();
-    let srv = start(&slow_server(port, 3000, ", \"drain_timeout\": 30"));
+    let started = Started::new();
+    let srv = start(&slow_server(port, 3000, ", \"drain_timeout\": 30", &started));
     wait_ready(port);
     let slow = std::thread::spawn(move || get(port, "/slow", 120));
-    std::thread::sleep(Duration::from_millis(800));
+    started.wait();
     let t = Instant::now();
     srv.signal(which);
     // the server stops accepting: a new request is refused (closed port) or answered 503, never served
@@ -211,10 +247,11 @@ fn sigint_drains_the_in_flight_request_and_exits_zero() {
 #[test]
 fn a_second_signal_exits_at_once() {
     let port = free_port();
-    let srv = start(&slow_server(port, 60000, ", \"drain_timeout\": 90"));
+    let started = Started::new();
+    let srv = start(&slow_server(port, 60000, ", \"drain_timeout\": 90", &started));
     wait_ready(port);
     let _stuck = std::thread::spawn(move || get(port, "/slow", 120));
-    std::thread::sleep(Duration::from_millis(800));
+    started.wait();
     srv.signal("TERM");
     wait_closed(port, 30);
     let t = Instant::now();
@@ -233,7 +270,8 @@ fn a_second_signal_exits_at_once() {
 #[test]
 fn handle_signals_false_installs_nothing() {
     let port = free_port();
-    let srv = start(&slow_server(port, 60000, ", \"handle_signals\": false"));
+    let started = Started::new();
+    let srv = start(&slow_server(port, 60000, ", \"handle_signals\": false", &started));
     wait_ready(port);
     srv.signal("TERM");
     #[cfg(unix)]
@@ -284,9 +322,12 @@ println("slept")
 #[test]
 fn one_worker_drains_on_a_signal_too() {
     let port = free_port();
+    let started = Started::new();
+    let marker = started.lit();
     let srv = start(&format!(
         r#"fn h(req) {{
   if req["path"] == "/slow" {{
+    file_write("{marker}", "1")
     sleep_ms(3000)
     return "slow done"
   }}
@@ -298,7 +339,7 @@ println("served", n)
     ));
     wait_ready(port);
     let slow = std::thread::spawn(move || get(port, "/slow", 120));
-    std::thread::sleep(Duration::from_millis(800));
+    started.wait();
     srv.signal("TERM");
     assert_eq!(slow.join().unwrap(), (200, "slow done".to_string()));
     let (status, out) = srv.finish(60);
@@ -330,10 +371,11 @@ fn windows_real_ctrl_break_drains() {
         return;
     }
     let port = free_port();
-    let srv = start_with(&slow_server(port, 3000, ", \"drain_timeout\": 30"), true);
+    let started = Started::new();
+    let srv = start_with(&slow_server(port, 3000, ", \"drain_timeout\": 30", &started), true);
     wait_ready(port);
     let slow = std::thread::spawn(move || get(port, "/slow", 120));
-    std::thread::sleep(Duration::from_millis(800));
+    started.wait();
     // SAFETY: CTRL_BREAK_EVENT (1) to the child's own process group (it was started with
     // CREATE_NEW_PROCESS_GROUP, so its pid is the group id); this process is not in that group.
     if unsafe { GenerateConsoleCtrlEvent(1, srv.pid()) } == 0 {
