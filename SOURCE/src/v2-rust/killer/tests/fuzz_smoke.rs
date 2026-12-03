@@ -119,6 +119,13 @@ fn pathological(rng: &mut Rng) -> Vec<Vec<u8>> {
     v.push(b"x = 1\n".repeat(5_000));
     v.push(b"GET /?".iter().copied().chain(b"a=%41&".repeat(10_000)).chain(b" HTTP/1.1\r\n\r\n".iter().copied()).collect());
     v.push(b"\x01\x7e\xff\xff".repeat(1000));
+    // many distinct names: header / key / column checks must not be quadratic
+    let names: Vec<String> = (0..20_000).map(|i| format!("c{i}")).collect();
+    v.push(format!("{}\n{}\n", names.join(","), "1,".repeat(20_000)).into_bytes());
+    v.push(format!("{{{}}}", names.iter().map(|n| format!("\"{n}\": 1")).collect::<Vec<_>>().join(", ")).into_bytes());
+    v.push(format!("GET / HTTP/1.1\r\n{}\r\n", names.iter().map(|n| format!("{n}: v\r\n")).collect::<String>()).into_bytes());
+    v.push(format!("CREATE TABLE t ({})\nSELECT {} FROM t\n", names[..2000].join(", "), names[..2000].join(", ")).into_bytes());
+    v.push(format!("SELECT * FROM t WHERE name LIKE '{}'\n", "%a".repeat(5000)).into_bytes());
     v.push((0..50_000).map(|_| rng.next() as u8).collect());
     v.push(Vec::new());
     v
@@ -187,8 +194,13 @@ fn run_target(t: &'static Target, iters: u64, seed: u64) -> Vec<String> {
             let _ = std::fs::write(dir.join(format!("last_{}.bin", t.name)), &data);
         }
         w.tx.send(data.clone()).unwrap();
+        let t0 = Instant::now();
         match w.rx.recv_timeout(Duration::from_secs(30)) {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => {
+                if t0.elapsed() > Duration::from_secs(3) {
+                    eprintln!("fuzz_smoke {} case {}: slow ({:.1?}, {} bytes)", t.name, i, t0.elapsed(), data.len());
+                }
+            }
             Ok(Err(msg)) => {
                 failures.push(format!("{} case {}: panic: {} (input saved to {})", t.name, i, msg, save_repro(t.name, i, &data).display()));
             }
@@ -335,4 +347,20 @@ fn compiler_second_multiline_literal_on_a_joined_line_terminates() {
         .join()
         .unwrap();
     assert!(r.is_ok(), "{r:?}");
+}
+
+/// `parse_csv` checked duplicate headers with `headers[..i].contains(h)` and `to_csv` collected
+/// the keys of every row with `headers.contains(&k)`: both quadratic in the number of columns
+/// (20,000 columns took about 4 s in a debug build). Both use a set now.
+#[test]
+fn csv_many_columns_is_not_quadratic() {
+    let names: Vec<String> = (0..20_000).map(|i| format!("c{i}")).collect();
+    let src = format!("{}\n{}\n", names.join(","), "1,".repeat(20_000));
+    let t = std::time::Instant::now();
+    run_on("csv", src.as_bytes());
+    assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    // duplicates are still refused
+    use killer_native::value::Value;
+    let e = killer_native::csv_builtins::parse_csv(&[Value::Str("a,b,a\n1,2,3\n".into())]).unwrap_err();
+    assert!(format!("{e}").contains("duplicate header name 'a'"), "{e}");
 }

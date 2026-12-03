@@ -4,6 +4,24 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Fuzzing
+- `src/fuzz_targets.rs`: one entry point per untrusted-input decoder (lexer, compiler, JSON, CSV, HTTP request and
+  response heads, WebSocket frames, SQL, GGUF header, `.kore` reader, JWT, `@lang` front end) with seed corpora.
+  `fuzz/` is a separate cargo-fuzz crate (own workspace, `libfuzzer-sys`; the offline build never touches it) with
+  one target per entry point; see `fuzz/README.md`. `tests/fuzz_smoke.rs` runs the same entry points in the normal
+  test suite: seeded xorshift mutation plus pathological inputs, checking no panic, no hang (30 s watchdog per input)
+  and no stack overflow (8 MB for decoders, 128 MB for the compiler and SQL), about a second in debug
+  (`KILLER_FUZZ_ITERS`, `KILLER_FUZZ_SEED`, `KILLER_FUZZ_ONLY`, `KILLER_FUZZ_TRACE`, `KILLER_FUZZ_WRITE_CORPUS`).
+- WebSocket frame decoding is the pure `net_sock::ws_parse_frame` (what `ws_recv` runs); `GgufFile::from_bytes`
+  parses GGUF bytes in memory.
+- Fixed (found by the fuzzer): `polyglot_front::decode` panicked on a non-ASCII character after the hex prefix
+  (reachable from `polyglot_exec`); the expression compiler recursed without bound on `not not ...`,
+  `await await ...`, inline `a if c else b if ...` chains and lambdas nested in lambda bodies and overflowed the
+  stack (runs of `not` / `await` are limited to 200, an inline `else` counts as an operator, and a new
+  `limits::MAX_EXPR_DEPTH` = 1000 bounds the recursion); the compiler hung forever on a second multi-line literal
+  opened on an already joined line (`normalize_lines` re-appended the same lines); `parse_csv` and `to_csv` were
+  quadratic in the number of columns.
+
 ### Polyglot blocks
 - Memory and CPU limits for `@lang { }` blocks, without new dependencies: `KILLER_POLYGLOT_MAX_MEMORY_MB` (default
   1024) and `KILLER_POLYGLOT_MAX_CPU_S` (default: the run timeout), `0` = no limit. Windows sets them on the block's

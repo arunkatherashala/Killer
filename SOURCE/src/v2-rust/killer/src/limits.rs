@@ -276,30 +276,18 @@ y = a.b(c)[0].d
     fn prefix_word_runs_and_conditional_chains_are_refused() {
         // fuzz_smoke: `not not ... x` / `await await ...` recursed once per word with no bracket
         for w in ["not ", "await "] {
-            let e = check_source(&format!("x = {}1
-", w.repeat(5000))).unwrap_err().to_string();
+            let e = check_source(&format!("x = {}1\n", w.repeat(5000))).unwrap_err().to_string();
             assert!(e.contains("in a row"), "{w}: {e}");
-            assert!(check_source(&format!("x = {}1
-", w.repeat(150))).is_ok(), "{w}");
+            assert!(check_source(&format!("x = {}1\n", w.repeat(150))).is_ok(), "{w}");
             // separated by other tokens they are no run
-            assert!(check_source(&format!("x = {}1
-", format!("{w}a and ").repeat(400))).is_ok(), "{w}");
+            assert!(check_source(&format!("x = {}1\n", format!("{w}a and ").repeat(400))).is_ok(), "{w}");
         }
-        assert!(check_source("nothing = not notable
-awaited = await f()
-").is_ok());
-        let e = check_source(&format!("x = {}1
-", "1 if c else ".repeat(3000))).unwrap_err().to_string();
+        assert!(check_source("nothing = not notable\nawaited = await f()\n").is_ok());
+        let e = check_source(&format!("x = {}1\n", "1 if c else ".repeat(3000))).unwrap_err().to_string();
         assert!(e.contains("expression is too long"), "{e}");
-        let chain: String = (0..3000).map(|i| format!("if a == {i} {{
-  x = 1
-}} else ")).collect();
-        assert!(check_source(&format!("fn f(a) {{
-{chain}{{
-  x = 2
-}}
-}}
-")).is_ok());
+        // a statement `if` / `else if` chain is not one expression
+        let chain: String = (0..3000).map(|i| format!("if a == {i} {{\n  x = 1\n}} else ")).collect();
+        assert!(check_source(&format!("fn f(a) {{\n{chain}{{\n  x = 2\n}}\n}}\n")).is_ok());
     }
 
     #[test]
