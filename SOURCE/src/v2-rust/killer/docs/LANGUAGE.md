@@ -2238,7 +2238,7 @@ that read it: it does not call the handler, does not wait for a worker and does 
 | Metric | Type | Meaning |
 |---|---|---|
 | `killer_http_requests_total{method, status}` | counter | requests answered by a worker. `method` is one of GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS or `OTHER`; `status` is the code (100-599). The path is never a label, so the number of series is bounded (8 x 500 at most). `408`/`400` from the readers count with method `OTHER`. Scrapes and probes are not counted. |
-| `killer_http_request_duration_seconds` | histogram | time from a worker taking a request to its reply being written; buckets 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 s and `+Inf` |
+| `killer_http_request_duration_seconds` | histogram | time from a worker taking a request to its reply being written (a Server-Sent Events reply counts its whole stream); buckets 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 s and `+Inf` |
 | `killer_http_in_flight` | gauge | handlers running now |
 | `killer_http_queue_depth` | gauge | requests read in full and waiting for a free worker |
 | `killer_http_rejected_total` | counter | connections answered `503` (or closed) because the queue was full |
