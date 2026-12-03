@@ -546,6 +546,7 @@ fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
         return None;
     }
     if probes.metrics.as_deref() == Some(req.path.as_str()) {
+        crate::panic_guard::test_panic_in("http", "metrics");
         let mut r = text_resp(200, "text/plain; version=0.0.4; charset=utf-8", crate::http_metrics::render());
         r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
         return Some(r);
@@ -558,6 +559,9 @@ fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
         r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
         r
     };
+    if req.path == "/healthz" || req.path == "/readyz" {
+        crate::panic_guard::test_panic_in("http", "health");
+    }
     match req.path.as_str() {
         "/healthz" => Some(plain(200, "ok".to_string())),
         "/readyz" => {
@@ -669,39 +673,55 @@ const READER_STACK_BYTES: usize = 256 * 1024;
 fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiver<TcpStream>>, work: &std::sync::mpsc::Sender<Ready>) {
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
-        let Ok(mut stream) = next else { break };
+        let Ok(stream) = next else { break };
         let done = PendingGuard(Arc::clone(pool));
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-        if stop_requested() || pool.closing.load(Ordering::SeqCst) {
-            refuse(stream, &unavailable("the server is stopping"));
-            continue;
+        // a panic drops this connection (and its pending count, through the guard); the reader goes on
+        if let Err(e) = crate::panic_guard::catch(|| read_one(pool, lim, probes, work, stream, done)) {
+            connection_dropped("reader", &e);
         }
-        match read_request(&mut stream, Instant::now() + lim.read_limit, &pool.closing) {
-            Ok(req) => {
-                if let Some(resp) = probe_reply(&req, probes, pool) {
-                    write_resp(&mut stream, req.method == "HEAD", &resp);
-                    continue;
-                }
-                let probe = probes.hook && probes.health && is_get(&req) && req.path == "/readyz";
-                crate::http_metrics::queue_add(1);
-                // when the workers are gone the request is dropped (and the connection closed)
-                if work.send(Ready { stream, req, probe, _done: done }).is_err() {
-                    crate::http_metrics::queue_add(-1);
-                }
+    }
+}
+
+/// Log (level error) a panic caught on one of the server's own threads; only that connection was lost.
+fn connection_dropped(place: &str, message: &str) {
+    let fields = SharedDict::from_pairs(vec![("thread".to_string(), Value::Str(place.to_string())), ("error".to_string(), Value::Str(message.to_string()))]);
+    let _ = crate::log_builtins::call("log_error", &[Value::Str("serve: internal error, connection dropped".to_string()), Value::Dict(fields)]);
+}
+
+/// One connection on a reader: read the request in full, answer the built-in endpoints and errors, pass
+/// the rest to the workers.
+fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mpsc::Sender<Ready>, mut stream: TcpStream, done: PendingGuard) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    if stop_requested() || pool.closing.load(Ordering::SeqCst) {
+        refuse(stream, &unavailable("the server is stopping"));
+        return;
+    }
+    match read_request(&mut stream, Instant::now() + lim.read_limit, &pool.closing) {
+        Ok(req) => {
+            crate::panic_guard::test_panic_in("http", "reader");
+            if let Some(resp) = probe_reply(&req, probes, pool) {
+                write_resp(&mut stream, req.method == "HEAD", &resp);
+                return;
             }
-            Err(e) => {
-                if e == "timeout" {
-                    write_resp(&mut stream, false, &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()));
-                    if lim.metrics {
-                        crate::http_metrics::record("OTHER", 408, None);
-                    }
-                } else if e != "connection closed" && e != "server stopping" {
-                    write_resp(&mut stream, false, &text_resp(400, "text/plain; charset=utf-8", format!("Bad Request: {}", e)));
-                    if lim.metrics {
-                        crate::http_metrics::record("OTHER", 400, None);
-                    }
+            let probe = probes.hook && probes.health && is_get(&req) && req.path == "/readyz";
+            crate::http_metrics::queue_add(1);
+            // when the workers are gone the request is dropped (and the connection closed)
+            if work.send(Ready { stream, req, probe, _done: done }).is_err() {
+                crate::http_metrics::queue_add(-1);
+            }
+        }
+        Err(e) => {
+            if e == "timeout" {
+                write_resp(&mut stream, false, &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()));
+                if lim.metrics {
+                    crate::http_metrics::record("OTHER", 408, None);
+                }
+            } else if e != "connection closed" && e != "server stopping" {
+                write_resp(&mut stream, false, &text_resp(400, "text/plain; charset=utf-8", format!("Bad Request: {}", e)));
+                if lim.metrics {
+                    crate::http_metrics::record("OTHER", 400, None);
                 }
             }
         }
@@ -986,10 +1006,17 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let _ = std::thread::Builder::new().name("killer-http-reject".to_string()).spawn(move || {
         let busy = unavailable("the server is busy (request queue full)");
         for (s, full) in reject_rx {
-            if full {
-                refuse_busy(s, &reject_probes, &busy);
-            } else {
-                refuse(s, &busy);
+            // a panic drops this connection; the rejecter goes on with the next one
+            let answered = crate::panic_guard::catch(|| {
+                crate::panic_guard::test_panic_in("http", "reject");
+                if full {
+                    refuse_busy(s, &reject_probes, &busy);
+                } else {
+                    refuse(s, &busy);
+                }
+            });
+            if let Err(e) = answered {
+                connection_dropped("rejecter", &e);
             }
         }
     });
@@ -1105,18 +1132,25 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
                     let _ = reject_tx.try_send((stream, false));
                     break Ok(());
                 }
-                pool.last_accept_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
-                // only this thread adds to `pending`, so the check and the add cannot race past `limit`
-                if pool.pending.load(Ordering::SeqCst) >= limit {
-                    // the rejecter is backed up too: just close the connection (counted as rejected)
-                    if reject_tx.try_send((stream, true)).is_err() {
-                        crate::http_metrics::rejected();
+                // a panic drops this connection and the loop keeps accepting
+                let handed = crate::panic_guard::catch(|| {
+                    crate::panic_guard::test_panic_in("http", "accept");
+                    pool.last_accept_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
+                    // only this thread adds to `pending`, so the check and the add cannot race past `limit`
+                    if pool.pending.load(Ordering::SeqCst) >= limit {
+                        // the rejecter is backed up too: just close the connection (counted as rejected)
+                        if reject_tx.try_send((stream, true)).is_err() {
+                            crate::http_metrics::rejected();
+                        }
+                    } else {
+                        pool.pending.fetch_add(1, Ordering::SeqCst);
+                        if tx.send(stream).is_err() {
+                            pool.pending.fetch_sub(1, Ordering::SeqCst);
+                        }
                     }
-                } else {
-                    pool.pending.fetch_add(1, Ordering::SeqCst);
-                    if tx.send(stream).is_err() {
-                        pool.pending.fetch_sub(1, Ordering::SeqCst);
-                    }
+                });
+                if let Err(e) = handed {
+                    connection_dropped("accept", &e);
                 }
             }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset) => {}

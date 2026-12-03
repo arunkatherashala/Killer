@@ -12,7 +12,10 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   sockets and the TLS server front, `git` for git dependencies, PowerShell on Windows for the TLS server. Killer has no
   TLS stack of its own. Install and pin these on the host; point `KILLER_CURL` / `KILLER_OPENSSL` at absolute paths.
 * Release profile unwinds on panic: a Rust panic in script work (a request handler, an LSP/DAP request, an MCP tool
-  call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic outside
+  call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic on the HTTP
+  server's own threads (accept loop, readers, rejecter, the metrics and health endpoints) is logged (`serve: internal
+  error, connection dropped`) and costs only that connection; a panic in a GUI window procedure gets the default
+  message handling (it never unwinds across the Win32 callback). A panic outside
   those boundaries, a stack overflow or an allocation failure still ends the process, so run servers under a
   supervisor (systemd, a Windows service wrapper, `restart: always`) because Killer does not restart itself.
 * Platforms actually run in CI: x86-64 Windows, x86-64 Linux, Apple Silicon macOS ([PLATFORMS.md](PLATFORMS.md)). The
