@@ -429,6 +429,13 @@ pub fn backoff_ms(attempt: u32) -> u64 {
 
 /// Split curl's `-i` output into (status, header lines, raw head, body), skipping 1xx blocks.
 pub fn parse_response(raw: &[u8]) -> Result<Resp, String> {
+    let (status, headers, raw_head, body) = split_response(raw)?;
+    Ok(Resp { status, headers, raw_head, body: String::from_utf8_lossy(body).into_owned() })
+}
+
+/// [`parse_response`] with the body left as bytes.
+#[allow(clippy::type_complexity)]
+fn split_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, String, &[u8]), String> {
     let mut rest = raw;
     loop {
         let sep = rest.windows(4).position(|w| w == b"\r\n\r\n");
@@ -454,12 +461,21 @@ pub fn parse_response(raw: &[u8]) -> Result<Resp, String> {
         let headers = lines
             .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())))
             .collect();
-        return Ok(Resp { status, headers, raw_head: head, body: String::from_utf8_lossy(after).into_owned() });
+        return Ok((status, headers, head, after));
     }
 }
 
 fn one_attempt(spec: &ReqSpec) -> Result<Resp, (String, bool)> {
     let cfg = build_config(spec).map_err(|e| (e, false))?;
+    let stdout = run_curl(spec, &cfg)?;
+    if spec.output.is_some() {
+        return Ok(Resp { status: 200, headers: vec![], raw_head: String::new(), body: String::new() });
+    }
+    parse_response(&stdout).map_err(|e| (e, false))
+}
+
+/// Run curl with the argv of `spec` and `cfg` on stdin; curl's stdout, or (error, worth retrying).
+fn run_curl(spec: &ReqSpec, cfg: &str) -> Result<Vec<u8>, (String, bool)> {
     let curl = curl_bin().map_err(|e| (format!("curl not available: {}", e), false))?;
     let mut child = Command::new(curl)
         .args(build_argv(spec))
@@ -478,10 +494,74 @@ fn one_attempt(spec: &ReqSpec) -> Result<Resp, (String, bool)> {
         let retry = matches!(out.status.code(), Some(6) | Some(7) | Some(28) | Some(35) | Some(52) | Some(55) | Some(56));
         return Err((format!("HTTP request failed: {}", msg), retry));
     }
-    if spec.output.is_some() {
-        return Ok(Resp { status: 200, headers: vec![], raw_head: String::new(), body: String::new() });
+    Ok(out.stdout)
+}
+
+/// Absolute URL of a redirect `location` received for `base` (absolute, scheme-relative, path or relative).
+pub fn resolve_location(base: &str, location: &str) -> String {
+    let loc = location.trim();
+    if loc.contains("://") && loc.find("://") < loc.find(['/', '?', '#']) {
+        return loc.to_string();
     }
-    parse_response(&out.stdout).map_err(|e| (e, false))
+    let (scheme, rest) = base.split_once("://").unwrap_or(("https", base));
+    if let Some(r) = loc.strip_prefix("//") {
+        return format!("{}://{}", scheme, r);
+    }
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let origin = format!("{}://{}", scheme, &rest[..auth_end]);
+    if loc.starts_with('/') {
+        return format!("{}{}", origin, loc);
+    }
+    let path = &rest[auth_end..];
+    let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+    let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
+    let dir = if dir.is_empty() { "/" } else { dir };
+    if loc.starts_with('?') || loc.starts_with('#') {
+        return format!("{}{}{}", origin, path, loc);
+    }
+    format!("{}{}{}", origin, dir, loc)
+}
+
+/// GET `spec.url` and return (status, body bytes), following up to `max_redirects` redirects here rather
+/// than in curl: every hop goes through [`validate_url`] and the SSRF guard ([`check_target`]) before curl
+/// connects to it, so a redirect to a loopback / private / metadata address is refused without any
+/// connection to that address. `spec.output` is ignored; at most `max_bytes` of body are accepted.
+pub fn fetch_bytes(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result<(u16, Vec<u8>), String> {
+    let mut cur = spec.clone();
+    cur.method = "GET".to_string();
+    cur.head = false;
+    cur.body = None;
+    cur.output = None;
+    validate_url(&cur.url, cur.allow_http)?;
+    warn_if_insecure(&cur);
+    let mut hops = 0u32;
+    loop {
+        let mut cfg = build_config(&cur)?;
+        cfg.push_str(&format!("max-filesize = {}\n", max_bytes));
+        let stdout = run_curl(&cur, &cfg).map_err(|(e, _)| e)?;
+        let (status, headers, _, body) = split_response(&stdout)?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let loc = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.clone());
+            let Some(loc) = loc else { return Err(format!("HTTP {} redirect without a Location header", status)) };
+            if hops >= max_redirects {
+                return Err(format!("too many redirects (more than {})", max_redirects));
+            }
+            hops += 1;
+            let next = resolve_location(&cur.url, &loc);
+            if next.chars().any(|c| c.is_control()) {
+                return Err("redirect Location contains control characters".to_string());
+            }
+            cur.url = next;
+            // the guard first: its refusal names the address, whatever the scheme
+            check_target(&cur)?;
+            validate_url(&cur.url, cur.allow_http)?;
+            continue;
+        }
+        if body.len() as u64 > max_bytes {
+            return Err(format!("response larger than {} bytes", max_bytes));
+        }
+        return Ok((status, body.to_vec()));
+    }
 }
 
 /// Execute a request with retries. Retries happen on connection errors and 5xx responses.
@@ -685,6 +765,19 @@ mod tests {
         s.allow_private = private;
         s.allow_metadata = meta;
         build_config(&s).is_err()
+    }
+
+    #[test]
+    fn redirect_locations_resolve_against_the_request_url() {
+        let b = "https://a.example/dir/img.png?x=1";
+        assert_eq!(resolve_location(b, "https://b.example/z"), "https://b.example/z");
+        assert_eq!(resolve_location(b, "http://169.254.169.254/"), "http://169.254.169.254/");
+        assert_eq!(resolve_location(b, "//c.example/p"), "https://c.example/p");
+        assert_eq!(resolve_location(b, "/root"), "https://a.example/root");
+        assert_eq!(resolve_location(b, "other.png"), "https://a.example/dir/other.png");
+        assert_eq!(resolve_location(b, "?y=2"), "https://a.example/dir/img.png?y=2");
+        assert_eq!(resolve_location("https://a.example", "p"), "https://a.example/p");
+        assert_eq!(resolve_location(b, "/r?u=http://x"), "https://a.example/r?u=http://x");
     }
 
     #[test]

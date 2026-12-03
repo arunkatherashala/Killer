@@ -201,45 +201,30 @@ fn generate_image_pollinations(prompt: &str, style: &str, size: &str) -> String 
     }
 }
 
-/// Download an image from a URL and return it as a base64 data URI.
-/// Uses curl (already a dependency) and a temp file — zero extra crates.
+/// Download an image from an `https://` URL and return it as a base64 data URI.
+/// Goes through the hardened HTTP core (curl config on stdin, TLS verified, SSRF guard on every redirect hop).
 #[allow(dead_code)]
 fn download_image_as_data_uri(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
         return Err("HTTPS required".into());
     }
     let mut spec = crate::http_req::ReqSpec::new("GET", url);
+    // Pollinations AI image generation can take up to 90 seconds
     spec.timeout_s = 90.0;
     image_data_uri(&spec)
 }
 
-/// Fetch `spec.url` and return it as a base64 data URI (MIME type from the magic bytes).
+/// Largest image accepted by [`image_data_uri`].
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Fetch `spec.url` and return it as a base64 data URI (MIME type from the magic bytes). Redirects are
+/// followed by `http_req::fetch_bytes`, which checks every target before connecting to it.
 #[allow(dead_code)]
 fn image_data_uri(spec: &crate::http_req::ReqSpec) -> Result<String, String> {
-    let url = spec.url.as_str();
-    // Write to OS temp dir to avoid cluttering the working directory
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("kala_img_{}_{}.bin", std::process::id(), ts));
-    let tmp_str = tmp.to_string_lossy().to_string();
-
-    // curl -sL: silent + follow redirects. Certificates are verified (no -k); behind a TLS-intercepting proxy set
-    // CURL_CA_BUNDLE to the proxy CA.
-    // --max-time 90: Pollinations AI image generation can take up to 90 seconds
-    let status = Command::new(crate::tool_path::curl()?)
-        .args(["-sL", "--max-time", "90", "--connect-timeout", "15", url, "-o", &tmp_str])
-        .status()
-        .map_err(|e| format!("curl not found: {}", e))?;
-
-    if !status.success() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("download failed ({})", status));
+    let (status, bytes) = crate::http_req::fetch_bytes(spec, 5, MAX_IMAGE_BYTES)?;
+    if !(200..300).contains(&status) {
+        return Err(format!("download failed (HTTP {})", status));
     }
-
-    let bytes = std::fs::read(&tmp)
-        .map_err(|e| { let _ = std::fs::remove_file(&tmp); format!("read: {}", e) })?;
-    let _ = std::fs::remove_file(&tmp);
 
     if bytes.len() < 16 {
         return Err("empty or too-small response".into());
