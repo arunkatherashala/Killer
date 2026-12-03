@@ -156,8 +156,8 @@ fn env_num(k: &str, d: u64) -> u64 {
     std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
 
-fn save_repro(name: &str, data: &[u8]) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!("killer_fuzz_smoke_{}_{}.bin", name, std::process::id()));
+fn save_repro(name: &str, case: u64, data: &[u8]) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("killer_fuzz_smoke_{}_{}_{}.bin", name, case, std::process::id()));
     let _ = std::fs::write(&p, data);
     p
 }
@@ -190,10 +190,10 @@ fn run_target(t: &'static Target, iters: u64, seed: u64) -> Vec<String> {
         match w.rx.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(())) => {}
             Ok(Err(msg)) => {
-                failures.push(format!("{} case {}: panic: {} (input saved to {})", t.name, i, msg, save_repro(t.name, &data).display()));
+                failures.push(format!("{} case {}: panic: {} (input saved to {})", t.name, i, msg, save_repro(t.name, i, &data).display()));
             }
             Err(_) => {
-                failures.push(format!("{} case {}: hang over 30 s (input saved to {})", t.name, i, save_repro(t.name, &data).display()));
+                failures.push(format!("{} case {}: hang over 30 s (input saved to {})", t.name, i, save_repro(t.name, i, &data).display()));
                 w = Worker::new(t); // the old thread is stuck; abandon it
             }
         }
@@ -314,4 +314,25 @@ fn compiler_bounds_recursion_without_brackets() {
             .unwrap();
         assert!(ok.is_ok(), "{ok:?}");
     }
+}
+
+/// `normalize_lines` joined a second multi-line literal on an already joined line starting from the
+/// statement's FIRST source line again, re-appending lines whose `}` closed the new `{` each time:
+/// the text grew forever (found by fuzz_smoke, seed 1). Now the join continues after the last line.
+#[test]
+fn compiler_second_multiline_literal_on_a_joined_line_terminates() {
+    let src = "d = {\"a\": 1, \"{\"\"bad\"\n} catch if : [1, 2, {\"c\":";
+    let t = std::time::Instant::now();
+    run_on("compiler", src.as_bytes());
+    assert!(t.elapsed() < Duration::from_secs(10), "took {:?}", t.elapsed());
+    // the valid shape of the same thing: two literals, the second opened on the line that closes the first
+    let ok = "d = {\"a\": 1,\n\"b\": 2}; e = [1, {\"c\":\n3}]\nprint(d[\"b\"] + e[1][\"c\"])\n";
+    let ok = ok.to_string();
+    let r = std::thread::Builder::new()
+        .stack_size(killer_native::fuzz_targets::SCRIPT_STACK)
+        .spawn(move || killer_native::compiler::compile_killer_subset(&ok).map(|_| ()).map_err(|e| e.to_string()))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(r.is_ok(), "{r:?}");
 }

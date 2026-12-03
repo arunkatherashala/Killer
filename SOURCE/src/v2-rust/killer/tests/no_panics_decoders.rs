@@ -67,16 +67,9 @@ fn sample_kore() -> Vec<u8> {
     b
 }
 
+/// The `.kore` fuzz entry point (the cargo-fuzz `kore` target calls it too).
 fn exercise_kore(data: Vec<u8>) {
-    if let Ok(r) = KoreReader::from_bytes(data) {
-        let _ = r.read_all();
-        let _ = r.info();
-        let names: Vec<String> = r.columns.iter().map(|c| c.name.clone()).collect();
-        for n in &names {
-            let _ = r.read_column(n);
-            let _ = r.column_stats(n);
-        }
-    }
+    killer_native::fuzz_targets::kore(&data);
 }
 
 #[test]
