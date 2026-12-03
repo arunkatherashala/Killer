@@ -657,6 +657,22 @@ fn malformed_or_oversized_server_messages_are_errors_not_panics() {
     // RowDescription with a negative field count
     let t = (-3i16).to_be_bytes().to_vec();
     cases.push(("negative field count", frame(b'T', (t.len() + 4) as u32, &t)));
+    // DataRow with bytes left over after its one column
+    let mut d = 1i16.to_be_bytes().to_vec();
+    d.extend_from_slice(&1i32.to_be_bytes());
+    d.extend_from_slice(b"xJUNK");
+    cases.push(("DataRow with trailing bytes", frame(b'D', (d.len() + 4) as u32, &d)));
+    // RowDescription with bytes left over after its fields
+    let mut t = 1i16.to_be_bytes().to_vec();
+    t.extend_from_slice(b"id\0");
+    t.extend_from_slice(&[0u8; 18]);
+    t.extend_from_slice(b"JUNK");
+    cases.push(("RowDescription with trailing bytes", frame(b'T', (t.len() + 4) as u32, &t)));
+    // a NUL inside a column name shifts the fixed fields, which leaves a byte over
+    let mut t = 1i16.to_be_bytes().to_vec();
+    t.extend_from_slice(b"a\0b\0");
+    t.extend_from_slice(&[0u8; 18]);
+    cases.push(("NUL inside a column name", frame(b'T', (t.len() + 4) as u32, &t)));
     // ErrorResponse whose field is not NUL-terminated
     cases.push(("unterminated ErrorResponse", frame(b'E', 4 + 5, b"Mboom")));
     // CommandComplete without its terminating NUL
@@ -681,6 +697,9 @@ fn malformed_or_oversized_server_messages_are_errors_not_panics() {
         let r = r.unwrap_or_else(|_| panic!("{name}: pg_query panicked"));
         let e = r.expect_err(name);
         assert!(e.contains("pg_query"), "{name}: {e}");
+        if name.contains("trailing") || name.contains("NUL inside") {
+            assert!(e.contains("trailing bytes"), "{name}: {e}");
+        }
         // a broken connection stays broken but is a clean error
         let again = call("pg_query", &[c.clone(), s("SELECT a")]).expect_err(name);
         assert!(!again.is_empty());

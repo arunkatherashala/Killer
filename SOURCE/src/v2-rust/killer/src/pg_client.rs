@@ -447,6 +447,17 @@ impl<'a> Cur<'a> {
             None => broken(format!("malformed {} message from the server (missing string terminator)", self.what)),
         }
     }
+    /// The message must be used up exactly: trailing bytes mean the server and the client disagree on its layout.
+    fn end(&self) -> Result<(), PgErr> {
+        if self.i != self.b.len() {
+            return broken(format!(
+                "malformed {} message from the server ({} unexpected trailing bytes)",
+                self.what,
+                self.b.len().saturating_sub(self.i)
+            ));
+        }
+        Ok(())
+    }
     fn rest(&mut self) -> &'a [u8] {
         let out = &self.b[self.i.min(self.b.len())..];
         self.i = self.b.len();
@@ -1003,6 +1014,7 @@ impl Collector {
                     cols.push(name);
                     c.bytes(18)?; // table oid, column number, type oid, type size, type modifier, format code
                 }
+                c.end()?;
                 self.current = QueryResult { columns: cols, rows: Vec::new(), tag: String::new() };
                 self.names_bytes = names_bytes;
                 self.have_description = true;
@@ -1035,6 +1047,7 @@ impl Collector {
                         row.push(Some(String::from_utf8_lossy(c.bytes(len as usize)?).to_string()));
                     }
                 }
+                c.end()?;
                 self.current.rows.push(row);
             }
             b'C' => {
@@ -1245,6 +1258,11 @@ mod tests {
         assert!(c.cstr().is_err());
         assert!(c.bytes(usize::MAX).is_err());
         assert!(server_error(b"Mboom").is_err());
+        let mut c = Cur::new(&[0, 0, 0, 1, 9], "x");
+        c.i32().unwrap();
+        assert!(c.end().is_err());
+        c.u8().unwrap();
+        c.end().unwrap();
         assert_eq!(server_error(b"SERROR\0C42P01\0Mno\0\0").unwrap(), "ERROR: no (SQLSTATE 42P01)");
     }
 }
