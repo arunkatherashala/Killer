@@ -1793,7 +1793,8 @@ null)` dispatches to the routes (unmatched requests get `404`). Options: `host` 
 `"0.0.0.0"` exposes the server), `workers`, `queue`, `max_requests`, `idle_timeout` (seconds). `serve_once(port, handler)`
 serves one request, `server_stop()` called from a handler stops accepting and lets running requests finish,
 `routes_clear()` forgets the routes and `free_port()` returns an unused local port. `serve` returns the
-number of requests answered. For HTTPS pass `tls: {cert, key}` (see the TLS section).
+number of requests answered. For HTTPS pass `tls: {cert, key}` (see the TLS section). `metrics: true` adds a
+Prometheus endpoint ([HTTP server: Prometheus metrics](#http-server-prometheus-metrics)).
 
 **Client.** `http_get(url[, headers, timeout])` returns the body text. `http_post`, `http_put`,
 `http_delete`, `http_patch`, `http_head`, `http_get_json` and `http_download` are the other verbs.
@@ -2193,7 +2194,8 @@ Server-Sent Events stream occupies one worker and the other requests keep being 
   that runs longer is abandoned: `serve` returns and its reply may never be sent). With `workers: 1`
   the handler runs on the script's thread, so `serve` returns only once it has finished.
 - `stream_timeout` (seconds, default 300) bounds a Server-Sent Events reply.
-- Other options: `host`, `idle_timeout` (stops after that long with no connection and nothing in flight).
+- Other options: `host`, `idle_timeout` (stops after that long with no connection and nothing in flight),
+  `metrics` (Prometheus endpoint, see [HTTP server: Prometheus metrics](#http-server-prometheus-metrics)).
 - `serve` returns the number of requests answered.
 
 **Handlers do not share global state (behaviour change).** With two or more workers (the default),
@@ -2220,6 +2222,63 @@ fn handler(req) {
 }
 n = serve(8080, handler, {"workers": 4, "max_requests": 100})
 println(n, mutex_get(hits))
+```
+
+## HTTP server: Prometheus metrics
+
+`serve(port, handler, {metrics: true})` answers `GET /metrics` (or the path you give:
+`metrics: "/internal/metrics"`) with the Prometheus text exposition format 0.0.4
+(`Content-Type: text/plain; version=0.0.4; charset=utf-8`). It is **off by default**: without the
+option `/metrics` is an ordinary request for your handler. The scrape is answered by the reader thread
+that read it: it does not call the handler, does not wait for a worker and does not count towards
+`max_requests` or the value `serve` returns.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `killer_http_requests_total{method, status}` | counter | requests answered by a worker. `method` is one of GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS or `OTHER`; `status` is the code (100-599). The path is never a label, so the number of series is bounded (8 x 500 at most). `408`/`400` from the readers count with method `OTHER`. Scrapes and probes are not counted. |
+| `killer_http_request_duration_seconds` | histogram | time from a worker taking a request to its reply being written; buckets 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 s and `+Inf` |
+| `killer_http_in_flight` | gauge | handlers running now |
+| `killer_http_queue_depth` | gauge | requests read in full and waiting for a free worker |
+| `killer_http_rejected_total` | counter | connections answered `503` (or closed) because the queue was full |
+| `process_start_time_seconds` | gauge | when the process started (unix seconds) |
+| `killer_build_info{version}` | gauge | always 1 |
+
+The counters are process-wide relaxed atomics: one request costs a few atomic adds and two clock reads,
+and no lock is taken. The counters only move while a server with `metrics` on is running; the gauges
+are process-wide (two servers in one process share them).
+
+**Overload is not hidden.** When the queue is full the accept loop hands the connection to the
+rejecter, which answers `503` to everything, the scrape included, and counts it in
+`killer_http_rejected_total`. A failed scrape is itself the overload signal (`up == 0` in Prometheus);
+the next successful scrape shows how many connections were refused.
+
+**Your own metrics.** `metric_inc(name[, labels[, by]])` adds `by` (default 1, must be >= 0 for a
+counter) to a counter and returns the new value; `metric_set(name, value[, labels])` sets a gauge.
+The first call fixes the type (`metric_inc` creates a counter, `metric_set` a gauge; `metric_inc` on a
+gauge adds, `metric_set` on a counter is an error). `labels` is a dict; values are converted to strings
+and escaped on output (`\\`, `\"`, `\n`). Names must match `[a-zA-Z_:][a-zA-Z0-9_:]*` and may not be
+the server's own (`killer_http_*`, `killer_build_info`, `process_start_time_seconds`); label names
+must match `[a-zA-Z_][a-zA-Z0-9_]*` and not start with `__`. **Cardinality cap:** one metric holds at
+most 1000 label sets and a process at most 1000 metrics; the call after that throws, so a label fed from
+user input (an id, a path) cannot grow memory or the scrape without bound. `metrics_text()` returns the
+same text as the endpoint (for a server of your own or a push gateway). Script metrics are
+process-wide: every worker and task updates the same series.
+
+```killer
+metric_inc("jobs_total", {"queue": "mail"})
+metric_inc("jobs_total", {"queue": "mail"}, 2)
+metric_set("temperature_celsius", 21.5)
+t = metrics_text()
+println(contains(t, "jobs_total{queue=" + chr(34) + "mail" + chr(34) + "} 3"))
+println(contains(t, "# TYPE temperature_celsius gauge"))
+try {
+  metric_inc("bad-name")
+} catch e {
+  println("rejected")
+}
+# expect: true
+# expect: true
+# expect: rejected
 ```
 
 ## Streaming model output

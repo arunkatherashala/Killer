@@ -154,7 +154,7 @@ NEWDESC = {
     "isqrt": "integer square root", "bit_length": "number of bits of an integer", "__iter_pairs": "internal: turns a dict into [key, value] pairs for `for k, v in d`",
     "serve": "serve(port, handler[, opts]): HTTP server on this thread; handler(req) returns text, a dict or JSON",
     "serve_once": "serve exactly one request, then return", "route": "route(method, path, fn): register a handler; `:name` and trailing `*` match path parts",
-    "routes_clear": "remove all registered routes", "server_stop": "stop the running server after the current response", "free_port": "an unused local TCP port",
+    "routes_clear": "remove all registered routes", "server_stop": "stop the running server after the current response", "free_port": "an unused local TCP port", "metric_inc": "metric_inc(name[, labels[, by]]): add to a Prometheus counter (or a gauge)", "metric_set": "metric_set(name, value[, labels]): set a Prometheus gauge", "metrics_text": "the Prometheus text exposition of the server and script metrics",
     "http_request": "http_request({method, url, headers, body, timeout, retries}) -> {status, headers, body}",
     "vec_new": "vec_new(dim): create an in-memory vector store handle", "vec_add": "vec_add(store, id, vector[, meta]): insert or replace an entry",
     "vec_search": "vec_search(store, query, k[, filter]): nearest entries by cosine similarity, as [{id, score, meta}]",
@@ -250,7 +250,7 @@ NAMES_BY_GROUP = {
     "Data formats": "parse_json json_parse json_encode json_stringify json_pretty parse_csv to_csv to_yaml compress decompress rle lz77 compress_ratio compress_info".split(),
     "Concurrency": "mutex_new mutex_get mutex_set mutex_add mutex_free chan_new chan_send chan_recv chan_try_recv chan_close async_spawn async_await async_all "
                    "async_race async_sleep async_timeout async_chain async_map async_resolve async_reject await_future spawn_thread join_thread".split(),
-    "Network": "serve serve_once route routes_clear server_stop free_port http_request http_get http_post http_post_json http_put http_delete http_patch http_head http_status http_download http_get_json http_with_headers".split(),
+    "Network": "serve serve_once route routes_clear server_stop free_port metric_inc metric_set metrics_text http_request http_get http_post http_post_json http_put http_delete http_patch http_head http_status http_download http_get_json http_with_headers".split(),
     "Regex and database": "regex_match regex_find regex_find_all regex_replace regex_split regex_test db_open db_get db_set db_delete db_keys db_keys_prefix db_count db_close db_drop".split(),
     "Uncertain values": "uncertain gauss unc_value unc_margin unc_lo unc_hi unc_sigma prob_gt prob_lt".split(),
     "Core": "print println type type_of to_string to_int to_float to_integer str int float bool String Number Boolean assert assert_eq assert_ne assert_true "
@@ -296,7 +296,7 @@ def main():
             names.append(n)
     # names owned by the net/AI modules (src/net_ai.rs `is_builtin`)
     extra = ["http_request"]
-    for mod in ("http_serve", "vec_builtins", "rag_builtins", "embed_builtins", "log_builtins"):
+    for mod in ("http_serve", "http_metrics", "vec_builtins", "rag_builtins", "embed_builtins", "log_builtins"):
         text = open(os.path.join(CRATE, "src", mod + ".rs"), encoding="utf-8").read()
         m = re.search(r"pub const NAMES: &\[&str\] = &\[(.*?)\];", text, re.S)
         extra += re.findall(r'"([A-Za-z_0-9]+)"', m.group(1))

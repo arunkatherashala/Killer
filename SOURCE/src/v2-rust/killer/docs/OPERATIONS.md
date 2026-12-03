@@ -121,6 +121,22 @@ TLS helper child). Do not set them.
 * `killer-mcp`: 8 MiB message, 64 nesting levels. Package registry client 64 MB / 120 s.
 * **No** process-wide memory, CPU or file-descriptor limit: use the operating system (cgroups, ulimit, job objects).
 
+## Metrics
+
+`serve(port, handler, {metrics: true})` serves Prometheus text format 0.0.4 on `/metrics` (`metrics: "/path"` for
+another path). Off by default. Scrape it from the same network as the server (bind `host` accordingly; the endpoint has
+no authentication, so do not expose it publicly; put it on a path your reverse proxy does not forward). What is exported:
+`killer_http_requests_total{method,status}` (method from a fixed set of eight, never the path, so cardinality is
+bounded), `killer_http_request_duration_seconds` (histogram, buckets 5 ms to 10 s), `killer_http_in_flight`,
+`killer_http_queue_depth`, `killer_http_rejected_total` (queue full), `process_start_time_seconds`,
+`killer_build_info{version}`, plus the script's own `metric_inc` / `metric_set` series (at most 1000 label sets per
+metric and 1000 metrics). Details: [LANGUAGE.md](LANGUAGE.md#http-server-prometheus-metrics).
+
+Alert on: `rate(killer_http_rejected_total[5m]) > 0` (queue full: add workers or replicas), a high
+`killer_http_queue_depth`, `up == 0` (when the queue is full the scrape itself is refused with `503`; this is deliberate,
+the scrape is not allowed to look healthy while clients are being turned away) and the 5xx share of
+`killer_http_requests_total`.
+
 ## Logging
 
 `log_*` builtins write to stderr, text or JSON lines (`KILLER_LOG_FORMAT=json`). There is no log rotation, no file
@@ -128,9 +144,9 @@ sink, no syslog. Redirect stderr in your supervisor.
 
 ## What is missing (do not assume)
 
-* **Observability**: no metrics endpoint, no Prometheus, no OpenTelemetry, no tracing exporter, no built-in health
-  endpoint (write a `route("GET", "/health", ...)` yourself). Old docs mention telemetry and probes in the Rust library;
-  those are library modules, not wired into the CLI.
+* **Observability**: Prometheus metrics exist (see [Metrics](#metrics)); there is no OpenTelemetry, no tracing
+  exporter and no push. Old docs mention telemetry and probes in the Rust library; those are library modules, not
+  wired into the CLI.
 * **Container image**: none published, no Dockerfile maintained here. Build your own `FROM` a minimal base with `curl`
   and `openssl` installed.
 * **Signed releases**: none; verify with a pinned SHA-256.

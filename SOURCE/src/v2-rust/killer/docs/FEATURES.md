@@ -49,6 +49,7 @@ The row-by-row history is in the root `tracker.csv`; the Python comparison is in
 | Dates and times | partial | | no dedicated test found by name; parity probes only |
 | Encryption | yes | ChaCha20-Poly1305 (RFC 8439), SHA-2, HMAC, PBKDF2-HMAC-SHA256 from the RustCrypto crates (`chacha20poly1305` had an [NCC Group audit](https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305#readme); `sha2`, `hmac`, `pbkdf2` are widely used and reviewed), OS random; checked against RFC/FIPS vectors, Killer itself not audited; no AES, SHA-3, Argon2 or public-key crypto ([CRYPTO.md](CRYPTO.md)) | tests/crypto_vectors.rs (FIPS 180-4, RFC 4231, RFC 7914, RFC 8439, RFC 4648; tamper tests) |
 | HTTP client and server | yes | | tests/net_ai.rs, tests/ssrf_guard.rs, tests/http_server_tests.rs (request parsing only) |
+| Prometheus metrics | yes | opt-in `serve(..., {metrics: true})`: text format 0.0.4, `killer_http_requests_total{method,status}` (bounded labels), duration histogram, in-flight and queue-depth gauges, `killer_http_rejected_total`, `process_start_time_seconds`, `killer_build_info`; script counters and gauges `metric_inc` / `metric_set` with name validation and a 1000 label-set cap; the scrape gets `503` when the queue is full ([LANGUAGE.md](LANGUAGE.md#http-server-prometheus-metrics)) | tests/http_metrics.rs (exposition parsed by a test parser, exact counts over 20 concurrent rounds, escaping, cardinality cap, off by default, queue-full 503) |
 | TCP sockets | yes | `tcp_listen`, `tcp_connect`, `sock_send`, `sock_recv` | tests/sockets.rs |
 | UDP sockets | yes | `udp_bind`, `udp_send`, `udp_recv` | tests/sockets.rs |
 | WebSocket client and server | yes | `ws://`, and `wss://` through TLS; text messages | tests/sockets.rs, tests/tls_server.rs |
@@ -91,7 +92,7 @@ The row-by-row history is in the root `tracker.csv`; the Python comparison is in
 3. Live LLM provider tests (need an API key) and a run of the release workflow (needs a tag).
 4. A TLS stack inside Killer (rustls or similar): TLS needs the system `openssl` and HTTPS needs `curl`.
 5. Database drivers for PostgreSQL, MongoDB and others; Kafka, Spark; a message queue (archived 7-21 line stubs, see STATUS.md).
-6. Observability: Prometheus, OpenTelemetry, distributed tracing exporters; no metrics endpoint.
+6. Observability: OpenTelemetry and distributed tracing exporters (Prometheus metrics are built).
 7. Authentication standards: JWT with public keys (RS256, ES256, PS256, EdDSA; HS256/HS384/HS512 are built), JWE, JWKS fetching, OAuth2, OIDC, RBAC/ABAC (archived stubs only).
 8. AES, SHA-3, Argon2, public-key crypto, code or release signing.
 9. A published container image, a signed release, a packaged VS Code extension, a tested `install.ps1`.
