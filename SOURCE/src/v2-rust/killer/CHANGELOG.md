@@ -22,6 +22,11 @@ All notable changes to `killer-native` are documented here.
 - `parity/FILE_INVENTORY.csv` regenerated for the current tree (391 files, 5 never compiled; archived files no longer listed at their old paths); `parity/inventory.py` counts `src/main.rs` as a binary. Root `tracker.csv` entries 194-198 got their missing date column.
 
 ### Added
+- Container image (not built in this repo): `Dockerfile` (multi-stage, `cargo build --release --locked --bin killer`,
+  `debian:trixie-slim` runtime with only the binary, user 10001, `EXPOSE 8080`, HEALTHCHECK on `/healthz` through
+  `docker/healthcheck.killer` without curl), `.dockerignore`, `docker/main.killer`, and `docs/DEPLOYMENT.md` with
+  Kubernetes liveness/readiness probes, resource limits and the relevant variables. `tests/dockerfile.rs` checks that
+  every `COPY` source exists and is in the build context and runs the healthcheck script against a live server.
 - Health probes for `serve`: opt-in `health: true` adds `/healthz` (liveness: `200` while the accept loop runs, also when
   the queue is full) and `/readyz` (readiness: `503` while stopping, with a full queue, or once `ready_queue` requests,
   default half the queue, wait for a worker). Both bypass the handler and do not count as requests. An optional

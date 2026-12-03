@@ -5,3 +5,5 @@ install.sh text eol=lf
 SOURCE/src/v2-rust/killer/examples/apps/** text eol=lf
 SOURCE/src/v2-rust/killer/tests/data/** text eol=lf
 SOURCE/src/v2-rust/killer/parity/realworld/** text eol=lf
+SOURCE/src/v2-rust/killer/Dockerfile text eol=lf
+SOURCE/src/v2-rust/killer/.dockerignore text eol=lf

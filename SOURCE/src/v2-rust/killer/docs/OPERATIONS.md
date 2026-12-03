@@ -19,6 +19,8 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   `workers` threads (default min(CPUs, 8)) behind a bounded `queue` (default 1024, `503` when full); each worker
   has its own copy of the globals. Put a reverse proxy in front for TLS termination, auth and rate limiting. TLS is available
   through `serve(..., {tls: {cert, key}})` but costs one `openssl s_server` child per connection.
+* Containers and Kubernetes: [DEPLOYMENT.md](DEPLOYMENT.md) (Dockerfile, probes on `/healthz` and `/readyz`, resource
+  limits, the variables that matter).
 
 ## Environment variables
 
@@ -143,7 +145,7 @@ the scrape is not allowed to look healthy while clients are being turned away) a
 full) and `/readyz` (readiness, `503` while stopping, when the queue is full, or once `ready_queue` requests wait for a
 worker; default half of `queue`). `health_check: fn` adds a script check to readiness (run on a worker, 5 s at most).
 Probes bypass the handler and do not count as requests. Point the liveness probe at `/healthz` and the readiness probe
-at `/readyz`; see
+at `/readyz`; see [DEPLOYMENT.md](DEPLOYMENT.md) for Kubernetes YAML and
 [LANGUAGE.md](LANGUAGE.md#http-server-health-probes) for details.
 
 ## Logging
@@ -156,8 +158,9 @@ sink, no syslog. Redirect stderr in your supervisor.
 * **Observability**: Prometheus metrics exist (see [Metrics](#metrics)); there is no OpenTelemetry, no tracing
   exporter and no push. Old docs mention telemetry and probes in the Rust library; those are library modules, not
   wired into the CLI.
-* **Container image**: none published, no Dockerfile maintained here. Build your own `FROM` a minimal base with `curl`
-  and `openssl` installed.
+* **Container image**: none published. A `Dockerfile` is maintained in the crate directory (multi-stage, non-root,
+  HEALTHCHECK on `/healthz`) and its paths are checked by `tests/dockerfile.rs`, but it has **not been built** here
+  (no Docker in CI); see [DEPLOYMENT.md](DEPLOYMENT.md) for the image and Kubernetes probe YAML.
 * **Signed releases**: none; verify with a pinned SHA-256.
 * **Real release run**: the release workflow has never run on a real tag; `install.ps1` is untested.
 * **Graceful shutdown/reload**: `server_stop()` exists inside a handler; there is no signal handling contract.
