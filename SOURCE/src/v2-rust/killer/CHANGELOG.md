@@ -25,9 +25,11 @@ All notable changes to `killer-native` are documented here.
   `is_alphabetic` / `is_numeric`. Text with combining marks (Devanagari vowel signs, U+0301), circled letters or
   Roman numerals now splits like the reference regex, so token ids for such text change. The LLaMA 3 / Qwen2
   contractions also fold U+017F (long s) to `s`, as the reference `(?i:)` group does.
-- `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt` and `starcoder` GGUF models are rejected at load with
-  `unsupported architecture <name>: ...` instead of running with LLaMA settings. Other unrecognised architectures
-  still fall back to LLaMA, now with a warning.
+- GGUF architectures are an allowlist: only `llama`, `mistral` and `qwen2` load. Every other
+  `general.architecture` (including `phi2`, `phi3`, `gemma`, `gemma2`, `qwen`, `qwen3`, `stablelm`, `falcon`,
+  `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt`, `starcoder`) is rejected with
+  `unsupported architecture <name> (supported: llama, mistral, qwen2)[: reason]` instead of running with LLaMA
+  settings. Breaking: phi/gemma names were accepted before and produced wrong output.
 
 ### Documentation
 - New: `docs/STABILITY.md` (stability and deprecation policy, past behaviour changes), `docs/OPERATIONS.md` (every `KILLER_*` variable, limits, what is missing), `docs/PERFORMANCE.md` (honest index of `bench/RESULTS.md`), `SOURCE/docs/project/THREAT_MODEL.md` (threat, mitigation, proof test, residual risk).

@@ -58,8 +58,13 @@ against the file length with overflow-safe arithmetic when the file is opened. F
   (`KILLER_PRETOK_CORPUS=<file>`).
   Throughput with `rustc -O` is about the same as before (50 to 65 MB/s on mixed text, noisy machine). Still not
   compared with a real tokenizer.json.
-- RoPE pairs (i, i+d/2) for Qwen2, Phi and Gemma and (i, i+1) for LLaMA/Mistral.
-- Architectures: `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt` and `starcoder` are rejected at load with
-  `unsupported architecture <name>: ...` (they need fused QKV, parallel residual, LayerNorm with bias, GELU MLP or
-  ALiBi / learned positions, none of which the engine implements). Other unrecognised `general.architecture` values
-  still run with LLaMA settings and print a warning; the tensor name and shape checks still apply.
+- RoPE pairs (i, i+d/2) for Qwen2 and (i, i+1) for LLaMA/Mistral.
+- Architectures are an allowlist: `general.architecture` must be `llama`, `mistral` or `qwen2` (a missing key
+  means `llama`). Those are the families whose blocks the engine implements (RMSNorm, separate Q/K/V with optional
+  Qwen2 biases, RoPE, SwiGLU, sequential residual). Every other name fails at load with
+  `unsupported architecture <name> (supported: llama, mistral, qwen2)`, plus the reason for well-known families:
+  `falcon`, `gptneox`, `gptj`, `gpt2`, `bloom`, `mpt`, `starcoder` (fused QKV, parallel residual, LayerNorm with
+  bias, GELU MLP, ALiBi / learned positions), `qwen` (fused QKV), `qwen3` (Q/K norms), `stablelm` (LayerNorm,
+  partial RoPE), `phi2`, `phi3` (fused QKV and gate/up), `gemma`, `gemma2` (GeGLU, embedding scaling, soft-capping).
+  This holds even when the tensors have LLaMA names and shapes. Mixtral GGUFs use `llama` and fail the tensor check
+  (no MoE).
