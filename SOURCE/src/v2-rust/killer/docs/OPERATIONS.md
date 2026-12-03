@@ -149,6 +149,19 @@ Probes bypass the handler and do not count as requests. Point the liveness probe
 at `/readyz`; see [DEPLOYMENT.md](DEPLOYMENT.md) for Kubernetes YAML and
 [LANGUAGE.md](LANGUAGE.md#http-server-health-probes) for details.
 
+## Signals
+
+While `serve` runs (option `handle_signals`, default `true`) the first SIGTERM or SIGINT on Unix, or Ctrl+C,
+Ctrl+Break or closing the console window on Windows, does exactly what `server_stop()` does: stop accepting, answer
+queued connections `503`, answer `/readyz` `503`, wait up to `drain_timeout` (default 30 s) for handlers in flight,
+then `serve` returns and the script continues (exit status `0` when it ends normally). A log line at level info,
+`serve: shutdown signal received, draining`, marks it. A second signal ends the process at once: status 143
+(SIGTERM) / 130 (SIGINT) on Unix, `0xC000013A` on Windows. The handlers exist only while a `serve` call runs; the
+previous ones (the default: end the process) are put back when it returns, and a signal that was ignored before
+(`nohup`) stays ignored. Windows ends a process whose console is closed about 5 s after the event whatever the
+handler does, so a drain longer than that is cut there; logoff and shutdown events keep the default handling.
+`handle_signals: false` installs nothing. SIGHUP is not handled (no reload).
+
 ## Logging
 
 `log_*` builtins write to stderr, text or JSON lines (`KILLER_LOG_FORMAT=json`). There is no log rotation, no file
@@ -164,6 +177,7 @@ sink, no syslog. Redirect stderr in your supervisor.
   (no Docker in CI); see [DEPLOYMENT.md](DEPLOYMENT.md) for the image and Kubernetes probe YAML.
 * **Signed releases**: none; verify with a pinned SHA-256.
 * **Real release run**: the release workflow has never run on a real tag; `install.ps1` is untested.
-* **Graceful shutdown/reload**: `server_stop()` exists inside a handler; there is no signal handling contract.
+* **Reload**: no in-place reload (no SIGHUP handling); restart the process. Graceful shutdown exists: see
+  [Signals](#signals).
 * **Clustering, HA, authn/authz for scripts written in Killer**: none.
 * **Long-run evidence**: `tests/memory_soak.rs` covers memory in cycles and tasks; there is no multi-day soak result.

@@ -35,7 +35,9 @@
 //! once the admitted ones are answered. `server_stop()` is process-wide (works from a handler or any
 //! task); it stops accepting at once, aborts reads and streams within about 200 ms, answers queued
 //! connections `503`, and waits up to `drain_timeout` (seconds, default 30) for handlers still running.
-//! `serve` returns the number of completed requests.
+//! `serve` returns the number of completed requests. While `serve` runs, SIGTERM / SIGINT (Windows: Ctrl+C,
+//! Ctrl+Break, closing the console) do the same as `server_stop()` and a second one exits at once
+//! (`handle_signals: false` turns this off; see [`crate::http_signals`]).
 //!
 //! **Built-in endpoints** (all off by default, answered by the reader thread without calling the
 //! handler): `metrics: true` (or a path) serves the Prometheus text format from [`crate::http_metrics`];
@@ -108,6 +110,11 @@ static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// True once `server_stop()` has been called (streams and reads poll this to wind down).
 pub fn stop_requested() -> bool {
     STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// What `server_stop()` does; also called from a signal handler, so it is one lock-free atomic store.
+pub(crate) fn request_stop() {
+    STOP.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 fn err<T>(msg: impl Into<String>) -> Result<T, VmError> {
@@ -879,6 +886,12 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         Some(Value::Bool(b)) => b || hook.is_some(),
         Some(_) => return err(format!("{}(): health must be true or false", who)),
     };
+    // `handle_signals: false` leaves SIGTERM / SIGINT (Windows: Ctrl+C, Ctrl+Break, console close) alone
+    let handle_signals = match opts.as_ref().and_then(|o| o.get("handle_signals")) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => b,
+        Some(_) => return err(format!("{}(): handle_signals must be true or false", who)),
+    };
     let ready_queue = opt_count(opts.as_ref(), "ready_queue", queue.div_ceil(2).max(1), 1, MAX_QUEUE + 1, who)?;
     let probes = Arc::new(Probes { metrics: metrics_path, health, ready_queue: ready_queue as i64, hook: hook.is_some() });
     if lim.metrics || health {
@@ -926,6 +939,8 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     };
     listener.set_nonblocking(true).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
     STOP.store(false, Ordering::SeqCst);
+    // installed only now (after the flag is reset) and restored when `serve` returns
+    let _signals = handle_signals.then(crate::http_signals::install);
 
     let pool = Arc::new(Pool {
         closing: AtomicBool::new(false),
@@ -995,6 +1010,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         let h = Handlers { routes, handler, hook };
         worker_loop(vm, program, &h, lim, &pool, &work_rx);
         pool.closing.store(true, Ordering::SeqCst);
+        note_signal(handle_signals, drain);
         match acceptor.join() {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return err(format!("{}: {}", who, e)),
@@ -1013,6 +1029,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     if let Err(e) = accept_loop(listener, tx, reject_tx, &pool, idle, limit) {
         return err(format!("{}: {}", who, e));
     }
+    note_signal(handle_signals, drain);
     // Drain. After max_requests the admitted requests are always answered (each is bounded by its own
     // request/stream timeout); after server_stop() handlers still running get `drain_timeout`.
     let mut deadline = if stop_requested() { Some(Instant::now() + drain) } else { None };
@@ -1026,6 +1043,14 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         std::thread::sleep(Duration::from_millis(5));
     }
     Ok(Value::Number(pool.completed.load(Ordering::SeqCst) as f64))
+}
+
+/// Log (level info) that the server stopped because of SIGTERM / SIGINT or a console control event.
+fn note_signal(handled: bool, drain: Duration) {
+    if handled && crate::http_signals::received() {
+        let fields = SharedDict::from_pairs(vec![("drain_timeout".to_string(), Value::Number(drain.as_secs_f64()))]);
+        let _ = crate::log_builtins::call("log_info", &[Value::Str("serve: shutdown signal received, draining".to_string()), Value::Dict(fields)]);
+    }
 }
 
 /// How often the accept loop's watchdog checks for `server_stop()`, a closed pool and `idle_timeout`.
@@ -1138,7 +1163,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             Ok(Value::Null)
         }),
         "server_stop" => Some({
-            STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+            request_stop();
             Ok(Value::Null)
         }),
         "free_port" => Some(

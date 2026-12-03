@@ -2195,6 +2195,11 @@ Server-Sent Events stream occupies one worker and the other requests keep being 
   waits up to `drain_timeout` (seconds, default 30) for handlers that are still running (a handler
   that runs longer is abandoned: `serve` returns and its reply may never be sent). With `workers: 1`
   the handler runs on the script's thread, so `serve` returns only once it has finished.
+- Signals: while `serve` runs, SIGTERM / SIGINT (Windows: Ctrl+C, Ctrl+Break, closing the console)
+  do exactly what `server_stop()` does, and `serve` returns after the drain so the script can clean up
+  and exit `0`. A second signal exits at once (status 143 / 130; `0xC000013A` on Windows). The
+  previous handlers are restored when `serve` returns. `handle_signals: false` leaves the signals
+  alone (the process then ends at once on SIGTERM). See [OPERATIONS.md](OPERATIONS.md#signals).
 - `stream_timeout` (seconds, default 300) bounds a Server-Sent Events reply.
 - Other options: `host`, `idle_timeout` (stops after that long with no connection and nothing in flight),
   `metrics` (Prometheus endpoint, see [HTTP server: Prometheus metrics](#http-server-prometheus-metrics)),
