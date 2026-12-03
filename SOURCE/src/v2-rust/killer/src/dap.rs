@@ -520,6 +520,7 @@ impl<W: Write> Session<W> {
     fn handle_request(&mut self, req: &Value, tx: &mpsc::Sender<Msg>) -> bool {
         let cmd = as_str(&get(req, "command")).unwrap_or_default();
         let args = get(req, "arguments");
+        crate::panic_guard::test_panic_in("dap", &cmd);
         match cmd.as_str() {
             "initialize" => {
                 self.respond(
@@ -768,8 +769,12 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(mut input: R, output: W) -> 
     for msg in rx {
         match msg {
             Msg::Dap(req) => {
-                if !sess.handle_request(&req, &tx) {
-                    return 0;
+                // a panic while handling one request answers it as failed and keeps the session (the session's
+                // fields are whole values: a half-finished request leaves each of them valid)
+                match crate::panic_guard::catch(|| sess.handle_request(&req, &tx)) {
+                    Ok(true) => {}
+                    Ok(false) => return 0,
+                    Err(message) => sess.respond(&req, false, obj(vec![]), &message),
                 }
             }
             Msg::DapClosed => {

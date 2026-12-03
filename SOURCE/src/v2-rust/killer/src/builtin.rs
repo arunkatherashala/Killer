@@ -122,6 +122,11 @@ pub struct BuiltinFunctions;
 impl BuiltinFunctions {
     /// Fast dispatch by numeric ID (no string matching).
     pub fn call_by_id(id: u16, args: &[Value]) -> Result<Value, VmError> {
+        if let Some(site) = crate::panic_guard::test_panic_site() {
+            if BUILTIN_ID_TABLE.iter().any(|(n, i)| *i == id && *n == site) {
+                crate::panic_guard::test_panic_at(site);
+            }
+        }
         // bigint arguments of int/sum/sqrt/floor/ceil/round/min/max/range (see bigint_ops::prepass)
         let name = match id {
             2 => "int",
@@ -294,6 +299,7 @@ impl BuiltinFunctions {
     /// `min`, `max`, `sum`...; any other builtin that rejects a call containing a small bigint is
     /// retried once with those arguments as plain numbers (so `chr(65n)`, `range(3n)` work).
     pub fn call(name: &str, args: &[Value]) -> Result<Value, VmError> {
+        crate::panic_guard::test_panic_at(name);
         if let Some(r) = crate::bigint_ops::native_builtin(name, args) {
             return r.map_err(VmError::runtime_error);
         }

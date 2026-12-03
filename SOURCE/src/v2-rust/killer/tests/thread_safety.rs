@@ -130,7 +130,7 @@ c
 // A Rust panic inside a task (not a thrown script error) is forced with the debug-only hooks
 // `KILLER_TEST_PANIC_IN_TASK` (a task whose first argument is that string panics on its thread) and
 // `KILLER_TEST_PANIC_IN_MUTEX` (`mutex_add` with that delta panics while it holds the mutex store lock).
-// Release builds abort on panic and have no hooks, so these tests only run in debug builds.
+// Release builds have no hooks, so these tests only run in debug builds.
 
 #[test]
 fn a_panicking_task_leaves_other_tasks_and_the_script_working() {
@@ -149,10 +149,12 @@ fn a_task_panicking_while_holding_the_mutex_store_does_not_poison_mutexes() {
     if !cfg!(debug_assertions) {
         return;
     }
-    let src = "fn add(m, d) {\n  return mutex_add(m, d)\n}\nfn batch(m) {\n  futs = []\n  i = 0\n  while i < 6 {\n    push(futs, async_spawn(add, m, 1))\n    i = i + 1\n  }\n  for f in futs {\n    async_await(f)\n  }\n}\nm = mutex_new(0)\nbatch(m)\ntry {\n  async_await(async_spawn(add, m, 1000))\n  println(\"no error\")\n} catch e {\n  println(\"bad task failed\")\n}\nbatch(m)\nprintln(mutex_get(m))\nprintln(mutex_add(m, 1))\nmutex_set(m, 100)\nprintln(mutex_get(m))\nm2 = mutex_new(\"fresh\")\nprintln(mutex_get(m2))\nprintln(mutex_free(m2))\n";
+    let src = "fn add(m, d) {\n  return mutex_add(m, d)\n}\nfn batch(m) {\n  futs = []\n  i = 0\n  while i < 6 {\n    push(futs, async_spawn(add, m, 1))\n    i = i + 1\n  }\n  for f in futs {\n    async_await(f)\n  }\n}\nm = mutex_new(0)\nbatch(m)\ntry {\n  async_await(async_spawn(add, m, 1000))\n  println(\"no error\")\n} catch e {\n  println(\"bad task failed\", contains(str(e), \"KILLER_TEST_PANIC_IN_MUTEX\"))\n}\nbatch(m)\nprintln(mutex_get(m))\nprintln(mutex_add(m, 1))\nmutex_set(m, 100)\nprintln(mutex_get(m))\nm2 = mutex_new(\"fresh\")\nprintln(mutex_get(m2))\nprintln(mutex_free(m2))\n";
     let (stdout, stderr) = run_env(src, &[("KILLER_TEST_PANIC_IN_MUTEX", "1000")]);
-    assert_eq!(stdout.trim(), "bad task failed\n12\n13\n100\nfresh\ntrue", "stderr: {}", stderr);
-    assert!(stderr.contains("KILLER_TEST_PANIC_IN_MUTEX"), "stderr: {}", stderr);
+    // the panic in the builtin is caught by the task's interpreter loop: its message (with the Rust location)
+    // becomes the task's error, which the script catches (and the panic is not printed a second time)
+    assert_eq!(stdout.trim(), "bad task failed true\n12\n13\n100\nfresh\ntrue", "stderr: {}", stderr);
+    assert!(!stderr.contains("KILLER_TEST_PANIC_IN_MUTEX"), "stderr: {}", stderr);
 }
 
 // ---------------------------------------------------------------- Value::detached itself

@@ -11,9 +11,10 @@
 //! * JSON nesting deeper than 64 levels is rejected;
 //! * `killer_run` has a wall-clock budget (`KILLER_MCP_RUN_TIMEOUT_S`, default 30 s; the child is killed) and its
 //!   captured output is capped at 1 MiB;
-//! * tool calls run on a worker thread with a large stack and the join result is checked, so a compiler panic is
-//!   answered with an error result *only in a build that unwinds* (the dev and test profiles). The release profile
-//!   sets `panic = "abort"`, where a panic ends the whole server process and this isolation is inert;
+//! * tool calls run on a worker thread with a large stack under a panic boundary (`killer_native::panic_guard`), so
+//!   a panic in a tool (a compiler bug, say) is answered with an error result (`internal error: <message> (panicked
+//!   at <location>)`) and the server keeps running. Every profile unwinds (`panic = "unwind"` in the release
+//!   profile too), so this holds for release builds; the worker and everything it built are dropped;
 //! * framing: headers are `Name: value` lines in any order (names case-insensitive, unknown ones such as
 //!   `Content-Type` ignored); a missing or unparsable `Content-Length` cannot be framed, so the error is
 //!   answered and the connection is closed rather than guessing where the next message starts;
@@ -592,11 +593,14 @@ fn run_with_budget(
 }
 
 /// Run a tool call on a worker thread with a big stack and turn a panic into an error result: a compiler bug or very
-/// deep source must not take the server down. This only works when panics unwind; under `panic = "abort"` (the
-/// release profile) the process ends at the panic and `join` never returns `Err`.
+/// deep source must not take the server down. The worker (and whatever the tool built) is dropped either way; the
+/// join check stays as a second line for a panic the boundary cannot see (one while the result is dropped).
 fn guarded_tool_call(params: Option<&Json>) -> Json {
     let owned = params.cloned();
-    let worker = std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(move || handle_tool_call(owned.as_ref()));
+    let worker = std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(move || {
+        killer_native::panic_guard::catch(|| handle_tool_call(owned.as_ref()))
+            .unwrap_or_else(|message| tool_text(format!("{message} (request rejected, server still running)"), true))
+    });
     match worker {
         Ok(h) => match h.join() {
             Ok(j) => j,
@@ -628,6 +632,7 @@ fn handle_tool_call(params: Option<&Json>) -> Json {
         None => return tool_text("tools/call missing name".into(), true),
     };
     let args = params.get("arguments").cloned().unwrap_or_else(|| Json::obj(&[]));
+    killer_native::panic_guard::test_panic_in("mcp", name);
 
     match name {
         "killer_version" => tool_text(

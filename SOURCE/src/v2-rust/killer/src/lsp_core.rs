@@ -341,12 +341,10 @@ pub struct Diag {
 
 /// Compile `text` and report the error (if any) with the user's line number.
 pub fn diagnose(text: &str) -> Vec<Diag> {
-    let text_owned = text.to_string();
-    let result = std::panic::catch_unwind(|| crate::compiler::compile_killer_subset(&text_owned).map(|_| ()));
-    match result {
+    match crate::panic_guard::catch(|| crate::compiler::compile_killer_subset(text).map(|_| ())) {
         Ok(Ok(())) => Vec::new(),
         Ok(Err(e)) => vec![error_to_diag(&e.to_string(), text)],
-        Err(_) => vec![Diag { line: 0, message: "internal compiler error".to_string(), severity: 1 }],
+        Err(message) => vec![Diag { line: 0, message: format!("internal compiler error: {}", message), severity: 1 }],
     }
 }
 
@@ -629,6 +627,7 @@ impl Server {
         let id = field(msg, "id");
         let is_request = !matches!(id, Value::Null);
         let params = field(msg, "params");
+        crate::panic_guard::test_panic_in("lsp", &method);
         let mut out = Vec::new();
         match method.as_str() {
             "initialize" => {
@@ -816,7 +815,17 @@ pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W) -> i32 {
                 continue;
             }
         };
-        for reply in server.handle(&msg) {
+        // A panic while handling one message answers that request with an internal error and keeps the session.
+        // `handle` changes the server only by whole-value updates (a document text, a flag), so nothing is left
+        // half-written.
+        let replies = match crate::panic_guard::catch(|| server.handle(&msg)) {
+            Ok(r) => r,
+            Err(message) => match field(&msg, "id") {
+                Value::Null => Vec::new(),
+                id => vec![Server::error_response(&id, -32603, &message)],
+            },
+        };
+        for reply in replies {
             if write_message(&mut output, &reply).is_err() {
                 return 1;
             }

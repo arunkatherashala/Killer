@@ -147,7 +147,8 @@ fn main() {
         history.push(full_input.clone());
 
         // ── Compile and run ───────────────────────────────────────────────
-        match compile_killer_subset(&full_input) {
+        // a compiler panic is an error of this input (`panic_guard`); one while running is caught by the VM
+        match killer_native::panic_guard::catch_vm(|| compile_killer_subset(&full_input)).and_then(|r| r) {
             Ok(program) => {
                 match vm.run(&program) {
                     Ok(()) => {

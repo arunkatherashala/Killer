@@ -529,8 +529,8 @@ pub(crate) enum TestPanic {
 
 /// Test hook of debug builds only: a real Rust panic at `site` when its environment variable is set and `hit`
 /// accepts the variable's value. Used by `tests/thread_safety.rs` to prove that a panicking task (or a lock left
-/// poisoned by one) does not break the other tasks or the script. Release builds abort on panic and compile this
-/// to nothing; the variables are read once per process.
+/// poisoned by one) does not break the other tasks or the script. Release builds compile this to nothing; the
+/// variables are read once per process.
 #[cfg(debug_assertions)]
 pub(crate) fn test_panic_point(site: TestPanic, hit: impl FnOnce(&str) -> bool) {
     static TASK: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -682,7 +682,55 @@ impl WorkerSeed {
     }
 }
 
+/// Where a reused VM (an HTTP worker's) stood before a call from Rust; see [`VirtualMachine::restore_checkpoint`].
+pub(crate) struct VmCheckpoint {
+    lens: (usize, usize, usize, usize, usize, usize, usize),
+    ip: usize,
+    native_depth: u32,
+    budget: (Option<ExecutionBudget>, Option<std::time::Instant>),
+    current_object: Option<ObjectInstance>,
+}
+
 impl VirtualMachine {
+    pub(crate) fn checkpoint(&self) -> VmCheckpoint {
+        VmCheckpoint {
+            lens: (
+                self.stack.len(),
+                self.call_stack.len(),
+                self.scopes.len(),
+                self.locals_stack.len(),
+                self.handlers.len(),
+                self.closure_frames.len(),
+                self.gen_ctx.len(),
+            ),
+            ip: self.ip,
+            native_depth: self.native_depth,
+            budget: (self.execution_budget.clone(), self.exec_start),
+            current_object: self.current_object.clone(),
+        }
+    }
+
+    /// Put the VM back where `cp` was taken after a call that panicked part-way (outside the interpreter
+    /// loop, which recovers by itself): everything the call pushed is dropped and the counters and the
+    /// budget it changed are restored, so the VM can serve the next call.
+    pub(crate) fn restore_checkpoint(&mut self, cp: VmCheckpoint) {
+        let (stack, calls, scopes, locals, handlers, closures, gens) = cp.lens;
+        self.stack.truncate(stack);
+        self.call_stack.truncate(calls);
+        self.scopes.truncate(scopes);
+        self.locals_stack.truncate(locals);
+        self.handlers.truncate(handlers);
+        self.closure_frames.truncate(closures);
+        self.gen_ctx.truncate(gens);
+        self.ip = cp.ip;
+        self.native_depth = cp.native_depth;
+        self.execution_budget = cp.budget.0;
+        self.exec_start = cp.budget.1;
+        self.current_object = cp.current_object;
+        self.pending_throw = None;
+        self.gen_yielded = None;
+    }
+
     /// A fresh detached snapshot of this VM's state for a worker thread (see [`WorkerSeed`]),
     /// together with detached copies of `extra` (handlers, for instance). The top-level variables
     /// and `extra` are copied in one walk, so sharing between them survives inside the snapshot: two
@@ -1152,8 +1200,18 @@ impl VirtualMachine {
     /// `run_loop` where handlers below `base` belong to callers further out (a resumed generator
     /// restores its own handlers above `base` before running).
     fn run_loop_from(&mut self, program: &Program, base: usize) -> Result<(), VmError> {
+        let (native_depth, gen_depth) = (self.native_depth, self.gen_ctx.len());
         loop {
-            match self.run_loop_inner(program) {
+            // A Rust panic in an instruction or a builtin becomes a runtime error at this instruction and
+            // takes the same path as any other error below: into the innermost `try` (which cuts the stacks,
+            // frames and scopes back to where it began) or out to the caller, which unwinds its own call.
+            // Counters of nested native calls the panic skipped over are put back first.
+            let step = crate::panic_guard::catch_vm(|| self.run_loop_inner(program)).and_then(|r| r);
+            if step.is_err() && self.native_depth != native_depth {
+                self.native_depth = native_depth;
+                self.gen_ctx.truncate(gen_depth);
+            }
+            match step {
                 Ok(()) => {
                     self.handlers.truncate(base);
                     return Ok(());

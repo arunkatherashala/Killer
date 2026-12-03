@@ -203,5 +203,6 @@ second, narrower test workflow.
 ## Debug builds, timing and machine limits
 
 Full builds take many minutes; use debug builds (`cargo build --bins`) while iterating and
-`cargo test --test <name>` for one suite. Release builds use `lto = "fat"` and `panic = "abort"`, which
-makes them very slow to compile.
+`cargo test --test <name>` for one suite. Release builds use `lto = "fat"` and one codegen unit, which
+makes them very slow to compile. They unwind on panic (`panic = "unwind"`) so the VM boundaries in
+`src/panic_guard.rs` can turn a panic into a Killer `internal error`.

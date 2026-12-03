@@ -236,7 +236,8 @@ pub fn cmd_repl(_args: &[String]) -> i32 {
             input.push('\n');
             input.push_str(more.trim_end());
         }
-        match crate::compiler::compile_killer_subset(&input) {
+        // a panic in the compiler is an error of this line; one while running is caught by the VM itself
+        match crate::panic_guard::catch_vm(|| crate::compiler::compile_killer_subset(&input)).and_then(|r| r) {
             Ok(program) => {
                 if let Err(e) = vm.run(&program) {
                     eprintln!("Error: {e}");
