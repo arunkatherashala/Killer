@@ -25,6 +25,17 @@ All notable changes to `killer-native` are documented here.
   timeout kills and later restarts the worker. 50 trivial blocks: median 8.6 s without, 0.75 s with the worker
   (about 170 ms vs 12 ms per block, debug build, Windows).
 
+### TLS
+- New optional cargo feature `tls-rustls` (off by default; default builds are unchanged): `tcp_connect_tls`, `wss://`,
+  `tls_listen` / `tls_accept` and `serve(..., {tls})` run TLS in-process through rustls 0.23 (`ring` provider) with the
+  Mozilla roots from webpki-roots plus `ca_file`, instead of `openssl s_client` / `s_server` (and PowerShell on Windows)
+  child processes. Build with `cargo build --release --bin killer --features tls-rustls`. A client handshake plus first
+  reply takes about 7 ms instead of about 1.3 s (debug build, Windows). `http_request` and LLM calls still use `curl`.
+  Differences: a refused TCP connection is an error from `tcp_connect_tls` at once (the helper reported it later through
+  `tls_error`), and the OS certificate store is not used. New tests: `tests/tls_verify.rs` (hostname mismatch, expired
+  and self-signed certificates refused, sockets ignore `insecure`), run against both backends; CI runs the TLS tests
+  with the feature on Windows, Linux and macOS.
+
 ### Robustness
 - A Rust panic caused by a script no longer ends the process. The release profile unwinds (`panic = "unwind"`,
   was `"abort"`) and the VM boundaries catch the panic (`src/panic_guard.rs`): it becomes the runtime error

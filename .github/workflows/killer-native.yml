@@ -43,3 +43,25 @@ jobs:
         run: cargo test --test ai_integration_tests --test ai_annotations_tests
       - name: Builtin / parser smoke (language surface)
         run: cargo test --test builtin_pythonic --test parser_tests
+
+  # The optional rustls TLS backend (off by default): the TLS tests again with `--features tls-rustls`.
+  tls-rustls:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: SOURCE/src/v2-rust/killer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build with tls-rustls
+        run: cargo build --features tls-rustls
+      - name: TLS tests with tls-rustls
+        run: cargo test --features tls-rustls --no-fail-fast --test tls_server --test sockets --test tls_verify --test tool_resolution --test panic_budget
+        timeout-minutes: 30
+      - name: rustls unit tests
+        run: cargo test --features tls-rustls --lib net_rustls

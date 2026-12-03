@@ -1,5 +1,6 @@
 //! TLS server side, built the same way as the TLS client in `net_sock.rs`: no crates, the system `openssl` tool does
-//! the cryptography.
+//! the cryptography. With `--features tls-rustls` the credentials check and the `serve` front use `net_rustls.rs`
+//! instead (in-process, no helper processes).
 //!
 //! For every accepted TCP connection one `openssl s_server -naccept 1` child process is started on a private
 //! loopback port. A bridge thread copies the raw (encrypted) bytes between the client socket and that port, and the
@@ -39,6 +40,7 @@ fn openssl_path(who: &str) -> Result<std::path::PathBuf, VmError> {
     crate::tool_path::openssl().map_err(|e| VmError::runtime_error(format!("{}(): TLS needs the `openssl` command-line tool: {}", who, e)))
 }
 
+#[cfg_attr(feature = "tls-rustls", allow(dead_code))]
 fn run_openssl(args: &[&str], who: &str) -> Result<std::process::Output, VmError> {
     run_openssl_env(args, &[], who)
 }
@@ -56,9 +58,18 @@ fn run_openssl_env(args: &[&str], envs: &[(&str, &str)], who: &str) -> Result<st
     }
 }
 
-/// Check up front that `openssl` exists and that the certificate and private key files are readable, valid and belong
-/// together, so that mistakes show up as one clear error instead of connections that silently fail.
+/// Check up front that the certificate and private key files are readable, valid and belong together (and, for the
+/// default backend, that `openssl` exists), so that mistakes show up as one clear error instead of connections that
+/// silently fail.
 pub fn check_credentials(cert: &str, key: &str, who: &str) -> Result<(), VmError> {
+    #[cfg(feature = "tls-rustls")]
+    return crate::net_rustls::check_credentials(cert, key, who);
+    #[cfg(not(feature = "tls-rustls"))]
+    check_credentials_openssl(cert, key, who)
+}
+
+#[cfg(not(feature = "tls-rustls"))]
+fn check_credentials_openssl(cert: &str, key: &str, who: &str) -> Result<(), VmError> {
     for (what, f) in [("certificate", cert), ("private key", key)] {
         if !std::path::Path::new(f).is_file() {
             return fail(format!("{}(): the {} file '{}' does not exist", who, what, f));
@@ -279,6 +290,77 @@ pub fn reap(child: &mut Child, grace: Duration) {
     let _ = child.wait();
 }
 
+/// How one front connection ends: `done(grace)` is called after the plain-text writer was dropped.
+trait Finish {
+    fn done(&mut self, grace: Duration);
+}
+
+#[cfg(not(feature = "tls-rustls"))]
+struct ReapChild(Child);
+#[cfg(not(feature = "tls-rustls"))]
+impl Finish for ReapChild {
+    fn done(&mut self, grace: Duration) {
+        reap(&mut self.0, grace);
+    }
+}
+
+/// TLS for one `serve` front connection: (plain text to the client, plain text from the client, finisher).
+type FrontTls = (Box<dyn Write + Send>, Box<dyn Read + Send>, Box<dyn Finish + Send>);
+
+#[cfg(not(feature = "tls-rustls"))]
+fn open_front_tls(raw: TcpStream, cert: &str, key: &str) -> Option<FrontTls> {
+    let t = terminate(raw, cert, key, "serve").ok()?;
+    let Terminated { child, stdin, stdout, stderr } = t;
+    if dbg_on() {
+        std::thread::spawn(move || {
+            let mut e = stderr;
+            let mut t = String::new();
+            let _ = e.read_to_string(&mut t);
+            if !t.trim().is_empty() {
+                tdbg!("helper stderr: {}", t.trim());
+            }
+        });
+    } else {
+        drop(stderr);
+    }
+    Some((Box::new(stdin), Box::new(stdout), Box::new(ReapChild(child))))
+}
+
+#[cfg(feature = "tls-rustls")]
+struct CloseTls(std::sync::Arc<std::sync::Mutex<crate::net_rustls::WriteHalf>>);
+#[cfg(feature = "tls-rustls")]
+impl Finish for CloseTls {
+    fn done(&mut self, grace: Duration) {
+        if let Ok(mut w) = self.0.lock() {
+            w.close(Some(grace.min(Duration::from_secs(10))));
+        }
+    }
+}
+#[cfg(feature = "tls-rustls")]
+struct SharedWriter(std::sync::Arc<std::sync::Mutex<crate::net_rustls::WriteHalf>>);
+#[cfg(feature = "tls-rustls")]
+impl Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().map_err(|_| std::io::Error::other("TLS state lost"))?.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.lock().map_err(|_| std::io::Error::other("TLS state lost"))?.flush()
+    }
+}
+
+#[cfg(feature = "tls-rustls")]
+fn open_front_tls(raw: TcpStream, cert: &str, key: &str) -> Option<FrontTls> {
+    let (r, w) = match crate::net_rustls::server(raw, cert, key, "serve") {
+        Ok(rw) => rw,
+        Err(e) => {
+            tdbg!("TLS setup failed: {}", e);
+            return None;
+        }
+    };
+    let w = std::sync::Arc::new(std::sync::Mutex::new(w));
+    Some((Box::new(SharedWriter(w.clone())), Box::new(r), Box::new(CloseTls(w))))
+}
+
 /// Most simultaneous TLS client connections `spawn_front` serves; further ones are dropped at once.
 pub const MAX_TLS_CONNECTIONS: usize = 128;
 /// A client must deliver its first request bytes (handshake included) within this long.
@@ -345,23 +427,7 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                             }
                         }
                         let _fin = Fin(finished);
-                        let t = match terminate(raw, &cert, &key, "serve") {
-                            Ok(t) => t,
-                            Err(_) => return,
-                        };
-                        let Terminated { mut child, mut stdin, mut stdout, stderr } = t;
-                        if dbg_on() {
-                            std::thread::spawn(move || {
-                                let mut e = stderr;
-                                let mut t = String::new();
-                                let _ = e.read_to_string(&mut t);
-                                if !t.trim().is_empty() {
-                                    tdbg!("helper stderr: {}", t.trim());
-                                }
-                            });
-                        } else {
-                            drop(stderr);
-                        }
+                        let Some((mut stdin, mut stdout, mut finish)) = open_front_tls(raw, &cert, &key) else { return };
                         // Wait for the first plain-text bytes before touching the backend: the helper start-up and the
                         // handshake can take seconds under load, and a backend connection that sits idle meanwhile holds
                         // up the (single-threaded) HTTP loop and runs into its request timeout (408).
@@ -371,7 +437,7 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                             _ => {
                                 tdbg!("no request arrived (handshake failed or client left)");
                                 drop(stdin);
-                                reap(&mut child, Duration::from_millis(200));
+                                finish.done(Duration::from_millis(200));
                                 return;
                             }
                         };
@@ -381,7 +447,7 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                             Ok(b) => b,
                             Err(_) => {
                                 drop(stdin);
-                                reap(&mut child, Duration::from_millis(200));
+                                finish.done(Duration::from_millis(200));
                                 return;
                             }
                         };
@@ -392,7 +458,7 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                         let mut back_w = back;
                         if back_w.write_all(&first[..first_n]).is_err() {
                             drop(stdin);
-                            reap(&mut child, Duration::from_millis(200));
+                            finish.done(Duration::from_millis(200));
                             return;
                         }
                         // client -> backend
@@ -416,7 +482,7 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                             w_last.store(born.elapsed().as_millis() as u64, Ordering::SeqCst);
                         }
                         drop(stdin); // EOF: s_server finishes the connection
-                        reap(&mut child, Duration::from_secs(20));
+                        finish.done(Duration::from_secs(20));
                         let _ = up.join();
                     });
                 }

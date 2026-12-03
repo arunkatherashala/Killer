@@ -1,5 +1,8 @@
 //! Hardened curl-backed HTTP client core, shared by every `http_*` builtin.
 //!
+//! curl is used in every build: the optional `tls-rustls` feature moves only TLS sockets and the TLS server in-process
+//! (an HTTP client on rustls would also need redirects, proxies, compression and HTTP/2, which curl provides).
+//!
 //! Security properties (all unit-tested):
 //! - secrets never reach the process command line: URL, headers and body are sent to curl as a
 //!   config file on stdin (`curl -K -`), so API keys do not show up in `ps` or the task manager;

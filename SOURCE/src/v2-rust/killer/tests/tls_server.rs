@@ -387,6 +387,8 @@ fn clear_errors_for_missing_or_mismatched_credentials() {
     drop(d);
 }
 
+/// The default backend needs the `openssl` tool (rustls does TLS in-process: see the test below).
+#[cfg(not(feature = "tls-rustls"))]
 #[test]
 fn a_missing_openssl_is_reported() {
     let Some((_d, cert, key)) = creds() else { return };
@@ -396,4 +398,29 @@ fn a_missing_openssl_is_reported() {
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("openssl"), "{err}");
+}
+
+/// With the rustls backend a TLS listener serves a client with no `openssl` tool on the PATH.
+#[cfg(feature = "tls-rustls")]
+#[test]
+fn rustls_listener_needs_no_openssl_tool() {
+    let Some((_d, cert, key)) = creds() else { return };
+    let file = script(&format!(
+        r#"l = tls_listen("127.0.0.1:0", "{cert}", "{key}")
+port = split(sock_addr(l), ":")[1]
+c = tcp_connect_tls("localhost:" + port, {{"ca_file": "{cert}"}})
+sock_send(c, "ping\n")
+s = tls_accept(l, 20000)
+println(sock_recv_line(s, 20000))
+sock_send(s, "pong\n")
+println(sock_recv_line(c, 20000))
+sock_close(c)
+sock_close(s)
+sock_close(l)
+"#
+    ));
+    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", "").output().unwrap();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n").trim(), "ping\npong");
 }
