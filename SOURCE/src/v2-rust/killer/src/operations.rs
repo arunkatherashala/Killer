@@ -9,8 +9,8 @@ impl Operations {
     pub fn add(lhs: &Value, rhs: &Value) -> Result<Value, VmError> {
         match (lhs, rhs) {
             (Value::Number(l), Value::Number(r)) => Ok(Value::Number(l + r)),
-            (Value::Str(l), _) => Ok(Value::Str(format!("{}{}", l, rhs))),
-            (_, Value::Str(r)) => Ok(Value::Str(format!("{}{}", lhs, r))),
+            (Value::Str(l), _) => Ok(Value::Str(format!("{}{}", l, rhs).into())),
+            (_, Value::Str(r)) => Ok(Value::Str(format!("{}{}", lhs, r).into())),
             (Value::Array(l), Value::Array(r)) => {
                 let mut v = l.to_vec();
                 v.extend(r.to_vec());
@@ -33,7 +33,7 @@ impl Operations {
                 // same limit (256 MB, and an active eval memory cap) as `"x" * n` in the VM
                 let count = *n as usize;
                 crate::vm::check_string_size(s.len().saturating_mul(count))?;
-                Ok(Value::Str(s.repeat(count)))
+                Ok(Value::Str(s.repeat(count).into()))
             }
             _ => Err(VmError::runtime_error("Type error in *".to_string())),
         }
@@ -170,24 +170,24 @@ mod tests {
 
     #[test]
     fn test_add_strings() {
-        let result = Operations::add(&Value::Str("Hello".to_string()), &Value::Str(" World".to_string())).unwrap();
-        assert_eq!(result, Value::Str("Hello World".to_string()));
+        let result = Operations::add(&Value::Str("Hello".to_string().into()), &Value::Str(" World".to_string().into())).unwrap();
+        assert_eq!(result, Value::Str("Hello World".to_string().into()));
     }
 
     #[test]
     fn test_mul_repeat_string() {
-        let result = Operations::mul(&Value::Str("a".to_string()), &Value::Number(3.0)).unwrap();
-        assert_eq!(result, Value::Str("aaa".to_string()));
+        let result = Operations::mul(&Value::Str("a".to_string().into()), &Value::Number(3.0)).unwrap();
+        assert_eq!(result, Value::Str("aaa".to_string().into()));
     }
 
     #[test]
     fn test_mul_repeat_string_is_capped_like_the_runtime() {
         // 300 MB is over the 256 MB string limit of `"x" * n` in the VM
-        let e = Operations::mul(&Value::Str("x".to_string()), &Value::Number(300_000_000.0)).unwrap_err();
+        let e = Operations::mul(&Value::Str("x".to_string().into()), &Value::Number(300_000_000.0)).unwrap_err();
         assert!(e.to_string().contains("too large"), "{}", e);
-        let e = Operations::mul(&Value::Number(150_000_000.0), &Value::Str("ab".to_string())).unwrap_err();
+        let e = Operations::mul(&Value::Number(150_000_000.0), &Value::Str("ab".to_string().into())).unwrap_err();
         assert!(e.to_string().contains("too large"), "{}", e);
-        assert_eq!(Operations::mul(&Value::Str("ab".to_string()), &Value::Number(0.0)).unwrap(), Value::Str(String::new()));
+        assert_eq!(Operations::mul(&Value::Str("ab".to_string().into()), &Value::Number(0.0)).unwrap(), Value::Str(String::new().into()));
     }
 
     #[test]

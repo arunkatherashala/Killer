@@ -178,7 +178,7 @@ fn opts(pairs: Vec<(&str, Value)>) -> SharedDict {
 }
 
 fn s(x: &str) -> Value {
-    Value::Str(x.to_string())
+    Value::Str(x.to_string().into())
 }
 
 /// Run a stream to the end and return (chunks, error).

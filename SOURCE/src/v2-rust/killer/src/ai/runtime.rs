@@ -375,7 +375,7 @@ impl AIRuntime {
                 Value::Str(s) => Some(s.clone()),
                 _ => None,
             })
-            .unwrap_or_else(|| self.config.default_model.clone());
+            .unwrap_or_else(|| self.config.default_model.clone().into());
 
         let max_tokens = options
             .get("max_tokens")
@@ -413,7 +413,7 @@ impl AIRuntime {
                 Value::Str(s) => Some(s.clone()),
                 _ => None,
             })
-            .unwrap_or_else(|| self.config.default_provider.clone());
+            .unwrap_or_else(|| self.config.default_provider.clone().into());
 
         // GHOST: Monitor execution
         let start = Instant::now();

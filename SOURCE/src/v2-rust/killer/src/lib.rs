@@ -92,6 +92,7 @@ pub mod lsp_server;
 pub mod ast;
 pub mod stmt_parser;
 pub mod bytecode;
+pub mod kstr;
 pub mod value;
 pub mod nanbox;         // NaN-boxing: 8-byte inline scalars, zero heap alloc for f64/bool/trit
 pub mod jit_x86;       // Native x86-64 JIT: hot loop detection + machine code generation

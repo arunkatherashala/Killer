@@ -9,7 +9,7 @@ use std::sync::Mutex;
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn s(x: &str) -> Value {
-    Value::Str(x.to_string())
+    Value::Str(x.to_string().into())
 }
 
 fn ev(code: &str, mb: Option<i64>) -> Result<Value, String> {

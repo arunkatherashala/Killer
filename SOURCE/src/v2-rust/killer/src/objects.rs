@@ -46,7 +46,7 @@ impl ObjectManager {
                         crate::ast::Expr::Identifier(name) => {
                             param_bindings.get(name).cloned().unwrap_or(Value::Null)
                         }
-                        crate::ast::Expr::String(s) => Value::Str(s.clone()),
+                        crate::ast::Expr::String(s) => Value::Str(s.clone().into()),
                         crate::ast::Expr::Number(n) => Value::Number(*n),
                         crate::ast::Expr::Bool(b) => Value::Bool(*b),
                         crate::ast::Expr::Null => Value::Null,
@@ -135,7 +135,7 @@ impl ObjectManager {
                         "upper() expects no arguments in method form".to_string(),
                     ));
                 }
-                Ok(Value::Str(s.to_uppercase()))
+                Ok(Value::Str(s.to_uppercase().into()))
             }
             "lower" => {
                 if !args.is_empty() {
@@ -143,7 +143,7 @@ impl ObjectManager {
                         "lower() expects no arguments in method form".to_string(),
                     ));
                 }
-                Ok(Value::Str(s.to_lowercase()))
+                Ok(Value::Str(s.to_lowercase().into()))
             }
             "startsWith" => {
                 if args.len() != 1 {
@@ -180,7 +180,7 @@ impl ObjectManager {
                     )),
                 };
                 crate::vm::check_string_size(s.len().saturating_mul(times))?;
-                Ok(Value::Str(s.repeat(times)))
+                Ok(Value::Str(s.repeat(times).into()))
             }
             "charAt" => {
                 if args.len() != 1 {
@@ -194,7 +194,7 @@ impl ObjectManager {
                         ))
                     }
                 };
-                Ok(Value::Str(s.chars().nth(idx).map(|c| c.to_string()).unwrap_or_default()))
+                Ok(Value::Str(s.chars().nth(idx).map(|c| c.to_string()).unwrap_or_default().into()))
             }
             "substring" => {
                 if args.len() != 2 {
@@ -234,7 +234,7 @@ impl ObjectManager {
                         ))
                     }
                 };
-                Ok(Value::Str(crate::size_caps::replace("replace()", s, old, new)?))
+                Ok(Value::Str((crate::size_caps::replace("replace()", s, old, new)?).into()))
             }
             "split" => {
                 if args.len() != 1 {
@@ -297,7 +297,7 @@ impl ObjectManager {
                         return Err(VmError::runtime_error("join() separator must be string".to_string()))
                     }
                 };
-                Ok(Value::Str(crate::size_caps::join("join()", arr, sep)?))
+                Ok(Value::Str((crate::size_caps::join("join()", arr, sep)?).into()))
             }
             "includes" => {
                 if args.len() != 1 {
@@ -372,7 +372,7 @@ impl ObjectManager {
                 }
                 let keys: Vec<Value> = dict
                     .keys()
-                    .map(|k| Value::Str(k.clone()))
+                    .map(|k| Value::Str(k.clone().into()))
                     .collect();
                 Ok(Value::from(keys))
             }
@@ -389,7 +389,7 @@ impl ObjectManager {
                 }
                 let mut entries = Vec::new();
                 for (k, v) in dict.iter() {
-                    entries.push(Value::from(vec![Value::Str(k.clone()), v.clone()]));
+                    entries.push(Value::from(vec![Value::Str(k.clone().into()), v.clone()]));
                 }
                 Ok(Value::from(entries))
             }
@@ -421,7 +421,7 @@ mod tests {
     fn test_string_method_upper() {
         let result = ObjectManager::call_string_method("hello", "upper", &[]);
         assert!(result.is_ok());
-        assert_eq!(result.unwrap(), Value::Str("HELLO".to_string()));
+        assert_eq!(result.unwrap(), Value::Str("HELLO".to_string().into()));
     }
 
     #[test]

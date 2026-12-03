@@ -241,7 +241,7 @@ impl Provider for OpenAIProvider {
         // Parse extracted data - simplified for v3.2
         let mut result = HashMap::new();
         for (key, _) in schema {
-            result.insert(key, Value::Str("Extracted value placeholder".to_string()));
+            result.insert(key, Value::Str("Extracted value placeholder".to_string().into()));
         }
 
         Ok(result)

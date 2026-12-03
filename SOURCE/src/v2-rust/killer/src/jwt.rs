@@ -32,7 +32,7 @@ const DEFAULT_LEEWAY: f64 = 60.0;
 
 pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     match name {
-        "jwt_sign" => Some(sign_builtin(args).map(Value::Str).map_err(VmError::runtime_error)),
+        "jwt_sign" => Some(sign_builtin(args).map(Value::str).map_err(VmError::runtime_error)),
         "jwt_verify" => Some(verify_builtin(args).map_err(VmError::runtime_error)),
         _ => None,
     }

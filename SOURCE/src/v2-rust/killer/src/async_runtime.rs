@@ -235,7 +235,7 @@ impl TaskScheduler {
     pub fn execute_next(&mut self) -> Option<AsyncTask> {
         if let Some(mut task) = self.tasks.pop_front() {
             task.status = "running".to_string();
-            task.future = task.future.resolve(Value::Str("executed".to_string()));
+            task.future = task.future.resolve(Value::Str("executed".to_string().into()));
             task.status = "completed".to_string();
             self.completed_tasks.push(task.clone());
             Some(task)
@@ -518,7 +518,7 @@ mod tests {
     fn test_async_task_lifecycle() {
         let task = AsyncTask::new("test".to_string())
             .running()
-            .completed(Value::Str("done".to_string()));
+            .completed(Value::Str("done".to_string().into()));
         assert_eq!(task.status, "completed");
     }
 

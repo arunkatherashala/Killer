@@ -342,17 +342,17 @@ use crate::error::VmError;
 pub fn builtin_vmem_store(args: &[Value]) -> Result<Value, VmError> {
     let key = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_store(key, text) — key must be a string".to_string())),
+        _ => return Ok(Value::Str("Error: vmem_store(key, text) — key must be a string".to_string().into())),
     };
     let text = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_store(key, text) — text must be a string".to_string())),
+        _ => return Ok(Value::Str("Error: vmem_store(key, text) — text must be a string".to_string().into())),
     };
     if let Ok(mut mem) = vmem().lock() {
         mem.store(&key, &text);
-        Ok(Value::Str(format!("Vector Memory: stored '{}'", key)))
+        Ok(Value::Str(format!("Vector Memory: stored '{}'", key).into()))
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -360,15 +360,15 @@ pub fn builtin_vmem_store(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_recall(args: &[Value]) -> Result<Value, VmError> {
     let key = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_recall(key) — key must be a string".to_string())),
+        _ => return Ok(Value::Str("Error: vmem_recall(key) — key must be a string".to_string().into())),
     };
     if let Ok(mut mem) = vmem().lock() {
         match mem.recall(&key) {
-            Some(text) => Ok(Value::Str(text)),
-            None => Ok(Value::Str(format!("Vector Memory: key '{}' not found", key))),
+            Some(text) => Ok(Value::Str(text.into())),
+            None => Ok(Value::Str(format!("Vector Memory: key '{}' not found", key).into())),
         }
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -376,7 +376,7 @@ pub fn builtin_vmem_recall(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_search(args: &[Value]) -> Result<Value, VmError> {
     let query = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_search(query) — query must be a string".to_string())),
+        _ => return Ok(Value::Str("Error: vmem_search(query) — query must be a string".to_string().into())),
     };
     let top_k = match args.get(1) {
         Some(Value::Number(n)) => *n as usize,
@@ -385,7 +385,7 @@ pub fn builtin_vmem_search(args: &[Value]) -> Result<Value, VmError> {
     if let Ok(mut mem) = vmem().lock() {
         let results = mem.search(&query, top_k);
         if results.is_empty() {
-            return Ok(Value::Str("Vector Memory: no results found".to_string()));
+            return Ok(Value::Str("Vector Memory: no results found".to_string().into()));
         }
         let mut out = format!("Vector Memory Search (top {} results):\n", results.len());
         for (i, r) in results.iter().enumerate() {
@@ -397,9 +397,9 @@ pub fn builtin_vmem_search(args: &[Value]) -> Result<Value, VmError> {
             out.push_str(&format!("  {}. [sim {:.0}%] {} (hits: {})\n     {}\n",
                 i + 1, r.score * 100.0, r.key, r.hits, preview));
         }
-        Ok(Value::Str(out))
+        Ok(Value::Str(out.into()))
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -407,16 +407,16 @@ pub fn builtin_vmem_search(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_forget(args: &[Value]) -> Result<Value, VmError> {
     let key = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_forget(key) — key must be a string".to_string())),
+        _ => return Ok(Value::Str("Error: vmem_forget(key) — key must be a string".to_string().into())),
     };
     if let Ok(mut mem) = vmem().lock() {
         if mem.forget(&key) {
-            Ok(Value::Str(format!("Vector Memory: forgot '{}'", key)))
+            Ok(Value::Str(format!("Vector Memory: forgot '{}'", key).into()))
         } else {
-            Ok(Value::Str(format!("Vector Memory: key '{}' not found", key)))
+            Ok(Value::Str(format!("Vector Memory: key '{}' not found", key).into()))
         }
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -426,12 +426,12 @@ pub fn builtin_vmem_list(args: &[Value]) -> Result<Value, VmError> {
     if let Ok(mem) = vmem().lock() {
         let keys = mem.list_keys();
         if keys.is_empty() {
-            Ok(Value::Str("Vector Memory: empty (no entries stored)".to_string()))
+            Ok(Value::Str("Vector Memory: empty (no entries stored)".to_string().into()))
         } else {
-            Ok(Value::Str(format!("Vector Memory keys ({}):\n  {}", keys.len(), keys.join("\n  "))))
+            Ok(Value::Str(format!("Vector Memory keys ({}):\n  {}", keys.len(), keys.join("\n  ")).into()))
         }
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -439,9 +439,9 @@ pub fn builtin_vmem_list(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_stats(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     if let Ok(mem) = vmem().lock() {
-        Ok(Value::Str(mem.stats()))
+        Ok(Value::Str(mem.stats().into()))
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -450,9 +450,9 @@ pub fn builtin_vmem_clear(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     if let Ok(mut mem) = vmem().lock() {
         mem.clear();
-        Ok(Value::Str("Vector Memory: cleared all entries".to_string()))
+        Ok(Value::Str("Vector Memory: cleared all entries".to_string().into()))
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -460,16 +460,16 @@ pub fn builtin_vmem_clear(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_set_threshold(args: &[Value]) -> Result<Value, VmError> {
     let t = match args.first() {
         Some(Value::Number(n)) => *n,
-        _ => return Ok(Value::Str("Error: vmem_set_threshold(0.0..1.0) — requires a float".to_string())),
+        _ => return Ok(Value::Str("Error: vmem_set_threshold(0.0..1.0) — requires a float".to_string().into())),
     };
     if !(0.0..=1.0).contains(&t) {
-        return Ok(Value::Str(format!("Error: threshold must be 0.0–1.0, got {}", t)));
+        return Ok(Value::Str(format!("Error: threshold must be 0.0–1.0, got {}", t).into()));
     }
     if let Ok(mut mem) = vmem().lock() {
         mem.similarity_threshold = t;
-        Ok(Value::Str(format!("Vector Memory: threshold set to {:.0}%", t * 100.0)))
+        Ok(Value::Str(format!("Vector Memory: threshold set to {:.0}%", t * 100.0).into()))
     } else {
-        Ok(Value::Str("Error: vector memory lock failed".to_string()))
+        Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }
 }
 
@@ -481,7 +481,7 @@ mod utf8_tests {
     fn search_preview_truncates_on_char_boundary() {
         // 9 ASCII + 2-byte chars: byte 120 is mid-char
         let text = format!("zebrazebr{}", "\u{e9}".repeat(100));
-        let _ = builtin_vmem_store(&[Value::Str("utf8k".into()), Value::Str(text)]).unwrap();
+        let _ = builtin_vmem_store(&[Value::Str("utf8k".into()), Value::Str(text.into())]).unwrap();
         let out = builtin_vmem_search(&[Value::Str("zebrazebr".into()), Value::Number(5.0)]).unwrap();
         assert!(matches!(out, Value::Str(_)));
     }

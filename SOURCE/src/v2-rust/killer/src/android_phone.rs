@@ -317,8 +317,8 @@ pub fn builtin_phone_get_call_info(args: &[Value]) -> Result<Value, VmError> {
 
     if let Some(ref call) = mgr.current_call {
         dict.insert("type".into(), Value::Str(call.call_type.name().into()));
-        dict.insert("number".into(), Value::Str(call.phone_number.clone()));
-        dict.insert("app".into(), Value::Str(call.app_name.clone()));
+        dict.insert("number".into(), Value::Str(call.phone_number.clone().into()));
+        dict.insert("app".into(), Value::Str(call.app_name.clone().into()));
         let duration = if call.start_time_ms > 0 {
             time_ms() - call.start_time_ms
         } else {
@@ -326,10 +326,10 @@ pub fn builtin_phone_get_call_info(args: &[Value]) -> Result<Value, VmError> {
         };
         dict.insert("duration_ms".into(), Value::Number(duration as f64));
     } else {
-        dict.insert("type".into(), Value::Str("none".to_string()));
-        dict.insert("number".into(), Value::Str(String::new()));
+        dict.insert("type".into(), Value::Str("none".to_string().into()));
+        dict.insert("number".into(), Value::Str(String::new().into()));
         dict.insert("duration_ms".into(), Value::Number(0.0));
-        dict.insert("app".into(), Value::Str(String::new()));
+        dict.insert("app".into(), Value::Str(String::new().into()));
     }
 
     Ok(Value::Dict(crate::value::SharedDict::new(dict)))
@@ -376,7 +376,7 @@ pub fn builtin_phone_simulate(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_phone_get_voip_apps(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     let mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
-    let arr: Vec<Value> = mgr.voip_apps.iter().map(|s| Value::Str(s.clone())).collect();
+    let arr: Vec<Value> = mgr.voip_apps.iter().map(|s| Value::Str(s.clone().into())).collect();
     Ok(Value::Array(arr.into()))
 }
 
@@ -384,8 +384,8 @@ pub fn builtin_phone_get_voip_apps(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_phone_add_voip_app(args: &[Value]) -> Result<Value, VmError> {
     if let Some(Value::Str(pkg)) = args.first() {
         let mut mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
-        if !mgr.voip_apps.contains(pkg) {
-            mgr.voip_apps.push(pkg.clone());
+        if !mgr.voip_apps.contains(&pkg.to_string()) {
+            mgr.voip_apps.push(pkg.clone().into_string());
         }
     }
     Ok(Value::Null)

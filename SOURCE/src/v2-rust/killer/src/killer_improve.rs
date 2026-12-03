@@ -117,7 +117,7 @@ pub fn builtin_error_enhance(args: &[Value]) -> Result<Value, VmError> {
     let line = args.get(2).and_then(|v| match v { Value::Number(n) => Some(*n as usize), _ => None });
     let col = args.get(3).and_then(|v| match v { Value::Number(n) => Some(*n as usize), _ => None });
     let enhanced = format_error_enhanced(&msg, file.as_deref(), line, col);
-    Ok(Value::Str(enhanced))
+    Ok(Value::Str(enhanced.into()))
 }
 
 // suggest(name) → suggest closest builtin
@@ -127,8 +127,8 @@ pub fn builtin_suggest(args: &[Value]) -> Result<Value, VmError> {
     }
     let name = val_str(&args[0]);
     match suggest_builtin(&name) {
-        Some(s) => Ok(Value::Str(format!("Did you mean: {}()?", s))),
-        None => Ok(Value::Str(format!("No similar function found for '{}'", name))),
+        Some(s) => Ok(Value::Str(format!("Did you mean: {}()?", s).into())),
+        None => Ok(Value::Str(format!("No similar function found for '{}'", name).into())),
     }
 }
 
@@ -202,7 +202,7 @@ pub fn builtin_import(args: &[Value]) -> Result<Value, VmError> {
         let cache = get_import_cache();
         if let Some(ref map) = *cache {
             if let Some(source) = map.get(&name) {
-                return Ok(Value::Str(source.clone()));
+                return Ok(Value::Str(source.clone().into()));
             }
         }
     }
@@ -218,7 +218,7 @@ pub fn builtin_import(args: &[Value]) -> Result<Value, VmError> {
         map.insert(name.clone(), source.clone());
     }
 
-    Ok(Value::Str(source))
+    Ok(Value::Str(source.into()))
 }
 
 // import_list() → list available modules
@@ -265,7 +265,7 @@ pub fn builtin_import_list(args: &[Value]) -> Result<Value, VmError> {
     } else {
         let mut out = format!("Available modules ({}):\n", modules.len());
         for m in &modules { out.push_str(m); out.push('\n'); }
-        Ok(Value::Str(out))
+        Ok(Value::Str(out.into()))
     }
 }
 
@@ -327,7 +327,7 @@ pub fn builtin_watch(args: &[Value]) -> Result<Value, VmError> {
         }
     });
 
-    Ok(Value::Str(format!("Watching '{}' for changes ({}ms interval). Changes will auto-reload.", file, interval_ms)))
+    Ok(Value::Str(format!("Watching '{}' for changes ({}ms interval). Changes will auto-reload.", file, interval_ms).into()))
 }
 
 // watch_dir(dir, interval_ms?) → watch directory for any .killer file changes
@@ -392,7 +392,7 @@ pub fn builtin_watch_dir(args: &[Value]) -> Result<Value, VmError> {
         }
     });
 
-    Ok(Value::Str(format!("Watching directory '{}' for .killer file changes", dir)))
+    Ok(Value::Str(format!("Watching directory '{}' for .killer file changes", dir).into()))
 }
 
 
@@ -443,7 +443,7 @@ pub fn builtin_stack_trace(args: &[Value]) -> Result<Value, VmError> {
         out.push_str(&format!("  {} #{} \x1b[36m{}\x1b[0m in \x1b[33m{}\x1b[0m() at {}:{}\n",
             marker, i, frame.file, frame.function, frame.file, frame.line));
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 // stack_clear() → clear stack
@@ -464,7 +464,7 @@ pub fn builtin_repl_complete(args: &[Value]) -> Result<Value, VmError> {
     let prefix = if args.is_empty() { String::new() } else { val_str(&args[0]).to_lowercase() };
     let matches: Vec<Value> = KNOWN_BUILTINS.iter()
         .filter(|name| name.starts_with(&prefix) || prefix.is_empty())
-        .map(|name| Value::Str(name.to_string()))
+        .map(|name| Value::Str(name.to_string().into()))
         .collect();
     Ok(Value::from(matches))
 }
@@ -522,8 +522,8 @@ pub fn builtin_repl_complete_sig(args: &[Value]) -> Result<Value, VmError> {
     ].iter().cloned().collect();
 
     match sigs.get(name.as_str()) {
-        Some(sig) => Ok(Value::Str(sig.to_string())),
-        None => Ok(Value::Str(format!("{}(...)", name))),
+        Some(sig) => Ok(Value::Str(sig.to_string().into())),
+        None => Ok(Value::Str(format!("{}(...)", name).into())),
     }
 }
 
@@ -606,7 +606,7 @@ pub fn builtin_bench_run(args: &[Value]) -> Result<Value, VmError> {
 
     let (label, ms) = run_benchmark(&name, iterations);
     let rate = if ms > 0.0 { (iterations as f64 / ms * 1000.0) as u64 } else { 0 };
-    Ok(Value::Str(format!("{}: {}ms ({} iterations, ~{} ops/sec)", label, format!("{:.2}", ms), iterations, rate)))
+    Ok(Value::Str(format!("{}: {}ms ({} iterations, ~{} ops/sec)", label, format!("{:.2}", ms), iterations, rate).into()))
 }
 
 // bench_all() → run all baseline benchmarks
@@ -623,7 +623,7 @@ pub fn builtin_bench_all(args: &[Value]) -> Result<Value, VmError> {
     }
     out.push_str("══════════════════════════════════════════════\n");
     out.push_str(&format!("  Total: {:.2}ms\n", total_ms));
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 // bench_save(file?) → save baseline to file
@@ -638,7 +638,7 @@ pub fn builtin_bench_save(args: &[Value]) -> Result<Value, VmError> {
     }
     std::fs::write(&file, lines.join("\n"))
         .map_err(|e| VmError::runtime_error(format!("Failed to save baseline: {}", e)))?;
-    Ok(Value::Str(format!("Baseline saved to {}", file)))
+    Ok(Value::Str(format!("Baseline saved to {}", file).into()))
 }
 
 // bench_compare(file?) → compare current perf against saved baseline
@@ -684,7 +684,7 @@ pub fn builtin_bench_compare(args: &[Value]) -> Result<Value, VmError> {
     } else {
         out.push_str("  \x1b[32m✓ No regressions detected\x1b[0m\n");
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 /// Simple timestamp (no chrono crate)
@@ -828,7 +828,7 @@ pub fn builtin_doc_parse(args: &[Value]) -> Result<Value, VmError> {
     if results.is_empty() {
         Ok(Value::Str("No doc comments found. Use /// above kfn/class definitions.".into()))
     } else {
-        Ok(Value::Str(results.join("\n---\n")))
+        Ok(Value::Str(results.join("\n---\n").into()))
     }
 }
 
@@ -882,5 +882,5 @@ pub fn builtin_doc_check(args: &[Value]) -> Result<Value, VmError> {
     } else {
         out.push_str("✓ All functions documented!\n");
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }

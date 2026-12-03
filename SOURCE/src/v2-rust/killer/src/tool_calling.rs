@@ -274,14 +274,14 @@ pub fn dispatch_tool(name: &str, args: &[String]) -> String {
             if let Ok(n) = a.parse::<f64>() {
                 Value::Number(n)
             } else {
-                Value::Str(a.clone())
+                Value::Str(a.clone().into())
             }
         })
         .collect();
 
     // All builtins now return Result<Value, VmError> — unwrap to Value
     let to_val = |r: Result<Value, crate::error::VmError>| {
-        r.unwrap_or_else(|e| Value::Str(format!("Tool error: {:?}", e)))
+        r.unwrap_or_else(|e| Value::Str(format!("Tool error: {:?}", e).into()))
     };
 
     let result: Value = match name {
@@ -297,7 +297,7 @@ pub fn dispatch_tool(name: &str, args: &[String]) -> String {
         "polyglot_check"    => to_val(crate::polyglot::builtin_polyglot_check(&val_args)),
         "readFile"          => to_val(call_builtin("readFile", &val_args)),
         "parse_json"        => to_val(call_builtin("parse_json", &val_args)),
-        _ => Value::Str(format!("Error: unknown tool '{}'", name)),
+        _ => Value::Str(format!("Error: unknown tool '{}'", name).into()),
     };
 
     // Increment call count
@@ -308,7 +308,7 @@ pub fn dispatch_tool(name: &str, args: &[String]) -> String {
     }
 
     match result {
-        Value::Str(s)    => s,
+        Value::Str(s)    => s.into_string(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b)   => b.to_string(),
         other            => format!("{:?}", other),
@@ -436,17 +436,17 @@ pub fn builtin_tool_register(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let name = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: tool_register(name, desc) requires a tool name".to_string())),
+        _ => return Ok(Value::Str("Error: tool_register(name, desc) requires a tool name".to_string().into())),
     };
     let desc = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        _ => String::from("(no description)"),
+        _ => String::from("(no description)").into(),
     };
     if let Ok(mut reg) = registry().lock() {
         reg.add(&name, &desc, &[]);
-        Ok(Value::Str(format!("Tool registered: '{}'", name)))
+        Ok(Value::Str(format!("Tool registered: '{}'", name).into()))
     } else {
-        Ok(Value::Str("Error: tool registry lock failed".to_string()))
+        Ok(Value::Str("Error: tool registry lock failed".to_string().into()))
     }
 }
 
@@ -455,15 +455,15 @@ pub fn builtin_tool_call(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let name = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: tool_call(name, args...) requires a tool name".to_string())),
+        _ => return Ok(Value::Str("Error: tool_call(name, args...) requires a tool name".to_string().into())),
     };
     let call_args: Vec<String> = args[1..].iter().map(|v| match v {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => s.to_string(),
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
         other => format!("{:?}", other),
     }).collect();
-    Ok(Value::Str(dispatch_tool(&name, &call_args)))
+    Ok(Value::Str(dispatch_tool(&name, &call_args).into()))
 }
 
 /// tool_list() → String (formatted tool registry)
@@ -471,9 +471,9 @@ pub fn builtin_tool_list(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let _ = args;
     if let Ok(reg) = registry().lock() {
-        Ok(Value::Str(reg.status()))
+        Ok(Value::Str(reg.status().into()))
     } else {
-        Ok(Value::Str("Error: tool registry lock failed".to_string()))
+        Ok(Value::Str("Error: tool registry lock failed".to_string().into()))
     }
 }
 
@@ -482,9 +482,9 @@ pub fn builtin_khlm_with_tools(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let prompt = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: khlm_with_tools(prompt) requires a question string".to_string())),
+        _ => return Ok(Value::Str("Error: khlm_with_tools(prompt) requires a question string".to_string().into())),
     };
-    Ok(Value::Str(khlm_with_tools(&prompt)))
+    Ok(Value::Str(khlm_with_tools(&prompt).into()))
 }
 
 /// khlm_tool_status() → String
@@ -492,9 +492,9 @@ pub fn builtin_khlm_tool_status(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let _ = args;
     if let Ok(reg) = registry().lock() {
-        Ok(Value::Str(reg.status()))
+        Ok(Value::Str(reg.status().into()))
     } else {
-        Ok(Value::Str("Error: tool registry lock failed".to_string()))
+        Ok(Value::Str("Error: tool registry lock failed".to_string().into()))
     }
 }
 
@@ -504,9 +504,9 @@ pub fn builtin_khlm_tool_clear(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     if let Ok(mut reg) = registry().lock() {
         reg.tools.clear();
-        Ok(Value::Str("Tool registry cleared".to_string()))
+        Ok(Value::Str("Tool registry cleared".to_string().into()))
     } else {
-        Ok(Value::Str("Error: tool registry lock failed".to_string()))
+        Ok(Value::Str("Error: tool registry lock failed".to_string().into()))
     }
 }
 

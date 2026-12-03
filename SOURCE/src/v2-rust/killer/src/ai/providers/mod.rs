@@ -183,11 +183,11 @@ impl ProviderManager {
             let mut config = HashMap::new();
             config.insert(
                 "name".to_string(),
-                Value::Str("OpenAI".to_string()),
+                Value::Str("OpenAI".to_string().into()),
             );
             config.insert(
                 "models".to_string(),
-                Value::Str("gpt-4, gpt-3.5-turbo, gpt-4-vision".to_string()),
+                Value::Str("gpt-4, gpt-3.5-turbo, gpt-4-vision".to_string().into()),
             );
             return Ok(config);
         }
@@ -196,9 +196,9 @@ impl ProviderManager {
             let mut config = HashMap::new();
             config.insert(
                 "name".to_string(),
-                Value::Str("Local ONNX".to_string()),
+                Value::Str("Local ONNX".to_string().into()),
             );
-            config.insert("status".to_string(), Value::Str("ready".to_string()));
+            config.insert("status".to_string(), Value::Str("ready".to_string().into()));
             return Ok(config);
         }
 

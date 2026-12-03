@@ -33,7 +33,7 @@ fn trit_not_inverts() {
 #[test]
 fn trit_word_maps_for_ui_layer() {
     let r = BuiltinFunctions::call("trit_word", &[int_trit(0)]).expect("trit_word");
-    assert_eq!(r, Value::Str("maybe".to_string()));
+    assert_eq!(r, Value::Str("maybe".to_string().into()));
 }
 
 #[test]

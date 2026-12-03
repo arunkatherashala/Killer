@@ -38,8 +38,8 @@ fn main() {
             println!("\n--- Step 2: KORE -> KORE+Nova (.nvz) ---");
             let t1 = Instant::now();
             match nova_compress(&[
-                Value::Str(kore_path.to_string()),
-                Value::Str(novz_path.clone()),
+                Value::Str(kore_path.to_string().into()),
+                Value::Str(novz_path.clone().into()),
             ]) {
                 Ok(_) => {
                     let elapsed2 = t1.elapsed();
@@ -56,8 +56,8 @@ fn main() {
                     println!("\n--- Step 3: Decompress KORE+Nova -> KORE ---");
                     let t2 = Instant::now();
                     match nova_decompress(&[
-                        Value::Str(novz_path.clone()),
-                        Value::Str(round_path.clone()),
+                        Value::Str(novz_path.clone().into()),
+                        Value::Str(round_path.clone().into()),
                     ]) {
                         Ok(_) => {
                             let elapsed3 = t2.elapsed();

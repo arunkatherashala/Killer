@@ -16,8 +16,8 @@ fn novz_compress_decompress_recover_exact_bytes() {
     std::fs::write(&src, payload).expect("write src");
 
     nova_compress(&[
-        Value::Str(src.to_string_lossy().into_owned()),
-        Value::Str(mid.to_string_lossy().into_owned()),
+        Value::Str(src.to_string_lossy().into_owned().into()),
+        Value::Str(mid.to_string_lossy().into_owned().into()),
     ])
     .expect("nova_compress");
 
@@ -30,8 +30,8 @@ fn novz_compress_decompress_recover_exact_bytes() {
     );
 
     nova_decompress(&[
-        Value::Str(mid.to_string_lossy().into_owned()),
-        Value::Str(dst.to_string_lossy().into_owned()),
+        Value::Str(mid.to_string_lossy().into_owned().into()),
+        Value::Str(dst.to_string_lossy().into_owned().into()),
     ])
     .expect("nova_decompress");
 

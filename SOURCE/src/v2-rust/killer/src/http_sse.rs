@@ -41,7 +41,7 @@ pub fn stream_reply(v: &Value) -> Option<StreamReply> {
             let mut headers = Vec::new();
             if let Some(Value::Dict(h)) = d.get("headers") {
                 for (k, val) in h.iter() {
-                    headers.push((k, match val { Value::Str(s) => s, o => format!("{}", o) }));
+                    headers.push((k, match val { Value::Str(s) => s.into_string(), o => format!("{}", o) }));
                 }
             }
             Some(StreamReply { status, headers, source: src })
@@ -73,7 +73,7 @@ pub fn head_bytes(r: &StreamReply) -> Vec<u8> {
 
 fn show(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => s.clone().into_string(),
         Value::Dict(_) | Value::Array(_) => crate::json_lang::stringify(v, 0).unwrap_or_else(|_| format!("{}", v)),
         o => format!("{}", o),
     }

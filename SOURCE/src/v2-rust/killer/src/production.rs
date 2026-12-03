@@ -207,7 +207,7 @@ pub fn builtin_regex_find(args: &[Value]) -> Result<Value, VmError> {
         Some((s, e)) => {
             let matched: String = chars[s..e].iter().collect();
             let mut d = HashMap::new();
-            d.insert("match".to_string(), Value::Str(matched));
+            d.insert("match".to_string(), Value::Str(matched.into()));
             d.insert("start".to_string(), Value::Number(s as f64));
             d.insert("end".to_string(), Value::Number(e as f64));
             Ok(Value::Dict(crate::value::SharedDict::new(d)))
@@ -262,7 +262,7 @@ pub fn builtin_regex_replace(args: &[Value]) -> Result<Value, VmError> {
             }
         }
     }
-    Ok(Value::Str(result.finish()))
+    Ok(Value::Str(result.finish().into()))
 }
 
 pub fn builtin_regex_split(args: &[Value]) -> Result<Value, VmError> {
@@ -281,7 +281,7 @@ pub fn builtin_regex_split(args: &[Value]) -> Result<Value, VmError> {
             Some((s, e)) => {
                 let part: String = chars[pos..s].iter().collect();
                 pos = if e > s { e } else { s + 1 };
-                Some(Value::Str(part))
+                Some(Value::Str(part.into()))
             }
             None => {
                 done = true;
@@ -302,7 +302,7 @@ pub fn builtin_regex_test(args: &[Value]) -> Result<Value, VmError> {
 
 pub fn builtin_help(args: &[Value]) -> Result<Value, VmError> {
     let topic = if args.is_empty() { String::new() } else { val_str(&args[0]) };
-    Ok(Value::Str(get_doc(&topic)))
+    Ok(Value::Str(get_doc(&topic).into()))
 }
 
 pub fn builtin_help_search(args: &[Value]) -> Result<Value, VmError> {
@@ -312,11 +312,11 @@ pub fn builtin_help_search(args: &[Value]) -> Result<Value, VmError> {
     let mut results: Vec<Value> = Vec::new();
     for (name, desc) in &all {
         if name.contains(&query) || desc.to_lowercase().contains(&query) {
-            results.push(Value::Str(format!("{} — {}", name, desc)));
+            results.push(Value::Str(format!("{} — {}", name, desc).into()));
         }
     }
     if results.is_empty() {
-        results.push(Value::Str(format!("No functions matching '{}'", query)));
+        results.push(Value::Str(format!("No functions matching '{}'", query).into()));
     }
     Ok(Value::from(results))
 }
@@ -336,7 +336,7 @@ pub fn builtin_help_list(_args: &[Value]) -> Result<Value, VmError> {
         for f in sf { out.push_str(&format!("  {}\n", f)); }
         out.push('\n');
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 fn categorize(name: &str) -> &'static str {
@@ -548,9 +548,9 @@ fn json_to_val(s: &str) -> Value {
     if s == "false" { return Value::Bool(false); }
     if let Ok(n) = s.parse::<f64>() { return Value::Number(n); }
     if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-        return Value::Str(s[1..s.len()-1].replace("\\\"", "\"").replace("\\\\", "\\"));
+        return Value::Str(s[1..s.len()-1].replace("\\\"", "\"").replace("\\\\", "\\").into());
     }
-    Value::Str(s.to_string())
+    Value::Str(s.to_string().into())
 }
 
 pub fn builtin_db_open(args: &[Value]) -> Result<Value, VmError> {
@@ -563,7 +563,7 @@ pub fn builtin_db_open(args: &[Value]) -> Result<Value, VmError> {
     if !dbs.contains_key(&path) {
         dbs.insert(path.clone(), FileDb::open(&path));
     }
-    Ok(Value::Str(path))
+    Ok(Value::Str(path.into()))
 }
 
 pub fn builtin_db_get(args: &[Value]) -> Result<Value, VmError> {
@@ -616,7 +616,7 @@ pub fn builtin_db_keys(args: &[Value]) -> Result<Value, VmError> {
     let dbs = db_global().lock().unwrap_or_else(|e| e.into_inner());
     match dbs.get(&db_name) {
         Some(db) => {
-            let keys: Vec<Value> = db.data.keys().map(|k| Value::Str(k.clone())).collect();
+            let keys: Vec<Value> = db.data.keys().map(|k| Value::Str(k.clone().into())).collect();
             Ok(Value::from(keys))
         }
         None => Err(VmError::runtime_error(format!("db not open: {}", db_name))),
@@ -633,7 +633,7 @@ pub fn builtin_db_keys_prefix(args: &[Value]) -> Result<Value, VmError> {
         Some(db) => {
             let keys: Vec<Value> = db.data.keys()
                 .filter(|k| k.starts_with(&prefix))
-                .map(|k| Value::Str(k.clone()))
+                .map(|k| Value::Str(k.clone().into()))
                 .collect();
             Ok(Value::from(keys))
         }
@@ -679,7 +679,7 @@ pub fn builtin_db_drop(args: &[Value]) -> Result<Value, VmError> {
 
 pub fn builtin_fmt(args: &[Value]) -> Result<Value, VmError> {
     if args.is_empty() { return Err(VmError::runtime_error("fmt(code) requires 1 arg")); }
-    Ok(Value::Str(format_code(&val_str(&args[0]))))
+    Ok(Value::Str(format_code(&val_str(&args[0])).into()))
 }
 
 pub fn builtin_fmt_file(args: &[Value]) -> Result<Value, VmError> {
@@ -725,7 +725,7 @@ fn format_code(code: &str) -> String {
 pub fn builtin_lint_code(args: &[Value]) -> Result<Value, VmError> {
     if args.is_empty() { return Err(VmError::runtime_error("lint_code(source) requires 1 arg")); }
     let w = lint(&val_str(&args[0]));
-    Ok(Value::from(w.into_iter().map(Value::Str).collect::<Vec<_>>()))
+    Ok(Value::from(w.into_iter().map(Value::str).collect::<Vec<_>>()))
 }
 
 pub fn builtin_lint_file(args: &[Value]) -> Result<Value, VmError> {
@@ -742,7 +742,7 @@ pub fn builtin_lint_file(args: &[Value]) -> Result<Value, VmError> {
         println!("\u{26a0} {} — {} issue(s):", path, w.len());
         for x in &w { println!("  {}", x); }
     }
-    Ok(Value::from(w.into_iter().map(Value::Str).collect::<Vec<_>>()))
+    Ok(Value::from(w.into_iter().map(Value::str).collect::<Vec<_>>()))
 }
 
 fn lint(code: &str) -> Vec<String> {

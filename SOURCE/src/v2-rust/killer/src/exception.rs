@@ -110,7 +110,7 @@ impl ExceptionManager {
     /// Returns Err if the error cannot be handled
     pub fn handle_arithmetic_error(&mut self, error_msg: &str) -> Result<Option<usize>, VmError> {
         if let Some(try_frame) = self.try_stack.back() {
-            self.current_error = Some(Value::Str(error_msg.to_string()));
+            self.current_error = Some(Value::Str(error_msg.to_string().into()));
             
             if try_frame.catch_target != usize::MAX {
                 return Ok(Some(try_frame.catch_target));
@@ -148,7 +148,7 @@ mod tests {
         let mut em = ExceptionManager::new();
         em.push_try_frame(10, usize::MAX);
 
-        let target = em.throw(Value::Str("test error".to_string()));
+        let target = em.throw(Value::Str("test error".to_string().into()));
         assert!(target.is_ok());
         assert_eq!(target.unwrap(), Some(10));
     }
@@ -158,7 +158,7 @@ mod tests {
         let mut em = ExceptionManager::new();
         em.push_try_frame(usize::MAX, 20);
 
-        let target = em.throw(Value::Str("test error".to_string()));
+        let target = em.throw(Value::Str("test error".to_string().into()));
         assert!(target.is_ok());
         assert_eq!(target.unwrap(), Some(20));
     }
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn test_throw_uncaught() {
         let mut em = ExceptionManager::new();
-        let result = em.throw(Value::Str("uncaught".to_string()));
+        let result = em.throw(Value::Str("uncaught".to_string().into()));
         assert!(result.is_err());
     }
 
@@ -186,7 +186,7 @@ mod tests {
         let mut em = ExceptionManager::new();
         assert!(em.current_error().is_none());
 
-        em.throw(Value::Str("test".to_string())).ok();
+        em.throw(Value::Str("test".to_string().into())).ok();
         assert!(em.current_error().is_some());
 
         let error = em.take_error();

@@ -44,7 +44,7 @@ pub fn builtin_kala_generate_image(args: &[Value]) -> Result<Value, VmError> {
     let prompt = get_str_arg(args, 0, "prompt")?;
     let style  = get_str_arg(args, 1, "style").unwrap_or_else(|_| "auto".into());
     let size   = get_str_arg(args, 2, "size").unwrap_or_else(|_| "square".into());
-    Ok(Value::Str(generate_image(&prompt, &style, &size)))
+    Ok(Value::Str(generate_image(&prompt, &style, &size).into()))
 }
 
 /// kala_generate_video(prompt [, duration]) → String
@@ -63,7 +63,7 @@ pub fn builtin_kala_generate_video(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
     let prompt   = get_str_arg(args, 0, "prompt")?;
     let duration = get_str_arg(args, 1, "duration").unwrap_or_else(|_| "5".into());
-    Ok(Value::Str(generate_video(&prompt, &duration)))
+    Ok(Value::Str(generate_video(&prompt, &duration).into()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -650,7 +650,7 @@ fn base64_decode_to_bytes(s: &str) -> Result<Vec<u8>, ()> {
 
 fn get_str_arg(args: &[Value], idx: usize, name: &str) -> Result<String, VmError> {
     match args.get(idx) {
-        Some(Value::Str(s)) => Ok(s.clone()),
+        Some(Value::Str(s)) => Ok(s.clone().into_string()),
         Some(_) => Err(VmError::runtime_error(format!("argument '{}' must be a string", name))),
         None    => Err(VmError::runtime_error(format!("missing argument '{}'", name))),
     }

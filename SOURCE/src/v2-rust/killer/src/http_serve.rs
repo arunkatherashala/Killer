@@ -366,15 +366,15 @@ fn text_resp(status: u16, ctype: &str, body: String) -> Resp {
 /// the client only sees a generic JSON body unless `opts.debug` is true.
 fn internal_error(req: &Req, e: &VmError, debug: bool) -> Resp {
     let fields = SharedDict::from_pairs(vec![
-        ("method".to_string(), Value::Str(req.method.clone())),
-        ("path".to_string(), Value::Str(req.path.clone())),
-        ("error".to_string(), Value::Str(format!("{}", e))),
+        ("method".to_string(), Value::Str(req.method.clone().into())),
+        ("path".to_string(), Value::Str(req.path.clone().into())),
+        ("error".to_string(), Value::Str(format!("{}", e).into())),
     ]);
-    let _ = crate::log_builtins::call("log_error", &[Value::Str("handler error".to_string()), Value::Dict(fields)]);
+    let _ = crate::log_builtins::call("log_error", &[Value::Str("handler error".to_string().into()), Value::Dict(fields)]);
     let body = if debug {
         let d = SharedDict::from_pairs(vec![
-            ("error".to_string(), Value::Str("internal server error".to_string())),
-            ("message".to_string(), Value::Str(format!("{}", e))),
+            ("error".to_string(), Value::Str("internal server error".to_string().into())),
+            ("message".to_string(), Value::Str(format!("{}", e).into())),
         ]);
         crate::json_lang::stringify(&Value::Dict(d), 0).unwrap_or_else(|_| "{\"error\":\"internal server error\"}".to_string())
     } else {
@@ -385,7 +385,7 @@ fn internal_error(req: &Req, e: &VmError, debug: bool) -> Resp {
 
 fn display(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => s.clone().into_string(),
         other => format!("{}", other),
     }
 }
@@ -396,7 +396,7 @@ fn to_json(v: &Value) -> Result<String, VmError> {
 
 fn value_to_resp(v: &Value) -> Result<Resp, VmError> {
     match v {
-        Value::Str(s) => Ok(text_resp(200, "text/plain; charset=utf-8", s.clone())),
+        Value::Str(s) => Ok(text_resp(200, "text/plain; charset=utf-8", s.clone().into_string())),
         Value::Null => Ok(Resp { status: 204, headers: vec![], body: String::new() }),
         Value::Dict(d) => {
             let status = match d.get("status") {
@@ -421,7 +421,7 @@ fn value_to_resp(v: &Value) -> Result<Resp, VmError> {
                     if !has_ct {
                         headers.push(("Content-Type".to_string(), "text/plain; charset=utf-8".to_string()));
                     }
-                    s
+                    s.into_string()
                 }
                 Some(other @ (Value::Dict(_) | Value::Array(_))) => {
                     if !has_ct {
@@ -458,16 +458,16 @@ fn write_resp(stream: &mut TcpStream, head_only: bool, r: &Resp) {
 // --- request -> Killer value ---------------------------------------------------
 
 fn pairs_to_dict(p: &[(String, String)]) -> Value {
-    Value::Dict(SharedDict::from_pairs(p.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone()))).collect()))
+    Value::Dict(SharedDict::from_pairs(p.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone().into()))).collect()))
 }
 
 fn req_to_value(r: &Req, params: &[(String, String)]) -> Value {
     Value::Dict(SharedDict::from_pairs(vec![
-        ("method".to_string(), Value::Str(r.method.clone())),
-        ("path".to_string(), Value::Str(r.path.clone())),
+        ("method".to_string(), Value::Str(r.method.clone().into())),
+        ("path".to_string(), Value::Str(r.path.clone().into())),
         ("query".to_string(), pairs_to_dict(&r.query)),
         ("headers".to_string(), pairs_to_dict(&r.headers)),
-        ("body".to_string(), Value::Str(r.body.clone())),
+        ("body".to_string(), Value::Str(r.body.clone().into())),
         ("params".to_string(), pairs_to_dict(params)),
     ]))
 }
@@ -687,8 +687,8 @@ fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiv
 
 /// Log (level error) a panic caught on one of the server's own threads; only that connection was lost.
 fn connection_dropped(place: &str, message: &str) {
-    let fields = SharedDict::from_pairs(vec![("thread".to_string(), Value::Str(place.to_string())), ("error".to_string(), Value::Str(message.to_string()))]);
-    let _ = crate::log_builtins::call("log_error", &[Value::Str("serve: internal error, connection dropped".to_string()), Value::Dict(fields)]);
+    let fields = SharedDict::from_pairs(vec![("thread".to_string(), Value::Str(place.to_string().into())), ("error".to_string(), Value::Str(message.to_string().into()))]);
+    let _ = crate::log_builtins::call("log_error", &[Value::Str("serve: internal error, connection dropped".to_string().into()), Value::Dict(fields)]);
 }
 
 /// One connection on a reader: read the request in full, answer the built-in endpoints and errors, pass
@@ -873,7 +873,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     };
     let host = match opts.as_ref().and_then(|o| o.get("host")) {
         Some(Value::Str(h)) => h,
-        _ => "127.0.0.1".to_string(),
+        _ => "127.0.0.1".to_string().into(),
     };
     let max_requests = if once { Some(1) } else { opt_num(opts.as_ref(), "max_requests").map(|n| n.max(0.0) as u64) };
     let idle = opt_num(opts.as_ref(), "idle_timeout").map(|s| Duration::from_secs_f64(s.max(0.0)));
@@ -895,7 +895,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let metrics_path = match opts.as_ref().and_then(|o| o.get("metrics")) {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some("/metrics".to_string()),
-        Some(Value::Str(p)) if p.starts_with('/') && !p.contains(['?', '#', ' ']) => Some(p),
+        Some(Value::Str(p)) if p.starts_with('/') && !p.contains(['?', '#', ' ']) => Some(p).map(Into::into),
         Some(_) => return err(format!("{}(): metrics must be true, false or a path starting with /", who)),
     };
     lim.metrics = metrics_path.is_some();
@@ -929,7 +929,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let tls_files = match opts.as_ref().and_then(|o| o.get("tls")) {
         None | Some(Value::Null) => None,
         Some(Value::Dict(t)) => match (t.get("cert"), t.get("key")) {
-            (Some(Value::Str(c)), Some(Value::Str(k))) => Some((c, k)),
+            (Some(Value::Str(c)), Some(Value::Str(k))) => Some((c.into_string(), k.into_string())),
             _ => return err(format!("{}(): tls must be a dict {{\"cert\": file, \"key\": file}}", who)),
         },
         Some(_) => return err(format!("{}(): tls must be a dict {{\"cert\": file, \"key\": file}}", who)),
@@ -972,7 +972,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     if public_port == 0 {
         public_port = listener.local_addr().map_or(0, |a| a.port());
     }
-    let metrics_label = name.unwrap_or_else(|| public_port.to_string());
+    let metrics_label = name.unwrap_or_else(|| public_port.to_string().into());
     STOP.store(false, Ordering::SeqCst);
     // installed only now (after the flag is reset) and restored when `serve` returns
     let _signals = handle_signals.then(crate::http_signals::install);
@@ -1093,7 +1093,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
 fn note_signal(handled: bool, drain: Duration) {
     if handled && crate::http_signals::received() {
         let fields = SharedDict::from_pairs(vec![("drain_timeout".to_string(), Value::Number(drain.as_secs_f64()))]);
-        let _ = crate::log_builtins::call("log_info", &[Value::Str("serve: shutdown signal received, draining".to_string()), Value::Dict(fields)]);
+        let _ = crate::log_builtins::call("log_info", &[Value::Str("serve: shutdown signal received, draining".to_string().into()), Value::Dict(fields)]);
     }
 }
 

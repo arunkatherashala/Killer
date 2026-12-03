@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 fn s(x: &str) -> Value {
-    Value::Str(x.to_string())
+    Value::Str(x.to_string().into())
 }
 
 fn ev(name: &str, code: &str) -> Result<Value, String> {

@@ -56,7 +56,7 @@ request = \"POST\"
 pub fn builtin_image_load(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let path = str_arg(args, 0, "image_load(path)")?;
-    Ok(Value::Str(image_load(&path)))
+    Ok(Value::Str(image_load(&path).into()))
 }
 
 /// image_describe(path) → String
@@ -64,7 +64,7 @@ pub fn builtin_image_describe(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_llm()?;
     let path = str_arg(args, 0, "image_describe(path)")?;
-    Ok(Value::Str(image_describe(&path, "Describe this image in detail.")))
+    Ok(Value::Str(image_describe(&path, "Describe this image in detail.").into()))
 }
 
 /// khlm_vision(path, question) → String
@@ -78,7 +78,7 @@ pub fn builtin_khlm_vision(args: &[Value]) -> Result<Value, VmError> {
     }
     let path     = str_arg(args, 0, "path")?;
     let question = str_arg(args, 1, "question")?;
-    Ok(Value::Str(image_describe(&path, &question)))
+    Ok(Value::Str(image_describe(&path, &question).into()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -599,7 +599,7 @@ fn fmt_to_mime(fmt: &str) -> &'static str {
 
 fn str_arg(args: &[Value], idx: usize, ctx: &str) -> Result<String, VmError> {
     match args.get(idx) {
-        Some(Value::Str(s)) => Ok(s.clone()),
+        Some(Value::Str(s)) => Ok(s.clone().into_string()),
         Some(_) => Err(VmError::runtime_error(format!("{}: argument {} must be a String", ctx, idx))),
         None    => Err(VmError::runtime_error(format!("{}: missing argument {}", ctx, idx))),
     }

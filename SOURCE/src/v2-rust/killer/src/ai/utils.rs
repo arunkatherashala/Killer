@@ -14,9 +14,9 @@ pub fn parse_model_params(params: &Value) -> HashMap<String, String> {
         Value::Dict(map) => {
             for (key, val) in map.iter() {
                 if let Value::Str(s) = val {
-                    result.insert(key.clone(), s.clone());
+                    result.insert(key.clone(), s.to_string());
                 } else {
-                    result.insert(key.clone(), val.to_string());
+                    result.insert(key.clone(), val.to_string().into());
                 }
             }
         }
@@ -154,17 +154,17 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f32> {
 
 /// Format model response for Killer output
 pub fn format_response(response: &str) -> Value {
-    Value::Str(response.trim().to_string())
+    Value::Str(response.trim().to_string().into())
 }
 
 /// Format error response
 pub fn format_error(error: &str) -> Value {
     Value::Dict(crate::value::SharedDict::new({
         let mut map = HashMap::new();
-        map.insert("error".to_string(), Value::Str(error.to_string()));
+        map.insert("error".to_string(), Value::Str(error.to_string().into()));
         map.insert(
             "code".to_string(),
-            Value::Str("AI_ERROR".to_string()),
+            Value::Str("AI_ERROR".to_string().into()),
         );
         map
     }))

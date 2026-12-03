@@ -49,23 +49,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // —— CSV → KORE ——
     let t0 = Instant::now();
     nova_write(&[
-        Value::Str(csv_path.to_string_lossy().into_owned()),
-        Value::Str(kore_path.to_string_lossy().into_owned()),
+        Value::Str(csv_path.to_string_lossy().into_owned().into()),
+        Value::Str(kore_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_write: {e}"))?;
     let kore_write_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let kore_size = std::fs::metadata(&kore_path)?.len();
 
     let t0 = Instant::now();
-    let _table = nova_read_all(&[Value::Str(kore_path.to_string_lossy().into_owned())])
+    let _table = nova_read_all(&[Value::Str(kore_path.to_string_lossy().into_owned().into())])
         .map_err(|e| format!("nova_read_all: {e}"))?;
     let kore_read_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     // —— CSV → KPAR ——
     let t0 = Instant::now();
     nova_to_parquet(&[
-        Value::Str(kore_path.to_string_lossy().into_owned()),
-        Value::Str(kpar_path.to_string_lossy().into_owned()),
+        Value::Str(kore_path.to_string_lossy().into_owned().into()),
+        Value::Str(kpar_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_to_parquet: {e}"))?;
     let kpar_write_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -73,8 +73,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let t0 = Instant::now();
     nova_from_parquet(&[
-        Value::Str(kpar_path.to_string_lossy().into_owned()),
-        Value::Str(kpar_round_kore.to_string_lossy().into_owned()),
+        Value::Str(kpar_path.to_string_lossy().into_owned().into()),
+        Value::Str(kpar_round_kore.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_from_parquet: {e}"))?;
     let kpar_to_kore_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -87,15 +87,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let t0 = Instant::now();
-    let _ = nova_read_all(&[Value::Str(kpar_round_kore.to_string_lossy().into_owned())])
+    let _ = nova_read_all(&[Value::Str(kpar_round_kore.to_string_lossy().into_owned().into())])
         .map_err(|e| format!("nova_read_all after KPAR: {e}"))?;
     let kpar_then_read_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     // —— CSV → NOVZ ——
     let t0 = Instant::now();
     nova_compress(&[
-        Value::Str(csv_path.to_string_lossy().into_owned()),
-        Value::Str(novz_csv_path.to_string_lossy().into_owned()),
+        Value::Str(csv_path.to_string_lossy().into_owned().into()),
+        Value::Str(novz_csv_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_compress csv: {e}"))?;
     let novz_enc_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -103,8 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let t0 = Instant::now();
     nova_decompress(&[
-        Value::Str(novz_csv_path.to_string_lossy().into_owned()),
-        Value::Str(round_csv_path.to_string_lossy().into_owned()),
+        Value::Str(novz_csv_path.to_string_lossy().into_owned().into()),
+        Value::Str(round_csv_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_decompress csv: {e}"))?;
     let novz_dec_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -113,8 +113,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // —— KORE → NOVZ ——
     let t0 = Instant::now();
     nova_compress(&[
-        Value::Str(kore_path.to_string_lossy().into_owned()),
-        Value::Str(kore_novz_path.to_string_lossy().into_owned()),
+        Value::Str(kore_path.to_string_lossy().into_owned().into()),
+        Value::Str(kore_novz_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_compress kore: {e}"))?;
     let kore_novz_enc_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -122,8 +122,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let t0 = Instant::now();
     nova_decompress(&[
-        Value::Str(kore_novz_path.to_string_lossy().into_owned()),
-        Value::Str(round_kore_path.to_string_lossy().into_owned()),
+        Value::Str(kore_novz_path.to_string_lossy().into_owned().into()),
+        Value::Str(round_kore_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_decompress kore: {e}"))?;
     let kore_novz_dec_ms = t0.elapsed().as_secs_f64() * 1000.0;

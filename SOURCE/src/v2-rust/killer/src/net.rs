@@ -139,7 +139,7 @@ pub fn builtin_tcp_listener_new(args: &[Value]) -> Result<Value, VmError> {
                 Ok(listener) => {
                     // Return as object with methods
                     let mut obj = std::collections::HashMap::new();
-                    obj.insert("__listener_ptr".to_string(), Value::Str(format!("{:p}", &listener)));
+                    obj.insert("__listener_ptr".to_string(), Value::Str(format!("{:p}", &listener).into()));
                     Ok(Value::Dict(crate::value::SharedDict::new(obj)))
                 }
                 Err(e) => Err(VmError::runtime_error(e)),
@@ -161,7 +161,7 @@ pub fn builtin_tcp_listener_accept(args: &[Value]) -> Result<Value, VmError> {
     // In a real implementation, we'd need to store the listener somewhere
     // For now, return a mock stream
     let mut stream_obj = std::collections::HashMap::new();
-    stream_obj.insert("remote_addr".to_string(), Value::Str("127.0.0.1:12345".to_string()));
+    stream_obj.insert("remote_addr".to_string(), Value::Str("127.0.0.1:12345".to_string().into()));
     Ok(Value::Dict(crate::value::SharedDict::new(stream_obj)))
 }
 
@@ -178,7 +178,7 @@ pub fn builtin_tcp_stream_read(args: &[Value]) -> Result<Value, VmError> {
             // In real implementation, would read from actual stream
             // For now, return empty buffer
             let data = vec![0u8; buf_size];
-            Ok(Value::Str(String::from_utf8_lossy(&data).to_string()))
+            Ok(Value::Str(String::from_utf8_lossy(&data).to_string().into()))
         }
         _ => Err(VmError::runtime_error(
             "TcpStream.read() size must be a number".to_string(),

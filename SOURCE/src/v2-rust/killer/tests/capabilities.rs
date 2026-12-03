@@ -21,7 +21,7 @@ fn call_restricted(name: &str, args: &[Value]) -> Result<Value, String> {
 }
 
 fn s(x: &str) -> Value {
-    Value::Str(x.to_string())
+    Value::Str(x.to_string().into())
 }
 
 fn denied(r: &Result<Value, String>) -> bool {

@@ -54,13 +54,13 @@ fn body_text(r: &crate::http_req::Resp) -> String {
 }
 
 fn err_str(e: String) -> Value {
-    Value::Str(format!("HTTP Error: {}", e))
+    Value::Str(format!("HTTP Error: {}", e).into())
 }
 
 fn url_arg(args: &[Value], usage: &str) -> Result<String, Value> {
     match args.first() {
-        Some(Value::Str(s)) => Ok(s.clone()),
-        _ => Err(Value::Str(format!("Error: {}", usage))),
+        Some(Value::Str(s)) => Ok(s.clone().into_string()),
+        _ => Err(Value::Str(format!("Error: {}", usage).into())),
     }
 }
 
@@ -76,7 +76,7 @@ pub fn builtin_http_get(args: &[Value]) -> Result<Value, VmError> {
     let url = match url_arg(args, "http_get requires a URL string. Usage: http_get(\"https://...\")") { Ok(u) => u, Err(v) => return Ok(v) };
     let (h, t) = extras(args, 1, 30.0);
     Ok(match exec(&spec("GET", &url, h, None, t)) {
-        Ok(r) => Value::Str(body_text(&r)),
+        Ok(r) => Value::Str(body_text(&r).into()),
         Err(e) => err_str(e),
     })
 }
@@ -87,16 +87,16 @@ pub fn builtin_http_post(args: &[Value]) -> Result<Value, VmError> {
     let url = match url_arg(args, "http_post(url, body) requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
     let body = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        _ => String::new(),
+        _ => String::new().into(),
     };
     let ct = match args.get(2) {
         Some(Value::Str(s)) => s.clone(),
-        _ => "application/x-www-form-urlencoded".to_string(),
+        _ => "application/x-www-form-urlencoded".to_string().into(),
     };
     let (mut h, t) = extras(args, 2, 30.0);
     ensure_content_type(&mut h, &ct);
-    Ok(match exec(&spec("POST", &url, h, Some(body), t)) {
-        Ok(r) => Value::Str(body_text(&r)),
+    Ok(match exec(&spec("POST", &url, h, Some(body.into_string()), t)) {
+        Ok(r) => Value::Str(body_text(&r).into()),
         Err(e) => err_str(e),
     })
 }
@@ -107,13 +107,13 @@ pub fn builtin_http_post_json(args: &[Value]) -> Result<Value, VmError> {
     let url = match url_arg(args, "http_post_json(url, json) requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
     let json = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        Some(v @ (Value::Dict(_) | Value::Array(_))) => crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error)?,
-        _ => return Ok(Value::Str("Error: http_post_json(url, json) requires a JSON body string".to_string())),
+        Some(v @ (Value::Dict(_) | Value::Array(_))) => (crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error)?).into(),
+        _ => return Ok(Value::Str("Error: http_post_json(url, json) requires a JSON body string".to_string().into())),
     };
     let (mut h, t) = extras(args, 2, 30.0);
     ensure_content_type(&mut h, "application/json");
-    Ok(match exec(&spec("POST", &url, h, Some(json), t)) {
-        Ok(r) => Value::Str(body_text(&r)),
+    Ok(match exec(&spec("POST", &url, h, Some(json.into_string()), t)) {
+        Ok(r) => Value::Str(body_text(&r).into()),
         Err(e) => err_str(e),
     })
 }
@@ -126,7 +126,7 @@ pub fn builtin_http_head(args: &[Value]) -> Result<Value, VmError> {
     let mut s = spec("HEAD", &url, h, None, t);
     s.head = true;
     Ok(match exec(&s) {
-        Ok(r) => Value::Str(r.raw_head.trim_end().to_string()),
+        Ok(r) => Value::Str(r.raw_head.trim_end().to_string().into()),
         Err(e) => err_str(e),
     })
 }
@@ -273,16 +273,16 @@ pub fn builtin_http_download(args: &[Value]) -> Result<Value, VmError> {
     let url = match url_arg(args, "http_download(url, path) requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
     let path = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: http_download(url, path) requires a destination path".to_string())),
+        _ => return Ok(Value::Str("Error: http_download(url, path) requires a destination path".to_string().into())),
     };
     if let Err(why) = download_dest_check(&path) {
         return Ok(err_str(format!("Download destination blocked: {} ({})", path, why)));
     }
     let (h, t) = extras(args, 2, 120.0);
     let mut s = spec("GET", &url, h, None, t);
-    s.output = Some(path.clone());
+    s.output = Some(path.clone().into_string());
     Ok(match exec(&s) {
-        Ok(_) => Value::Str(format!("Downloaded to: {}", path)),
+        Ok(_) => Value::Str(format!("Downloaded to: {}", path).into()),
         Err(e) => err_str(e),
     })
 }
@@ -294,14 +294,14 @@ fn with_body(who: &str, method: &str, args: &[Value]) -> Result<Value, VmError> 
     let (url, body) = match args {
         [Value::Str(u), Value::Str(b), ..] => (u.clone(), b.clone()),
         [Value::Str(u), v @ (Value::Dict(_) | Value::Array(_)), ..] => {
-            (u.clone(), crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error)?)
+            (u.clone(), crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error)?.into())
         }
         _ => return Err(VmError::runtime_error(format!("{}(url, body) expects a string url and body", who))),
     };
     let (mut h, t) = extras(args, 2, 30.0);
     ensure_content_type(&mut h, "application/json");
-    Ok(match exec(&spec(method, &url, h, Some(body), t)) {
-        Ok(r) => Value::Str(body_text(&r)),
+    Ok(match exec(&spec(method, &url, h, Some(body.into_string()), t)) {
+        Ok(r) => Value::Str(body_text(&r).into()),
         Err(e) => err_str(e),
     })
 }
@@ -321,7 +321,7 @@ pub fn builtin_http_delete(args: &[Value]) -> Result<Value, VmError> {
     };
     let (h, t) = extras(args, 1, 30.0);
     Ok(match exec(&spec("DELETE", &url, h, None, t)) {
-        Ok(r) => Value::Str(body_text(&r)),
+        Ok(r) => Value::Str(body_text(&r).into()),
         Err(e) => err_str(e),
     })
 }
@@ -357,7 +357,7 @@ fn parse_json_to_value(s: &str) -> Value {
     } else if s.starts_with('[') {
         parse_json_array(s)
     } else if s.starts_with('"') && s.ends_with('"') {
-        Value::Str(s[1..s.len()-1].replace("\\\"", "\"").replace("\\n", "\n").replace("\\t", "\t"))
+        Value::Str(s[1..s.len()-1].replace("\\\"", "\"").replace("\\n", "\n").replace("\\t", "\t").into())
     } else if s == "true" {
         Value::Bool(true)
     } else if s == "false" {
@@ -367,7 +367,7 @@ fn parse_json_to_value(s: &str) -> Value {
     } else if let Ok(n) = s.parse::<f64>() {
         Value::Number(n)
     } else {
-        Value::Str(s.to_string())
+        Value::Str(s.to_string().into())
     }
 }
 

@@ -265,7 +265,7 @@ fn bad<T>(msg: String) -> Result<T, VmError> {
 
 fn label_value(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => s.clone().into_string(),
         other => format!("{}", other),
     }
 }
@@ -314,7 +314,7 @@ fn check_name(who: &str, v: Option<&Value>) -> Result<String, VmError> {
     if RESERVED.iter().any(|r| if r.ends_with('_') { name.starts_with(r) } else { name == *r }) {
         return bad(format!("{}(): {} is reserved for the server's own metrics", who, name));
     }
-    Ok(name)
+    Ok(name.into_string())
 }
 
 /// The series cell for `name`/`labels`, created (as `kind`) when missing. `allowed` checks the kind
@@ -520,7 +520,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     match name {
         "metric_inc" => Some(metric_inc(args)),
         "metric_set" => Some(metric_set(args)),
-        "metrics_text" => Some(Ok(Value::Str(render()))),
+        "metrics_text" => Some(Ok(Value::Str(render().into()))),
         _ => None,
     }
 }

@@ -249,7 +249,7 @@ pub fn builtin_permission_check_all(args: &[Value]) -> Result<Value, VmError> {
             }
         };
 
-        result.insert(name, Value::Bool(granted));
+        result.insert(name.to_string(), Value::Bool(granted));
     }
 
     Ok(Value::Dict(crate::value::SharedDict::new(result)))
@@ -271,7 +271,7 @@ pub fn builtin_permission_request(args: &[Value]) -> Result<Value, VmError> {
         // Desktop: always grant
         let mut state = service_state().lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
-        state.permissions_granted.insert(perm_name, true);
+        state.permissions_granted.insert(perm_name.into_string(), true);
         return Ok(Value::Bool(true));
     }
 
@@ -309,8 +309,8 @@ pub fn builtin_permission_request_all(args: &[Value]) -> Result<Value, VmError> 
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         for name in &names {
             println!("[Killer Permission] Requesting: {}", name);
-            state.permissions_granted.insert(name.clone(), true);
-            result.insert(name.clone(), Value::Bool(true));
+            state.permissions_granted.insert(name.clone().into_string(), true);
+            result.insert(name.to_string(), Value::Bool(true));
         }
     }
 
@@ -376,10 +376,10 @@ pub fn builtin_device_info(args: &[Value]) -> Result<Value, VmError> {
     {
         dict.insert("platform".into(), Value::Str(std::env::consts::OS.into()));
         dict.insert("arch".into(), Value::Str(std::env::consts::ARCH.into()));
-        dict.insert("runtime".into(), Value::Str("killer-native".to_string()));
-        dict.insert("model".into(), Value::Str("Desktop".to_string()));
+        dict.insert("runtime".into(), Value::Str("killer-native".to_string().into()));
+        dict.insert("model".into(), Value::Str("Desktop".to_string().into()));
         dict.insert("sdk".into(), Value::Number(0.0));
-        dict.insert("brand".into(), Value::Str("Killer".to_string()));
+        dict.insert("brand".into(), Value::Str("Killer".to_string().into()));
     }
 
     Ok(Value::Dict(crate::value::SharedDict::new(dict)))
@@ -406,7 +406,7 @@ pub fn builtin_storage_path(args: &[Value]) -> Result<Value, VmError> {
         let path = std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| ".".to_string());
-        Ok(Value::Str(path))
+        Ok(Value::Str(path.into()))
     }
 }
 
@@ -429,7 +429,7 @@ pub fn builtin_storage_external_path(args: &[Value]) -> Result<Value, VmError> {
         let path = std::env::current_dir()
             .map(|p| p.join("recordings").to_string_lossy().to_string())
             .unwrap_or_else(|_| "recordings".to_string());
-        Ok(Value::Str(path))
+        Ok(Value::Str(path.into()))
     }
 }
 

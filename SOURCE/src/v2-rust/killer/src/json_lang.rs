@@ -53,7 +53,7 @@ impl<'a> Parser<'a> {
             None => self.fail("unexpected end of input"),
             Some(b'{') => self.object(depth),
             Some(b'[') => self.array(depth),
-            Some(b'"') => Ok(Value::Str(self.string()?)),
+            Some(b'"') => Ok(Value::Str((self.string()?).into())),
             Some(b't') => self.literal("true", Value::Bool(true)),
             Some(b'f') => self.literal("false", Value::Bool(false)),
             Some(b'n') => self.literal("null", Value::Null),
@@ -418,7 +418,7 @@ pub fn builtin_stringify(args: &[Value]) -> Result<Value, VmError> {
         Some(_) => return Err(VmError::runtime_error("json_stringify() indent must be a number from 0 to 16".to_string())),
     };
     match args.first() {
-        Some(v) if args.len() <= 2 => stringify(v, indent).map(Value::Str).map_err(VmError::runtime_error),
+        Some(v) if args.len() <= 2 => stringify(v, indent).map(Value::str).map_err(VmError::runtime_error),
         _ => Err(VmError::runtime_error("json_stringify() expects (value[, indent])".to_string())),
     }
 }

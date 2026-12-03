@@ -141,12 +141,12 @@ pub fn chars_list(what: &str, s: &str) -> Result<Vec<Value>, VmError> {
     if s.len() > MAX_LIST_LEN && s.chars().count() > MAX_LIST_LEN {
         return Err(list_too_large(what));
     }
-    collect_list(what, s.chars().map(|c| Value::Str(c.to_string())))
+    collect_list(what, s.chars().map(|c| Value::Str(c.to_string().into())))
 }
 
 /// `collect_list` for strings (`split`, `splitlines`, ...): each piece becomes a string value.
 pub fn collect_strings<'a, I: Iterator<Item = &'a str>>(what: &str, pieces: I) -> Result<Vec<Value>, VmError> {
-    collect_list(what, pieces.map(|p| Value::Str(p.to_string())))
+    collect_list(what, pieces.map(|p| Value::Str(p.to_string().into())))
 }
 
 /// `s` with every `old` replaced by `new`, after checking the size of the result.
@@ -198,7 +198,7 @@ pub fn display(what: &str, v: &Value) -> Result<String, VmError> {
     match v {
         Value::Str(s) => {
             crate::memcap::reserve(s.len())?;
-            Ok(s.clone())
+            Ok(s.clone().into_string())
         }
         Value::Number(_) | Value::Integer(_) | Value::Bool(_) | Value::Null => Ok(v.to_string()),
         _ => display_slow(what, v),

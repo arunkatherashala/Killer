@@ -14,7 +14,7 @@ fn run_capped(code: &str, mb: i64) -> Result<String, String> {
         .stack_size(512 * 1024 * 1024)
         .spawn(move || {
             let opts = Value::Dict(SharedDict::new(HashMap::from([("max_memory_mb".to_string(), Value::Integer(mb))])));
-            let args = vec![Value::Str(code), Value::Null, opts];
+            let args = vec![Value::Str(code.into()), Value::Null, opts];
             BuiltinFunctions::call("exec", &args).map(|_| "ok".to_string()).map_err(|e| format!("{e}"))
         })
         .unwrap();

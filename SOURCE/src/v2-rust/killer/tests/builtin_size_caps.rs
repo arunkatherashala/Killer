@@ -80,7 +80,7 @@ fn opts(mb: i64) -> Value {
 
 /// Evaluate `code` with a memory cap of `mb` MB; (result, peak MB allocated on this thread meanwhile).
 fn measured(code: &str, mb: Option<i64>) -> (Result<String, String>, i64) {
-    let mut args = vec![Value::Str(code.to_string()), Value::Null];
+    let mut args = vec![Value::Str(code.to_string().into()), Value::Null];
     if let Some(mb) = mb {
         args.push(opts(mb));
     }
@@ -94,7 +94,7 @@ fn measured(code: &str, mb: Option<i64>) -> (Result<String, String>, i64) {
 
 /// `measured` for statements: runs `code` with `exec` and returns the printed value of its variable `out`.
 fn measured_exec(code: &str, mb: Option<i64>) -> (Result<String, String>, i64) {
-    let mut args = vec![Value::Str(code.to_string()), Value::Null];
+    let mut args = vec![Value::Str(code.to_string().into()), Value::Null];
     if let Some(mb) = mb {
         args.push(opts(mb));
     }

@@ -39,27 +39,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let csv_size = write_big_csv(&csv_path)? as u64;
 
     nova_write(&[
-        Value::Str(csv_path.to_string_lossy().into_owned()),
-        Value::Str(kore_path.to_string_lossy().into_owned()),
+        Value::Str(csv_path.to_string_lossy().into_owned().into()),
+        Value::Str(kore_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_write: {e}"))?;
 
     nova_to_parquet(&[
-        Value::Str(kore_path.to_string_lossy().into_owned()),
-        Value::Str(kpar_path.to_string_lossy().into_owned()),
+        Value::Str(kore_path.to_string_lossy().into_owned().into()),
+        Value::Str(kpar_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_to_parquet: {e}"))?;
 
     nova_compress(&[
-        Value::Str(csv_path.to_string_lossy().into_owned()),
-        Value::Str(novz_path.to_string_lossy().into_owned()),
+        Value::Str(csv_path.to_string_lossy().into_owned().into()),
+        Value::Str(novz_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_compress: {e}"))?;
 
     // Sanity: CSV → NOVZ round-trip
     nova_decompress(&[
-        Value::Str(novz_path.to_string_lossy().into_owned()),
-        Value::Str(round_csv_path.to_string_lossy().into_owned()),
+        Value::Str(novz_path.to_string_lossy().into_owned().into()),
+        Value::Str(round_csv_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_decompress CSV: {e}"))?;
     let round_bytes = std::fs::read(&round_csv_path)?;
@@ -72,14 +72,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let kore_bytes = std::fs::read(&kore_path)?;
     nova_compress(&[
-        Value::Str(kore_path.to_string_lossy().into_owned()),
-        Value::Str(kore_novz_path.to_string_lossy().into_owned()),
+        Value::Str(kore_path.to_string_lossy().into_owned().into()),
+        Value::Str(kore_novz_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_compress KORE: {e}"))?;
     let kore_novz_size = std::fs::metadata(&kore_novz_path)?.len();
     nova_decompress(&[
-        Value::Str(kore_novz_path.to_string_lossy().into_owned()),
-        Value::Str(round_kore_path.to_string_lossy().into_owned()),
+        Value::Str(kore_novz_path.to_string_lossy().into_owned().into()),
+        Value::Str(round_kore_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_decompress KORE: {e}"))?;
     assert_eq!(
@@ -106,14 +106,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Stack: trit pack → NOVZ on the packed bytes (good when blob has patterns; may expand if already random-like).
     std::fs::write(&novd_raw_path, &novd_blob)?;
     nova_compress(&[
-        Value::Str(novd_raw_path.to_string_lossy().into_owned()),
-        Value::Str(novd_novz_path.to_string_lossy().into_owned()),
+        Value::Str(novd_raw_path.to_string_lossy().into_owned().into()),
+        Value::Str(novd_novz_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_compress NOVD: {e}"))?;
     let novd_novz_size = std::fs::metadata(&novd_novz_path)?.len();
     nova_decompress(&[
-        Value::Str(novd_novz_path.to_string_lossy().into_owned()),
-        Value::Str(novd_round_path.to_string_lossy().into_owned()),
+        Value::Str(novd_novz_path.to_string_lossy().into_owned().into()),
+        Value::Str(novd_round_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_decompress NOVD: {e}"))?;
     assert_eq!(
@@ -124,14 +124,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     std::fs::write(&novt_raw_path, &novt_blob)?;
     nova_compress(&[
-        Value::Str(novt_raw_path.to_string_lossy().into_owned()),
-        Value::Str(novt_novz_path.to_string_lossy().into_owned()),
+        Value::Str(novt_raw_path.to_string_lossy().into_owned().into()),
+        Value::Str(novt_novz_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_compress NOVT: {e}"))?;
     let novt_novz_size = std::fs::metadata(&novt_novz_path)?.len();
     nova_decompress(&[
-        Value::Str(novt_novz_path.to_string_lossy().into_owned()),
-        Value::Str(novt_round_path.to_string_lossy().into_owned()),
+        Value::Str(novt_novz_path.to_string_lossy().into_owned().into()),
+        Value::Str(novt_round_path.to_string_lossy().into_owned().into()),
     ])
     .map_err(|e| format!("nova_decompress NOVT: {e}"))?;
     assert_eq!(

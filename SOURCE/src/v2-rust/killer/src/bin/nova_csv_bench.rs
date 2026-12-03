@@ -23,8 +23,8 @@ fn main() {
     println!("\n--- CSV -> Nova (.nvz) ---");
     let t0 = Instant::now();
     match nova_compress(&[
-        Value::Str(csv_path.to_string()),
-        Value::Str(nova_csv_path.clone()),
+        Value::Str(csv_path.to_string().into()),
+        Value::Str(nova_csv_path.clone().into()),
     ]) {
         Ok(_) => {
             let elapsed = t0.elapsed();
@@ -40,8 +40,8 @@ fn main() {
             println!("\n--- Decompress Nova -> CSV ---");
             let t1 = Instant::now();
             match nova_decompress(&[
-                Value::Str(nova_csv_path.clone()),
-                Value::Str(round_path.clone()),
+                Value::Str(nova_csv_path.clone().into()),
+                Value::Str(round_path.clone().into()),
             ]) {
                 Ok(_) => {
                     let elapsed2 = t1.elapsed();
