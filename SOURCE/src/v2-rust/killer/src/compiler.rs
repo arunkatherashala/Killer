@@ -2291,28 +2291,48 @@ struct BracketDepth {
 }
 
 impl BracketDepth {
+    /// Byte-wise outside strings (every delimiter is ASCII); inside a string it jumps to the next quote or
+    /// backslash with `str::find` (memchr), remembering where the next quote is so many escapes stay linear.
     fn feed(&mut self, text: &str) {
-        for ch in text.chars() {
+        let b = text.as_bytes();
+        let mut next_quote: Option<usize> = None;
+        let mut i = 0;
+        while i < b.len() {
             if self.skip_next {
                 self.skip_next = false;
+                i += text[i..].chars().next().map_or(1, char::len_utf8);
                 continue;
             }
             if self.in_string {
-                if ch == '\\' {
+                let q = match next_quote {
+                    Some(q) if q >= i => q,
+                    _ => {
+                        let q = text[i..].find('"').map_or(b.len(), |p| i + p);
+                        next_quote = Some(q);
+                        q
+                    }
+                };
+                i = text[i..q].find('\\').map_or(q, |p| i + p);
+                if i == b.len() {
+                    break;
+                }
+                if b[i] == b'\\' {
                     self.skip_next = true;
-                } else if ch == '"' {
+                } else {
                     self.in_string = false;
                 }
+                i += 1;
                 continue;
             }
-            match ch {
-                '"' => self.in_string = true,
-                '(' => self.paren += 1,
-                ')' => self.paren -= 1,
-                '[' => self.square += 1,
-                ']' => self.square -= 1,
+            match b[i] {
+                b'"' => self.in_string = true,
+                b'(' => self.paren += 1,
+                b')' => self.paren -= 1,
+                b'[' => self.square += 1,
+                b']' => self.square -= 1,
                 _ => {}
             }
+            i += 1;
         }
     }
 }
@@ -2503,56 +2523,136 @@ fn control_flow_skip_synthetic_open_brace(
 /// Split `a = 1; b = 2` into separate simple statements for one logical line.
 /// Semicolons inside `"..."` or `` `...` `` are not separators (so `print("a;b")` stays one stmt).
 /// Empty segments are dropped.
+///
+/// The pieces are slices of `input` between the separating semicolons; string and backtick contents are
+/// skipped with `str::find` (memchr) instead of being copied character by character.
 fn split_statements_on_semicolon(input: &str) -> Vec<String> {
+    let b = input.as_bytes();
     let mut out = Vec::new();
-    let mut current = String::new();
-    let mut in_string = false;
-    let mut in_backtick = false;
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_backtick {
-            current.push(ch);
-            if ch == '`' {
-                in_backtick = false;
-            }
-            continue;
+    let piece = |out: &mut Vec<String>, s: &str| {
+        let t = s.trim();
+        if !t.is_empty() {
+            out.push(t.to_string());
         }
-        if in_string {
-            current.push(ch);
-            if ch == '"' {
-                in_string = false;
-            } else if ch == '\\' {
-                if let Some(&n) = chars.peek() {
-                    current.push(n);
-                    chars.next();
+    };
+    let mut start = 0;
+    let mut i = 0;
+    // the next `"` at or after `i` once known, so a string with many escapes is not searched again from each
+    let mut next_quote: Option<usize> = None;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                // inside the string up to its closing quote; a backslash escapes the next character
+                i += 1;
+                loop {
+                    let q = match next_quote {
+                        Some(q) if q >= i => q,
+                        _ => {
+                            let q = input[i..].find('"').map_or(b.len(), |p| i + p);
+                            next_quote = Some(q);
+                            q
+                        }
+                    };
+                    match input[i..q].find('\\') {
+                        Some(k) => {
+                            i += k + 1;
+                            if let Some(c) = input[i..].chars().next() {
+                                i += c.len_utf8();
+                            }
+                        }
+                        None => {
+                            i = (q + 1).min(b.len());
+                            break;
+                        }
+                    }
                 }
             }
-            continue;
-        }
-        match ch {
-            '"' => {
-                in_string = true;
-                current.push(ch);
+            b'`' => i = input[i + 1..].find('`').map_or(b.len(), |p| i + 1 + p + 1),
+            b';' => {
+                piece(&mut out, &input[start..i]);
+                i += 1;
+                start = i;
             }
-            '`' => {
-                in_backtick = true;
-                current.push(ch);
-            }
-            ';' => {
-                let t = current.trim().to_string();
-                if !t.is_empty() {
-                    out.push(t);
-                }
-                current.clear();
-            }
-            _ => current.push(ch),
+            _ => i += 1,
         }
     }
-    let t = current.trim().to_string();
-    if !t.is_empty() {
-        out.push(t);
-    }
+    piece(&mut out, &input[start..]);
     out
+}
+
+#[cfg(test)]
+mod split_statements_tests {
+    use super::split_statements_on_semicolon;
+
+    /// The character-by-character splitter used before (kept as the reference).
+    fn reference(input: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut current = String::new();
+        let mut in_string = false;
+        let mut in_backtick = false;
+        let mut chars = input.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if in_backtick {
+                current.push(ch);
+                if ch == '`' {
+                    in_backtick = false;
+                }
+                continue;
+            }
+            if in_string {
+                current.push(ch);
+                if ch == '"' {
+                    in_string = false;
+                } else if ch == '\\' {
+                    if let Some(&n) = chars.peek() {
+                        current.push(n);
+                        chars.next();
+                    }
+                }
+                continue;
+            }
+            match ch {
+                '"' => {
+                    in_string = true;
+                    current.push(ch);
+                }
+                '`' => {
+                    in_backtick = true;
+                    current.push(ch);
+                }
+                ';' => {
+                    let t = current.trim().to_string();
+                    if !t.is_empty() {
+                        out.push(t);
+                    }
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+        let t = current.trim().to_string();
+        if !t.is_empty() {
+            out.push(t);
+        }
+        out
+    }
+
+    #[test]
+    fn matches_the_character_splitter_on_random_text() {
+        let alphabet = [';', '"', '`', '\\', ' ', 'a', 'é', '→', '\t'];
+        let mut seed: u64 = 0x5851_f42d_4c95_7f2d;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..20000 {
+            let len = (next() % 24) as usize;
+            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            assert_eq!(split_statements_on_semicolon(&text), reference(&text), "{text:?}");
+        }
+    }
 }
 
 fn compile_block(
@@ -4059,6 +4159,142 @@ fn compile_kstring(
     Ok(())
 }
 
+/// `expr` as one complete double-quoted literal, its closing quote being the last character: the text with
+/// `\n \t \r \\ \"` decoded (any other escape is kept as written). `None` for anything else, including an
+/// unterminated literal or one followed by more text (`"a" + b`).
+///
+/// Works with `str::find` (memchr) between escapes instead of character by character, and never re-scans: the
+/// next quote is searched again only after an escaped quote, the next backslash only up to that quote.
+fn plain_string_literal(expr: &str) -> Option<String> {
+    if !expr.starts_with('"') {
+        return None;
+    }
+    let mut i = 1; // always a character boundary
+    let mut quote: Option<usize> = None; // next `"` at or after `i`, once known
+    let close = loop {
+        let q = match quote {
+            Some(q) if q >= i => q,
+            _ => {
+                let q = i + expr.get(i..)?.find('"')?;
+                quote = Some(q);
+                q
+            }
+        };
+        match expr[i..q].find('\\') {
+            None => break q,
+            Some(k) => {
+                // skip the backslash and the character it escapes
+                let k = i + k;
+                let escaped = expr[k + 1..].chars().next()?;
+                i = k + 1 + escaped.len_utf8();
+            }
+        }
+    };
+    if close != expr.len() - 1 {
+        return None;
+    }
+    let inner = &expr[1..close];
+    if !inner.contains('\\') {
+        return Some(inner.to_string());
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut rest = inner;
+    while let Some(k) = rest.find('\\') {
+        out.push_str(&rest[..k]);
+        let mut it = rest[k + 1..].chars();
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+        rest = it.as_str();
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+#[cfg(test)]
+mod plain_string_literal_tests {
+    use super::plain_string_literal;
+
+    /// The character-by-character scan `compile_expr_str` used before (kept as the reference).
+    fn reference(expr: &str) -> Option<String> {
+        if !expr.starts_with('"') {
+            return None;
+        }
+        let inner_chars: Vec<char> = expr.chars().collect();
+        let mut end_pos = None;
+        let mut i = 1;
+        while i < inner_chars.len() {
+            if inner_chars[i] == '\\' {
+                i += 2;
+            } else if inner_chars[i] == '"' {
+                end_pos = Some(i);
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        let pos = end_pos?;
+        if pos != inner_chars.len() - 1 {
+            return None;
+        }
+        let stripped: String = inner_chars[1..pos].iter().collect();
+        let mut processed = String::with_capacity(stripped.len());
+        let mut chars = stripped.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('n') => processed.push('\n'),
+                    Some('t') => processed.push('\t'),
+                    Some('r') => processed.push('\r'),
+                    Some('\\') => processed.push('\\'),
+                    Some('"') => processed.push('"'),
+                    Some(other) => {
+                        processed.push('\\');
+                        processed.push(other);
+                    }
+                    None => processed.push('\\'),
+                }
+            } else {
+                processed.push(ch);
+            }
+        }
+        Some(processed)
+    }
+
+    #[test]
+    fn matches_the_character_scan_on_random_text() {
+        let alphabet = ['"', '\\', 'n', 't', 'r', 'x', ' ', '+', '?', ':', '{', '}', '(', '@', 'é', '→', '\n'];
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..20000 {
+            let len = (next() % 24) as usize;
+            let mut text = String::from("\"");
+            text.extend((0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]));
+            if round % 2 == 0 {
+                text.push('"');
+            }
+            assert_eq!(plain_string_literal(&text), reference(&text), "{text:?}");
+        }
+        for text in ["", "\"", "\"\"", "\"\\\"", "\"\\\"\"", "\"a\" + \"b\"", "x\"a\"", "\"é\\é\"", "\"a\\"] {
+            assert_eq!(plain_string_literal(text), reference(text), "{text:?}");
+        }
+    }
+}
+
 fn compile_expr_str(
     expr: &str,
     line_no: usize,
@@ -4066,6 +4302,13 @@ fn compile_expr_str(
     context: &CompileContext,
 ) -> Result<(), VmError> {
     let expr = expr.trim();
+
+    // One complete `"..."` literal: none of the operator splits below can apply (they only look outside
+    // strings), so take it before they each re-scan the text (a multi-megabyte literal took seconds).
+    if let Some(text) = plain_string_literal(expr) {
+        state.instructions.push(Instruction::ConstStr(text));
+        return Ok(());
+    }
 
     // `x@-1` or `x@1` — time-travel: load historical value; check FIRST before binary split
     if let Some(at_pos) = expr.find('@') {
@@ -4287,47 +4530,9 @@ fn compile_expr_str(
         return compile_kstring(inner, line_no, state, context);
     }
 
-    if expr.starts_with('"') {
-        // Find the properly-closing quote (skip escaped \")
-        let inner_chars: Vec<char> = expr.chars().collect();
-        let mut end_pos = None;
-        let mut i = 1; // skip opening "
-        while i < inner_chars.len() {
-            if inner_chars[i] == '\\' {
-                i += 2; // skip escaped char
-            } else if inner_chars[i] == '"' {
-                end_pos = Some(i);
-                break;
-            } else {
-                i += 1;
-            }
-        }
-        // Only treat as string literal if closing quote is at the very end
-        if let Some(pos) = end_pos {
-            if pos == inner_chars.len() - 1 {
-                let stripped: String = inner_chars[1..pos].iter().collect();
-                // Process escape sequences: \n \t \\ \"
-                let mut processed = String::with_capacity(stripped.len());
-                let mut chars = stripped.chars();
-                while let Some(ch) = chars.next() {
-                    if ch == '\\' {
-                        match chars.next() {
-                            Some('n')  => processed.push('\n'),
-                            Some('t')  => processed.push('\t'),
-                            Some('r')  => processed.push('\r'),
-                            Some('\\') => processed.push('\\'),
-                            Some('"')  => processed.push('"'),
-                            Some(other) => { processed.push('\\'); processed.push(other); }
-                            None => processed.push('\\'),
-                        }
-                    } else {
-                        processed.push(ch);
-                    }
-                }
-                state.instructions.push(Instruction::ConstStr(processed));
-                return Ok(());
-            }
-        }
+    if let Some(text) = plain_string_literal(expr) {
+        state.instructions.push(Instruction::ConstStr(text));
+        return Ok(());
     }
 
     let lower = expr.to_ascii_lowercase();
@@ -6750,25 +6955,20 @@ fn finish_expression_statement(state: &mut CompilerState, context: &mut CompileC
 fn scan_globals(lines: &[(usize, String)]) -> std::collections::HashSet<String> {
     use std::collections::HashSet;
     fn identifiers(line: &str, out: &mut HashSet<String>) {
-        // skip string literals
+        // skip string literals (a literal runs to the next quote of its kind, found with memchr)
         let mut cleaned = String::with_capacity(line.len());
-        let mut quote: Option<char> = None;
-        for c in line.chars() {
-            match quote {
-                Some(q) => {
-                    if c == q {
-                        quote = None;
-                    }
+        let (b, mut i, mut seg) = (line.as_bytes(), 0usize, 0usize);
+        while i < b.len() {
+            match b[i] {
+                q @ (b'"' | b'\'') => {
+                    cleaned.push_str(&line[seg..i]);
+                    i = line[i + 1..].find(q as char).map_or(b.len(), |p| i + 1 + p + 1);
+                    seg = i;
                 }
-                None => {
-                    if c == '"' || c == '\'' {
-                        quote = Some(c);
-                    } else {
-                        cleaned.push(c);
-                    }
-                }
+                _ => i += 1,
             }
         }
+        cleaned.push_str(&line[seg..]);
         let mut cur = String::new();
         for c in cleaned.chars().chain(std::iter::once(' ')) {
             if c.is_alphanumeric() || c == '_' {
@@ -6783,20 +6983,20 @@ fn scan_globals(lines: &[(usize, String)]) -> std::collections::HashSet<String> 
     }
     fn brace_delta(line: &str) -> i32 {
         let mut d = 0;
-        let mut quote: Option<char> = None;
-        for c in line.chars() {
-            match quote {
-                Some(q) => {
-                    if c == q {
-                        quote = None;
-                    }
+        let (b, mut i) = (line.as_bytes(), 0usize);
+        while i < b.len() {
+            match b[i] {
+                // a literal runs to the next quote of its kind
+                q @ (b'"' | b'\'') => i = line[i + 1..].find(q as char).map_or(b.len(), |p| i + 1 + p + 1),
+                b'{' => {
+                    d += 1;
+                    i += 1;
                 }
-                None => match c {
-                    '"' | '\'' => quote = Some(c),
-                    '{' => d += 1,
-                    '}' => d -= 1,
-                    _ => {}
-                },
+                b'}' => {
+                    d -= 1;
+                    i += 1;
+                }
+                _ => i += 1,
             }
         }
         d
@@ -8083,6 +8283,11 @@ fn preprocess_ui_sugar(source: &str) -> String {
 /// `name = ui snapshot` → `name = ui_headless_snapshot_json()` (and `ui version`, `ui help`, …).
 fn try_ui_assign_sugar(raw_line: &str) -> Option<String> {
     let t = raw_line.trim();
+    // every form below ends with one of these words: anything else is rejected before the line is split
+    // into words (a line holding a multi-megabyte literal was split and re-joined for nothing)
+    if !["version", "snapshot", "snapshot_json", "tick", "native_window", "help", "health"].iter().any(|w| t.ends_with(w)) {
+        return None;
+    }
     let parts: Vec<&str> = t.split_whitespace().collect();
     if parts.len() < 4 || parts[1] != "=" {
         return None;
@@ -8313,8 +8518,35 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
         let mut current = String::new();
         let mut in_string = false; // inside "..." or K"..."
         let mut in_backtick = false; // inside `...`
+        // inside a string, plain text up to the next quote / backslash is copied as one slice (a long literal
+        // was copied one character at a time); `next_quote` remembers where the next `"` is, so a string with
+        // many escapes is not searched again from every escape
+        let mut next_quote: Option<usize> = None;
         let mut i = 0usize;
         while i < text.len() {
+            if in_string {
+                let q = match next_quote {
+                    Some(q) if q >= i => q,
+                    _ => {
+                        let q = text[i..].find('"').map_or(text.len(), |p| i + p);
+                        next_quote = Some(q);
+                        q
+                    }
+                };
+                let run_end = text[i..q].find('\\').map_or(q, |p| i + p);
+                if run_end > i {
+                    current.push_str(&text[i..run_end]);
+                    i = run_end;
+                    continue;
+                }
+            } else if in_backtick {
+                let end = text[i..].find('`').map_or(text.len(), |p| i + p);
+                if end > i {
+                    current.push_str(&text[i..end]);
+                    i = end;
+                    continue;
+                }
+            }
             let rest = &text[i..];
             let ch = rest.chars().next().unwrap();
             let clen = ch.len_utf8();
@@ -8371,6 +8603,7 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
                     if brace_opens_literal(&current) {
                         if let Some((joined, last)) = join_multiline_literal(&source_lines, first_line, &text, i) {
                             text = joined;
+                            next_quote = None;
                             line_index = last + 1;
                             continue;
                         }

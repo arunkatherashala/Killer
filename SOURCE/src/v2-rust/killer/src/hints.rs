@@ -104,9 +104,15 @@ pub fn silent_floor_division(source: &str) -> Option<usize> {
         let mut quote: Option<u8> = if in_backtick { Some(b'`') } else { None };
         let mut i = 0;
         let mut found: Option<usize> = None;
+        // inside a string the plain text up to its quote or a backslash is skipped at once
+        let mut run: Option<crate::linemask::StringRun> = None;
         while i < b.len() {
             let c = b[i];
             match quote {
+                Some(q) if c != q && !(c == b'\\' && q != b'`') => {
+                    i = run.get_or_insert_with(|| crate::linemask::StringRun::new(q, q != b'`')).next_stop(line, i);
+                    continue;
+                }
                 Some(q) => {
                     if c == b'\\' && q != b'`' {
                         i += 1;
@@ -117,6 +123,7 @@ pub fn silent_floor_division(source: &str) -> Option<usize> {
                 None => {
                     if c == b'"' || c == b'\'' || c == b'`' {
                         quote = Some(c);
+                        run = None;
                     } else if c == b'#' || (c == b'-' && b.get(i + 1) == Some(&b'-')) {
                         break;
                     } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
@@ -164,25 +171,30 @@ pub fn silent_floor_division(source: &str) -> Option<usize> {
             return Some(index + 1);
         }
         // remember the names used so far (outside comments and strings)
+        // (a string is skipped to its closing quote with memchr; it does not end the word around it)
         let mut word = String::new();
-        let mut q: Option<char> = None;
-        for c in before.chars().chain(std::iter::once(' ')) {
-            match q {
-                Some(qq) => {
-                    if c == qq {
-                        q = None;
+        let mut k = 0;
+        let mut unterminated = false;
+        while let Some(c) = before[k..].chars().next() {
+            if c == '"' || c == '\'' {
+                match before[k + 1..].find(c) {
+                    Some(p) => k += 1 + p + 1,
+                    None => {
+                        unterminated = true;
+                        break;
                     }
                 }
-                None => {
-                    if c == '"' || c == '\'' {
-                        q = Some(c);
-                    } else if c.is_alphanumeric() || c == '_' {
-                        word.push(c);
-                    } else if !word.is_empty() {
-                        known.insert(std::mem::take(&mut word));
-                    }
-                }
+                continue;
             }
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+            } else if !word.is_empty() {
+                known.insert(std::mem::take(&mut word));
+            }
+            k += c.len_utf8();
+        }
+        if !unterminated && !word.is_empty() {
+            known.insert(word);
         }
     }
     None
@@ -265,9 +277,15 @@ pub fn silent_decrement(source: &str) -> Option<usize> {
         let b = line.as_bytes();
         let mut quote: Option<u8> = if in_backtick { Some(b'`') } else { None };
         let mut i = 0;
+        // inside a string the plain text up to its quote or a backslash is skipped at once
+        let mut run: Option<crate::linemask::StringRun> = None;
         while i < b.len() {
             let c = b[i];
             match quote {
+                Some(q) if c != q && !(c == 92 && q != b'`') => {
+                    i = run.get_or_insert_with(|| crate::linemask::StringRun::new(q, q != b'`')).next_stop(line, i);
+                    continue;
+                }
                 Some(q) => {
                     if c == 92 && q != b'`' {
                         i += 1;
@@ -278,6 +296,7 @@ pub fn silent_decrement(source: &str) -> Option<usize> {
                 None => {
                     if c == b'"' || c == 39 || c == b'`' {
                         quote = Some(c);
+                        run = None;
                     } else if c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
                         break;
                     } else if c == b'/' && b.get(i + 1) == Some(&b'/') {

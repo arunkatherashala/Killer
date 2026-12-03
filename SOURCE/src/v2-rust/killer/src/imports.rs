@@ -280,7 +280,7 @@ fn calls_plain_function(masked: &str, name: &str) -> bool {
 
 /// True when the script uses `Fraction(` or `Complex(` and defines neither a function nor a class of those names.
 fn needs_numbers_prelude(source: &str) -> bool {
-    if !(source.contains("Fraction(") || source.contains("Complex(")) {
+    if !(crate::linemask::has(source, "Fraction(") || crate::linemask::has(source, "Complex(")) {
         return false;
     }
     let m = crate::lambda::mask(source);
@@ -295,7 +295,7 @@ fn needs_numbers_prelude(source: &str) -> bool {
 
 /// True when the script uses `Matrix(`, `matrix_zeros(` or `matrix_identity(` and defines no `Matrix` of its own.
 fn needs_matrix_prelude(source: &str) -> bool {
-    if !(source.contains("Matrix(") || source.contains("matrix_zeros(") || source.contains("matrix_identity(")) {
+    if !(crate::linemask::has(source, "Matrix(") || crate::linemask::has(source, "matrix_zeros(") || crate::linemask::has(source, "matrix_identity(")) {
         return false;
     }
     let m = crate::lambda::mask(source);
@@ -312,7 +312,7 @@ const GUI_NATIVE_PRELUDE_NAME: &str = "<std>/gui_native.killer";
 
 /// True when the script calls `window(` or `message_box(` and defines neither.
 fn needs_gui_native_prelude(source: &str) -> bool {
-    if !(source.contains("window(") || source.contains("message_box(")) {
+    if !(crate::linemask::has(source, "window(") || crate::linemask::has(source, "message_box(")) {
         return false;
     }
     let m = crate::lambda::mask(source);
@@ -325,7 +325,7 @@ fn needs_gui_native_prelude(source: &str) -> bool {
 
 /// True when the script calls `gui_show(` and defines no `gui_show` of its own.
 fn needs_gui_prelude(source: &str) -> bool {
-    if !source.contains("gui_show(") {
+    if !crate::linemask::has(source, "gui_show(") {
         return false;
     }
     let m = crate::lambda::mask(source);
@@ -336,7 +336,7 @@ fn needs_gui_prelude(source: &str) -> bool {
 /// True when `source` calls the builtin-style `open(...)` (not a method `x.open(`, a longer name such as
 /// `reopen(`, or text inside a string or comment) and defines neither its own `open` nor a class `File`.
 fn needs_file_prelude(source: &str) -> bool {
-    if !source.contains("open(") {
+    if !crate::linemask::has(source, "open(") {
         return false;
     }
     let m = crate::lambda::mask(source);
@@ -358,7 +358,7 @@ pub fn resolve_mapped(source: &str) -> Result<(String, SourceMap), String> {
     let matrix = needs_matrix_prelude(source);
     let gui = needs_gui_prelude(source);
     let gui_native = needs_gui_native_prelude(source);
-    if !prelude && !numbers && !matrix && !gui && !gui_native && !source.contains("import") {
+    if !prelude && !numbers && !matrix && !gui && !gui_native && !crate::linemask::has(source, "import") {
         return Ok((source.to_string(), SourceMap::identity(&main, source)));
     }
     let dir = base_dir();
