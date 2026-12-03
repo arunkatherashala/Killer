@@ -132,11 +132,14 @@ TLS helper child). Do not set them.
 `serve(port, handler, {metrics: true})` serves Prometheus text format 0.0.4 on `/metrics` (`metrics: "/path"` for
 another path). Off by default. Scrape it from the same network as the server (bind `host` accordingly; the endpoint has
 no authentication, so do not expose it publicly; put it on a path your reverse proxy does not forward). What is exported:
-`killer_http_requests_total{method,status}` (method from a fixed set of eight, never the path, so cardinality is
-bounded), `killer_http_request_duration_seconds` (histogram, buckets 5 ms to 10 s), `killer_http_in_flight`,
-`killer_http_queue_depth`, `killer_http_rejected_total` (queue full), `process_start_time_seconds`,
+`killer_http_requests_total{server,method,status}` (method from a fixed set of eight, never the path, so cardinality is
+bounded), `killer_http_request_duration_seconds{server}` (histogram, buckets 5 ms to 10 s), `killer_http_in_flight{server}`,
+`killer_http_queue_depth{server}`, `killer_http_rejected_total{server}` (queue full), `process_start_time_seconds`,
 `killer_build_info{version}`, plus the script's own `metric_inc` / `metric_set` series (at most 1000 label sets per
-metric and 1000 metrics). Details: [LANGUAGE.md](LANGUAGE.md#http-server-prometheus-metrics).
+metric and 1000 metrics). `server` is the `name` option of `serve`, else its port; each server of a process has its
+own series (at most 32 labels per process, later servers share `server="other"`). `process_start_time_seconds` comes
+from the OS on Windows and Linux, from the start of `main` elsewhere. Details:
+[LANGUAGE.md](LANGUAGE.md#http-server-prometheus-metrics).
 
 Alert on: `rate(killer_http_rejected_total[5m]) > 0` (queue full: add workers or replicas), a high
 `killer_http_queue_depth`, `up == 0` (when the queue is full the scrape itself is refused with `503`; this is deliberate,

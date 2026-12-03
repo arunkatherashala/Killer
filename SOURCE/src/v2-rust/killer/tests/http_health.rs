@@ -230,7 +230,7 @@ serve({port}, h, {{"workers": 1, "queue": 1, "health": true, "metrics": true}})
     assert_eq!(get(port, "/readyz", 60), (200, "ready".to_string()));
     // /readyz and /other were rejected; /healthz was answered and is not counted
     let (_, text) = get(port, "/metrics", 60);
-    assert!(text.contains("\nkiller_http_rejected_total 2\n"), "{}", text);
+    assert!(text.contains(&format!("\nkiller_http_rejected_total{{server=\"{}\"}} 2\n", port)), "{}", text);
 }
 
 #[test]

@@ -272,33 +272,48 @@ fn parse(text: &str) -> Result<Scrape, String> {
         }
         out.samples.push(Sample { name: name.to_string(), labels, value });
     }
-    // histograms: cumulative buckets, +Inf equals _count
+    // histograms, per label set (the labels apart from `le`): cumulative buckets, +Inf equals _count
     for (fam, ty) in &out.types {
         if ty != "histogram" {
             continue;
         }
-        let buckets: Vec<&Sample> = out.samples.iter().filter(|s| s.name == format!("{}_bucket", fam)).collect();
-        let mut last = 0.0;
-        for b in &buckets {
-            if b.value < last {
-                return Err(format!("{} buckets are not cumulative", fam));
+        let series_of = |s: &Sample| -> Vec<(String, String)> { s.labels.iter().filter(|(k, _)| k != "le").cloned().collect() };
+        let mut sets: Vec<Vec<(String, String)>> = Vec::new();
+        for s in out.samples.iter().filter(|s| s.name == format!("{}_bucket", fam)) {
+            if !sets.contains(&series_of(s)) {
+                sets.push(series_of(s));
             }
-            last = b.value;
         }
-        let inf = buckets.iter().find(|b| b.labels.iter().any(|(k, v)| k == "le" && v == "+Inf")).ok_or("no +Inf bucket")?;
-        let count = out.samples.iter().find(|s| s.name == format!("{}_count", fam)).ok_or("no _count")?;
-        if inf.value != count.value {
-            return Err(format!("{}: +Inf bucket {} != count {}", fam, inf.value, count.value));
+        for set in sets {
+            let buckets: Vec<&Sample> = out.samples.iter().filter(|s| s.name == format!("{}_bucket", fam) && series_of(s) == set).collect();
+            let mut last = 0.0;
+            for b in &buckets {
+                if b.value < last {
+                    return Err(format!("{} buckets are not cumulative", fam));
+                }
+                last = b.value;
+            }
+            let inf = buckets.iter().find(|b| b.labels.iter().any(|(k, v)| k == "le" && v == "+Inf")).ok_or("no +Inf bucket")?;
+            let count = out.samples.iter().find(|s| s.name == format!("{}_count", fam) && s.labels == set).ok_or("no _count")?;
+            if inf.value != count.value {
+                return Err(format!("{}: +Inf bucket {} != count {}", fam, inf.value, count.value));
+            }
         }
     }
     Ok(out)
 }
 
 impl Scrape {
+    /// The sample `name` with exactly `labels`. The `server` label (every server series has one) is
+    /// ignored unless `labels` names it: these tests run one server per process.
     fn value(&self, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+        let with_server = labels.iter().any(|(k, _)| *k == "server");
         self.samples
             .iter()
-            .find(|s| s.name == name && s.labels.len() == labels.len() && labels.iter().all(|(k, v)| s.labels.iter().any(|(a, b)| a == k && b == v)))
+            .find(|s| {
+                let own: Vec<&(String, String)> = s.labels.iter().filter(|(k, _)| with_server || k != "server").collect();
+                s.name == name && own.len() == labels.len() && labels.iter().all(|(k, v)| own.iter().any(|(a, b)| a == k && b == v))
+            })
             .map(|s| s.value)
     }
     fn or0(&self, name: &str, labels: &[(&str, &str)]) -> f64 {
@@ -617,4 +632,64 @@ println(len(split(trim(t), chr(10))))
     // existing series still update, other metrics are not affected, and the exposition stays bounded
     let lines: usize = out.lines().last().unwrap().trim().parse().unwrap();
     assert!(lines > 1000 && lines < 1100, "{} lines", lines);
+}
+
+/// Two servers in one process: each has its own `server` label (the `name` option, else the port), so the
+/// in-flight and queue gauges and the request counters of one never show up under the other.
+#[test]
+fn two_servers_in_one_process_report_separate_series() {
+    let (pa, pb) = (free_port(), free_port());
+    let _srv = start(&format!(
+        r#"fn ha(req) {{
+  if req["path"] == "/slow" {{
+    sleep_ms(6000)
+    return "a slow"
+  }}
+  return "a"
+}}
+fn hb(req) {{
+  return "b"
+}}
+fn run_b(port) {{
+  return serve(port, hb, {{"workers": 2, "metrics": true, "name": "beta"}})
+}}
+t = async_spawn(run_b, {pb})
+serve({pa}, ha, {{"workers": 2, "metrics": true}})
+"#
+    ));
+    wait_ready(pa);
+    wait_ready(pb);
+    for _ in 0..3 {
+        assert_eq!(get(pb, "/x", 60), (200, "b".to_string()));
+    }
+    let slow = std::thread::spawn(move || get(pa, "/slow", 120));
+    let a = pa.to_string();
+    let started = Instant::now();
+    // the scrape of either server shows both label sets; wait until A's slow handler is running
+    let s = loop {
+        let s = scrape(pb, "/metrics");
+        if s.value("killer_http_in_flight", &[("server", &a)]) == Some(1.0) {
+            break s;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "server A never showed the request in flight");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(s.value("killer_http_in_flight", &[("server", "beta")]), Some(0.0));
+    assert_eq!(s.value("killer_http_queue_depth", &[("server", &a)]), Some(0.0));
+    assert_eq!(s.value("killer_http_queue_depth", &[("server", "beta")]), Some(0.0));
+    // wait_ready's /ping and the three /x went to B; only wait_ready's /ping to A so far
+    assert!(s.or0("killer_http_requests_total", &[("server", "beta"), ("method", "GET"), ("status", "200")]) >= 4.0);
+    let on_a = s.or0("killer_http_requests_total", &[("server", &a), ("method", "GET"), ("status", "200")]);
+    assert!((1.0..4.0).contains(&on_a), "server A counted {} requests", on_a);
+    assert_eq!(slow.join().unwrap(), (200, "a slow".to_string()));
+    let s = scrape(pa, "/metrics");
+    assert_eq!(s.value("killer_http_in_flight", &[("server", &a)]), Some(0.0));
+    assert_eq!(s.or0("killer_http_requests_total", &[("server", &a), ("method", "GET"), ("status", "200")]), on_a + 1.0);
+}
+
+#[test]
+fn a_bad_name_option_is_an_error() {
+    let (ok, out) = run("fn h(req) { return \"x\" }\ntry {\n  serve(0, h, {\"name\": 3})\n} catch e {\n  println(e)\n}\n");
+    assert!(ok, "{}", out);
+    assert!(out.contains("name must be a string of 1 to 128 bytes"), "{}", out);
 }
