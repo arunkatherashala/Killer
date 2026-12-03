@@ -162,22 +162,46 @@ fn bytes_new_and_page_alloc_respect_the_cap() {
     assert!(run_capped("len(bytes_new(1000000)) + len(page_alloc(10))", 16).is_ok());
 }
 
+/// `rounds` empty tasks one after another, each awaited before the next starts.
+fn trivial_tasks(rounds: usize) -> String {
+    format!("kfn work(n) {{\n  return [n]\n}}\nround = 0\nwhile round < {rounds} {{\n  x = await spawn work(10)\n  round = round + 1\n}}\n")
+}
+
 #[test]
 fn many_trivial_tasks_return_everything_they_counted_when_their_thread_ends() {
-    // The script holds a 600 KB string under the smallest cap (1 MB), then runs 1500 empty tasks in a row. Whatever
-    // a task thread leaves counted when it ends (the runtime's start closure and result packet, the thread-local
-    // registry of the collector) adds up to a false "memory limit exceeded" although nothing is held.
-    let code = "kfn work(n) {
-  return [n]
-}
-keep = \"x\" * 600000
-round = 0
-while round < 1500 {
-  x = await spawn work(10)
-  round = round + 1
-}
-len(keep)
-";
-    let r = run_capped(code, 1);
+    // Whatever a task thread leaves counted when it ends (the runtime's start closure and result packet, the
+    // thread-local registry of the collector) stays in the evaluation's budget for good, and a long-running script
+    // eventually gets a false "memory limit exceeded" although it holds nothing.
+    //
+    // The counter is read directly: under one cap, run 100 tasks (warm-up: first-use allocations of the runtime
+    // stay), then 1000 more, and compare the count after each program and its machine are gone. Every byte a task
+    // keeps counted shows up 1000 times. This does not depend on time; the script form below used to run 1500 tasks
+    // inside `exec`, whose 30 s wall-clock limit a loaded machine could hit (alone it took 4 s).
+    use killer_native::memcap;
+    let h = std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(|| {
+            let _cap = memcap::enter(256);
+            let mut counted_after = |rounds: usize| {
+                let program = killer_native::compiler::compile_killer_default(&trivial_tasks(rounds)).unwrap();
+                let mut vm = killer_native::vm::VirtualMachine::new();
+                vm.run(&program).unwrap();
+                drop(vm);
+                drop(program);
+                memcap::live_bytes()
+            };
+            let warm = counted_after(100);
+            let after = counted_after(1000);
+            (warm, after)
+        })
+        .unwrap();
+    let (warm, after) = h.join().unwrap();
+    let drift = after - warm;
+    eprintln!("1000 ended tasks: counter moved by {drift} bytes (after the warm-up: {warm})");
+    // a few bytes per task at most (a stray allocation of the test's own); a leak of a closure or packet is 50+
+    assert!(drift.abs() < 8 * 1024, "1000 ended tasks left {drift} bytes counted (after warm-up: {warm})");
+
+    // and the same through `exec` under the smallest cap (1 MB) with 600 KB held: no false limit
+    let r = run_capped(&format!("keep = \"x\" * 600000\n{}len(keep)\n", trivial_tasks(300)), 1);
     assert!(r.is_ok(), "false memory limit after many trivial tasks: {r:?}");
 }
