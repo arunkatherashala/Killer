@@ -17,9 +17,12 @@
 //!     the error says whether that was proven (a Windows Store app alias runtime cannot be
 //!     contained, so a regular interpreter on PATH is preferred over one);
 //!   * memory and CPU limits ([`Limits`]: the Job Object on Windows, `setrlimit` on Unix);
+//!   * optionally a sandbox (`polyglot_sandbox`: docker, podman, bwrap) and, for python, a
+//!     persistent worker process (`worker`);
 //!   * errors with stable `POLYGLOT_E_*` codes that carry the exit code.
 //!
-//! This is hygiene, not a sandbox: the child runs with the OS account's full permissions.
+//! Without a sandbox this is hygiene, not isolation: the child runs with the OS account's full
+//! permissions.
 //!
 //! Ideas, not built: transpiling Python / JS to Killer bytecode, a multi-language VM.
 
@@ -35,6 +38,9 @@ use std::time::{Duration, Instant};
 use crate::error::VmError;
 use crate::polyglot_sandbox::{self as sandbox, Sandbox};
 use crate::value::Value;
+
+mod worker;
+pub use worker::starts as worker_starts;
 
 // --- Language table ----------------------------------------------------------------------------
 
@@ -296,6 +302,8 @@ pub struct Settings {
     pub sandbox: Result<Sandbox, String>,
     /// `KILLER_POLYGLOT_IMAGE_<LANG>`: `(canonical language, image)`.
     pub images: Vec<(String, String)>,
+    /// `KILLER_POLYGLOT_WORKER=1`: python blocks run in one persistent interpreter.
+    pub worker: bool,
 }
 
 pub const DEFAULT_TIMEOUT_S: u64 = 60;
@@ -377,6 +385,7 @@ impl Settings {
             max_cpu,
             sandbox,
             images,
+            worker: truthy(&get("KILLER_POLYGLOT_WORKER")),
             strict,
             allow,
             timeout,
@@ -785,6 +794,11 @@ mod job {
         limits: super::Limits,
     }
 
+    // SAFETY: the two fields are kernel handles, which any thread of the process may use; `Job`
+    // owns them exclusively and closes them once (drop). The persistent worker keeps its job in a
+    // process-wide `Mutex`.
+    unsafe impl Send for Job {}
+
     fn set_info(h: Handle, flags: u32, l: &super::Limits) -> bool {
         let mut info = ExtendedLimit::default();
         info.basic.limit_flags = flags;
@@ -864,6 +878,26 @@ mod job {
         /// job's user time reached the limit. `cpu_base` is the user time before this step (the
         /// worker's earlier blocks).
         pub fn hit(&self, exit_code: Option<i32>, cpu_base: i64) -> Option<super::Resource> {
+            let (mem, mut cpu) = self.drain();
+            if let Some(c) = self.limits.cpu {
+                let limit = i64::try_from(c.as_nanos() / 100).unwrap_or(i64::MAX);
+                let used = self.user_time().map_or(0, |t| t - cpu_base);
+                if exit_code == Some(ERROR_NOT_ENOUGH_QUOTA) || used >= limit {
+                    cpu = true;
+                }
+            }
+            if mem {
+                self.limits.memory_mb.map(super::Resource::Memory)
+            } else if cpu {
+                self.limits.cpu.map(|c| super::Resource::Cpu(c.as_secs_f64()))
+            } else {
+                None
+            }
+        }
+
+        /// Take every queued limit message: `(memory limit hit, CPU time ran out)`. The worker
+        /// calls it before a block so an earlier block's messages are not counted against it.
+        pub fn drain(&self) -> (bool, bool) {
             let mut mem = false;
             let mut cpu = false;
             if !self.port.is_null() {
@@ -881,24 +915,10 @@ mod job {
                     }
                 }
             }
-            if let Some(c) = self.limits.cpu {
-                let limit = i64::try_from(c.as_nanos() / 100).unwrap_or(i64::MAX);
-                let used = self.user_time().map_or(0, |t| t - cpu_base);
-                if exit_code == Some(ERROR_NOT_ENOUGH_QUOTA) || used >= limit {
-                    cpu = true;
-                }
-            }
-            if mem {
-                self.limits.memory_mb.map(super::Resource::Memory)
-            } else if cpu {
-                self.limits.cpu.map(|c| super::Resource::Cpu(c.as_secs_f64()))
-            } else {
-                None
-            }
+            (mem, cpu)
         }
 
         /// The job's user time so far (100 ns units), the base for [`Job::hit`].
-        #[allow(dead_code)] // the persistent worker (next change) uses it
         pub fn cpu_used(&self) -> i64 {
             self.user_time().unwrap_or(0)
         }
@@ -1413,6 +1433,16 @@ fn engine_env(cmd: &mut Command) {
     }
 }
 
+fn step_result(lang: String, res: Result<Captured, LimitFail>) -> Result<Captured, PolyglotError> {
+    match res {
+        Ok(Captured { limit: Some(resource), stderr, .. }) => Err(PolyglotError::Limit { lang, resource, stderr: String::from_utf8_lossy(&stderr).into_owned() }),
+        Ok(c) => Ok(c),
+        Err(LimitFail::Spawn(e)) => Err(PolyglotError::Spawn { lang, detail: e.to_string() }),
+        Err(LimitFail::Timeout(t, k)) => Err(PolyglotError::Timeout { lang, secs: t.as_secs_f64(), tree_killed: k.tree, app_alias: k.app_alias }),
+        Err(LimitFail::Overflow(limit, k)) => Err(PolyglotError::OutputTooLarge { lang, limit, tree_killed: k.tree, app_alias: k.app_alias }),
+    }
+}
+
 struct Ctx<'a> {
     rt: &'static LangRuntime,
     s: &'a Settings,
@@ -1524,13 +1554,17 @@ impl Ctx<'_> {
             engine_env(&mut rm);
             let _ = run_limited(&mut rm, Some(Duration::from_secs(30)), 64 * 1024, false, Limits::default());
         }
-        match res {
-            Ok(Captured { limit: Some(resource), stderr, .. }) => Err(PolyglotError::Limit { lang, resource, stderr: String::from_utf8_lossy(&stderr).into_owned() }),
-            Ok(c) => Ok(c),
-            Err(LimitFail::Spawn(e)) => Err(PolyglotError::Spawn { lang, detail: e.to_string() }),
-            Err(LimitFail::Timeout(t, k)) => Err(PolyglotError::Timeout { lang, secs: t.as_secs_f64(), tree_killed: k.tree, app_alias: k.app_alias }),
-            Err(LimitFail::Overflow(limit, k)) => Err(PolyglotError::OutputTooLarge { lang, limit, tree_killed: k.tree, app_alias: k.app_alias }),
+        step_result(lang, res)
+    }
+
+    /// Run the python block `file` in the persistent worker (`KILLER_POLYGLOT_WORKER`).
+    fn worker_step(&self, exe: &Resolved, file: &str) -> Result<Captured, PolyglotError> {
+        let mut env: Vec<(String, String)> = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            env.push(("KILLER_CWD".to_string(), cwd.to_string_lossy().into_owned()));
         }
+        env.extend(self.extra_env.iter().cloned());
+        step_result(self.rt.name.to_string(), worker::run(exe, self.s, &self.wd.0, &self.wd.0.join(file), &env))
     }
 
     fn compile(&self, st: &sandbox::Step) -> Result<(), PolyglotError> {
@@ -1614,7 +1648,10 @@ fn execute(rt: &'static LangRuntime, code: &str, args: Option<&BlockArgs>, echo:
     if let Some(c) = &compile {
         ctx.compile(c)?;
     }
-    let c = ctx.step(&run, "", s.timeout, s.run_limits())?;
+    let c = match &ctx.backend {
+        Backend::Host { exe, .. } if s.worker && rt.name == "python" && !echo => ctx.worker_step(exe, &file)?,
+        _ => ctx.step(&run, "", s.timeout, s.run_limits())?,
+    };
     let (exe, version) = match &ctx.backend {
         Backend::Host { exe, .. } | Backend::Bwrap { exe, .. } => (exe.path.clone(), exe.version.clone()),
         Backend::Container { tool, image, .. } => (tool.path.clone(), format!("image {} ({})", image, tool.version)),
@@ -1908,13 +1945,14 @@ fn policy_summary(s: &Settings) -> String {
         Allow::Unset => "allow all, warn once (default)".to_string(),
     };
     format!(
-        "policy: {}\nsandbox: {}\ntimeout: {}\nmax output: {} bytes\nmax memory: {}\nmax CPU: {}\nenv pass-through: {}\nAI assist: {}\naudit log: {}\n",
+        "policy: {}\nsandbox: {}\nworker: {}\ntimeout: {}\nmax output: {} bytes\nmax memory: {}\nmax CPU: {}\nenv pass-through: {}\nAI assist: {}\naudit log: {}\n",
         policy,
         match &s.sandbox {
             Ok(Sandbox::None) => "none (no isolation: blocks run with this OS account's permissions)".to_string(),
             Ok(sb) => format!("{} (KILLER_POLYGLOT_SANDBOX)", sb.name()),
             Err(v) => format!("invalid KILLER_POLYGLOT_SANDBOX={} (every block is denied)", v),
         },
+        if s.worker { "python (KILLER_POLYGLOT_WORKER; only with KILLER_POLYGLOT_SANDBOX=none)" } else { "off" },
         s.timeout.map_or("none".to_string(), |t| format!("{} s run, {} s compile", t.as_secs_f64(), t.as_secs_f64() * 2.0)),
         s.max_output,
         s.max_memory_mb.map_or("none".to_string(), |m| format!("{} MB", m)),

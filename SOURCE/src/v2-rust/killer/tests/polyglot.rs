@@ -1083,6 +1083,128 @@ fn bwrap_sandbox_has_no_network_and_works_in_work() {
     assert_eq!(o.stdout, "network: no\ncwd: /work\nhost tmp visible: False", "{}", o.all());
 }
 
+// --- Phase 2, item 3: persistent python worker -------------------------------------------------
+
+const WORKER_ON: (&str, &str) = ("KILLER_POLYGLOT_WORKER", "1");
+
+#[test]
+fn worker_runs_blocks_in_one_process_with_fresh_namespaces() {
+    need!("python");
+    let src = "a = @python {\n    import os\n    secret_var = 5\n    os.environ['KILLER_PGT_LEAK'] = '1'\n    os.chdir('..')\n    print(os.getpid())\n}\nb = @python {\n    import os\n    print(os.getpid(), 'secret_var' in globals(), 'KILLER_PGT_LEAK' in os.environ, os.path.basename(os.getcwd()).startswith('killer_nova_galaxy'))\n}\nprintln(a)\nprintln(b)\n";
+    let (o, _) = run_watch(src, &[WORKER_ON], None, WATCH);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", o.all());
+    // same interpreter; no variable, environment change or working directory carried over
+    assert_eq!(lines[1], format!("{} False False True", lines[0]), "{}", o.all());
+    // without the worker every block is a new process
+    let (o, _) = run_watch(src, &[], None, WATCH);
+    let lines: Vec<&str> = o.stdout.lines().collect();
+    assert!(lines.len() == 2 && !lines[1].starts_with(&format!("{} ", lines[0])), "{}", o.all());
+}
+
+#[test]
+fn worker_errors_values_and_child_output_match_normal_blocks() {
+    need!("python");
+    let src = "n = \"it's \\\"x\\\"\"\nprintln(@python(n) { print('got ' + n) })\ntry {\n    @python {\n        raise ValueError('boom')\n    }\n} catch e {\n    println(str(e))\n}\ntry {\n    @python {\n        import sys\n        sys.exit(3)\n    }\n} catch e {\n    println(str(e))\n}\ntry {\n    @python {\n        import os\n        os._exit(4)\n    }\n} catch e {\n    println(str(e))\n}\nprintln(@python {\n    import subprocess, sys\n    subprocess.run([sys.executable, '-c', 'print(42)'])\n    sys.stderr.write('to stderr')\n    print('still here')\n})\nr = polyglot_run(\"python\", \"import sys; sys.stderr.write('e'); print('o'); sys.exit(2)\")\nprintln(r[\"stdout\"] + \" \" + r[\"stderr\"] + \" \" + str(r[\"code\"]))\n";
+    for env in [&[WORKER_ON][..], &[][..]] {
+        let (o, _) = run_watch(src, env, None, WATCH);
+        let all = o.all();
+        assert!(o.stdout.starts_with("got it's \"x\""), "{env:?}: {all}");
+        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 1:\nTraceback (most recent call last):"), "{env:?}: {all}");
+        assert!(o.stdout.contains("block.py\", line 1, in <module>") && o.stdout.contains("ValueError: boom"), "{env:?}: {all}");
+        assert!(!o.stdout.contains("<string>"), "the worker's own frame is not in the traceback: {all}");
+        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 3"), "{env:?}: {all}");
+        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 4"), "{env:?}: {all}");
+        assert!(o.stdout.contains("42\nstill here"), "output of a child process is captured: {env:?}: {all}");
+        assert!(o.stdout.ends_with("o e 2"), "{env:?}: {all}");
+    }
+}
+
+#[test]
+fn worker_timeout_kills_it_and_the_next_block_gets_a_new_one() {
+    need!("python");
+    let src = "a = @python { import os; print(os.getpid()) }\ntry {\n    @python {\n        import time\n        time.sleep(60)\n    }\n} catch e {\n    println(str(e))\n}\nb = @python { import os; print(os.getpid()) }\nprintln(a == b)\n";
+    let (o, took) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_TIMEOUT", "2")], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_TIMEOUT: @python timed out after 2 s"), "{}", o.all());
+    assert!(o.stdout.ends_with("false"), "a new worker after the timeout: {}", o.all());
+    assert!(took < std::time::Duration::from_secs(40), "took {:?}", took);
+}
+
+#[test]
+fn worker_output_cap_env_scrub_and_audit() {
+    need!("python");
+    let src = "try {\n    x = @python { print('x' * 50000000) }\n} catch e {\n    println(str(e))\n}\nprintln(@python {\n    import os\n    print('SECRET_TEST_PG' in os.environ, 'KILLER_CWD' in os.environ)\n})\n";
+    let log = unique("audit").with_extension("jsonl");
+    let l = log.to_string_lossy().to_string();
+    let (o, _) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_MAX_OUTPUT", "1048576"), ("SECRET_TEST_PG", "leak"), ("KILLER_AUDIT_LOG", l.as_str())], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_OUTPUT_LIMIT"), "{}", &o.all()[..o.all().len().min(400)]);
+    assert!(o.stdout.ends_with("False True"), "{}", &o.all()[..o.all().len().min(400)]);
+    let lines: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(lines.len(), 2, "{:?}", lines);
+    assert!(lines[0].contains("POLYGLOT_E_OUTPUT_LIMIT") && lines[1].contains("\"outcome\":\"ok\""), "{:?}", lines);
+}
+
+#[test]
+fn worker_obeys_the_policy() {
+    let (o, _) = run_watch(TRY_PY, &[WORKER_ON, ("KILLER_POLYGLOT_ALLOW", "bash")], None, WATCH);
+    assert!(o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED"), "{}", o.all());
+}
+
+#[test]
+fn worker_memory_and_cpu_limits() {
+    if cfg!(target_os = "macos") {
+        eprintln!("skip: macOS does not enforce address-space rlimits");
+        return;
+    }
+    if !contained_python() {
+        return;
+    }
+    let src = "try {\n    x = @python {\n        b = bytearray(2 * 1024 * 1024 * 1024)\n        print(len(b))\n    }\n} catch e {\n    println(str(e))\n}\ntry {\n    x = @python {\n        while True:\n            pass\n    }\n} catch e {\n    println(str(e))\n}\nprintln(@python { print('after') })\n";
+    let (o, took) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2"), ("KILLER_POLYGLOT_TIMEOUT", "90")], None, WATCH);
+    assert!(o.stdout.contains("POLYGLOT_E_LIMIT: @python exceeded its memory limit (256 MB)"), "{}", o.all());
+    assert!(o.stdout.contains("POLYGLOT_E_LIMIT: @python exceeded its CPU time limit (2 s)"), "{}", o.all());
+    assert!(o.stdout.ends_with("after"), "{}", o.all());
+    assert!(took < std::time::Duration::from_secs(60), "took {:?}", took);
+}
+
+/// 50 trivial python blocks; returns the wall time of the whole `killer run`.
+fn fifty_blocks(env: &[(&str, &str)]) -> std::time::Duration {
+    let mut src = String::new();
+    for i in 0..50 {
+        src.push_str(&format!("x{} = @python {{ print({}) }}\n", i, i));
+    }
+    src.push_str("println(x49)\n");
+    let (o, took) = run_watch(&src, env, None, WATCH);
+    assert_eq!(o.stdout, "49", "{}", o.all());
+    took
+}
+
+#[test]
+fn worker_makes_python_blocks_faster() {
+    need!("python");
+    // warm-up (file cache, the first interpreter start), then pairs in alternating order: this
+    // machine's speed changes during a run, so a fixed order would favour one side
+    fifty_blocks(&[]);
+    fifty_blocks(&[WORKER_ON]);
+    let mut pairs = Vec::new();
+    for round in 0..3 {
+        let (spawn, worker) = if round % 2 == 0 {
+            let s = fifty_blocks(&[]);
+            (s, fifty_blocks(&[WORKER_ON]))
+        } else {
+            let w = fifty_blocks(&[WORKER_ON]);
+            (fifty_blocks(&[]), w)
+        };
+        eprintln!("50 python blocks, pair {}: {:?} one process per block, {:?} worker", round + 1, spawn, worker);
+        pairs.push((spawn, worker));
+        if worker < spawn {
+            return;
+        }
+    }
+    panic!("the worker was not faster in any pair (one process per block, worker): {:?}", pairs);
+}
+
 // --- Item 13: docs name every polyglot variable the code reads ----------------------------------
 
 #[test]
@@ -1090,7 +1212,7 @@ fn operations_doc_lists_every_polyglot_variable() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ops = std::fs::read_to_string(root.join("docs").join("OPERATIONS.md")).unwrap();
     let src = std::fs::read_to_string(root.join("src").join("polyglot.rs")).unwrap();
-    for name in ["KILLER_POLYGLOT_ALLOW", "KILLER_PROFILE", "KILLER_POLYGLOT_TIMEOUT", "KILLER_POLYGLOT_MAX_OUTPUT", "KILLER_POLYGLOT_ENV_PASS", "KILLER_POLYGLOT_AI", "KILLER_AUDIT_LOG", "KILLER_AUDIT_CODE", "KILLER_POLYGLOT_MAX_MEMORY_MB", "KILLER_POLYGLOT_MAX_CPU_S", "KILLER_POLYGLOT_SANDBOX"] {
+    for name in ["KILLER_POLYGLOT_ALLOW", "KILLER_PROFILE", "KILLER_POLYGLOT_TIMEOUT", "KILLER_POLYGLOT_MAX_OUTPUT", "KILLER_POLYGLOT_ENV_PASS", "KILLER_POLYGLOT_AI", "KILLER_AUDIT_LOG", "KILLER_AUDIT_CODE", "KILLER_POLYGLOT_MAX_MEMORY_MB", "KILLER_POLYGLOT_MAX_CPU_S", "KILLER_POLYGLOT_SANDBOX", "KILLER_POLYGLOT_WORKER"] {
         assert!(src.contains(&format!("\"{}\"", name)), "{name} is documented but not read in src/polyglot.rs");
         assert!(ops.contains(&format!("`{}`", name)), "{name} is read in src/polyglot.rs but not documented in OPERATIONS.md");
     }

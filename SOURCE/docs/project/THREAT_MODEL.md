@@ -127,6 +127,11 @@ resolved to an absolute path. Defaults and switches are in [OPERATIONS.md](../..
   * Not tested on the Windows development machine (no docker, podman or bwrap there): the argument vectors are
     unit-tested exhaustively and an end-to-end test drives a stand-in engine; the real-engine tests run where the
     tools exist.
+* Persistent python worker (`KILLER_POLYGLOT_WORKER=1`): blocks share one interpreter process. Each gets a fresh
+  namespace and a reset environment, but a block can still leave state for later blocks (monkey-patched or
+  cached modules, threads, open files) or read what an earlier block left in memory: use it only when every block
+  of the script is equally trusted. Same policy, scrub, limits and audit as other blocks; on Unix a block can raise
+  its own CPU soft limit (the wall-clock timeout still holds). Not combined with a sandbox.
 * Minimal deployment for scripts that need polyglot: an image with only `python3` and `bash`, read-only root file
   system, a non-root user, no network (`docker run --read-only --tmpfs /tmp --user 1000 --network none`),
   `KILLER_PROFILE=strict` and `KILLER_POLYGLOT_ALLOW=python,bash`.

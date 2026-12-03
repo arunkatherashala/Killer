@@ -18,6 +18,12 @@ All notable changes to `killer-native` are documented here.
   `POLYGLOT_E_RUNTIME_MISSING`; after a timeout the container is removed. Behaviour change: `KILLER_PROFILE=strict`
   (or `prod`) now also requires a sandbox other than `none` (`POLYGLOT_E_POLICY_DENIED` otherwise), and an unknown
   `KILLER_POLYGLOT_SANDBOX` value denies every block.
+- Persistent python worker: `KILLER_POLYGLOT_WORKER=1` runs every `@python` block of a process in one long-lived
+  interpreter (length-prefixed frames over stdin / stdout; the block's fds 1 and 2 go to files in its private
+  directory, so child-process output is captured). Each block gets a fresh namespace; environment, working
+  directory, `sys.path` and `sys.argv` are reset. Same scrub, policy, audit, timeout, output cap and limits; a
+  timeout kills and later restarts the worker. 50 trivial blocks: median 8.6 s without, 0.75 s with the worker
+  (about 170 ms vs 12 ms per block, debug build, Windows).
 
 ### Robustness
 - A Rust panic caused by a script no longer ends the process. The release profile unwinds (`panic = "unwind"`,

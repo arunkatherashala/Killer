@@ -2439,6 +2439,16 @@ d = json_parse(@python { import json; print(json.dumps({"a": 1})) })
 * **Functions:** `polyglot_exec(lang, code)` (stdout or an error), `polyglot_run(lang, code)` (a dict with `stdout`,
   `stderr` and `code`; a non-zero exit is not an error), `polyglot_stream(lang, code)` (prints lines as they arrive),
   `polyglot_check(lang)`, `polyglot_list()`.
+* **Persistent worker:** with `KILLER_POLYGLOT_WORKER=1` every `@python` block of a Killer process runs in one
+  long-lived python process instead of a new interpreter per block (50 trivial blocks: about 0.75 s instead of
+  about 8.6 s on the Windows development machine). Each block runs in a fresh namespace, so its variables,
+  functions and classes are not visible in the next block, and `os.environ`, the working directory, `sys.path`,
+  `sys.argv` and `sys.stdout` / `sys.stderr` are reset. Shared between blocks: imported modules (and their
+  module-level state), the process id, threads or files a block leaves behind. Output, errors, exit codes
+  (`sys.exit(3)`, `os._exit(4)`), values passed in, the environment scrub, the policy, the audit log, the timeout,
+  the output cap and the memory and CPU limits behave as without the worker; a timeout, the output cap or the CPU
+  limit kills the worker and the next block starts a new one. On Unix a block could raise its own CPU soft limit
+  (the worker sets it per block from inside). Not used for `polyglot_stream`, other languages or a sandbox.
 * **Sandbox:** `KILLER_POLYGLOT_SANDBOX=docker|podman|bwrap` runs every block in a container (an image per
   language, `KILLER_POLYGLOT_IMAGE_<LANG>`, no network, read-only root, the private directory at `/work`) or under
   bubblewrap on Linux (no network, read-only system directories). The default, `none`, runs the block on the host.
