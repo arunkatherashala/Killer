@@ -40,7 +40,11 @@
 //! **Built-in endpoints** (all off by default, answered by the reader thread without calling the
 //! handler): `metrics: true` (or a path) serves the Prometheus text format from [`crate::http_metrics`];
 //! a connection that finds the queue full gets `503` from the rejecter even for the scrape, and is
-//! counted in `killer_http_rejected_total`, so overload shows instead of being hidden.
+//! counted in `killer_http_rejected_total`, so overload shows instead of being hidden. `health: true`
+//! adds `/healthz` (liveness: `200` while the accept loop runs, even from the rejecter when the queue is
+//! full) and `/readyz` (readiness: `503` while stopping or once `ready_queue` read requests wait for a
+//! worker, default half the queue; with a `health_check` function the probe then goes to a worker,
+//! which calls it). Probes count neither towards `max_requests` nor in the request metrics.
 //!
 //! [`WorkerSeed`]: crate::vm::WorkerSeed
 

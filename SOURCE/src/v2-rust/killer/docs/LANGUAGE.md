@@ -1794,7 +1794,8 @@ null)` dispatches to the routes (unmatched requests get `404`). Options: `host` 
 serves one request, `server_stop()` called from a handler stops accepting and lets running requests finish,
 `routes_clear()` forgets the routes and `free_port()` returns an unused local port. `serve` returns the
 number of requests answered. For HTTPS pass `tls: {cert, key}` (see the TLS section). `metrics: true` adds a
-Prometheus endpoint ([HTTP server: Prometheus metrics](#http-server-prometheus-metrics)).
+Prometheus endpoint ([HTTP server: Prometheus metrics](#http-server-prometheus-metrics)) and `health: true` adds
+`/healthz` and `/readyz` ([HTTP server: health probes](#http-server-health-probes)).
 
 **Client.** `http_get(url[, headers, timeout])` returns the body text. `http_post`, `http_put`,
 `http_delete`, `http_patch`, `http_head`, `http_get_json` and `http_download` are the other verbs.
@@ -2195,7 +2196,8 @@ Server-Sent Events stream occupies one worker and the other requests keep being 
   the handler runs on the script's thread, so `serve` returns only once it has finished.
 - `stream_timeout` (seconds, default 300) bounds a Server-Sent Events reply.
 - Other options: `host`, `idle_timeout` (stops after that long with no connection and nothing in flight),
-  `metrics` (Prometheus endpoint, see [HTTP server: Prometheus metrics](#http-server-prometheus-metrics)).
+  `metrics` (Prometheus endpoint, see [HTTP server: Prometheus metrics](#http-server-prometheus-metrics)),
+  `health`, `ready_queue` and `health_check` (see [HTTP server: health probes](#http-server-health-probes)).
 - `serve` returns the number of requests answered.
 
 **Handlers do not share global state (behaviour change).** With two or more workers (the default),
@@ -2279,6 +2281,36 @@ try {
 # expect: true
 # expect: true
 # expect: rejected
+```
+
+## HTTP server: health probes
+
+`serve(port, handler, {health: true})` adds two endpoints for orchestrators (Kubernetes, a load
+balancer). Both answer `GET` and `HEAD` only (another method on those paths goes to your handler), are
+answered without calling the handler, carry `Cache-Control: no-store`, and count neither towards
+`max_requests` nor in the request metrics. **Off by default.**
+
+- `/healthz` (liveness): `200 ok` while the accept loop runs. It stays `200` when the queue is full
+  (the rejecter answers it), because a busy server must not be restarted for being busy. Once the
+  server stops accepting there is no answer (the port is closed).
+- `/readyz` (readiness): `200 ready` while the server accepts and fewer than `ready_queue` requests
+  (default half of `queue`, at least 1) are read in full and waiting for a worker; `503 not ready: ...`
+  otherwise, also while `server_stop()` drains and whenever the queue is full (the rejecter answers
+  `503` to everything except `/healthz`). Take the pod out of the load balancer on `503`, do not
+  restart it.
+- `health_check: fn` (optional; implies `health: true`): when the cheap checks pass, `/readyz` goes
+  through the queue to a worker, which calls `fn()` with a deadline of `request_timeout` (at most 5 s).
+  A truthy result is `200`; `false`, `null`, an error or the deadline is `503 not ready: health_check
+  failed`. Use it for "can I reach my database". The hook runs on a worker's copy of the globals like
+  any handler, so read shared state through `mutex_*` cells. With a hook, readiness also fails when
+  the workers are too busy to answer within the probe's own timeout.
+
+```killer skip
+db_ok = mutex_new(1)
+fn ready() {
+  return mutex_get(db_ok) == 1
+}
+serve(8080, handler, {"host": "0.0.0.0", "health": true, "health_check": ready, "metrics": true})
 ```
 
 ## Streaming model output

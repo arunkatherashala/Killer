@@ -22,6 +22,10 @@ All notable changes to `killer-native` are documented here.
 - `parity/FILE_INVENTORY.csv` regenerated for the current tree (391 files, 5 never compiled; archived files no longer listed at their old paths); `parity/inventory.py` counts `src/main.rs` as a binary. Root `tracker.csv` entries 194-198 got their missing date column.
 
 ### Added
+- Health probes for `serve`: opt-in `health: true` adds `/healthz` (liveness: `200` while the accept loop runs, also when
+  the queue is full) and `/readyz` (readiness: `503` while stopping, with a full queue, or once `ready_queue` requests,
+  default half the queue, wait for a worker). Both bypass the handler and do not count as requests. An optional
+  `health_check: fn` runs on a worker and decides readiness (`tests/http_health.rs`).
 - Prometheus metrics for `serve`: opt-in `metrics: true` (or `metrics: "/path"`) serves the text exposition format 0.0.4
   with `killer_http_requests_total{method,status}`, `killer_http_request_duration_seconds` (histogram),
   `killer_http_in_flight`, `killer_http_queue_depth`, `killer_http_rejected_total`, `process_start_time_seconds` and

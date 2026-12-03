@@ -137,6 +137,15 @@ Alert on: `rate(killer_http_rejected_total[5m]) > 0` (queue full: add workers or
 the scrape is not allowed to look healthy while clients are being turned away) and the 5xx share of
 `killer_http_requests_total`.
 
+## Health probes
+
+`serve(port, handler, {health: true})` adds `/healthz` (liveness, `200` while the accept loop runs, also when the queue is
+full) and `/readyz` (readiness, `503` while stopping, when the queue is full, or once `ready_queue` requests wait for a
+worker; default half of `queue`). `health_check: fn` adds a script check to readiness (run on a worker, 5 s at most).
+Probes bypass the handler and do not count as requests. Point the liveness probe at `/healthz` and the readiness probe
+at `/readyz`; see
+[LANGUAGE.md](LANGUAGE.md#http-server-health-probes) for details.
+
 ## Logging
 
 `log_*` builtins write to stderr, text or JSON lines (`KILLER_LOG_FORMAT=json`). There is no log rotation, no file
