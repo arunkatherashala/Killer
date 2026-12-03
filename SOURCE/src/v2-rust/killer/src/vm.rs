@@ -80,21 +80,27 @@ fn array_index(idx: f64, len: usize) -> usize {
 }
 
 /// The character at `idx` of `s` (negative counts from the end); null when out of range.
-fn index_str(s: &str, idx: f64) -> Value {
+fn index_str(s: &crate::value::KStr, idx: f64) -> Value {
     let i = idx as i64;
-    // ASCII prefix: character i is byte i (no need to scan or count the rest of the string)
-    if i >= 0 {
-        let u = i as usize;
-        let bytes = s.as_bytes();
-        if u < bytes.len() && bytes[..=u].is_ascii() {
-            return Value::Str((bytes[u] as char).to_string().into());
-        }
+    let i = if i < 0 { i + s.char_len() as i64 } else { i };
+    if i < 0 {
+        return Value::Null;
     }
-    // non-negative index: char_at is a single block-skipping scan and already yields None when
-    // out of range, so the total length is only needed for negative indices
-    let i = if i < 0 { i + crate::lang_builtins::char_len(s) as i64 } else { i };
-    let ch = if i >= 0 { crate::lang_builtins::char_at(s, i as usize) } else { None };
-    ch.map(Value::str).unwrap_or(Value::Null)
+    let u = i as usize;
+    // ASCII string (cached flag): character i is byte i, O(1); one-character strings are shared
+    if s.is_ascii() {
+        return match s.as_bytes().get(u) {
+            Some(&b) => Value::Str(crate::value::KStr::from_char(b as char)),
+            None => Value::Null,
+        };
+    }
+    // ASCII prefix: character i is byte i (no need to scan the rest of the string)
+    let bytes = s.as_bytes();
+    if u < bytes.len() && bytes[..=u].is_ascii() {
+        return Value::Str(crate::value::KStr::from_char(bytes[u] as char));
+    }
+    // char_at is a single block-skipping scan and already yields None when out of range
+    crate::lang_builtins::char_at(s, u).map(Value::str).unwrap_or(Value::Null)
 }
 
 /// The decimal text of a whole number (what `n.to_string()` gives) written into `buf`, so number
@@ -1578,7 +1584,7 @@ impl VirtualMachine {
                                 Some(Value::Dict(d)) => Some(d.keys().into_iter().map(Value::str).collect::<Vec<_>>()),
                                 Some(Value::Set(s)) => Some(s.iter().map(|k| k.to_value()).collect::<Vec<_>>()),
                                 // `for ch in text`: split into characters once (not an O(n) scan per step)
-                                Some(Value::Str(t)) => Some(t.chars().map(|c| Value::Str(c.to_string().into())).collect::<Vec<_>>()),
+                                Some(Value::Str(t)) => Some(t.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>()),
                                 _ => None,
                             };
                             if let Some(items) = as_list {
@@ -1634,7 +1640,7 @@ impl VirtualMachine {
                                     return Err(string_too_large());
                                 }
                                 crate::memcap::reserve(r.len())?;
-                                l.push_str(r);
+                                l.push_kstr(r);
                                 self.stack.pop();
                                 self.ip += 3;
                                 continue;
@@ -4175,10 +4181,10 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(idx)) => {
-                                    let char_count = crate::lang_builtins::char_len(s);
+                                    let char_count = s.char_len();
                                     let i = array_index(*idx, char_count);
                                     Value::Str(if i < char_count {
-                                        crate::lang_builtins::char_at(s, i).unwrap_or_default().into()
+                                        s.char_str(i).unwrap_or_default()
                                     } else {
                                         String::new().into()
                                     })
@@ -4196,7 +4202,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(idx)) => {
-                                    let char_count = crate::lang_builtins::char_len(s);
+                                    let char_count = s.char_len();
                                     let i = array_index(*idx, char_count);
                                     if i < char_count {
                                         if let Some(ch) = crate::lang_builtins::char_at(s, i).and_then(|c| c.chars().next()) {
@@ -5556,7 +5562,7 @@ impl VirtualMachine {
                                         ));
                                     }
                                     // Count characters, not bytes (for Unicode support)
-                                    Value::Number(crate::lang_builtins::char_len(s) as f64)
+                                    Value::Number(s.char_len() as f64)
                                 }
                                 "upper" => {
                                     if !args.is_empty() {
@@ -5666,11 +5672,11 @@ impl VirtualMachine {
                                         Value::Number(n) => *n as usize,
                                         _ => s.chars().count(),
                                     };
-                                    let len = crate::lang_builtins::char_len(s);
+                                    let len = s.char_len();
                                     let from = start.min(len);
                                     let to = end.min(len);
                                     let (begin, finish) = if from <= to { (from, to) } else { (to, from) };
-                                    Value::Str(crate::lang_builtins::char_slice(s, begin, finish).into())
+                                    Value::Str(s.char_slice(begin, finish))
                                 }
                                 "charAt" => {
                                     if args.len() != 1 {
@@ -5686,7 +5692,7 @@ impl VirtualMachine {
                                             ))
                                         }
                                     };
-                                    Value::Str(crate::lang_builtins::char_at(s, idx).unwrap_or_default().into())
+                                    Value::Str(s.char_str(idx).unwrap_or_default())
                                 }
                                 "substring" => {
                                     if args.len() != 2 {
@@ -5702,11 +5708,11 @@ impl VirtualMachine {
                                         Value::Number(n) => *n as usize,
                                         _ => s.len(),
                                     };
-                                    let len = crate::lang_builtins::char_len(s);
+                                    let len = s.char_len();
                                     let from = start.min(len);
                                     let to = end.min(len);
                                     let (begin, finish) = if from <= to { (from, to) } else { (to, from) };
-                                    Value::Str(crate::lang_builtins::char_slice(s, begin, finish).into())
+                                    Value::Str(s.char_slice(begin, finish))
                                 }
                                 "replace" => {
                                     if args.len() != 2 {
@@ -6666,7 +6672,7 @@ impl VirtualMachine {
                     let iterable = iter_vm.stack.pop().unwrap_or(Value::Null);
                     let items: Vec<Value> = match iterable {
                         Value::Array(a) => a.iter_cloned().collect(),
-                        Value::Str(s) => s.chars().map(|c| Value::Str(c.to_string().into())).collect(),
+                        Value::Str(s) => s.chars().map(|c| Value::Str(c.into())).collect(),
                         _ => vec![],
                     };
                     let value_to_literal = |v: &Value| -> String {
@@ -7576,9 +7582,9 @@ impl VirtualMachine {
     /// instructions stay in the program, so jumps into them remain valid). `None` = not a
     /// fusable shape: load the value normally.
     #[inline]
-    fn fused_str_op(&self, program: &Program, s: &str) -> Option<(Value, usize)> {
+    fn fused_str_op(&self, program: &Program, s: &crate::value::KStr) -> Option<(Value, usize)> {
         if let Some(Instruction::CallBuiltinId(0, 1)) = program.instructions.get(self.ip + 1) {
-            return Some((Value::Number(crate::lang_builtins::char_len(s) as f64), 2));
+            return Some((Value::Number(s.char_len() as f64), 2));
         }
         if let Some(Instruction::IndexRead) = program.instructions.get(self.ip + 2) {
             let n = self.peek_number(program.instructions.get(self.ip + 1)?)?;

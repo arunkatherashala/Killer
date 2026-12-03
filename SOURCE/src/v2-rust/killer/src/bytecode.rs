@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub enum Instruction {
-    ConstStr(String),
+    ConstStr(crate::value::KStr),
     ConstNum(f64),
     ConstBool(bool),
     ConstNull,
@@ -429,7 +429,7 @@ impl Program {
                     .and_then(|s| s.strip_suffix('"'))
                     .ok_or_else(|| VmError::parse_error_simple(format!("Line {}: CONST_STR requires quoted string", index + 1)))?;
                 raw_instructions.push(RawInstruction::Concrete(Instruction::ConstStr(
-                    cleaned.to_string(),
+                    cleaned.to_string().into(),
                 )));
                 continue;
             }

@@ -141,7 +141,7 @@ pub fn chars_list(what: &str, s: &str) -> Result<Vec<Value>, VmError> {
     if s.len() > MAX_LIST_LEN && s.chars().count() > MAX_LIST_LEN {
         return Err(list_too_large(what));
     }
-    collect_list(what, s.chars().map(|c| Value::Str(c.to_string().into())))
+    collect_list(what, s.chars().map(|c| Value::Str(c.into())))
 }
 
 /// `collect_list` for strings (`split`, `splitlines`, ...): each piece becomes a string value.

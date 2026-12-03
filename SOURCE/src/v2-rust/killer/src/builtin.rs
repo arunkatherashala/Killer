@@ -1349,7 +1349,7 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Array(arr) => Ok(Value::Number(arr.len() as f64)),
             Value::Dict(dict) => Ok(Value::Number(dict.len() as f64)),
-            Value::Str(s) => Ok(Value::Number(crate::lang_builtins::char_len(s) as f64)),
+            Value::Str(s) => Ok(Value::Number(s.char_len() as f64)),
             Value::Set(set) => Ok(Value::Number(set.len() as f64)),
             Value::Bytes(b) => Ok(Value::Number(b.len() as f64)),
             _ => Err(VmError::runtime_error(
@@ -1966,8 +1966,8 @@ impl BuiltinFunctions {
                 Ok(Value::from(if s < e { arr.slice_to_vec(s, e) } else { Vec::new() }))
             }
             Value::Str(text) => {
-                let (s, e) = crate::lang_builtins::slice_bounds(&args[1], end, crate::lang_builtins::char_len(text))?;
-                Ok(Value::Str(crate::lang_builtins::char_slice(text, s, e).into()))
+                let (s, e) = crate::lang_builtins::slice_bounds(&args[1], end, text.char_len())?;
+                Ok(Value::Str(text.char_slice(s, e)))
             }
             _ => Err(VmError::runtime_error(
                 "slice() expects an array or string".to_string(),
@@ -2017,7 +2017,7 @@ impl BuiltinFunctions {
         match (&args[0], &args[1]) {
             (Value::Str(s), Value::Number(idx)) => {
                 let i = *idx as usize;
-                Ok(Value::Str(crate::lang_builtins::char_at(s, i).unwrap_or_default().into()))
+                Ok(Value::Str(s.char_str(i).unwrap_or_default()))
             }
             _ => Err(VmError::runtime_error(
                 "charAt() expects string and number".to_string(),

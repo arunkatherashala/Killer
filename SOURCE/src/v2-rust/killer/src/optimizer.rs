@@ -74,10 +74,10 @@ fn add_lookahead_shortcuts(mut code: Vec<Instruction>) -> Vec<Instruction> {
                 Some(Instruction::LoadSlotField { slot: *s, field: f.clone() })
             }
             (Instruction::Load(name), Instruction::ConstStr(k), Instruction::IndexRead) => {
-                Some(Instruction::LoadIndexStr { name: name.clone(), key: k.clone() })
+                Some(Instruction::LoadIndexStr { name: name.clone(), key: k.clone().into_string() })
             }
             (Instruction::LoadSlot(s), Instruction::ConstStr(k), Instruction::IndexRead) => {
-                Some(Instruction::LoadSlotIndexStr { slot: *s, key: k.clone() })
+                Some(Instruction::LoadSlotIndexStr { slot: *s, key: k.clone().into_string() })
             }
             _ => None,
         };
@@ -240,7 +240,7 @@ fn fold_const_arithmetic(instructions: &[Instruction]) -> (Vec<Instruction>, Vec
                 (&instructions[i], &instructions[i + 1], &instructions[i + 2])
             {
                 let at = out.len();
-                out.push(Instruction::ConstStr(format!("{}{}", a, b)));
+                out.push(Instruction::ConstStr(format!("{}{}", a, b).into()));
                 old_to_new[i + 1] = at;
                 old_to_new[i + 2] = at;
                 i += 3;
@@ -567,7 +567,7 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
                     old_to_new[i + 3] = new_idx;
                     old_to_new[i + 4] = new_idx;
                     old_to_new[i + 5] = new_idx;
-                    out.push(Instruction::PrefixSlotSuffix { slot: *s, pre: pre.clone(), suf: suf.clone() });
+                    out.push(Instruction::PrefixSlotSuffix { slot: *s, pre: pre.clone().into_string(), suf: suf.clone().into_string() });
                     i += 6; new_idx += 1; continue;
                 }
             }
@@ -590,7 +590,7 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
                     old_to_new[i + 1] = new_idx;
                     old_to_new[i + 2] = new_idx;
                     old_to_new[i + 3] = new_idx;
-                    out.push(Instruction::PrefixStrSlot { slot: *s, pre: pre.clone() });
+                    out.push(Instruction::PrefixStrSlot { slot: *s, pre: pre.clone().into_string() });
                     i += 4; new_idx += 1; continue;
                 }
             }
@@ -613,7 +613,7 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
                     old_to_new[i + 1] = new_idx;
                     old_to_new[i + 2] = new_idx;
                     old_to_new[i + 3] = new_idx;
-                    out.push(Instruction::SlotStrSuffix { slot: *s, suf: suf.clone() });
+                    out.push(Instruction::SlotStrSuffix { slot: *s, suf: suf.clone().into_string() });
                     i += 4; new_idx += 1; continue;
                 }
             }

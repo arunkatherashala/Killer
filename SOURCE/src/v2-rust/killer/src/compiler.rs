@@ -1104,7 +1104,7 @@ fn compile_pattern_assignment(
                 // Load the object from temp
                 state.instructions.push(Instruction::Load(temp.clone()));
                 // Push the key
-                state.instructions.push(Instruction::ConstStr(key.clone()));
+                state.instructions.push(Instruction::ConstStr(key.clone().into()));
                 // Get field via IndexRead
                 state.instructions.push(Instruction::IndexRead);
                 // Recursively assign to the element pattern
@@ -1752,7 +1752,7 @@ fn compile_match_pattern_test(
                 }
                 let temp = format!("__match_field_{}_{}", state.instructions.len(), key);
                 state.instructions.push(Instruction::Load(scrutinee.to_string()));
-                state.instructions.push(Instruction::ConstStr(key.clone()));
+                state.instructions.push(Instruction::ConstStr(key.clone().into()));
                 state.instructions.push(Instruction::IndexRead);
                 state.instructions.push(Instruction::Store(temp.clone()));
                 compile_match_pattern_test(sub_pat, &temp, state, context)?;
@@ -1802,7 +1802,7 @@ fn compile_match_pattern_bind(
             for (key, sub_pat) in pairs {
                 let temp = format!("__match_bind_{}_{}", state.instructions.len(), key);
                 state.instructions.push(Instruction::Load(scrutinee.to_string()));
-                state.instructions.push(Instruction::ConstStr(key.clone()));
+                state.instructions.push(Instruction::ConstStr(key.clone().into()));
                 state.instructions.push(Instruction::IndexRead);
                 state.instructions.push(Instruction::Store(temp.clone()));
                 compile_match_pattern_bind(sub_pat, &temp, state, context)?;
@@ -1824,13 +1824,13 @@ fn compile_expr(
             state.instructions.push(Instruction::ConstNum(*n));
         }
         Expr::String(s) => {
-            state.instructions.push(Instruction::ConstStr(s.clone()));
+            state.instructions.push(Instruction::ConstStr(s.clone().into()));
         }
         Expr::KString(s) => {
             if s.contains('{') {
                 compile_kstring(s, 0, state, context)?;
             } else {
-                state.instructions.push(Instruction::ConstStr(s.clone()));
+                state.instructions.push(Instruction::ConstStr(s.clone().into()));
             }
         }
         Expr::Bool(b) => {
@@ -2880,8 +2880,8 @@ fn compile_block(
                 }
 
                 // Emit: push lang string, push code string, call polyglot_exec
-                state.instructions.push(Instruction::ConstStr(lang.to_string()));
-                state.instructions.push(Instruction::ConstStr(code_body.trim_end().to_string()));
+                state.instructions.push(Instruction::ConstStr(lang.to_string().into()));
+                state.instructions.push(Instruction::ConstStr(code_body.trim_end().to_string().into()));
                 state.instructions.push(Instruction::CallBuiltin("polyglot_exec".to_string(), 2));
 
                 // Store result if assigned, otherwise pop (statement form)
@@ -3744,22 +3744,22 @@ fn compile_simple_statement(
 
     // dot-to-dot conversion syntax:  data.csv.to.data.kore  or  (data.csv).to.(data.kore)
     if let Some((src, dst)) = parse_dot_op_dot(stmt, "to") {
-        state.instructions.push(Instruction::ConstStr(src));
-        state.instructions.push(Instruction::ConstStr(dst));
+        state.instructions.push(Instruction::ConstStr(src.into()));
+        state.instructions.push(Instruction::ConstStr(dst.into()));
         state.instructions.push(Instruction::CallBuiltin("nova_auto_convert".to_string(), 2));
         return Ok(());
     }
     // dot-compress syntax:  (file.txt).compress.(file.nvz)  or  file.txt.compress.file.nvz
     if let Some((src, dst)) = parse_dot_op_dot(stmt, "compress") {
-        state.instructions.push(Instruction::ConstStr(src));
-        state.instructions.push(Instruction::ConstStr(dst));
+        state.instructions.push(Instruction::ConstStr(src.into()));
+        state.instructions.push(Instruction::ConstStr(dst.into()));
         state.instructions.push(Instruction::CallBuiltin("nova_compress".to_string(), 2));
         return Ok(());
     }
     // dot-decompress syntax:  (file.nvz).decompress.(file.txt)
     if let Some((src, dst)) = parse_dot_op_dot(stmt, "decompress") {
-        state.instructions.push(Instruction::ConstStr(src));
-        state.instructions.push(Instruction::ConstStr(dst));
+        state.instructions.push(Instruction::ConstStr(src.into()));
+        state.instructions.push(Instruction::ConstStr(dst.into()));
         state.instructions.push(Instruction::CallBuiltin("nova_decompress".to_string(), 2));
         return Ok(());
     }
@@ -3776,7 +3776,7 @@ fn compile_simple_statement(
             let field_part = obj_field[dot_pos + 1..].trim();
             if is_valid_name(field_part) && (obj_part == "this" || is_valid_name(obj_part)) {
                 // Stack: index (field name), value — VM::IndexWrite loads object from named var.
-                state.instructions.push(Instruction::ConstStr(field_part.to_string()));
+                state.instructions.push(Instruction::ConstStr(field_part.to_string().into()));
                 compile_expr_str(rhs, line_no, state, context)?;
                 emit_index_write_named(obj_part, context, state);
                 return Ok(());
@@ -4191,7 +4191,7 @@ fn compile_kstring(
     }
 
     if segments.is_empty() {
-        state.instructions.push(Instruction::ConstStr(String::new()));
+        state.instructions.push(Instruction::ConstStr(String::new().into()));
         return Ok(());
     }
 
@@ -4204,7 +4204,7 @@ fn compile_kstring(
             let call_expr = format!("str({})", single_quoted_to_double(text.trim()));
             compile_expr_str(&call_expr, line_no, state, context)?;
         } else {
-            state.instructions.push(Instruction::ConstStr(text.clone()));
+            state.instructions.push(Instruction::ConstStr(text.clone().into()));
         }
         if !first {
             state.instructions.push(Instruction::Add);
@@ -4361,7 +4361,7 @@ fn compile_expr_str(
     // One complete `"..."` literal: none of the operator splits below can apply (they only look outside
     // strings), so take it before they each re-scan the text (a multi-megabyte literal took seconds).
     if let Some(text) = plain_string_literal(expr) {
-        state.instructions.push(Instruction::ConstStr(text));
+        state.instructions.push(Instruction::ConstStr(text.into()));
         return Ok(());
     }
 
@@ -4586,7 +4586,7 @@ fn compile_expr_str(
     }
 
     if let Some(text) = plain_string_literal(expr) {
-        state.instructions.push(Instruction::ConstStr(text));
+        state.instructions.push(Instruction::ConstStr(text.into()));
         return Ok(());
     }
 
@@ -4958,20 +4958,20 @@ fn compile_expr_str(
 
     // dot-to-dot conversion: data.csv.to.data.kore  or  (data.csv).to.(data.kore)
     if let Some((src, dst)) = parse_dot_op_dot(expr, "to") {
-        state.instructions.push(Instruction::ConstStr(src));
-        state.instructions.push(Instruction::ConstStr(dst));
+        state.instructions.push(Instruction::ConstStr(src.into()));
+        state.instructions.push(Instruction::ConstStr(dst.into()));
         state.instructions.push(Instruction::CallBuiltin("nova_auto_convert".to_string(), 2));
         return Ok(());
     }
     if let Some((src, dst)) = parse_dot_op_dot(expr, "compress") {
-        state.instructions.push(Instruction::ConstStr(src));
-        state.instructions.push(Instruction::ConstStr(dst));
+        state.instructions.push(Instruction::ConstStr(src.into()));
+        state.instructions.push(Instruction::ConstStr(dst.into()));
         state.instructions.push(Instruction::CallBuiltin("nova_compress".to_string(), 2));
         return Ok(());
     }
     if let Some((src, dst)) = parse_dot_op_dot(expr, "decompress") {
-        state.instructions.push(Instruction::ConstStr(src));
-        state.instructions.push(Instruction::ConstStr(dst));
+        state.instructions.push(Instruction::ConstStr(src.into()));
+        state.instructions.push(Instruction::ConstStr(dst.into()));
         state.instructions.push(Instruction::CallBuiltin("nova_decompress".to_string(), 2));
         return Ok(());
     }
@@ -6871,7 +6871,7 @@ fn compile_binary_operators(
     // `value instanceof ClassName`
     if let Some((left, class)) = xs::split_keyword(expr, "instanceof") {
         compile_expr_str(left, line_no, state, context)?;
-        state.instructions.push(Instruction::ConstStr(class.trim().to_string()));
+        state.instructions.push(Instruction::ConstStr(class.trim().to_string().into()));
         state.instructions.push(Instruction::CallBuiltin("instanceof".to_string(), 2));
         return Ok(true);
     }
@@ -8405,7 +8405,7 @@ fn emit_variadic_builtin_wrapper(name: &str, state: &mut CompilerState) {
         // if type(arg{j-1}) != "null" { return name(arg0 .. arg{j-1}) }
         state.instructions.push(param_ld(state.param_slots, j - 1));
         state.instructions.push(Instruction::CallBuiltin("type".to_string(), 1));
-        state.instructions.push(Instruction::ConstStr("null".to_string()));
+        state.instructions.push(Instruction::ConstStr("null".to_string().into()));
         state.instructions.push(Instruction::Ne);
         let jf = state.instructions.len();
         state.instructions.push(Instruction::JumpIfFalse(usize::MAX));

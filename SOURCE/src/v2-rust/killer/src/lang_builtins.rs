@@ -747,7 +747,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let a = arity("chr", args, 1, 1)?;
             let n = int(&a[0], "chr")?;
             match u32::try_from(n).ok().and_then(char::from_u32) {
-                Some(c) => Ok(Value::Str(c.to_string().into())),
+                Some(c) => Ok(Value::Str(c.into())),
                 None => err(format!("chr() of {} is not a valid character", n)),
             }
         })(),
@@ -981,7 +981,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             match a.first() {
                 None => set_from(&[]),
                 Some(Value::Array(arr)) => set_from(&arr.to_vec()),
-                Some(Value::Str(s)) => set_from(&s.chars().map(|c| Value::Str(c.to_string().into())).collect::<Vec<_>>()),
+                Some(Value::Str(s)) => set_from(&s.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>()),
                 Some(other) => err(format!("set() expects an array or string, got {}", other.type_name())),
             }
         })(),
