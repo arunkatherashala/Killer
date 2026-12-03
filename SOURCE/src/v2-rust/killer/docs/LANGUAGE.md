@@ -2439,9 +2439,13 @@ d = json_parse(@python { import json; print(json.dumps({"a": 1})) })
 * **Functions:** `polyglot_exec(lang, code)` (stdout or an error), `polyglot_run(lang, code)` (a dict with `stdout`,
   `stderr` and `code`; a non-zero exit is not an error), `polyglot_stream(lang, code)` (prints lines as they arrive),
   `polyglot_check(lang)`, `polyglot_list()`.
+* **Sandbox:** `KILLER_POLYGLOT_SANDBOX=docker|podman|bwrap` runs every block in a container (an image per
+  language, `KILLER_POLYGLOT_IMAGE_<LANG>`, no network, read-only root, the private directory at `/work`) or under
+  bubblewrap on Linux (no network, read-only system directories). The default, `none`, runs the block on the host.
+  The commands are in OPERATIONS.md.
 * **Permissions:** blocks need the process capability. `killer run` allows them and warns once per process;
-  `KILLER_PROFILE=strict` denies them unless `KILLER_POLYGLOT_ALLOW` lists the language. A block runs with your OS
-  account's full permissions: it is not a sandbox.
+  `KILLER_PROFILE=strict` denies them unless `KILLER_POLYGLOT_ALLOW` lists the language and a sandbox is set. With
+  `KILLER_POLYGLOT_SANDBOX=none` a block runs with your OS account's full permissions.
 
 ## Standard library
 

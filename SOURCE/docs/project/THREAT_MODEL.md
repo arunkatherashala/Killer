@@ -60,6 +60,7 @@ test file, not re-run for this document. Killer itself has not been independentl
 | Polyglot block exhausts memory or CPU | `KILLER_POLYGLOT_MAX_MEMORY_MB` (1024) and `KILLER_POLYGLOT_MAX_CPU_S` (the run timeout): Windows Job Object memory limits (per process and per job) and a per-job CPU time limit; Unix `setrlimit` (`RLIMIT_DATA` on Linux, `RLIMIT_AS` elsewhere, `RLIMIT_CPU`) set before `exec`; `POLYGLOT_E_LIMIT` names the limit | `tests/polyglot.rs` (`memory_limit_stops_a_2gb_allocation`, `cpu_limit_stops_a_spinning_block`, `normal_blocks_run_under_tight_limits`), unit tests `polyglot::tests::settings_parse_memory_and_cpu_limits`, `polyglot::tests::unix_cpu_limit_is_sigxcpu` | Unix limits are per process (a block that forks gets a budget per child) and not enforced on macOS; Windows counts user-mode CPU only; a Store app alias runtime escapes the job; the child runs unlimited for the microseconds between spawn and job assignment; Unix recognises a memory failure from stderr text |
 | Polyglot block reads secrets from the environment | child environment cleared and rebuilt from an allowlist with startup values (a script's `env_set` cannot change them); `KILLER_POLYGLOT_ENV_PASS` for explicit pass-through | `tests/polyglot.rs` (`env_is_scrubbed_and_pass_through_is_explicit`, `env_set_does_not_change_the_block_environment`) | the child can still read every file the user can (`~/.aws`, `.env`); hygiene, not a boundary |
 | Planted `python3` / `bash` in cwd or a relative PATH entry | runtimes resolved once to absolute paths from the startup PATH snapshot, cwd and relative entries skipped; overrides must be absolute | `tests/polyglot.rs` (`planted_runtime_in_a_relative_path_entry_is_not_run`, Unix), unit test `tool_path::tests::relative_and_current_directory_entries_are_skipped` | a writable directory already on the startup PATH |
+| Polyglot block reads files, uses the network or starts programs as the user | `KILLER_POLYGLOT_SANDBOX` = `docker`, `podman` or `bwrap` (see "Polyglot sandbox backends"); `KILLER_PROFILE=strict` requires one; an unknown value denies every block | unit tests `polyglot_sandbox::tests::*` (exact argument vectors, paths with spaces, no shell), `polyglot::tests::strict_profile_requires_a_sandbox`; `tests/polyglot.rs` (`docker_sandbox_runs_the_block_through_an_argument_vector`, `docker_sandbox_compiles_inside_the_image`, `docker_sandbox_timeout_removes_the_container` with a stand-in engine; `real_container_sandbox_has_no_network_and_a_read_only_root`, `bwrap_sandbox_has_no_network_and_works_in_work` only where the tools are installed) | the default is `none` (no isolation); a container is only as strong as the engine and kernel; see below |
 | Polyglot blocks where none are wanted | policy: process capability, `KILLER_POLYGLOT_ALLOW`, `KILLER_PROFILE=strict` (default deny); checked before any runtime is probed | `tests/polyglot.rs` (`allow_list_admits_only_the_listed_languages`, `allow_none_and_strict_profile_deny`), `tests/capabilities.rs` | `killer run` default is allow (with a one-time warning) |
 | Block code and stderr sent to an LLM provider | AI assist is opt-in (`KILLER_POLYGLOT_AI=1`) and needs the LLM and network capabilities; never for timeouts, denials or missing runtimes | unit tests `polyglot::tests::ai_assist_needs_opt_in_capabilities_and_a_block_failure`, `tests/polyglot.rs` (`errors_carry_no_ai_boilerplate`) | once opted in, the code and stderr of failing blocks leave the machine |
 | `http_download` writes to sensitive paths | canonical-path destination policy | commit 954ba86; unit tests in `src/` | list of protected locations is not exhaustive |
@@ -72,8 +73,8 @@ test file, not re-run for this document. Killer itself has not been independentl
 * **Panics are caught only at the boundaries.** A Rust panic in script work becomes an `internal error`; one
   elsewhere (helper threads, a panic during unwinding), a stack overflow or an allocation failure still ends the
   process, and a server has no supervisor built in.
-* **Polyglot blocks are not sandboxed.** `@python { }` and friends run an installed interpreter as a subprocess
-  with the OS account's permissions. The trust boundary is the user's OS account: the block can read and write any
+* **Polyglot blocks are not sandboxed by default.** With `KILLER_POLYGLOT_SANDBOX=none` (the default) `@python { }`
+  and friends run an installed interpreter as a subprocess with the OS account's permissions. The trust boundary is the user's OS account: the block can read and write any
   file the user can, open network connections and start programs. The capability flags `allow_network` and
   `allow_file_*` do not apply inside the block (only `allow_process_spawn` decides whether it starts at all). The
   environment scrub, private working directory, timeout and output cap are hygiene and accident protection, not a
@@ -91,7 +92,8 @@ What runs: the block body (taken verbatim from the source) in a file in a fresh 
 resolved to an absolute path. Defaults and switches are in [OPERATIONS.md](../../src/v2-rust/killer/docs/OPERATIONS.md).
 
 * Policy order for every block: unknown language (error), process capability, `KILLER_POLYGLOT_ALLOW`,
-  `KILLER_PROFILE=strict|prod` (default deny), then the one-time warning for the default allow. All are decided
+  `KILLER_PROFILE=strict|prod` (default deny), the sandbox (an unknown `KILLER_POLYGLOT_SANDBOX` denies; a strict
+  profile denies `none`), then the one-time warning for the default allow. All are decided
   before any runtime is probed or started.
 * Settings are read from the environment snapshot taken at first use (or just before the first `env_set`), so a
   script cannot widen the policy, raise the limits or turn on AI assist by changing its own environment.
@@ -106,6 +108,25 @@ resolved to an absolute path. Defaults and switches are in [OPERATIONS.md](../..
   alias is still used (`"app_alias":true` in `--json`), and a timeout or output-limit error then says the block's
   process was killed but child processes may still be running, with the `KILLER_POLYGLOT_<LANG>` hint. On
   Windows the error claims a killed tree only when the job was terminated and every descendant found was in it.
+* Sandbox backends (`KILLER_POLYGLOT_SANDBOX`), what each protects:
+  * `none`: **no isolation.** The block is a normal process of the user: files, network, other processes, the
+    environment allowlist. Only the policy, limits, timeout and output cap apply.
+  * `docker` / `podman`: the block runs in a container of a fixed image with no network (`--network none`), a
+    read-only root, a private `/tmp`, all capabilities dropped, `no-new-privileges`, at most 256 processes, one CPU,
+    the memory and CPU-time limits, and only its private work directory mounted (`/work`). It cannot read the
+    user's files or reach the network. Residual: the engine is trusted (the docker daemon runs as root; a container
+    escape through a kernel or runtime bug reaches the host); the image is trusted (pin it by digest with
+    `KILLER_POLYGLOT_IMAGE_<LANG>=python@sha256:...`); docker on Windows and macOS runs the container in a VM with the
+    work directory shared into it; a block that is killed while Killer itself dies may leave its container running
+    until it ends.
+  * `bwrap` (Linux): new user, mount, network, PID, IPC and UTS namespaces, the system directories (`/usr`, `/bin`,
+    `/lib*`, a few files of `/etc`) and the runtime's install prefix read-only, a private `/tmp`, the work directory
+    read-write, the sandbox dies with Killer. It cannot reach the network or the user's home. Residual: it runs
+    the host runtime and sees the read-only system directories; the kernel's user namespaces are the boundary;
+    limits are the per-process rlimits.
+  * Not tested on the Windows development machine (no docker, podman or bwrap there): the argument vectors are
+    unit-tested exhaustively and an end-to-end test drives a stand-in engine; the real-engine tests run where the
+    tools exist.
 * Minimal deployment for scripts that need polyglot: an image with only `python3` and `bash`, read-only root file
   system, a non-root user, no network (`docker run --read-only --tmpfs /tmp --user 1000 --network none`),
   `KILLER_PROFILE=strict` and `KILLER_POLYGLOT_ALLOW=python,bash`.

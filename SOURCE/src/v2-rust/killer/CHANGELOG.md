@@ -10,6 +10,14 @@ All notable changes to `killer-native` are documented here.
   Job Object (committed memory per process and per job, per-job user CPU time); Unix uses `setrlimit` before `exec`
   (`RLIMIT_DATA` on Linux, `RLIMIT_AS` elsewhere, `RLIMIT_CPU`). A block over a limit fails with the new
   `POLYGLOT_E_LIMIT`, which names the memory or the CPU limit. `killer doctor` prints both.
+- Sandbox backends: `KILLER_POLYGLOT_SANDBOX=none|docker|podman|bwrap` (default `none`). docker / podman run each
+  step in a container (`--network none --read-only --tmpfs /tmp --cap-drop ALL --pids-limit 256 --cpus 1 --memory`,
+  the private work directory at `/work`, `--pull never`) from `KILLER_POLYGLOT_IMAGE_<LANG>` or a default image
+  (`python:3-slim`, ...); bwrap (Linux) unshares every namespace and binds the system directories read-only. The
+  engine program is resolved by absolute path only (`KILLER_POLYGLOT_DOCKER`, ...); a missing one is
+  `POLYGLOT_E_RUNTIME_MISSING`; after a timeout the container is removed. Behaviour change: `KILLER_PROFILE=strict`
+  (or `prod`) now also requires a sandbox other than `none` (`POLYGLOT_E_POLICY_DENIED` otherwise), and an unknown
+  `KILLER_POLYGLOT_SANDBOX` value denies every block.
 
 ### Robustness
 - A Rust panic caused by a script no longer ends the process. The release profile unwinds (`panic = "unwind"`,

@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::VmError;
+use crate::polyglot_sandbox::{self as sandbox, Sandbox};
 use crate::value::Value;
 
 // --- Language table ----------------------------------------------------------------------------
@@ -291,6 +292,10 @@ pub struct Settings {
     pub max_memory_mb: Option<u64>,
     /// `KILLER_POLYGLOT_MAX_CPU_S` (`None` = no limit); defaults to the run timeout.
     pub max_cpu: Option<Duration>,
+    /// `KILLER_POLYGLOT_SANDBOX` (`Err(value)`: not a known backend, every block is denied).
+    pub sandbox: Result<Sandbox, String>,
+    /// `KILLER_POLYGLOT_IMAGE_<LANG>`: `(canonical language, image)`.
+    pub images: Vec<(String, String)>,
 }
 
 pub const DEFAULT_TIMEOUT_S: u64 = 60;
@@ -359,9 +364,19 @@ impl Settings {
             Some(s) if s > 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
             _ => timeout,
         };
+        let sandbox = match get("KILLER_POLYGLOT_SANDBOX") {
+            None => Ok(Sandbox::None),
+            Some(v) => Sandbox::parse(&v).ok_or(v),
+        };
+        let images = RUNTIMES
+            .iter()
+            .filter_map(|rt| get(&crate::polyglot_sandbox::image_var(rt.name)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| (rt.name.to_string(), v)))
+            .collect();
         Settings {
             max_memory_mb,
             max_cpu,
+            sandbox,
+            images,
             strict,
             allow,
             timeout,
@@ -380,6 +395,11 @@ impl Settings {
     /// Limits of a run step.
     pub fn run_limits(&self) -> Limits {
         Limits { memory_mb: self.max_memory_mb, cpu: self.max_cpu }
+    }
+
+    /// The image a container sandbox runs `lang` in.
+    pub fn image(&self, lang: &str) -> Option<String> {
+        self.images.iter().find(|(l, _)| l == lang).map(|(_, i)| i.clone()).or_else(|| crate::polyglot_sandbox::default_image(lang).map(str::to_string))
     }
 
     /// Limits of a compile step: twice the CPU time, like the timeout.
@@ -409,13 +429,25 @@ pub fn policy_decision(lang: &str, s: &Settings, process_capability: bool) -> Re
         Allow::Unset if s.strict => deny("KILLER_PROFILE is strict and KILLER_POLYGLOT_ALLOW does not list it"),
         Allow::Unset => Ok(true),
     }
+    .and_then(|warn| match &s.sandbox {
+        Err(v) => deny(&format!("KILLER_POLYGLOT_SANDBOX={} is not one of none, docker, podman, bwrap", v)),
+        Ok(Sandbox::None) if s.strict => deny("KILLER_PROFILE is strict and KILLER_POLYGLOT_SANDBOX is none: set KILLER_POLYGLOT_SANDBOX=docker, podman or bwrap"),
+        Ok(_) => Ok(warn),
+    })
 }
 
 static WARNED: AtomicBool = AtomicBool::new(false);
 
 fn check_policy(rt: &LangRuntime) -> Result<(), PolyglotError> {
     let cap = crate::security::current_capabilities().allow_process_spawn;
-    if policy_decision(rt.name, settings(), cap)? && !WARNED.swap(true, Ordering::SeqCst) {
+    let s = settings();
+    if policy_decision(rt.name, s, cap)? && !WARNED.swap(true, Ordering::SeqCst) {
+        if let Ok(sb) = &s.sandbox {
+            if *sb != Sandbox::None {
+                eprintln!("killer: warning: @{} runs in the {} sandbox (KILLER_POLYGLOT_SANDBOX). Set KILLER_POLYGLOT_ALLOW=<langs> to allow explicitly and silence this, or KILLER_PROFILE=strict to deny.", rt.name, sb.name());
+                return Ok(());
+            }
+        }
         eprintln!(
             "killer: warning: @{} runs an installed interpreter as a subprocess with this OS account's permissions (not sandboxed). Set KILLER_POLYGLOT_ALLOW=<langs> to allow explicitly and silence this, or KILLER_PROFILE=strict to deny.",
             rt.name
@@ -1165,7 +1197,7 @@ fn apply_rlimits(cmd: &mut Command, limits: Limits) {
     let mem_resource = libc::RLIMIT_AS;
     let pre = move || -> std::io::Result<()> {
         // soft, hard
-        let mut set = |resource, soft: u64, hard: u64| -> std::io::Result<()> {
+        let set = |resource, soft: u64, hard: u64| -> std::io::Result<()> {
             let mut cur = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
             // SAFETY: `cur` is a live rlimit; getrlimit is async-signal-safe.
             if unsafe { libc::getrlimit(resource, &mut cur) } != 0 {
@@ -1316,6 +1348,71 @@ pub struct RunOutput {
     pub version: String,
 }
 
+/// Where a block's steps run (`KILLER_POLYGLOT_SANDBOX`).
+enum Backend {
+    /// On the host, with the resolved runtime (and `javac`).
+    Host { exe: Resolved, javac: Option<Resolved> },
+    /// In a docker / podman container from `image`; the host runtime is not used.
+    Container { engine: Sandbox, tool: Resolved, image: String },
+    /// Under bubblewrap, with the host runtime.
+    Bwrap { tool: Resolved, exe: Resolved, javac: Option<Resolved> },
+}
+
+/// The sandbox program (`docker`, `podman`, `bwrap`), resolved like a runtime: absolute PATH
+/// entries only, or `KILLER_POLYGLOT_DOCKER` / `_PODMAN` / `_BWRAP` (absolute).
+fn sandbox_tool(engine: Sandbox, lang: &str) -> Result<Resolved, PolyglotError> {
+    let name = engine.name();
+    let missing = |detail: String| PolyglotError::RuntimeMissing { lang: name.to_string(), detail: format!("KILLER_POLYGLOT_SANDBOX={} for @{}: {}", name, lang, detail) };
+    if engine == Sandbox::Bwrap && !cfg!(target_os = "linux") {
+        return Err(missing("bubblewrap runs on Linux only".to_string()));
+    }
+    resolve_tool(name, &[name], &["--version"]).map_err(missing)
+}
+
+fn backend_for(rt: &'static LangRuntime, s: &Settings) -> Result<Backend, PolyglotError> {
+    let javac = || if rt.kind == Kind::Java { resolve_javac().map(Some) } else { Ok(None) };
+    let engine = match &s.sandbox {
+        Ok(e) => *e,
+        Err(v) => return Err(PolyglotError::PolicyDenied { lang: rt.name.to_string(), reason: format!("KILLER_POLYGLOT_SANDBOX={} is not one of none, docker, podman, bwrap", v) }),
+    };
+    match engine {
+        Sandbox::None => Ok(Backend::Host { exe: resolve_runtime(rt)?, javac: javac()? }),
+        Sandbox::Docker | Sandbox::Podman => {
+            let tool = sandbox_tool(engine, rt.name)?;
+            let image = s.image(rt.name).ok_or_else(|| PolyglotError::RuntimeMissing {
+                lang: rt.name.to_string(),
+                detail: format!("KILLER_POLYGLOT_SANDBOX={} has no default image for @{}: set {}", engine.name(), rt.name, sandbox::image_var(rt.name)),
+            })?;
+            Ok(Backend::Container { engine, tool, image })
+        }
+        Sandbox::Bwrap => {
+            let tool = sandbox_tool(engine, rt.name)?;
+            Ok(Backend::Bwrap { tool, exe: resolve_runtime(rt)?, javac: javac()? })
+        }
+    }
+}
+
+/// `--user uid:gid` for docker on Unix (rootless podman maps the container's root to the caller).
+#[cfg(unix)]
+#[allow(unsafe_code)] // getuid / getgid
+fn container_user(engine: Sandbox) -> Option<(u32, u32)> {
+    // SAFETY: getuid and getgid cannot fail and touch no memory.
+    (engine == Sandbox::Docker).then(|| unsafe { (libc::getuid() as u32, libc::getgid() as u32) })
+}
+#[cfg(not(unix))]
+fn container_user(_engine: Sandbox) -> Option<(u32, u32)> {
+    None
+}
+
+/// The engine client's own settings (`DOCKER_HOST`, ...); the container only gets the `-e` names.
+fn engine_env(cmd: &mut Command) {
+    for name in sandbox::ENGINE_ENV {
+        if let Some(v) = crate::tool_path::var_os(name) {
+            cmd.env(name, v);
+        }
+    }
+}
+
 struct Ctx<'a> {
     rt: &'static LangRuntime,
     s: &'a Settings,
@@ -1323,21 +1420,111 @@ struct Ctx<'a> {
     echo: bool,
     /// `KILLER_ARGS` / `KILLER_ARGS_FILE`
     extra_env: Vec<(String, String)>,
+    backend: Backend,
 }
 
 impl Ctx<'_> {
-    fn step(&self, mut cmd: Command, stage: &'static str, timeout: Option<Duration>, limits: Limits) -> Result<Captured, PolyglotError> {
-        scrub_env(&mut cmd, self.s);
-        if let Ok(cwd) = std::env::current_dir() {
-            cmd.env("KILLER_CWD", cwd);
+    /// `extra_env` as a sandbox sees it (`KILLER_ARGS_FILE` under `/work`).
+    fn sandbox_env(&self) -> Vec<(String, String)> {
+        self.extra_env.iter().map(|(k, v)| (k.clone(), sandbox::sandbox_value(v, &self.wd.0))).collect()
+    }
+
+    /// The command for `st` on this backend, and the container name when it runs in one.
+    fn command(&self, st: &sandbox::Step, limits: Limits) -> Result<(Command, Option<String>), PolyglotError> {
+        let lang = self.rt.name;
+        let wd = &self.wd.0;
+        let javac_path = |javac: &Option<Resolved>| -> Result<PathBuf, PolyglotError> {
+            match javac {
+                Some(j) => Ok(j.path.clone()),
+                None => Ok(resolve_javac()?.path),
+            }
+        };
+        match &self.backend {
+            Backend::Host { exe, javac } => {
+                let prog: PathBuf = match st.prog {
+                    sandbox::Prog::Main => exe.path.clone(),
+                    sandbox::Prog::Javac => javac_path(javac)?,
+                    sandbox::Prog::Bin => wd.join(sandbox::host_binary_name()),
+                };
+                let mut c = Command::new(prog);
+                c.args(st.args.iter().map(|a| sandbox::host_arg(a, wd)));
+                Ok((c, None))
+            }
+            Backend::Container { engine, tool, image } => {
+                let program = match st.prog {
+                    sandbox::Prog::Main => sandbox::container_program(self.rt).to_string(),
+                    sandbox::Prog::Javac => sandbox::container_compiler(self.rt).to_string(),
+                    sandbox::Prog::Bin => sandbox::sandbox_arg(&sandbox::Arg::Bin),
+                };
+                let args: Vec<String> = st.args.iter().map(sandbox::sandbox_arg).collect();
+                let name = unique_temp_name("killer");
+                let mut env_names: Vec<String> = vec!["PYTHONIOENCODING".to_string(), "PYTHONUTF8".to_string()];
+                env_names.extend(self.extra_env.iter().map(|(k, _)| k.clone()));
+                env_names.extend(self.s.env_pass.iter().filter(|n| crate::tool_path::var_os(n).is_some()).cloned());
+                let run = sandbox::ContainerRun { engine: *engine, image, name: &name, work_dir: wd, limits, env_names: &env_names, user: container_user(*engine) };
+                let v = sandbox::container_args(&run, &program, &args).map_err(|detail| PolyglotError::Spawn { lang: lang.to_string(), detail })?;
+                let mut c = Command::new(&tool.path);
+                c.args(v);
+                Ok((c, Some(name)))
+            }
+            Backend::Bwrap { tool, exe, javac } => {
+                let prog: PathBuf = match st.prog {
+                    sandbox::Prog::Main => exe.path.clone(),
+                    sandbox::Prog::Javac => javac_path(javac)?,
+                    sandbox::Prog::Bin => PathBuf::from(sandbox::sandbox_arg(&sandbox::Arg::Bin)),
+                };
+                let mut runtimes: Vec<&Path> = vec![exe.path.as_path()];
+                if let Some(j) = javac {
+                    runtimes.push(j.path.as_path());
+                }
+                let layout = sandbox::host_layout(&runtimes);
+                let args: Vec<String> = st.args.iter().map(sandbox::sandbox_arg).collect();
+                let mut c = Command::new(&tool.path);
+                c.args(sandbox::bwrap_args(&layout, wd, &self.sandbox_env(), &prog, &args));
+                Ok((c, None))
+            }
         }
-        for (k, v) in &self.extra_env {
-            cmd.env(k, v);
+    }
+
+    fn step(&self, st: &sandbox::Step, stage: &'static str, timeout: Option<Duration>, limits: Limits) -> Result<Captured, PolyglotError> {
+        let (mut cmd, container) = self.command(st, limits)?;
+        scrub_env(&mut cmd, self.s);
+        match &self.backend {
+            Backend::Host { .. } => {
+                if let Ok(cwd) = std::env::current_dir() {
+                    cmd.env("KILLER_CWD", cwd);
+                }
+                for (k, v) in &self.extra_env {
+                    cmd.env(k, v);
+                }
+            }
+            Backend::Container { .. } => {
+                engine_env(&mut cmd);
+                for (k, v) in self.sandbox_env() {
+                    cmd.env(k, v);
+                }
+            }
+            Backend::Bwrap { .. } => {
+                for (k, v) in &self.extra_env {
+                    cmd.env(k, v);
+                }
+            }
         }
         cmd.current_dir(&self.wd.0);
         let lang = self.rt.name.to_string();
         let echo = self.echo && stage.is_empty();
-        match run_limited(&mut cmd, timeout, self.s.max_output, echo, limits) {
+        // a container's limits are the engine's (`--memory`, `--ulimit cpu`), not its client's
+        let local = if container.is_some() { Limits::default() } else { limits };
+        let res = run_limited(&mut cmd, timeout, self.s.max_output, echo, local);
+        if let (Err(LimitFail::Timeout(..) | LimitFail::Overflow(..)), Some(name), Backend::Container { tool, .. }) = (&res, &container, &self.backend) {
+            // killing the client does not stop the container
+            let mut rm = Command::new(&tool.path);
+            rm.args(sandbox::container_rm_args(name));
+            scrub_env(&mut rm, self.s);
+            engine_env(&mut rm);
+            let _ = run_limited(&mut rm, Some(Duration::from_secs(30)), 64 * 1024, false, Limits::default());
+        }
+        match res {
             Ok(Captured { limit: Some(resource), stderr, .. }) => Err(PolyglotError::Limit { lang, resource, stderr: String::from_utf8_lossy(&stderr).into_owned() }),
             Ok(c) => Ok(c),
             Err(LimitFail::Spawn(e)) => Err(PolyglotError::Spawn { lang, detail: e.to_string() }),
@@ -1346,8 +1533,8 @@ impl Ctx<'_> {
         }
     }
 
-    fn compile(&self, cmd: Command) -> Result<(), PolyglotError> {
-        let c = self.step(cmd, "compile", self.s.compile_timeout(), self.s.compile_limits())?;
+    fn compile(&self, st: &sandbox::Step) -> Result<(), PolyglotError> {
+        let c = self.step(st, "compile", self.s.compile_timeout(), self.s.compile_limits())?;
         if c.code == Some(0) {
             return Ok(());
         }
@@ -1359,10 +1546,6 @@ impl Ctx<'_> {
             stdout: String::from_utf8_lossy(&c.stdout).into_owned(),
         })
     }
-}
-
-fn binary_name(stem: &str) -> String {
-    if cfg!(windows) { format!("{}.exe", stem) } else { stem.to_string() }
 }
 
 /// Java: bare statements are wrapped in a `KillerMain` class.
@@ -1415,60 +1598,28 @@ pub type BlockArgs = Vec<BlockArg>;
 fn execute(rt: &'static LangRuntime, code: &str, args: Option<&BlockArgs>, echo: bool) -> Result<RunOutput, PolyglotError> {
     check_policy(rt)?;
     let s = settings();
-    let exe = resolve_runtime(rt)?;
-    let javac = if rt.kind == Kind::Java { Some(resolve_javac()?) } else { None };
-    let mut ctx = Ctx { rt, s, wd: WorkDir::new(rt.name)?, echo, extra_env: Vec::new() };
-    let lang = rt.name;
+    let backend = backend_for(rt, s)?;
+    let mut ctx = Ctx { rt, s, wd: WorkDir::new(rt.name)?, echo, extra_env: Vec::new(), backend };
     let (args_env, prelude) = block_args(rt, &ctx.wd, args)?;
     ctx.extra_env = args_env;
-    let run_cmd = match rt.kind {
-        Kind::Script => {
-            let file = ctx.wd.write(lang, &format!("block.{}", rt.ext), &format!("{}{}\n", prelude, code))?;
-            let mut c = Command::new(&exe.path);
-            c.args(rt.pre_args).arg(file);
-            c
-        }
-        Kind::Java => {
-            let file = ctx.wd.write(lang, "KillerMain.java", &wrap_java_if_needed(code))?;
-            let javac_path = match &javac {
-                Some(j) => j.path.clone(),
-                None => resolve_javac()?.path,
-            };
-            let mut c = Command::new(&javac_path);
-            c.arg("-encoding").arg("UTF-8").arg("-d").arg(&ctx.wd.0).arg(file);
-            ctx.compile(c)?;
-            let mut r = Command::new(&exe.path);
-            r.arg("-Dfile.encoding=UTF-8").arg("-cp").arg(&ctx.wd.0).arg("KillerMain");
-            r
-        }
-        Kind::Rust | Kind::C | Kind::Cpp => {
-            let (name, src) = match rt.kind {
-                Kind::Rust => ("block.rs", wrap_rust_if_needed(code)),
-                Kind::C => ("block.c", wrap_c_if_needed(code)),
-                _ => ("block.cpp", wrap_cpp_if_needed(code)),
-            };
-            let file = ctx.wd.write(lang, name, &src)?;
-            let out = ctx.wd.0.join(binary_name("block_bin"));
-            let mut c = Command::new(&exe.path);
-            c.arg(file).arg("-o").arg(&out);
-            if rt.kind == Kind::Cpp {
-                c.arg("-std=c++17");
-            }
-            if rt.kind != Kind::Rust {
-                c.arg("-Wall");
-            }
-            ctx.compile(c)?;
-            Command::new(out)
-        }
+    let (file, compile, run) = sandbox::plan(rt);
+    let src = match rt.kind {
+        Kind::Script => format!("{}{}\n", prelude, code),
+        Kind::Java => wrap_java_if_needed(code),
+        Kind::Rust => wrap_rust_if_needed(code),
+        Kind::C => wrap_c_if_needed(code),
+        Kind::Cpp => wrap_cpp_if_needed(code),
     };
-    let c = ctx.step(run_cmd, "", s.timeout, s.run_limits())?;
-    Ok(RunOutput {
-        stdout: String::from_utf8_lossy(&c.stdout).trim_end().to_string(),
-        stderr: String::from_utf8_lossy(&c.stderr).into_owned(),
-        code: c.code.unwrap_or(-1),
-        exe: exe.path,
-        version: exe.version,
-    })
+    ctx.wd.write(rt.name, &file, &src)?;
+    if let Some(c) = &compile {
+        ctx.compile(c)?;
+    }
+    let c = ctx.step(&run, "", s.timeout, s.run_limits())?;
+    let (exe, version) = match &ctx.backend {
+        Backend::Host { exe, .. } | Backend::Bwrap { exe, .. } => (exe.path.clone(), exe.version.clone()),
+        Backend::Container { tool, image, .. } => (tool.path.clone(), format!("image {} ({})", image, tool.version)),
+    };
+    Ok(RunOutput { stdout: String::from_utf8_lossy(&c.stdout).trim_end().to_string(), stderr: String::from_utf8_lossy(&c.stderr).into_owned(), code: c.code.unwrap_or(-1), exe, version })
 }
 
 /// Above this many bytes the arguments go through a file (`KILLER_ARGS_FILE`), not the environment.
@@ -1757,8 +1908,13 @@ fn policy_summary(s: &Settings) -> String {
         Allow::Unset => "allow all, warn once (default)".to_string(),
     };
     format!(
-        "policy: {}\ntimeout: {}\nmax output: {} bytes\nmax memory: {}\nmax CPU: {}\nenv pass-through: {}\nAI assist: {}\naudit log: {}\n",
+        "policy: {}\nsandbox: {}\ntimeout: {}\nmax output: {} bytes\nmax memory: {}\nmax CPU: {}\nenv pass-through: {}\nAI assist: {}\naudit log: {}\n",
         policy,
+        match &s.sandbox {
+            Ok(Sandbox::None) => "none (no isolation: blocks run with this OS account's permissions)".to_string(),
+            Ok(sb) => format!("{} (KILLER_POLYGLOT_SANDBOX)", sb.name()),
+            Err(v) => format!("invalid KILLER_POLYGLOT_SANDBOX={} (every block is denied)", v),
+        },
         s.timeout.map_or("none".to_string(), |t| format!("{} s run, {} s compile", t.as_secs_f64(), t.as_secs_f64() * 2.0)),
         s.max_output,
         s.max_memory_mb.map_or("none".to_string(), |m| format!("{} MB", m)),
@@ -1905,7 +2061,7 @@ pub fn builtin_polyglot_check(args: &[Value]) -> Result<Value, VmError> {
     if policy_decision(rt.name, settings(), cap).is_err() {
         return Ok(Value::Bool(false));
     }
-    let ok = resolve_runtime(rt).is_ok() && (rt.kind != Kind::Java || resolve_javac().is_ok());
+    let ok = backend_for(rt, settings()).is_ok();
     Ok(Value::Bool(ok))
 }
 
@@ -2048,6 +2204,38 @@ mod tests {
         // garbage falls back to the defaults
         let s = settings_with(&[("KILLER_POLYGLOT_MAX_MEMORY_MB", "lots"), ("KILLER_POLYGLOT_MAX_CPU_S", "-1")]);
         assert_eq!((s.max_memory_mb, s.max_cpu), (Some(DEFAULT_MAX_MEMORY_MB), s.timeout));
+    }
+
+    #[test]
+    fn settings_parse_the_sandbox_and_images() {
+        let s = settings_with(&[]);
+        assert_eq!(s.sandbox, Ok(Sandbox::None));
+        assert_eq!(s.image("python").as_deref(), Some("python:3-slim"));
+        let s = settings_with(&[("KILLER_POLYGLOT_SANDBOX", "Docker"), ("KILLER_POLYGLOT_IMAGE_PYTHON", "registry.local/py:3.12"), ("KILLER_POLYGLOT_IMAGE_LUA", "nickblah/lua")]);
+        assert_eq!(s.sandbox, Ok(Sandbox::Docker));
+        assert_eq!(s.image("python").as_deref(), Some("registry.local/py:3.12"));
+        assert_eq!(s.image("lua").as_deref(), Some("nickblah/lua"));
+        assert_eq!(s.image("zig"), None);
+        assert_eq!(settings_with(&[("KILLER_POLYGLOT_SANDBOX", "chroot")]).sandbox, Err("chroot".to_string()));
+    }
+
+    #[test]
+    fn strict_profile_requires_a_sandbox() {
+        let reason = |vars: &[(&str, &str)]| match policy_decision("python", &settings_with(vars), true) {
+            Err(PolyglotError::PolicyDenied { reason, .. }) => reason,
+            other => format!("allowed: {:?}", other),
+        };
+        let r = reason(&[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "python")]);
+        assert!(r.contains("KILLER_POLYGLOT_SANDBOX is none") && r.contains("docker, podman or bwrap"), "{r}");
+        for sb in ["docker", "podman", "bwrap"] {
+            assert_eq!(policy_decision("python", &settings_with(&[("KILLER_PROFILE", "prod"), ("KILLER_POLYGLOT_ALLOW", "python"), ("KILLER_POLYGLOT_SANDBOX", sb)]), true), Ok(false), "{sb}");
+        }
+        // a strict profile still needs the allow list, also with a sandbox
+        assert!(reason(&[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_SANDBOX", "docker")]).contains("KILLER_POLYGLOT_ALLOW"));
+        // an unknown backend fails closed, whatever the profile
+        assert!(reason(&[("KILLER_POLYGLOT_SANDBOX", "dokcer")]).contains("KILLER_POLYGLOT_SANDBOX=dokcer is not one of"));
+        // the default profile does not need a sandbox
+        assert_eq!(policy_decision("python", &settings_with(&[]), true), Ok(true));
     }
 
     #[test]
