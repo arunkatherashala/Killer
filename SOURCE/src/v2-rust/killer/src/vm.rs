@@ -7325,7 +7325,11 @@ impl VirtualMachine {
             let base = self.stack.len().saturating_sub(n);
             let take = (self.stack.len() - base).min(expected_arity);
             if let Some(frame) = self.locals_stack.last_mut() {
-                frame.extend(self.stack.drain(base..base + take));
+                // move the arguments over one by one (a `Drain` costs more than the copy for 1-3 values)
+                frame.reserve(expected_arity);
+                for v in &mut self.stack[base..base + take] {
+                    frame.push(std::mem::replace(v, Value::Null));
+                }
                 for _ in take..expected_arity {
                     frame.push(Value::Null);
                 }
