@@ -4,6 +4,12 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### CI: fuzzing
+- New non-blocking `fuzz` job in `.github/workflows/killer-native.yml` (ubuntu, nightly, `cargo install cargo-fuzz
+  --locked`): writes the seed corpus with the smoke harness, builds the `fuzz/` crate and runs every target for 60 s
+  (`-max_total_time=60 -timeout=10`). `continue-on-error: true` for now; crash inputs under `fuzz/artifacts/` are
+  uploaded as the `fuzz-artifacts` artifact. Documented in `fuzz/README.md` ("In CI").
+
 ### Performance: strings
 - `Value::Str` holds a `KStr` (src/kstr.rs) instead of a `String`. Strings of up to 22 bytes are stored inline in the
   24-byte handle (no heap allocation); longer ones live in an `Arc` together with their character count, so copying a
