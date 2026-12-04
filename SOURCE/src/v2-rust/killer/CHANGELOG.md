@@ -12,6 +12,11 @@ All notable changes to `killer-native` are documented here.
   port of its own choice and reports it on stderr (`KILLER_TLS_PORT <n>`) once it listens, the bridge connects as soon
   as that line arrives (no polling, no released-port race, up to 120 s for a slow start, at once when the helper
   dies), and the helper exits when no connection arrives within 120 s.
+- Same symptom, second cause (`serve` with `tls`): the 30 s handshake watchdog of each front connection counted from
+  the accept, so a helper that took longer than that to start under load had the client socket shut down with the
+  ClientHello unread (traced as `client->helper read error ... ConnectionAborted after 0 bytes`). The deadline now
+  starts when the helper is ready (`KILLER_TLS_DEBUG` logs "helper ready N ms after the accept"); a helper that never
+  gets ready is still given up after 120 s. A failed helper start is now logged with `KILLER_TLS_DEBUG` too.
 
 ### Tests: no unbounded reads from child processes
 - `tests/common/proc.rs` (`Proc`): reads a child's stdout/stderr on threads; every line, byte count, wait and final

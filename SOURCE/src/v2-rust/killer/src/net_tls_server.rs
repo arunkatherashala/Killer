@@ -314,6 +314,15 @@ fn port_from_stderr(mut err: std::process::ChildStderr) -> (std::sync::mpsc::Rec
 /// Start TLS termination for an accepted connection. Returns at once; the handshake happens in the background and the
 /// first read on `stdout` waits for it.
 pub fn terminate(raw: TcpStream, cert: &str, key: &str, who: &str) -> Result<Terminated, VmError> {
+    terminate_with(raw, cert, key, who, None)
+}
+
+/// Called once the helper is connected to the bridge (ready to read the client's handshake).
+type OnReady = Box<dyn FnOnce() + Send>;
+
+/// [`terminate`], calling `on_ready` once the helper took over the connection: until then nothing reads the client's
+/// handshake, so a handshake deadline must not run while the helper is still starting.
+fn terminate_with(raw: TcpStream, cert: &str, key: &str, who: &str, on_ready: Option<OnReady>) -> Result<Terminated, VmError> {
     // Picking the port and starting the helper happen under one lock (Unix). Where a new socket gets its
     // close-on-exec flag only after it was created (macOS: no SOCK_CLOEXEC), a helper started by another thread
     // at that moment inherits the listening probe socket of `free_loopback_port`. That copy keeps listening on
@@ -386,6 +395,9 @@ pub fn terminate(raw: TcpStream, cert: &str, key: &str, who: &str) -> Result<Ter
             return;
         };
         let _ = inner.set_nodelay(true);
+        if let Some(f) = on_ready {
+            f();
+        }
         let inner2 = match inner.try_clone() {
             Ok(s) => s,
             Err(_) => return,
@@ -441,8 +453,8 @@ impl Finish for ReapChild {
 type FrontTls = (Box<dyn Write + Send>, Box<dyn Read + Send>, Box<dyn Finish + Send>);
 
 #[cfg(not(feature = "tls-rustls"))]
-fn open_front_tls(raw: TcpStream, cert: &str, key: &str) -> Option<FrontTls> {
-    let t = match terminate(raw, cert, key, "serve") {
+fn open_front_tls(raw: TcpStream, cert: &str, key: &str, on_ready: OnReady) -> Option<FrontTls> {
+    let t = match terminate_with(raw, cert, key, "serve", Some(on_ready)) {
         Ok(t) => t,
         Err(e) => {
             tdbg!("TLS setup failed: {}", e);
@@ -488,7 +500,8 @@ impl Write for SharedWriter {
 }
 
 #[cfg(feature = "tls-rustls")]
-fn open_front_tls(raw: TcpStream, cert: &str, key: &str) -> Option<FrontTls> {
+fn open_front_tls(raw: TcpStream, cert: &str, key: &str, on_ready: OnReady) -> Option<FrontTls> {
+    on_ready(); // in-process: the handshake is read at once
     let (r, w) = match crate::net_rustls::server(raw, cert, key, "serve") {
         Ok(rw) => rw,
         Err(e) => {
@@ -539,13 +552,21 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                     // watchdog: closes the client socket when the handshake stalls or the connection goes idle
                     let last = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)); // ms since `born` of the last traffic
                     let got_first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    // The handshake deadline runs from the moment the TLS helper is ready, not from the accept: under
+                    // load the helper can take longer than the deadline to start, and closing the socket then (with the
+                    // ClientHello unread) resets an innocent client (curl: "(35) Recv failure: Connection was reset").
+                    // The bridge gives up by itself when the helper never gets ready (HELPER_START).
+                    let helper_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let born = Instant::now();
                     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     if let Ok(wd) = raw.try_clone() {
-                        let (last, got_first, finished) = (last.clone(), got_first.clone(), finished.clone());
+                        let (last, got_first, finished, helper_ready) = (last.clone(), got_first.clone(), finished.clone(), helper_ready.clone());
                         std::thread::spawn(move || {
                             while !finished.load(Ordering::SeqCst) {
                                 std::thread::sleep(Duration::from_millis(500));
+                                if !helper_ready.load(Ordering::SeqCst) {
+                                    continue;
+                                }
                                 let now = born.elapsed();
                                 let quiet = now.saturating_sub(Duration::from_millis(last.load(Ordering::SeqCst)));
                                 let limit = if got_first.load(Ordering::SeqCst) { IDLE_TIMEOUT } else { HANDSHAKE_TIMEOUT };
@@ -566,7 +587,13 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                             }
                         }
                         let _fin = Fin(finished);
-                        let Some((mut stdin, mut stdout, mut finish)) = open_front_tls(raw, &cert, &key) else { return };
+                        let (r_last, r_ready) = (w_last.clone(), helper_ready);
+                        let on_ready: OnReady = Box::new(move || {
+                            tdbg!("helper ready {} ms after the accept", born.elapsed().as_millis());
+                            r_last.store(born.elapsed().as_millis() as u64, Ordering::SeqCst);
+                            r_ready.store(true, Ordering::SeqCst);
+                        });
+                        let Some((mut stdin, mut stdout, mut finish)) = open_front_tls(raw, &cert, &key, on_ready) else { return };
                         // Wait for the first plain-text bytes before touching the backend: the helper start-up and the
                         // handshake can take seconds under load, and a backend connection that sits idle meanwhile holds
                         // up the (single-threaded) HTTP loop and runs into its request timeout (408).
