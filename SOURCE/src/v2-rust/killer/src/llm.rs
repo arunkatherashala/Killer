@@ -303,9 +303,10 @@ pub fn ollama_list_models() -> Result<Vec<String>, String> {
 
 fn complete_ollama(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
     let model = &config.model;
-    let body = build_ollama_chat_body(model, messages, config.temperature, config.max_tokens);
-    let raw = http_post_ollama(config.base_url.as_deref(), "/api/chat", &body, config.timeout_s)?;
-    parse_ollama_chat_response(&raw, model)
+    let messages = with_json_instruction(messages, config.json_mode);
+    let body = build_ollama_chat_body(model, &messages, config.temperature, config.max_tokens, config.json_mode);
+    let (status, raw) = http_post_ollama(config.base_url.as_deref(), "/api/chat", &body, config.timeout_s)?;
+    with_http_status(status, parse_ollama_chat_response(&raw, model))
 }
 
 fn embed_ollama(config: &LlmConfig, text: &str) -> Result<Vec<f64>, String> {
@@ -314,38 +315,40 @@ fn embed_ollama(config: &LlmConfig, text: &str) -> Result<Vec<f64>, String> {
         json_string(&config.model),
         json_string(text)
     );
-    let raw = http_post_ollama(config.base_url.as_deref(), "/api/embeddings", &body, config.timeout_s)?;
-    if let Some(e) = extract_json_string(&raw, "error") {
+    let (status, raw) = http_post_ollama(config.base_url.as_deref(), "/api/embeddings", &body, config.timeout_s)?;
+    if let Some(e) = crate::json_lang::parse(raw.trim()).ok().as_ref().and_then(provider_error) {
         return Err(format!("Ollama error: {}", e));
     }
     // Response: {"embedding":[0.1,0.2,...]}
-    parse_float_array(&raw, "embedding")
+    with_http_status(status, parse_float_array(&raw, "embedding"))
 }
 
-fn build_ollama_chat_body(model: &str, messages: &[LlmMessage], temperature: f64, max_tokens: usize) -> String {
+fn build_ollama_chat_body(model: &str, messages: &[LlmMessage], temperature: f64, max_tokens: usize, json_mode: bool) -> String {
     let msgs_json = messages_to_json(messages);
+    let format = if json_mode { r#","format":"json""# } else { "" };
     format!(
-        r#"{{"model":{},"messages":{},"stream":false,"options":{{"temperature":{},"num_predict":{}}}}}"#,
-        json_string(model), msgs_json, temperature, max_tokens
+        r#"{{"model":{},"messages":{},"stream":false{},"options":{{"temperature":{},"num_predict":{}}}}}"#,
+        json_string(model), msgs_json, format, temperature, max_tokens
     )
 }
 
 fn parse_ollama_chat_response(raw: &str, model: &str) -> Result<LlmResponse, String> {
     // Ollama response: {"model":"llama3","message":{"role":"assistant","content":"..."},"done":true}
     // Failures come back as {"error":"model 'x' not found"}.
-    if let Some(e) = extract_json_string(raw, "error") {
+    let bad = || format!("Failed to parse Ollama response: {}", crate::text_util::truncate_utf8(raw, 200));
+    let v = crate::json_lang::parse(raw.trim()).map_err(|_| bad())?;
+    if let Some(e) = provider_error(&v) {
         return Err(format!("Ollama error: {}", e));
     }
-    let content = extract_nested_value(raw, "message", "content")
-        .or_else(|| extract_json_string(raw, "content"))
-        .ok_or_else(|| format!("Failed to parse Ollama response: {}", crate::text_util::truncate_utf8(raw, 200)))?;
-
-    let prompt_tokens    = extract_json_usize(raw, "prompt_eval_count").unwrap_or(0);
-    let completion_tokens = extract_json_usize(raw, "eval_count").unwrap_or(0);
-    Ok(LlmResponse { content, model: model.to_string(), prompt_tokens, completion_tokens })
+    let content = jtext(jget(&v, "message").and_then(|m| jget(&m, "content"))).ok_or_else(bad)?;
+    let prompt_tokens     = jcount(jget(&v, "prompt_eval_count"));
+    let completion_tokens = jcount(jget(&v, "eval_count"));
+    let actual_model = jtext(jget(&v, "model")).unwrap_or_else(|| model.to_string());
+    Ok(LlmResponse { content, model: actual_model, prompt_tokens, completion_tokens })
 }
 
-fn http_post_ollama(base_url: Option<&str>, path: &str, body: &str, timeout_s: u64) -> Result<String, String> {
+/// Returns (HTTP status, body). The status is 0 when the reply had no status line.
+fn http_post_ollama(base_url: Option<&str>, path: &str, body: &str, timeout_s: u64) -> Result<(u16, String), String> {
     let (host, port) = ollama_endpoint(base_url);
     let addr = format!("{}:{}", host, port);
 
@@ -374,8 +377,74 @@ fn http_post_ollama(base_url: Option<&str>, path: &str, body: &str, timeout_s: u
           .map_err(|e| format!("Read error: {}", e))?;
 
     let text = String::from_utf8_lossy(&response).to_string();
-    extract_http_body(&text)
+    Ok((http_status_of(&text), extract_http_body(&text)?))
 }
+
+/// Status code from a raw `HTTP/1.x NNN reason` response, 0 when there is none.
+fn http_status_of(raw: &str) -> u16 {
+    let first = raw.lines().next().unwrap_or("");
+    if !first.starts_with("HTTP/") {
+        return 0;
+    }
+    first.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+}
+
+/// A reply that could not be understood says which HTTP status came with it (a proxy's 502 page, a
+/// 404 from a wrong base URL), so the error points at the cause instead of only "cannot parse".
+fn with_http_status<T>(status: u16, r: Result<T, String>) -> Result<T, String> {
+    match r {
+        Err(e) if status >= 400 && !e.contains("API error") && !e.contains("Ollama error") => Err(format!("HTTP {}: {}", status, e)),
+        other => other,
+    }
+}
+
+// --- JSON reply helpers (crate::json_lang parser) -------------------------------
+
+use crate::value::Value;
+
+fn jget(v: &Value, k: &str) -> Option<Value> {
+    match v {
+        Value::Dict(d) => d.get(k),
+        _ => None,
+    }
+}
+
+fn jtext(v: Option<Value>) -> Option<String> {
+    match v {
+        Some(Value::Str(s)) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+fn jcount(v: Option<Value>) -> usize {
+    match v {
+        Some(Value::Number(n)) if n.is_finite() && n >= 0.0 => n as usize,
+        _ => 0,
+    }
+}
+
+/// `{"error":"text"}` or `{"error":{"message":"text",...}}`; `"error":null` is not an error.
+fn provider_error(v: &Value) -> Option<String> {
+    match jget(v, "error")? {
+        Value::Null => None,
+        Value::Str(s) => Some(s.to_string()),
+        e => Some(jtext(jget(&e, "message")).unwrap_or_else(|| "unknown error".to_string())),
+    }
+}
+
+/// With `json_mode`, a system message asks for JSON only (OpenAI's JSON mode also requires the word
+/// "JSON" in the messages; Anthropic has no JSON flag, so the instruction is the whole mechanism).
+fn with_json_instruction(messages: &[LlmMessage], json_mode: bool) -> std::borrow::Cow<'_, [LlmMessage]> {
+    if !json_mode {
+        return std::borrow::Cow::Borrowed(messages);
+    }
+    let mut v = Vec::with_capacity(messages.len() + 1);
+    v.push(LlmMessage::system(JSON_MODE_INSTRUCTION));
+    v.extend_from_slice(messages);
+    std::borrow::Cow::Owned(v)
+}
+
+const JSON_MODE_INSTRUCTION: &str = "Reply with one valid JSON value only, no prose and no code fences.";
 
 fn http_get_ollama(path: &str) -> Result<String, String> {
     let (host, port) = ollama_endpoint(None);
@@ -401,74 +470,86 @@ fn http_get_ollama(path: &str) -> Result<String, String> {
 
 // --- OpenAI (curl subprocess) ------------------------------------------------
 
+/// `base_url` (or the provider default) without a trailing `/`, so `.../v1/` and `.../v1` both work.
+fn api_base<'a>(config: &'a LlmConfig, default: &'a str) -> &'a str {
+    config.base_url.as_deref().unwrap_or(default).trim_end_matches('/')
+}
+
+fn bearer_headers(api_key: &str) -> [String; 2] {
+    [format!("Authorization: Bearer {}", api_key), "Content-Type: application/json".to_string()]
+}
+
 fn complete_openai(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
-    let api_key = resolve_api_key(config, "OPENAI_API_KEY")?;
-    let base = config.base_url.as_deref().unwrap_or("https://api.openai.com/v1");
-    let url = format!("{}/chat/completions", base);
-    let body = build_openai_body(&config.model, messages, config.temperature, config.max_tokens);
+    complete_openai_compatible(config, messages, "OPENAI_API_KEY", "https://api.openai.com/v1")
+}
 
-    let raw = curl_post(
-        &url,
-        &[
-            format!("Authorization: Bearer {}", api_key),
-            "Content-Type: application/json".to_string(),
-        ],
-        &body,
-        config.timeout_s,
-    )?;
-
-    parse_openai_response(&raw, &config.model)
+/// OpenAI and Groq share the request and reply format.
+fn complete_openai_compatible(config: &LlmConfig, messages: &[LlmMessage], key_env: &str, default_base: &str) -> Result<LlmResponse, String> {
+    let api_key = resolve_api_key(config, key_env)?;
+    let url = format!("{}/chat/completions", api_base(config, default_base));
+    let messages = with_json_instruction(messages, config.json_mode);
+    let body = build_openai_body(&config.model, &messages, config.temperature, config.max_tokens, config.json_mode);
+    let (status, raw) = curl_post(&url, &bearer_headers(&api_key), &body, config.timeout_s)?;
+    with_http_status(status, parse_openai_response(&raw, &config.model))
 }
 
 fn embed_openai(config: &LlmConfig, text: &str) -> Result<Vec<f64>, String> {
     let api_key = resolve_api_key(config, "OPENAI_API_KEY")?;
-    let base = config.base_url.as_deref().unwrap_or("https://api.openai.com/v1").trim_end_matches('/');
-    let url = format!("{}/embeddings", base);
+    let url = format!("{}/embeddings", api_base(config, "https://api.openai.com/v1"));
     // `model` is used when it names an embedding model, else the default one.
     let embed_model = if config.model.contains("embed") { config.model.as_str() } else { "text-embedding-3-small" };
-    let body = format!(
-        r#"{{"input":{},"model":"{}"}}"#,
-        json_string(text), embed_model
-    );
-    let raw = curl_post(
-        &url,
-        &[
-            format!("Authorization: Bearer {}", api_key),
-            "Content-Type: application/json".to_string(),
-        ],
-        &body,
-        config.timeout_s,
-    )?;
+    let body = format!(r#"{{"input":{},"model":{}}}"#, json_string(text), json_string(embed_model));
+    let (status, raw) = curl_post(&url, &bearer_headers(&api_key), &body, config.timeout_s)?;
     // Response: {"data":[{"embedding":[...]}]}, or {"error":{"message":...}}
-    if raw.contains("\"error\"") {
-        if let Some(m) = extract_json_string(&raw, "message") {
-            return Err(format!("OpenAI API error: {}", m));
-        }
+    if let Some(m) = crate::json_lang::parse(raw.trim()).ok().as_ref().and_then(provider_error) {
+        return Err(format!("OpenAI API error: {}", m));
     }
-    parse_float_array(&raw, "embedding")
+    with_http_status(status, parse_float_array(&raw, "embedding"))
 }
 
-fn build_openai_body(model: &str, messages: &[LlmMessage], temperature: f64, max_tokens: usize) -> String {
+fn build_openai_body(model: &str, messages: &[LlmMessage], temperature: f64, max_tokens: usize, json_mode: bool) -> String {
     let msgs_json = messages_to_json(messages);
+    let format = if json_mode { r#","response_format":{"type":"json_object"}"# } else { "" };
     format!(
-        r#"{{"model":{},"messages":{},"temperature":{},"max_tokens":{}}}"#,
-        json_string(model), msgs_json, temperature, max_tokens
+        r#"{{"model":{},"messages":{},"temperature":{},"max_tokens":{}{}}}"#,
+        json_string(model), msgs_json, temperature, max_tokens, format
     )
 }
 
 fn parse_openai_response(raw: &str, model: &str) -> Result<LlmResponse, String> {
     // {"choices":[{"message":{"role":"assistant","content":"..."}}],"usage":{"prompt_tokens":X,"completion_tokens":Y}}
-    // Check for API error first
-    if let Some(err_msg) = extract_json_string(raw, "message") {
-        if raw.contains("\"error\"") {
-            return Err(format!("OpenAI API error: {}", err_msg));
-        }
+    let shown = || crate::text_util::truncate_utf8(raw, 300).to_string();
+    let v = crate::json_lang::parse(raw.trim()).map_err(|_| format!("Cannot parse OpenAI response: {}", shown()))?;
+    if let Some(e) = provider_error(&v) {
+        return Err(format!("OpenAI API error: {}", e));
     }
-    let content = extract_deeply_nested(raw, "content")
-        .ok_or_else(|| format!("Cannot parse OpenAI response: {}", crate::text_util::truncate_utf8(raw, 300)))?;
-    let prompt_tokens     = extract_json_usize(raw, "prompt_tokens").unwrap_or(0);
-    let completion_tokens = extract_json_usize(raw, "completion_tokens").unwrap_or(0);
-    let actual_model = extract_json_string(raw, "model").unwrap_or_else(|| model.to_string());
+    let choice = match jget(&v, "choices") {
+        Some(Value::Array(a)) => a.get(0),
+        _ => None,
+    }
+    .ok_or_else(|| format!("Cannot parse OpenAI response (no choices): {}", shown()))?;
+    let message = jget(&choice, "message");
+    let content = match message.as_ref().and_then(|m| jget(m, "content")) {
+        Some(Value::Str(s)) => s.to_string(),
+        // some compatible servers send content as a list of parts
+        Some(Value::Array(parts)) => parts.iter_cloned().filter_map(|p| jtext(jget(&p, "text"))).collect::<Vec<_>>().concat(),
+        _ => {
+            let calls = match message.as_ref().and_then(|m| jget(m, "tool_calls")) {
+                Some(Value::Array(a)) => a.len(),
+                _ => 0,
+            };
+            let reason = jtext(jget(&choice, "finish_reason")).unwrap_or_else(|| "none".to_string());
+            return Err(if calls > 0 {
+                format!("OpenAI reply has no text: the model requested {} tool call(s) (finish_reason {})", calls, reason)
+            } else {
+                format!("Cannot parse OpenAI response (no message content, finish_reason {}): {}", reason, shown())
+            });
+        }
+    };
+    let usage = jget(&v, "usage").unwrap_or(Value::Null);
+    let prompt_tokens     = jcount(jget(&usage, "prompt_tokens"));
+    let completion_tokens = jcount(jget(&usage, "completion_tokens"));
+    let actual_model = jtext(jget(&v, "model")).unwrap_or_else(|| model.to_string());
     Ok(LlmResponse { content, model: actual_model, prompt_tokens, completion_tokens })
 }
 
@@ -476,33 +557,10 @@ fn parse_openai_response(raw: &str, model: &str) -> Result<LlmResponse, String> 
 
 fn complete_anthropic(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
     let api_key = resolve_api_key(config, "ANTHROPIC_API_KEY")?;
-    let base = config.base_url.as_deref().unwrap_or("https://api.anthropic.com/v1");
-    let url = format!("{}/messages", base);
-
-    // Anthropic separates system prompt from conversation messages
-    let (system, conv_msgs): (Vec<&str>, Vec<&LlmMessage>) = {
-        let mut sys = Vec::new();
-        let mut rest = Vec::new();
-        for m in messages {
-            if m.role == "system" { sys.push(m.content.as_str()); } else { rest.push(m); }
-        }
-        (sys, rest)
-    };
-
-    let msgs_json = conv_msgs.iter().map(|m| {
-        format!(r#"{{"role":{},"content":{}}}"#, json_string(&m.role), json_string(&m.content))
-    }).collect::<Vec<_>>().join(",");
-
-    // Several system messages are joined, not dropped.
-    let system_part = if system.is_empty() { String::new() }
-                      else { format!(r#","system":{}"#, json_string(&system.join("\n"))) };
-
-    let body = format!(
-        r#"{{"model":{},"max_tokens":{},"messages":[{}]{},"temperature":{}}}"#,
-        json_string(&config.model), config.max_tokens, msgs_json, system_part, config.temperature
-    );
-
-    let raw = curl_post(
+    let url = format!("{}/messages", api_base(config, "https://api.anthropic.com/v1"));
+    let messages = with_json_instruction(messages, config.json_mode);
+    let body = build_anthropic_body(config, &messages);
+    let (status, raw) = curl_post(
         &url,
         &[
             format!("x-api-key: {}", api_key),
@@ -512,50 +570,70 @@ fn complete_anthropic(config: &LlmConfig, messages: &[LlmMessage]) -> Result<Llm
         &body,
         config.timeout_s,
     )?;
+    with_http_status(status, parse_anthropic_response(&raw, &config.model))
+}
 
-    parse_anthropic_response(&raw, &config.model)
+fn build_anthropic_body(config: &LlmConfig, messages: &[LlmMessage]) -> String {
+    // Anthropic separates the system prompt from the conversation messages; several system
+    // messages are joined, not dropped.
+    let system: Vec<&str> = messages.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect();
+    let msgs_json = messages.iter().filter(|m| m.role != "system").map(|m| {
+        format!(r#"{{"role":{},"content":{}}}"#, json_string(&m.role), json_string(&m.content))
+    }).collect::<Vec<_>>().join(",");
+    let system_part = if system.is_empty() { String::new() }
+                      else { format!(r#","system":{}"#, json_string(&system.join("\n"))) };
+    format!(
+        r#"{{"model":{},"max_tokens":{},"messages":[{}]{},"temperature":{}}}"#,
+        json_string(&config.model), config.max_tokens, msgs_json, system_part, config.temperature
+    )
 }
 
 fn parse_anthropic_response(raw: &str, model: &str) -> Result<LlmResponse, String> {
     // {"content":[{"type":"text","text":"..."}],"usage":{"input_tokens":X,"output_tokens":Y}}
-    if raw.contains("\"error\"") {
-        let err = extract_json_string(raw, "message").unwrap_or_else(|| crate::text_util::truncate_utf8(raw, 200).to_string());
-        return Err(format!("Anthropic API error: {}", err));
+    let shown = || crate::text_util::truncate_utf8(raw, 300).to_string();
+    let v = match crate::json_lang::parse(raw.trim()) {
+        Ok(v) => v,
+        Err(_) if raw.contains("\"error\"") => {
+            let err = extract_json_string(raw, "message").unwrap_or_else(|| crate::text_util::truncate_utf8(raw, 200).to_string());
+            return Err(format!("Anthropic API error: {}", err));
+        }
+        Err(_) => return Err(format!("Cannot parse Anthropic response: {}", shown())),
+    };
+    if let Some(e) = provider_error(&v) {
+        return Err(format!("Anthropic API error: {}", e));
     }
-    let content = extract_json_string(raw, "text")
-        .ok_or_else(|| format!("Cannot parse Anthropic response: {}", crate::text_util::truncate_utf8(raw, 300)))?;
-    let prompt_tokens     = extract_json_usize(raw, "input_tokens").unwrap_or(0);
-    let completion_tokens = extract_json_usize(raw, "output_tokens").unwrap_or(0);
-    let actual_model = extract_json_string(raw, "model").unwrap_or_else(|| model.to_string());
-    Ok(LlmResponse { content, model: actual_model, prompt_tokens, completion_tokens })
+    let blocks = match jget(&v, "content") {
+        Some(Value::Array(a)) => a.iter_cloned().collect::<Vec<_>>(),
+        _ => return Err(format!("Cannot parse Anthropic response: {}", shown())),
+    };
+    // every text block, in order (a reply may hold several, e.g. around citations or after thinking)
+    let texts: Vec<String> = blocks.iter()
+        .filter(|b| jtext(jget(b, "type")).as_deref() == Some("text"))
+        .filter_map(|b| jtext(jget(b, "text")))
+        .collect();
+    if texts.is_empty() {
+        let kinds: Vec<String> = blocks.iter().filter_map(|b| jtext(jget(b, "type"))).collect();
+        let reason = jtext(jget(&v, "stop_reason")).unwrap_or_else(|| "none".to_string());
+        return Err(format!("Anthropic reply has no text block (blocks: [{}], stop_reason {})", kinds.join(", "), reason));
+    }
+    let usage = jget(&v, "usage").unwrap_or(Value::Null);
+    let prompt_tokens     = jcount(jget(&usage, "input_tokens"));
+    let completion_tokens = jcount(jget(&usage, "output_tokens"));
+    let actual_model = jtext(jget(&v, "model")).unwrap_or_else(|| model.to_string());
+    Ok(LlmResponse { content: texts.concat(), model: actual_model, prompt_tokens, completion_tokens })
 }
 
 // --- Groq (OpenAI-compatible, curl subprocess) --------------------------------
 
 fn complete_groq(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
-    let api_key = resolve_api_key(config, "GROQ_API_KEY")?;
-    let base = config.base_url.as_deref().unwrap_or("https://api.groq.com/openai/v1");
-    let url = format!("{}/chat/completions", base);
-    let body = build_openai_body(&config.model, messages, config.temperature, config.max_tokens);
-
-    let raw = curl_post(
-        &url,
-        &[
-            format!("Authorization: Bearer {}", api_key),
-            "Content-Type: application/json".to_string(),
-        ],
-        &body,
-        config.timeout_s,
-    )?;
-
-    parse_openai_response(&raw, &config.model)
+    complete_openai_compatible(config, messages, "GROQ_API_KEY", "https://api.groq.com/openai/v1")
 }
 
 // --- curl subprocess helper ---------------------------------------------------
 
-/// Run curl to POST JSON and return response body.
+/// Run curl to POST JSON; returns (HTTP status, response body).
 /// curl is pre-installed on Windows 10+, macOS, Linux.
-fn curl_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<String, String> {
+fn curl_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<(u16, String), String> {
     // Goes through http_req: URL, API-key headers and body travel on curl's stdin (-K -),
     // never on the command line, TLS verification is on, and http:// is limited to loopback.
     let mut spec = crate::http_req::ReqSpec::new("POST", url);
@@ -566,7 +644,7 @@ fn curl_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Resul
     spec.body = Some(body.to_string());
     spec.timeout_s = timeout_s as f64;
     spec.allow_private = true; // the endpoint is the user's configured provider (local Ollama, LAN gateway)
-    crate::http_req::exec(&spec).map(|r| r.body)
+    crate::http_req::exec(&spec).map(|r| (r.status, r.body))
 }
 
 // --- JSON helpers (no serde, no deps) ----------------------------------------
@@ -2384,36 +2462,37 @@ pub(crate) fn bisection_root(expr: &str, var: &str, lo: f64, hi: f64) -> Result<
     Err("bisection did not converge".into())
 }
 
-/// Extract a nested value: finds `"outer":{...,"inner":"value"...}` pattern.
-fn extract_nested_value(json: &str, outer: &str, inner: &str) -> Option<String> {
-    let needle = format!("\"{}\":", outer);
-    let pos = json.find(&needle)?;
-    let after = &json[pos + needle.len()..];
-    // Find the opening `{`
-    let obj_start = after.find('{')?;
-    // Find roughly where the object ends (naive: next top-level `}`)
-    let obj_slice = &after[obj_start..];
-    // Search within the nested object
-    extract_json_string(obj_slice, inner)
-}
-
-/// Search deeply nested JSON for the first occurrence of `"key":"value"` at any depth.
-fn extract_deeply_nested(json: &str, key: &str) -> Option<String> {
-    extract_json_string(json, key)
-}
-
-/// Parse a JSON float array from a field: `"key":[0.1,0.2,...]`
+/// The first `"key": [numbers]` anywhere in a JSON reply (`{"embedding":[..]}` from Ollama,
+/// `{"data":[{"embedding":[..]}]}` from OpenAI). An empty or non-numeric array is an error.
 fn parse_float_array(json: &str, key: &str) -> Result<Vec<f64>, String> {
-    let needle = format!("\"{}\":[", key);
-    let pos = json.find(&needle)
-        .ok_or_else(|| format!("Field '{}' not found in response", key))?;
-    let rest = &json[pos + needle.len()..];
-    let end = rest.find(']').ok_or("Missing closing ']' in array")?;
-    let arr = &rest[..end];
-    arr.split(',')
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().parse::<f64>().map_err(|e| format!("Float parse error: {}", e)))
-        .collect()
+    fn find(v: &Value, key: &str, depth: usize) -> Option<Value> {
+        if depth > 8 {
+            return None;
+        }
+        match v {
+            Value::Dict(d) => {
+                if let Some(hit @ Value::Array(_)) = d.get(key) {
+                    return Some(hit);
+                }
+                d.iter().find_map(|(_, x)| find(&x, key, depth + 1))
+            }
+            Value::Array(a) => a.iter_cloned().find_map(|x| find(&x, key, depth + 1)),
+            _ => None,
+        }
+    }
+    let shown = || crate::text_util::truncate_utf8(json, 200).to_string();
+    let v = crate::json_lang::parse(json.trim()).map_err(|_| format!("Cannot parse embedding response: {}", shown()))?;
+    let Some(Value::Array(arr)) = find(&v, key, 0) else {
+        return Err(format!("Field '{}' not found in response: {}", key, shown()));
+    };
+    let nums: Vec<f64> = arr.iter_cloned().map(|x| match x {
+        Value::Number(n) if n.is_finite() => Ok(n),
+        other => Err(format!("Embedding holds a non-number: {}", other)),
+    }).collect::<Result<_, _>>()?;
+    if nums.is_empty() {
+        return Err(format!("Field '{}' is an empty vector", key));
+    }
+    Ok(nums)
 }
 
 // ===============================================================================
@@ -5899,21 +5978,33 @@ impl Conversation {
     }
 
     /// Send a user message and get the assistant's reply.  History is preserved.
+    /// A failed turn leaves the history as it was (no unanswered user message that would be sent
+    /// again, doubled, with the next turn).
     pub fn say(&mut self, user_msg: &str) -> Result<String, String> {
-        self.messages.push(LlmMessage::user(user_msg));
-        let resp = complete(&self.config, &self.messages)?;
-        self.messages.push(LlmMessage::assistant(&resp.content));
-        Ok(resp.content)
+        let config = self.config.clone();
+        self.turn(&config, user_msg)
     }
 
     /// Send a user message expecting JSON back.  Calls `extract_json` on the response.
     pub fn say_json(&mut self, user_msg: &str) -> Result<String, String> {
         let mut json_config = self.config.clone();
         json_config.json_mode = true;
+        let content = self.turn(&json_config, user_msg)?;
+        extract_json(&content).ok_or_else(|| "LLM response was not valid JSON".to_string())
+    }
+
+    fn turn(&mut self, config: &LlmConfig, user_msg: &str) -> Result<String, String> {
         self.messages.push(LlmMessage::user(user_msg));
-        let resp = complete(&json_config, &self.messages)?;
-        self.messages.push(LlmMessage::assistant(&resp.content));
-        extract_json(&resp.content).ok_or_else(|| "LLM response was not valid JSON".to_string())
+        match complete(config, &self.messages) {
+            Ok(resp) => {
+                self.messages.push(LlmMessage::assistant(&resp.content));
+                Ok(resp.content)
+            }
+            Err(e) => {
+                self.messages.pop();
+                Err(e)
+            }
+        }
     }
 
     /// Number of messages in the conversation so far.
