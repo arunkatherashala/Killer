@@ -1,9 +1,14 @@
 //! TLS listeners (`tls_listen` / `tls_accept`, `wss://` server, `serve` with `tls`), through the system `openssl`.
 //! Every test is skipped when the `openssl` tool is missing.
-use std::io::{BufRead, BufReader};
+mod common;
+use common::proc::{self, Proc};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// Longest wait for one line of server output, or for a process to exit (a dead server fails the test, not hangs it).
+const LIMIT: Duration = Duration::from_secs(180);
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -52,10 +57,10 @@ fn script(src: &str) -> PathBuf {
 
 fn run(src: &str) -> (bool, String, String) {
     let file = script(src);
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
+    let (st, out, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file), "killer client", LIMIT);
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
-    let s = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
-    (out.status.success(), s(&out.stdout).trim_end().to_string(), s(&out.stderr))
+    let s = |t: String| t.replace("\r\n", "\n");
+    (st.success(), s(out).trim_end().to_string(), s(err))
 }
 
 fn have_curl() -> bool {
@@ -71,28 +76,13 @@ fn server_stderr() -> Stdio {
     }
 }
 
-/// Kills a server process left running when an assertion fails (disarmed once the server was waited for).
-struct KillGuard(Option<u32>);
-impl Drop for KillGuard {
-    fn drop(&mut self) {
-        if let Some(pid) = self.0 {
-            let _ = if cfg!(windows) {
-                Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status()
-            } else {
-                Command::new("kill").args(["-9", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status()
-            };
-        }
-    }
-}
-
-/// Start a Killer script and return it with the first line it prints (its listening address).
-fn start(src: &str) -> (std::process::Child, BufReader<std::process::ChildStdout>, String, PathBuf) {
+/// Start a server script and return it with the first line it prints (its listening address). The server is killed
+/// when the returned `Proc` is dropped (a failed assertion), and every read from it has a deadline.
+fn start(src: &str) -> (Proc, String, PathBuf) {
     let file = script(src);
-    let mut server = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()).spawn().unwrap();
-    let mut lines = BufReader::new(server.stdout.take().unwrap());
-    let mut addr = String::new();
-    lines.read_line(&mut addr).unwrap();
-    (server, lines, addr.trim().to_string(), file)
+    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()), "TLS server script");
+    let addr = server.line(LIMIT).trim().to_string();
+    (server, addr, file)
 }
 
 /// `curl -k` (trust the self-signed certificate) against `https://addr/path`: (success, body)
@@ -127,7 +117,7 @@ fn tls_listener_accepts_several_sequential_clients() {
         eprintln!("curl not found: skipping");
         return;
     }
-    let (mut server, mut lines, addr, file) = start(&format!(
+    let (mut server, addr, file) = start(&format!(
         r#"{REPLY}l = tls_listen("127.0.0.1:0", "{cert}", "{key}")
 println(sock_addr(l))
 for i in range(3) {{
@@ -144,15 +134,10 @@ sock_close(l)
         let (ok, body) = curl(&addr, &format!("/p{i}"), true);
         assert!(ok);
         assert_eq!(String::from_utf8_lossy(&body), format!("reply {i}"));
-        let mut l = String::new();
-        lines.read_line(&mut l).unwrap();
-        assert_eq!(l.trim(), format!("GET /p{i} HTTP/1.1"));
+        assert_eq!(server.line(LIMIT).trim(), format!("GET /p{i} HTTP/1.1"));
     }
-    let mut last = String::new();
-    lines.read_line(&mut last).unwrap();
-    assert_eq!(last.trim(), "null");
-    let st = server.wait().unwrap();
-    assert!(st.success());
+    assert_eq!(server.line(LIMIT).trim(), "null");
+    assert!(server.wait(LIMIT).success());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -162,7 +147,7 @@ fn tls_server_sends_a_large_reply_and_survives_a_close_right_after_send() {
     if !have_curl() {
         return;
     }
-    let (mut server, _lines, addr, file) = start(&format!(
+    let (mut server, addr, file) = start(&format!(
         r#"{REPLY}l = tls_listen("127.0.0.1:0", "{cert}", "{key}")
 println(sock_addr(l))
 s = tls_accept(l, 120000)
@@ -174,7 +159,7 @@ sock_close(s)
     assert!(ok);
     assert_eq!(body.len(), 300000);
     assert!(body.iter().all(|b| *b == b'z'));
-    assert!(server.wait().unwrap().success());
+    assert!(server.wait(LIMIT).success());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -184,7 +169,7 @@ fn an_untrusting_client_is_refused_and_the_server_keeps_working() {
     if !have_curl() {
         return;
     }
-    let (mut server, mut lines, addr, file) = start(&format!(
+    let (mut server, addr, file) = start(&format!(
         r#"{REPLY}l = tls_listen("127.0.0.1:0", "{cert}", "{key}")
 println(sock_addr(l))
 bad = tls_accept(l, 120000)
@@ -202,10 +187,9 @@ sock_close(good)
     let (ok, body) = curl(&addr, "/x", true);
     assert!(ok);
     assert_eq!(body, b"ok");
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut lines, &mut out).unwrap();
+    let (st, out, _) = server.finish(LIMIT);
     let out = out.replace('\r', "");
-    assert!(server.wait().unwrap().success());
+    assert!(st.success(), "{out}");
     assert!(out.contains("bad: true") && out.contains("GET /x HTTP/1.1"), "{out}");
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
@@ -222,12 +206,8 @@ ws_send(w, "echo:" + m)
 println(ws_recv(w, 20000))
 "#
     );
-    let file = script(&server_src);
-    let mut server = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-    let mut lines = BufReader::new(server.stdout.take().unwrap());
-    let mut addr = String::new();
-    lines.read_line(&mut addr).unwrap();
-    let port = addr.trim().rsplit(':').next().unwrap().to_string();
+    let (mut server, addr, file) = start(&server_src);
+    let port = addr.rsplit(':').next().unwrap().to_string();
     let (ok, out, err) = run(&format!(
         r#"c = ws_connect("wss://localhost:{port}/chat", {{"ca_file": "{cert}"}})
 ws_send(c, "hi")
@@ -237,10 +217,8 @@ ws_close(c)
     ));
     assert!(ok, "{err}");
     assert_eq!(out, "echo:hi");
-    let mut last = String::new();
-    lines.read_line(&mut last).unwrap();
-    assert_eq!(last.trim(), "null");
-    assert!(server.wait().unwrap().success());
+    assert_eq!(server.line(LIMIT).trim(), "null");
+    assert!(server.wait(LIMIT).success());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -263,8 +241,7 @@ println("served", n)
 "#
     );
     let file = script(&server_src);
-    let mut server = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()).spawn().unwrap();
-    let mut guard = KillGuard(Some(server.id()));
+    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()), "https server script");
     for p in ["/a", "/b", "/c"] {
         let mut got = None;
         let mut last_err = String::new();
@@ -281,9 +258,7 @@ println("served", n)
             std::thread::sleep(std::time::Duration::from_millis(200)); // server not up yet
         }
         if got.is_none() {
-            let _ = server.kill();
-            let o = server.wait_with_output().unwrap();
-            panic!("no answer over https for {p}: curl errors: {last_err}; server stdout: {} stderr: {}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            server.fail(&format!("no answer over https for {p}: curl errors: {last_err}"));
         }
         let r = got.unwrap();
         assert!(r.contains("200 OK"), "{r}");
@@ -292,11 +267,8 @@ println("served", n)
     }
     // the server stops by itself after exactly three requests: no request was retried after being counted
     // (read its report line rather than waiting for the pipe to close: TLS helper processes may still hold it)
-    let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "served 3", "server report");
-    assert!(server.wait().unwrap().success());
-    guard.0 = None;
+    assert_eq!(server.line(LIMIT).trim(), "served 3", "server report");
+    assert!(server.wait(LIMIT).success());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -323,8 +295,7 @@ println("served", n)
 "#
     );
     let file = script(&server_src);
-    let mut server = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()).spawn().unwrap();
-    let mut guard = KillGuard(Some(server.id()));
+    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()), "https server script");
     let curl = move |p: &str| Command::new("curl").args(["-sS", "-k", "--max-time", "90"]).arg(format!("https://127.0.0.1:{port}{p}")).output().unwrap();
     let mut up = false;
     for _ in 0..300 {
@@ -336,7 +307,9 @@ println("served", n)
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    assert!(up, "the https server never answered");
+    if !up {
+        server.fail("the https server never answered");
+    }
     let parallel = |paths: &[&str], want: &dyn Fn(&str) -> String| {
         let started = std::time::Instant::now();
         let clients: Vec<_> = paths.iter().map(|p| {
@@ -359,11 +332,8 @@ println("served", n)
     let overhead = before.max(after);
     // three 3 s handlers on four workers overlap (about overhead + 3 s); one at a time: overhead + 9 s
     assert!(slow < overhead + std::time::Duration::from_secs(7), "slow {:?}, overhead {:?} (before {:?}, after {:?})", slow, overhead, before, after);
-    let mut line = String::new();
-    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert_eq!(line.trim(), "served 10", "server report");
-    assert!(server.wait().unwrap().success());
-    guard.0 = None;
+    assert_eq!(server.line(LIMIT).trim(), "served 10", "server report");
+    assert!(server.wait(LIMIT).success());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -393,10 +363,9 @@ fn clear_errors_for_missing_or_mismatched_credentials() {
 fn a_missing_openssl_is_reported() {
     let Some((_d, cert, key)) = creds() else { return };
     let file = script(&format!("tls_listen(\"127.0.0.1:0\", \"{cert}\", \"{key}\")"));
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", "").output().unwrap();
+    let (st, _, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", ""), "killer", LIMIT);
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!st.success());
     assert!(err.contains("openssl"), "{err}");
 }
 
@@ -419,8 +388,8 @@ sock_close(s)
 sock_close(l)
 "#
     ));
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", "").output().unwrap();
+    let (st, out, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", ""), "killer", LIMIT);
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n").trim(), "ping\npong");
+    assert!(st.success(), "{err}");
+    assert_eq!(out.replace("\r\n", "\n").trim(), "ping\npong");
 }

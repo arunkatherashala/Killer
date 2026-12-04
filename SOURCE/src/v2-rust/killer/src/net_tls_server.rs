@@ -10,15 +10,20 @@
 use crate::error::VmError;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Terminated {
     pub child: Child,
     pub stdin: ChildStdin,
     pub stdout: ChildStdout,
-    pub stderr: ChildStderr,
+    /// The helper's diagnostics (on Windows without the port line it reports first, see [`terminate`]).
+    pub stderr: Box<dyn Read + Send>,
 }
+
+/// How long the bridge waits for a TLS helper to be ready for the connection. PowerShell and .NET start in well under a
+/// second on an idle machine but have been seen to take more than 15 s while a full test suite runs.
+const HELPER_START: Duration = Duration::from_secs(120);
 
 pub fn dbg_on() -> bool {
     std::env::var_os("KILLER_TLS_DEBUG").is_some()
@@ -98,6 +103,7 @@ fn last_line(b: &[u8]) -> String {
 #[cfg(not(windows))]
 static HELPER_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(not(windows))]
 fn free_loopback_port() -> std::io::Result<u16> {
     let l = TcpListener::bind(("127.0.0.1", 0))?;
     Ok(l.local_addr()?.port())
@@ -129,13 +135,15 @@ fn pump(mut from: TcpStream, mut to: TcpStream, tag: &str) {
     let _ = from.shutdown(Shutdown::Read);
 }
 
-/// The command that terminates TLS for one connection: it listens on 127.0.0.1:`port`, takes one connection, speaks TLS
+/// The command that terminates TLS for one connection: it listens on a loopback port, takes one connection, speaks TLS
 /// to it, and passes the plain text through its stdin (to the client) and stdout (from the client).
 ///
-/// Everywhere but Windows this is `openssl s_server`. On Windows the `openssl s_server` build was found to block on its
-/// piped standard input (it only handles the network while stdin delivers data), so a small PowerShell script using
-/// .NET `SslStream` does the TLS work there; `openssl` converts the PEM files to a one-off PKCS#12 file, which the script
-/// deletes as soon as it has loaded it.
+/// Everywhere but Windows this is `openssl s_server` on 127.0.0.1:`port`. On Windows the `openssl s_server` build was
+/// found to block on its piped standard input (it only handles the network while stdin delivers data), so a small
+/// PowerShell script using .NET `SslStream` does the TLS work there; `openssl` converts the PEM files to a one-off
+/// PKCS#12 file, which the script deletes as soon as it has loaded it. The script listens on a port of its own choice
+/// and reports it as the first line `KILLER_TLS_PORT <n>` on stderr once it listens (see [`terminate`]), and it gives
+/// up when no connection arrives within [`HELPER_START`].
 #[cfg(not(windows))]
 fn terminator_command(port: u16, cert: &str, key: &str, _who: &str) -> Result<Command, VmError> {
     let mut cmd = Command::new(openssl_path(_who)?);
@@ -145,7 +153,7 @@ fn terminator_command(port: u16, cert: &str, key: &str, _who: &str) -> Result<Co
 }
 
 #[cfg(windows)]
-fn terminator_command(port: u16, cert: &str, key: &str, who: &str) -> Result<Command, VmError> {
+fn terminator_command(cert: &str, key: &str, who: &str) -> Result<Command, VmError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let pfx = std::env::temp_dir().join(format!("killer_tls_{}_{}.pfx", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
@@ -159,14 +167,22 @@ fn terminator_command(port: u16, cert: &str, key: &str, who: &str) -> Result<Com
         return fail(format!("{}(): cannot prepare the certificate for TLS: {}", who, last_line(&made.stderr)));
     }
     let q = pfx_s.replace('\'', "''");
+    let accept_ms = HELPER_START.as_millis();
     let script = format!(
         "$ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $cert=New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('{q}',$env:KILLER_PFX_PW)
 Remove-Item -LiteralPath '{q}' -Force -ErrorAction SilentlyContinue
-$l=New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback,{port})
+$l=New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback,0)
 $l.Start()
-$c=$l.AcceptTcpClient()
+[Console]::Error.WriteLine('{PORT_LINE} '+$l.LocalEndpoint.Port)
+[Console]::Error.Flush()
+$a=$l.AcceptTcpClientAsync()
+if (-not $a.Wait({accept_ms})) {{
+  $l.Stop()
+  exit 2
+}}
+$c=$a.Result
 $l.Stop()
 $ssl=New-Object System.Net.Security.SslStream($c.GetStream(),$false)
 try {{
@@ -218,22 +234,118 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+/// First stderr line of the Windows helper once it listens: `KILLER_TLS_PORT <port>`.
+#[cfg(windows)]
+const PORT_LINE: &str = "KILLER_TLS_PORT";
+
+/// Reads what another thread forwards (the helper's stderr without its port line).
+#[cfg(windows)]
+struct ChanReader {
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+#[cfg(windows)]
+impl Read for ChanReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.buf.len() {
+            match self.rx.recv() {
+                Ok(b) => {
+                    self.buf = b;
+                    self.pos = 0;
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = out.len().min(self.buf.len() - self.pos);
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// Split the helper's stderr: the port from its `KILLER_TLS_PORT <n>` line goes to the returned receiver (which
+/// disconnects at once when the helper exits without reporting one), everything else to the returned reader.
+#[cfg(windows)]
+fn port_from_stderr(mut err: std::process::ChildStderr) -> (std::sync::mpsc::Receiver<u16>, Box<dyn Read + Send>) {
+    let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut port_tx = Some(port_tx);
+        let mut pending: Vec<u8> = Vec::new();
+        let mut b = [0u8; 4096];
+        loop {
+            let n = match err.read(&mut b) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            if port_tx.is_none() {
+                let _ = tx.send(b[..n].to_vec()); // nobody reading is fine: keep draining the pipe
+                continue;
+            }
+            pending.extend_from_slice(&b[..n]);
+            while let Some(i) = pending.iter().position(|c| *c == b'\n') {
+                let line: Vec<u8> = pending.drain(..=i).collect();
+                let text = String::from_utf8_lossy(&line);
+                let port = text.trim().strip_prefix(PORT_LINE).and_then(|p| p.trim().parse::<u16>().ok());
+                match (port, port_tx.as_ref()) {
+                    (Some(p), Some(ptx)) => {
+                        tdbg!("helper listens on port {}", p);
+                        let _ = ptx.send(p);
+                        port_tx = None;
+                    }
+                    _ => {
+                        let _ = tx.send(line);
+                    }
+                }
+            }
+            if port_tx.is_none() && !pending.is_empty() {
+                let _ = tx.send(std::mem::take(&mut pending));
+            }
+        }
+        if !pending.is_empty() {
+            let _ = tx.send(pending);
+        }
+    });
+    (port_rx, Box::new(ChanReader { rx, buf: Vec::new(), pos: 0 }))
+}
+
 /// Start TLS termination for an accepted connection. Returns at once; the handshake happens in the background and the
 /// first read on `stdout` waits for it.
 pub fn terminate(raw: TcpStream, cert: &str, key: &str, who: &str) -> Result<Terminated, VmError> {
+    terminate_with(raw, cert, key, who, None)
+}
+
+/// Called once the helper is connected to the bridge (ready to read the client's handshake).
+type OnReady = Box<dyn FnOnce() + Send>;
+
+/// [`terminate`], calling `on_ready` once the helper took over the connection: until then nothing reads the client's
+/// handshake, so a handshake deadline must not run while the helper is still starting.
+fn terminate_with(raw: TcpStream, cert: &str, key: &str, who: &str, on_ready: Option<OnReady>) -> Result<Terminated, VmError> {
     // Picking the port and starting the helper happen under one lock (Unix). Where a new socket gets its
     // close-on-exec flag only after it was created (macOS: no SOCK_CLOEXEC), a helper started by another thread
     // at that moment inherits the listening probe socket of `free_loopback_port`. That copy keeps listening on
     // the port after the probe is dropped: this connection's `s_server` then cannot bind it, the bridge below
     // connects into the copy's backlog instead, and the connection is reset when the other helper exits (curl:
     // "SSL_ERROR_SYSCALL" during the handshake).
+    //
+    // On Windows the helper picks its own port and reports it once it listens. The old way (pick a free port here,
+    // release it, let the helper bind it, poll until a connection succeeds, give up after 15 s) failed under load:
+    // PowerShell sometimes took longer than that to start, the bridge then closed the client socket with the
+    // ClientHello unread (an RST: curl "(35) Recv failure: Connection was reset"), and the helper was left listening
+    // for ever, holding the pipes it inherited. A released port can also be taken by another process meanwhile.
     #[cfg(not(windows))]
     let spawn_guard = HELPER_SPAWN.lock().unwrap_or_else(|p| p.into_inner());
+    #[cfg(not(windows))]
     let port = match free_loopback_port() {
         Ok(p) => p,
         Err(e) => return fail(format!("{}(): cannot find a free local port for TLS: {}", who, e)),
     };
+    #[cfg(not(windows))]
     let mut cmd = terminator_command(port, cert, key, who)?;
+    #[cfg(windows)]
+    let mut cmd = terminator_command(cert, key, who)?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -242,6 +354,10 @@ pub fn terminate(raw: TcpStream, cert: &str, key: &str, who: &str) -> Result<Ter
     #[cfg(not(windows))]
     drop(spawn_guard);
     let (stdin, stdout, stderr) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    #[cfg(windows)]
+    let (port_rx, stderr) = port_from_stderr(stderr);
+    #[cfg(not(windows))]
+    let stderr: Box<dyn Read + Send> = Box::new(stderr);
     let _ = raw.set_nonblocking(false);
     let _ = raw.set_read_timeout(None);
     let (r1, r2) = match (raw.try_clone(), raw.try_clone()) {
@@ -254,19 +370,34 @@ pub fn terminate(raw: TcpStream, cert: &str, key: &str, who: &str) -> Result<Ter
     };
     drop(raw);
     std::thread::spawn(move || {
-        // wait for s_server to start listening
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let inner = loop {
-            match TcpStream::connect(("127.0.0.1", port)) {
-                Ok(s) => break s,
-                Err(e) if Instant::now() < deadline => { let _ = e; std::thread::sleep(Duration::from_millis(15)) }
-                Err(_) => {
-                    let _ = r1.shutdown(Shutdown::Both);
-                    return;
+        // wait until the helper listens
+        #[cfg(windows)]
+        let inner = match port_rx.recv_timeout(HELPER_START) {
+            Ok(port) => TcpStream::connect(("127.0.0.1", port)).ok(),
+            Err(e) => {
+                tdbg!("helper not ready: {:?}", e);
+                None
+            }
+        };
+        #[cfg(not(windows))]
+        let inner = {
+            let deadline = Instant::now() + HELPER_START;
+            loop {
+                match TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(s) => break Some(s),
+                    Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
+                    Err(_) => break None,
                 }
             }
         };
+        let Some(inner) = inner else {
+            let _ = r1.shutdown(Shutdown::Both);
+            return;
+        };
         let _ = inner.set_nodelay(true);
+        if let Some(f) = on_ready {
+            f();
+        }
         let inner2 = match inner.try_clone() {
             Ok(s) => s,
             Err(_) => return,
@@ -322,8 +453,14 @@ impl Finish for ReapChild {
 type FrontTls = (Box<dyn Write + Send>, Box<dyn Read + Send>, Box<dyn Finish + Send>);
 
 #[cfg(not(feature = "tls-rustls"))]
-fn open_front_tls(raw: TcpStream, cert: &str, key: &str) -> Option<FrontTls> {
-    let t = terminate(raw, cert, key, "serve").ok()?;
+fn open_front_tls(raw: TcpStream, cert: &str, key: &str, on_ready: OnReady) -> Option<FrontTls> {
+    let t = match terminate_with(raw, cert, key, "serve", Some(on_ready)) {
+        Ok(t) => t,
+        Err(e) => {
+            tdbg!("TLS setup failed: {}", e);
+            return None;
+        }
+    };
     let Terminated { child, stdin, stdout, stderr } = t;
     if dbg_on() {
         std::thread::spawn(move || {
@@ -363,7 +500,8 @@ impl Write for SharedWriter {
 }
 
 #[cfg(feature = "tls-rustls")]
-fn open_front_tls(raw: TcpStream, cert: &str, key: &str) -> Option<FrontTls> {
+fn open_front_tls(raw: TcpStream, cert: &str, key: &str, on_ready: OnReady) -> Option<FrontTls> {
+    on_ready(); // in-process: the handshake is read at once
     let (r, w) = match crate::net_rustls::server(raw, cert, key, "serve") {
         Ok(rw) => rw,
         Err(e) => {
@@ -414,13 +552,21 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                     // watchdog: closes the client socket when the handshake stalls or the connection goes idle
                     let last = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)); // ms since `born` of the last traffic
                     let got_first = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    // The handshake deadline runs from the moment the TLS helper is ready, not from the accept: under
+                    // load the helper can take longer than the deadline to start, and closing the socket then (with the
+                    // ClientHello unread) resets an innocent client (curl: "(35) Recv failure: Connection was reset").
+                    // The bridge gives up by itself when the helper never gets ready (HELPER_START).
+                    let helper_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     let born = Instant::now();
                     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     if let Ok(wd) = raw.try_clone() {
-                        let (last, got_first, finished) = (last.clone(), got_first.clone(), finished.clone());
+                        let (last, got_first, finished, helper_ready) = (last.clone(), got_first.clone(), finished.clone(), helper_ready.clone());
                         std::thread::spawn(move || {
                             while !finished.load(Ordering::SeqCst) {
                                 std::thread::sleep(Duration::from_millis(500));
+                                if !helper_ready.load(Ordering::SeqCst) {
+                                    continue;
+                                }
                                 let now = born.elapsed();
                                 let quiet = now.saturating_sub(Duration::from_millis(last.load(Ordering::SeqCst)));
                                 let limit = if got_first.load(Ordering::SeqCst) { IDLE_TIMEOUT } else { HANDSHAKE_TIMEOUT };
@@ -441,7 +587,13 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                             }
                         }
                         let _fin = Fin(finished);
-                        let Some((mut stdin, mut stdout, mut finish)) = open_front_tls(raw, &cert, &key) else { return };
+                        let (r_last, r_ready) = (w_last.clone(), helper_ready);
+                        let on_ready: OnReady = Box::new(move || {
+                            tdbg!("helper ready {} ms after the accept", born.elapsed().as_millis());
+                            r_last.store(born.elapsed().as_millis() as u64, Ordering::SeqCst);
+                            r_ready.store(true, Ordering::SeqCst);
+                        });
+                        let Some((mut stdin, mut stdout, mut finish)) = open_front_tls(raw, &cert, &key, on_ready) else { return };
                         // Wait for the first plain-text bytes before touching the backend: the helper start-up and the
                         // handshake can take seconds under load, and a backend connection that sits idle meanwhile holds
                         // up the (single-threaded) HTTP loop and runs into its request timeout (408).

@@ -4,6 +4,7 @@
 //! worker.
 //!
 //! Every server runs in a child process; ports come from 20000..32000; timeouts are generous.
+mod common;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
@@ -173,7 +174,7 @@ impl Server {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let o = child.wait_with_output().unwrap();
+        let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
         format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(&crlf(), "\n").trim().to_string()
     }
 }

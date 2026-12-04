@@ -17,6 +17,34 @@ All notable changes to `killer-native` are documented here.
   p256 / crypto-bigint can be upgraded.
 - Tests: the ES256 tests use pre-signed fixtures (the RFC 7515 A.3 token and tokens signed once by openssl with the
   A.3 example key, plus a high-S twin); new `jwt_sign_es256_is_refused_with_the_advisory`.
+### TLS server (default `openssl` backend, Windows)
+- Fixed an occasional `curl: (35) Recv failure: Connection was reset` under load. The PowerShell TLS helper used to be
+  given a port picked (and released) by Killer, and the bridge polled it for at most 15 s; PowerShell sometimes took
+  longer to start while a full test suite ran, the bridge then closed the client socket with the ClientHello unread
+  (an RST), and the helper was left listening for ever, holding the pipes it inherited. The helper now listens on a
+  port of its own choice and reports it on stderr (`KILLER_TLS_PORT <n>`) once it listens, the bridge connects as soon
+  as that line arrives (no polling, no released-port race, up to 120 s for a slow start, at once when the helper
+  dies), and the helper exits when no connection arrives within 120 s.
+- Same symptom, second cause (`serve` with `tls`): the 30 s handshake watchdog of each front connection counted from
+  the accept, so a helper that took longer than that to start under load had the client socket shut down with the
+  ClientHello unread (traced as `client->helper read error ... ConnectionAborted after 0 bytes`). The deadline now
+  starts when the helper is ready (`KILLER_TLS_DEBUG` logs "helper ready N ms after the accept"); a helper that never
+  gets ready is still given up after 120 s. A failed helper start is now logged with `KILLER_TLS_DEBUG` too.
+
+### Tests: no unbounded reads from child processes
+- `tests/common/proc.rs` (`Proc`): reads a child's stdout/stderr on threads; every line, byte count, wait and final
+  collect has a deadline; on a timeout the child the test started is killed (only that process) and the test fails with
+  everything the child printed. Output is complete once the child exited even when a grandchild (a TLS helper, a
+  foreign runtime) still holds the pipe open, which used to block `read_line` / `read_to_end` / `wait_with_output`
+  for ever (one `tls_server` run was seen stuck for 40+ minutes). Used by `tls_server`, `sockets`, `dap_session`,
+  `lsp_roundtrip`, `mcp_hardening`, `http_*`, `panic_boundary`, `net_ai`, `streaming_profile`, `polyglot`, `apps`,
+  `no_panics_*` and the shared `run_killer`; `tests/proc_bounded.rs` checks it.
+
+### CI: fuzzing
+- New non-blocking `fuzz` job in `.github/workflows/killer-native.yml` (ubuntu, nightly, `cargo install cargo-fuzz
+  --locked`): writes the seed corpus with the smoke harness, builds the `fuzz/` crate and runs every target for 60 s
+  (`-max_total_time=60 -timeout=10`). `continue-on-error: true` for now; crash inputs under `fuzz/artifacts/` are
+  uploaded as the `fuzz-artifacts` artifact. Documented in `fuzz/README.md` ("In CI").
 
 ### Performance: strings
 - `Value::Str` holds a `KStr` (src/kstr.rs) instead of a `String`. Strings of up to 22 bytes are stored inline in the

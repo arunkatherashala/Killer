@@ -1,12 +1,16 @@
 //! Round trip against the real `killer_lsp` binary over stdio.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+mod common;
+use common::proc::Proc;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// Longest wait for one message from the server, or for it to exit.
+const LIMIT: Duration = Duration::from_secs(120);
 
 struct Client {
-    child: Child,
-    stdin: ChildStdin,
-    out: BufReader<ChildStdout>,
+    child: Proc,
 }
 
 impl Client {
@@ -22,27 +26,19 @@ impl Client {
     }
 
     fn spawn(mut cmd: Command) -> Client {
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn killer_lsp");
-        let stdin = child.stdin.take().unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        Client { child, stdin, out }
+        Client { child: Proc::spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()), "killer_lsp") }
     }
 
     fn send(&mut self, body: &str) {
-        write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.child.stdin();
+        write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        stdin.flush().unwrap();
     }
 
     fn read(&mut self) -> String {
         let mut len = 0usize;
         loop {
-            let mut line = String::new();
-            assert!(self.out.read_line(&mut line).unwrap() > 0, "server closed stdout");
+            let line = self.child.line(LIMIT);
             let t = line.trim();
             if t.is_empty() {
                 break;
@@ -51,9 +47,7 @@ impl Client {
                 len = v.trim().parse().unwrap();
             }
         }
-        let mut buf = vec![0u8; len];
-        self.out.read_exact(&mut buf).unwrap();
-        String::from_utf8(buf).unwrap()
+        String::from_utf8(self.child.exact(len, LIMIT)).unwrap()
     }
 }
 
@@ -116,7 +110,7 @@ fn initialize_diagnostics_completion_definition_shutdown() {
     c.send(r#"{"jsonrpc":"2.0","id":6,"method":"shutdown","params":null}"#);
     assert!(c.read().contains("\"result\":null"));
     c.send(r#"{"jsonrpc":"2.0","method":"exit"}"#);
-    let status = c.child.wait().unwrap();
+    let status = c.child.wait(LIMIT);
     assert!(status.success(), "exit code after clean shutdown must be 0");
 }
 
@@ -169,5 +163,5 @@ fn killer_lsp_subcommand_hover_builtins_and_definitions_of_classes_and_variables
     c.send(r#"{"jsonrpc":"2.0","id":7,"method":"shutdown","params":null}"#);
     assert!(c.read().contains("\"result\":null"));
     c.send(r#"{"jsonrpc":"2.0","method":"exit"}"#);
-    assert!(c.child.wait().unwrap().success());
+    assert!(c.child.wait(LIMIT).success());
 }

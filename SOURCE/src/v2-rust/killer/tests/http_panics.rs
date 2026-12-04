@@ -10,6 +10,7 @@
 //! debug-only hook `KILLER_TEST_LISTEN_FILE` (`src/http_serve.rs`), so there is no port to collide on and
 //! no probe connection (which would use up the panic site or the only place); the `/slow` handler writes a
 //! file when it starts. Timeouts are generous.
+mod common;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -45,14 +46,14 @@ impl Server {
     fn stop(mut self) -> String {
         let mut child = self.child.take().unwrap();
         let _ = child.kill();
-        let o = child.wait_with_output().unwrap();
+        let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
         format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
     }
 
     /// Fail at once (with the server's output) when the server has exited.
     fn check_alive(&mut self) {
         if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
-            let o = self.child.take().unwrap().wait_with_output().unwrap();
+            let o = common::proc::wait_output(self.child.take().unwrap(), std::time::Duration::from_secs(120));
             panic!("the server exited ({:?}): {}{}", status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         }
     }

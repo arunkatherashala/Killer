@@ -56,6 +56,23 @@ cargo +nightly fuzz cmin json        # shrink the corpus
 Then fix the root cause in the library and add a regression test with the minimized input to
 `tests/fuzz_smoke.rs` (see the tests at the end of that file).
 
+## In CI
+
+The `fuzz` job of `.github/workflows/killer-native.yml` (ubuntu, nightly) runs on every push and
+pull request that touches the crate: it installs `cargo-fuzz` (`cargo install cargo-fuzz --locked`),
+writes the seed corpus as above, builds every target (`cargo +nightly fuzz build`), then runs each
+target from `cargo fuzz list` for 60 seconds:
+
+```sh
+cargo +nightly fuzz run <target> -- -max_total_time=60 -timeout=10   # compiler, sql: also -rss_limit_mb=4096
+```
+
+The job is non-blocking for now (`continue-on-error: true`): a crash, hang or out-of-memory input
+fails the job (an `::error::` line names the target) but not the workflow. Whatever libFuzzer saved
+under `fuzz/artifacts/` is uploaded as the `fuzz-artifacts` artifact; download it and reproduce with
+`cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<file>` as above. The corpus is rebuilt from
+the seeds on each run (nothing is cached between runs).
+
 ## Without cargo-fuzz
 
 ```sh

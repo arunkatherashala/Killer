@@ -5,6 +5,7 @@
 //! The panics are forced with the debug-only hook `KILLER_TEST_PANIC_AT=<site>` (`src/panic_guard.rs`): a builtin
 //! name, `lsp:<method>`, `dap:<command>` or `mcp:<tool>`. Release builds have no hook, so every test here returns
 //! early outside debug builds.
+mod common;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
@@ -43,7 +44,7 @@ fn killer(args: &[&str], site: &str) -> (i32, String, String) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let o = child.wait_with_output().unwrap();
+    let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let norm = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
     (o.status.code().unwrap_or(-1), norm(&o.stdout), norm(&o.stderr))
 }
@@ -158,7 +159,7 @@ fn http_handler_panic_answers_500_and_the_worker_keeps_serving() {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = child.kill();
-        child.wait_with_output().unwrap()
+        common::proc::wait_output(child, std::time::Duration::from_secs(120))
     };
     let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert_eq!(boom.0, 500, "{boom:?}\n{out}");

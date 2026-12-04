@@ -1,6 +1,7 @@
 //! Hostile HTTP requests against `serve` (loopback only, ports 20000-32000).  The server
 //! process must survive every one of them, keep answering a normal request afterwards,
 //! and never print a panic.
+mod common;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
@@ -124,7 +125,7 @@ fn hostile_http_requests_do_not_kill_the_server() {
         ),
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_killer"))
+    let child = Command::new(env!("CARGO_BIN_EXE_killer"))
         .arg(&script)
         .env("KILLER_ALLOW_PRIVATE_NET", "1")
         .stdin(Stdio::null())
@@ -132,19 +133,8 @@ fn hostile_http_requests_do_not_kill_the_server() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn server");
-    // drain pipes so the server never blocks on a full pipe
-    let mut so = child.stdout.take().unwrap();
-    let mut se = child.stderr.take().unwrap();
-    let h1 = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let h2 = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
+    // pipes drained on threads (the server never blocks on a full pipe); every wait below is bounded
+    let mut child = common::proc::Proc::from_child(child, "server script");
 
     // wait for the listener
     let t0 = Instant::now();
@@ -152,8 +142,8 @@ fn hostile_http_requests_do_not_kill_the_server() {
         if TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok() {
             break;
         }
-        if let Some(st) = child.try_wait().unwrap() {
-            panic!("server exited early: {st:?}");
+        if let Some(st) = child.try_status() {
+            child.fail(&format!("server exited early: {st:?}"));
         }
         assert!(t0.elapsed() < Duration::from_secs(60), "server did not start");
         std::thread::sleep(Duration::from_millis(100));
@@ -162,7 +152,7 @@ fn hostile_http_requests_do_not_kill_the_server() {
     let mut dead_after: Option<&str> = None;
     for (name, bytes) in hostile_requests() {
         let _ = send(port, &bytes, true);
-        if child.try_wait().unwrap().is_some() {
+        if child.try_status().is_some() {
             dead_after = Some(name);
             break;
         }
@@ -180,10 +170,9 @@ fn hostile_http_requests_do_not_kill_the_server() {
             std::thread::sleep(Duration::from_millis(300));
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    let out = String::from_utf8_lossy(&h1.join().unwrap()).into_owned();
-    let err = String::from_utf8_lossy(&h2.join().unwrap()).into_owned();
+    child.kill();
+    let (_, _, err) = child.finish(Duration::from_secs(10));
+    let out = child.stdout_so_far();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(dead_after.is_none(), "server died after hostile request '{}':\n{}{}", dead_after.unwrap_or(""), out, err);
     assert!(!err.contains("panicked at") && !out.contains("panicked at"), "server panicked:\n{err}\n{out}");

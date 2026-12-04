@@ -1,5 +1,6 @@
 //! String indexing, len and slicing by character: ASCII, 2/3/4-byte characters, combining marks,
 //! negative and out-of-range indices, derived strings and strings sent to spawned tasks.
+mod common;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +33,7 @@ fn run(src: &str) -> String {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let out = child.wait_with_output().unwrap();
+    let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(&dir);
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
         .replace("\r\n", "\n")

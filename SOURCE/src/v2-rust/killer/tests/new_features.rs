@@ -1,5 +1,6 @@
 //! Tests that need more than one process or a piped stdin: the step debugger and the browser-window helper
 //! `gui_show` (run without opening a browser).
+mod common;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -33,7 +34,7 @@ fn debug(input: &str, extra: &[&str]) -> (bool, String, String) {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     (out.status.success(), lf(&out.stdout), lf(&out.stderr))
 }
@@ -82,7 +83,7 @@ fn debugger_names_captured_variables_and_lambda_parameters() {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(b"c\nlocals\nc\nlocals\nc\n").unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     let (text, err) = (lf(&out.stdout), lf(&out.stderr));
     assert!(out.status.success(), "{err}");
@@ -174,7 +175,7 @@ fn debug_src(src: &str, input: &str, extra: &[&str]) -> (bool, String, String) {
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     (out.status.success(), lf(&out.stdout), lf(&out.stderr))
 }

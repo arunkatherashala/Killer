@@ -1603,7 +1603,9 @@ are PEM files (the key unencrypted); `tls_listen` checks that `openssl` is insta
 and that the key belongs to the certificate, and raises a clear error otherwise. Design: every accepted connection starts
 one TLS helper child on a private loopback port (`openssl s_server -naccept 1`; on Windows a short PowerShell script using
 .NET `SslStream`, because the Windows build of `openssl s_server` was found to ignore the network while its piped stdin is
-idle; `openssl` turns the PEM files into a one-off PKCS#12 file that the script deletes once loaded), and a bridge thread
+idle; `openssl` turns the PEM files into a one-off PKCS#12 file that the script deletes once loaded; the script listens on
+a port of its own choice and reports it on stderr once it listens, so the bridge never connects too early or to a port
+something else took, and a script that gets no connection within 120 s exits), and a bridge thread
 copies the encrypted bytes between the client and that child while the plain text goes through the child's pipes. The handshake runs in the background, so
 `tls_accept` returns at once and the first read waits for it; a client that fails the handshake only loses its own
 connection. `sock_close` lets `openssl` flush pending output (up to 20 s, normally a few milliseconds) before it is stopped, so a reply sent right before

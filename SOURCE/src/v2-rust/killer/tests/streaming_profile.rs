@@ -1,5 +1,6 @@
 //! Streaming LLM output (`llm_stream`, `llm_stream_cb`, SSE server replies) and the profiler.
 //! Fake providers are Killer servers in the same script; no real network or key is used.
+mod common;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -521,11 +522,9 @@ fn finish(mut child: std::process::Child, path: std::path::PathBuf, secs: u64) -
         std::thread::sleep(Duration::from_millis(20));
     }
     let _ = std::fs::remove_file(&path);
-    let mut out = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
-    let mut err = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
-    format!("{}{}", out, err).replace("\r\n", "\n").trim().to_string()
+    // bounded: a process the script started may still hold the pipes
+    let o = common::proc::wait_output(child, Duration::from_secs(120));
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace("\r\n", "\n").trim().to_string()
 }
 
 fn run_timeout(src: &str, secs: u64) -> String {
