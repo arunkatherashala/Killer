@@ -8,6 +8,15 @@ file and line numbers, big integers, a large builtin library, an optional x86-64
 (other architectures use the interpreter), and a few unusual features: three-valued logic, uncertain
 numbers, and offline building blocks for AI programs.
 
+## Creator
+
+Killer was created by **Sai Arun Kumar Katherashala** ([@arunkatherashala](https://github.com/arunkatherashala)),
+who designed the language and owns the project. See [AUTHORS](../../../../AUTHORS.md).
+
+Much of the implementation, tests and documentation was written with AI coding assistants (Claude Code)
+working under the creator's direction and review; every change is checked by the test suite and the
+parity probes before it is merged.
+
 ## Status
 
 **Beta / pre-release.** The version is the one in `Cargo.toml` (1.0.0). The language is exercised by 166

@@ -4,7 +4,6 @@ id,opened,area,title,detail,where,status,next_step
 11,2026-11-24,quality,Clippy -D warnings and cargo fmt gate,"322 clippy warnings; ~12,000 lines of fmt diff; do LAST because fmt touches every file",CI ci.yml,open,after all code tracks merge
 13,2026-11-24,ci,Pin GitHub Actions by commit SHA,Needs trusted SHAs; not available offline,/.github/workflows,open,approved: look up SHAs read-only via API
 17,2026-11-24,enterprise,JWT RS256/ES256 (public-key algorithms),"HS256/HS384/HS512 built (src/jwt.rs, tests/jwt.rs); RS256/ES256/PS256/EdDSA return 'unsupported algorithm X: needs a public-key crate (not built)'; needs rsa/p256/ed25519 crates (new dependencies)",SOURCE/src/v2-rust/killer/src/jwt.rs,open,approved as optional feature: ES256 via cached p256/ecdsa; RS256/EdDSA crates not in offline cache
-22,2026-11-24,docs,Add creator credit,README line + LICENSE copyright holder + AI-assistance note,"README.md, LICENSE",open,approved 2026-12-04: add README/LICENSE/AUTHORS credit
 23,2026-11-24,testing,Live LLM provider tests,Need Ollama + model name or an API key,tests/llm_live.rs,blocked-user,user installs Ollama
 24,2026-11-24,release,Release workflow on a real tag; install.ps1 never run,Needs a tag (publishes a public release); PowerShell was denied to agents,"release.yml, install.ps1",blocked-user,user decision
 25,2026-11-24,tooling,VS Code extension never packaged or run in VS Code,,editors/vscode,open,

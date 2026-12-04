@@ -13,6 +13,15 @@ anything else is "not measured". What does not work yet is listed in the
 [parity report](SOURCE/src/v2-rust/killer/parity/PARITY_REPORT.md). Many documents under `DOCS/`,
 `AI_FEATURES/` and `DOCS/archive/` are historical session reports and are not authoritative.
 
+## Creator
+
+Killer was created by **Sai Arun Kumar Katherashala** ([@arunkatherashala](https://github.com/arunkatherashala)),
+who designed the language and owns the project. See [AUTHORS](AUTHORS.md).
+
+Much of the implementation, tests and documentation was written with AI coding assistants (Claude Code)
+working under the creator's direction and review; every change is checked by the test suite and the
+parity probes before it is merged.
+
 ## What is in the box
 
 - The language: functions, lambdas, closures, classes, generators, `try`/`catch`/`finally`, `match`,
