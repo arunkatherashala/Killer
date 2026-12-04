@@ -1557,40 +1557,8 @@ impl VirtualMachine {
                                     None => Value::Number(next_idx),
                                 };
                             }
-                            // The body usually starts by reading the variable just stored
-                            // (`Load(var)`, or `LoadSlot(result); Load(var)` in a comprehension):
-                            // push the values directly and skip those loads (they stay in the
-                            // program, so the generic path and every jump still run them).
-                            let ahead = if self.profiling || matches!(elem, Value::Cell(_)) || self.is_special_load_name(var) {
-                                0
-                            } else {
-                                Self::for_body_loads(program, *body, var)
-                            };
-                            if ahead == 0 {
-                                self.store_local(var, elem);
-                                self.ip = *body;
-                                continue;
-                            }
-                            if ahead == 2 {
-                                if let Some(Instruction::LoadSlot(s)) = program.instructions.get(*body) {
-                                    let v = self
-                                        .locals_stack
-                                        .last()
-                                        .and_then(|f| f.get(*s as usize))
-                                        .cloned()
-                                        .unwrap_or(Value::Unbound);
-                                    if matches!(v, Value::Unbound) {
-                                        // let `LoadSlot` report the error as before
-                                        self.store_local(var, elem);
-                                        self.ip = *body;
-                                        continue;
-                                    }
-                                    self.stack.push(v);
-                                }
-                            }
-                            self.stack.push(elem.clone());
                             self.store_local(var, elem);
-                            self.ip = *body + ahead;
+                            self.ip = *body;
                             continue;
                         }
                         1 => {
@@ -7581,21 +7549,6 @@ impl VirtualMachine {
                 .cache
                 .get_index(name)
                 .map_or(false, |i| self.variable_cache.cache.get(i).is_some())
-    }
-
-    /// How many leading instructions of a `for` body at `body` only re-read what `ForNext` just
-    /// produced: 1 for `Load(var)`, 2 for `LoadSlot(_); Load(var)` (a comprehension pushing onto
-    /// its result list), 0 otherwise.
-    #[inline]
-    fn for_body_loads(program: &Program, body: usize, var: &str) -> usize {
-        match program.instructions.get(body) {
-            Some(Instruction::Load(n)) if n == var => 1,
-            Some(Instruction::LoadSlot(_)) => match program.instructions.get(body + 1) {
-                Some(Instruction::Load(n)) if n == var => 2,
-                _ => 0,
-            },
-            _ => 0,
-        }
     }
 
     /// True when the string load at `ip` is followed by `len(..)` or by `<index> IndexRead`.
