@@ -52,7 +52,7 @@ pub fn builtin_ui_core_version(_args: &[Value]) -> Result<Value, VmError> {
     );
     d.insert(
         "label".to_string(),
-        Value::Str(format!("killer_ui/{}", super::KILLER_UI_ENGINE_VERSION)),
+        Value::Str(format!("killer_ui/{}", super::KILLER_UI_ENGINE_VERSION).into()),
     );
     Ok(Value::Dict(crate::value::SharedDict::new(d)))
 }
@@ -79,7 +79,7 @@ pub fn builtin_ui_headless_snapshot_json(_args: &[Value]) -> Result<Value, VmErr
     let engine = KillerUiEngine::example_parallel();
     let frame = engine.tick_headless();
     let json = snapshot::headless_frame_json(engine.version, &frame);
-    Ok(Value::Str(json))
+    Ok(Value::Str(json.into()))
 }
 
 const UI_HELP: &str = r#"killer_ui VM builtins (run with killer-native):
@@ -95,12 +95,12 @@ Tier 2 window: stub by default; add optional eframe + killer-ui-egui feature (se
 
 /// Short reference string for tools and REPL (Tier 5).
 pub fn builtin_ui_help(_args: &[Value]) -> Result<Value, VmError> {
-    Ok(Value::Str(UI_HELP.to_string()))
+    Ok(Value::Str(UI_HELP.to_string().into()))
 }
 
 /// Same payload as Tier 3 HTTP `GET /health` (JSON string).
 pub fn builtin_ui_health(_args: &[Value]) -> Result<Value, VmError> {
-    Ok(Value::Str(http_panel::killer_ui_health_json().to_string()))
+    Ok(Value::Str(http_panel::killer_ui_health_json().to_string().into()))
 }
 
 /// Phase B: native window entry point — opens a real Win32 window with rendered widgets.
@@ -115,7 +115,7 @@ pub fn builtin_ui_native_window(args: &[Value]) -> Result<Value, VmError> {
     runtime_native::run_demo_window(summary).map_err(|e| {
         VmError::runtime_error(format!("ui_native_window: {}", e))
     })?;
-    Ok(Value::Str("ok".to_string()))
+    Ok(Value::Str("ok".to_string().into()))
 }
 
 /// Render the full widget gallery in a native window.
@@ -124,7 +124,7 @@ pub fn builtin_ui_render_gallery(_args: &[Value]) -> Result<Value, VmError> {
     runtime_native::run_window_with_patch(Some(&patch), "Widget Gallery").map_err(|e| {
         VmError::runtime_error(format!("ui_render_gallery: {}", e))
     })?;
-    Ok(Value::Str("ok".to_string()))
+    Ok(Value::Str("ok".to_string().into()))
 }
 
 /// Headless render to BMP bytes (for screenshots / testing): `ui_render_screenshot(width, height)` → dict.
@@ -143,7 +143,7 @@ pub fn builtin_ui_render_screenshot(args: &[Value]) -> Result<Value, VmError> {
     // Count non-zero pixels as a simple "did render" check
     let drawn = fb.pixels.chunks_exact(4).filter(|c| c[0] != 0 || c[1] != 0 || c[2] != 0).count();
     d.insert("drawn_pixels".to_string(), Value::Number(drawn as f64));
-    d.insert("status".to_string(), Value::Str("rendered".to_string()));
+    d.insert("status".to_string(), Value::Str("rendered".to_string().into()));
     Ok(Value::Dict(crate::value::SharedDict::new(d)))
 }
 
@@ -156,7 +156,7 @@ use super::reactive::RxValue;
 fn value_to_rx(v: &Value) -> RxValue {
     match v {
         Value::Number(n) => RxValue::Number(*n),
-        Value::Str(s) => RxValue::Str(s.clone()),
+        Value::Str(s) => RxValue::Str(s.clone().into_string()),
         Value::Bool(b) => RxValue::Bool(*b),
         _ => RxValue::Null,
     }
@@ -165,7 +165,7 @@ fn value_to_rx(v: &Value) -> RxValue {
 fn rx_to_value(rx: &RxValue) -> Value {
     match rx {
         RxValue::Number(f) => Value::Number(*f),
-        RxValue::Str(s) => Value::Str(s.clone()),
+        RxValue::Str(s) => Value::Str(s.clone().into()),
         RxValue::Bool(b) => Value::Bool(*b),
         RxValue::Null => Value::Null,
         RxValue::Array(a) => Value::Number(a.len() as f64),
@@ -317,7 +317,7 @@ pub fn builtin_ui_theme(args: &[Value]) -> Result<Value, VmError> {
         theme.background.to_hex(),
         theme.on_background.to_hex(),
     );
-    Ok(Value::Str(json))
+    Ok(Value::Str(json.into()))
 }
 
 /// Set style on widget: `ui_style_set(widget_id, property, value)` → "ok"
@@ -399,7 +399,7 @@ pub fn builtin_ui_component_create(args: &[Value]) -> Result<Value, VmError> {
         let k = val_str(&args[i]);
         let v = match &args[i + 1] {
             Value::Number(n) => PropValue::Number(*n),
-            Value::Str(s) => PropValue::Str(s.clone()),
+            Value::Str(s) => PropValue::Str(s.clone().into_string()),
             Value::Bool(b) => PropValue::Bool(*b),
             _ => PropValue::Null,
         };
@@ -444,7 +444,7 @@ pub fn builtin_ui_layout_compute(args: &[Value]) -> Result<Value, VmError> {
     }
     super::layout::compute_layout(&mut root, w, h);
     let json = super::layout::layout_to_json(&root);
-    Ok(Value::Str(json))
+    Ok(Value::Str(json.into()))
 }
 
 // ========================================================================
@@ -481,7 +481,7 @@ pub fn builtin_ui_navigate(args: &[Value]) -> Result<Value, VmError> {
         "{{\"to\":\"{}\",\"blocked_by\":{},\"params\":{}}}",
         nav.to, blocked, params_json,
     );
-    Ok(Value::Str(json))
+    Ok(Value::Str(json.into()))
 }
 
 // ========================================================================
@@ -507,7 +507,7 @@ pub fn builtin_ui_vdom_patch(args: &[Value]) -> Result<Value, VmError> {
     let patches = super::vdom::diff(&old, &new_node);
     super::vdom::apply_patches(&mut old, &patches);
     let json = super::vdom::vnode_to_json(&old);
-    Ok(Value::Str(json))
+    Ok(Value::Str(json.into()))
 }
 
 // ========================================================================
@@ -577,7 +577,7 @@ pub fn builtin_ui_inspect(_args: &[Value]) -> Result<Value, VmError> {
             })
         })
     });
-    Ok(Value::Str(json))
+    Ok(Value::Str(json.into()))
 }
 
 /// Perf snapshot: `ui_perf_snapshot()` → JSON with avg_ms, fps, etc.
@@ -589,7 +589,7 @@ pub fn builtin_ui_perf_snapshot(_args: &[Value]) -> Result<Value, VmError> {
             prof.avg_frame_ms(), prof.min_frame_ms(), prof.max_frame_ms(),
             prof.estimated_fps(), prof.total_frames,
         );
-        Ok(Value::Str(json))
+        Ok(Value::Str(json.into()))
     })
 }
 

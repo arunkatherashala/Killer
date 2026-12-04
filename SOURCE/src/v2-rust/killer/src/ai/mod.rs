@@ -103,7 +103,7 @@ impl ClassifyResult {
         let mut map = HashMap::new();
         map.insert(
             "category".to_string(),
-            Value::Str(self.category.clone()),
+            Value::Str(self.category.clone().into()),
         );
         map.insert("confidence".to_string(), Value::Number(self.confidence));
 

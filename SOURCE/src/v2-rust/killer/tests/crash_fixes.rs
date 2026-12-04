@@ -8,7 +8,7 @@ fn n(x: f64) -> Value {
     Value::Number(x)
 }
 fn s(t: &str) -> Value {
-    Value::Str(t.to_string())
+    Value::Str(t.to_string().into())
 }
 fn dt(secs: f64) -> Value {
     let mut m = HashMap::new();

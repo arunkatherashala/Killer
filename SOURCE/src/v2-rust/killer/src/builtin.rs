@@ -384,7 +384,7 @@ impl BuiltinFunctions {
             // `for k, v in d`: a dict becomes a list of [key, value] pairs, everything else is returned as is
             "__iter_pairs" => match args.first() {
                 Some(Value::Dict(d)) => Ok(Value::from(
-                    d.iter().map(|(k, v)| Value::from(vec![Value::Str(k), v])).collect::<Vec<_>>(),
+                    d.iter().map(|(k, v)| Value::from(vec![Value::Str(k.into()), v])).collect::<Vec<_>>(),
                 )),
                 Some(other) => Ok(other.clone()),
                 None => Err(VmError::runtime_error("__iter_pairs() expects 1 argument".to_string())),
@@ -574,7 +574,7 @@ impl BuiltinFunctions {
             "tryte_add"       => Self::tryte_add(args),
             "tryte_eq"        => Self::tryte_eq(args),
             "tryte_zero"      => Self::tryte_zero(args),
-            "tryte_type"      => { let _ = args; Ok(Value::Str("tryte".to_string())) },
+            "tryte_type"      => { let _ = args; Ok(Value::Str("tryte".to_string().into())) },
             "parse_json" | "json_parse" => crate::json_lang::builtin_parse(args),
             "json_stringify" | "json_encode" => crate::json_lang::builtin_stringify(args),
             "HttpServer_new" => Self::http_server_new(args),
@@ -670,7 +670,7 @@ impl BuiltinFunctions {
                 let path = args[0].to_string();
                 let schema = args[1].to_string();
                 let data = args[2].to_string();
-                Ok(Value::Str(crate::kore::kore_write_simple(&path, &schema, &data)))
+                Ok(Value::Str(crate::kore::kore_write_simple(&path, &schema, &data).into()))
             }
             "kore_read" => {
                 crate::security::require_file_read()?;
@@ -678,7 +678,7 @@ impl BuiltinFunctions {
                     return Err(VmError::runtime_error("kore_read() expects 1 argument (path)".to_string()));
                 }
                 let path = args[0].to_string();
-                Ok(Value::Str(crate::kore::kore_read_simple(&path)))
+                Ok(Value::Str(crate::kore::kore_read_simple(&path).into()))
             }
             "kore_read_col" => {
                 crate::security::require_file_read()?;
@@ -687,7 +687,7 @@ impl BuiltinFunctions {
                 }
                 let path = args[0].to_string();
                 let col = args[1].to_string();
-                Ok(Value::Str(crate::kore::kore_read_col_simple(&path, &col)))
+                Ok(Value::Str(crate::kore::kore_read_col_simple(&path, &col).into()))
             }
             "kore_info" => {
                 crate::security::require_file_read()?;
@@ -695,7 +695,7 @@ impl BuiltinFunctions {
                     return Err(VmError::runtime_error("kore_info() expects 1 argument (path)".to_string()));
                 }
                 let path = args[0].to_string();
-                Ok(Value::Str(crate::kore::kore_info_simple(&path)))
+                Ok(Value::Str(crate::kore::kore_info_simple(&path).into()))
             }
             // Nova  stub: use Killer (full) for Nova data operations
             "nova_write" | "nova_info" | "nova_read_col" | "nova_read_all"
@@ -705,7 +705,7 @@ impl BuiltinFunctions {
             | "nova_to_avro" | "nova_from_avro" | "nova_to_parquet" | "nova_from_parquet"
             | "nova_auto_convert" | "nova_compress" | "nova_decompress"
             | "nova_stream_open" | "nova_stream_col" | "nova_stream_batch" | "nova_stream_cols" => {
-                Ok(Value::Str(format!("{}: use Killer (full) for Nova data operations", name)))
+                Ok(Value::Str(format!("{}: use Killer (full) for Nova data operations", name).into()))
             }
             // -- Nova Galaxy Engine v1: Polyglot @lang{} runtime --------------
             "polyglot_exec"      => crate::polyglot::builtin_polyglot_exec(args),
@@ -802,7 +802,7 @@ impl BuiltinFunctions {
             | "nova_fill" | "nova_read_lines" | "nova_multi_filter" | "nova_cast"
             | "nova_concat" | "nova_show"
             | "nova_to_xlsx" | "nova_from_xlsx" | "nova_to_orc" | "nova_from_orc" => {
-                Ok(Value::Str(format!("{}: use Killer (full) for Nova file/data operations", name)))
+                Ok(Value::Str(format!("{}: use Killer (full) for Nova file/data operations", name).into()))
             }
 
             // AI functions (v3.2: Native AI with multiple backends)
@@ -1353,7 +1353,7 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Array(arr) => Ok(Value::Number(arr.len() as f64)),
             Value::Dict(dict) => Ok(Value::Number(dict.len() as f64)),
-            Value::Str(s) => Ok(Value::Number(crate::lang_builtins::char_len(s) as f64)),
+            Value::Str(s) => Ok(Value::Number(s.char_len() as f64)),
             Value::Set(set) => Ok(Value::Number(set.len() as f64)),
             Value::Bytes(b) => Ok(Value::Number(b.len() as f64)),
             _ => Err(VmError::runtime_error(
@@ -1473,7 +1473,7 @@ impl BuiltinFunctions {
             Value::Cell(_) => "cell",
             Value::BigInt(_) => "bigint",
         };
-        Ok(Value::Str(type_name.to_string()))
+        Ok(Value::Str(type_name.to_string().into()))
     }
 
     fn str(args: &[Value]) -> Result<Value, VmError> {
@@ -1482,7 +1482,7 @@ impl BuiltinFunctions {
                 "str() expects 1 argument".to_string(),
             ));
         }
-        Ok(Value::Str(crate::size_caps::display("str()", &args[0])?))
+        Ok(Value::Str((crate::size_caps::display("str()", &args[0])?).into()))
     }
 
     fn int(args: &[Value]) -> Result<Value, VmError> {
@@ -1562,7 +1562,7 @@ impl BuiltinFunctions {
             Value::Dict(dict) => {
                 let keys: Vec<Value> = dict
                     .keys()
-                    .into_iter().map(|k| Value::Str(k.clone()))
+                    .into_iter().map(|k| Value::Str(k.clone().into()))
                     .collect();
                 Ok(Value::from(keys))
             }
@@ -1599,7 +1599,7 @@ impl BuiltinFunctions {
             Value::Dict(dict) => {
                 let keys: Vec<Value> = dict
                     .keys()
-                    .into_iter().map(|k| Value::Str(k.clone()))
+                    .into_iter().map(|k| Value::Str(k.clone().into()))
                     .collect();
                 Ok(Value::from(keys))
             }
@@ -1618,7 +1618,7 @@ impl BuiltinFunctions {
             Value::Dict(dict) => {
                 let mut entries = Vec::new();
                 for (k, v) in dict.iter() {
-                    let entry = vec![Value::Str(k.clone()), v.clone()];
+                    let entry = vec![Value::Str(k.clone().into()), v.clone()];
                     entries.push(Value::from(entry));
                 }
                 Ok(Value::from(entries))
@@ -1637,7 +1637,7 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Str(s) => Ok(Value::Str(s.to_uppercase())),
+            Value::Str(s) => Ok(Value::Str(s.to_uppercase().into())),
             _ => Err(VmError::runtime_error(
                 "upper() expects a string".to_string(),
             )),
@@ -1651,7 +1651,7 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Str(s) => Ok(Value::Str(s.to_lowercase())),
+            Value::Str(s) => Ok(Value::Str(s.to_lowercase().into())),
             _ => Err(VmError::runtime_error(
                 "lower() expects a string".to_string(),
             )),
@@ -1665,7 +1665,7 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Str(s) => Ok(Value::Str(s.trim().to_string())),
+            Value::Str(s) => Ok(Value::Str(s.trim().to_string().into())),
             _ => Err(VmError::runtime_error(
                 "trim() expects a string".to_string(),
             )),
@@ -1760,7 +1760,7 @@ impl BuiltinFunctions {
         }
         match (&args[0], &args[1], &args[2]) {
             (Value::Str(s), Value::Str(old), Value::Str(new)) => {
-                Ok(Value::Str(crate::size_caps::replace("replace()", s, old, new)?))
+                Ok(Value::Str((crate::size_caps::replace("replace()", s, old, new)?).into()))
             }
             _ => Err(VmError::runtime_error(
                 "replace() expects strings".to_string(),
@@ -1843,7 +1843,7 @@ impl BuiltinFunctions {
             (Value::Str(s), Value::Number(count)) => {
                 let times = (*count as usize).max(0);
                 crate::vm::check_string_size(s.len().saturating_mul(times))?;
-                Ok(Value::Str(s.repeat(times)))
+                Ok(Value::Str(s.repeat(times).into()))
             }
             _ => Err(VmError::runtime_error(
                 "repeat() expects string and number".to_string(),
@@ -1949,7 +1949,7 @@ impl BuiltinFunctions {
         }
         match (&args[0], &args[1]) {
             (Value::Array(arr), Value::Str(sep)) => {
-                Ok(Value::Str(arr.join_strings(sep.as_str())?))
+                Ok(Value::Str((arr.join_strings(sep.as_str())?).into()))
             }
             _ => Err(VmError::runtime_error(
                 "join() expects array and separator".to_string(),
@@ -1970,8 +1970,8 @@ impl BuiltinFunctions {
                 Ok(Value::from(if s < e { arr.slice_to_vec(s, e) } else { Vec::new() }))
             }
             Value::Str(text) => {
-                let (s, e) = crate::lang_builtins::slice_bounds(&args[1], end, crate::lang_builtins::char_len(text))?;
-                Ok(Value::Str(crate::lang_builtins::char_slice(text, s, e)))
+                let (s, e) = crate::lang_builtins::slice_bounds(&args[1], end, text.char_len())?;
+                Ok(Value::Str(text.char_slice(s, e)))
             }
             _ => Err(VmError::runtime_error(
                 "slice() expects an array or string".to_string(),
@@ -2021,7 +2021,7 @@ impl BuiltinFunctions {
         match (&args[0], &args[1]) {
             (Value::Str(s), Value::Number(idx)) => {
                 let i = *idx as usize;
-                Ok(Value::Str(crate::lang_builtins::char_at(s, i).unwrap_or_default()))
+                Ok(Value::Str(s.char_str(i).unwrap_or_default()))
             }
             _ => Err(VmError::runtime_error(
                 "charAt() expects string and number".to_string(),
@@ -2659,7 +2659,7 @@ impl BuiltinFunctions {
             acc = match op.as_str() {
                 "add" | "+" => match (&acc, &item) {
                     (Value::Number(a), Value::Number(b)) => Value::Number(a + b),
-                    (Value::Str(a), Value::Str(b)) => Value::Str(format!("{}{}", a, b)),
+                    (Value::Str(a), Value::Str(b)) => Value::Str(format!("{}{}", a, b).into()),
                     _ => Self::call("add", &[acc.clone(), item])?,
                 },
                 "sub" | "-" => match (&acc, &item) {
@@ -2860,11 +2860,11 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Number(n) => Ok(Value::Str(n.to_string())),
-            Value::Bool(b) => Ok(Value::Str(b.to_string())),
+            Value::Number(n) => Ok(Value::Str(n.to_string().into())),
+            Value::Bool(b) => Ok(Value::Str(b.to_string().into())),
             Value::Str(s) => Ok(Value::Str(s.clone())),
-            Value::Null => Ok(Value::Str("null".to_string())),
-            _ => Ok(Value::Str(args[0].to_string())),
+            Value::Null => Ok(Value::Str("null".to_string().into())),
+            _ => Ok(Value::Str(args[0].to_string().into())),
         }
     }
 
@@ -2933,7 +2933,7 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Str(filename) => {
                 match std::fs::read_to_string(filename) {
-                    Ok(contents) => Ok(Value::Str(contents)),
+                    Ok(contents) => Ok(Value::Str(contents.into())),
                     Err(e) => Err(VmError::runtime_error(format!(
                         "readFile({filename}): {e}\n  Hint: check the path exists with fileExists(\"{filename}\")"
                     ))),
@@ -3032,7 +3032,7 @@ impl BuiltinFunctions {
                     .map_err(|e| VmError::runtime_error(format!("listDir({path}): {e}")))?;
                 let mut names = Vec::new();
                 for entry in entries.flatten() {
-                    names.push(Value::Str(entry.file_name().to_string_lossy().into_owned()));
+                    names.push(Value::Str(entry.file_name().to_string_lossy().into_owned().into()));
                 }
                 Ok(Value::Array(crate::value::SharedArray::new(names)))
             }
@@ -3080,7 +3080,7 @@ impl BuiltinFunctions {
                 _ => return Err(VmError::runtime_error("pathJoin() expects string segments".to_string())),
             }
         }
-        Ok(Value::Str(p.to_string_lossy().into_owned()))
+        Ok(Value::Str(p.to_string_lossy().into_owned().into()))
     }
 
     fn path_basename(args: &[Value]) -> Result<Value, VmError> {
@@ -3090,7 +3090,7 @@ impl BuiltinFunctions {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                Ok(Value::Str(s))
+                Ok(Value::Str(s.into()))
             }
             _ => Err(VmError::runtime_error("pathBasename(path) expects one string".to_string())),
         }
@@ -3103,7 +3103,7 @@ impl BuiltinFunctions {
                     .parent()
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                Ok(Value::Str(s))
+                Ok(Value::Str(s.into()))
             }
             _ => Err(VmError::runtime_error("pathDirname(path) expects one string".to_string())),
         }
@@ -3116,7 +3116,7 @@ impl BuiltinFunctions {
                     .extension()
                     .map(|e| e.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                Ok(Value::Str(s))
+                Ok(Value::Str(s.into()))
             }
             _ => Err(VmError::runtime_error("pathExtension(path) expects one string".to_string())),
         }
@@ -3156,7 +3156,7 @@ impl BuiltinFunctions {
                 let mut result = template.clone();
                 for (i, arg) in args.iter().enumerate().skip(1) {
                     let placeholder = format!("{{{}}}", i - 1);
-                    result = result.replace(&placeholder, &format!("{}", arg));
+                    result = result.replace(&placeholder, &format!("{}", arg)).into();
                 }
                 Ok(Value::Str(result))
             }
@@ -3176,7 +3176,7 @@ impl BuiltinFunctions {
             Value::Dict(dict) => {
                 let keys: Vec<Value> = dict
                     .keys()
-                    .into_iter().map(|k| Value::Str(k.clone()))
+                    .into_iter().map(|k| Value::Str(k.clone().into()))
                     .collect();
                 Ok(Value::from(keys))
             }
@@ -3231,7 +3231,7 @@ impl BuiltinFunctions {
                 let trimmed = line.trim_end_matches('\n')
                                   .trim_end_matches('\r')
                                   .to_string();
-                Ok(Value::Str(trimmed))
+                Ok(Value::Str(trimmed.into()))
             }
             Err(e) => Err(VmError::runtime_error(
                 format!("readline() error: {}", e),
@@ -3256,7 +3256,7 @@ impl BuiltinFunctions {
                 let trimmed = line.trim_end_matches('\n')
                                   .trim_end_matches('\r')
                                   .to_string();
-                Ok(Value::Str(trimmed))
+                Ok(Value::Str(trimmed.into()))
             }
             Err(e) => Err(VmError::runtime_error(
                 format!("readline_prompt() error: {}", e),
@@ -3297,7 +3297,7 @@ impl BuiltinFunctions {
                 // Placeholder: In integrated version, would use net.rs module
                 // Currently returns a dictionary with listener metadata
                 let mut listener = std::collections::HashMap::new();
-                listener.insert("type".to_string(), Value::Str("TcpListener".to_string()));
+                listener.insert("type".to_string(), Value::Str("TcpListener".to_string().into()));
                 listener.insert("address".to_string(), Value::Str(addr.clone()));
                 listener.insert("id".to_string(), Value::Number(1000.0)); // Mock handle ID
                 
@@ -3319,8 +3319,8 @@ impl BuiltinFunctions {
         
         // Placeholder: In integrated version, would accept connection
         let mut stream = std::collections::HashMap::new();
-        stream.insert("type".to_string(), Value::Str("TcpStream".to_string()));
-        stream.insert("remote_addr".to_string(), Value::Str("127.0.0.1:9999".to_string()));
+        stream.insert("type".to_string(), Value::Str("TcpStream".to_string().into()));
+        stream.insert("remote_addr".to_string(), Value::Str("127.0.0.1:9999".to_string().into()));
         stream.insert("id".to_string(), Value::Number(2000.0)); // Mock handle ID
         
         Ok(Value::Dict(crate::value::SharedDict::new(stream)))
@@ -3342,7 +3342,7 @@ impl BuiltinFunctions {
                 let data = "\0".repeat(num_bytes);
                 let mut result = std::collections::HashMap::new();
                 result.insert("bytes_read".to_string(), Value::Number(num_bytes as f64));
-                result.insert("data".to_string(), Value::Str(data));
+                result.insert("data".to_string(), Value::Str(data.into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
             _ => Err(VmError::runtime_error(
@@ -3520,7 +3520,7 @@ impl BuiltinFunctions {
                         return Self::task_outcome(v);
                     }
                     if std::time::Instant::now() >= deadline {
-                        return Ok(Value::Str("timeout".to_string()));
+                        return Ok(Value::Str("timeout".to_string().into()));
                     }
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
@@ -3578,7 +3578,7 @@ impl BuiltinFunctions {
                 }
             }
             if std::time::Instant::now() >= deadline {
-                return Ok(Value::Str("race_timeout".to_string()));
+                return Ok(Value::Str("race_timeout".to_string().into()));
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -3597,13 +3597,13 @@ impl BuiltinFunctions {
     fn builtin_async_reject(args: &[Value]) -> Result<Value, VmError> {
         let msg = match args.first() {
             Some(Value::Str(s)) => s.clone(),
-            Some(other) => format!("{}", other),
-            None => "rejected".to_string(),
+            Some(other) => format!("{}", other).into(),
+            None => "rejected".to_string().into(),
         };
         // A rejected future resolves to an error string
         let handle = crate::value::FutureHandle(
             std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(Value::Str(
-                format!("Error: {}", msg),
+                format!("Error: {}", msg).into(),
             ))))),
         );
         Ok(Value::Future(handle))
@@ -3639,7 +3639,7 @@ impl BuiltinFunctions {
         
         let dt = KillerDateTime::now();
         let mut result = std::collections::HashMap::new();
-        result.insert("type".to_string(), Value::Str("DateTime".to_string()));
+        result.insert("type".to_string(), Value::Str("DateTime".to_string().into()));
         result.insert("seconds".to_string(), Value::Number(dt.seconds as f64));
         result.insert("nanos".to_string(), Value::Number(dt.nanos as f64));
         result.insert("year".to_string(), Value::Number(dt.year() as f64));
@@ -3649,7 +3649,7 @@ impl BuiltinFunctions {
         result.insert("minute".to_string(), Value::Number(dt.minute() as f64));
         result.insert("second".to_string(), Value::Number(dt.second() as f64));
         result.insert("weekday".to_string(), Value::Number(dt.weekday() as f64));
-        result.insert("iso_string".to_string(), Value::Str(dt.to_iso_string()));
+        result.insert("iso_string".to_string(), Value::Str(dt.to_iso_string().into()));
         
         Ok(Value::Dict(crate::value::SharedDict::new(result)))
     }
@@ -3675,7 +3675,7 @@ impl BuiltinFunctions {
         match parse_datetime(datetime_str) {
             Ok(dt) => {
                 let mut result = std::collections::HashMap::new();
-                result.insert("type".to_string(), Value::Str("DateTime".to_string()));
+                result.insert("type".to_string(), Value::Str("DateTime".to_string().into()));
                 result.insert("seconds".to_string(), Value::Number(dt.seconds as f64));
                 result.insert("nanos".to_string(), Value::Number(dt.nanos as f64));
                 result.insert("year".to_string(), Value::Number(dt.year() as f64));
@@ -3685,7 +3685,7 @@ impl BuiltinFunctions {
                 result.insert("minute".to_string(), Value::Number(dt.minute() as f64));
                 result.insert("second".to_string(), Value::Number(dt.second() as f64));
                 result.insert("weekday".to_string(), Value::Number(dt.weekday() as f64));
-                result.insert("iso_string".to_string(), Value::Str(dt.to_iso_string()));
+                result.insert("iso_string".to_string(), Value::Str(dt.to_iso_string().into()));
                 
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
@@ -3742,7 +3742,7 @@ impl BuiltinFunctions {
             nanos,
         };
 
-        Ok(Value::Str(dt.format(format_str)))
+        Ok(Value::Str(dt.format(format_str).into()))
     }
 
     // ========== Date stdlib extensions ==========
@@ -3852,7 +3852,7 @@ impl BuiltinFunctions {
         let a = &args[0];
         let b = &args[1];
         if a == b {
-            Ok(Value::Str("OK".to_string()))
+            Ok(Value::Str("OK".to_string().into()))
         } else {
             Err(VmError::runtime_error(crate::testfw::assert_eq_message(a, b)))
         }
@@ -3865,7 +3865,7 @@ impl BuiltinFunctions {
         let a = &args[0];
         let b = &args[1];
         if a != b {
-            Ok(Value::Str("OK".to_string()))
+            Ok(Value::Str("OK".to_string().into()))
         } else {
             Err(VmError::runtime_error(format!(
                 "assert_ne failed: both sides equal {:?}", a
@@ -3875,7 +3875,7 @@ impl BuiltinFunctions {
 
     fn assert_true(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
-            Some(Value::Bool(true)) => Ok(Value::Str("OK".to_string())),
+            Some(Value::Bool(true)) => Ok(Value::Str("OK".to_string().into())),
             Some(Value::Bool(false)) => Err(VmError::runtime_error("assert_true failed: got false")),
             Some(v) => Err(VmError::runtime_error(format!(
                 "assert_true failed: expected Bool, got {:?}", v
@@ -3886,7 +3886,7 @@ impl BuiltinFunctions {
 
     fn assert_false(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
-            Some(Value::Bool(false)) => Ok(Value::Str("OK".to_string())),
+            Some(Value::Bool(false)) => Ok(Value::Str("OK".to_string().into())),
             Some(Value::Bool(true)) => Err(VmError::runtime_error("assert_false failed: got true")),
             Some(v) => Err(VmError::runtime_error(format!(
                 "assert_false failed: expected Bool, got {:?}", v
@@ -3902,7 +3902,7 @@ impl BuiltinFunctions {
         match (&args[0], &args[1]) {
             (Value::Str(haystack), Value::Str(needle)) => {
                 if haystack.contains(needle.as_str()) {
-                    Ok(Value::Str("OK".to_string()))
+                    Ok(Value::Str("OK".to_string().into()))
                 } else {
                     Err(VmError::runtime_error(format!(
                         "assert_contains failed: {:?} not found in {:?}", needle, haystack
@@ -3911,7 +3911,7 @@ impl BuiltinFunctions {
             }
             (Value::Array(list), needle) => {
                 if list.iter_cloned().any(|v| v == *needle) {
-                    Ok(Value::Str("OK".to_string()))
+                    Ok(Value::Str("OK".to_string().into()))
                 } else {
                     Err(VmError::runtime_error(format!(
                         "assert_contains failed: {:?} not found in list", needle
@@ -3926,7 +3926,7 @@ impl BuiltinFunctions {
 
     fn assert_nil(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
-            Some(Value::Null) => Ok(Value::Str("OK".to_string())),
+            Some(Value::Null) => Ok(Value::Str("OK".to_string().into())),
             Some(v) => Err(VmError::runtime_error(format!(
                 "assert_nil failed: expected null, got {:?}", v
             ))),
@@ -3960,8 +3960,8 @@ impl BuiltinFunctions {
             Ok(response) => {
                 let mut result = std::collections::HashMap::new();
                 result.insert("status".to_string(), Value::Number(response.status_code as f64));
-                result.insert("body".to_string(), Value::Str(response.body));
-                result.insert("type".to_string(), Value::Str("HttpResponse".to_string()));
+                result.insert("body".to_string(), Value::Str(response.body.into()));
+                result.insert("type".to_string(), Value::Str("HttpResponse".to_string().into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
             Err(e) => Err(VmError::runtime_error(format!("http_get(): {}", e))),
@@ -4003,7 +4003,7 @@ impl BuiltinFunctions {
                     };
                     parts.push(format!("\"{}\":{}", key, value_str));
                 }
-                format!("{{{}}}", parts.join(","))
+                format!("{{{}}}", parts.join(",")).into()
             }
             _ => {
                 return Err(VmError::runtime_error(
@@ -4016,8 +4016,8 @@ impl BuiltinFunctions {
             Ok(response) => {
                 let mut result = std::collections::HashMap::new();
                 result.insert("status".to_string(), Value::Number(response.status_code as f64));
-                result.insert("body".to_string(), Value::Str(response.body));
-                result.insert("type".to_string(), Value::Str("HttpResponse".to_string()));
+                result.insert("body".to_string(), Value::Str(response.body.into()));
+                result.insert("type".to_string(), Value::Str("HttpResponse".to_string().into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
             Err(e) => Err(VmError::runtime_error(format!("http_post(): {}", e))),
@@ -4055,7 +4055,7 @@ impl BuiltinFunctions {
                     } else if value == "false" {
                         result.insert(key, Value::Bool(false));
                     } else {
-                        result.insert(key, Value::Str(value));
+                        result.insert(key, Value::Str(value.into()));
                     }
                 }
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
@@ -4097,7 +4097,7 @@ impl BuiltinFunctions {
             _ => format!("null"),
         };
         
-        Ok(Value::Str(json_string))
+        Ok(Value::Str(json_string.into()))
     }
 
     fn http_server_new(args: &[Value]) -> Result<Value, VmError> {
@@ -4131,8 +4131,8 @@ impl BuiltinFunctions {
         let server = KillerHttpServer::new(&host, port);
         
         let mut result = std::collections::HashMap::new();
-        result.insert("type".to_string(), Value::Str("HttpServer".to_string()));
-        result.insert("host".to_string(), Value::Str(server.host));
+        result.insert("type".to_string(), Value::Str("HttpServer".to_string().into()));
+        result.insert("host".to_string(), Value::Str(server.host.into()));
         result.insert("port".to_string(), Value::Number(server.port as f64));
         result.insert("running".to_string(), Value::Bool(false));
         
@@ -4207,7 +4207,7 @@ impl BuiltinFunctions {
         };
 
         match json_pretty(&json_str, indent) {
-            Ok(pretty) => Ok(Value::Str(pretty)),
+            Ok(pretty) => Ok(Value::Str(pretty.into())),
             Err(e) => Err(VmError::runtime_error(format!("json_pretty(): {}", e))),
         }
     }
@@ -4253,7 +4253,7 @@ impl BuiltinFunctions {
                 for row in rows {
                     let mut row_dict = std::collections::HashMap::new();
                     for (key, value) in row {
-                        row_dict.insert(key, Value::Str(value));
+                        row_dict.insert(key, Value::Str(value.into()));
                     }
                     result.push(Value::Dict(crate::value::SharedDict::new(row_dict)));
                 }
@@ -4297,7 +4297,7 @@ impl BuiltinFunctions {
                         let mut row = std::collections::HashMap::new();
                         for (k, v) in d.iter() {
                             let val_str = match v {
-                                Value::Str(s) => s.clone(),
+                                Value::Str(s) => s.to_string(),
                                 Value::Number(n) => n.to_string(),
                                 Value::Bool(b) => b.to_string(),
                                 _ => String::new(),
@@ -4316,7 +4316,7 @@ impl BuiltinFunctions {
         }
 
         match to_csv_impl(&csv_rows, delimiter) {
-            Ok(csv_str) => Ok(Value::Str(csv_str)),
+            Ok(csv_str) => Ok(Value::Str(csv_str.into())),
             Err(e) => Err(VmError::runtime_error(format!("to_csv(): {}", e))),
         }
     }
@@ -4345,7 +4345,7 @@ impl BuiltinFunctions {
                 let mut str_dict = std::collections::HashMap::new();
                 for (k, v) in d.iter() {
                     let val_str = match v {
-                        Value::Str(s) => s.clone(),
+                        Value::Str(s) => s.to_string(),
                         Value::Number(n) => n.to_string(),
                         Value::Bool(b) => b.to_string(),
                         Value::Null => "null".to_string(),
@@ -4353,7 +4353,7 @@ impl BuiltinFunctions {
                     };
                     str_dict.insert(k.clone(), val_str);
                 }
-                Ok(Value::Str(to_yaml(&str_dict, indent)))
+                Ok(Value::Str(to_yaml(&str_dict, indent).into()))
             }
             _ => Err(VmError::runtime_error(
                 "to_yaml(): first argument must be a dict".to_string(),
@@ -4375,7 +4375,7 @@ impl BuiltinFunctions {
                 // Simulate connection for v3.0
                 if ws_dict.contains_key("url") {
                     let result = ws_dict.copy();
-                    result.insert("state".to_string(), Value::Str("connected".to_string()));
+                    result.insert("state".to_string(), Value::Str("connected".to_string().into()));
                     Ok(Value::Dict(result))
                 } else {
                     Err(VmError::runtime_error(
@@ -4401,9 +4401,9 @@ impl BuiltinFunctions {
             (Value::Dict(_ws_dict), Value::Str(message)) => {
                 // Simulate message sending for v3.0
                 let result = std::collections::HashMap::from([
-                    ("status".to_string(), Value::Str("sent".to_string())),
+                    ("status".to_string(), Value::Str("sent".to_string().into())),
                     ("message".to_string(), Value::Str(message.clone())),
-                    ("timestamp".to_string(), Value::Str("2026-03-14T00:00:00".to_string())),
+                    ("timestamp".to_string(), Value::Str("2026-03-14T00:00:00".to_string().into())),
                 ]);
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
@@ -4425,9 +4425,9 @@ impl BuiltinFunctions {
             Value::Dict(_ws_dict) => {
                 // Simulate message receiving for v3.0
                 let result = std::collections::HashMap::from([
-                    ("type".to_string(), Value::Str("message".to_string())),
-                    ("data".to_string(), Value::Str("[simulated message]".to_string())),
-                    ("timestamp".to_string(), Value::Str("2026-03-14T00:00:00".to_string())),
+                    ("type".to_string(), Value::Str("message".to_string().into())),
+                    ("data".to_string(), Value::Str("[simulated message]".to_string().into())),
+                    ("timestamp".to_string(), Value::Str("2026-03-14T00:00:00".to_string().into())),
                 ]);
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
@@ -4449,7 +4449,7 @@ impl BuiltinFunctions {
             Value::Dict(ws_dict) => {
                 // Simulate disconnection for v3.0
                 let result = ws_dict.copy();
-                result.insert("state".to_string(), Value::Str("disconnected".to_string()));
+                result.insert("state".to_string(), Value::Str("disconnected".to_string().into()));
                 Ok(Value::Dict(result))
             }
             _ => Err(VmError::runtime_error(
@@ -4496,7 +4496,7 @@ impl BuiltinFunctions {
                             .collect::<Vec<_>>(),
                     ),
                 );
-                result.insert("type".to_string(), Value::Str("Trait".to_string()));
+                result.insert("type".to_string(), Value::Str("Trait".to_string().into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
             _ => Err(VmError::runtime_error(
@@ -4518,8 +4518,8 @@ impl BuiltinFunctions {
                 let mut result = std::collections::HashMap::new();
                 result.insert("trait".to_string(), Value::Str(trait_name.clone()));
                 result.insert("for_type".to_string(), Value::Str(for_type.clone()));
-                result.insert("type".to_string(), Value::Str("TraitImpl".to_string()));
-                result.insert("status".to_string(), Value::Str("implemented".to_string()));
+                result.insert("type".to_string(), Value::Str("TraitImpl".to_string().into()));
+                result.insert("status".to_string(), Value::Str("implemented".to_string().into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
             _ => Err(VmError::runtime_error(
@@ -4580,7 +4580,7 @@ impl BuiltinFunctions {
                 let mut result = std::collections::HashMap::new();
                 result.insert("type".to_string(), Value::Str(type_name.clone()));
                 result.insert("method".to_string(), Value::Str(method_name.clone()));
-                result.insert("trait".to_string(), Value::Str(resolution.0.to_string()));
+                result.insert("trait".to_string(), Value::Str(resolution.0.to_string().into()));
                 result.insert("resolved".to_string(), Value::Bool(true));
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
@@ -4613,7 +4613,7 @@ impl BuiltinFunctions {
         };
         let mut runtime = crate::ai::AIRuntime::new();
         runtime.ai_generate(&prompt, options)
-            .map(Value::Str)
+            .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
@@ -4627,9 +4627,9 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("ai_embed: text must be a string".to_string())),
         };
         let model = if args.len() > 1 {
-            match &args[1] { Value::Str(s) => s.clone(), _ => "text-embedding-ada-002".to_string() }
+            match &args[1] { Value::Str(s) => s.clone(), _ => "text-embedding-ada-002".to_string().into() }
         } else {
-            "text-embedding-ada-002".to_string()
+            "text-embedding-ada-002".to_string().into()
         };
         let mut runtime = crate::ai::AIRuntime::new();
         runtime.ai_embed(&text, &model)
@@ -4663,15 +4663,15 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("ai_classify: categories must be an array".to_string())),
         };
         let model = if args.len() > 2 {
-            match &args[2] { Value::Str(s) => s.clone(), _ => "default".to_string() }
+            match &args[2] { Value::Str(s) => s.clone(), _ => "default".to_string().into() }
         } else {
-            "default".to_string()
+            "default".to_string().into()
         };
         let mut runtime = crate::ai::AIRuntime::new();
-        runtime.ai_classify(&text, categories, &model)
+        runtime.ai_classify(&text, categories.into_iter().map(Into::into).collect::<Vec<_>>(), &model)
             .map(|r| {
                 let mut result = std::collections::HashMap::new();
-                result.insert("category".to_string(), Value::Str(r.category));
+                result.insert("category".to_string(), Value::Str(r.category.into()));
                 result.insert("confidence".to_string(), Value::Number(r.confidence));
                 let scores: std::collections::HashMap<String, Value> = r.all_scores
                     .into_iter().map(|(k, v)| (k, Value::Number(v))).collect();
@@ -4687,19 +4687,19 @@ impl BuiltinFunctions {
             return Err(VmError::runtime_error("ai_extract expects 2-3 arguments (text, schema, model)".to_string()));
         }
         let text = match &args[0] {
-            Value::Str(s) => s.clone(),
+            Value::Str(s) => s.to_string(),
             _ => return Err(VmError::runtime_error("ai_extract: text must be a string".to_string())),
         };
         let schema: std::collections::HashMap<String, String> = match &args[1] {
             Value::Dict(d) => d.iter().filter_map(|(k, v)| match v {
-                Value::Str(s) => Some((k.clone(), s.clone())), _ => None,
+                Value::Str(s) => Some((k.clone(), s.to_string())), _ => None,
             }).collect(),
             _ => return Err(VmError::runtime_error("ai_extract: schema must be a dictionary".to_string())),
         };
         let model = if args.len() > 2 {
-            match &args[2] { Value::Str(s) => s.clone(), _ => "default".to_string() }
+            match &args[2] { Value::Str(s) => s.clone(), _ => "default".to_string().into() }
         } else {
-            "default".to_string()
+            "default".to_string().into()
         };
         let mut runtime = crate::ai::AIRuntime::new();
         runtime.ai_extract(&text, schema, &model)
@@ -4759,7 +4759,7 @@ impl BuiltinFunctions {
             .unwrap_or_else(|_| {
                 let mut m = std::collections::HashMap::new();
                 m.insert("name".to_string(), Value::Str(provider));
-                m.insert("status".to_string(), Value::Str("not_configured".to_string()));
+                m.insert("status".to_string(), Value::Str("not_configured".to_string().into()));
                 m
             });
         Ok(Value::Dict(crate::value::SharedDict::new(info)))
@@ -4822,7 +4822,7 @@ impl BuiltinFunctions {
             512
         };
         crate::inference::killer_chat_auto(&model_path, &question, None, max_tokens)
-            .map(Value::Str)
+            .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
@@ -4858,7 +4858,7 @@ impl BuiltinFunctions {
             512
         };
         crate::inference::killer_ask(&model_path, &prompt, max_tokens)
-            .map(Value::Str)
+            .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
@@ -4907,7 +4907,7 @@ impl BuiltinFunctions {
                     Value::Number(n) => crate::cffi::FfiArg::Double(*n),
                     Value::Integer(i) => crate::cffi::FfiArg::Int(*i),
                     Value::Bool(b) => crate::cffi::FfiArg::Int(*b as i64),
-                    Value::Str(s) => crate::cffi::FfiArg::Str(s.clone()),
+                    Value::Str(s) => crate::cffi::FfiArg::Str(s.clone().into_string()),
                     other => return Err(VmError::runtime_error(format!("ffi_poke: unsupported value type {}", other.type_name()))),
                 };
                 crate::cffi::poke(Self::ffi_ptr(p, "ffi_poke")?, Self::ffi_off(off, "ffi_poke")?, kind, &arg)
@@ -4925,7 +4925,7 @@ impl BuiltinFunctions {
                 .map(|r| match r {
                     crate::cffi::FfiRet::Int(i) => Value::Number(i as f64),
                     crate::cffi::FfiRet::Double(d) => Value::Number(d),
-                    crate::cffi::FfiRet::Str(s) => Value::Str(s),
+                    crate::cffi::FfiRet::Str(s) => Value::Str(s.into()),
                     crate::cffi::FfiRet::Void => Value::Null,
                 })
                 .map_err(VmError::runtime_error),
@@ -5024,7 +5024,7 @@ impl BuiltinFunctions {
                 Value::Number(n) => crate::cffi::FfiArg::Double(*n),
                 Value::Integer(i) => crate::cffi::FfiArg::Int(*i),
                 Value::Bool(b) => crate::cffi::FfiArg::Int(*b as i64),
-                Value::Str(s) => crate::cffi::FfiArg::Str(s.clone()),
+                Value::Str(s) => crate::cffi::FfiArg::Str(s.clone().into_string()),
                 other => return Err(VmError::runtime_error(format!("ffi_call: unsupported argument type {}", other.type_name()))),
             });
         }
@@ -5032,7 +5032,7 @@ impl BuiltinFunctions {
             .map(|r| match r {
                 crate::cffi::FfiRet::Int(i) => Value::Number(i as f64),
                 crate::cffi::FfiRet::Double(d) => Value::Number(d),
-                crate::cffi::FfiRet::Str(s) => Value::Str(s),
+                crate::cffi::FfiRet::Str(s) => Value::Str(s.into()),
                 crate::cffi::FfiRet::Void => Value::Null,
             })
             .map_err(VmError::runtime_error)
@@ -5090,8 +5090,8 @@ impl BuiltinFunctions {
         };
         let config = crate::llm::LlmConfig {
             provider,
-            model,
-            api_key: if api_key.is_empty() { None } else { Some(api_key) },
+            model: model.into_string(),
+            api_key: if api_key.is_empty() { None } else { Some(api_key.into_string()) },
             base_url: None,
             max_tokens: 2048,
             temperature: 0.7,
@@ -5100,7 +5100,7 @@ impl BuiltinFunctions {
         };
         let messages = vec![crate::llm::LlmMessage::user(&prompt)];
         crate::llm::complete(&config, &messages)
-            .map(|r| Value::Str(r.content))
+            .map(|r| Value::Str(r.content.into()))
             .map_err(VmError::runtime_error)
     }
 
@@ -5142,8 +5142,8 @@ impl BuiltinFunctions {
         };
         let config = crate::llm::LlmConfig {
             provider,
-            model,
-            api_key: if api_key.is_empty() { None } else { Some(api_key) },
+            model: model.into_string(),
+            api_key: if api_key.is_empty() { None } else { Some(api_key.into_string()) },
             base_url: None,
             max_tokens: 0,
             temperature: 0.0,
@@ -5172,7 +5172,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("llm_info: model_path must be a string".to_string())),
         };
         crate::inference::killer_model_info(&model_path)
-            .map(Value::Str)
+            .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
@@ -5214,7 +5214,7 @@ impl BuiltinFunctions {
             256
         };
         crate::llm::ghost_ask(&model_path, &question, max_tokens)
-            .map(Value::Str)
+            .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
@@ -5265,7 +5265,7 @@ impl BuiltinFunctions {
             384usize
         };
         crate::llm::ghost_smart_solve(&model_path, &question, max_rounds, max_tokens)
-            .map(Value::Str)
+            .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
@@ -5293,7 +5293,7 @@ impl BuiltinFunctions {
             Value::Str(s) => s.clone(),
             _ => return Err(VmError::runtime_error("native_think: question must be a string".to_string())),
         };
-        Ok(Value::Str(crate::llm::native_think(&question)))
+        Ok(Value::Str(crate::llm::native_think(&question).into()))
     }
 
     /// math_eval(expression) → Number
@@ -5394,7 +5394,7 @@ impl BuiltinFunctions {
             }
         } else { 512 };
         crate::inference::killer_llm_as_rlm(&model_path, &question, max_tokens)
-            .map(|r| Value::Str(r.display()))
+            .map(|r| Value::Str(r.display().into()))
             .map_err(VmError::runtime_error)
     }
 
@@ -5429,7 +5429,7 @@ impl BuiltinFunctions {
             }
         } else { 512 };
         crate::inference::killer_llm_as_rlm(&model_path, &question, max_tokens)
-            .map(|r| Value::Str(r.answer_only().to_string()))
+            .map(|r| Value::Str(r.answer_only().to_string().into()))
             .map_err(VmError::runtime_error)
     }
 
@@ -5454,7 +5454,7 @@ impl BuiltinFunctions {
             Value::Str(s) => s.clone(),
             _ => return Err(VmError::runtime_error("ghost_108: question must be a string".to_string())),
         };
-        Ok(Value::Str(crate::llm::ghost_108(&question)))
+        Ok(Value::Str(crate::llm::ghost_108(&question).into()))
     }
 
     /// khlm_ask(question) → String
@@ -5482,7 +5482,7 @@ impl BuiltinFunctions {
             Value::Str(s) => s.clone(),
             _ => return Err(VmError::runtime_error("khlm_ask: question must be a string".to_string())),
         };
-        Ok(Value::Str(crate::llm::khlm_ask(&question)))
+        Ok(Value::Str(crate::llm::khlm_ask(&question).into()))
     }
 
     /// khlm_ask_model(model_path, question) → String
@@ -5511,7 +5511,7 @@ impl BuiltinFunctions {
             Value::Str(s) => s.clone(),
             _ => return Err(VmError::runtime_error("khlm_ask_model: question must be a string".to_string())),
         };
-        Ok(Value::Str(crate::llm::khlm_ask_model(&model_path, &question)))
+        Ok(Value::Str(crate::llm::khlm_ask_model(&model_path, &question).into()))
     }
 
     /// khlm_prefetch(question) → Nil
@@ -5556,7 +5556,7 @@ impl BuiltinFunctions {
             Value::Str(s) => s.clone(),
             _ => return Err(VmError::runtime_error("khlm_ai_system: question must be a string".to_string())),
         };
-        Ok(Value::Str(crate::llm::khlm_ai_system_multi_agent(&question)))
+        Ok(Value::Str(crate::llm::khlm_ai_system_multi_agent(&question).into()))
     }
 
     // -- RLM  Reasoning Language Model builtins ------------------------------
@@ -5593,7 +5593,7 @@ impl BuiltinFunctions {
             }
         } else { 1024 };
         crate::inference::killer_think_rlm(&model_path, &question, max_tokens)
-            .map(|r| Value::Str(r.display()))
+            .map(|r| Value::Str(r.display().into()))
             .map_err(VmError::runtime_error)
     }
 
@@ -5628,7 +5628,7 @@ impl BuiltinFunctions {
             }
         } else { 1024 };
         crate::inference::killer_think_rlm(&model_path, &question, max_tokens)
-            .map(|r| Value::Str(r.answer_only().to_string()))
+            .map(|r| Value::Str(r.answer_only().to_string().into()))
             .map_err(VmError::runtime_error)
     }
 
@@ -5663,7 +5663,7 @@ impl BuiltinFunctions {
             }
         } else { 1024 };
         crate::inference::killer_think_rlm(&model_path, &question, max_tokens)
-            .map(|r| Value::Str(r.thinking.clone()))
+            .map(|r| Value::Str(r.thinking.clone().into()))
             .map_err(VmError::runtime_error)
     }
 
@@ -5695,7 +5695,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("khlm_classify: question must be a string".to_string())),
         };
         let kind = crate::llm::khlm_classify_question(&question);
-        Ok(Value::Str(kind.to_string()))
+        Ok(Value::Str(kind.to_string().into()))
     }
 
     /// khlm_run(model, question, pipeline) → String
@@ -5734,7 +5734,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("khlm_run: pipeline must be a string".to_string())),
         };
         let result = crate::llm::khlm_run_pipeline(&model_path, &question, &pipeline);
-        Ok(Value::Str(result))
+        Ok(Value::Str(result.into()))
     }
 
     /// llm_parallel(model_path, questions, max_tokens) → List<String>
@@ -5762,7 +5762,7 @@ impl BuiltinFunctions {
         };
         let questions: Vec<String> = match &args[1] {
             Value::Array(items) => {
-                items
+                (items
                     .iter_cloned()
                     .map(|v| match v {
                         Value::Str(s) => Ok(s.clone()),
@@ -5770,7 +5770,7 @@ impl BuiltinFunctions {
                             "llm_parallel: all questions must be strings".to_string(),
                         )),
                     })
-                    .collect::<Result<Vec<_>, _>>()?
+                    .collect::<Result<Vec<_>, _>>()?).into_iter().map(Into::into).collect::<Vec<_>>()
             }
             _ => return Err(VmError::runtime_error("llm_parallel: questions must be a List".to_string())),
         };
@@ -5782,7 +5782,7 @@ impl BuiltinFunctions {
         } else { 512 };
         let answers = crate::llm::llm_run_parallel(&model_path, &questions, max_tokens);
         Ok(Value::from(
-            answers.into_iter().map(Value::Str).collect::<Vec<_>>(),
+            answers.into_iter().map(Value::str).collect::<Vec<_>>(),
         ))
     }
 
@@ -5818,7 +5818,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("rlm_synthesize: context must be a string".to_string())),
         };
         let result = crate::llm::rlm_synthesize_answer(&model_path, &question, &context);
-        Ok(Value::Str(result))
+        Ok(Value::Str(result.into()))
     }
 
     // =========================================================================
@@ -5829,14 +5829,14 @@ impl BuiltinFunctions {
     fn builtin_imagine(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         let q = Self::one_str(args, "imagine", "question")?;
-        Ok(Value::Str(crate::imagination::imagine(&q)))
+        Ok(Value::Str(crate::imagination::imagine(&q).into()))
     }
 
     /// imagine_what_if(scenario)  counterfactual chain
     fn builtin_imagine_what_if(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         let s = Self::one_str(args, "imagine_what_if", "scenario")?;
-        Ok(Value::Str(crate::imagination::imagine_what_if(&s)))
+        Ok(Value::Str(crate::imagination::imagine_what_if(&s).into()))
     }
 
     /// imagine_connect(concept_a, concept_b)  unexpected conceptual bridge
@@ -5849,21 +5849,21 @@ impl BuiltinFunctions {
         }
         let a = match &args[0] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("imagine_connect: concept_a must be a string".to_string())) };
         let b = match &args[1] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("imagine_connect: concept_b must be a string".to_string())) };
-        Ok(Value::Str(crate::imagination::imagine_connect(&a, &b)))
+        Ok(Value::Str(crate::imagination::imagine_connect(&a, &b).into()))
     }
 
     /// imagine_beyond(given)  extrapolate and think further
     fn builtin_imagine_beyond(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         let g = Self::one_str(args, "imagine_beyond", "given")?;
-        Ok(Value::Str(crate::imagination::imagine_beyond(&g)))
+        Ok(Value::Str(crate::imagination::imagine_beyond(&g).into()))
     }
 
     /// imagine_self()  Killer reflects on its own existence
     fn builtin_imagine_self(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         let _ = args;
-        Ok(Value::Str(crate::imagination::imagine_self()))
+        Ok(Value::Str(crate::imagination::imagine_self().into()))
     }
 
     // =========================================================================
@@ -5874,26 +5874,26 @@ impl BuiltinFunctions {
     fn builtin_affect_sense(args: &[Value]) -> Result<Value, VmError> {
         let t = Self::one_str(args, "affect_sense", "text")?;
         crate::affect::affect_sense(&t);
-        Ok(Value::Str(format!("affect updated from: {}", &t.chars().take(40).collect::<String>())))
+        Ok(Value::Str(format!("affect updated from: {}", &t.chars().take(40).collect::<String>()).into()))
     }
 
     /// affect_state()  read current emotional state
     fn builtin_affect_state(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
-        Ok(Value::Str(crate::affect::affect_state_str()))
+        Ok(Value::Str(crate::affect::affect_state_str().into()))
     }
 
     /// affect_color(text)  filter text through current emotion
     fn builtin_affect_color(args: &[Value]) -> Result<Value, VmError> {
         let t = Self::one_str(args, "affect_color", "text")?;
-        Ok(Value::Str(crate::affect::affect_color(&t)))
+        Ok(Value::Str(crate::affect::affect_color(&t).into()))
     }
 
     /// affect_reset()  return to neutral state
     fn builtin_affect_reset(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
         crate::affect::affect_reset();
-        Ok(Value::Str("affect reset to neutral".to_string()))
+        Ok(Value::Str("affect reset to neutral".to_string().into()))
     }
 
     /// affect_set(dimension, value)  manually dial one emotion
@@ -5908,7 +5908,7 @@ impl BuiltinFunctions {
             Value::Number(f) => *f as f32,
             _ => return Err(VmError::runtime_error("affect_set: value must be a number (0.0-1.0)".to_string())),
         };
-        Ok(Value::Str(crate::affect::affect_set(&dim, val)))
+        Ok(Value::Str(crate::affect::affect_set(&dim, val).into()))
     }
 
     // ──────────────────────────────────────────────────────────────────────────────
@@ -5919,17 +5919,17 @@ impl BuiltinFunctions {
     /// guardian_check(query)  check if something is safe. Blocks if harm detected.
     fn builtin_guardian_check(args: &[Value]) -> Result<Value, VmError> {
         let q = Self::one_str(args, "guardian_check", "query")?;
-        Ok(Value::Str(crate::guardian::guardian_check(&q)))
+        Ok(Value::Str(crate::guardian::guardian_check(&q).into()))
     }
 
     /// guardian_principles()  print Killer's full ethical framework
     fn builtin_guardian_principles(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str(crate::guardian::guardian_principles()))
+        Ok(Value::Str(crate::guardian::guardian_principles().into()))
     }
 
     /// guardian_status()  show live stats (intercepts, last blocked query)
     fn builtin_guardian_status(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str(crate::guardian::guardian_status()))
+        Ok(Value::Str(crate::guardian::guardian_status().into()))
     }
 
     // -- Internal helper: extract exactly one String arg ----------------------
@@ -5940,7 +5940,7 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Str(s) => Ok(s.clone()),
+            Value::Str(s) => Ok(s.clone().into_string()),
             _ => Err(VmError::runtime_error(format!("{}: {} must be a string", fn_name, param))),
         }
     }
@@ -5962,19 +5962,19 @@ impl BuiltinFunctions {
     // KORE stubs  use Killer (full) for KORE operations
     #[allow(dead_code)]
     fn kore_write(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_write: use Killer (full) for KORE operations".to_string()))
+        Ok(Value::Str("kore_write: use Killer (full) for KORE operations".to_string().into()))
     }
     #[allow(dead_code)]
     fn kore_read(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_read: use Killer (full) for KORE operations".to_string()))
+        Ok(Value::Str("kore_read: use Killer (full) for KORE operations".to_string().into()))
     }
     #[allow(dead_code)]
     fn kore_read_col(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_read_col: use Killer (full) for KORE operations".to_string()))
+        Ok(Value::Str("kore_read_col: use Killer (full) for KORE operations".to_string().into()))
     }
     #[allow(dead_code)]
     fn kore_info(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_info: use Killer (full) for KORE operations".to_string()))
+        Ok(Value::Str("kore_info: use Killer (full) for KORE operations".to_string().into()))
     }
 
     // Duplicate llm_info removed below  implementation above
@@ -5991,7 +5991,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("llm_info: model_path must be a string".to_string())),
         };
         crate::inference::killer_model_info(&model_path)
-            .map(Value::Str)
+            .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
@@ -6079,7 +6079,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("compress(text, algo): first arg must be a String")),
         };
         // Simple stub: just base64-encode
-        Ok(Value::Str(Self::standalone_b64_encode(&text)))
+        Ok(Value::Str(Self::standalone_b64_encode(&text).into()))
     }
 
     /// `decompress(compressed, algo)` → String  stub (use Killer for real compression)
@@ -6089,7 +6089,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("decompress(compressed, algo): first arg must be a String")),
         };
         Self::standalone_b64_decode(&b64)
-            .map(Value::Str)
+            .map(Value::str)
             .ok_or_else(|| VmError::runtime_error("decompress: invalid base64 input".to_string()))
     }
 
@@ -6098,7 +6098,7 @@ impl BuiltinFunctions {
         match args.first() {
             Some(Value::Str(s)) => {
                 crate::size_caps::check_string("b64_encode()", s.len().div_ceil(3).saturating_mul(4))?;
-                Ok(Value::Str(Self::standalone_b64_encode(s)))
+                Ok(Value::Str(Self::standalone_b64_encode(s).into()))
             }
             _ => Err(VmError::runtime_error("b64_encode(text): expects a String argument")),
         }
@@ -6108,7 +6108,7 @@ impl BuiltinFunctions {
     fn builtin_b64_decode(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
             Some(Value::Str(s)) => Self::standalone_b64_decode(s)
-                .map(Value::Str)
+                .map(Value::str)
                 .ok_or_else(|| VmError::runtime_error("b64_decode: invalid base64 string".to_string())),
             _ => Err(VmError::runtime_error("b64_decode(b64): expects a String argument")),
         }
@@ -6119,7 +6119,7 @@ impl BuiltinFunctions {
         match args.first() {
             Some(Value::Str(s)) => {
                 crate::size_caps::check_string("hex_encode()", s.len().saturating_mul(2))?;
-                Ok(Value::Str(Self::standalone_hex_encode(s)))
+                Ok(Value::Str(Self::standalone_hex_encode(s).into()))
             }
             _ => Err(VmError::runtime_error("hex_encode(text): expects a String argument")),
         }
@@ -6129,7 +6129,7 @@ impl BuiltinFunctions {
     fn builtin_hex_decode(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
             Some(Value::Str(s)) => Self::standalone_hex_decode(s)
-                .map(Value::Str)
+                .map(Value::str)
                 .ok_or_else(|| VmError::runtime_error("hex_decode: invalid hex string".to_string())),
             _ => Err(VmError::runtime_error("hex_decode(hex): expects a String argument")),
         }
@@ -6161,10 +6161,10 @@ impl BuiltinFunctions {
         let mut m = std::collections::HashMap::new();
         m.insert("original_len".into(), Value::Number(orig_len as f64));
         m.insert("b64_len".into(), Value::Number(b64_str.len() as f64));
-        m.insert("b64_pct".into(), Value::Str(pct(b64_str.len())));
+        m.insert("b64_pct".into(), Value::Str(pct(b64_str.len()).into()));
         m.insert("hex_len".into(), Value::Number(hex_str.len() as f64));
-        m.insert("hex_pct".into(), Value::Str(pct(hex_str.len())));
-        m.insert("best_algo".into(), Value::Str("b64".to_string()));
+        m.insert("hex_pct".into(), Value::Str(pct(hex_str.len()).into()));
+        m.insert("best_algo".into(), Value::Str("b64".to_string().into()));
         Ok(Value::Dict(crate::value::SharedDict::new(m)))
     }
 
@@ -6183,11 +6183,11 @@ impl BuiltinFunctions {
             .into_iter()
             .map(|issue| {
                 let mut m = std::collections::HashMap::new();
-                m.insert("code".into(),         Value::Str(issue.code));
-                m.insert("severity".into(),     Value::Str(issue.severity.as_str().to_string()));
+                m.insert("code".into(),         Value::Str(issue.code.into()));
+                m.insert("severity".into(),     Value::Str(issue.severity.as_str().to_string().into()));
                 m.insert("line".into(),         Value::Number(issue.line as f64));
-                m.insert("message".into(),      Value::Str(issue.message));
-                m.insert("fix_hint".into(),     Value::Str(issue.fix_hint));
+                m.insert("message".into(),      Value::Str(issue.message.into()));
+                m.insert("fix_hint".into(),     Value::Str(issue.fix_hint.into()));
                 m.insert("auto_fixable".into(), Value::Bool(issue.auto_fixable));
                 Value::Dict(crate::value::SharedDict::new(m))
             })
@@ -6207,14 +6207,14 @@ impl BuiltinFunctions {
             .map(|c| {
                 let mut m = std::collections::HashMap::new();
                 m.insert("confidence".into(),  Value::Number(c.confidence as f64));
-                m.insert("description".into(), Value::Str(c.description));
-                m.insert("fixed_code".into(),  Value::Str(c.fixed_code));
+                m.insert("description".into(), Value::Str(c.description.into()));
+                m.insert("fixed_code".into(),  Value::Str(c.fixed_code.into()));
                 let changes: Vec<Value> = c.changes.into_iter().map(|ch| {
                     let mut cm = std::collections::HashMap::new();
                     cm.insert("line".into(),        Value::Number(ch.line as f64));
-                    cm.insert("original".into(),    Value::Str(ch.original));
-                    cm.insert("replacement".into(), Value::Str(ch.replacement));
-                    cm.insert("reason".into(),      Value::Str(ch.reason));
+                    cm.insert("original".into(),    Value::Str(ch.original.into()));
+                    cm.insert("replacement".into(), Value::Str(ch.replacement.into()));
+                    cm.insert("reason".into(),      Value::Str(ch.reason.into()));
                     Value::Dict(crate::value::SharedDict::new(cm))
                 }).collect();
                 m.insert("changes".into(), Value::from(changes));
@@ -6232,9 +6232,9 @@ impl BuiltinFunctions {
         };
         let ctx = match args.get(1) {
             Some(Value::Str(s)) => s.clone(),
-            _ => String::new(),
+            _ => String::new().into(),
         };
-        Ok(Value::Str(crate::debug_intelligence::explain_error(&msg, &ctx)))
+        Ok(Value::Str(crate::debug_intelligence::explain_error(&msg, &ctx).into()))
     }
 
     /// `suggest_refactor(code)` → Array of suggestion dicts
@@ -6248,11 +6248,11 @@ impl BuiltinFunctions {
             .into_iter()
             .map(|s| {
                 let mut m = std::collections::HashMap::new();
-                m.insert("code".into(),        Value::Str(s.code));
+                m.insert("code".into(),        Value::Str(s.code.into()));
                 m.insert("line".into(),        Value::Number(s.line as f64));
-                m.insert("title".into(),       Value::Str(s.title));
-                m.insert("description".into(), Value::Str(s.description));
-                m.insert("priority".into(),    Value::Str(s.priority.as_str().to_string()));
+                m.insert("title".into(),       Value::Str(s.title.into()));
+                m.insert("description".into(), Value::Str(s.description.into()));
+                m.insert("priority".into(),    Value::Str(s.priority.as_str().to_string().into()));
                 Value::Dict(crate::value::SharedDict::new(m))
             })
             .collect();
@@ -6265,7 +6265,7 @@ impl BuiltinFunctions {
             Some(Value::Str(s)) => s.clone(),
             _ => return Err(VmError::runtime_error("auto_test(code): expects a String argument")),
         };
-        Ok(Value::Str(crate::debug_intelligence::auto_test(&code)))
+        Ok(Value::Str(crate::debug_intelligence::auto_test(&code).into()))
     }
 
     /// `perf_profile(code)` → Array of perf-hint dicts
@@ -6280,10 +6280,10 @@ impl BuiltinFunctions {
             .map(|h| {
                 let mut m = std::collections::HashMap::new();
                 m.insert("line".into(),       Value::Number(h.line as f64));
-                m.insert("category".into(),   Value::Str(h.category));
-                m.insert("impact".into(),     Value::Str(h.impact.as_str().to_string()));
-                m.insert("message".into(),    Value::Str(h.message));
-                m.insert("suggestion".into(), Value::Str(h.suggestion));
+                m.insert("category".into(),   Value::Str(h.category.into()));
+                m.insert("impact".into(),     Value::Str(h.impact.as_str().to_string().into()));
+                m.insert("message".into(),    Value::Str(h.message.into()));
+                m.insert("suggestion".into(), Value::Str(h.suggestion.into()));
                 Value::Dict(crate::value::SharedDict::new(m))
             })
             .collect();
@@ -6297,7 +6297,7 @@ impl BuiltinFunctions {
             Some(Value::Str(s)) => s.clone(),
             _ => return Err(VmError::runtime_error("ai_pair(task): expects a String argument")),
         };
-        Ok(Value::Str(crate::debug_intelligence::ai_pair(&task)))
+        Ok(Value::Str(crate::debug_intelligence::ai_pair(&task).into()))
     }
 
     /// `killer_debug_agent(code)` → Dict with keys: success, fixed_code, cycles, summary
@@ -6311,27 +6311,27 @@ impl BuiltinFunctions {
 
         let final_issues_arr: Vec<Value> = result.final_issues.into_iter().map(|issue| {
             let mut m = std::collections::HashMap::new();
-            m.insert("code".into(),     Value::Str(issue.code));
-            m.insert("severity".into(), Value::Str(issue.severity.as_str().to_string()));
+            m.insert("code".into(),     Value::Str(issue.code.into()));
+            m.insert("severity".into(), Value::Str(issue.severity.as_str().to_string().into()));
             m.insert("line".into(),     Value::Number(issue.line as f64));
-            m.insert("message".into(),  Value::Str(issue.message));
+            m.insert("message".into(),  Value::Str(issue.message.into()));
             Value::Dict(crate::value::SharedDict::new(m))
         }).collect();
 
         let changes_arr: Vec<Value> = result.all_changes.into_iter().map(|ch| {
             let mut m = std::collections::HashMap::new();
             m.insert("line".into(),        Value::Number(ch.line as f64));
-            m.insert("original".into(),    Value::Str(ch.original));
-            m.insert("replacement".into(), Value::Str(ch.replacement));
-            m.insert("reason".into(),      Value::Str(ch.reason));
+            m.insert("original".into(),    Value::Str(ch.original.into()));
+            m.insert("replacement".into(), Value::Str(ch.replacement.into()));
+            m.insert("reason".into(),      Value::Str(ch.reason.into()));
             Value::Dict(crate::value::SharedDict::new(m))
         }).collect();
 
         let mut out = std::collections::HashMap::new();
         out.insert("success".into(),      Value::Bool(result.success));
-        out.insert("fixed_code".into(),   Value::Str(result.fixed_code));
+        out.insert("fixed_code".into(),   Value::Str(result.fixed_code.into()));
         out.insert("cycles".into(),       Value::Number(result.cycles as f64));
-        out.insert("summary".into(),      Value::Str(result.summary));
+        out.insert("summary".into(),      Value::Str(result.summary.into()));
         out.insert("changes".into(),      Value::from(changes_arr));
         out.insert("remaining".into(),    Value::from(final_issues_arr));
         Ok(Value::Dict(crate::value::SharedDict::new(out)))
@@ -6354,7 +6354,7 @@ impl BuiltinFunctions {
     /// `watch_report()` → String
     fn dbg_watch_report(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
-        Ok(Value::Str(crate::debug_intelligence::watch_report()))
+        Ok(Value::Str(crate::debug_intelligence::watch_report().into()))
     }
 
     /// `lint(code)` → String report from the Killer linter
@@ -6365,8 +6365,8 @@ impl BuiltinFunctions {
         };
         let mut l = crate::linter::Linter::new();
         match l.lint_source(&code) {
-            Ok(()) => Ok(Value::Str(l.report())),
-            Err(e) => Ok(Value::Str(format!("Lint error: {}", e))),
+            Ok(()) => Ok(Value::Str(l.report().into())),
+            Err(e) => Ok(Value::Str(format!("Lint error: {}", e).into())),
         }
     }
 
@@ -6434,7 +6434,7 @@ impl BuiltinFunctions {
             0  => "T_ZERO",
             _  => "T_POS",
         };
-        Ok(Value::Str(s.to_string()))
+        Ok(Value::Str(s.to_string().into()))
     }
 
     /// trit_word(trit) → String: maps T_NEG→"no", T_ZERO→"maybe", T_POS→"yes"
@@ -6447,7 +6447,7 @@ impl BuiltinFunctions {
              1 => "yes",
              _ => "maybe",
         };
-        Ok(Value::Str(word.to_string()))
+        Ok(Value::Str(word.to_string().into()))
     }
 
     /// trit_word_to_int(word) → Number: maps "no"→-1, "maybe"→0, "yes"→1
@@ -6526,9 +6526,9 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("signal_create: confidence must be a Number [0.0-1.0]")),
         };
         let reason = if args.len() >= 3 {
-            match &args[2] { Value::Str(s) => s.clone(), v => format!("{}", v) }
-        } else { String::new() };
-        Ok(Value::Signal { value: Box::new(args[0].clone()), confidence, reason })
+            match &args[2] { Value::Str(s) => s.clone(), v => format!("{}", v).into() }
+        } else { String::new().into() };
+        Ok(Value::Signal { value: Box::new(args[0].clone()), confidence, reason: reason.into_string() })
     }
 
     fn signal_value(args: &[Value]) -> Result<Value, VmError> {
@@ -6547,7 +6547,7 @@ impl BuiltinFunctions {
 
     fn signal_reason(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
-            Some(Value::Signal { reason, .. }) => Ok(Value::Str(reason.clone())),
+            Some(Value::Signal { reason, .. }) => Ok(Value::Str(reason.clone().into())),
             _ => Err(VmError::runtime_error("signal_reason(s) requires a Signal")),
         }
     }
@@ -6628,7 +6628,7 @@ impl BuiltinFunctions {
                 } else {
                     format!("{} ({}% confidence): {}", verdict, pct, reason)
                 };
-                Ok(Value::Str(s))
+                Ok(Value::Str(s.into()))
             }
             _ => Err(VmError::runtime_error("signal_to_str(s) requires a Signal")),
         }
@@ -6741,7 +6741,7 @@ impl BuiltinFunctions {
             Some(Value::Qubit { alpha, beta }) => {
                 let p0 = (alpha * alpha * 100.0).round() as i64;
                 let p1 = (beta  * beta  * 100.0).round() as i64;
-                Ok(Value::Str(format!("|ψ⟩ = {:.3}|0⟩ + {:.3}|1⟩  [P(0)={}%, P(1)={}%]", alpha, beta, p0, p1)))
+                Ok(Value::Str(format!("|ψ⟩ = {:.3}|0⟩ + {:.3}|1⟩  [P(0)={}%, P(1)={}%]", alpha, beta, p0, p1).into()))
             }
             _ => Err(VmError::runtime_error("qubit_to_str(q) requires a Qubit")),
         }
@@ -6827,7 +6827,7 @@ impl BuiltinFunctions {
         let s: String = ts.iter().map(|t| match t {
             -1 => '-', 0 => '0', 1 => '+', _ => '?',
         }).collect();
-        Ok(Value::Str(s))
+        Ok(Value::Str(s.into()))
     }
 
     /// tryte_get(ty, i) → Trit at position i (0=most significant)
@@ -6930,7 +6930,7 @@ impl BuiltinFunctions {
         }
         let key = match &args[1] {
             Value::Str(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
+            Value::Number(n) => n.to_string().into(),
             other => return Err(VmError::runtime_error(
                 format!("hash_map_insert: key must be Str or Number, got {:?}", other))),
         };
@@ -6938,7 +6938,7 @@ impl BuiltinFunctions {
             Value::Dict(d) => d.clone().to_map(),
             _ => return Err(VmError::runtime_error("hash_map_insert: first arg must be a Dict")),
         };
-        map.insert(key, args[2].clone());
+        map.insert(key.into_string(), args[2].clone());
         Ok(Value::Dict(crate::value::SharedDict::new(map)))
     }
 
@@ -6949,7 +6949,7 @@ impl BuiltinFunctions {
         }
         let key = match &args[1] {
             Value::Str(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
+            Value::Number(n) => n.to_string().into(),
             other => return Err(VmError::runtime_error(
                 format!("hash_map_get: key must be Str or Number, got {:?}", other))),
         };
@@ -6973,7 +6973,7 @@ impl BuiltinFunctions {
         }
         let key = match &args[1] {
             Value::Str(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
+            Value::Number(n) => n.to_string().into(),
             other => {
                 return Err(VmError::runtime_error(format!(
                     "get: key must be Str or Number, got {:?}",
@@ -7003,7 +7003,7 @@ impl BuiltinFunctions {
             ));
         }
         let key = match &args[1] {
-            Value::Str(s) => s.clone(),
+            Value::Str(s) => s.to_string(),
             Value::Number(n) => n.to_string(),
             other => {
                 return Err(VmError::runtime_error(format!(
@@ -7037,7 +7037,7 @@ impl BuiltinFunctions {
         }
         let key = match &args[1] {
             Value::Str(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
+            Value::Number(n) => n.to_string().into(),
             other => return Err(VmError::runtime_error(
                 format!("hash_map_contains: key must be Str or Number, got {:?}", other))),
         };
@@ -7054,7 +7054,7 @@ impl BuiltinFunctions {
             return Err(VmError::runtime_error("hash_map_remove(map, key) requires 2 args"));
         }
         let key = match &args[1] {
-            Value::Str(s) => s.clone(),
+            Value::Str(s) => s.to_string(),
             Value::Number(n) => n.to_string(),
             other => return Err(VmError::runtime_error(
                 format!("hash_map_remove: key must be Str or Number, got {:?}", other))),
@@ -7088,7 +7088,7 @@ impl BuiltinFunctions {
             Value::Dict(d) => d,
             _ => return Err(VmError::runtime_error("hash_map_keys: arg must be a Dict")),
         };
-        let mut keys: Vec<Value> = map.keys().into_iter().map(|k| Value::Str(k.clone())).collect();
+        let mut keys: Vec<Value> = map.keys().into_iter().map(|k| Value::Str(k.clone().into())).collect();
         keys.sort_by(|a, b| {
             if let (Value::Str(sa), Value::Str(sb)) = (a, b) { sa.cmp(sb) }
             else { std::cmp::Ordering::Equal }
@@ -8914,9 +8914,9 @@ impl BuiltinFunctions {
         let question = rewritten_query.as_deref().unwrap_or(question);
 
         // ── Route to correct engine ──────────────────────────────────────────
-        let q = Value::Str(question.to_string());
-        let s = Value::Str(style.to_string());
-        let l = Value::Str(lang.to_string());
+        let q = Value::Str(question.to_string().into());
+        let s = Value::Str(style.to_string().into());
+        let l = Value::Str(lang.to_string().into());
 
         // Killer AI System  mandatory native multi-agent orchestration (KhLM + Ghost-108 + neural)
         if mode == "ai_system" || mode == "multi_agent" {
@@ -8941,10 +8941,10 @@ impl BuiltinFunctions {
             }
             let raw = match Self::native_think(std::slice::from_ref(&q)) {
                 Ok(Value::Str(s)) => s,
-                Ok(v)             => format!("{:?}", v),
-                Err(e)            => format!("[Kala] {}", e),
+                Ok(v)             => format!("{:?}", v).into(),
+                Err(e)            => format!("[Kala] {}", e).into(),
             };
-            return Self::polish_response(raw, question);
+            return Self::polish_response(raw.into_string(), question);
         }
 
         // "imagine" / "what_if" modes: detect capability/task requests and reroute
@@ -9060,10 +9060,10 @@ impl BuiltinFunctions {
                         else if ql.contains("joke") || ql.contains("riddle") { "casual" }
                         else if ql.contains("essay") { "essay" }
                         else { "casual" };
-                    let sq = Value::Str(question.to_string());
-                    let ss = Value::Str(style.to_string());
+                    let sq = Value::Str(question.to_string().into());
+                    let ss = Value::Str(style.to_string().into());
                     return match crate::khlm_polyglot::builtin_khlm_write(&[sq, ss]) {
-                        Ok(Value::Str(s)) => Self::polish_response(s, question),
+                        Ok(Value::Str(s)) => Self::polish_response(s.into_string(), question),
                         Ok(v) => format!("{:?}", v),
                         Err(e) => format!("[Kala] {}", e),
                     };
@@ -9074,16 +9074,16 @@ impl BuiltinFunctions {
 
         let raw_str = match result {
             Ok(Value::Str(s))   => s,
-            Ok(v)               => format!("{:?}", v),
-            Err(e)              => format!("[Kala] {}", e),
+            Ok(v)               => format!("{:?}", v).into(),
+            Err(e)              => format!("[Kala] {}", e).into(),
         };
 
         // Convert imagination frame output to clean markdown for the UI
         if mode == "imagine" || mode == "what_if" {
-            return Self::polish_imagine_response(raw_str);
+            return Self::polish_imagine_response(raw_str.into_string());
         }
 
-        raw_str
+        raw_str.into_string()
     }
 
     /// Wrapper that adds memory context  called by kala_ui with history + user name.
@@ -11225,7 +11225,7 @@ The fact that you shared this means something. What's underneath it  what are 
     fn bytes_to_str(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 { return Err(VmError::runtime_error("bytes_to_str expects 1 argument".to_string())); }
         match &args[0] {
-            Value::Bytes(b) => Ok(Value::Str(String::from_utf8_lossy(b).into_owned())),
+            Value::Bytes(b) => Ok(Value::Str(String::from_utf8_lossy(b).into_owned().into())),
             _ => Err(VmError::runtime_error("bytes_to_str: argument must be bytes".to_string())),
         }
     }
@@ -11503,7 +11503,7 @@ The fact that you shared this means something. What's underneath it  what are 
         };
         let hash = sha256_digest(&data);
         let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
-        Ok(Value::Str(hex))
+        Ok(Value::Str(hex.into()))
     }
 
     fn sha256_bytes(args: &[Value]) -> Result<Value, VmError> {
@@ -11650,7 +11650,7 @@ The fact that you shared this means something. What's underneath it  what are 
     // ── OS / Process ─────────────────────────────────────────────────────────
 
     fn cli_args(_args: &[Value]) -> Result<Value, VmError> {
-        let args: Vec<Value> = std::env::args().map(|a| Value::Str(a)).collect();
+        let args: Vec<Value> = std::env::args().map(|a| Value::Str(a.into())).collect();
         Ok(Value::Array(crate::value::SharedArray::new(args)))
     }
 
@@ -11659,7 +11659,7 @@ The fact that you shared this means something. What's underneath it  what are 
         if args.len() != 1 { return Err(VmError::runtime_error("env_get(name)".to_string())); }
         let name = match &args[0] { Value::Str(s) => s, _ => return Err(VmError::runtime_error("env_get: name must be string".to_string())) };
         match std::env::var(name) {
-            Ok(val) => Ok(Value::Str(val)),
+            Ok(val) => Ok(Value::Str(val.into())),
             Err(_) => Ok(Value::Null),
         }
     }
@@ -11668,7 +11668,7 @@ The fact that you shared this means something. What's underneath it  what are 
         crate::security::require_process_spawn()?;
         if args.len() != 2 { return Err(VmError::runtime_error("env_set(name, value)".to_string())); }
         let name = match &args[0] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("env_set: name must be string".to_string())) };
-        let val = match &args[1] { Value::Str(s) => s.clone(), _ => format!("{}", args[1]) };
+        let val = match &args[1] { Value::Str(s) => s.clone(), _ => format!("{}", args[1]).into() };
         crate::tool_path::freeze_environment(); // keep the original PATH for the openssl / curl lookup
         std::env::set_var(&name, &val);
         Ok(Value::Null)
@@ -12048,9 +12048,9 @@ The fact that you shared this means something. What's underneath it  what are 
             KVal::Int(i)   => Value::Number(*i as f64),
             KVal::Float(f) => Value::Number(*f),
             KVal::Bool(b)  => Value::Bool(*b),
-            KVal::Str(s)   => Value::Str(s.clone()),
+            KVal::Str(s)   => Value::Str(s.clone().into()),
             KVal::Null     => Value::Null,
-            _              => Value::Str(k.display()),
+            _              => Value::Str(k.display().into()),
         }
     }
 
@@ -12082,7 +12082,7 @@ The fact that you shared this means something. What's underneath it  what are 
         }
         let sql = args[0].to_string();
         match crate::kore_query::kore_query(&sql) {
-            Ok(result) => Ok(Value::Str(result.display_table(50))),
+            Ok(result) => Ok(Value::Str(result.display_table(50).into())),
             Err(e)     => Err(VmError::runtime_error(format!("kore_query_table error: {}", e))),
         }
     }
@@ -12094,7 +12094,7 @@ The fact that you shared this means something. What's underneath it  what are 
         }
         let sql = args[0].to_string();
         match crate::kore_query::kore_query(&sql) {
-            Ok(result) => Ok(Value::Str(result.to_csv())),
+            Ok(result) => Ok(Value::Str(result.to_csv().into())),
             Err(e)     => Err(VmError::runtime_error(format!("kore_query_csv error: {}", e))),
         }
     }
@@ -12147,7 +12147,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let path = args[0].to_string();
         let versions = crate::kore_txn::list_versions(&path);
         use crate::value::SharedArray;
-        let arr: Vec<Value> = versions.into_iter().map(Value::Str).collect();
+        let arr: Vec<Value> = versions.into_iter().map(Value::str).collect();
         Ok(Value::Array(SharedArray::new(arr)))
     }
 
@@ -12219,7 +12219,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let csv  = args[0].to_string();
         let kore = args[1].to_string();
         match crate::kore_v2::csv_to_kore(&csv, &kore) {
-            Ok(msg)  => Ok(Value::Str(msg)),
+            Ok(msg)  => Ok(Value::Str(msg.into())),
             Err(e)   => Err(VmError::runtime_error(format!("kore2_from_csv error: {}", e))),
         }
     }
@@ -12233,7 +12233,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let kore = args[0].to_string();
         let csv  = args[1].to_string();
         match crate::kore_v2::kore_to_csv(&kore, &csv) {
-            Ok(msg) => Ok(Value::Str(msg)),
+            Ok(msg) => Ok(Value::Str(msg.into())),
             Err(e)  => Err(VmError::runtime_error(format!("kore2_to_csv error: {}", e))),
         }
     }
@@ -12277,8 +12277,8 @@ The fact that you shared this means something. What's underneath it  what are 
                 map.insert("null_count".to_string(), Value::Number(stats.null_count as f64));
                 map.insert("min".to_string(),        Value::Number(stats.min_i64 as f64));
                 map.insert("max".to_string(),        Value::Number(stats.max_i64 as f64));
-                map.insert("min_str".to_string(),    Value::Str(stats.min_str.clone()));
-                map.insert("max_str".to_string(),    Value::Str(stats.max_str.clone()));
+                map.insert("min_str".to_string(),    Value::Str(stats.min_str.clone().into()));
+                map.insert("max_str".to_string(),    Value::Str(stats.max_str.clone().into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(map)))
             }
             None => Err(VmError::runtime_error(format!("kore2_stats: column '{}' not found", col))),
@@ -12335,7 +12335,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let path = args[0].to_string();
         let reader = crate::kore_v2::KoreReader::open(&path)
             .map_err(|e| VmError::runtime_error(format!("kore2_info open error: {}", e)))?;
-        Ok(Value::Str(reader.info()))
+        Ok(Value::Str(reader.info().into()))
     }
 
     fn builtin_kore2_read(args: &[Value]) -> Result<Value, VmError> {
@@ -12402,7 +12402,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let path  = args[2].to_string();
         match crate::kore_engine::session_load_csv(id, &table, &path) {
             Ok(())  => Ok(Value::Str("ok".into())),
-            Err(e)  => Ok(Value::Str(e)),
+            Err(e)  => Ok(Value::Str(e.into())),
         }
     }
 
@@ -12421,11 +12421,11 @@ The fact that you shared this means something. What's underneath it  what are 
         let sql = args[1].to_string();
         let json = match crate::kore_engine::session_query(id, &sql) {
             Ok(j)  => j,
-            Err(e) => return Ok(Value::Str(e)),
+            Err(e) => return Ok(Value::Str(e.into())),
         };
         let rows = crate::kore_engine::parse_json_rows(&json);
         let outer: Vec<Value> = rows.into_iter().map(|row| {
-            let inner: Vec<Value> = row.into_iter().map(Value::Str).collect();
+            let inner: Vec<Value> = row.into_iter().map(Value::str).collect();
             Value::Array(SharedArray::new(inner))
         }).collect();
         Ok(Value::Array(SharedArray::new(outer)))
@@ -12492,7 +12492,7 @@ The fact that you shared this means something. What's underneath it  what are 
 
         match crate::kore_engine::model_fit(id, &x, &y) {
             Ok(())  => Ok(Value::Str("ok".into())),
-            Err(e)  => Ok(Value::Str(e)),
+            Err(e)  => Ok(Value::Str(e.into())),
         }
     }
 
@@ -12519,7 +12519,7 @@ The fact that you shared this means something. What's underneath it  what are 
                 let vals: Vec<Value> = preds.into_iter().map(Value::Number).collect();
                 Ok(Value::Array(SharedArray::new(vals)))
             }
-            Err(e) => Ok(Value::Str(e)),
+            Err(e) => Ok(Value::Str(e.into())),
         }
     }
 

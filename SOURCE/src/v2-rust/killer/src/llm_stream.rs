@@ -61,9 +61,9 @@ fn dict_get(v: &Value, k: &str) -> Option<Value> {
 fn error_message(v: &Value) -> Option<String> {
     let e = dict_get(v, "error")?;
     Some(match &e {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => s.clone().into_string(),
         other => match dict_get(other, "message") {
-            Some(Value::Str(m)) => m,
+            Some(Value::Str(m)) => m.into_string(),
             _ => "unknown provider error".to_string(),
         },
     })
@@ -71,7 +71,7 @@ fn error_message(v: &Value) -> Option<String> {
 
 fn text_of(v: Option<Value>) -> Option<String> {
     match v {
-        Some(Value::Str(s)) if !s.is_empty() => Some(s),
+        Some(Value::Str(s)) if !s.is_empty() => Some(s.into_string()),
         _ => None,
     }
 }
@@ -101,10 +101,10 @@ pub fn anthropic_delta(event: Option<&str>, data: &str) -> Delta {
     let Ok(v) = crate::json_lang::parse(data.trim()) else { return Delta::Skip };
     let ty = match event {
         Some(e) => e.to_string(),
-        None => match dict_get(&v, "type") {
+        None => (match dict_get(&v, "type") {
             Some(Value::Str(t)) => t,
-            _ => String::new(),
-        },
+            _ => String::new().into(),
+        }).into_string(),
     };
     match ty.as_str() {
         "content_block_delta" => match dict_get(&v, "delta").and_then(|d| text_of(dict_get(&d, "text"))) {
@@ -138,7 +138,7 @@ pub fn ollama_delta(line: &str) -> Delta {
 
 fn opt_str(d: &SharedDict, k: &str) -> Option<String> {
     match d.get(k) {
-        Some(Value::Str(s)) if !s.is_empty() => Some(s),
+        Some(Value::Str(s)) if !s.is_empty() => Some(s.into_string()),
         _ => None,
     }
 }
@@ -156,18 +156,18 @@ fn dict(pairs: Vec<(&str, Value)>) -> Value {
 }
 
 fn msg(role: &str, content: &str) -> Value {
-    dict(vec![("role", Value::Str(role.to_string())), ("content", Value::Str(content.to_string()))])
+    dict(vec![("role", Value::Str(role.to_string().into())), ("content", Value::Str(content.to_string().into()))])
 }
 
 /// `(role, content)` pairs from a prompt string or an array of `{role, content}` dicts.
 pub fn messages_of(prompt: &Value) -> Result<Vec<(String, String)>, String> {
     match prompt {
-        Value::Str(s) => Ok(vec![("user".to_string(), s.clone())]),
+        Value::Str(s) => Ok(vec![("user".to_string(), s.clone().into_string())]),
         Value::Array(a) => {
             let mut out = Vec::new();
             for m in a.to_vec() {
                 match (dict_get(&m, "role"), dict_get(&m, "content")) {
-                    (Some(Value::Str(r)), Some(Value::Str(c))) => out.push((r, c)),
+                    (Some(Value::Str(r)), Some(Value::Str(c))) => out.push((r.into_string(), c.into_string())),
                     _ => return Err("each message must be a dict with string role and content".to_string()),
                 }
             }
@@ -234,7 +234,7 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
                 all.insert(0, msg("system", s));
             }
             let mut p = vec![
-                ("model", Value::Str(model)),
+                ("model", Value::Str(model.into())),
                 ("messages", Value::Array(SharedArray::new(all))),
                 ("max_tokens", Value::Number(max_tokens)),
                 ("stream", Value::Bool(true)),
@@ -246,13 +246,13 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
         }
         Wire::Anthropic => {
             let mut p = vec![
-                ("model", Value::Str(model)),
+                ("model", Value::Str(model.into())),
                 ("messages", Value::Array(SharedArray::new(all))),
                 ("max_tokens", Value::Number(max_tokens)),
                 ("stream", Value::Bool(true)),
             ];
             if let Some(s) = sys {
-                p.push(("system", Value::Str(s)));
+                p.push(("system", Value::Str(s.into())));
             }
             if let Some(t) = temperature {
                 p.push(("temperature", Value::Number(t)));
@@ -270,7 +270,7 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
             (
                 format!("{}/api/chat", base),
                 dict(vec![
-                    ("model", Value::Str(model)),
+                    ("model", Value::Str(model.into())),
                     ("messages", Value::Array(SharedArray::new(all))),
                     ("stream", Value::Bool(true)),
                     ("options", dict(o)),
@@ -306,7 +306,7 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
 fn alias_key(opts: &SharedDict) -> SharedDict {
     let mut pairs = Vec::new();
     if let Some(k) = opt_str(opts, "api_key") {
-        pairs.push(("key".to_string(), Value::Str(k)));
+        pairs.push(("key".to_string(), Value::Str(k.into())));
     }
     SharedDict::from_pairs(pairs)
 }
@@ -526,7 +526,7 @@ impl Drop for StreamSource {
 
 impl NativeSource for StreamSource {
     fn next_value(&mut self) -> Result<Option<Value>, String> {
-        self.next_chunk().map(|o| o.map(Value::Str))
+        self.next_chunk().map(|o| o.map(Value::str))
     }
 }
 
@@ -550,7 +550,7 @@ fn open(opts_v: &Value, prompt: &Value, who: &str) -> Result<StreamSource, VmErr
     if provider == "mock" {
         let chunks: Vec<String> = match opts.get("chunks") {
             Some(Value::Array(a)) => a.to_vec().iter().map(|c| match c {
-                Value::Str(s) => s.clone(),
+                Value::Str(s) => s.to_string(),
                 other => format!("{}", other),
             }).collect(),
             _ => match opt_str(&opts, "reply") {
@@ -585,7 +585,7 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
                     match src.next_chunk() {
                         Ok(Some(c)) => {
                             all.push_str(&c);
-                            let r = vm.call_value_nested(f, vec![Value::Str(c)], program)?;
+                            let r = vm.call_value_nested(f, vec![Value::Str(c.into())], program)?;
                             if matches!(r, Value::Bool(false)) {
                                 src.close();
                                 break;
@@ -595,7 +595,7 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
                         Err(e) => return Err(VmError::runtime_error(format!("llm_stream_cb: {}", e))),
                     }
                 }
-                Ok(Value::Str(all))
+                Ok(Value::Str(all.into()))
             }
             _ => Err(VmError::runtime_error("llm_stream_cb(opts, prompt, fn) expects options, a prompt and a function".to_string())),
         })()),

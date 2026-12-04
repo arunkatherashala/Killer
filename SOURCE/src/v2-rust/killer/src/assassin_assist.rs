@@ -507,7 +507,7 @@ pub fn builtin_assist_log(args: &[crate::value::Value]) -> Result<crate::value::
             out.push_str(&format!("    AI: {}\n", truncate(sug, 120)));
         }
     }
-    Ok(crate::value::Value::Str(out))
+    Ok(crate::value::Value::Str(out.into()))
 }
 
 /// `nova_assist_status()` → print aggregate stats.
@@ -531,14 +531,14 @@ pub fn builtin_assist_status(_args: &[crate::value::Value]) -> Result<crate::val
         let errs = s.errors_by_lang.get(*lang).copied().unwrap_or(0);
         out.push_str(&format!("    @{} runs={} errors={}\n", lang, count, errs));
     }
-    Ok(crate::value::Value::Str(out))
+    Ok(crate::value::Value::Str(out.into()))
 }
 
 /// `nova_assist_debug(code, lang)` → on-demand AI debug of given code.
 pub fn builtin_assist_debug(args: &[crate::value::Value]) -> Result<crate::value::Value, crate::error::VmError> {
     let (code, lang) = match args {
         [crate::value::Value::Str(c), crate::value::Value::Str(l)] => (c.clone(), l.clone()),
-        [crate::value::Value::Str(c)] => (c.clone(), "unknown".to_string()),
+        [crate::value::Value::Str(c)] => (c.clone(), "unknown".into()),
         _ => return Err(crate::error::VmError::runtime_error(
             "nova_assist_debug(code, lang) expects 1-2 String arguments"
         )),
@@ -554,14 +554,14 @@ pub fn builtin_assist_debug(args: &[crate::value::Value]) -> Result<crate::value
     lyr.tokens_used_total += tokens;
     let _ = tier_name;
 
-    Ok(crate::value::Value::Str(answer))
+    Ok(crate::value::Value::Str(answer.into()))
 }
 
 /// `nova_assist_optimize(code, lang)` → on-demand optimization suggestions.
 pub fn builtin_assist_optimize(args: &[crate::value::Value]) -> Result<crate::value::Value, crate::error::VmError> {
     let (code, lang) = match args {
         [crate::value::Value::Str(c), crate::value::Value::Str(l)] => (c.clone(), l.clone()),
-        [crate::value::Value::Str(c)] => (c.clone(), "unknown".to_string()),
+        [crate::value::Value::Str(c)] => (c.clone(), "unknown".into()),
         _ => return Err(crate::error::VmError::runtime_error(
             "nova_assist_optimize(code, lang) expects 1-2 String arguments"
         )),
@@ -569,7 +569,7 @@ pub fn builtin_assist_optimize(args: &[crate::value::Value]) -> Result<crate::va
 
     let mut lyr = layer().lock().unwrap_or_else(|e| e.into_inner());
     let (result, _backend, _tok) = lyr.ai_optimize(&lang, &code);
-    Ok(crate::value::Value::Str(result))
+    Ok(crate::value::Value::Str(result.into()))
 }
 
 /// `nova_assist_enable()` → turn on AI layer.
@@ -590,7 +590,7 @@ pub fn builtin_assist_set_budget(args: &[crate::value::Value]) -> Result<crate::
         Some(crate::value::Value::Number(n)) => {
             let n = (*n as i64).max(0) as u64;
             layer().lock().unwrap_or_else(|e| e.into_inner()).token_budget = n;
-            Ok(crate::value::Value::Str(format!("Token budget set to {}", n)))
+            Ok(crate::value::Value::Str(format!("Token budget set to {}", n).into()))
         }
         _ => Err(crate::error::VmError::runtime_error(
             "nova_assist_set_budget(n) expects an Int"
@@ -604,8 +604,8 @@ pub fn builtin_assist_set_log(args: &[crate::value::Value]) -> Result<crate::val
     match args.first() {
         Some(crate::value::Value::Str(path)) => {
             let p = path.clone();
-            layer().lock().unwrap_or_else(|e| e.into_inner()).disk_log_path = Some(p.clone());
-            Ok(crate::value::Value::Str(format!("Disk log enabled → {}", p)))
+            layer().lock().unwrap_or_else(|e| e.into_inner()).disk_log_path = Some(p.clone().into_string());
+            Ok(crate::value::Value::Str(format!("Disk log enabled → {}", p).into()))
         }
         _ => Err(crate::error::VmError::runtime_error(
             "nova_assist_set_log(path) expects a String path"

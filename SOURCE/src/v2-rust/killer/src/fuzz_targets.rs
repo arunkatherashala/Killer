@@ -72,7 +72,7 @@ fn text(data: &[u8]) -> String {
 }
 
 fn s(v: &str) -> Value {
-    Value::Str(v.to_string())
+    Value::Str(v.to_string().into())
 }
 
 // ------------------------------------------------------------------------------------------------

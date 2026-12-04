@@ -558,14 +558,14 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
                 Some(_) => return Err(VmError::runtime_error("profile_report(format) expects a string".to_string())),
             };
             match fmt.as_str() {
-                "text" => Ok(Value::Str(p.render_text(30, 15))),
-                "html" => Ok(Value::Str(p.render_html("Killer profile"))),
+                "text" => Ok(Value::Str(p.render_text(30, 15).into())),
+                "html" => Ok(Value::Str(p.render_html("Killer profile").into())),
                 "functions" => Ok(Value::Array(SharedArray::new(
                     p.functions()
                         .into_iter()
                         .map(|r| {
                             row_dict(vec![
-                                ("name", Value::Str(r.name)),
+                                ("name", Value::Str(r.name.into())),
                                 ("calls", Value::Number(r.calls as f64)),
                                 ("self_ms", Value::Number(r.self_ms)),
                                 ("total_ms", Value::Number(r.total_ms)),
@@ -579,7 +579,7 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
                         .into_iter()
                         .map(|r| {
                             row_dict(vec![
-                                ("file", Value::Str(r.file)),
+                                ("file", Value::Str(r.file.into())),
                                 ("line", Value::Number(r.line as f64)),
                                 ("hits", Value::Number(r.hits as f64)),
                                 ("ms", Value::Number(r.ms)),

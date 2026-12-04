@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::fmt::{Debug, Display, Formatter, Result as FmtResult};
 use std::rc::Rc;
 
+pub use crate::kstr::KStr;
+
 thread_local! {
     /// Nesting depth of the `Debug` call in progress on this thread.
     static DEBUG_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -702,7 +704,7 @@ impl PartialEq for Captures {
 pub enum Value {
     Number(f64),
     Bool(bool),
-    Str(String),
+    Str(KStr),
     Array(SharedArray),
     Dict(SharedDict),
     Object(SharedObject),
@@ -925,7 +927,7 @@ fn leaf_eq(a: &Value, b: &Value) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SetKey {
     Num(u64),   // f64::to_bits() — NaN not allowed as set member
-    Str(String),
+    Str(KStr),
     Bool(bool),
 }
 
@@ -1335,6 +1337,12 @@ enum DetachJob {
 }
 
 impl Value {
+    /// A string value from anything that converts into [`KStr`] (`String` without copying).
+    #[inline]
+    pub fn str<S: Into<KStr>>(s: S) -> Value {
+        Value::Str(s.into())
+    }
+
     /// `==` as the language sees it: structural equality, except that a BigInt equals a
     /// number (or integer) of the same exact value (`5n == 5`, `5n in [5]`).
     pub fn loose_eq(&self, other: &Value) -> bool {

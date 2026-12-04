@@ -30,7 +30,7 @@ fn listen() -> (TcpListener, u16) {
 }
 
 fn s(x: &str) -> Value {
-    Value::Str(x.to_string())
+    Value::Str(x.to_string().into())
 }
 
 fn call(name: &str, args: &[Value]) -> Result<Value, String> {
@@ -47,7 +47,7 @@ fn list(items: Vec<Value>) -> Value {
 
 fn text(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => s.clone().into_string(),
         Value::Null => "null".to_string(),
         other => format!("{other:?}"),
     }

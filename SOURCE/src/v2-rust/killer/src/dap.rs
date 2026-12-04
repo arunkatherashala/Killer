@@ -232,7 +232,7 @@ pub fn run_debuggee(file: &str, port: u16) -> i32 {
     let mut writer = stream.try_clone().expect("clone stream");
     let mut reader = BufReader::new(stream);
     for (line, depth, vars) in ev_rx {
-        let vars_json: Vec<Value> = vars.into_iter().map(|(k, v)| Value::from(vec![Value::Str(k), Value::Str(v)])).collect();
+        let vars_json: Vec<Value> = vars.into_iter().map(|(k, v)| Value::from(vec![Value::Str(k.into()), Value::Str(v.into())])).collect();
         let msg = Value::Dict(SharedDict::from_pairs(vec![
             ("line".to_string(), Value::Number(line as f64)),
             ("depth".to_string(), Value::Number(depth as f64)),
@@ -288,7 +288,7 @@ fn obj(pairs: Vec<(&str, Value)>) -> Value {
     Value::Dict(SharedDict::from_pairs(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
 }
 fn s(t: &str) -> Value {
-    Value::Str(t.to_string())
+    Value::Str(t.to_string().into())
 }
 fn num(n: i64) -> Value {
     Value::Number(n as f64)
@@ -301,7 +301,7 @@ fn get(v: &Value, k: &str) -> Value {
 }
 fn as_str(v: &Value) -> Option<String> {
     match v {
-        Value::Str(t) => Some(t.clone()),
+        Value::Str(t) => Some(t.clone().into_string()),
         _ => None,
     }
 }

@@ -591,16 +591,16 @@ pub fn exec(spec: &ReqSpec) -> Result<Resp, String> {
 
 pub fn headers_from(d: &SharedDict) -> Vec<(String, String)> {
     d.iter()
-        .map(|(k, v)| (k, match v { Value::Str(s) => s, other => format!("{}", other) }))
+        .map(|(k, v)| (k, match v { Value::Str(s) => s.into_string(), other => format!("{}", other) }))
         .collect()
 }
 
 pub fn resp_to_value(r: &Resp) -> Value {
-    let h = SharedDict::from_pairs(r.headers.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone()))).collect());
+    let h = SharedDict::from_pairs(r.headers.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone().into()))).collect());
     Value::Dict(SharedDict::from_pairs(vec![
         ("status".to_string(), Value::Number(r.status as f64)),
         ("headers".to_string(), Value::Dict(h)),
-        ("body".to_string(), Value::Str(r.body.clone())),
+        ("body".to_string(), Value::Str(r.body.clone().into())),
     ]))
 }
 
@@ -625,7 +625,7 @@ pub fn builtin_http_request(args: &[Value]) -> Result<Value, VmError> {
     };
     let method = match d.get("method") {
         Some(Value::Str(m)) => m,
-        None | Some(Value::Null) => "GET".to_string(),
+        None | Some(Value::Null) => "GET".to_string().into(),
         _ => return Err(VmError::runtime_error("http_request: opts.method must be a string".to_string())),
     };
     if !method.bytes().all(|c| c.is_ascii_alphabetic()) || method.is_empty() {
@@ -637,7 +637,7 @@ pub fn builtin_http_request(args: &[Value]) -> Result<Value, VmError> {
     }
     spec.body = match d.get("body") {
         None | Some(Value::Null) => None,
-        Some(Value::Str(s)) => Some(s),
+        Some(Value::Str(s)) => Some(s.into_string()),
         Some(v @ (Value::Dict(_) | Value::Array(_))) => {
             if !spec.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
                 spec.headers.push(("Content-Type".to_string(), "application/json".to_string()));

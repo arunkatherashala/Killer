@@ -338,7 +338,7 @@ mod providers {
     fn openai_reply(content: &str) -> String {
         format!(
             r#"{{"id":"c","object":"chat.completion","model":"fake-model","choices":[{{"index":0,"message":{{"role":"assistant","content":{}}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}}}"#,
-            json_lang::stringify(&Value::Str(content.to_string()), 0).unwrap()
+            json_lang::stringify(&Value::Str(content.to_string().into()), 0).unwrap()
         )
     }
 
@@ -744,9 +744,9 @@ mod providers {
         use killer_native::llm_stream::{build_plan, stream_argv};
         use killer_native::value::SharedDict;
         let o = SharedDict::from_pairs(vec![
-            ("provider".to_string(), Value::Str("openai_compatible".to_string())),
-            ("base_url".to_string(), Value::Str("http://127.0.0.1:9/v1".to_string())),
-            ("key".to_string(), Value::Str("sk-ait-ARGV".to_string())),
+            ("provider".to_string(), Value::Str("openai_compatible".to_string().into())),
+            ("base_url".to_string(), Value::Str("http://127.0.0.1:9/v1".to_string().into())),
+            ("key".to_string(), Value::Str("sk-ait-ARGV".to_string().into())),
         ]);
         let plan = build_plan(&o, &[("user".to_string(), "hi".to_string())]).unwrap();
         let argv = stream_argv(&plan.spec).join(" ");
@@ -781,7 +781,7 @@ mod providers {
     fn drain(pairs: Vec<(&str, &str)>, prompt: &str) -> (Vec<String>, Option<String>) {
         use killer_native::llm_stream::{build_plan, StreamSource};
         use killer_native::value::SharedDict;
-        let o = SharedDict::from_pairs(pairs.into_iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string()))).collect());
+        let o = SharedDict::from_pairs(pairs.into_iter().map(|(k, v)| (k.to_string(), Value::Str(v.to_string().into()))).collect());
         let plan = build_plan(&o, &[("user".to_string(), prompt.to_string())]).expect("build_plan");
         let mut src = StreamSource::start(plan).expect("start stream (is curl installed?)");
         let mut chunks = Vec::new();
@@ -835,7 +835,7 @@ mod providers {
     #[test]
     fn tool_registry_register_list_call_and_refuse() {
         use killer_native::tool_calling::{builtin_tool_call, builtin_tool_list, builtin_tool_register, registry};
-        let s = |x: &str| Value::Str(x.to_string());
+        let s = |x: &str| Value::Str(x.to_string().into());
         let out = builtin_tool_register(&[s("ait_lookup"), s("Look a word up in the AIT glossary")]).unwrap();
         assert_eq!(text(&out), "Tool registered: 'ait_lookup'");
         let list = text(&builtin_tool_list(&[]).unwrap());
@@ -867,7 +867,7 @@ mod providers {
         use std::collections::HashMap;
         let mut rt = killer_native::ai::AIRuntime::new();
         let mut o = HashMap::new();
-        o.insert("provider".to_string(), Value::Str("ait-nope".to_string()));
+        o.insert("provider".to_string(), Value::Str("ait-nope".to_string().into()));
         let err = rt.ai_generate("ait runtime hello", o).unwrap_err();
         assert!(err.contains("Provider 'ait-nope' not found"), "{}", err);
         assert!(rt.ai_generate("", HashMap::new()).is_err());
@@ -963,7 +963,7 @@ println(llm_complete("ollama", "rag-fake", "", prompt))
                 // an argument holding JSON text with quotes and a `]`
                 r#"TOOL_CALL: {"name":"parse_json","args":["{\"capital\":\"Paris\",\"tags\":[\"a]\",\"b\"]}"]}"#
             };
-            let content = json_lang::stringify(&Value::Str(content.to_string()), 0).unwrap();
+            let content = json_lang::stringify(&Value::Str(content.to_string().into()), 0).unwrap();
             Reply::json(200, &format!(r#"{{"message":{{"role":"assistant","content":{}}},"done":true}}"#, content))
         });
         let src = r#"

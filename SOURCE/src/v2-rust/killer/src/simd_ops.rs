@@ -234,7 +234,7 @@ mod tests {
     fn test_numeric_indices() {
         let array = vec![
             Value::Number(1.0),
-            Value::Str("hello".to_string()),
+            Value::Str("hello".to_string().into()),
             Value::Number(2.0),
         ];
         let indices = SimdArrayOps::numeric_indices(&array);

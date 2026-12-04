@@ -217,7 +217,7 @@ pub fn builtin_pkg_init(args: &[Value]) -> Result<Value, VmError> {
     save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
     // Create packages/ directory
     let _ = std::fs::create_dir_all("packages");
-    Ok(Value::Str(format!("Created killer.toml for '{}' v{}", name, version)))
+    Ok(Value::Str(format!("Created killer.toml for '{}' v{}", name, version).into()))
 }
 
 // pkg_add(name, version_constraint)
@@ -232,11 +232,11 @@ pub fn builtin_pkg_add(args: &[Value]) -> Result<Value, VmError> {
     let mut m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
     // Check if already exists
     if m.deps.iter().any(|(n, _)| n == &name) {
-        return Ok(Value::Str(format!("'{}' already in dependencies", name)));
+        return Ok(Value::Str(format!("'{}' already in dependencies", name).into()));
     }
     m.deps.push((name.clone(), ver.clone()));
     save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
-    Ok(Value::Str(format!("Added {} = \"{}\"", name, ver)))
+    Ok(Value::Str(format!("Added {} = \"{}\"", name, ver).into()))
 }
 
 // pkg_remove(name)
@@ -251,10 +251,10 @@ pub fn builtin_pkg_remove(args: &[Value]) -> Result<Value, VmError> {
     let before = m.deps.len();
     m.deps.retain(|(n, _)| n != &name);
     if m.deps.len() == before {
-        return Ok(Value::Str(format!("'{}' not found in dependencies", name)));
+        return Ok(Value::Str(format!("'{}' not found in dependencies", name).into()));
     }
     save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
-    Ok(Value::Str(format!("Removed '{}'", name)))
+    Ok(Value::Str(format!("Removed '{}'", name).into()))
 }
 
 // pkg_list() → list all deps
@@ -271,7 +271,7 @@ pub fn builtin_pkg_list(args: &[Value]) -> Result<Value, VmError> {
             out.push_str(&format!("  {} = \"{}\"\n", name, ver));
         }
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 // pkg_resolve() → resolve dependency tree (local registry first, then bundled)
@@ -300,7 +300,7 @@ pub fn builtin_pkg_resolve(args: &[Value]) -> Result<Value, VmError> {
     for r in &resolved { out.push_str(r); out.push('\n'); }
     for e in &errors { out.push_str(e); out.push('\n'); }
     out.push_str(&format!("\n{} resolved, {} failed", resolved.len(), errors.len()));
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 // pkg_install() → install deps from local + bundled registry into packages/
@@ -345,7 +345,7 @@ pub fn builtin_pkg_install(args: &[Value]) -> Result<Value, VmError> {
     if !not_found.is_empty() {
         out.push_str(&format!("\nNot found: {}", not_found.join(", ")));
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 // pkg_info(name) → package info from local registry then bundled
@@ -362,16 +362,16 @@ pub fn builtin_pkg_info(args: &[Value]) -> Result<Value, VmError> {
                 "{} v{} [local registry]\n  {}\n  path: {}",
                 n, v, d,
                 local_registry_dir().join(&n).join(&v).display()
-            )));
+            ).into()));
         }
     }
     // Check bundled registry
     for (n, v, d) in builtin_registry() {
         if n == name {
-            return Ok(Value::Str(format!("{} v{} [bundled]\n  {}", n, v, d)));
+            return Ok(Value::Str(format!("{} v{} [bundled]\n  {}", n, v, d).into()));
         }
     }
-    Ok(Value::Str(format!("Package '{}' not found in local or bundled registry", name)))
+    Ok(Value::Str(format!("Package '{}' not found in local or bundled registry", name).into()))
 }
 
 // pkg_search(query) → search both local and bundled registries
@@ -392,11 +392,11 @@ pub fn builtin_pkg_search(args: &[Value]) -> Result<Value, VmError> {
         }
     }
     if results.is_empty() {
-        Ok(Value::Str(format!("No packages matching '{}'", query)))
+        Ok(Value::Str(format!("No packages matching '{}'", query).into()))
     } else {
         let mut out = format!("Found {} package(s):\n", results.len());
         for r in &results { out.push_str(r); out.push('\n'); }
-        Ok(Value::Str(out))
+        Ok(Value::Str(out.into()))
     }
 }
 
@@ -454,7 +454,7 @@ pub fn builtin_pkg_publish(args: &[Value]) -> Result<Value, VmError> {
         m.name, m.version,
         dest.display(),
         file_count
-    )))
+    ).into()))
 }
 
 // pkg_version() → current project version
@@ -462,7 +462,7 @@ pub fn builtin_pkg_version(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let _ = args;
     let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
-    Ok(Value::Str(format!("{} v{}", m.name, m.version)))
+    Ok(Value::Str(format!("{} v{}", m.name, m.version).into()))
 }
 
 
@@ -836,7 +836,7 @@ pub fn builtin_lsp_start(args: &[Value]) -> Result<Value, VmError> {
         }
     });
 
-    Ok(Value::Str(format!("Killer LSP server started on {}", addr)))
+    Ok(Value::Str(format!("Killer LSP server started on {}", addr).into()))
 }
 
 // lsp_stop() → placeholder (server runs in background thread)
@@ -853,7 +853,7 @@ pub fn builtin_lsp_analyze(args: &[Value]) -> Result<Value, VmError> {
     let code = val_str(&args[0]);
     let diags = analyze_code(&code);
     let items: Vec<Value> = diags.iter().map(|d| {
-        Value::Str(format!("L{}:{} [{}] {}", d.line, d.col, d.severity.label(), d.message))
+        Value::Str(format!("L{}:{} [{}] {}", d.line, d.col, d.severity.label(), d.message).into())
     }).collect();
     Ok(Value::from(items))
 }
@@ -869,7 +869,7 @@ pub fn builtin_lsp_complete(args: &[Value]) -> Result<Value, VmError> {
     } else { 0 };
     let items = get_completions(&code, line, col);
     let result: Vec<Value> = items.iter().map(|item| {
-        Value::Str(format!("[{}] {} — {}", item.kind, item.label, item.detail))
+        Value::Str(format!("[{}] {} — {}", item.kind, item.label, item.detail).into())
     }).collect();
     Ok(Value::from(result))
 }
@@ -881,7 +881,7 @@ pub fn builtin_lsp_hover(args: &[Value]) -> Result<Value, VmError> {
     }
     let word = val_str(&args[0]);
     match get_hover_info(&word) {
-        Some(info) => Ok(Value::Str(info)),
+        Some(info) => Ok(Value::Str(info.into())),
         None => Ok(Value::Null),
     }
 }
@@ -1016,7 +1016,7 @@ pub fn builtin_dap_start(args: &[Value]) -> Result<Value, VmError> {
     Ok(Value::Str(format!(
         "Debug session: {} ({} lines)\n⏸ Paused at line {}: {}\nUse dap_step() / dap_continue() / dap_vars()",
         file, line_count, first_line, src.trim()
-    )))
+    ).into()))
 }
 
 // dap_break(line) → set a source-line breakpoint
@@ -1032,7 +1032,7 @@ pub fn builtin_dap_break(args: &[Value]) -> Result<Value, VmError> {
     let s = guard.as_mut().ok_or_else(|| VmError::runtime_error("No debug session. Run dap_start(file) first."))?;
     s.breakpoints.insert(line);
     let src = s.lines.get(line.saturating_sub(1)).map(|l| l.trim()).unwrap_or("").to_string();
-    Ok(Value::Str(format!("Breakpoint set at line {}: {}", line, src)))
+    Ok(Value::Str(format!("Breakpoint set at line {}: {}", line, src).into()))
 }
 
 // dap_remove_break(line) → remove a breakpoint
@@ -1045,9 +1045,9 @@ pub fn builtin_dap_remove_break(args: &[Value]) -> Result<Value, VmError> {
     let s = guard.as_mut().ok_or_else(|| VmError::runtime_error("No debug session"))?;
     let removed = s.breakpoints.remove(&line);
     if removed {
-        Ok(Value::Str(format!("Breakpoint removed at line {}", line)))
+        Ok(Value::Str(format!("Breakpoint removed at line {}", line).into()))
     } else {
-        Ok(Value::Str(format!("No breakpoint at line {}", line)))
+        Ok(Value::Str(format!("No breakpoint at line {}", line).into()))
     }
 }
 
@@ -1073,7 +1073,7 @@ pub fn builtin_dap_step(args: &[Value]) -> Result<Value, VmError> {
     } else {
         vars_summary.join(", ")
     };
-    Ok(Value::Str(format!("⏸ L{}: {}\n  vars: {}", line, src, vars_str)))
+    Ok(Value::Str(format!("⏸ L{}: {}\n  vars: {}", line, src, vars_str).into()))
 }
 
 // dap_next() → step over (same granularity as step in this model)
@@ -1105,7 +1105,7 @@ pub fn builtin_dap_continue(args: &[Value]) -> Result<Value, VmError> {
                 "⏸ Breakpoint at line {}: {}\n  vars: {}",
                 line, src,
                 if vars.is_empty() { "(none)".to_string() } else { vars.join(", ") }
-            )));
+            ).into()));
         }
     }
 }
@@ -1122,7 +1122,7 @@ pub fn builtin_dap_vars(args: &[Value]) -> Result<Value, VmError> {
     for (name, val) in &s.current_vars {
         out.push_str(&format!("  {} = {}\n", name, val));
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 // dap_stack() → show current line + state (real call-stack requires VM hooks)
@@ -1134,7 +1134,7 @@ pub fn builtin_dap_stack(args: &[Value]) -> Result<Value, VmError> {
     Ok(Value::Str(format!(
         "Call Stack:\n  → <main> line {} | {:?}\n  Source: {}",
         s.current_line, s.state, src
-    )))
+    ).into()))
 }
 
 // dap_eval(expr) → look up a variable from the current scope snapshot
@@ -1147,18 +1147,18 @@ pub fn builtin_dap_eval(args: &[Value]) -> Result<Value, VmError> {
     let s = guard.as_ref().ok_or_else(|| VmError::runtime_error("No debug session"))?;
     match expr.as_str() {
         "$line"  => Ok(Value::Number(s.current_line as f64)),
-        "$file"  => Ok(Value::Str(s.file.clone())),
-        "$state" => Ok(Value::Str(format!("{:?}", s.state))),
+        "$file"  => Ok(Value::Str(s.file.clone().into())),
+        "$state" => Ok(Value::Str(format!("{:?}", s.state).into())),
         "$breaks" => {
             let mut bps: Vec<usize> = s.breakpoints.iter().cloned().collect();
             bps.sort_unstable();
-            Ok(Value::Str(bps.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")))
+            Ok(Value::Str((bps.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")).into()))
         }
         name => {
             if let Some((_, v)) = s.current_vars.iter().find(|(k, _)| k == name) {
-                Ok(Value::Str(v.clone()))
+                Ok(Value::Str(v.clone().into()))
             } else {
-                Ok(Value::Str(format!("'{}' not in current scope", name)))
+                Ok(Value::Str(format!("'{}' not in current scope", name).into()))
             }
         }
     }
@@ -1192,7 +1192,7 @@ pub fn builtin_dap_list_breaks(args: &[Value]) -> Result<Value, VmError> {
         let src = s.lines.get(b.saturating_sub(1)).map(|l| l.trim()).unwrap_or("");
         format!("  L{}: {}", b, src)
     }).collect();
-    Ok(Value::Str(format!("Breakpoints ({}):\n{}", bps.len(), out.join("\n"))))
+    Ok(Value::Str(format!("Breakpoints ({}):\n{}", bps.len(), out.join("\n")).into()))
 }
 
 
@@ -1463,7 +1463,7 @@ pub fn builtin_docs_generate(args: &[Value]) -> Result<Value, VmError> {
     scan_dir(&dir, &mut all_entries);
 
     if all_entries.is_empty() {
-        return Ok(Value::Str(format!("No .killer files found in '{}'", dir)));
+        return Ok(Value::Str(format!("No .killer files found in '{}'", dir).into()));
     }
 
     // Create output directory
@@ -1475,7 +1475,7 @@ pub fn builtin_docs_generate(args: &[Value]) -> Result<Value, VmError> {
     std::fs::write(&index_path, &html)
         .map_err(|e| VmError::runtime_error(format!("Failed to write docs: {}", e)))?;
 
-    Ok(Value::Str(format!("Generated docs: {} entries → {}/index.html", all_entries.len(), output)))
+    Ok(Value::Str(format!("Generated docs: {} entries → {}/index.html", all_entries.len(), output).into()))
 }
 
 // docs_serve(port?) → serve docs directory on HTTP
@@ -1525,7 +1525,7 @@ pub fn builtin_docs_serve(args: &[Value]) -> Result<Value, VmError> {
         }
     });
 
-    Ok(Value::Str(format!("Docs server running at http://{}\nServing from docs/ directory", addr)))
+    Ok(Value::Str(format!("Docs server running at http://{}\nServing from docs/ directory", addr).into()))
 }
 
 // docs_search(query) → search across generated docs
@@ -1559,14 +1559,14 @@ pub fn builtin_docs_search(args: &[Value]) -> Result<Value, VmError> {
     scan_for_search(".", &query, &mut results);
 
     if results.is_empty() {
-        Ok(Value::Str(format!("No results for '{}'", query)))
+        Ok(Value::Str(format!("No results for '{}'", query).into()))
     } else {
         let count = results.len();
         let truncated: Vec<&String> = results.iter().take(20).collect();
         let mut out = format!("Found {} result(s) for '{}':\n", count, query);
         for r in &truncated { out.push_str(r); out.push('\n'); }
         if count > 20 { out.push_str(&format!("  ... and {} more\n", count - 20)); }
-        Ok(Value::Str(out))
+        Ok(Value::Str(out.into()))
     }
 }
 
@@ -1634,7 +1634,7 @@ pub fn builtin_docs_export(args: &[Value]) -> Result<Value, VmError> {
             json.push_str("\n]");
             std::fs::write("docs/api.json", &json)
                 .map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-            Ok(Value::Str(format!("Exported {} entries → docs/api.json", entries.len())))
+            Ok(Value::Str(format!("Exported {} entries → docs/api.json", entries.len()).into()))
         }
         "md" | "markdown" => {
             let mut md = String::from("# Killer API Documentation\n\n");
@@ -1652,7 +1652,7 @@ pub fn builtin_docs_export(args: &[Value]) -> Result<Value, VmError> {
             }
             std::fs::write("docs/api.md", &md)
                 .map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-            Ok(Value::Str(format!("Exported {} entries → docs/api.md", entries.len())))
+            Ok(Value::Str(format!("Exported {} entries → docs/api.md", entries.len()).into()))
         }
         _ => Err(VmError::runtime_error("Supported formats: json, md")),
     }
@@ -1683,7 +1683,7 @@ pub fn builtin_docs_reference(args: &[Value]) -> Result<Value, VmError> {
         path,
         md.len(),
         md.lines().filter(|l| l.starts_with("## ")).count()
-    )))
+    ).into()))
 }
 
 fn build_language_reference() -> String {

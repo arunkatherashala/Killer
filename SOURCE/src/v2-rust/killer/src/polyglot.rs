@@ -1800,7 +1800,7 @@ pub fn polyglot_list_str() -> String {
 
 /// A JSON string literal.
 fn js(s: &str) -> String {
-    crate::json_lang::stringify(&Value::Str(s.to_string()), 0).unwrap_or_else(|_| "\"\"".to_string())
+    crate::json_lang::stringify(&Value::Str(s.to_string().into()), 0).unwrap_or_else(|_| "\"\"".to_string())
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -2035,7 +2035,7 @@ pub fn cmd_doctor(args: &[String]) -> i32 {
 
 fn str_arg(args: &[Value], i: usize, f: &str, what: &str) -> Result<String, VmError> {
     match args.get(i) {
-        Some(Value::Str(s)) => Ok(s.clone()),
+        Some(Value::Str(s)) => Ok(s.clone().into_string()),
         _ => Err(VmError::runtime_error(format!("{}: {} must be a string", f, what))),
     }
 }
@@ -2048,7 +2048,7 @@ pub fn builtin_polyglot_exec(args: &[Value]) -> Result<Value, VmError> {
     }
     let lang = str_arg(args, 0, "polyglot_exec", "lang")?;
     let code = str_arg(args, 1, "polyglot_exec", "code")?;
-    assisted(&lang, &code, None, false).map(Value::Str).map_err(VmError::runtime_error)
+    assisted(&lang, &code, None, false).map(Value::str).map_err(VmError::runtime_error)
 }
 
 /// `polyglot_run(lang, code)`: `{"stdout", "stderr", "code"}`; a non-zero exit is not an error.
@@ -2058,8 +2058,8 @@ pub fn builtin_polyglot_run(args: &[Value]) -> Result<Value, VmError> {
     let code = str_arg(args, 1, "polyglot_run", "code")?;
     let out = polyglot_run(&lang, &code, None).map_err(|e| VmError::runtime_error(e.to_string()))?;
     Ok(Value::Dict(crate::value::SharedDict::from_pairs(vec![
-        ("stdout".to_string(), Value::Str(out.stdout)),
-        ("stderr".to_string(), Value::Str(out.stderr.trim_end().to_string())),
+        ("stdout".to_string(), Value::Str(out.stdout.into())),
+        ("stderr".to_string(), Value::Str(out.stderr.trim_end().to_string().into())),
         ("code".to_string(), Value::Number(out.code as f64)),
     ])))
 }
@@ -2079,17 +2079,17 @@ pub fn builtin_polyglot_exec_args(args: &[Value]) -> Result<Value, VmError> {
         let json = crate::json_lang::stringify(v, 0).map_err(|e| VmError::runtime_error(format!("@{}({}): {}", lang, n, e)))?;
         let text = match v {
             Value::Str(s) => s.clone(),
-            _ => json.clone(),
+            _ => json.clone().into(),
         };
-        pairs.push(BlockArg { name: n.to_string(), json, text });
+        pairs.push(BlockArg { name: n.to_string(), json, text: text.into_string() });
     }
-    assisted(&lang, &code, Some(&pairs), false).map(Value::Str).map_err(VmError::runtime_error)
+    assisted(&lang, &code, Some(&pairs), false).map(Value::str).map_err(VmError::runtime_error)
 }
 
 /// `polyglot_list()`: the installed runtimes.
 pub fn builtin_polyglot_list(_args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_process_spawn()?;
-    Ok(Value::Str(polyglot_list_str()))
+    Ok(Value::Str(polyglot_list_str().into()))
 }
 
 /// `polyglot_check(lang)`: true when the language is allowed and its runtime is installed.
@@ -2116,7 +2116,7 @@ pub fn builtin_polyglot_stream(args: &[Value]) -> Result<Value, VmError> {
     }
     let lang = str_arg(args, 0, "polyglot_stream", "lang")?;
     let code = str_arg(args, 1, "polyglot_stream", "code")?;
-    assisted(&lang, &code, None, true).map(Value::Str).map_err(VmError::runtime_error)
+    assisted(&lang, &code, None, true).map(Value::str).map_err(VmError::runtime_error)
 }
 
 #[cfg(test)]

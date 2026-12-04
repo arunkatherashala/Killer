@@ -72,12 +72,12 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let mut chars = s.chars();
             Ok(Value::Str(match chars.next() {
                 Some(first) => first.to_uppercase().chain(chars.flat_map(|c| c.to_lowercase())).collect(),
-                None => String::new(),
+                None => String::new().into(),
             }))
         })(),
         "title" => (|| {
             let a = arity(name, args, 1, 1)?;
-            Ok(Value::Str(title_case(string(&a[0], name)?)))
+            Ok(Value::Str(title_case(string(&a[0], name)?).into()))
         })(),
         "swapcase" => (|| {
             let a = arity(name, args, 1, 1)?;
@@ -105,7 +105,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             };
             let len = s.chars().count();
             if width <= len {
-                return Ok(Value::Str(s.to_string()));
+                return Ok(Value::Str(s.to_string().into()));
             }
             // same split as CPython: the odd padding character goes on the left when width is odd
             let pad = width - len;
@@ -113,7 +113,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let mut out: String = std::iter::repeat(fill).take(left).collect();
             out.push_str(s);
             out.extend(std::iter::repeat(fill).take(pad - left));
-            Ok(Value::Str(out))
+            Ok(Value::Str(out.into()))
         })(),
         "zfill" => (|| {
             let a = arity(name, args, 2, 2)?;
@@ -121,12 +121,12 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let width = width_arg(&a[1], name)?;
             let len = s.chars().count();
             if width <= len {
-                return Ok(Value::Str(s.to_string()));
+                return Ok(Value::Str(s.to_string().into()));
             }
             let zeros: String = std::iter::repeat('0').take(width - len).collect();
             Ok(Value::Str(match s.chars().next() {
-                Some(sign @ ('+' | '-')) => format!("{}{}{}", sign, zeros, &s[1..]),
-                _ => format!("{}{}", zeros, s),
+                Some(sign @ ('+' | '-')) => format!("{}{}{}", sign, zeros, &s[1..]).into(),
+                _ => format!("{}{}", zeros, s).into(),
             }))
         })(),
         "isdigit" | "isalpha" | "isalnum" | "isspace" | "isupper" | "islower" => (|| {
@@ -212,7 +212,7 @@ pub fn call_as_method(recv: &Value, method: &str, args: &[Value]) -> Option<Resu
     if method == "split" && args.is_empty() {
         if let Value::Str(s) = recv {
             return Some(Ok(Value::from(
-                s.split_whitespace().map(|w| Value::Str(w.to_string())).collect::<Vec<_>>(),
+                s.split_whitespace().map(|w| Value::Str(w.to_string().into())).collect::<Vec<_>>(),
             )));
         }
     }

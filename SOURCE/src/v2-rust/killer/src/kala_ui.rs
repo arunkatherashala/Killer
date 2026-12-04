@@ -2525,7 +2525,7 @@ pub fn builtin_kala_serve(args: &[Value]) -> Result<Value, VmError> {
         }
     }
 
-    Ok(Value::Str(format!("Kala UI stopped (was on port {}).", port)))
+    Ok(Value::Str(format!("Kala UI stopped (was on port {}).", port).into()))
 }
 
 // ─── Open browser cross-platform ─────────────────────────────────────────────

@@ -4,6 +4,16 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Performance: strings
+- `Value::Str` holds a `KStr` (src/kstr.rs) instead of a `String`. Strings of up to 22 bytes are stored inline in the
+  24-byte handle (no heap allocation); longer ones live in an `Arc` together with their character count, so copying a
+  string value (variable load, push, list store, argument) no longer copies its bytes, `len(s)` is O(1) and `s[i]`,
+  `charAt`, `s[a:b]` on ASCII strings are O(1) / O(b - a). One-character results never allocate; string literals in the
+  bytecode are shared. `s = s + x` still appends in place (copy-on-write: a shared string is copied once). `Arc`, not
+  `Rc`: string values cross threads (spawn, channels, the HTTP worker pool). `SetKey::Str` uses `KStr` too. Behaviour is
+  unchanged (parity 166/166). Release build, median of 9 alternating runs (wall s, old -> new): str_index_long
+  1.60 -> 0.21, str_index 0.37 -> 0.24, str_index_unicode 0.37 -> 0.32; split_join, word_freq, dict_ops, json_bench,
+  sorted_key, nested_data, str_concat, fib(32), 5M loop within noise.
 ### Language
 - Compound assignment for every binary operator that has one: `**=`, `<<=`, `>>=`, `&=`, `|=`, `^=` join `+=`, `-=`,
   `*=`, `/=`, `%=`, on variables, index targets and fields (`x op= e` is `x = x op (e)`, an index call is evaluated

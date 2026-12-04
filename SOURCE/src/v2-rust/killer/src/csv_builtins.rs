@@ -123,7 +123,7 @@ pub fn parse_csv(args: &[Value]) -> Result<Value, VmError> {
     for rec in it {
         let mut pairs: Vec<(String, Value)> = Vec::with_capacity(headers.len());
         for (i, h) in headers.iter().enumerate() {
-            pairs.push((h.clone(), Value::Str(rec.get(i).cloned().unwrap_or_default())));
+            pairs.push((h.clone(), Value::Str(rec.get(i).cloned().unwrap_or_default().into())));
         }
         rows.push(Value::Dict(SharedDict::from_pairs(pairs)));
     }
@@ -142,7 +142,7 @@ pub fn csv_columns(args: &[Value]) -> Result<Value, VmError> {
     };
     let delim = delimiter_arg(args, "csv_columns")?;
     let recs = records(text, delim).map_err(|e| VmError::runtime_error(format!("csv_columns(): {}", e)))?;
-    Ok(Value::from(recs.into_iter().next().unwrap_or_default().into_iter().map(Value::Str).collect::<Vec<_>>()))
+    Ok(Value::from(recs.into_iter().next().unwrap_or_default().into_iter().map(Value::str).collect::<Vec<_>>()))
 }
 
 fn cell(v: &Value) -> String {
@@ -194,7 +194,7 @@ pub fn to_csv(args: &[Value]) -> Result<Value, VmError> {
                 out.push('\n');
             }
         }
-        return Ok(Value::Str(out));
+        return Ok(Value::Str(out.into()));
     }
     let mut headers: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -212,7 +212,7 @@ pub fn to_csv(args: &[Value]) -> Result<Value, VmError> {
         }
     }
     if headers.is_empty() {
-        return Ok(Value::Str(out));
+        return Ok(Value::Str(out.into()));
     }
     out.push_str(&headers.iter().map(|h| quote(h, delim)).collect::<Vec<_>>().join(&sep));
     out.push('\n');
@@ -223,7 +223,7 @@ pub fn to_csv(args: &[Value]) -> Result<Value, VmError> {
             out.push('\n');
         }
     }
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 #[cfg(test)]

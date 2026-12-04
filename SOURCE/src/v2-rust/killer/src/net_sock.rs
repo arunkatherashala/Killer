@@ -297,7 +297,7 @@ fn wrap_accepted(id: u64, raw: TcpStream, who: &str) -> Result<Conn, VmError> {
 fn opt_str(args: &[Value], i: usize, key: &str) -> Option<String> {
     match args.get(i) {
         Some(Value::Dict(d)) => match d.get(key) {
-            Some(Value::Str(s)) => Some(s),
+            Some(Value::Str(s)) => Some(s.into_string()),
             _ => None,
         },
         _ => None,
@@ -445,7 +445,7 @@ fn accept(listener: &TcpListener, ms: u64, who: &str) -> Result<Option<TcpStream
 }
 
 fn text(bytes: &[u8]) -> Value {
-    Value::Str(String::from_utf8_lossy(bytes).into_owned())
+    Value::Str(String::from_utf8_lossy(bytes).into_owned().into())
 }
 
 /// Read what is available (up to `max` bytes) into the connection's own buffer logic. `Ok(None)` is a timeout.
@@ -552,7 +552,7 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
         "tls_error" => {
             let id = handle(args, name)?;
             with_sock(id, name, |s| match s {
-                Sock::Tcp { stream, .. } | Sock::Ws { stream, .. } => Ok(Value::Str(stream.tls_errors())),
+                Sock::Tcp { stream, .. } | Sock::Ws { stream, .. } => Ok(Value::Str(stream.tls_errors().into())),
                 _ => err("tls_error(): not a TCP or WebSocket connection"),
             })
         }
@@ -609,7 +609,7 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                     }
                     Sock::Udp(u) => u.local_addr().map(|a| a.to_string()),
                 };
-                Ok(Value::Str(io(name, r)?))
+                Ok(Value::Str((io(name, r)?).into()))
             })
         }
         "sock_close" | "ws_close" => {
@@ -652,7 +652,7 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                         Ok((n, from)) => {
                             let mut d = HashMap::new();
                             d.insert("data".to_string(), text(&b[..n]));
-                            d.insert("from".to_string(), Value::Str(from.to_string()));
+                            d.insert("from".to_string(), Value::Str(from.to_string().into()));
                             Ok(Value::Dict(SharedDict::new(d)))
                         }
                         Err(e) if is_timeout(&e) => Ok(Value::Null),

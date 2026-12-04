@@ -183,13 +183,13 @@ pub fn count_tokens(text: &str) -> usize {
 
 fn chunk_text_of(v: &Value) -> Option<String> {
     match v {
-        Value::Str(s) => Some(s.clone()),
+        Value::Str(s) => Some(s.clone().into_string()),
         Value::Dict(d) => match d.get("text") {
-            Some(Value::Str(s)) => Some(s),
+            Some(Value::Str(s)) => Some(s.into_string()),
             // a vec_search hit: {id, score, meta: {text: ...}}
             _ => match d.get("meta") {
                 Some(Value::Dict(m)) => match m.get("text") {
-                    Some(Value::Str(s)) => Some(s),
+                    Some(Value::Str(s)) => Some(s.into_string()),
                     _ => None,
                 },
                 _ => None,
@@ -215,7 +215,7 @@ pub fn build_rag_prompt(question: &str, chunks: &[String]) -> String {
 }
 
 fn strings(chunks: Vec<String>) -> Value {
-    Value::Array(SharedArray::new(chunks.into_iter().map(Value::Str).collect()))
+    Value::Array(SharedArray::new(chunks.into_iter().map(Value::str).collect()))
 }
 
 pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
@@ -264,7 +264,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                         None => return err("build_rag_prompt(): chunks must be strings, {text: ...} dicts or vec_search hits with meta.text"),
                     }
                 }
-                Ok(Value::Str(build_rag_prompt(q, &chunks)))
+                Ok(Value::Str(build_rag_prompt(q, &chunks).into()))
             }
             _ => err("build_rag_prompt(question, chunks) expects a string and an array"),
         })(),

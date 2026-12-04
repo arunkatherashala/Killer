@@ -66,7 +66,7 @@ impl JsonModule {
             JsonValue::Null => Value::Null,
             JsonValue::Boolean(b) => Value::Bool(*b),
             JsonValue::Number(n) => Value::Number(*n),
-            JsonValue::String(s) => Value::Str(s.clone()),
+            JsonValue::String(s) => Value::Str(s.clone().into()),
             JsonValue::Array(arr) => {
                 Value::Array(arr.iter().map(Self::json_to_value).collect::<crate::value::SharedArray>())
             },

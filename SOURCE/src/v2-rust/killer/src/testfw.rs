@@ -270,7 +270,7 @@ pub fn run_source(source: &str, selected: &[TestCase]) -> Result<Vec<(String, bo
             for item in items.to_vec() {
                 if let Value::Dict(d) = item {
                     let s = |k: &str| match d.get(k) {
-                        Some(Value::Str(s)) => s,
+                        Some(Value::Str(s)) => s.into_string(),
                         _ => String::new(),
                     };
                     let ok = matches!(d.get("ok"), Some(Value::Bool(true)));

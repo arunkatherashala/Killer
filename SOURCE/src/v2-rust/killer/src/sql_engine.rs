@@ -83,7 +83,7 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                     Err(e) => return err(format!("sql_open(): cannot read {}: {}", path, e)),
                 };
-                Db { path: Some(path), tables }
+                Db { path: Some(path.into_string()), tables }
             };
             let id = NEXT.with(|n| {
                 let mut n = n.borrow_mut();
@@ -137,7 +137,7 @@ fn to_cell(v: &Value) -> Result<Cell, VmError> {
         Value::Bool(b) => Cell::Num(if *b { 1.0 } else { 0.0 }),
         Value::Number(n) => Cell::Num(*n),
         Value::Integer(i) => Cell::Num(*i as f64),
-        Value::Str(s) => Cell::Text(s.clone()),
+        Value::Str(s) => Cell::Text(s.clone().into_string()),
         other => return err(format!("sql: a {} cannot be stored (use numbers, strings and null)", other.type_name())),
     })
 }
@@ -146,7 +146,7 @@ fn from_cell(c: &Cell) -> Value {
     match c {
         Cell::Null => Value::Null,
         Cell::Num(n) => Value::Number(*n),
-        Cell::Text(s) => Value::Str(s.clone()),
+        Cell::Text(s) => Value::Str(s.clone().into()),
     }
 }
 

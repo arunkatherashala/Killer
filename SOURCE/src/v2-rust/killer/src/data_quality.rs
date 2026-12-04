@@ -832,7 +832,7 @@ mod tests {
 
     #[test]
     fn test_create_quality_variable() {
-        let val = Value::Str("test".to_string());
+        let val = Value::Str("test".to_string().into());
         let dq = DataQuality::new(val);
         // Check that initial quality is low (not all metrics known)
         assert!(dq.quality() > 0.0 && dq.quality() < 1.0);
@@ -841,7 +841,7 @@ mod tests {
 
     #[test]
     fn test_validate_email_valid() {
-        let val = Value::Str("alice@example.com".to_string());
+        let val = Value::Str("alice@example.com".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_email();
         
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn test_validate_email_invalid() {
-        let val = Value::Str("invalid-email".to_string());
+        let val = Value::Str("invalid-email".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_email();
         
@@ -863,7 +863,7 @@ mod tests {
 
     #[test]
     fn test_validate_phone_valid() {
-        let val = Value::Str("555-123-4567".to_string());
+        let val = Value::Str("555-123-4567".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_phone();
         
@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn test_validate_phone_invalid() {
-        let val = Value::Str("123".to_string());
+        let val = Value::Str("123".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_phone();
         
@@ -919,7 +919,7 @@ mod tests {
 
     #[test]
     fn test_quality_level_excellent() {
-        let val = Value::Str("test".to_string());
+        let val = Value::Str("test".to_string().into());
         let mut dq = DataQuality::new(val);
         
         // Set all metrics to 1.0
@@ -937,7 +937,7 @@ mod tests {
 
     #[test]
     fn test_guarantee() {
-        let val = Value::Str("sensitive".to_string());
+        let val = Value::Str("sensitive".to_string().into());
         let mut dq = DataQuality::new(val);
         
         dq.add_guarantee(Guarantee::Privacy);
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn test_audit_trail() {
-        let val = Value::Str("data".to_string());
+        let val = Value::Str("data".to_string().into());
         let mut dq = DataQuality::new(val);
         
         dq.audit("Created");
@@ -961,7 +961,7 @@ mod tests {
 
     #[test]
     fn test_quality_calculation() {
-        let val = Value::Str("test@test.com".to_string());
+        let val = Value::Str("test@test.com".to_string().into());
         let mut dq = DataQuality::new(val);
         
         // Validate email
@@ -973,7 +973,7 @@ mod tests {
 
     #[test]
     fn test_trim_metrics() {
-        let val = Value::Str("test@test.com".to_string());
+        let val = Value::Str("test@test.com".to_string().into());
         let mut dq = DataQuality::new(val);
         
         // Validate email
@@ -996,7 +996,7 @@ mod tests {
 
     #[test]
     fn test_trim_vs_six_metrics() {
-        let val = Value::Str("alice@example.com".to_string());
+        let val = Value::Str("alice@example.com".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_email();
         
@@ -1113,7 +1113,7 @@ mod tests {
     fn test_validate_array_all_numeric_mixed() {
         let arr = Value::from(vec![
             Value::Number(1.0),
-            Value::Str("two".to_string()),
+            Value::Str("two".to_string().into()),
             Value::Number(3.0),
         ]);
         let mut dq = DataQuality::new(arr);
@@ -1153,7 +1153,7 @@ mod tests {
     fn test_validate_array_no_nulls_valid() {
         let arr = Value::from(vec![
             Value::Number(1.0),
-            Value::Str("test".to_string()),
+            Value::Str("test".to_string().into()),
             Value::Bool(true),
         ]);
         let mut dq = DataQuality::new(arr);
@@ -1182,8 +1182,8 @@ mod tests {
     #[test]
     fn test_validate_dict_required_keys_valid() {
         let mut dict = HashMap::new();
-        dict.insert("name".to_string(), Value::Str("Alice".to_string()));
-        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string()));
+        dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
         dict.insert("age".to_string(), Value::Number(30.0));
         
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
@@ -1196,7 +1196,7 @@ mod tests {
     #[test]
     fn test_validate_dict_required_keys_missing() {
         let mut dict = HashMap::new();
-        dict.insert("name".to_string(), Value::Str("Alice".to_string()));
+        dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_required_keys(vec!["name".to_string(), "email".to_string()]);
@@ -1208,8 +1208,8 @@ mod tests {
     #[test]
     fn test_validate_dict_no_empty_values_valid() {
         let mut dict = HashMap::new();
-        dict.insert("name".to_string(), Value::Str("Alice".to_string()));
-        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string()));
+        dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_no_empty_values();
@@ -1221,8 +1221,8 @@ mod tests {
     #[test]
     fn test_validate_dict_no_empty_values_empty() {
         let mut dict = HashMap::new();
-        dict.insert("name".to_string(), Value::Str("Alice".to_string()));
-        dict.insert("email".to_string(), Value::Str("".to_string()));
+        dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        dict.insert("email".to_string(), Value::Str("".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_no_empty_values();
@@ -1233,8 +1233,8 @@ mod tests {
     #[test]
     fn test_validate_dict_max_size_valid() {
         let mut dict = HashMap::new();
-        dict.insert("name".to_string(), Value::Str("Alice".to_string()));
-        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string()));
+        dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_max_size(5);
@@ -1246,8 +1246,8 @@ mod tests {
     #[test]
     fn test_validate_dict_max_size_exceeded() {
         let mut dict = HashMap::new();
-        dict.insert("name".to_string(), Value::Str("Alice".to_string()));
-        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string()));
+        dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
         dict.insert("age".to_string(), Value::Number(30.0));
         
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
@@ -1267,8 +1267,8 @@ mod tests {
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(123.0));
-        obj.fields.insert("name".to_string(), Value::Str("Alice".to_string()));
-        obj.fields.insert("email".to_string(), Value::Str("alice@test.com".to_string()));
+        obj.fields.insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        obj.fields.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_required_fields(vec!["id".to_string(), "name".to_string()]);
@@ -1302,8 +1302,8 @@ mod tests {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
-        obj.fields.insert("name".to_string(), Value::Str("Bob".to_string()));
-        obj.fields.insert("email".to_string(), Value::Str("bob@test.com".to_string()));
+        obj.fields.insert("name".to_string(), Value::Str("Bob".to_string().into()));
+        obj.fields.insert("email".to_string(), Value::Str("bob@test.com".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_all_fields_not_null();
@@ -1320,7 +1320,7 @@ mod tests {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
-        obj.fields.insert("name".to_string(), Value::Str("Alice".to_string()));
+        obj.fields.insert("name".to_string(), Value::Str("Alice".to_string().into()));
         obj.fields.insert("email".to_string(), Value::Null);
         
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
@@ -1339,7 +1339,7 @@ mod tests {
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(789.0));
-        obj.fields.insert("name".to_string(), Value::Str("Charlie".to_string()));
+        obj.fields.insert("name".to_string(), Value::Str("Charlie".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_max_fields(5);
@@ -1357,8 +1357,8 @@ mod tests {
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(101.0));
-        obj.fields.insert("name".to_string(), Value::Str("David".to_string()));
-        obj.fields.insert("email".to_string(), Value::Str("david@test.com".to_string()));
+        obj.fields.insert("name".to_string(), Value::Str("David".to_string().into()));
+        obj.fields.insert("email".to_string(), Value::Str("david@test.com".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_max_fields(2);
@@ -1375,8 +1375,8 @@ mod tests {
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(202.0));
-        obj.fields.insert("name".to_string(), Value::Str("Eve".to_string()));
-        obj.fields.insert("email".to_string(), Value::Str("eve@test.com".to_string()));
+        obj.fields.insert("name".to_string(), Value::Str("Eve".to_string().into()));
+        obj.fields.insert("email".to_string(), Value::Str("eve@test.com".to_string().into()));
         
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_min_fields(2);

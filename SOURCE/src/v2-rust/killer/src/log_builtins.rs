@@ -82,7 +82,7 @@ pub fn timestamp(now: SystemTime) -> String {
 
 fn display(v: &Value) -> String {
     match v {
-        Value::Str(s) => s.clone(),
+        Value::Str(s) => s.clone().into_string(),
         other => format!("{}", other),
     }
 }
@@ -100,9 +100,9 @@ fn text_value(s: &str) -> String {
 pub fn format_line(ts: &str, level: i8, msg: &str, fields: &[(String, Value)], json: bool) -> String {
     if json {
         let mut pairs: Vec<(String, Value)> = vec![
-            ("ts".to_string(), Value::Str(ts.to_string())),
-            ("level".to_string(), Value::Str(level_name(level).to_string())),
-            ("msg".to_string(), Value::Str(msg.to_string())),
+            ("ts".to_string(), Value::Str(ts.to_string().into())),
+            ("level".to_string(), Value::Str(level_name(level).to_string().into())),
+            ("msg".to_string(), Value::Str(msg.to_string().into())),
         ];
         for (k, v) in fields {
             let key = if matches!(k.as_str(), "ts" | "level" | "msg") { format!("{}_", k) } else { k.clone() };
@@ -212,7 +212,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 for (k, v) in parse_env(&text) {
                     if std::env::var_os(&k).is_none() && !v.contains('\0') {
                         std::env::set_var(&k, &v);
-                        set.push(Value::Str(k));
+                        set.push(Value::Str(k.into()));
                     }
                 }
                 Ok(Value::Array(SharedArray::new(set)))
@@ -246,13 +246,13 @@ mod tests {
 
     #[test]
     fn text_and_json_formats() {
-        let fields = vec![("user".to_string(), Value::Str("a b".to_string())), ("n".to_string(), Value::Number(3.0))];
+        let fields = vec![("user".to_string(), Value::Str("a b".to_string().into())), ("n".to_string(), Value::Number(3.0))];
         let t = format_line("T", INFO, "hello", &fields, false);
         assert_eq!(t, "T INFO  hello user=\"a b\" n=3");
         let j = format_line("T", WARN, "hi \"x\"", &fields, true);
         assert_eq!(j, "{\"ts\":\"T\",\"level\":\"warn\",\"msg\":\"hi \\\"x\\\"\",\"user\":\"a b\",\"n\":3}");
         // reserved keys cannot overwrite the envelope
-        let j = format_line("T", INFO, "m", &[("level".to_string(), Value::Str("x".to_string()))], true);
+        let j = format_line("T", INFO, "m", &[("level".to_string(), Value::Str("x".to_string().into()))], true);
         assert!(j.contains("\"level\":\"info\"") && j.contains("\"level_\":\"x\""));
         // multi-line messages stay on one line
         assert!(!format_line("T", INFO, "a\nb", &[], false).contains('\n'));

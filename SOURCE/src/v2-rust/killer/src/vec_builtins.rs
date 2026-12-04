@@ -53,7 +53,7 @@ fn register(store: Store) -> Value {
     let dim = store.dim;
     REGISTRY.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(id, store);
     Value::Dict(SharedDict::from_pairs(vec![
-        ("type".to_string(), Value::Str("vec_store".to_string())),
+        ("type".to_string(), Value::Str("vec_store".to_string().into())),
         ("id".to_string(), Value::Number(id as f64)),
         ("dim".to_string(), Value::Number(dim as f64)),
     ]))
@@ -99,7 +99,7 @@ fn to_array(v: &[f32]) -> Value {
 
 fn id_string(v: &Value, who: &str) -> Result<String, VmError> {
     match v {
-        Value::Str(s) => Ok(s.clone()),
+        Value::Str(s) => Ok(s.clone().into_string()),
         Value::Number(n) if n.fract() == 0.0 => Ok(format!("{}", *n as i64)),
         Value::Integer(i) => Ok(i.to_string()),
         other => err(format!("{}(): id must be a string or whole number, got {}", who, other.type_name())),
@@ -315,7 +315,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 hits.into_iter()
                     .map(|(score, id, meta)| {
                         Value::Dict(SharedDict::from_pairs(vec![
-                            ("id".to_string(), Value::Str(id)),
+                            ("id".to_string(), Value::Str(id.into())),
                             ("score".to_string(), Value::Number(score as f64)),
                             ("meta".to_string(), meta_to_value(&meta)),
                         ]))
@@ -330,7 +330,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 with_store(sid, |s| {
                     Ok(match s.index.get(&id) {
                         Some(&i) => Value::Dict(SharedDict::from_pairs(vec![
-                            ("id".to_string(), Value::Str(id.clone())),
+                            ("id".to_string(), Value::Str(id.clone().into())),
                             ("vector".to_string(), to_array(&s.entries[i].vec)),
                             ("meta".to_string(), meta_to_value(&s.entries[i].meta)),
                         ])),
@@ -435,7 +435,7 @@ mod tests {
         Value::Array(SharedArray::new(v.iter().map(|x| Value::Number(*x)).collect()))
     }
     fn s(x: &str) -> Value {
-        Value::Str(x.to_string())
+        Value::Str(x.to_string().into())
     }
     fn n(x: f64) -> Value {
         Value::Number(x)

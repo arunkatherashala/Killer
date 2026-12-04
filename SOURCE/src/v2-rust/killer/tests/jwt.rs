@@ -8,7 +8,7 @@ use killer_native::security::{CapabilityScopeGuard, CapabilitySet};
 use killer_native::value::{SharedDict, Value};
 
 fn s(x: &str) -> Value {
-    Value::Str(x.to_string())
+    Value::Str(x.to_string().into())
 }
 
 fn n(x: f64) -> Value {

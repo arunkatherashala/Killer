@@ -3265,7 +3265,7 @@ fn build_prompt(operation: &str, lang: &str, code: &str, extra: &str) -> String 
 
 fn get_str_arg(args: &[Value], idx: usize, name: &str) -> Result<String, VmError> {
     match args.get(idx) {
-        Some(Value::Str(s)) => Ok(s.clone()),
+        Some(Value::Str(s)) => Ok(s.clone().into_string()),
         Some(_) => Err(VmError::runtime_error(format!("{} must be a String", name))),
         None    => Err(VmError::runtime_error(format!("Missing argument: {}", name))),
     }
@@ -3278,7 +3278,7 @@ pub fn builtin_khlm_debug(args: &[Value]) -> Result<Value, VmError> {
     let lang = get_str_arg(args, 1, "lang").unwrap_or_else(|_| "unknown".into());
     let error_ctx = get_str_arg(args, 2, "error").unwrap_or_default();
     let (answer, _, _) = khlm_polyglot_ask("debug", &lang, &code, &error_ctx);
-    Ok(Value::Str(answer))
+    Ok(Value::Str(answer.into()))
 }
 
 /// khlm_suggest(code, lang) - performance/readability improvement hints.
@@ -3287,7 +3287,7 @@ pub fn builtin_khlm_suggest(args: &[Value]) -> Result<Value, VmError> {
     let code = get_str_arg(args, 0, "code")?;
     let lang = get_str_arg(args, 1, "lang").unwrap_or_else(|_| "unknown".into());
     let (answer, _, _) = khlm_polyglot_ask("suggest", &lang, &code, "");
-    Ok(Value::Str(answer))
+    Ok(Value::Str(answer.into()))
 }
 
 /// khlm_explain(code, lang) - explain what code does.
@@ -3296,7 +3296,7 @@ pub fn builtin_khlm_explain(args: &[Value]) -> Result<Value, VmError> {
     let code = get_str_arg(args, 0, "code")?;
     let lang = get_str_arg(args, 1, "lang").unwrap_or_else(|_| "unknown".into());
     let (answer, _, _) = khlm_polyglot_ask("explain", &lang, &code, "");
-    Ok(Value::Str(answer))
+    Ok(Value::Str(answer.into()))
 }
 
 /// khlm_fix(code, error, lang) - return corrected code given an error message.
@@ -3306,7 +3306,7 @@ pub fn builtin_khlm_fix(args: &[Value]) -> Result<Value, VmError> {
     let error = get_str_arg(args, 1, "error")?;
     let lang  = get_str_arg(args, 2, "lang").unwrap_or_else(|_| "unknown".into());
     let (answer, _, _) = khlm_polyglot_ask("fix", &lang, &code, &error);
-    Ok(Value::Str(answer))
+    Ok(Value::Str(answer.into()))
 }
 
 /// khlm_translate(code, from_lang, to_lang) - translate between languages.
@@ -3316,7 +3316,7 @@ pub fn builtin_khlm_translate(args: &[Value]) -> Result<Value, VmError> {
     let from_lang = get_str_arg(args, 1, "from_lang")?;
     let to_lang   = get_str_arg(args, 2, "to_lang")?;
     let (answer, _, _) = khlm_polyglot_ask("translate", &from_lang, &code, &to_lang);
-    Ok(Value::Str(answer))
+    Ok(Value::Str(answer.into()))
 }
 
 /// khlm_status() - show which AI tiers are configured and available.
@@ -3368,7 +3368,7 @@ pub fn builtin_khlm_status(_args: &[Value]) -> Result<Value, VmError> {
         llm_status, rlm_status,
         cache_size,
     );
-    Ok(Value::Str(out))
+    Ok(Value::Str(out.into()))
 }
 
 /// khlm_set_llm(provider, api_key, model) - configure LLM for Tier 2.
@@ -3394,7 +3394,7 @@ pub fn builtin_khlm_set_llm(args: &[Value]) -> Result<Value, VmError> {
     cfg.llm_model    = model.clone();
     Ok(Value::Str(format!(
         "KhLM Tier 2 LLM configured: {} / {}", provider, model
-    )))
+    ).into()))
 }
 
 /// khlm_set_rlm(model_path) - configure local RLM model for Tier 3.
@@ -3403,7 +3403,7 @@ pub fn builtin_khlm_set_rlm(args: &[Value]) -> Result<Value, VmError> {
     let path = get_str_arg(args, 0, "model_path")?;
     let mut cfg = config().lock().unwrap_or_else(|e| e.into_inner());
     cfg.rlm_model = path.clone();
-    Ok(Value::Str(format!("KhLM Tier 3 RLM configured: {}", path)))
+    Ok(Value::Str(format!("KhLM Tier 3 RLM configured: {}", path).into()))
 }
 
 /// Clear Polyglot code-op cache plus global LLM/prefetch cache (see `llm::khlm_inference_cache_clear`).
@@ -3424,7 +3424,7 @@ pub fn builtin_khlm_cache_clear(_args: &[Value]) -> Result<Value, VmError> {
     let (poly_n, llm_n) = clear_all_khlm_caches();
     Ok(Value::Str(format!(
         "Caches cleared: KhLM-Polyglot={poly_n} entries, inference/LLM={llm_n} entries."
-    )))
+    ).into()))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3466,13 +3466,13 @@ pub fn builtin_khlm_write(args: &[Value]) -> Result<Value, VmError> {
                 style, topic_for_prompt, style
             );
             if let Some(out) = llm_call(&prompt, &cfg_clone) {
-                return Ok(Value::Str(out));
+                return Ok(Value::Str(out.into()));
             }
         }
     }
 
     // Offline native prose engine
-    Ok(Value::Str(native_prose(&topic, &style)))
+    Ok(Value::Str(native_prose(&topic, &style).into()))
 }
 
 // ── Offline Prose Engine ─────────────────────────────────────────────────────

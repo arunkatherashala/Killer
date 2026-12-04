@@ -405,7 +405,7 @@ fn arr(items: Vec<Value>) -> Value {
     Value::from(items)
 }
 fn s(text: &str) -> Value {
-    Value::Str(text.to_string())
+    Value::Str(text.to_string().into())
 }
 fn n(x: i64) -> Value {
     Value::Number(x as f64)
@@ -425,7 +425,7 @@ fn path(v: &Value, keys: &[&str]) -> Value {
 }
 fn as_str(v: &Value) -> Option<String> {
     match v {
-        Value::Str(t) => Some(t.clone()),
+        Value::Str(t) => Some(t.clone().into_string()),
         _ => None,
     }
 }

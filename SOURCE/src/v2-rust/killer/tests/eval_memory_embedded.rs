@@ -13,7 +13,7 @@ use killer_native::value::{SharedDict, Value};
 use std::collections::HashMap;
 
 fn ev(name: &str, code: &str, mb: Option<i64>) -> Result<Value, String> {
-    let mut args = vec![Value::Str(code.to_string()), Value::Null];
+    let mut args = vec![Value::Str(code.to_string().into()), Value::Null];
     if let Some(mb) = mb {
         args.push(Value::Dict(SharedDict::new(HashMap::from([("max_memory_mb".to_string(), Value::Integer(mb))]))));
     }

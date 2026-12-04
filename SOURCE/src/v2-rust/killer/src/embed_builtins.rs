@@ -77,7 +77,7 @@ fn vec_value(v: &[f64]) -> Value {
 
 fn opt_str(d: &SharedDict, k: &str) -> Option<String> {
     match d.get(k) {
-        Some(Value::Str(s)) if !s.is_empty() => Some(s),
+        Some(Value::Str(s)) if !s.is_empty() => Some(s.into_string()),
         _ => None,
     }
 }
@@ -91,7 +91,7 @@ fn opt_num(d: &SharedDict, k: &str) -> Option<f64> {
 }
 
 fn json_str(s: &str) -> String {
-    crate::json_lang::stringify(&Value::Str(s.to_string()), 0).unwrap_or_else(|_| "\"\"".to_string())
+    crate::json_lang::stringify(&Value::Str(s.to_string().into()), 0).unwrap_or_else(|_| "\"\"".to_string())
 }
 
 /// Resolve the API key from `key`, else the env var named by `key_env`, else the default env var.
@@ -141,10 +141,10 @@ pub fn parse_openai_embeddings(body: &str, expected: usize) -> Result<Vec<Vec<f6
         let msg = match &e {
             Value::Dict(ed) => match ed.get("message") {
                 Some(Value::Str(m)) => m,
-                _ => "unknown error".to_string(),
+                _ => "unknown error".to_string().into(),
             },
             Value::Str(s) => s.clone(),
-            _ => "unknown error".to_string(),
+            _ => "unknown error".to_string().into(),
         };
         return Err(format!("provider error: {}", msg));
     }
@@ -257,7 +257,7 @@ pub fn llm_embed_opts(args: &[Value]) -> Option<Result<Value, VmError>> {
     match args {
         [Value::Dict(opts), Value::Str(text)] => Some((|| {
             crate::security::require_llm()?;
-            let mut rows = embed_many(opts, std::slice::from_ref(text)).map_err(|e| VmError::runtime_error(format!("llm_embed: {}", e)))?;
+            let mut rows = embed_many(opts, std::slice::from_ref(&text.to_string())).map_err(|e| VmError::runtime_error(format!("llm_embed: {}", e)))?;
             Ok(vec_value(&rows.remove(0)))
         })()),
         _ => None,
@@ -280,7 +280,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 let mut list = Vec::new();
                 for t in texts.clone_elements() {
                     match t {
-                        Value::Str(s) => list.push(s),
+                        Value::Str(s) => list.push(s.into_string()),
                         other => return err(format!("llm_embed_batch(): texts must be strings, got {}", other.type_name())),
                     }
                 }
@@ -336,12 +336,12 @@ mod tests {
 
     #[test]
     fn key_resolution_prefers_explicit_key_then_named_env_var() {
-        let d = SharedDict::from_pairs(vec![("key".to_string(), Value::Str("direct".to_string()))]);
+        let d = SharedDict::from_pairs(vec![("key".to_string(), Value::Str("direct".to_string().into()))]);
         assert_eq!(resolve_key(&d, Some("KILLER_TEST_NOPE")).unwrap().as_deref(), Some("direct"));
         std::env::set_var("KILLER_EMBED_TEST_KEY", "from-env");
-        let d = SharedDict::from_pairs(vec![("key_env".to_string(), Value::Str("KILLER_EMBED_TEST_KEY".to_string()))]);
+        let d = SharedDict::from_pairs(vec![("key_env".to_string(), Value::Str("KILLER_EMBED_TEST_KEY".to_string().into()))]);
         assert_eq!(resolve_key(&d, None).unwrap().as_deref(), Some("from-env"));
-        let d = SharedDict::from_pairs(vec![("key_env".to_string(), Value::Str("KILLER_EMBED_UNSET_VAR".to_string()))]);
+        let d = SharedDict::from_pairs(vec![("key_env".to_string(), Value::Str("KILLER_EMBED_UNSET_VAR".to_string().into()))]);
         let e = resolve_key(&d, None).unwrap_err();
         assert!(e.contains("KILLER_EMBED_UNSET_VAR") && !e.contains("from-env"));
     }

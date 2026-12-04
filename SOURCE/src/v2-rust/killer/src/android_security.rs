@@ -224,7 +224,7 @@ pub fn builtin_secure_encrypt(args: &[Value]) -> Result<Value, VmError> {
         _ => return Err(VmError::runtime_error("secure_encrypt: password must be string")),
     };
 
-    Ok(Value::Str(base64_encode(&encrypt_bytes(&data, password.as_bytes(), ENCRYPT_ITERATIONS)?)))
+    Ok(Value::Str(base64_encode(&encrypt_bytes(&data, password.as_bytes(), ENCRYPT_ITERATIONS)?).into()))
 }
 
 /// Seal `data` as format 3 with the given PBKDF2 round count.
@@ -323,7 +323,7 @@ pub fn builtin_secure_decrypt(args: &[Value]) -> Result<Value, VmError> {
     let text = String::from_utf8(plaintext)
         .map_err(|e| VmError::runtime_error(format!("secure_decrypt: invalid UTF-8: {}", e)))?;
 
-    Ok(Value::Str(text))
+    Ok(Value::Str(text.into()))
 }
 
 /// secure_hash(data) → SHA-256 hex string
@@ -336,7 +336,7 @@ pub fn builtin_secure_hash(args: &[Value]) -> Result<Value, VmError> {
         _ => format!("{}", args[0]).into_bytes(),
     };
     let hash = sha256(&data);
-    Ok(Value::Str(hex_encode(&hash)))
+    Ok(Value::Str(hex_encode(&hash).into()))
 }
 
 /// secure_hash_file(path) → SHA-256 hex string of file contents
@@ -352,7 +352,7 @@ pub fn builtin_secure_hash_file(args: &[Value]) -> Result<Value, VmError> {
     let data = std::fs::read(&path)
         .map_err(|e| VmError::runtime_error(format!("secure_hash_file: {}: {}", path, e)))?;
     let hash = sha256(&data);
-    Ok(Value::Str(hex_encode(&hash)))
+    Ok(Value::Str(hex_encode(&hash).into()))
 }
 
 /// secure_random_bytes(count) → base64 string of random bytes
@@ -363,7 +363,7 @@ pub fn builtin_secure_random_bytes(args: &[Value]) -> Result<Value, VmError> {
     };
     let mut buf = vec![0u8; count];
     secure_random(&mut buf)?;
-    Ok(Value::Str(base64_encode(&buf)))
+    Ok(Value::Str(base64_encode(&buf).into()))
 }
 
 /// secure_pin_set(pin) → bool
@@ -373,7 +373,7 @@ pub fn builtin_secure_pin_set(args: &[Value]) -> Result<Value, VmError> {
     }
     let pin = match &args[0] {
         Value::Str(s) => s.clone(),
-        Value::Number(n) => format!("{}", *n as i64),
+        Value::Number(n) => format!("{}", *n as i64).into(),
         _ => return Err(VmError::runtime_error("secure_pin_set: PIN must be string or number")),
     };
     if pin.len() < 4 {
@@ -400,7 +400,7 @@ pub fn builtin_secure_pin_verify(args: &[Value]) -> Result<Value, VmError> {
     }
     let pin = match &args[0] {
         Value::Str(s) => s.clone(),
-        Value::Number(n) => format!("{}", *n as i64),
+        Value::Number(n) => format!("{}", *n as i64).into(),
         _ => return Err(VmError::runtime_error("PIN must be string or number")),
     };
 
@@ -496,7 +496,7 @@ pub fn builtin_secure_check_integrity(args: &[Value]) -> Result<Value, VmError> 
         dict.insert("debuggable".into(), Value::Bool(true)); // Desktop = debug mode
         dict.insert("tampered".into(), Value::Bool(false));
         dict.insert("secure".into(), Value::Bool(true));
-        dict.insert("platform".into(), Value::Str("desktop".to_string()));
+        dict.insert("platform".into(), Value::Str("desktop".to_string().into()));
     }
 
     Ok(Value::Dict(crate::value::SharedDict::new(dict)))
@@ -537,9 +537,9 @@ pub fn builtin_evidence_hash(args: &[Value]) -> Result<Value, VmError> {
     state.evidence_chain.push(chain_hash.clone());
 
     let mut dict = HashMap::new();
-    dict.insert("sha256".into(), Value::Str(data_hash_hex));
+    dict.insert("sha256".into(), Value::Str(data_hash_hex.into()));
     dict.insert("timestamp".into(), Value::Number(timestamp as f64));
-    dict.insert("chain_hash".into(), Value::Str(chain_hash));
+    dict.insert("chain_hash".into(), Value::Str(chain_hash.into()));
     dict.insert("chain_position".into(), Value::Number(position as f64));
 
     Ok(Value::Dict(crate::value::SharedDict::new(dict)))
@@ -586,12 +586,12 @@ mod tests {
     use super::*;
 
     fn s(v: &str) -> Value {
-        Value::Str(v.to_string())
+        Value::Str(v.to_string().into())
     }
 
     fn text(v: Result<Value, VmError>) -> String {
         match v {
-            Ok(Value::Str(t)) => t,
+            Ok(Value::Str(t)) => t.into_string(),
             other => panic!("expected a string, got {:?}", other.map(|v| v.to_string())),
         }
     }

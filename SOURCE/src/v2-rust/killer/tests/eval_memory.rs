@@ -8,7 +8,7 @@ use killer_native::value::{SharedDict, Value};
 use std::collections::HashMap;
 
 fn s(x: &str) -> Value {
-    Value::Str(x.to_string())
+    Value::Str(x.to_string().into())
 }
 
 fn opts(mb: i64) -> Value {

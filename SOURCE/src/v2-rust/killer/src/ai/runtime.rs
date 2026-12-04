@@ -375,7 +375,7 @@ impl AIRuntime {
                 Value::Str(s) => Some(s.clone()),
                 _ => None,
             })
-            .unwrap_or_else(|| self.config.default_model.clone());
+            .unwrap_or_else(|| self.config.default_model.clone().into());
 
         let max_tokens = options
             .get("max_tokens")
@@ -400,7 +400,7 @@ impl AIRuntime {
                 Value::Str(s) => Some(s.clone()),
                 _ => None,
             })
-            .unwrap_or_else(|| self.config.default_provider.clone());
+            .unwrap_or_else(|| self.config.default_provider.clone().into());
 
         // Check cache first. The key is everything that shapes the reply: the whole prompt (not its
         // length: two prompts of equal length got each other's answers), provider, model and sampling.
@@ -769,8 +769,8 @@ mod tests {
 
     fn gen_opts(provider: &str) -> HashMap<String, Value> {
         let mut o = HashMap::new();
-        o.insert("provider".to_string(), Value::Str(provider.to_string()));
-        o.insert("model".to_string(), Value::Str("m".to_string()));
+        o.insert("provider".to_string(), Value::Str(provider.to_string().into()));
+        o.insert("model".to_string(), Value::Str("m".to_string().into()));
         o
     }
 
@@ -786,7 +786,7 @@ mod tests {
         assert!(other.is_err(), "{:?}", other);
         // another model or provider does not share the entry either
         let mut o = gen_opts("nosuch");
-        o.insert("model".to_string(), Value::Str("m2".to_string()));
+        o.insert("model".to_string(), Value::Str("m2".to_string().into()));
         assert!(rt.ai_generate("ping", o).is_err());
         assert_ne!(gen_cache_key("a", "m", 0.7, 256, "ab"), gen_cache_key("a", "m", 0.7, 256, "cd"));
         assert_ne!(gen_cache_key("a", "m", 0.2, 256, "ab"), gen_cache_key("a", "m", 0.7, 256, "ab"));

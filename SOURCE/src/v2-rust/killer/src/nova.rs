@@ -721,11 +721,11 @@ fn decode_col(type_byte: u8, algo: u8, data: &[u8], pos: usize, nrows: usize) ->
         }
         (T_STR, A_RLE) => {
             let (strs, p) = decode_rle_str(data, pos, nrows);
-            (strs.into_iter().map(Value::Str).collect(), p)
+            (strs.into_iter().map(Value::str).collect(), p)
         }
         (T_STR, A_DICT) => {
             let (strs, p) = decode_dict(data, pos, nrows);
-            (strs.into_iter().map(Value::Str).collect(), p)
+            (strs.into_iter().map(Value::str).collect(), p)
         }
         _ => (vec![Value::Null; nrows], pos)
     }
@@ -918,7 +918,7 @@ pub fn nova_info(args: &[Value]) -> Result<Value, VmError> {
         pcomp   = h.payload_len,
         pratio  = ratio_payload,
         first5  = first5,
-    )))
+    ).into()))
 }
 
 /// nova_read_col(path, col_name) → Array
@@ -1154,9 +1154,9 @@ pub fn nova_stream_open(args: &[Value]) -> Result<Value, VmError> {
     map.insert("nrows".to_string(),    Value::Number(h.nrows as f64));
     map.insert(
         "columns".to_string(),
-        Value::from(col_names.iter().map(|n| Value::Str(n.clone())).collect::<Vec<_>>()),
+        Value::from(col_names.iter().map(|n| Value::Str(n.clone().into())).collect::<Vec<_>>()),
     );
-    map.insert("_meta".to_string(),    Value::Str(meta_str));
+    map.insert("_meta".to_string(),    Value::Str(meta_str.into()));
 
     Ok(Value::Dict(crate::value::SharedDict::new(map)))
 }
@@ -1302,7 +1302,7 @@ pub fn nova_stream_cols(args: &[Value]) -> Result<Value, VmError> {
         Value::Array(arr) => arr
             .iter_cloned()
             .filter_map(|v| match v {
-                Value::Str(s) => Some(s.clone()),
+                Value::Str(s) => Some(s.to_string()),
                 _ => None,
             })
             .collect(),
@@ -1393,7 +1393,7 @@ pub fn nova_stats(args: &[Value]) -> Result<Value, VmError> {
             }
             Value::Str(s) if s != "EMPTY" => {
                 count += 1;
-                uniq.insert(s.clone());
+                uniq.insert(s.clone().into_string());
                 // Try numeric
                 if let Ok(n) = s.parse::<f64>() {
                     sum += n;
@@ -1574,7 +1574,7 @@ pub fn nova_from_tsv(args: &[Value]) -> Result<Value, VmError> {
     std::fs::write(&tmp_csv, csv_out.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_tsv: cannot write temp csv: {}", e)))?;
 
-    let result = nova_write(&[Value::Str(tmp_csv.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp_csv.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp_csv); // clean up temp
     result
 }
@@ -1706,7 +1706,7 @@ pub fn nova_from_json(args: &[Value]) -> Result<Value, VmError> {
     let tmp = format!("{}.tmp_json_import.csv", kore_path);
     std::fs::write(&tmp, csv_out.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_json: cannot write temp: {}", e)))?;
-    let result = nova_write(&[Value::Str(tmp.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -1962,7 +1962,7 @@ pub fn nova_from_xml(args: &[Value]) -> Result<Value, VmError> {
     let tmp = format!("{}.tmp_xml.csv", kore_path);
     std::fs::write(&tmp, csv.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_xml: tmp write error: {}", e)))?;
-    let result = nova_write(&[Value::Str(tmp.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -2212,7 +2212,7 @@ pub fn nova_to_parquet(args: &[Value]) -> Result<Value, VmError> {
         let strs: Vec<String> = col.iter().map(|v| match v {
             Value::Number(n) => format!("{}", n),
             Value::Bool(b)   => if *b { "1".to_string() } else { "0".to_string() },
-            Value::Str(s)    => s.clone(),
+            Value::Str(s)    => s.clone().into_string(),
             _                => String::new(),
         }).collect();
         let raw: Vec<&str> = strs.iter().map(|s| s.as_str()).collect();
@@ -2444,7 +2444,7 @@ pub fn nova_from_ndjson(args: &[Value]) -> Result<Value, VmError> {
     let tmp = format!("{}.tmp_ndjson.csv", kore_path);
     std::fs::write(&tmp, csv.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_ndjson: tmp write error: {}", e)))?;
-    let result = nova_write(&[Value::Str(tmp.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -2548,7 +2548,7 @@ pub fn nova_from_parquet(args: &[Value]) -> Result<Value, VmError> {
     let tmp = format!("{}.tmp_kpar.csv", kore_path);
     std::fs::write(&tmp, csv.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_parquet: tmp write error: {}", e)))?;
-    let result = nova_write(&[Value::Str(tmp.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -2711,7 +2711,7 @@ pub fn nova_from_avro(args: &[Value]) -> Result<Value, VmError> {
     let tmp = format!("{}.tmp_avro.csv", kore_path);
     std::fs::write(&tmp, csv.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_avro: tmp write error: {}", e)))?;
-    let result = nova_write(&[Value::Str(tmp.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -2822,7 +2822,7 @@ pub fn nova_auto_convert(args: &[Value]) -> Result<Value, VmError> {
         // direct non-kore conversions (src → kore → dst in memory via tmp)
         _ => {
             let tmp = format!("{}.auto_conv.kore", src);
-            let to_kore_args = [Value::Str(src.clone()), Value::Str(tmp.clone())];
+            let to_kore_args = [Value::Str(src.clone()), Value::Str(tmp.clone().into())];
             let r1 = match src_ext.as_str() {
                 "json"    => nova_from_json(&to_kore_args),
                 "tsv"     => nova_from_tsv(&to_kore_args),
@@ -2833,7 +2833,7 @@ pub fn nova_auto_convert(args: &[Value]) -> Result<Value, VmError> {
                 _         => nova_write(&to_kore_args),
             };
             if r1.is_err() { let _ = std::fs::remove_file(&tmp); return r1; }
-            let from_kore_args = [Value::Str(tmp.clone()), Value::Str(dst.clone())];
+            let from_kore_args = [Value::Str(tmp.clone().into()), Value::Str(dst.clone())];
             let r2 = match dst_ext.as_str() {
                 "json"    => nova_to_json(&from_kore_args),
                 "tsv"     => nova_to_tsv(&from_kore_args),
@@ -3012,7 +3012,7 @@ fn decode_all_columns_typed(data: &[u8]) -> Result<(NovaHeader, Vec<String>, Vec
 fn value_to_sort_key(v: &Value) -> String {
     match v {
         Value::Number(n) => if n.fract() == 0.0 { format!("{}", *n as i64) } else { format!("{}", n) },
-        Value::Str(s)    => s.clone(),
+        Value::Str(s)    => s.clone().into_string(),
         Value::Bool(b)   => b.to_string(),
         _                => "null".to_string(),
     }
@@ -3042,7 +3042,7 @@ fn write_kore_from_values(
                     format!("{}", n)
                 }
             }
-            Value::Str(s)  => s.clone(),
+            Value::Str(s)  => s.clone().into_string(),
             Value::Bool(b) => b.to_string(),
             _              => "null".to_string(),
         }).collect();
@@ -3095,7 +3095,7 @@ fn write_kore_from_values(
 pub fn nova_file_read(args: &[Value]) -> Result<Value, VmError> {
     let path = match args.get(0) { Some(Value::Str(s)) => s.clone(), _ => return Err(VmError::runtime_error("nova_file_read(path) expects 1 string argument".to_string())), };
     let contents = std::fs::read_to_string(&path).map_err(|e| VmError::runtime_error(format!("nova_file_read: cannot read '{}': {}", path, e)))?;
-    Ok(Value::Str(contents))
+    Ok(Value::Str(contents.into()))
 }
 
 pub fn nova_file_write(args: &[Value]) -> Result<Value, VmError> {
@@ -3140,7 +3140,7 @@ pub fn nova_dir_list(args: &[Value]) -> Result<Value, VmError> {
     let path = match args.get(0) { Some(Value::Str(s)) => s.clone(), _ => return Err(VmError::runtime_error("nova_dir_list(path) expects 1 string argument".to_string())), };
     let entries = std::fs::read_dir(&path).map_err(|e| VmError::runtime_error(format!("nova_dir_list: cannot read dir '{}': {}", path, e)))?;
     let mut names: Vec<Value> = Vec::new();
-    for entry in entries { if let Ok(e) = entry { names.push(Value::Str(e.file_name().to_string_lossy().into_owned())); } }
+    for entry in entries { if let Ok(e) = entry { names.push(Value::Str(e.file_name().to_string_lossy().into_owned().into())); } }
     Ok(Value::from(names))
 }
 
@@ -3162,7 +3162,7 @@ pub fn nova_dir_create(args: &[Value]) -> Result<Value, VmError> {
 pub fn nova_select(args: &[Value]) -> Result<Value, VmError> {
     if args.len() < 3 { return Err(VmError::runtime_error("nova_select(in, out, col...) expects >=3 arguments".to_string())); }
     let (inp, out) = match (&args[0], &args[1]) { (Value::Str(a), Value::Str(b)) => (a.clone(), b.clone()), _ => return Err(VmError::runtime_error("nova_select: first two args must be paths".to_string())), };
-    let keep: Vec<String> = args[2..].iter().filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None }).collect();
+    let keep: Vec<String> = args[2..].iter().filter_map(|v| if let Value::Str(s) = v { Some(s.to_string()) } else { None }).collect();
     let data = std::fs::read(&inp).map_err(|e| VmError::runtime_error(format!("nova_select: cannot read '{}': {}", inp, e)))?;
     let (_h, col_names, type_algos, cols) = decode_all_columns_typed(&data)?;
     let mut new_names: Vec<String> = Vec::new(); let mut new_types: Vec<u8> = Vec::new(); let mut new_cols: Vec<Vec<Value>> = Vec::new();
@@ -3197,7 +3197,7 @@ pub fn nova_rename_col(args: &[Value]) -> Result<Value, VmError> {
     let data = std::fs::read(&inp).map_err(|e| VmError::runtime_error(format!("nova_rename_col: cannot read '{}': {}", inp, e)))?;
     let (_h, mut col_names, type_algos, cols) = decode_all_columns_typed(&data)?;
     let idx = col_names.iter().position(|n| n == &old).ok_or_else(|| VmError::runtime_error(format!("nova_rename_col: column '{}' not found", old)))?;
-    col_names[idx] = new_name.clone();
+    col_names[idx] = new_name.clone().into_string();
     let type_bytes: Vec<u8> = type_algos.iter().map(|(t, _)| *t).collect();
     write_kore_from_values(&col_names, &type_bytes, &cols, &out)?;
     println!("nova_rename_col: '{}' -> '{}' in {}", old, new_name, out);
@@ -3211,7 +3211,7 @@ pub fn nova_add_col(args: &[Value]) -> Result<Value, VmError> {
     let data = std::fs::read(&inp).map_err(|e| VmError::runtime_error(format!("nova_add_col: cannot read '{}': {}", inp, e)))?;
     let (h, mut col_names, type_algos, mut cols) = decode_all_columns_typed(&data)?;
     let new_type = match &fill { Value::Number(_) => T_INT, Value::Bool(_) => T_BOOL, _ => T_STR };
-    col_names.push(name.clone());
+    col_names.push(name.clone().into_string());
     let mut type_bytes: Vec<u8> = type_algos.iter().map(|(t, _)| *t).collect();
     type_bytes.push(new_type);
     cols.push(vec![fill; h.nrows]);
@@ -3338,7 +3338,7 @@ pub fn nova_group_by(args: &[Value]) -> Result<Value, VmError> {
     let mut result_keys: Vec<Value> = Vec::new(); let mut result_values: Vec<Value> = Vec::new();
     for gk in &group_order {
         let rows = &group_rows[gk];
-        result_keys.push(Value::Str(gk.clone()));
+        result_keys.push(Value::Str(gk.clone().into()));
         let agg_val: Value = match agg_lower.as_str() {
             "count" => Value::Number(rows.len() as f64),
             "sum"   => { let s: f64 = rows.iter().filter_map(|&ri| if let Value::Number(n) = cols[ai][ri] { Some(n) } else { None }).sum(); Value::Number(s) }
@@ -3349,7 +3349,7 @@ pub fn nova_group_by(args: &[Value]) -> Result<Value, VmError> {
         };
         result_values.push(agg_val);
     }
-    let out_names = vec![gcol.clone(), format!("{}_{}", agg_lower, acol)];
+    let out_names = vec![gcol.to_string(), format!("{}_{}", agg_lower, acol)];
     let out_type_bytes = vec![T_STR, T_FLOAT];
     write_kore_from_values(&out_names, &out_type_bytes, &[result_keys, result_values], &out)?;
     println!("nova_group_by: {} groups -> {}", group_order.len(), out);
@@ -3452,9 +3452,9 @@ pub fn nova_filter_op(args: &[Value]) -> Result<Value, VmError> {
 
     let filter_str = match filter_val {
         Value::Str(s)    => s.clone(),
-        Value::Number(n) => if n.fract() == 0.0 { format!("{}", *n as i64) } else { format!("{}", n) },
-        Value::Bool(b)   => b.to_string(),
-        _                => "null".to_string(),
+        Value::Number(n) => (if n.fract() == 0.0 { format!("{}", *n as i64) } else { format!("{}", n) }).into(),
+        Value::Bool(b)   => b.to_string().into(),
+        _                => "null".to_string().into(),
     };
 
     let mut keep: Vec<usize> = Vec::new();
@@ -3526,7 +3526,7 @@ pub fn nova_read_lines(args: &[Value]) -> Result<Value, VmError> {
         .map_err(|e| VmError::runtime_error(format!("nova_read_lines: cannot read '{}': {}", path, e)))?;
     let lines: Vec<Value> = contents
         .lines()
-        .map(|l| Value::Str(l.to_string()))
+        .map(|l| Value::Str(l.to_string().into()))
         .collect();
     Ok(Value::from(lines))
 }
@@ -3557,11 +3557,11 @@ pub fn nova_multi_filter(args: &[Value]) -> Result<Value, VmError> {
 
     // Parse predicate triples: (col, op, filter_value_string)
     let predicates: Vec<(String, String, String)> = args[3..].chunks(3).map(|c| {
-        let col = match &c[0] { Value::Str(s) => s.clone(), v => value_to_sort_key(v) };
-        let op  = match &c[1] { Value::Str(s) => s.clone(), v => value_to_sort_key(v) };
+        let col = match &c[0] { Value::Str(s) => s.to_string(), v => value_to_sort_key(v) };
+        let op  = match &c[1] { Value::Str(s) => s.to_string(), v => value_to_sort_key(v) };
         let val = match &c[2] {
-            Value::Str(s)    => s.clone(),
-            Value::Number(n) => if n.fract() == 0.0 { format!("{}", *n as i64) } else { format!("{}", n) },
+            Value::Str(s)    => s.to_string(),
+            Value::Number(n) => (if n.fract() == 0.0 { format!("{}", *n as i64) } else { format!("{}", n) }),
             Value::Bool(b)   => b.to_string(),
             _                => "null".to_string(),
         };
@@ -3661,7 +3661,7 @@ pub fn nova_cast(args: &[Value]) -> Result<Value, VmError> {
             }
             _ /* T_STR */ => {
                 converted += 1;
-                Value::Str(value_to_sort_key(&cols[ci][ri]))
+                Value::Str(value_to_sort_key(&cols[ci][ri]).into())
             }
         };
         cols[ci][ri] = new_val;
@@ -3755,7 +3755,7 @@ pub fn nova_show(args: &[Value]) -> Result<Value, VmError> {
     let wanted_cols: Vec<String> = args.get(2..)
         .unwrap_or(&[])
         .iter()
-        .filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None })
+        .filter_map(|v| if let Value::Str(s) = v { Some(s.to_string()) } else { None })
         .collect();
 
     let data = std::fs::read(&path)
@@ -3831,7 +3831,7 @@ fn fmt_cell(v: &Value) -> String {
     match v {
         Value::Number(n) => if n.fract() == 0.0 { format!("{}", *n as i64) }
                             else                 { format!("{:.4}", n) },
-        Value::Str(s)    => s.clone(),
+        Value::Str(s)    => s.clone().into_string(),
         Value::Bool(b)   => b.to_string(),
         Value::Null      => "null".to_string(),
         _                => "...".to_string(),
@@ -4278,7 +4278,7 @@ pub fn nova_from_xlsx(args: &[Value]) -> Result<Value, VmError> {
     let tmp = format!("{}.tmp_xlsx.csv", kore_path);
     std::fs::write(&tmp, csv.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_xlsx: tmp write error: {}", e)))?;
-    let result = nova_write(&[Value::Str(tmp.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result
 }
@@ -4338,7 +4338,7 @@ pub fn nova_to_orc(args: &[Value]) -> Result<Value, VmError> {
         let strs: Vec<String> = col.iter().map(|v| match v {
             Value::Number(n) => format!("{}", n),
             Value::Bool(b)   => if *b { "1".to_string() } else { "0".to_string() },
-            Value::Str(s)    => s.clone(),
+            Value::Str(s)    => s.clone().into_string(),
             _                => String::new(),
         }).collect();
         let raw: Vec<&str> = strs.iter().map(|s| s.as_str()).collect();
@@ -4448,7 +4448,7 @@ pub fn nova_from_orc(args: &[Value]) -> Result<Value, VmError> {
     let tmp = format!("{}.tmp_korc.csv", kore_path);
     std::fs::write(&tmp, csv.as_bytes())
         .map_err(|e| VmError::runtime_error(format!("nova_from_orc: tmp write error: {}", e)))?;
-    let result = nova_write(&[Value::Str(tmp.clone()), Value::Str(kore_path)]);
+    let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result
 }

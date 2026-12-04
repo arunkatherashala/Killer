@@ -628,7 +628,7 @@ pub fn percent_format(fmt: &str, args: &Value) -> Result<String, String> {
                 Value::Str(_) => return Err("%c needs a single character or a number".to_string()),
                 other => {
                     let n = spec_float(other).ok_or("%c needs a single character or a number")?;
-                    char::from_u32(n as u32).ok_or("%c: not a valid character code")?.to_string()
+                    (char::from_u32(n as u32).ok_or("%c: not a valid character code")?.to_string()).into()
                 }
             };
             out.push_str(&format_spec(&Value::Str(ch), &format!("{}{}", if left { "<" } else { ">" }, width))?);
@@ -697,7 +697,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             if n.fract() != 0.0 || !n.is_finite() || n.abs() >= 3.4e38 {
                 return err(format!("{}() expects a whole number, got {}", name, n));
             }
-            Ok(Value::Str(format!("{}{}{}", if n < 0.0 { "-" } else { "" }, prefix, radix_digits(n.abs() as u128, radix, false))))
+            Ok(Value::Str(format!("{}{}{}", if n < 0.0 { "-" } else { "" }, prefix, radix_digits(n.abs() as u128, radix, false)).into()))
         })(),
         // dict_merge(a, b, ...): a new dict with the keys of every argument; a later argument wins a repeated key.
         // `{...a, "k": 1}` is compiled to this.
@@ -732,7 +732,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             bytes[6] = (bytes[6] & 0x0f) | 0x40;
             bytes[8] = (bytes[8] & 0x3f) | 0x80;
             let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
-            Ok(Value::Str(format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])))
+            Ok(Value::Str(format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]).into()))
         })(),
         // ---- characters and strings ----
         "ord" => (|| {
@@ -747,7 +747,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let a = arity("chr", args, 1, 1)?;
             let n = int(&a[0], "chr")?;
             match u32::try_from(n).ok().and_then(char::from_u32) {
-                Some(c) => Ok(Value::Str(c.to_string())),
+                Some(c) => Ok(Value::Str(c.into())),
                 None => err(format!("chr() of {} is not a valid character", n)),
             }
         })(),
@@ -763,7 +763,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             };
             let len = char_len(s);
             let pad: String = std::iter::repeat(fill).take(width.saturating_sub(len)).collect();
-            Ok(Value::Str(if name == "pad_left" { format!("{}{}", pad, s) } else { format!("{}{}", s, pad) }))
+            Ok(Value::Str(if name == "pad_left" { format!("{}{}", pad, s).into() } else { format!("{}{}", s, pad).into() }))
         })(),
         "repeat" => (|| {
             let a = arity("repeat", args, 2, 2)?;
@@ -772,16 +772,16 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             if n < 0 || (n as u128) * (s.len() as u128) > 1 << 28 {
                 return err("repeat() count out of range");
             }
-            Ok(Value::Str(s.repeat(n as usize)))
+            Ok(Value::Str(s.repeat(n as usize).into()))
         })(),
         "strip" | "lstrip" | "rstrip" => (|| {
             let a = arity(name, args, 1, 1)?;
             let s = string(&a[0], name)?;
-            Ok(Value::Str(match name {
+            Ok(Value::Str((match name {
                 "strip" => s.trim(),
                 "lstrip" => s.trim_start(),
                 _ => s.trim_end(),
-            }.to_string()))
+            }.to_string()).into()))
         })(),
         "startsWith" | "endsWith" => (|| {
             let a = arity(name, args, 2, 2)?;
@@ -792,13 +792,13 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let a = arity("base64_encode", args, 1, 1)?;
             let data = bytes_of(&a[0], "base64_encode")?;
             crate::size_caps::check_string("base64_encode()", data.len().div_ceil(3).saturating_mul(4))?;
-            Ok(Value::Str(base64_encode(&data)))
+            Ok(Value::Str(base64_encode(&data).into()))
         })(),
         "base64_decode" => (|| {
             let a = arity("base64_decode", args, 1, 1)?;
             let bytes = base64_decode(string(&a[0], "base64_decode")?).map_err(VmError::runtime_error)?;
             Ok(match String::from_utf8(bytes) {
-                Ok(s) => Value::Str(s),
+                Ok(s) => Value::Str(s.into()),
                 Err(e) => Value::Bytes(e.into_bytes()),
             })
         })(),
@@ -928,7 +928,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let a = arity("env", args, 1, 2)?;
             let key = string(&a[0], "env")?;
             match std::env::var(key) {
-                Ok(v) => Ok(Value::Str(v)),
+                Ok(v) => Ok(Value::Str(v.into())),
                 Err(_) => Ok(a.get(1).cloned().unwrap_or(Value::Null)),
             }
         })(),
@@ -939,7 +939,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let all: Vec<String> = std::env::args().collect();
             let script_at = all.iter().position(|a| a.ends_with(".killer") || a.ends_with(".kl"));
             let rest: Vec<Value> = match script_at {
-                Some(i) => all[i + 1..].iter().filter(|a| a.as_str() != "--run").map(|a| Value::Str(a.clone())).collect(),
+                Some(i) => all[i + 1..].iter().filter(|a| a.as_str() != "--run").map(|a| Value::Str(a.clone().into())).collect(),
                 None => Vec::new(),
             };
             Ok(Value::from(rest))
@@ -981,7 +981,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             match a.first() {
                 None => set_from(&[]),
                 Some(Value::Array(arr)) => set_from(&arr.to_vec()),
-                Some(Value::Str(s)) => set_from(&s.chars().map(|c| Value::Str(c.to_string())).collect::<Vec<_>>()),
+                Some(Value::Str(s)) => set_from(&s.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>()),
                 Some(other) => err(format!("set() expects an array or string, got {}", other.type_name())),
             }
         })(),
@@ -1086,7 +1086,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     i += 1;
                 }
             }
-            Ok(Value::Str(out))
+            Ok(Value::Str(out.into()))
         })(),
         // substr(s, start, len): characters, a negative start counts from the end
         "substr" => (|| {
@@ -1127,7 +1127,7 @@ mod tests {
         Value::Number(x)
     }
     fn s(x: &str) -> Value {
-        Value::Str(x.to_string())
+        Value::Str(x.to_string().into())
     }
     fn run(name: &str, args: &[Value]) -> Value {
         call(name, args).expect("known builtin").expect("ok")

@@ -81,21 +81,27 @@ fn array_index(idx: f64, len: usize) -> usize {
 }
 
 /// The character at `idx` of `s` (negative counts from the end); null when out of range.
-fn index_str(s: &str, idx: f64) -> Value {
+fn index_str(s: &crate::value::KStr, idx: f64) -> Value {
     let i = idx as i64;
-    // ASCII prefix: character i is byte i (no need to scan or count the rest of the string)
-    if i >= 0 {
-        let u = i as usize;
-        let bytes = s.as_bytes();
-        if u < bytes.len() && bytes[..=u].is_ascii() {
-            return Value::Str((bytes[u] as char).to_string());
-        }
+    let i = if i < 0 { i + s.char_len() as i64 } else { i };
+    if i < 0 {
+        return Value::Null;
     }
-    // non-negative index: char_at is a single block-skipping scan and already yields None when
-    // out of range, so the total length is only needed for negative indices
-    let i = if i < 0 { i + crate::lang_builtins::char_len(s) as i64 } else { i };
-    let ch = if i >= 0 { crate::lang_builtins::char_at(s, i as usize) } else { None };
-    ch.map(Value::Str).unwrap_or(Value::Null)
+    let u = i as usize;
+    // ASCII string (cached flag): character i is byte i, O(1); one-character strings are shared
+    if s.is_ascii() {
+        return match s.as_bytes().get(u) {
+            Some(&b) => Value::Str(crate::value::KStr::from_char(b as char)),
+            None => Value::Null,
+        };
+    }
+    // ASCII prefix: character i is byte i (no need to scan the rest of the string)
+    let bytes = s.as_bytes();
+    if u < bytes.len() && bytes[..=u].is_ascii() {
+        return Value::Str(crate::value::KStr::from_char(bytes[u] as char));
+    }
+    // char_at is a single block-skipping scan and already yields None when out of range
+    crate::lang_builtins::char_at(s, u).map(Value::str).unwrap_or(Value::Null)
 }
 
 /// The decimal text of a whole number (what `n.to_string()` gives) written into `buf`, so number
@@ -265,7 +271,7 @@ fn repeat_sequence(lhs: &Value, rhs: &Value) -> Option<Result<Value, VmError>> {
     let n = count as usize;
     Some(match seq {
         Value::Str(s) if (s.len() as u128) * (n as u128) > 1 << 28 => Err(VmError::runtime_error("repeated string is too large".to_string())),
-        Value::Str(s) => crate::memcap::reserve(s.len() * n).map(|_| Value::Str(s.repeat(n))),
+        Value::Str(s) => crate::memcap::reserve(s.len() * n).map(|_| Value::Str(s.repeat(n).into())),
         Value::Array(a) if (a.len() as u128) * (n as u128) > 1 << 24 => Err(VmError::runtime_error("repeated list is too large".to_string())),
         Value::Array(a) => {
             // every copy of a string element is a new string: count that text too, not only the slots
@@ -574,7 +580,7 @@ fn spawn_task_thread(
     drop(uncounted);
     if spawned.is_err() {
         *failed_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(Value::TaskError(Box::new(Value::Str(
-            "could not start a thread for this task".to_string(),
+            "could not start a thread for this task".to_string().into(),
         )))));
     }
 }
@@ -604,13 +610,13 @@ fn run_spawned_task(
             // keep the thrown value itself (`throw {"code": 1}`), else the error text
             Err(e) => Value::TaskError(Box::new(match child.pending_throw.take() {
                 Some(thrown) => thrown.detached(),
-                None => Value::Str(error_message_for_catch(&e)),
+                None => Value::Str(error_message_for_catch(&e).into()),
             })),
         };
         VirtualMachine::release_spawn_vm(child);
         result
     }));
-    let result = outcome.unwrap_or_else(|_| Value::TaskError(Box::new(Value::Str("task panicked".to_string()))));
+    let result = outcome.unwrap_or_else(|_| Value::TaskError(Box::new(Value::Str("task panicked".to_string().into()))));
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(result));
     // still counted against the evaluation's memory cap: give back what the thread-local registry holds
     crate::gc::release_thread();
@@ -1270,7 +1276,7 @@ impl VirtualMachine {
         let value = self
             .pending_throw
             .take()
-            .unwrap_or_else(|| Value::Str(error_message_for_catch(error)));
+            .unwrap_or_else(|| Value::Str(error_message_for_catch(error).into()));
         self.closure_frames.retain(|(d, _)| *d <= h.call_len);
         self.stack.push(value);
         self.ip = h.catch_ip;
@@ -1337,7 +1343,7 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    self.stack.push(Value::Str(value.clone()))
+                    self.stack.push(Value::Str(value.clone().into()))
                 }
                 // Fused K-string: K"prefix{slot}" — 1 alloc instead of 3
                 Instruction::PrefixStrSlot { slot, pre } => {
@@ -1355,7 +1361,7 @@ impl VirtualMachine {
                         Value::Bool(b) => { let _ = write!(s, "{b}"); }
                         other => s.push_str(&other.to_string()),
                     }
-                    self.stack.push(Value::Str(s));
+                    self.stack.push(Value::Str(s.into()));
                 }
                 // Fused K-string: K"{slot}suffix" — 1 alloc instead of 3
                 Instruction::SlotStrSuffix { slot, suf } => {
@@ -1373,7 +1379,7 @@ impl VirtualMachine {
                         other => s.push_str(&other.to_string()),
                     }
                     s.push_str(suf);
-                    self.stack.push(Value::Str(s));
+                    self.stack.push(Value::Str(s.into()));
                 }
                 // Fused K-string: K"prefix{slot}suffix" — 1 alloc instead of 4+
                 Instruction::PrefixSlotSuffix { slot, pre, suf } => {
@@ -1392,7 +1398,7 @@ impl VirtualMachine {
                         other => s.push_str(&other.to_string()),
                     }
                     s.push_str(suf);
-                    self.stack.push(Value::Str(s));
+                    self.stack.push(Value::Str(s.into()));
                 }
                 Instruction::ConstNum(value) => self.stack.push(Value::Number(*value)),
                 Instruction::ConstBool(value) => self.stack.push(Value::Bool(*value)),
@@ -1576,10 +1582,10 @@ impl VirtualMachine {
                             }
                             // `for k in dict` walks the keys and `for x in set` the members (as Python does)
                             let as_list = match self.locals_stack.last().and_then(|f| f.get(iter_i)) {
-                                Some(Value::Dict(d)) => Some(d.keys().into_iter().map(Value::Str).collect::<Vec<_>>()),
+                                Some(Value::Dict(d)) => Some(d.keys().into_iter().map(Value::str).collect::<Vec<_>>()),
                                 Some(Value::Set(s)) => Some(s.iter().map(|k| k.to_value()).collect::<Vec<_>>()),
                                 // `for ch in text`: split into characters once (not an O(n) scan per step)
-                                Some(Value::Str(t)) => Some(t.chars().map(|c| Value::Str(c.to_string())).collect::<Vec<_>>()),
+                                Some(Value::Str(t)) => Some(t.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>()),
                                 _ => None,
                             };
                             if let Some(items) = as_list {
@@ -1635,7 +1641,7 @@ impl VirtualMachine {
                                     return Err(string_too_large());
                                 }
                                 crate::memcap::reserve(r.len())?;
-                                l.push_str(r);
+                                l.push_kstr(r);
                                 self.stack.pop();
                                 self.ip += 3;
                                 continue;
@@ -1800,7 +1806,7 @@ impl VirtualMachine {
                                     self.stack.push(v);
                                 }
                                 Instruction::ConstNum(n) => self.stack.push(Value::Number(*n)),
-                                Instruction::ConstStr(s) => self.stack.push(Value::Str(s.clone())),
+                                Instruction::ConstStr(s) => self.stack.push(Value::Str(s.clone().into())),
                                 Instruction::Add => {
                                     if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
                                         match (&a, &b) {
@@ -1963,17 +1969,17 @@ impl VirtualMachine {
                             }
                             (Value::Str(l), Value::Str(r)) => {
                                 check_string_size(l.len() + r.len())?;
-                                self.stack.push(Value::Str(format!("{}{}", l, r)));
+                                self.stack.push(Value::Str(format!("{}{}", l, r).into()));
                             }
                             (Value::Str(l), r) => {
                                 let r = self.display_value(r, program)?;
                                 check_string_size(l.len() + r.len())?;
-                                self.stack.push(Value::Str(format!("{}{}", l, r)));
+                                self.stack.push(Value::Str(format!("{}{}", l, r).into()));
                             }
                             (l, Value::Str(r)) => {
                                 let l = self.display_value(l, program)?;
                                 check_string_size(l.len() + r.len())?;
-                                self.stack.push(Value::Str(format!("{}{}", l, r)));
+                                self.stack.push(Value::Str(format!("{}{}", l, r).into()));
                             }
                             // `[1, 2] + [3]` builds a new list (neither operand changes)
                             (Value::Array(l), Value::Array(r)) => {
@@ -2275,7 +2281,7 @@ impl VirtualMachine {
                         let lhs = self.pop_value()?;
                         let Value::Str(fmt) = &lhs else { unreachable!() };
                         let text = crate::lang_builtins::percent_format(fmt, &rhs).map_err(VmError::runtime_error)?;
-                        self.stack.push(Value::Str(text));
+                        self.stack.push(Value::Str(text.into()));
                         self.ip += 1;
                         continue;
                     }
@@ -3027,8 +3033,8 @@ impl VirtualMachine {
                 Instruction::SignalGetReason => {
                     let val = self.pop_value()?;
                     match val {
-                        Value::Signal { reason, .. } => self.stack.push(Value::Str(reason)),
-                        _ => self.stack.push(Value::Str("unknown".to_string())),
+                        Value::Signal { reason, .. } => self.stack.push(Value::Str(reason.into())),
+                        _ => self.stack.push(Value::Str("unknown".to_string().into())),
                     }
                 }
                 Instruction::JumpIfSignalConfident(target, threshold) => {
@@ -3359,7 +3365,7 @@ impl VirtualMachine {
                     values.reverse();
                     for v in values.iter_mut() {
                         if matches!(v, Value::Object(_)) {
-                            *v = Value::Str(self.display_value(v, program)?);
+                            *v = Value::Str((self.display_value(v, program)?).into());
                         }
                     }
                     let output = crate::size_caps::join("println()", &values, " ")?;
@@ -3385,7 +3391,7 @@ impl VirtualMachine {
                         let value = self.pop_value()?;
                         let key_val = self.pop_value()?;
                         let key = match key_val {
-                            Value::Str(k) => k,
+                            Value::Str(k) => k.into_string(),
                             Value::Number(n) => n.to_string(),
                             _ => format!("{key_val}"),
                         };
@@ -3473,7 +3479,7 @@ impl VirtualMachine {
                                 let mut inst = obj.borrow_mut();
                                 match inst.fields.get_mut(key.as_str()) {
                                     Some(slot) => *slot = value,
-                                    None => { inst.fields.insert(key.clone(), value); }
+                                    None => { inst.fields.insert(key.clone().into_string(), value); }
                                 }
                             }
                             if write_back { self.store_var(name, Value::Object(obj))?; }
@@ -3542,7 +3548,7 @@ impl VirtualMachine {
                             frame[si] = Value::Dict(dict);
                         }
                         (Value::Object(mut obj), Value::Str(key)) => {
-                            obj.set_field(key.clone(), value);
+                            obj.set_field(key.clone().into_string(), value);
                             let frame = self.locals_stack.last_mut().ok_or_else(|| {
                                 VmError::runtime_error("No locals frame".to_string())
                             })?;
@@ -3668,7 +3674,7 @@ impl VirtualMachine {
                     }
                     if (name == "str" || name == "to_string") && args.len() == 1 && matches!(args[0], Value::Object(_)) {
                         let text = self.display_value(&args[0], program)?;
-                        self.stack.push(Value::Str(text));
+                        self.stack.push(Value::Str(text.into()));
                         self.ip += 1;
                         continue;
                     }
@@ -3676,7 +3682,7 @@ impl VirtualMachine {
                         // objects with a toString method print as their text
                         for a in args.iter_mut() {
                             if matches!(a, Value::Object(_)) {
-                                *a = Value::Str(self.display_value(a, program)?);
+                                *a = Value::Str((self.display_value(a, program)?).into());
                             }
                         }
                     }
@@ -3817,7 +3823,7 @@ impl VirtualMachine {
                                 Value::Cell(_) => "cell",
                                 Value::BigInt(_) => "bigint",
                             };
-                            Value::Str(type_name.to_string())
+                            Value::Str(type_name.to_string().into())
                         }
                         "str" => {
                             if args.len() != 1 {
@@ -3825,7 +3831,7 @@ impl VirtualMachine {
                                     "str() expects 1 argument".to_string(),
                                 ));
                             }
-                            Value::Str(crate::size_caps::display("str()", &args[0])?)
+                            Value::Str((crate::size_caps::display("str()", &args[0])?).into())
                         }
                         "int" => {
                             if args.len() != 1 {
@@ -3864,7 +3870,7 @@ impl VirtualMachine {
                                 Value::Dict(dict) => {
                                     let keys: Vec<Value> = dict
                                         .keys()
-                                        .into_iter().map(|k| Value::Str(k.clone()))
+                                        .into_iter().map(|k| Value::Str(k.clone().into()))
                                         .collect();
                                     Value::from(keys)
                                 }
@@ -3899,7 +3905,7 @@ impl VirtualMachine {
                                 Value::Dict(dict) => {
                                     let keys: Vec<Value> = dict
                                         .keys()
-                                        .into_iter().map(|k| Value::Str(k.clone()))
+                                        .into_iter().map(|k| Value::Str(k.clone().into()))
                                         .collect();
                                     Value::from(keys)
                                 }
@@ -3920,7 +3926,7 @@ impl VirtualMachine {
                                 Value::Dict(dict) => {
                                     let mut entries = Vec::new();
                                     for (k, v) in dict.iter() {
-                                        let entry = vec![Value::Str(k.clone()), v.clone()];
+                                        let entry = vec![Value::Str(k.clone().into()), v.clone()];
                                         entries.push(Value::from(entry));
                                     }
                                     Value::from(entries)
@@ -3938,7 +3944,7 @@ impl VirtualMachine {
                                 ));
                             }
                             match &args[0] {
-                                Value::Str(s) => Value::Str(s.to_uppercase()),
+                                Value::Str(s) => Value::Str(s.to_uppercase().into()),
                                 _ => return Err(VmError::runtime_error(
                                     "upper() expects a string".to_string(),
                                 )),
@@ -3951,7 +3957,7 @@ impl VirtualMachine {
                                 ));
                             }
                             match &args[0] {
-                                Value::Str(s) => Value::Str(s.to_lowercase()),
+                                Value::Str(s) => Value::Str(s.to_lowercase().into()),
                                 _ => return Err(VmError::runtime_error(
                                     "lower() expects a string".to_string(),
                                 )),
@@ -3964,7 +3970,7 @@ impl VirtualMachine {
                                 ));
                             }
                             match &args[0] {
-                                Value::Str(s) => Value::Str(s.trim().to_string()),
+                                Value::Str(s) => Value::Str(s.trim().to_string().into()),
                                 _ => return Err(VmError::runtime_error(
                                     "trim() expects a string".to_string(),
                                 )),
@@ -4027,7 +4033,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1], &args[2]) {
                                 (Value::Str(s), Value::Str(old), Value::Str(new)) => {
-                                    Value::Str(crate::size_caps::replace("replace()", s, old, new)?)
+                                    Value::Str((crate::size_caps::replace("replace()", s, old, new)?).into())
                                 }
                                 _ => return Err(VmError::runtime_error(
                                     "replace() expects strings".to_string(),
@@ -4096,7 +4102,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Array(arr), Value::Str(sep)) => {
-                                    Value::Str(arr.join_strings(sep.as_str())?)
+                                    Value::Str((arr.join_strings(sep.as_str())?).into())
                                 }
                                 _ => return Err(VmError::runtime_error(
                                     "join() expects array and separator".to_string(),
@@ -4176,12 +4182,12 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(idx)) => {
-                                    let char_count = crate::lang_builtins::char_len(s);
+                                    let char_count = s.char_len();
                                     let i = array_index(*idx, char_count);
                                     Value::Str(if i < char_count {
-                                        crate::lang_builtins::char_at(s, i).unwrap_or_default()
+                                        s.char_str(i).unwrap_or_default()
                                     } else {
-                                        String::new()
+                                        String::new().into()
                                     })
                                 }
                                 _ => return Err(VmError::runtime_error(
@@ -4197,7 +4203,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(idx)) => {
-                                    let char_count = crate::lang_builtins::char_len(s);
+                                    let char_count = s.char_len();
                                     let i = array_index(*idx, char_count);
                                     if i < char_count {
                                         if let Some(ch) = crate::lang_builtins::char_at(s, i).and_then(|c| c.chars().next()) {
@@ -4277,7 +4283,7 @@ impl VirtualMachine {
                                 (Value::Str(s), Value::Number(count)) => {
                                     let times = (*count as usize).max(0);
                                     check_string_size(s.len().saturating_mul(times))?;
-                                    Value::Str(s.repeat(times))
+                                    Value::Str(s.repeat(times).into())
                                 }
                                 _ => return Err(VmError::runtime_error(
                                     "repeat() expects string and number".to_string(),
@@ -4628,11 +4634,11 @@ impl VirtualMachine {
                                 ));
                             }
                             match &args[0] {
-                                Value::Number(n) => Value::Str(n.to_string()),
-                                Value::Bool(b) => Value::Str(b.to_string()),
+                                Value::Number(n) => Value::Str(n.to_string().into()),
+                                Value::Bool(b) => Value::Str(b.to_string().into()),
                                 Value::Str(s) => Value::Str(s.clone()),
-                                Value::Null => Value::Str("null".to_string()),
-                                _ => Value::Str(args[0].to_string()),
+                                Value::Null => Value::Str("null".to_string().into()),
+                                _ => Value::Str(args[0].to_string().into()),
                             }
                         }
                         "Number" => {
@@ -4697,7 +4703,7 @@ impl VirtualMachine {
                                     let mut result = template.clone();
                                     for (i, arg) in args.iter().enumerate().skip(1) {
                                         let placeholder = format!("{{{}}}", i - 1);
-                                        result = result.replace(&placeholder, &format!("{}", arg));
+                                        result = result.replace(&placeholder, &format!("{}", arg)).into();
                                     }
                                     Value::Str(result)
                                 }
@@ -4716,7 +4722,7 @@ impl VirtualMachine {
                                 Value::Dict(dict) => {
                                     let keys: Vec<Value> = dict
                                         .keys()
-                                        .into_iter().map(|k| Value::Str(k.clone()))
+                                        .into_iter().map(|k| Value::Str(k.clone().into()))
                                         .collect();
                                     Value::from(keys)
                                 }
@@ -4790,7 +4796,7 @@ impl VirtualMachine {
                         }
                     }
                     let a = if (*id == 1 || *id == 49) && matches!(a, Value::Object(_)) {
-                        Value::Str(self.display_value(&a, program)?)
+                        Value::Str((self.display_value(&a, program)?).into())
                     } else {
                         a
                     };
@@ -4834,7 +4840,7 @@ impl VirtualMachine {
                     if *id == 49 {
                         for v in args.iter_mut() {
                             if matches!(v, Value::Object(_)) {
-                                *v = Value::Str(self.display_value(v, program)?);
+                                *v = Value::Str((self.display_value(v, program)?).into());
                             }
                         }
                     }
@@ -4858,7 +4864,7 @@ impl VirtualMachine {
                     if *id == 49 {
                         for v in args.iter_mut() {
                             if matches!(v, Value::Object(_)) {
-                                *v = Value::Str(self.display_value(v, program)?);
+                                *v = Value::Str((self.display_value(v, program)?).into());
                             }
                         }
                     }
@@ -5033,7 +5039,7 @@ impl VirtualMachine {
                                     crate::ast::Expr::Identifier(name) => {
                                         param_bindings.get(name).cloned().unwrap_or(Value::Null)
                                     }
-                                    crate::ast::Expr::String(s) => Value::Str(s.clone()),
+                                    crate::ast::Expr::String(s) => Value::Str(s.clone().into()),
                                     crate::ast::Expr::Number(n) => Value::Number(*n),
                                     crate::ast::Expr::Bool(b) => Value::Bool(*b),
                                     crate::ast::Expr::Null => Value::Null,
@@ -5226,7 +5232,7 @@ impl VirtualMachine {
                             } else if method_name == "keys" && args.is_empty() {
                                 let keys: Vec<Value> = dict
                                     .keys()
-                                    .into_iter().map(|k| Value::Str(k.clone()))
+                                    .into_iter().map(|k| Value::Str(k.clone().into()))
                                     .collect();
                                 self.stack.push(Value::from(keys));
                             } else if method_name == "values" && args.is_empty() {
@@ -5235,7 +5241,7 @@ impl VirtualMachine {
                             } else if method_name == "entries" && args.is_empty() {
                                 let mut entries = Vec::new();
                                 for (k, v) in dict.iter() {
-                                    entries.push(Value::from(vec![Value::Str(k.clone()), v.clone()]));
+                                    entries.push(Value::from(vec![Value::Str(k.clone().into()), v.clone()]));
                                 }
                                 self.stack.push(Value::from(entries));
                             } else {
@@ -5557,7 +5563,7 @@ impl VirtualMachine {
                                         ));
                                     }
                                     // Count characters, not bytes (for Unicode support)
-                                    Value::Number(crate::lang_builtins::char_len(s) as f64)
+                                    Value::Number(s.char_len() as f64)
                                 }
                                 "upper" => {
                                     if !args.is_empty() {
@@ -5565,7 +5571,7 @@ impl VirtualMachine {
                                             "upper() expects no extra arguments in method form".to_string(),
                                         ));
                                     }
-                                    Value::Str(s.to_uppercase())
+                                    Value::Str(s.to_uppercase().into())
                                 }
                                 "lower" => {
                                     if !args.is_empty() {
@@ -5573,7 +5579,7 @@ impl VirtualMachine {
                                             "lower() expects no extra arguments in method form".to_string(),
                                         ));
                                     }
-                                    Value::Str(s.to_lowercase())
+                                    Value::Str(s.to_lowercase().into())
                                 }
                                 "startsWith" => {
                                     if args.len() != 1 {
@@ -5604,7 +5610,7 @@ impl VirtualMachine {
                                         _ => return Err(VmError::runtime_error("repeat() expects numeric argument".to_string())),
                                     };
                                     check_string_size(s.len().saturating_mul(times))?;
-                                    Value::Str(s.repeat(times))
+                                    Value::Str(s.repeat(times).into())
                                 }
                                 "padStart" => {
                                     if args.len() != 2 {
@@ -5628,7 +5634,7 @@ impl VirtualMachine {
                                         }
                                         let keep = target_len.saturating_sub(s.len());
                                         let prefix: String = out.chars().take(keep).collect();
-                                        Value::Str(format!("{}{}", prefix, s))
+                                        Value::Str(format!("{}{}", prefix, s).into())
                                     }
                                 }
                                 "padEnd" => {
@@ -5652,7 +5658,7 @@ impl VirtualMachine {
                                             out.push_str(pad);
                                         }
                                         let trimmed: String = out.chars().take(target_len).collect();
-                                        Value::Str(trimmed)
+                                        Value::Str(trimmed.into())
                                     }
                                 }
                                 "slice" => {
@@ -5667,11 +5673,11 @@ impl VirtualMachine {
                                         Value::Number(n) => *n as usize,
                                         _ => s.chars().count(),
                                     };
-                                    let len = crate::lang_builtins::char_len(s);
+                                    let len = s.char_len();
                                     let from = start.min(len);
                                     let to = end.min(len);
                                     let (begin, finish) = if from <= to { (from, to) } else { (to, from) };
-                                    Value::Str(crate::lang_builtins::char_slice(s, begin, finish))
+                                    Value::Str(s.char_slice(begin, finish))
                                 }
                                 "charAt" => {
                                     if args.len() != 1 {
@@ -5687,7 +5693,7 @@ impl VirtualMachine {
                                             ))
                                         }
                                     };
-                                    Value::Str(crate::lang_builtins::char_at(s, idx).unwrap_or_default())
+                                    Value::Str(s.char_str(idx).unwrap_or_default())
                                 }
                                 "substring" => {
                                     if args.len() != 2 {
@@ -5703,11 +5709,11 @@ impl VirtualMachine {
                                         Value::Number(n) => *n as usize,
                                         _ => s.len(),
                                     };
-                                    let len = crate::lang_builtins::char_len(s);
+                                    let len = s.char_len();
                                     let from = start.min(len);
                                     let to = end.min(len);
                                     let (begin, finish) = if from <= to { (from, to) } else { (to, from) };
-                                    Value::Str(crate::lang_builtins::char_slice(s, begin, finish))
+                                    Value::Str(s.char_slice(begin, finish))
                                 }
                                 "replace" => {
                                     if args.len() != 2 {
@@ -5731,7 +5737,7 @@ impl VirtualMachine {
                                             ))
                                         }
                                     };
-                                    Value::Str(crate::size_caps::replace("replace()", s, old, new)?)
+                                    Value::Str((crate::size_caps::replace("replace()", s, old, new)?).into())
                                 }
                                 "split" if args.len() == 1 => {
                                     let sep = match &args[0] {
@@ -5973,7 +5979,7 @@ impl VirtualMachine {
                                         ))
                                     }
                                 };
-                                self.stack.push(Value::Str(arr.join_strings(sep.as_str())?));
+                                self.stack.push(Value::Str((arr.join_strings(sep.as_str())?).into()));
                             } else if method_name == "includes" {
                                 if args.len() != 1 {
                                     return Err(VmError::runtime_error("includes() expects 1 argument".to_string()));
@@ -6197,7 +6203,7 @@ impl VirtualMachine {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("get_level() takes no arguments".to_string()));
                                     }
-                                    self.stack.push(Value::Str(quality_obj.get_level_str().to_string()));
+                                    self.stack.push(Value::Str(quality_obj.get_level_str().to_string().into()));
                                 }
                                 "is_valid" => {
                                     if !args.is_empty() {
@@ -6209,14 +6215,14 @@ impl VirtualMachine {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("get_status() takes no arguments".to_string()));
                                     }
-                                    self.stack.push(Value::Str(quality_obj.get_status_str().to_string()));
+                                    self.stack.push(Value::Str(quality_obj.get_status_str().to_string().into()));
                                 }
                                 "get_errors" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("get_errors() takes no arguments".to_string()));
                                     }
                                     let errors: Vec<Value> = quality_obj.get_errors().into_iter()
-                                        .map(Value::Str)
+                                        .map(Value::str)
                                         .collect();
                                     self.stack.push(Value::from(errors));
                                 }
@@ -6225,7 +6231,7 @@ impl VirtualMachine {
                                         return Err(VmError::runtime_error("get_warnings() takes no arguments".to_string()));
                                     }
                                     let warnings: Vec<Value> = quality_obj.get_warnings().into_iter()
-                                        .map(Value::Str)
+                                        .map(Value::str)
                                         .collect();
                                     self.stack.push(Value::from(warnings));
                                 }
@@ -6260,7 +6266,7 @@ impl VirtualMachine {
                                         return Err(VmError::runtime_error("get_guarantees() takes no arguments".to_string()));
                                     }
                                     let guarantees: Vec<Value> = quality_obj.get_guarantees().into_iter()
-                                        .map(Value::Str)
+                                        .map(Value::str)
                                         .collect();
                                     self.stack.push(Value::from(guarantees));
                                 }
@@ -6269,7 +6275,7 @@ impl VirtualMachine {
                                         return Err(VmError::runtime_error("get_audit_trail() takes no arguments".to_string()));
                                     }
                                     let audit: Vec<Value> = quality_obj.get_audit_trail().into_iter()
-                                        .map(Value::Str)
+                                        .map(Value::str)
                                         .collect();
                                     self.stack.push(Value::from(audit));
                                 }
@@ -6288,7 +6294,7 @@ impl VirtualMachine {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("to_string() takes no arguments".to_string()));
                                     }
-                                    Value::Str(format!("{}", object))
+                                    Value::Str(format!("{}", object).into())
                                 }
                                 "to_int" | "toInt" | "parseInt" => {
                                     if !args.is_empty() {
@@ -6667,7 +6673,7 @@ impl VirtualMachine {
                     let iterable = iter_vm.stack.pop().unwrap_or(Value::Null);
                     let items: Vec<Value> = match iterable {
                         Value::Array(a) => a.iter_cloned().collect(),
-                        Value::Str(s) => s.chars().map(|c| Value::Str(c.to_string())).collect(),
+                        Value::Str(s) => s.chars().map(|c| Value::Str(c.into())).collect(),
                         _ => vec![],
                     };
                     let value_to_literal = |v: &Value| -> String {
@@ -6733,8 +6739,8 @@ impl VirtualMachine {
                     // Stack: var0, var1, ..., varN-1, prompt_string
                     let prompt = match self.stack.pop() {
                         Some(Value::Str(s)) => s,
-                        Some(other) => format!("{}", other),
-                        None => String::new(),
+                        Some(other) => format!("{}", other).into(),
+                        None => String::new().into(),
                     };
                     let mut var_values = Vec::new();
                     for _ in 0..*with_count {
@@ -6748,10 +6754,10 @@ impl VirtualMachine {
                     let enriched = if var_values.is_empty() {
                         prompt.clone()
                     } else {
-                        format!("{} [context: {}]", prompt, var_values.join(", "))
+                        format!("{} [context: {}]", prompt, var_values.join(", ")).into()
                     };
                     let result = crate::builtin::BuiltinFunctions::kala_dispatch("think", &enriched, "standard", "en");
-                    self.stack.push(Value::Str(result));
+                    self.stack.push(Value::Str(result.into()));
                 }
 
                 // ── Debug instrumentation ─────────────────────────────────────
@@ -7577,9 +7583,9 @@ impl VirtualMachine {
     /// instructions stay in the program, so jumps into them remain valid). `None` = not a
     /// fusable shape: load the value normally.
     #[inline]
-    fn fused_str_op(&self, program: &Program, s: &str) -> Option<(Value, usize)> {
+    fn fused_str_op(&self, program: &Program, s: &crate::value::KStr) -> Option<(Value, usize)> {
         if let Some(Instruction::CallBuiltinId(0, 1)) = program.instructions.get(self.ip + 1) {
-            return Some((Value::Number(crate::lang_builtins::char_len(s) as f64), 2));
+            return Some((Value::Number(s.char_len() as f64), 2));
         }
         if let Some(Instruction::IndexRead) = program.instructions.get(self.ip + 2) {
             let n = self.peek_number(program.instructions.get(self.ip + 1)?)?;
@@ -8080,7 +8086,7 @@ impl VirtualMachine {
                             break;
                         }
                         Instruction::ConstNum(n) => self.stack.push(Value::Number(*n)),
-                        Instruction::ConstStr(s) => self.stack.push(Value::Str(s.clone())),
+                        Instruction::ConstStr(s) => self.stack.push(Value::Str(s.clone().into())),
                         Instruction::ConstBool(b) => self.stack.push(Value::Bool(*b)),
                         Instruction::ConstNull => self.stack.push(Value::Null),
                         Instruction::Load(name) => {
@@ -8096,8 +8102,8 @@ impl VirtualMachine {
                             let lhs = self.pop_value()?;
                             match (&lhs, &rhs) {
                                 (Value::Number(l), Value::Number(r)) => self.stack.push(crate::bigint_ops::add(*l, *r)),
-                                (Value::Str(l), _) => self.stack.push(Value::Str(format!("{}{}", l, rhs))),
-                                (_, Value::Str(r)) => self.stack.push(Value::Str(format!("{}{}", lhs, r))),
+                                (Value::Str(l), _) => self.stack.push(Value::Str(format!("{}{}", l, rhs).into())),
+                                (_, Value::Str(r)) => self.stack.push(Value::Str(format!("{}{}", lhs, r).into())),
                                 _ => return Err(VmError::runtime_error(format!(
                                     "Type error in '+': cannot add {} and {}\n  Hint: use str(x) to convert to string before concatenating",
                                     lhs.type_name(), rhs.type_name()

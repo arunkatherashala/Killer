@@ -496,12 +496,12 @@ pub fn builtin_mic_record_stop(args: &[Value]) -> Result<Value, VmError> {
 
     let samples = stream.stop();
     if samples.is_empty() {
-        return Ok(Value::Str(String::new()));
+        return Ok(Value::Str(String::new().into()));
     }
 
     let wav_data = build_wav(&samples);
     let b64 = base64_encode(&wav_data);
-    Ok(Value::Str(b64))
+    Ok(Value::Str(b64.into()))
 }
 
 /// mic_record_pause(handle) → null

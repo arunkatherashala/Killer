@@ -58,7 +58,7 @@ thread_local! {
 
 fn s(v: Option<&Value>, what: &str) -> Result<String, VmError> {
     match v {
-        Some(Value::Str(x)) => Ok(x.clone()),
+        Some(Value::Str(x)) => Ok(x.clone().into_string()),
         Some(Value::Number(n)) => Ok(if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", *n as i64) } else { format!("{}", n) }),
         Some(Value::Integer(n)) => Ok(n.to_string()),
         Some(Value::Bool(b)) => Ok(b.to_string()),
@@ -113,7 +113,7 @@ fn is_real(id: f64) -> bool {
 
 fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
     match name {
-        "gui_win_mode" => Ok(Value::Str(if headless() { "headless" } else { "win32" }.to_string())),
+        "gui_win_mode" => Ok(Value::Str((if headless() { "headless" } else { "win32" }.to_string()).into())),
         "gui_message_box" => {
             crate::security::require_process_spawn()?;
             let title = s(a.first(), "title")?;
@@ -124,9 +124,9 @@ fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
             }
             if headless() {
                 // nobody to ask: the affirmative answer, so a headless script does not hang
-                return Ok(Value::Str(if kind == "yesno" { "yes" } else { "ok" }.to_string()));
+                return Ok(Value::Str((if kind == "yesno" { "yes" } else { "ok" }.to_string()).into()));
             }
-            sys::message_box(&title, &text, &kind).map(Value::Str)
+            sys::message_box(&title, &text, &kind).map(Value::str)
         }
         "gui_win_new" => {
             crate::security::require_process_spawn()?;
@@ -195,10 +195,10 @@ fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
                 Ok(match w.kind.as_str() {
                     "checkbox" => Value::Bool(w.checked),
                     "list" | "combo" => match w.sel {
-                        Some(i) => Value::Str(w.items[i].clone()),
+                        Some(i) => Value::Str(w.items[i].clone().into()),
                         None => Value::Null,
                     },
-                    _ => Value::Str(w.text.clone()),
+                    _ => Value::Str(w.text.clone().into()),
                 })
             })
         }
@@ -328,7 +328,7 @@ fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
             loop {
                 let step = with_win(id, |win| {
                     if !win.real {
-                        return Ok(Some(win.events.pop_front().map(Value::Str).unwrap_or(Value::Null)));
+                        return Ok(Some(win.events.pop_front().map(Value::str).unwrap_or(Value::Null)));
                     }
                     if !win.shown {
                         win.shown = true;
@@ -345,7 +345,7 @@ fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
                 route_events();
                 let out = with_win(id, |win| {
                     if let Some(e) = win.events.pop_front() {
-                        return Ok(Some(Value::Str(e)));
+                        return Ok(Some(Value::Str(e.into())));
                     }
                     if win.closed {
                         return Ok(Some(Value::Null));

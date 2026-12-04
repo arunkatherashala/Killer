@@ -6,7 +6,7 @@ fn n(x: f64) -> Value {
     Value::Number(x)
 }
 fn s(t: &str) -> Value {
-    Value::Str(t.to_string())
+    Value::Str(t.to_string().into())
 }
 fn arr(v: Vec<Value>) -> Value {
     Value::from(v)
