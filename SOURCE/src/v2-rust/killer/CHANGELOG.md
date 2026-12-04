@@ -110,6 +110,21 @@ All notable changes to `killer-native` are documented here.
   and self-signed certificates refused, sockets ignore `insecure`), run against both backends; CI runs the TLS tests
   with the feature on Windows, Linux and macOS.
 
+### JWT
+- New optional cargo feature `jwt-pubkey` (off by default; default builds and their dependency graph are unchanged):
+  `jwt_sign` / `jwt_verify` support ES256 (ECDSA P-256 + SHA-256, RFC 7518 section 3.4) through RustCrypto `p256`
+  0.13.2 (with ecdsa 0.16.9, elliptic-curve 0.13.8, pkcs8 0.10.2, spki 0.7.3, sec1 0.7.3, der 0.7.10 and their
+  dependencies). Sign with a PKCS#8 or SEC1 PEM private key or a JWK dict `{kty: "EC", crv: "P-256", x, y, d}`;
+  verify with an SPKI PEM public key or a JWK dict. ES256 must be in `opts.algorithms`; signatures must be the
+  64-byte `r || s` form (DER refused); signing is deterministic (RFC 6979); high-S signatures are accepted, as the
+  RFC allows (documented). Tests: RFC 7515 A.3 vector, a token signed by openssl, strictness and confusion cases
+  (`cargo test --features jwt-pubkey --test jwt`).
+- Every build: a secret that contains a PEM block, or a key dict, is refused as an HMAC secret (stops the
+  "HS256 signed with the public key" forgery), and a plain secret is never used for ES256.
+- Errors: without the feature ES256 says "unsupported algorithm ES256: needs the jwt-pubkey feature"; RS*, PS*,
+  ES384, ES512 and EdDSA say "unsupported algorithm X: not built: needs a crate not available offline" (was
+  "needs a public-key crate (not built)").
+
 ### Robustness
 - A Rust panic caused by a script no longer ends the process. The release profile unwinds (`panic = "unwind"`,
   was `"abort"`) and the VM boundaries catch the panic (`src/panic_guard.rs`): it becomes the runtime error
