@@ -105,9 +105,14 @@ jobs:
           tool: cargo-audit
       # Checks every package in Cargo.lock (the RustCrypto crates and their dependencies, and libc on Unix)
       # against the RustSec advisory database. A known vulnerability fails the job; an 'unmaintained' notice only warns.
+      # RUSTSEC-2026-0387 (crypto-bigint 0.5.5: timing variability in operations meant to be constant time) is
+      # ignored on purpose: it is only reached through p256 0.13, which only the optional, default-off `jwt-pubkey`
+      # feature pulls in; Killer has ES256 signing disabled (no private-key ECDSA code is compiled), and ES256
+      # verification uses only public data (token, signature, public key). Remove the --ignore when p256 /
+      # crypto-bigint (>= 0.7.6) can be upgraded and ES256 signing is turned back on. See SOURCE/docs/project/SECURITY.md.
       - name: cargo audit
         working-directory: SOURCE/src/v2-rust/killer
-        run: cargo audit
+        run: cargo audit --ignore RUSTSEC-2026-0387
 
   cross-check:
     name: Type-check ${{ matrix.target }}
