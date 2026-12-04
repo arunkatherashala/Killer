@@ -1,8 +1,9 @@
 //! JSON Web Tokens (RFC 7519) signed with HMAC (RFC 7515 / RFC 7518 section 3.2): HS256, HS384, HS512; and, with
-//! the optional `jwt-pubkey` cargo feature, ECDSA P-256 with SHA-256 (RFC 7518 section 3.4): ES256.
+//! the optional `jwt-pubkey` cargo feature, verification (only) of ECDSA P-256 with SHA-256 (RFC 7518 section 3.4):
+//! ES256.
 //!
 //! `jwt_sign(claims, key[, opts])` returns the compact token `header.payload.signature`.
-//!   opts: `alg` ("HS256" default, "HS384", "HS512", "ES256" with the feature), `kid` (string, copied into the header),
+//!   opts: `alg` ("HS256" default, "HS384", "HS512"; "ES256" is refused, see below), `kid` (string, copied into the header),
 //!   `expires_in` (seconds: sets `iat` to now and `exp` to now + expires_in).
 //! `jwt_verify(token, key[, opts])` returns the claims dict, or fails with a clear error.
 //!   opts: `algorithms` (list of allowed algs, default ["HS256"]), `leeway` (seconds, default 60),
@@ -16,17 +17,20 @@
 //!   matching kind. HS* take a secret string or bytes, and a secret that contains a PEM block (`-----BEGIN `) is
 //!   refused, so a public key can never be used as an HMAC secret. ES256 takes a PEM key or a JWK dict and refuses
 //!   plain strings and bytes, so an HMAC secret can never verify an ES256 token.
-//! - ES256 (feature `jwt-pubkey`): signing takes a P-256 private key as PKCS#8 PEM (`BEGIN PRIVATE KEY`), SEC1 PEM
-//!   (`BEGIN EC PRIVATE KEY`) or a JWK dict `{kty: "EC", crv: "P-256", x, y, d}`; verifying takes the public key as
-//!   SPKI PEM (`BEGIN PUBLIC KEY`) or a JWK dict `{kty: "EC", crv: "P-256", x, y}` (`d` is ignored). The signature
-//!   must be exactly 64 bytes, raw `r || s` (RFC 7518 section 3.4); DER signatures are refused. Signing is
-//!   deterministic (RFC 6979). Both low-S and high-S signatures are accepted, as RFC 7518 and FIPS 186 specify, so
-//!   ES256 signatures are malleable: do not use the token text as a unique id.
-//! - Without the feature ES256 fails with "unsupported algorithm ES256: needs the jwt-pubkey feature"; RS*, PS*,
+//! - ES256 is verify-only. `jwt_sign` with alg ES256 always fails ("ES256 signing is disabled"): the p256 0.13
+//!   dependency pulls crypto-bigint 0.5, which has timing advisory RUSTSEC-2026-0387 (operations meant to be constant
+//!   time are not), and timing leaks matter for private-key operations. No private-key ECDSA code is compiled in
+//!   (no `SigningKey` is used). Re-enable signing once p256 / crypto-bigint (>= 0.7.6) can be upgraded.
+//! - ES256 verification (feature `jwt-pubkey`) takes the public key as SPKI PEM (`BEGIN PUBLIC KEY`) or a JWK dict
+//!   `{kty: "EC", crv: "P-256", x, y}`. A JWK that also carries `d` is accepted and `d` is ignored (never parsed or
+//!   used); a private-key PEM is refused. The signature must be exactly 64 bytes, raw `r || s` (RFC 7518 section
+//!   3.4); DER signatures are refused. Both low-S and high-S signatures are accepted, as RFC 7518 and FIPS 186
+//!   specify, so ES256 signatures are malleable: do not use the token text as a unique id.
+//! - Without the feature ES256 verification fails with "unsupported algorithm ES256: needs the jwt-pubkey feature"; RS*, PS*,
 //!   ES384, ES512 and EdDSA always fail with "unsupported algorithm RS256: not built: needs a crate not available
 //!   offline".
-//! - HMAC signatures are compared in constant time (`subtle`); ECDSA verification uses only public data, and the
-//!   p256 arithmetic used for signing is constant time.
+//! - HMAC signatures are compared in constant time (`subtle`); ECDSA verification uses only public data (the token,
+//!   the signature and the public key), so the RUSTSEC-2026-0387 timing issues do not expose a secret there.
 //! - base64url is strict: alphabet `A-Za-z0-9-_`, no padding, no whitespace, unused low bits must be zero.
 //! - Tokens (and signed output) are limited to 16 KiB.
 //! - The secret must be at least as long as the hash output (RFC 7518 section 3.2): 32 bytes for HS256,
@@ -281,6 +285,8 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
     let opts = opts_dict(args.get(2), W)?;
     let alg = match opt(&opts, "alg") {
         None => Alg::Hs256,
+        // refused with or without the feature, before the key is looked at
+        Some(Value::Str(s)) if s.as_str() == "ES256" => return Err(ES256_SIGNING_DISABLED.to_string()),
         Some(Value::Str(s)) => parse_alg(&s).map_err(|e| format!("jwt_sign(): {}", e))?,
         Some(_) => return Err("jwt_sign(): opts.alg must be a string".to_string()),
     };
@@ -326,28 +332,24 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
     Ok(token)
 }
 
-/// A key ready to sign with the chosen algorithm.
-enum Signer {
-    Hmac(Alg, Vec<u8>),
-    #[cfg(feature = "jwt-pubkey")]
-    Es256(p256::ecdsa::SigningKey),
-}
+/// Why `jwt_sign` refuses ES256 (see the module docs). Remove when p256 / crypto-bigint can be upgraded.
+pub const ES256_SIGNING_DISABLED: &str = "jwt_sign(): ES256 signing is disabled: the p256 dependency (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387 that could leak the private key; ES256 verification is available (with the jwt-pubkey feature)";
+
+/// A key ready to sign with the chosen algorithm: HMAC only (ES256 signing is disabled, so no ECDSA private-key
+/// code is compiled in).
+struct Signer(Alg, Vec<u8>);
 
 impl Signer {
     fn new(alg: Alg, key: &Value, who: &str) -> Result<Signer, String> {
         match alg {
             #[cfg(feature = "jwt-pubkey")]
-            Alg::Es256 => Ok(Signer::Es256(es256::signing_key(key, who)?)),
-            _ => Ok(Signer::Hmac(alg, hmac_secret(alg, key, who)?)),
+            Alg::Es256 => Err(ES256_SIGNING_DISABLED.to_string()),
+            _ => Ok(Signer(alg, hmac_secret(alg, key, who)?)),
         }
     }
 
     fn sign(&self, data: &[u8]) -> Vec<u8> {
-        match self {
-            Signer::Hmac(alg, key) => alg.mac(key, data),
-            #[cfg(feature = "jwt-pubkey")]
-            Signer::Es256(k) => es256::sign(k, data),
-        }
+        self.0.mac(&self.1, data)
     }
 }
 
@@ -385,37 +387,20 @@ impl Verifier {
     }
 }
 
-/// ES256: ECDSA over P-256 with SHA-256 (RFC 7518 section 3.4), through the RustCrypto `p256` crate.
+/// ES256 verification: ECDSA over P-256 with SHA-256 (RFC 7518 section 3.4), through the RustCrypto `p256` crate.
+/// Verify-only on purpose: nothing here touches a private key (RUSTSEC-2026-0387, see the module docs).
 #[cfg(feature = "jwt-pubkey")]
 mod es256 {
     use super::{b64url_decode, Value};
-    use p256::ecdsa::signature::{Signer as _, Verifier as _};
-    use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-    use p256::pkcs8::{DecodePrivateKey, DecodePublicKey};
+    use p256::ecdsa::signature::Verifier as _;
+    use p256::ecdsa::{Signature, VerifyingKey};
+    use p256::pkcs8::DecodePublicKey;
 
     fn not_a_key(who: &str, want: &str) -> String {
         format!(
             "{}(): ES256 needs a P-256 {} as a PEM string or a JWK dict {{kty: \"EC\", crv: \"P-256\", ...}}; an HMAC secret is never used for ES256",
             who, want
         )
-    }
-
-    pub fn signing_key(v: &Value, who: &str) -> Result<SigningKey, String> {
-        match v {
-            Value::Str(s) if s.contains("-----BEGIN PRIVATE KEY-----") => SigningKey::from_pkcs8_pem(s.trim())
-                .map_err(|_| format!("{}(): ES256: the PKCS#8 PEM is not a valid P-256 private key", who)),
-            Value::Str(s) if s.contains("-----BEGIN EC PRIVATE KEY-----") => p256::SecretKey::from_sec1_pem(s.trim())
-                .map(SigningKey::from)
-                .map_err(|_| format!("{}(): ES256: the SEC1 PEM is not a valid P-256 private key", who)),
-            Value::Str(s) if s.contains("-----BEGIN PUBLIC KEY-----") => {
-                Err(format!("{}(): ES256 signing needs the private key, but a public key (BEGIN PUBLIC KEY) was given", who))
-            }
-            Value::Dict(_) => {
-                let (_, d) = jwk(v, who)?;
-                d.ok_or_else(|| format!("{}(): ES256 signing needs the private key: the JWK has no d", who))
-            }
-            _ => Err(not_a_key(who, "private key")),
-        }
     }
 
     pub fn verifying_key(v: &Value, who: &str) -> Result<VerifyingKey, String> {
@@ -425,14 +410,14 @@ mod es256 {
             Value::Str(s) if s.contains("PRIVATE KEY-----") => {
                 Err(format!("{}(): ES256 verification takes the public key (BEGIN PUBLIC KEY), not a private key", who))
             }
-            Value::Dict(_) => Ok(jwk(v, who)?.0),
+            Value::Dict(_) => jwk(v, who),
             _ => Err(not_a_key(who, "public key")),
         }
     }
 
-    /// A JWK dict (RFC 7517 / RFC 7518 section 6.2): `{kty: "EC", crv: "P-256", x, y[, d]}`. Returns the public key
-    /// and, when `d` is present (and matches x, y), the private key.
-    fn jwk(v: &Value, who: &str) -> Result<(VerifyingKey, Option<SigningKey>), String> {
+    /// A JWK dict (RFC 7517 / RFC 7518 section 6.2): `{kty: "EC", crv: "P-256", x, y[, d]}`. Returns the public key;
+    /// a private `d` member is ignored (never parsed, so no private-key arithmetic runs).
+    fn jwk(v: &Value, who: &str) -> Result<VerifyingKey, String> {
         let d = match v {
             Value::Dict(d) => d,
             _ => return Err(not_a_key(who, "key")),
@@ -461,25 +446,7 @@ mod es256 {
         };
         let (x, y) = (coord("x")?, coord("y")?);
         let point = p256::EncodedPoint::from_affine_coordinates(&x.into(), &y.into(), false);
-        let public = VerifyingKey::from_encoded_point(&point).map_err(|_| format!("{}(): ES256 key dict: x, y is not a point on P-256", who))?;
-        let private = match d.get("d") {
-            None | Some(Value::Null) => None,
-            Some(_) => {
-                let raw = coord("d")?;
-                let k = SigningKey::from_bytes(&raw.into()).map_err(|_| format!("{}(): ES256 key dict: d is not a valid P-256 private key", who))?;
-                if k.verifying_key() != &public {
-                    return Err(format!("{}(): ES256 key dict: d does not match x, y", who));
-                }
-                Some(k)
-            }
-        };
-        Ok((public, private))
-    }
-
-    /// Deterministic (RFC 6979) signature, as the 64-byte `r || s` that JWS uses.
-    pub fn sign(k: &SigningKey, data: &[u8]) -> Vec<u8> {
-        let sig: Signature = k.sign(data);
-        sig.to_bytes().to_vec()
+        VerifyingKey::from_encoded_point(&point).map_err(|_| format!("{}(): ES256 key dict: x, y is not a point on P-256", who))
     }
 
     /// Strict: exactly 64 bytes `r || s` with 0 < r, s < n (no DER). High-S is accepted (RFC 7518 does not forbid it).

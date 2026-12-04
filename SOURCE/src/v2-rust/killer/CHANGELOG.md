@@ -4,6 +4,20 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### JWT: ES256 is verify-only (RUSTSEC-2026-0387)
+- `jwt_sign` with `alg: "ES256"` now fails in every build: "jwt_sign(): ES256 signing is disabled: the p256 dependency
+  (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387 that could leak the private key; ES256 verification is
+  available (with the jwt-pubkey feature)". p256 0.13 pulls crypto-bigint 0.5.5, whose operations meant to be constant
+  time are not (fixed in crypto-bigint 0.7.6, not available offline). The private-key code (PKCS#8 / SEC1 PEM and JWK
+  `d` parsing, RFC 6979 signing) is removed, so no `SigningKey` is compiled in. `jwt_verify` with ES256 is unchanged
+  (SPKI PEM or JWK public key; it handles only public data); a JWK `d` is now ignored without being parsed, so a JWK
+  whose `d` does not match is no longer an error for verification.
+- CI: `cargo audit --ignore RUSTSEC-2026-0387`, with the reason in the workflow and SECURITY.md (the crate is only
+  reached through the optional, default-off `jwt-pubkey` feature). Remove the ignore and re-enable signing when
+  p256 / crypto-bigint can be upgraded.
+- Tests: the ES256 tests use pre-signed fixtures (the RFC 7515 A.3 token and tokens signed once by openssl with the
+  A.3 example key, plus a high-S twin); new `jwt_sign_es256_is_refused_with_the_advisory`.
+
 ### Performance: strings
 - `Value::Str` holds a `KStr` (src/kstr.rs) instead of a `String`. Strings of up to 22 bytes are stored inline in the
   24-byte handle (no heap allocation); longer ones live in an `Arc` together with their character count, so copying a
