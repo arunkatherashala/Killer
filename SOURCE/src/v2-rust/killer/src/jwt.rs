@@ -1,9 +1,10 @@
-//! JSON Web Tokens (RFC 7519) signed with HMAC (RFC 7515 / RFC 7518 section 3.2): HS256, HS384, HS512.
+//! JSON Web Tokens (RFC 7519) signed with HMAC (RFC 7515 / RFC 7518 section 3.2): HS256, HS384, HS512; and, with
+//! the optional `jwt-pubkey` cargo feature, ECDSA P-256 with SHA-256 (RFC 7518 section 3.4): ES256.
 //!
-//! `jwt_sign(claims, secret[, opts])` returns the compact token `header.payload.signature`.
-//!   opts: `alg` ("HS256" default, "HS384", "HS512"), `kid` (string, copied into the header),
+//! `jwt_sign(claims, key[, opts])` returns the compact token `header.payload.signature`.
+//!   opts: `alg` ("HS256" default, "HS384", "HS512", "ES256" with the feature), `kid` (string, copied into the header),
 //!   `expires_in` (seconds: sets `iat` to now and `exp` to now + expires_in).
-//! `jwt_verify(token, secret[, opts])` returns the claims dict, or fails with a clear error.
+//! `jwt_verify(token, key[, opts])` returns the claims dict, or fails with a clear error.
 //!   opts: `algorithms` (list of allowed algs, default ["HS256"]), `leeway` (seconds, default 60),
 //!   `require_exp` (default true), `aud` (string or list), `iss` (string or list), `now` (unix seconds, for tests
 //!   and replays; default the system clock).
@@ -11,9 +12,21 @@
 //! Security rules (see docs/LANGUAGE.md, "JSON Web Tokens"):
 //! - `alg: none` (any letter case) is always refused, even when listed in `algorithms`; any alg not in the allow
 //!   list is refused before the signature is looked at (no algorithm confusion).
-//! - RS*/ES*/PS*/EdDSA need public-key crates that are not built in: they fail with
-//!   "unsupported algorithm RS256: needs a public-key crate (not built)".
-//! - The signature is compared in constant time (`subtle`).
+//! - The key decides nothing: the algorithm comes from the allow list and the header, and the key must then be of the
+//!   matching kind. HS* take a secret string or bytes, and a secret that contains a PEM block (`-----BEGIN `) is
+//!   refused, so a public key can never be used as an HMAC secret. ES256 takes a PEM key or a JWK dict and refuses
+//!   plain strings and bytes, so an HMAC secret can never verify an ES256 token.
+//! - ES256 (feature `jwt-pubkey`): signing takes a P-256 private key as PKCS#8 PEM (`BEGIN PRIVATE KEY`), SEC1 PEM
+//!   (`BEGIN EC PRIVATE KEY`) or a JWK dict `{kty: "EC", crv: "P-256", x, y, d}`; verifying takes the public key as
+//!   SPKI PEM (`BEGIN PUBLIC KEY`) or a JWK dict `{kty: "EC", crv: "P-256", x, y}` (`d` is ignored). The signature
+//!   must be exactly 64 bytes, raw `r || s` (RFC 7518 section 3.4); DER signatures are refused. Signing is
+//!   deterministic (RFC 6979). Both low-S and high-S signatures are accepted, as RFC 7518 and FIPS 186 specify, so
+//!   ES256 signatures are malleable: do not use the token text as a unique id.
+//! - Without the feature ES256 fails with "unsupported algorithm ES256: needs the jwt-pubkey feature"; RS*, PS*,
+//!   ES384, ES512 and EdDSA always fail with "unsupported algorithm RS256: not built: needs a crate not available
+//!   offline".
+//! - HMAC signatures are compared in constant time (`subtle`); ECDSA verification uses only public data, and the
+//!   p256 arithmetic used for signing is constant time.
 //! - base64url is strict: alphabet `A-Za-z0-9-_`, no padding, no whitespace, unused low bits must be zero.
 //! - Tokens (and signed output) are limited to 16 KiB.
 //! - The secret must be at least as long as the hash output (RFC 7518 section 3.2): 32 bytes for HS256,
@@ -43,6 +56,8 @@ enum Alg {
     Hs256,
     Hs384,
     Hs512,
+    #[cfg(feature = "jwt-pubkey")]
+    Es256,
 }
 
 impl Alg {
@@ -51,17 +66,23 @@ impl Alg {
             Alg::Hs256 => "HS256",
             Alg::Hs384 => "HS384",
             Alg::Hs512 => "HS512",
+            #[cfg(feature = "jwt-pubkey")]
+            Alg::Es256 => "ES256",
         }
     }
 
+    /// Minimum HMAC secret length (RFC 7518 section 3.2); 0 for the public-key algorithms.
     fn min_key(self) -> usize {
         match self {
             Alg::Hs256 => 32,
             Alg::Hs384 => 48,
             Alg::Hs512 => 64,
+            #[cfg(feature = "jwt-pubkey")]
+            Alg::Es256 => 0,
         }
     }
 
+    /// HMAC over `data`. Only called for HS*; returns an empty tag (which never matches) for anything else.
     fn mac(self, key: &[u8], data: &[u8]) -> Vec<u8> {
         use hmac::{Hmac, Mac};
         fn run<M: Mac + hmac::digest::KeyInit>(key: &[u8], data: &[u8]) -> Vec<u8> {
@@ -78,6 +99,8 @@ impl Alg {
             Alg::Hs256 => run::<Hmac<sha2::Sha256>>(key, data),
             Alg::Hs384 => run::<Hmac<sha2::Sha384>>(key, data),
             Alg::Hs512 => run::<Hmac<sha2::Sha512>>(key, data),
+            #[cfg(feature = "jwt-pubkey")]
+            Alg::Es256 => Vec::new(),
         }
     }
 }
@@ -88,9 +111,13 @@ fn parse_alg(name: &str) -> Result<Alg, String> {
         "HS256" => Ok(Alg::Hs256),
         "HS384" => Ok(Alg::Hs384),
         "HS512" => Ok(Alg::Hs512),
+        #[cfg(feature = "jwt-pubkey")]
+        "ES256" => Ok(Alg::Es256),
+        #[cfg(not(feature = "jwt-pubkey"))]
+        "ES256" => Err("unsupported algorithm ES256: needs the jwt-pubkey feature (build with --features jwt-pubkey)".to_string()),
         n if n.eq_ignore_ascii_case("none") => Err("algorithm 'none' is never accepted (unsigned tokens are refused)".to_string()),
         n if ["RS", "PS", "ES"].iter().any(|p| n.starts_with(p)) || n == "EdDSA" => {
-            Err(format!("unsupported algorithm {}: needs a public-key crate (not built)", short(n)))
+            Err(format!("unsupported algorithm {}: not built: needs a crate not available offline", short(n)))
         }
         n => Err(format!("unsupported algorithm {}", short(n))),
     }
@@ -168,12 +195,36 @@ pub fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn secret_bytes(v: &Value, who: &str) -> Result<Vec<u8>, String> {
+/// The key argument may be a secret (string or bytes) or a key dict (JWK); anything else is refused up front.
+fn check_key_arg(v: &Value, who: &str) -> Result<(), String> {
     match v {
-        Value::Str(s) => Ok(s.as_bytes().to_vec()),
-        Value::Bytes(b) => Ok(b.clone()),
-        _ => Err(format!("{}(): the secret must be a string or bytes", who)),
+        Value::Str(_) | Value::Bytes(_) | Value::Dict(_) => Ok(()),
+        _ => Err(format!("{}(): the secret must be a string or bytes (or a PEM string / JWK dict for ES256)", who)),
     }
+}
+
+/// True when `b` holds a PEM block: such a value is a public or private key, never an HMAC secret.
+fn looks_like_pem(b: &[u8]) -> bool {
+    b.windows(11).any(|w| w == b"-----BEGIN ")
+}
+
+/// The HMAC secret for `alg` (an HS* algorithm), with the key-type and length checks.
+fn hmac_secret(alg: Alg, v: &Value, who: &str) -> Result<Vec<u8>, String> {
+    let key = match v {
+        Value::Str(s) => s.as_bytes().to_vec(),
+        Value::Bytes(b) => b.clone(),
+        Value::Dict(_) => return Err(format!("{}(): {} needs a secret string or bytes, not a key dict (JWK)", who, alg.name())),
+        _ => return Err(format!("{}(): the secret must be a string or bytes", who)),
+    };
+    if looks_like_pem(&key) {
+        return Err(format!(
+            "{}(): {} needs a secret, but the value looks like a PEM key; a public or private key is never used as an HMAC secret",
+            who,
+            alg.name()
+        ));
+    }
+    check_key(alg, &key, who)?;
+    Ok(key)
 }
 
 fn check_key(alg: Alg, key: &[u8], who: &str) -> Result<(), String> {
@@ -226,14 +277,14 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
         Value::Dict(d) => d.clone(),
         _ => return Err("jwt_sign(): claims must be a dict".to_string()),
     };
-    let key = secret_bytes(&args[1], W)?;
+    check_key_arg(&args[1], W)?;
     let opts = opts_dict(args.get(2), W)?;
     let alg = match opt(&opts, "alg") {
         None => Alg::Hs256,
         Some(Value::Str(s)) => parse_alg(&s).map_err(|e| format!("jwt_sign(): {}", e))?,
         Some(_) => return Err("jwt_sign(): opts.alg must be a string".to_string()),
     };
-    check_key(alg, &key, W)?;
+    let signer = Signer::new(alg, &args[1], W)?;
 
     let mut header: Vec<(String, Value)> = vec![("alg".to_string(), Value::Str(alg.name().into())), ("typ".to_string(), Value::Str("JWT".into()))];
     match opt(&opts, "kid") {
@@ -266,13 +317,182 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
     let mut token = b64url_encode(header_json.as_bytes());
     token.push('.');
     token.push_str(&b64url_encode(claims_json.as_bytes()));
-    let sig = alg.mac(&key, token.as_bytes());
+    let sig = signer.sign(token.as_bytes());
     token.push('.');
     token.push_str(&b64url_encode(&sig));
     if token.len() > MAX_TOKEN_BYTES {
         return Err(format!("jwt_sign(): token too large ({} bytes, limit {})", token.len(), MAX_TOKEN_BYTES));
     }
     Ok(token)
+}
+
+/// A key ready to sign with the chosen algorithm.
+enum Signer {
+    Hmac(Alg, Vec<u8>),
+    #[cfg(feature = "jwt-pubkey")]
+    Es256(p256::ecdsa::SigningKey),
+}
+
+impl Signer {
+    fn new(alg: Alg, key: &Value, who: &str) -> Result<Signer, String> {
+        match alg {
+            #[cfg(feature = "jwt-pubkey")]
+            Alg::Es256 => Ok(Signer::Es256(es256::signing_key(key, who)?)),
+            _ => Ok(Signer::Hmac(alg, hmac_secret(alg, key, who)?)),
+        }
+    }
+
+    fn sign(&self, data: &[u8]) -> Vec<u8> {
+        match self {
+            Signer::Hmac(alg, key) => alg.mac(key, data),
+            #[cfg(feature = "jwt-pubkey")]
+            Signer::Es256(k) => es256::sign(k, data),
+        }
+    }
+}
+
+/// A key ready to check a signature made with the chosen algorithm.
+enum Verifier {
+    Hmac(Alg, Vec<u8>),
+    #[cfg(feature = "jwt-pubkey")]
+    Es256(p256::ecdsa::VerifyingKey),
+}
+
+impl Verifier {
+    fn new(alg: Alg, key: &Value, who: &str) -> Result<Verifier, String> {
+        match alg {
+            #[cfg(feature = "jwt-pubkey")]
+            Alg::Es256 => Ok(Verifier::Es256(es256::verifying_key(key, who)?)),
+            _ => Ok(Verifier::Hmac(alg, hmac_secret(alg, key, who)?)),
+        }
+    }
+
+    fn verify(&self, data: &[u8], sig: &[u8]) -> Result<(), String> {
+        match self {
+            Verifier::Hmac(alg, key) => {
+                use subtle::ConstantTimeEq;
+                let expected = alg.mac(key, data);
+                // constant time; the length of an HMAC tag is public
+                if sig.len() == expected.len() && bool::from(sig.ct_eq(&expected)) {
+                    Ok(())
+                } else {
+                    Err("jwt_verify(): invalid signature".to_string())
+                }
+            }
+            #[cfg(feature = "jwt-pubkey")]
+            Verifier::Es256(k) => es256::verify(k, data, sig),
+        }
+    }
+}
+
+/// ES256: ECDSA over P-256 with SHA-256 (RFC 7518 section 3.4), through the RustCrypto `p256` crate.
+#[cfg(feature = "jwt-pubkey")]
+mod es256 {
+    use super::{b64url_decode, Value};
+    use p256::ecdsa::signature::{Signer as _, Verifier as _};
+    use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+    use p256::pkcs8::{DecodePrivateKey, DecodePublicKey};
+
+    fn not_a_key(who: &str, want: &str) -> String {
+        format!(
+            "{}(): ES256 needs a P-256 {} as a PEM string or a JWK dict {{kty: \"EC\", crv: \"P-256\", ...}}; an HMAC secret is never used for ES256",
+            who, want
+        )
+    }
+
+    pub fn signing_key(v: &Value, who: &str) -> Result<SigningKey, String> {
+        match v {
+            Value::Str(s) if s.contains("-----BEGIN PRIVATE KEY-----") => SigningKey::from_pkcs8_pem(s.trim())
+                .map_err(|_| format!("{}(): ES256: the PKCS#8 PEM is not a valid P-256 private key", who)),
+            Value::Str(s) if s.contains("-----BEGIN EC PRIVATE KEY-----") => p256::SecretKey::from_sec1_pem(s.trim())
+                .map(SigningKey::from)
+                .map_err(|_| format!("{}(): ES256: the SEC1 PEM is not a valid P-256 private key", who)),
+            Value::Str(s) if s.contains("-----BEGIN PUBLIC KEY-----") => {
+                Err(format!("{}(): ES256 signing needs the private key, but a public key (BEGIN PUBLIC KEY) was given", who))
+            }
+            Value::Dict(_) => {
+                let (_, d) = jwk(v, who)?;
+                d.ok_or_else(|| format!("{}(): ES256 signing needs the private key: the JWK has no d", who))
+            }
+            _ => Err(not_a_key(who, "private key")),
+        }
+    }
+
+    pub fn verifying_key(v: &Value, who: &str) -> Result<VerifyingKey, String> {
+        match v {
+            Value::Str(s) if s.contains("-----BEGIN PUBLIC KEY-----") => VerifyingKey::from_public_key_pem(s.trim())
+                .map_err(|_| format!("{}(): ES256: the PEM is not a valid P-256 public key (SPKI)", who)),
+            Value::Str(s) if s.contains("PRIVATE KEY-----") => {
+                Err(format!("{}(): ES256 verification takes the public key (BEGIN PUBLIC KEY), not a private key", who))
+            }
+            Value::Dict(_) => Ok(jwk(v, who)?.0),
+            _ => Err(not_a_key(who, "public key")),
+        }
+    }
+
+    /// A JWK dict (RFC 7517 / RFC 7518 section 6.2): `{kty: "EC", crv: "P-256", x, y[, d]}`. Returns the public key
+    /// and, when `d` is present (and matches x, y), the private key.
+    fn jwk(v: &Value, who: &str) -> Result<(VerifyingKey, Option<SigningKey>), String> {
+        let d = match v {
+            Value::Dict(d) => d,
+            _ => return Err(not_a_key(who, "key")),
+        };
+        let text = |k: &str| -> Option<String> {
+            match d.get(k) {
+                Some(Value::Str(s)) => Some(s.to_string()),
+                _ => None,
+            }
+        };
+        if text("kty").as_deref() != Some("EC") {
+            return Err(format!("{}(): ES256 key dict: kty must be \"EC\"", who));
+        }
+        if text("crv").as_deref() != Some("P-256") {
+            return Err(format!("{}(): ES256 key dict: crv must be \"P-256\"", who));
+        }
+        match d.get("alg") {
+            None | Some(Value::Null) => {}
+            Some(Value::Str(a)) if a.as_str() == "ES256" => {}
+            Some(_) => return Err(format!("{}(): ES256 key dict: alg, when given, must be \"ES256\"", who)),
+        }
+        let coord = |k: &str| -> Result<[u8; 32], String> {
+            let s = text(k).ok_or_else(|| format!("{}(): ES256 key dict: {} must be a base64url string", who, k))?;
+            let raw = b64url_decode(&s).map_err(|e| format!("{}(): ES256 key dict: {}: {}", who, k, e))?;
+            <[u8; 32]>::try_from(raw.as_slice()).map_err(|_| format!("{}(): ES256 key dict: {} must be 32 bytes (got {})", who, k, raw.len()))
+        };
+        let (x, y) = (coord("x")?, coord("y")?);
+        let point = p256::EncodedPoint::from_affine_coordinates(&x.into(), &y.into(), false);
+        let public = VerifyingKey::from_encoded_point(&point).map_err(|_| format!("{}(): ES256 key dict: x, y is not a point on P-256", who))?;
+        let private = match d.get("d") {
+            None | Some(Value::Null) => None,
+            Some(_) => {
+                let raw = coord("d")?;
+                let k = SigningKey::from_bytes(&raw.into()).map_err(|_| format!("{}(): ES256 key dict: d is not a valid P-256 private key", who))?;
+                if k.verifying_key() != &public {
+                    return Err(format!("{}(): ES256 key dict: d does not match x, y", who));
+                }
+                Some(k)
+            }
+        };
+        Ok((public, private))
+    }
+
+    /// Deterministic (RFC 6979) signature, as the 64-byte `r || s` that JWS uses.
+    pub fn sign(k: &SigningKey, data: &[u8]) -> Vec<u8> {
+        let sig: Signature = k.sign(data);
+        sig.to_bytes().to_vec()
+    }
+
+    /// Strict: exactly 64 bytes `r || s` with 0 < r, s < n (no DER). High-S is accepted (RFC 7518 does not forbid it).
+    pub fn verify(k: &VerifyingKey, data: &[u8], sig: &[u8]) -> Result<(), String> {
+        if sig.len() != 64 {
+            return Err(format!(
+                "jwt_verify(): invalid signature (ES256 needs 64 bytes r || s per RFC 7518 section 3.4, got {}; DER is not accepted)",
+                sig.len()
+            ));
+        }
+        let sig = Signature::from_slice(sig).map_err(|_| "jwt_verify(): invalid signature".to_string())?;
+        k.verify(data, &sig).map_err(|_| "jwt_verify(): invalid signature".to_string())
+    }
 }
 
 fn string_set(v: &Value, what: &str) -> Result<Vec<String>, String> {
@@ -309,7 +529,7 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
         Value::Str(s) => s.to_string(),
         _ => return Err("jwt_verify(): the token must be a string".to_string()),
     };
-    let key = secret_bytes(&args[1], W)?;
+    check_key_arg(&args[1], W)?;
     let opts = opts_dict(args.get(2), W)?;
 
     // ---- options (validated before the token is looked at) ----
@@ -371,19 +591,13 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
     if header.get("crit").is_some() {
         return Err("jwt_verify(): header has crit extensions, which are not supported".to_string());
     }
-    check_key(alg, &key, W)?;
+    // the key must be of the kind the (allowed) algorithm needs: no HMAC secret for ES256, no PEM key for HS*
+    let verifier = Verifier::new(alg, &args[1], W)?;
 
-    // ---- signature (constant time) ----
+    // ---- signature ----
     let sig = b64url_decode(parts[2]).map_err(|e| format!("jwt_verify(): signature: {}", e))?;
     let signing_input_len = parts[0].len() + 1 + parts[1].len();
-    let expected = alg.mac(&key, &token.as_bytes()[..signing_input_len]);
-    let same = {
-        use subtle::ConstantTimeEq;
-        sig.len() == expected.len() && bool::from(sig.ct_eq(&expected))
-    };
-    if !same {
-        return Err("jwt_verify(): invalid signature".to_string());
-    }
+    verifier.verify(&token.as_bytes()[..signing_input_len], &sig)?;
 
     // ---- claims (only trusted after the signature checks out) ----
     let claims = decode_json_segment(parts[1], "payload")?;

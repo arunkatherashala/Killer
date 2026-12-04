@@ -28,8 +28,10 @@ jobs:
       run:
         working-directory: SOURCE/src/v2-rust/killer
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: Build
         run: cargo build
       - name: All tests (lib + integration)
@@ -56,8 +58,10 @@ jobs:
       run:
         working-directory: SOURCE/src/v2-rust/killer
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: Build with tls-rustls
         run: cargo build --features tls-rustls
       - name: TLS tests with tls-rustls
@@ -65,3 +69,6 @@ jobs:
         timeout-minutes: 30
       - name: rustls unit tests
         run: cargo test --features tls-rustls --lib net_rustls
+      # The optional ES256 JWT support (off by default).
+      - name: JWT tests with jwt-pubkey
+        run: cargo test --features jwt-pubkey --test jwt
