@@ -551,17 +551,15 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
             let (pre, target) = hoist_index_calls(&code[..tl], &masked_code[..tl], counter);
             return format!("{}{}{} = {} + 1{}", indent, pre, target, target, comment_part);
         }
-        // 2) x += e   x -= e   x *= e   x /= e   x %= e
+        // 2) x += e  -=  *=  /=  %=  **=  <<=  >>=  &=  |=  ^=  ->  x = x op (e)
         let rest_masked = masked_code[tl..].trim_start();
         let rest_orig = code[tl..].trim_start();
-        let mut it = rest_masked.chars();
-        if let (Some(op), Some('=')) = (it.next(), it.next()) {
-            if matches!(op, '+' | '-' | '*' | '/' | '%') && !rest_masked[2..].starts_with('=') {
-                let rhs = rest_orig[2..].trim();
-                if !rhs.is_empty() {
-                    let (pre, target) = hoist_index_calls(&code[..tl], &masked_code[..tl], counter);
-                    return format!("{}{}{} = {} {} ({}){}", indent, pre, target, target, op, rhs, comment_part);
-                }
+        if let Some(op) = compound_assign_op(rest_masked) {
+            let n = op.len() + 1;
+            let rhs = rest_orig[n..].trim();
+            if !rhs.is_empty() {
+                let (pre, target) = hoist_index_calls(&code[..tl], &masked_code[..tl], counter);
+                return format!("{}{}{} = {} {} ({}){}", indent, pre, target, target, op, rhs, comment_part);
             }
         }
     }
@@ -612,6 +610,26 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
         }
     }
     line.to_string()
+}
+
+/// Every compound assignment operator, longest first (`x op= e` is rewritten to `x = x op (e)`).
+/// `//` is a comment in Killer, so there is no `//=`.
+pub const COMPOUND_ASSIGN_OPS: [&str; 11] = ["**=", "<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="];
+
+/// `true` when `rest` (the text right after a name) starts with a compound assignment operator.
+pub fn starts_with_compound_assign(rest: &str) -> bool {
+    compound_assign_op(rest).is_some()
+}
+
+/// The binary operator of the compound assignment `rest` starts with (`"<<"` for `<<= 1`), or `None`.
+/// `x <= 1`, `x >= 1`, `x == 1`, `x != 1` and `x **== 1`-like typos are not compound assignments.
+fn compound_assign_op(rest: &str) -> Option<&'static str> {
+    for full in COMPOUND_ASSIGN_OPS {
+        if rest.starts_with(full) && !rest[full.len()..].starts_with('=') {
+            return Some(&full[..full.len() - 1]);
+        }
+    }
+    None
 }
 
 /// For a line that is a control header with whole bodies on the same line (`for s in xs { total += s }`,
@@ -793,6 +811,20 @@ mod tests {
         assert_eq!(p("x = y + 1"), "x = y + 1");
         assert_eq!(p("if x <= 3 {"), "if x <= 3 {");
         assert_eq!(p("s += \"a+=b\""), "s = s + (\"a+=b\")");
+    }
+
+    #[test]
+    fn bitwise_shift_and_power_compound_assignment() {
+        assert_eq!(p("x <<= 2"), "x = x << (2)");
+        assert_eq!(p("x >>= 1"), "x = x >> (1)");
+        assert_eq!(p("a[i] &= 3"), "a[i] = a[i] & (3)");
+        assert_eq!(p("this.f |= m"), "this.f = this.f | (m)");
+        assert_eq!(p("x ^= y + 1"), "x = x ^ (y + 1)");
+        assert_eq!(p("x **= 2"), "x = x ** (2)");
+        // comparisons are not compound assignments
+        assert_eq!(p("x >= 1"), "x >= 1");
+        assert_eq!(p("x <= 1"), "x <= 1");
+        assert!(starts_with_compound_assign("<<= 1") && !starts_with_compound_assign("<= 1") && !starts_with_compound_assign("== 1"));
     }
 
     #[test]

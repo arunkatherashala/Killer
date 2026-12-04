@@ -898,6 +898,7 @@ impl BuiltinFunctions {
             "chan_send"        => Self::chan_send(args),
             "chan_recv"        => Self::chan_recv(args),
             "chan_try_recv"    => Self::chan_try_recv(args),
+            "chan_poll"        => Self::chan_poll(args),
             "chan_close"       => Self::chan_close(args),
 
             // -- Set type: unordered unique collections -----------------------
@@ -7140,6 +7141,17 @@ impl BuiltinFunctions {
         if args.is_empty() { return Err(VmError::runtime_error("chan_try_recv(chan_id) requires 1 arg")); }
         let id = match &args[0] { Value::Integer(i) => *i, _ => return Err(VmError::runtime_error("chan_try_recv: arg must be channel id")) };
         Ok(crate::channel_registry::try_recv(id).unwrap_or(Value::Null))
+    }
+
+    /// `chan_poll(ch)`: non-blocking receive that tells "nothing waiting" apart from a received `null`:
+    /// `[true, value]` when a value was taken, `[false, null]` when the channel is empty (or closed and drained).
+    fn chan_poll(args: &[Value]) -> Result<Value, VmError> {
+        if args.is_empty() { return Err(VmError::runtime_error("chan_poll(chan_id) requires 1 arg")); }
+        let id = match &args[0] { Value::Integer(i) => *i, _ => return Err(VmError::runtime_error("chan_poll: arg must be channel id")) };
+        Ok(match crate::channel_registry::try_recv(id) {
+            Some(v) => Value::from(vec![Value::Bool(true), v]),
+            None => Value::from(vec![Value::Bool(false), Value::Null]),
+        })
     }
 
     fn chan_close(args: &[Value]) -> Result<Value, VmError> {

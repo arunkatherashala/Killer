@@ -4,6 +4,20 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Language
+- Compound assignment for every binary operator that has one: `**=`, `<<=`, `>>=`, `&=`, `|=`, `^=` join `+=`, `-=`,
+  `*=`, `/=`, `%=`, on variables, index targets and fields (`x op= e` is `x = x op (e)`, an index call is evaluated
+  once). There is no `//=` (`//` is a comment). The debugger, LSP and closure scans recognise the new operators.
+- A `"..."` string that is not closed on its line is now the parse error "unterminated string literal"
+  on the line where it started, suggesting `"""..."""` or `\n`, instead of "unsupported expression" (only computed
+  after a compile already failed; no cost for valid programs).
+- New builtin `chan_poll(ch)`: non-blocking receive returning `[true, value]` or `[false, null]`, so an empty channel
+  is no longer ambiguous with a received `null`. `chan_try_recv` is unchanged.
+- Docs: `docs/LANGUAGE.md` documents the new operators, the unterminated-string error, `chan_poll`, and that
+  out-of-range reads (`xs[5]`, `xs[-4]`, `d["missing"]`) give `null` by design, with the safe alternatives.
+  One-line bodies (`fn sq(x) { return x * x }`, one-line methods, lambdas) already worked; they now have tests.
+- Tests: `tests/language_rough_edges.rs`, `sugar::tests`, `hints::tests`.
+
 ### Debugger (`killer debug`, `killer_dap`)
 - A breakpoint on a short line of an anonymous function (`return w` in `map([3], fn(v) {
  w = v*v
