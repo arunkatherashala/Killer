@@ -194,12 +194,31 @@ fn public_key_algorithms_are_reported_as_not_built() {
     }
 }
 
+#[test]
+fn jwt_sign_es256_is_refused_with_the_advisory() {
+    // ES256 signing is disabled (with or without the jwt-pubkey feature) while p256 pulls crypto-bigint 0.5:
+    // RUSTSEC-2026-0387, timing variability in operations meant to be constant time, matters for private keys.
+    let want = "jwt_sign(): ES256 signing is disabled: the p256 dependency (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387 that could leak the private key; ES256 verification is available";
+    let ec_private_jwk = dict(&[
+        ("kty", s("EC")),
+        ("crv", s("P-256")),
+        ("x", s("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU")),
+        ("y", s("x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0")),
+        ("d", s("jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI")),
+    ]);
+    // the key does not matter: an EC JWK, an HMAC secret, bytes, a PEM-looking string
+    for key in [ec_private_jwk, secret32(), Value::Bytes(vec![1; 64]), s("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")] {
+        let r = sign(dict(&[("sub", s("x"))]), &key, Some(dict(&[("alg", s("ES256")), ("kid", s("k1")), ("expires_in", n(60.0))])));
+        assert!(matches!(&r, Err(m) if m.contains(want)), "{r:?}");
+    }
+    // other algorithms still sign
+    assert!(sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("HS256"))]))).is_ok());
+}
+
 #[cfg(not(feature = "jwt-pubkey"))]
 #[test]
-fn es256_without_the_feature_names_the_feature() {
+fn es256_verification_without_the_feature_names_the_feature() {
     let want = "unsupported algorithm ES256: needs the jwt-pubkey feature";
-    let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("ES256"))])));
-    assert!(matches!(&r, Err(m) if m.contains(want)), "{r:?}");
     // in the allow list, or only in the token header
     let t = format!("{}.{}.c2ln", b64url(b"{\"alg\":\"ES256\"}"), b64url(b"{\"exp\":99999999999}"));
     expect_err(verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s("ES256")]))]))), want);
@@ -446,10 +465,13 @@ try {
     assert_eq!(stdout.trim_end(), "arun\nrejected");
 }
 
-/// ES256 (ECDSA P-256 + SHA-256, RFC 7518 section 3.4), only with `--features jwt-pubkey`.
+/// ES256 (ECDSA P-256 + SHA-256, RFC 7518 section 3.4) verification, only with `--features jwt-pubkey`.
 ///
-/// Every private key here is the published RFC 7515 Appendix A.3 example key; the PKCS#8 / SEC1 / SPKI PEM forms
-/// are assembled from its JWK at run time (checked against openssl), so the repository holds no private-key PEM.
+/// ES256 signing is disabled in Killer (RUSTSEC-2026-0387, see src/jwt.rs), so every ES256 token here is a fixed,
+/// pre-signed fixture: the RFC 7515 A.3 example token, and tokens signed once with `openssl dgst -sha256 -sign`
+/// using the published RFC 7515 Appendix A.3 example key (DER signature converted to r || s). The PKCS#8 / SEC1 /
+/// SPKI PEM forms are assembled from the JWK at run time, so the repository holds no private-key PEM; the private
+/// forms are only used to check that they are refused.
 #[cfg(feature = "jwt-pubkey")]
 mod es256 {
     use super::*;
@@ -461,6 +483,13 @@ mod es256 {
     const A3_TOKEN: &str = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q";
     /// Signed by `openssl dgst -sha256 -sign` with the A.3 key (DER signature converted to r || s); exp is 2100-01-01.
     const OPENSSL_TOKEN: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Im9wZW5zc2wifQ.eyJzdWIiOiJvcGVuc3NsIiwiZXhwIjo0MTAyNDQ0ODAwfQ.0AGnMYlTlM--_lKyIvJNRXwvAhdSSLNzOlkAXQB4ZjECuMYBDXesPxJ6ZbP1yQg8oz4VfasHWhdA9k7GBeAgTg";
+    /// Signed by openssl with the A.3 key: header {"alg":"ES256","typ":"JWT","kid":"k1"}, claims
+    /// {"sub":"arun","exp":4102444800} (2100-01-01), low-S.
+    const ES_TOKEN: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJzdWIiOiJhcnVuIiwiZXhwIjo0MTAyNDQ0ODAwfQ.6fGf9FENmUpE1oIr8Ad6ObtENnuStZ0k6AI3s9j4h7Md7J7FlEQ8VLaP_BATf5oGqjDT05EBeMMjos4bNRZYuQ";
+    /// ES_TOKEN with s replaced by n - s: the high-S twin of the same signature, also valid.
+    const ES_TOKEN_HIGH_S: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImsxIn0.eyJzdWIiOiJhcnVuIiwiZXhwIjo0MTAyNDQ0ODAwfQ.6fGf9FENmUpE1oIr8Ad6ObtENnuStZ0k6AI3s9j4h7PiE2E5a7vDrElwA-_sgGX5ErYm2hYWJcHQFvynx0zMmA";
+    /// Signed by openssl with the A.3 key: header {"alg":"ES256","typ":"JWT"}, claims {"sub":"script","exp":4102444800}.
+    const SCRIPT_TOKEN: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzY3JpcHQiLCJleHAiOjQxMDI0NDQ4MDB9.kRKhfd4YPcb7sNbxFmk2rhFd3v-CYNAQQI6wy2S8s025u71BB8pnVTpkihXeVNjGoUfLYGBJ1ktc463Vzak4PA";
     /// The P-256 group order n.
     const N: [u8; 32] = [
         0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17,
@@ -545,8 +574,12 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         pem("EC PRIVATE KEY", &der)
     }
 
+    fn jwk_pairs() -> Vec<(&'static str, Value)> {
+        vec![("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_Y))]
+    }
+
     fn jwk_pub() -> Value {
-        dict(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_Y))])
+        dict(&jwk_pairs())
     }
 
     fn jwk_priv() -> Value {
@@ -561,10 +594,6 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         let mut pairs = vec![("algorithms", list(&[s("ES256")]))];
         pairs.extend(extra.iter().cloned());
         dict(&pairs)
-    }
-
-    fn claims() -> Value {
-        dict(&[("sub", s("arun")), ("exp", n(now() + 600.0))])
     }
 
     fn with_sig(token: &str, sig: &[u8]) -> String {
@@ -605,54 +634,43 @@ w8Hk2kzsgPwu2NI3swIDAQAB
     }
 
     #[test]
-    fn openssl_signed_token_verifies() {
+    fn openssl_signed_tokens_verify_with_every_public_key_form() {
         let c = verify(OPENSSL_TOKEN, &s(&spki_pem()), Some(es_only())).unwrap();
         assert_eq!(field(&c, "sub"), Some(s("openssl")));
-    }
-
-    #[test]
-    fn round_trip_with_every_key_form() {
-        for signer in [s(&pkcs8_pem()), s(&sec1_pem()), jwk_priv()] {
-            let t = sign(claims(), &signer, Some(dict(&[("alg", s("ES256")), ("kid", s("k1"))]))).unwrap();
-            let hdr = String::from_utf8(unb64url(t.split('.').next().unwrap())).unwrap();
-            assert!(hdr.contains("\"alg\":\"ES256\"") && hdr.contains("\"kid\":\"k1\""), "{hdr}");
-            assert_eq!(sig_of(&t).len(), 64);
-            for verifier in [s(&spki_pem()), jwk_pub()] {
-                let c = verify(&t, &verifier, Some(es_only())).unwrap();
-                assert_eq!(field(&c, "sub"), Some(s("arun")));
-            }
+        // a JWK with d verifies too: d is ignored (never parsed), so even a d that is not a valid scalar is fine
+        let mut junk_d = jwk_pairs();
+        junk_d.push(("d", s("not-a-private-key")));
+        for key in [s(&spki_pem()), jwk_pub(), jwk_priv(), dict(&junk_d)] {
+            let c = verify(ES_TOKEN, &key, Some(es_only())).unwrap();
+            assert_eq!(field(&c, "sub"), Some(s("arun")));
+            assert_eq!(field(&c, "exp"), Some(n(4102444800.0)));
         }
-        // RFC 6979: deterministic
-        let fixed = dict(&[("sub", s("x")), ("exp", n(4102444800.0))]);
-        let a = sign(fixed.clone(), &s(&pkcs8_pem()), Some(dict(&[("alg", s("ES256"))]))).unwrap();
-        let b = sign(fixed, &jwk_priv(), Some(dict(&[("alg", s("ES256"))]))).unwrap();
-        assert_eq!(a, b);
+        let hdr = String::from_utf8(unb64url(ES_TOKEN.split('.').next().unwrap())).unwrap();
+        assert!(hdr.contains("\"alg\":\"ES256\"") && hdr.contains("\"kid\":\"k1\""), "{hdr}");
+        assert_eq!(sig_of(ES_TOKEN).len(), 64);
     }
 
     #[test]
     fn es256_must_be_in_the_allow_list() {
-        let t = sign(claims(), &jwk_priv(), Some(dict(&[("alg", s("ES256"))]))).unwrap();
-        expect_err(verify(&t, &jwk_pub(), None), "not allowed");
-        expect_err(verify(&t, &jwk_pub(), Some(dict(&[("algorithms", list(&[s("HS256"), s("HS512")]))]))), "not allowed");
-        assert!(verify(&t, &jwk_pub(), Some(dict(&[("algorithms", list(&[s("HS256"), s("ES256")]))]))).is_ok());
+        expect_err(verify(ES_TOKEN, &jwk_pub(), None), "not allowed");
+        expect_err(verify(ES_TOKEN, &jwk_pub(), Some(dict(&[("algorithms", list(&[s("HS256"), s("HS512")]))]))), "not allowed");
+        assert!(verify(ES_TOKEN, &jwk_pub(), Some(dict(&[("algorithms", list(&[s("HS256"), s("ES256")]))]))).is_ok());
     }
 
     #[test]
     fn hmac_secrets_and_ec_keys_never_cross() {
         let both = dict(&[("algorithms", list(&[s("HS256"), s("ES256")]))]);
-        let es = sign(claims(), &jwk_priv(), Some(dict(&[("alg", s("ES256"))]))).unwrap();
-        let hs = sign(claims(), &secret32(), None).unwrap();
-        // an HMAC secret (string or bytes) never verifies or signs ES256
-        expect_err(verify(&es, &secret32(), Some(both.clone())), "HMAC secret is never used");
-        expect_err(verify(&es, &Value::Bytes(vec![1; 64]), Some(both.clone())), "HMAC secret is never used");
-        let r = sign(claims(), &secret32(), Some(dict(&[("alg", s("ES256"))])));
-        assert!(matches!(&r, Err(m) if m.contains("HMAC secret is never used")), "{r:?}");
+        let hs = sign(dict(&[("sub", s("arun")), ("exp", n(now() + 600.0))]), &secret32(), None).unwrap();
+        // an HMAC secret (string or bytes) never verifies ES256
+        expect_err(verify(ES_TOKEN, &secret32(), Some(both.clone())), "HMAC secret is never used");
+        expect_err(verify(ES_TOKEN, &Value::Bytes(vec![1; 64]), Some(both.clone())), "HMAC secret is never used");
         // an EC key never verifies or signs HS256
         expect_err(verify(&hs, &jwk_pub(), Some(both.clone())), "not a key dict");
         expect_err(verify(&hs, &s(&spki_pem()), Some(both.clone())), "PEM");
-        assert!(sign(claims(), &s(&pkcs8_pem()), None).is_err());
+        assert!(sign(dict(&[("sub", s("x"))]), &s(&pkcs8_pem()), None).is_err());
+        assert!(sign(dict(&[("sub", s("x"))]), &jwk_priv(), None).is_err());
         // the public-key-as-HMAC-secret forgery: HS256 signed with the SPKI text
-        let parts: Vec<&str> = es.split('.').collect();
+        let parts: Vec<&str> = ES_TOKEN.split('.').collect();
         let input = format!("{}.{}", b64url(b"{\"alg\":\"HS256\"}"), parts[1]);
         let forged = format!("{input}.{}", b64url(&hmac256(spki_pem().as_bytes(), input.as_bytes())));
         expect_err(verify(&forged, &s(&spki_pem()), Some(both.clone())), "PEM");
@@ -663,8 +681,8 @@ w8Hk2kzsgPwu2NI3swIDAQAB
 
     #[test]
     fn signatures_are_strict() {
-        let t = sign(claims(), &jwk_priv(), Some(dict(&[("alg", s("ES256"))]))).unwrap();
-        let sig = sig_of(&t);
+        let t = ES_TOKEN;
+        let sig = sig_of(t);
         // DER encoding of the same (r, s) is refused: JWS uses raw r || s
         let int = |b: &[u8]| {
             let mut v: Vec<u8> = b.iter().copied().skip_while(|x| *x == 0).collect();
@@ -679,27 +697,27 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         body.extend(int(&sig[32..]));
         let mut der = vec![0x30, body.len() as u8];
         der.extend(body);
-        expect_err(verify(&with_sig(&t, &der), &jwk_pub(), Some(es_only())), "64 bytes");
-        expect_err(verify(&with_sig(&t, &sig[..63]), &jwk_pub(), Some(es_only())), "64 bytes");
+        expect_err(verify(&with_sig(t, &der), &jwk_pub(), Some(es_only())), "64 bytes");
+        expect_err(verify(&with_sig(t, &sig[..63]), &jwk_pub(), Some(es_only())), "64 bytes");
         let mut longer = sig.clone();
         longer.push(0);
-        expect_err(verify(&with_sig(&t, &longer), &jwk_pub(), Some(es_only())), "64 bytes");
-        expect_err(verify(&with_sig(&t, &[]), &jwk_pub(), Some(es_only())), "64 bytes");
+        expect_err(verify(&with_sig(t, &longer), &jwk_pub(), Some(es_only())), "64 bytes");
+        expect_err(verify(&with_sig(t, &[]), &jwk_pub(), Some(es_only())), "64 bytes");
         // r = 0, s = 0, s = n, r = n: out of range
         for (r, s_) in [(vec![0u8; 32], sig[32..].to_vec()), (sig[..32].to_vec(), vec![0u8; 32]), (sig[..32].to_vec(), N.to_vec()), (N.to_vec(), sig[32..].to_vec())] {
             let mut bad = r.clone();
             bad.extend(s_);
-            expect_err(verify(&with_sig(&t, &bad), &jwk_pub(), Some(es_only())), "invalid signature");
+            expect_err(verify(&with_sig(t, &bad), &jwk_pub(), Some(es_only())), "invalid signature");
         }
         // one flipped bit anywhere in the signature
         for i in [0usize, 31, 32, 63] {
             let mut bad = sig.clone();
             bad[i] ^= 1;
-            expect_err(verify(&with_sig(&t, &bad), &jwk_pub(), Some(es_only())), "invalid signature");
+            expect_err(verify(&with_sig(t, &bad), &jwk_pub(), Some(es_only())), "invalid signature");
         }
         // tampered payload or header
         let parts: Vec<&str> = t.split('.').collect();
-        let p2 = b64url(format!("{{\"sub\":\"admin\",\"exp\":{}}}", now() + 600.0).as_bytes());
+        let p2 = b64url(b"{\"sub\":\"admin\",\"exp\":4102444800}");
         expect_err(verify(&format!("{}.{}.{}", parts[0], p2, parts[2]), &jwk_pub(), Some(es_only())), "invalid signature");
         let h2 = b64url(b"{\"alg\":\"ES256\",\"typ\":\"JWT\",\"kid\":\"x\"}");
         expect_err(verify(&format!("{}.{}.{}", h2, parts[1], parts[2]), &jwk_pub(), Some(es_only())), "invalid signature");
@@ -708,18 +726,22 @@ w8Hk2kzsgPwu2NI3swIDAQAB
     #[test]
     fn high_s_signatures_are_accepted_as_the_rfc_allows() {
         // (r, n - s) is the other valid signature for the same message; RFC 7518 / FIPS 186 accept both
-        let t = sign(claims(), &jwk_priv(), Some(dict(&[("alg", s("ES256"))]))).unwrap();
-        let sig = sig_of(&t);
+        let sig = sig_of(ES_TOKEN);
         let mut flipped = sig[..32].to_vec();
         flipped.extend(sub32(&N, &sig[32..]));
         assert_ne!(flipped, sig);
-        assert!(verify(&with_sig(&t, &flipped), &jwk_pub(), Some(es_only())).is_ok());
+        // the fixture is exactly that variant, and its s is the high one (s > n / 2: top byte above 0x7f)
+        assert_eq!(with_sig(ES_TOKEN, &flipped), ES_TOKEN_HIGH_S);
+        assert!(sig[32] < 0x80 && flipped[32] >= 0x80, "{:x} {:x}", sig[32], flipped[32]);
+        for key in [jwk_pub(), s(&spki_pem())] {
+            let c = verify(ES_TOKEN_HIGH_S, &key, Some(es_only())).unwrap();
+            assert_eq!(field(&c, "sub"), Some(s("arun")));
+        }
     }
 
     #[test]
     fn wrong_keys_are_clear_errors() {
-        let t = sign(claims(), &jwk_priv(), Some(dict(&[("alg", s("ES256"))]))).unwrap();
-        let es_sign = Some(dict(&[("alg", s("ES256"))]));
+        let t = ES_TOKEN;
         // a different P-256 key: bad signature
         let other = dict(&[
             ("kty", s("EC")),
@@ -727,18 +749,16 @@ w8Hk2kzsgPwu2NI3swIDAQAB
             ("x", s("Wa2JMQz-GKuv8Dq93BcDoQAgQZWo89sjH1gUCR3-vf8")),
             ("y", s("m7lhRFthvSF9Rxf6bgVp-wRkzYKour7r-LqD0Mrokig")),
         ]);
-        expect_err(verify(&t, &other, Some(es_only())), "invalid signature");
+        expect_err(verify(t, &other, Some(es_only())), "invalid signature");
         // other key types / curves in PEM
-        expect_err(verify(&t, &s(super::P384_PUB_PEM), Some(es_only())), "not a valid P-256 public key");
-        expect_err(verify(&t, &s(RSA_PUB_PEM), Some(es_only())), "not a valid P-256 public key");
-        // a private key is not accepted for verification, a public key cannot sign
-        expect_err(verify(&t, &s(&pkcs8_pem()), Some(es_only())), "public key");
-        expect_err(verify(&t, &s(&sec1_pem()), Some(es_only())), "public key");
-        assert!(matches!(sign(claims(), &s(&spki_pem()), es_sign.clone()), Err(m) if m.contains("private key")));
-        assert!(matches!(sign(claims(), &jwk_pub(), es_sign.clone()), Err(m) if m.contains("no d")));
+        expect_err(verify(t, &s(super::P384_PUB_PEM), Some(es_only())), "not a valid P-256 public key");
+        expect_err(verify(t, &s(RSA_PUB_PEM), Some(es_only())), "not a valid P-256 public key");
+        // a private key PEM is not accepted for verification
+        expect_err(verify(t, &s(&pkcs8_pem()), Some(es_only())), "public key");
+        expect_err(verify(t, &s(&sec1_pem()), Some(es_only())), "public key");
         // a corrupted PEM body
         let broken = spki_pem().replacen("MFkw", "MFkx", 1);
-        expect_err(verify(&t, &s(&broken), Some(es_only())), "not a valid P-256 public key");
+        expect_err(verify(t, &s(&broken), Some(es_only())), "not a valid P-256 public key");
         // malformed JWK dicts
         let jwk = |pairs: &[(&str, Value)]| dict(pairs);
         let cases: Vec<(Value, &str)> = vec![
@@ -751,37 +771,27 @@ w8Hk2kzsgPwu2NI3swIDAQAB
             (jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("alg", s("ES384")), ("x", s(A3_X)), ("y", s(A3_Y))]), "alg"),
         ];
         for (k, needle) in cases {
-            expect_err(verify(&t, &k, Some(es_only())), needle);
+            expect_err(verify(t, &k, Some(es_only())), needle);
         }
-        // a d that does not belong to x, y; a zero d
-        let mut pairs = vec![("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_Y))];
-        pairs.push(("d", s("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA")));
-        assert!(matches!(sign(claims(), &dict(&pairs), es_sign.clone()), Err(m) if m.contains("does not match")));
-        pairs.pop();
-        pairs.push(("d", s(&b64url(&[0u8; 32]))));
-        assert!(matches!(sign(claims(), &dict(&pairs), es_sign), Err(m) if m.contains("not a valid P-256 private key")));
     }
 
     #[test]
     fn pem_fixtures_match_the_jwk() {
-        // the PEM forms built above are the same key as the JWK (sign with each, verify with the JWK)
-        let fixed = dict(&[("exp", n(4102444800.0))]);
-        let es = Some(dict(&[("alg", s("ES256"))]));
-        let a = sign(fixed.clone(), &s(&pkcs8_pem()), es.clone()).unwrap();
-        let b = sign(fixed, &s(&sec1_pem()), es).unwrap();
-        assert_eq!(a, b);
-        assert!(verify(&a, &jwk_pub(), Some(es_only())).is_ok());
+        // the SPKI PEM built above is the same key as the JWK: the same openssl-signed tokens verify with both
+        for token in [ES_TOKEN, SCRIPT_TOKEN] {
+            assert_eq!(verify(token, &s(&spki_pem()), Some(es_only())), verify(token, &jwk_pub(), Some(es_only())));
+            assert!(verify(token, &jwk_pub(), Some(es_only())).is_ok());
+        }
     }
 
     #[test]
-    fn scripts_can_use_es256_with_a_jwk() {
+    fn scripts_can_verify_es256_with_a_jwk() {
         let dir = std::env::temp_dir().join(format!("killer_jwt_es256_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("t.killer");
         let script = format!(
-            r#"priv = {{"kty": "EC", "crv": "P-256", "x": "{A3_X}", "y": "{A3_Y}", "d": "{A3_D}"}}
-pub = {{"kty": "EC", "crv": "P-256", "x": "{A3_X}", "y": "{A3_Y}"}}
-t = jwt_sign({{"sub": "arun"}}, priv, {{"alg": "ES256", "expires_in": 600}})
+            r#"pub = {{"kty": "EC", "crv": "P-256", "x": "{A3_X}", "y": "{A3_Y}"}}
+t = "{SCRIPT_TOKEN}"
 c = jwt_verify(t, pub, {{"algorithms": ["ES256"]}})
 println(c["sub"])
 try {{
@@ -790,6 +800,12 @@ try {{
 }} catch e {{
   println("rejected")
 }}
+try {{
+  jwt_sign({{"sub": "x"}}, pub, {{"alg": "ES256"}})
+  println("signed ES256")
+}} catch e {{
+  println("sign refused")
+}}
 "#
         );
         std::fs::write(&file, script).unwrap();
@@ -797,6 +813,6 @@ try {{
         let _ = std::fs::remove_dir_all(&dir);
         let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(stdout.trim_end(), "arun\nrejected");
+        assert_eq!(stdout.trim_end(), "script\nrejected\nsign refused");
     }
 }
