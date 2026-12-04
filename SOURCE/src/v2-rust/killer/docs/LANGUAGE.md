@@ -1963,8 +1963,8 @@ routes_clear()
 ## JSON Web Tokens (JWT)
 
 `jwt_sign(claims, secret[, opts])` returns a compact token `header.payload.signature`; `jwt_verify(token,
-secret[, opts])` returns the claims dict or throws. Only HMAC algorithms are built: HS256 (default), HS384 and
-HS512. The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
+secret[, opts])` returns the claims dict or throws. The default build has the HMAC algorithms HS256 (default),
+HS384 and HS512; a build with `--features jwt-pubkey` adds ES256 (see "ES256" below). The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
 HS384, 64 for HS512 (RFC 7518 section 3.2); shorter secrets are an error on both sides. Use a random secret,
 for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 characters).
 
@@ -1983,10 +1983,47 @@ for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 ch
 - `now`: unix seconds to use as the current time (default the system clock), for tests and replays.
 - The signature is compared in constant time; base64url is strict (no padding, no `+` `/` or spaces, unused
   bits must be zero); tokens longer than 16 KiB are refused, and `jwt_sign` refuses to produce one.
-- RS256, ES256, PS256 and EdDSA need public-key crates that are not built in; they fail with
-  `unsupported algorithm RS256: needs a public-key crate (not built)`.
+- An HS secret that contains a PEM block (`-----BEGIN `) is refused, and so is a key dict: a public or private
+  key is never used as an HMAC secret (this stops the "verify an HS256 token with the server's public key"
+  forgery even when both kinds of algorithm are in `algorithms`).
+- Without the `jwt-pubkey` feature ES256 fails with `unsupported algorithm ES256: needs the jwt-pubkey feature`.
+  RS256/384/512, PS256/384/512, ES384, ES512 and EdDSA are not built in any configuration (their crates are not
+  available offline); they fail with `unsupported algorithm RS256: not built: needs a crate not available offline`.
 
 Both functions are pure computation and need no capability, so they work under `--sandbox`.
+
+### ES256 (optional feature `jwt-pubkey`)
+
+Build with `cargo build --features jwt-pubkey` (RustCrypto `p256`: ECDSA on P-256 with SHA-256, RFC 7518
+section 3.4). Then `jwt_sign(claims, private_key, {"alg": "ES256"})` and
+`jwt_verify(token, public_key, {"algorithms": ["ES256"]})` work like the HMAC versions; ES256 must be listed in
+`algorithms` (the default is only `["HS256"]`).
+
+- Private key (signing): a PKCS#8 PEM string (`-----BEGIN PRIVATE KEY-----`, as written by
+  `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`), a SEC1 PEM string
+  (`-----BEGIN EC PRIVATE KEY-----`), or a JWK dict `{"kty": "EC", "crv": "P-256", "x": ..., "y": ..., "d": ...}`
+  (`x`, `y`, `d`: base64url of 32 bytes; `d` must match `x`, `y`). Encrypted PEM is not supported.
+- Public key (verifying): an SPKI PEM string (`-----BEGIN PUBLIC KEY-----`, from `openssl pkey -pubout`) or a
+  JWK dict `{"kty": "EC", "crv": "P-256", "x": ..., "y": ...}` (a `d` in it is ignored; a JWK `alg`, when present,
+  must be `"ES256"`). A private-key PEM is refused for verification: give verifiers only the public key.
+- The key kind must match the algorithm: a plain string or bytes is an HMAC secret and is never used for ES256, so
+  an HS secret can never verify an ES256 token, and an EC key can never verify an HS token.
+- The signature must be exactly 64 bytes, `r || s` (RFC 7518 section 3.4); DER-encoded signatures and r or s out
+  of range are refused. Signing is deterministic (RFC 6979). Like RFC 7518 and FIPS 186, verification accepts
+  both low-S and high-S signatures, so a token has two valid signatures: do not use the token text as a unique id
+  (use `jti`).
+
+```killer skip
+x = "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
+y = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+d = "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI"
+priv = {"kty": "EC", "crv": "P-256", "x": x, "y": y, "d": d}
+pub = {"kty": "EC", "crv": "P-256", "x": x, "y": y}
+t = jwt_sign({"sub": "ada"}, priv, {"alg": "ES256", "expires_in": 600})
+println(jwt_verify(t, pub, {"algorithms": ["ES256"]})["sub"])   # ada
+```
+
+(The key above is the RFC 7515 Appendix A.3 example key: never use it for real tokens.)
 
 ```killer
 secret = "0123456789abcdef0123456789abcdef"

@@ -69,3 +69,6 @@ jobs:
         timeout-minutes: 30
       - name: rustls unit tests
         run: cargo test --features tls-rustls --lib net_rustls
+      # The optional ES256 JWT support (off by default).
+      - name: JWT tests with jwt-pubkey
+        run: cargo test --features jwt-pubkey --test jwt
