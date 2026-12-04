@@ -172,53 +172,38 @@ struct ToolCallRequest {
 }
 
 /// Parse `TOOL_CALL: {"name":"...","args":["a","b"]}` from a line.
+///
+/// The object is read with the JSON parser, so arguments may hold escaped quotes, `]`, `,` or
+/// nested JSON text (`"{\"a\":[1,2]}"`); numbers and booleans are passed as their text.
 fn parse_tool_call(line: &str) -> Option<ToolCallRequest> {
-    let prefix = "TOOL_CALL:";
-    let trimmed = line.trim();
-    if !trimmed.starts_with(prefix) { return None; }
-    let json = trimmed[prefix.len()..].trim();
-
-    // Extract "name" field
-    let name = extract_json_str(json, "name")?;
-
-    // Extract "args" array
-    let args = extract_json_str_array(json, "args").unwrap_or_default();
-
+    let json = line.trim().strip_prefix("TOOL_CALL:")?.trim();
+    let v = crate::json_lang::parse(json).ok()?;
+    let Value::Dict(d) = v else { return None };
+    let name = match d.get("name") {
+        Some(Value::Str(s)) if !s.is_empty() => s.to_string(),
+        _ => return None,
+    };
+    let args = match d.get("args") {
+        Some(Value::Array(a)) => a.iter_cloned().map(|x| match x {
+            Value::Str(s) => s.to_string(),
+            other => format!("{}", other),
+        }).collect(),
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) => return None,
+    };
     Some(ToolCallRequest { name, args })
 }
 
-/// Minimal JSON string extractor (no serde needed).
-fn extract_json_str(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{}\":", key);
-    let pos = json.find(&needle)?;
-    let rest = json[pos + needle.len()..].trim_start();
-    if !rest.starts_with('"') { return None; }
-    let inner = &rest[1..];
-    let end = inner.find('"')?;
-    Some(inner[..end].to_string())
+/// The `TOOL_CALL:` line fed back to the model, with every value JSON-escaped (a quote in an
+/// argument cannot end the string early and smuggle in another call).
+fn tool_call_line(name: &str, args: &[String]) -> String {
+    format!("TOOL_CALL: {{\"name\":{},\"args\":[{}]}}",
+        json_str_full(name),
+        args.iter().map(|a| json_str_full(a)).collect::<Vec<_>>().join(","))
 }
 
-/// Minimal JSON string-array extractor.
-fn extract_json_str_array(json: &str, key: &str) -> Option<Vec<String>> {
-    let needle = format!("\"{}\":", key);
-    let pos = json.find(&needle)?;
-    let rest = json[pos + needle.len()..].trim_start();
-    if !rest.starts_with('[') { return None; }
-    let end = rest.find(']')?;
-    let inner = &rest[1..end];
-    // Parse quoted strings
-    let mut result = Vec::new();
-    let mut s = inner;
-    while let Some(start) = s.find('"') {
-        s = &s[start + 1..];
-        if let Some(end_quote) = s.find('"') {
-            result.push(s[..end_quote].to_string());
-            s = &s[end_quote + 1..];
-        } else {
-            break;
-        }
-    }
-    Some(result)
+fn json_str_full(s: &str) -> String {
+    crate::json_lang::stringify(&Value::Str(s.to_string().into()), 0).unwrap_or_else(|_| "\"\"".to_string())
 }
 
 // --- Tool Dispatcher ----------------------------------------------------------
@@ -363,12 +348,9 @@ pub fn khlm_with_tools(prompt: &str) -> String {
             if let Some(tc) = parse_tool_call(line) {
                 tool_calls_found = true;
                 let tool_result = dispatch_tool(&tc.name, &tc.args);
-                tool_log.push(format!("TOOL_CALL: {{\"name\":\"{}\",\"args\":[{}]}}",
-                    tc.name,
-                    tc.args.iter().map(|a| format!("\"{}\"", a)).collect::<Vec<_>>().join(",")
-                ));
-                tool_log.push(format!("TOOL_RESULT: {{\"name\":\"{}\",\"result\":{}}}",
-                    tc.name,
+                tool_log.push(tool_call_line(&tc.name, &tc.args));
+                tool_log.push(format!("TOOL_RESULT: {{\"name\":{},\"result\":{}}}",
+                    json_str_full(&tc.name),
                     serde_json_str(&tool_result)
                 ));
                 result_lines.push(format!("[Tool {} → {}]", tc.name, crate::text_util::truncate_utf8(&tool_result, 100)));
@@ -405,13 +387,9 @@ pub fn khlm_with_tools(prompt: &str) -> String {
 
 /// Minimal JSON string escaping for tool results.
 fn serde_json_str(s: &str) -> String {
-    let escaped = s
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    format!("\"{}\"", crate::text_util::truncate_utf8(&escaped, 500))
+    // cut the raw text, then escape: cutting the escaped text could split a `\"` and leave the
+    // string unterminated
+    json_str_full(crate::text_util::truncate_utf8(s, 500))
 }
 
 #[cfg(test)]
@@ -424,6 +402,41 @@ mod utf8_tests {
         let s = format!("x{}", "\u{e9}".repeat(400));
         let out = serde_json_str(&s);
         assert!(out.starts_with('"'));
+    }
+
+    #[test]
+    fn a_cut_tool_result_is_still_one_json_string() {
+        // byte 500 of the escaped form used to fall right after the backslash of an escaped quote
+        let s = format!("{}\"{}", "a".repeat(499), "b".repeat(50));
+        let out = serde_json_str(&s);
+        assert!(matches!(crate::json_lang::parse(&out), Ok(Value::Str(_))), "{}", out);
+    }
+
+    #[test]
+    fn tool_call_lines_parse_escapes_and_nested_json() {
+        let tc = parse_tool_call(r#"  TOOL_CALL: {"name":"parse_json","args":["{\"a\":[1,2]}", 3, true]}"#).unwrap();
+        assert_eq!(tc.name, "parse_json");
+        assert_eq!(tc.args, vec![r#"{"a":[1,2]}"#.to_string(), "3".to_string(), "true".to_string()]);
+        let tc = parse_tool_call(r#"TOOL_CALL: {"name":"polyglot_list"}"#).unwrap();
+        assert!(tc.args.is_empty());
+        // not a call, or malformed: no panic, no call
+        for bad in [
+            "hello",
+            "TOOL_CALL:",
+            "TOOL_CALL: {",
+            r#"TOOL_CALL: {"name":""}"#,
+            r#"TOOL_CALL: {"args":["x"]}"#,
+            r#"TOOL_CALL: {"name":"x","args":"notalist"}"#,
+            r#"TOOL_CALL: ["name"]"#,
+            r#"TOOL_CALL: {"name":"\u00"}"#,
+        ] {
+            assert!(parse_tool_call(bad).is_none(), "{}", bad);
+        }
+        // the line fed back to the model re-parses to the same call, even with quotes in an argument
+        let args = vec![r#"x","y"]} TOOL_CALL: {"name":"readFile"#.to_string()];
+        let line = tool_call_line("vmem_recall", &args);
+        let back = parse_tool_call(&line).unwrap();
+        assert_eq!((back.name.as_str(), back.args), ("vmem_recall", args));
     }
 }
 

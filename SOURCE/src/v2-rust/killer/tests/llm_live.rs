@@ -2,7 +2,7 @@
 //!
 //! Two groups live here:
 //!
-//! 1. `offline_*`: always run. A fake provider server on 127.0.0.1 (a `TcpListener` in this file)
+//! 1. `offline_*`: always run. A fake provider server on 127.0.0.1 (tests/fake_llm, a `TcpListener`)
 //!    speaks the OpenAI-compatible, Anthropic and Ollama request/response shapes (JSON and SSE/NDJSON
 //!    streaming). It records every request, so request building, header handling, response parsing,
 //!    streaming and error handling are checked for real, with no network and no key.
@@ -14,160 +14,14 @@
 //!
 //! Run with `cargo test --test llm_live -- --nocapture` to see the `skipped:` lines.
 
-use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::net::TcpListener;
 
 use killer_native::llm::{self, LlmConfig, LlmMessage};
 use killer_native::llm_stream::{build_plan, StreamSource};
 use killer_native::value::{SharedDict, Value};
 
-// ---------------------------------------------------------------------------------------------
-// fake provider server
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Clone, Debug)]
-struct Req {
-    method: String,
-    path: String,
-    /// header names are lower-cased
-    headers: HashMap<String, String>,
-    body: String,
-}
-
-struct Reply {
-    status: u16,
-    content_type: &'static str,
-    parts: Vec<String>,
-    /// pause before each part after the first (lets a streaming client see separate reads)
-    delay_ms: u64,
-    /// `Transfer-Encoding: chunked` (each part is a chunk), else `Content-Length` for one part, or
-    /// close-delimited when there are several parts
-    chunked: bool,
-}
-
-impl Reply {
-    fn json(status: u16, body: &str) -> Reply {
-        Reply { status, content_type: "application/json", parts: vec![body.to_string()], delay_ms: 0, chunked: false }
-    }
-    fn sse(parts: Vec<String>) -> Reply {
-        Reply { status: 200, content_type: "text/event-stream", parts, delay_ms: 20, chunked: false }
-    }
-}
-
-struct Fake {
-    base: String,
-    seen: Arc<Mutex<Vec<Req>>>,
-}
-
-impl Fake {
-    fn start(handler: impl Fn(&Req) -> Reply + Send + Sync + 'static) -> Fake {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
-        let port = listener.local_addr().unwrap().port();
-        let seen: Arc<Mutex<Vec<Req>>> = Arc::new(Mutex::new(Vec::new()));
-        let seen2 = seen.clone();
-        let handler = Arc::new(handler);
-        std::thread::spawn(move || {
-            for conn in listener.incoming() {
-                let Ok(conn) = conn else { continue };
-                let seen = seen2.clone();
-                let handler = handler.clone();
-                std::thread::spawn(move || serve(conn, &*handler, &seen));
-            }
-        });
-        Fake { base: format!("http://127.0.0.1:{}", port), seen }
-    }
-
-    fn requests(&self) -> Vec<Req> {
-        self.seen.lock().unwrap().clone()
-    }
-
-    fn only_request(&self) -> Req {
-        let r = self.requests();
-        assert_eq!(r.len(), 1, "expected exactly one request, saw {:?}", r);
-        r.into_iter().next().unwrap()
-    }
-}
-
-fn read_request(conn: &mut TcpStream) -> Option<Req> {
-    conn.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    let mut buf: Vec<u8> = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let head_end = loop {
-        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break p;
-        }
-        let n = conn.read(&mut tmp).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    };
-    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
-    let mut lines = head.split("\r\n");
-    let mut first = lines.next()?.split(' ');
-    let method = first.next()?.to_string();
-    let path = first.next()?.to_string();
-    let mut headers = HashMap::new();
-    for l in lines {
-        if let Some((k, v)) = l.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-    let want: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut body: Vec<u8> = buf[head_end + 4..].to_vec();
-    while body.len() < want {
-        let n = conn.read(&mut tmp).ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    Some(Req { method, path, headers, body: String::from_utf8_lossy(&body).to_string() })
-}
-
-fn serve(mut conn: TcpStream, handler: &(dyn Fn(&Req) -> Reply + Send + Sync), seen: &Mutex<Vec<Req>>) {
-    let Some(req) = read_request(&mut conn) else { return };
-    seen.lock().unwrap().push(req.clone());
-    let r = handler(&req);
-    let reason = match r.status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        429 => "Too Many Requests",
-        _ => "Status",
-    };
-    let mut head = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: close\r\n", r.status, reason, r.content_type);
-    if r.chunked {
-        head.push_str("Transfer-Encoding: chunked\r\n");
-    } else if r.parts.len() == 1 {
-        head.push_str(&format!("Content-Length: {}\r\n", r.parts[0].len()));
-    }
-    head.push_str("\r\n");
-    if conn.write_all(head.as_bytes()).is_err() {
-        return;
-    }
-    for (i, p) in r.parts.iter().enumerate() {
-        if i > 0 && r.delay_ms > 0 {
-            std::thread::sleep(Duration::from_millis(r.delay_ms));
-        }
-        let ok = if r.chunked {
-            conn.write_all(format!("{:x}\r\n{}\r\n", p.len(), p).as_bytes())
-        } else {
-            conn.write_all(p.as_bytes())
-        };
-        if ok.is_err() || conn.flush().is_err() {
-            return;
-        }
-    }
-    if r.chunked {
-        let _ = conn.write_all(b"0\r\n\r\n");
-    }
-    let _ = conn.flush();
-}
+mod fake_llm;
+use fake_llm::{Fake, Reply};
 
 // ---------------------------------------------------------------------------------------------
 // helpers
@@ -364,7 +218,7 @@ fn offline_ollama_chat_and_embeddings() {
             // chunked transfer encoding, as Ollama may send it
             let body = r#"{"model":"llama-fake","message":{"role":"assistant","content":"pong \u00e9"},"done":true,"prompt_eval_count":9,"eval_count":2}"#;
             let (a, b) = body.split_at(40);
-            Reply { status: 200, content_type: "application/json", parts: vec![a.to_string(), b.to_string()], delay_ms: 0, chunked: true }
+            Reply { parts: vec![a.to_string(), b.to_string()], chunked: true, ..Reply::json(200, "") }
         }
         "/api/embeddings" => Reply::json(200, r#"{"embedding":[0.1,0.2,0.3]}"#),
         _ => Reply::json(404, r#"{"error":"not found"}"#),

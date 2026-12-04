@@ -108,7 +108,7 @@ DESC = {
     "mutex_new": "create a mutex holding a value", "mutex_get": "read the mutex value", "mutex_set": "set the mutex value",
     "mutex_add": "atomically add to the mutex value", "mutex_free": "release a mutex",
     "chan_new": "create a channel", "chan_send": "send a value on a channel", "chan_recv": "receive from a channel (blocks)",
-    "chan_try_recv": "receive without blocking", "chan_close": "close a channel",
+    "chan_try_recv": "receive without blocking (`null` when empty, so a sent `null` looks the same)", "chan_poll": "receive without blocking: `[true, value]`, or `[false, null]` when empty", "chan_close": "close a channel",
     "async_spawn": "run a function asynchronously, returns a handle", "async_await": "wait for a handle and return its result",
     "async_all": "wait for all handles", "async_race": "first handle to finish", "async_sleep": "async sleep", "async_timeout": "await with a timeout",
     "async_chain": "chain async steps", "async_map": "map a function asynchronously", "async_resolve": "an already-resolved future",
@@ -166,6 +166,8 @@ NEWDESC = {
     "mock_embed": "mock_embed(text, dim): deterministic offline embedding for tests and demos", "llm_embed_batch": "embed many texts through a provider (OpenAI, Ollama, any compatible server)",
     "log_debug": "log at debug level (message[, fields])", "log_info": "log at info level", "log_warn": "log at warn level", "log_error": "log at error level",
     "log_set_level": "set the minimum log level at run time", "load_env": "load a .env file into the environment without overriding existing variables; returns the names set",
+    "pg_connect": "connect to PostgreSQL (postgres:// URL or dict; SCRAM-SHA-256; plaintext, no TLS)", "pg_query": "run SQL on PostgreSQL; $1.. params bound as text; returns columns, rows, command, row_count",
+    "pg_exec": "run SQL on PostgreSQL and return the affected row count", "pg_close": "close a PostgreSQL connection",
 }
 DESC.update(NEWDESC)
 
@@ -248,7 +250,7 @@ NAMES_BY_GROUP = {
                              "sleep sleep_ms system_time_ms thread_sleep_ms now parse_datetime format_datetime date_now date_parse date_format date_add date_diff "
                              "date_year date_month date_day timestamp env env_get env_set args cli_args exit process_exit".split(),
     "Data formats": "parse_json json_parse json_encode json_stringify json_pretty parse_csv to_csv to_yaml compress decompress rle lz77 compress_ratio compress_info".split(),
-    "Concurrency": "mutex_new mutex_get mutex_set mutex_add mutex_free chan_new chan_send chan_recv chan_try_recv chan_close async_spawn async_await async_all "
+    "Concurrency": "mutex_new mutex_get mutex_set mutex_add mutex_free chan_new chan_send chan_recv chan_try_recv chan_poll chan_close async_spawn async_await async_all "
                    "async_race async_sleep async_timeout async_chain async_map async_resolve async_reject await_future spawn_thread join_thread".split(),
     "Network": "serve serve_once route routes_clear server_stop free_port metric_inc metric_set metrics_text http_request http_get http_post http_post_json http_put http_delete http_patch http_head http_status http_download http_get_json http_with_headers".split(),
     "Regex and database": "regex_match regex_find regex_find_all regex_replace regex_split regex_test db_open db_get db_set db_delete db_keys db_keys_prefix db_count db_close db_drop".split(),

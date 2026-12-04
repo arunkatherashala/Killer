@@ -26,8 +26,9 @@ use std::sync::mpsc::{Sender, Receiver};
 // debugger and then blocks until it receives a DebugCmd back.
 // Zero overhead when channel is None (release / non-debug runs).
 
-/// Debug event emitted by the VM at each `DebugLine` instruction.
-pub type DbgEvent = (usize, Vec<(String, String)>);
+/// Debug event emitted by the VM at each `__dl` checkpoint / `DebugLine` instruction:
+/// (source line, call depth (0 = top level, +1 per active call), variable snapshot).
+pub type DbgEvent = (usize, usize, Vec<(String, String)>);
 /// Debug command sent by the DAP client to the VM.
 /// `true` = step/continue; `false` = stop.
 pub type DbgCmd = bool;
@@ -3629,7 +3630,7 @@ impl VirtualMachine {
                                         vars.extend(g.iter().map(|(k, v)| (format!("::{k}"), format!("{}", v))));
                                     }
                                 }
-                                let _ = tx.send((line, vars));
+                                let _ = tx.send((line, self.call_stack.len(), vars));
                                 match rx.recv() {
                                     Ok(true) => false,
                                     _ => true,
@@ -6772,7 +6773,7 @@ impl VirtualMachine {
                                 .map(|(k, v)| (k.clone(), format!("{}", v)))
                                 .collect();
                             // Send pause event to debugger
-                            let _ = tx.send((*line_num, vars));
+                            let _ = tx.send((*line_num, self.call_stack.len(), vars));
                             // Block until debugger sends step/continue (true) or stop (false)
                             match rx.recv() {
                                 Ok(true) => false,  // continue

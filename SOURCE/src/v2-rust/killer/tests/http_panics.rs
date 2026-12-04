@@ -4,7 +4,12 @@
 //! The panics are forced with the debug-only hook `KILLER_TEST_PANIC_AT=http:<site>` plus
 //! `KILLER_TEST_PANIC_TIMES=1` (only the first hit panics; `src/panic_guard.rs`). The servers use
 //! `workers: 1, queue: 0`, which leaves exactly one reader thread, so a reader killed by the panic would
-//! leave nobody to answer the next request. Ports come from 20000..32000; timeouts are generous.
+//! leave nobody to answer the next request.
+//!
+//! No test waits a fixed time. Each server listens on port 0 and reports the port it got through the
+//! debug-only hook `KILLER_TEST_LISTEN_FILE` (`src/http_serve.rs`), so there is no port to collide on and
+//! no probe connection (which would use up the panic site or the only place); the `/slow` handler writes a
+//! file when it starts. Timeouts are generous.
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -14,26 +19,13 @@ use std::time::{Duration, Instant};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-fn free_port() -> u16 {
-    static USED: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
-    let mut used = USED.lock().unwrap();
-    let start = 20000 + (std::process::id() as u16).wrapping_mul(83).wrapping_add(2000) % 11000;
-    for step in 0..12000u16 {
-        let port = 20000 + (start - 20000 + step) % 12000;
-        if used.contains(&port) {
-            continue;
-        }
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            used.push(port);
-            return port;
-        }
-    }
-    panic!("no free port in 20000..32000")
-}
-
 struct Server {
     child: Option<Child>,
     path: PathBuf,
+    /// The server writes its port here once it listens (`KILLER_TEST_LISTEN_FILE`).
+    listening: PathBuf,
+    /// Written by the `/slow` handler when it starts, so a test can wait for it instead of sleeping.
+    started: PathBuf,
 }
 
 impl Drop for Server {
@@ -42,7 +34,9 @@ impl Drop for Server {
             let _ = c.kill();
             let _ = c.wait();
         }
-        let _ = std::fs::remove_file(&self.path);
+        for f in [&self.path, &self.listening, &self.started] {
+            let _ = std::fs::remove_file(f);
+        }
     }
 }
 
@@ -54,33 +48,73 @@ impl Server {
         let o = child.wait_with_output().unwrap();
         format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
     }
+
+    /// Fail at once (with the server's output) when the server has exited.
+    fn check_alive(&mut self) {
+        if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+            let o = self.child.take().unwrap().wait_with_output().unwrap();
+            panic!("the server exited ({:?}): {}{}", status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    /// Wait until the server listens; returns its port.
+    fn wait_listening(&mut self) -> u16 {
+        let started = Instant::now();
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&self.listening) {
+                return text.trim().parse().unwrap_or_else(|_| panic!("bad port in the listen file: {:?}", text));
+            }
+            self.check_alive();
+            assert!(started.elapsed() < Duration::from_secs(120), "the server never listened");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Wait until the `/slow` handler is running (it holds the only worker from then on).
+    fn wait_slow_started(&mut self) {
+        let started = Instant::now();
+        while !self.started.exists() {
+            self.check_alive();
+            assert!(started.elapsed() < Duration::from_secs(60), "the /slow handler never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
+/// Start a server and wait until it listens; returns it and its port.
 fn start(site: &str, workers: u32, opts: &str) -> (Server, u16) {
-    let port = free_port();
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    let tmp = |ext: &str| std::env::temp_dir().join(format!("killer_hp_{}_{}.{}", std::process::id(), n, ext));
+    let (path, listening, started) = (tmp("killer"), tmp("port"), tmp("started"));
+    let _ = std::fs::remove_file(&listening);
+    let _ = std::fs::remove_file(&started);
+    let marker = started.to_string_lossy().replace('\\', "/");
     let src = format!(
         r#"fn h(req) {{
   if req["path"] == "/slow" {{
+    file_write("{marker}", "1")
     sleep_ms(4000)
     return "slow done"
   }}
   return "pong"
 }}
-serve({port}, h, {{"workers": {workers}, "queue": 0{opts}}})
+serve(0, h, {{"workers": {workers}, "queue": 0{opts}}})
 "#
     );
-    let path = std::env::temp_dir().join(format!("killer_hp_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
     std::fs::write(&path, src).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_killer"))
         .arg("run")
         .arg(&path)
         .env("KILLER_TEST_PANIC_AT", site)
         .env("KILLER_TEST_PANIC_TIMES", "1")
+        .env("KILLER_TEST_LISTEN_FILE", &listening)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    (Server { child: Some(child), path }, port)
+    let mut srv = Server { child: Some(child), path, listening, started };
+    let port = srv.wait_listening();
+    (srv, port)
 }
 
 fn crlf() -> String {
@@ -107,20 +141,9 @@ fn get(port: u16, path: &str, timeout_s: u64) -> (u16, String) {
     (status, body)
 }
 
-/// Wait until the server listens, without connecting: with one worker and no queue a probe connection would
-/// still count as pending when the first request arrives and send that request to the rejecter.
-fn wait_listening(port: u16) {
-    let started = Instant::now();
-    while std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-        assert!(started.elapsed() < Duration::from_secs(120), "server never listened on port {}", port);
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// `path` panics once on its first request (dropped without a reply), then the same server answers it.
 fn first_request_dropped_then_served(site: &str, opts: &str, path: &str, want_body: &str) {
     let (srv, port) = start(site, 1, opts);
-    wait_listening(port);
     assert_eq!(get(port, path, 30).0, 0, "the request that panicked should have been dropped");
     let (status, body) = get(port, path, 30);
     assert_eq!(status, 200, "the server stopped answering after the panic at {}", site);
@@ -150,15 +173,9 @@ fn a_panic_in_the_health_endpoint_drops_one_probe() {
 fn a_panic_in_the_accept_loop_drops_one_connection() {
     for workers in [1, 2] {
         let (srv, port) = start("http:accept", workers, "");
-        // the first accepted connection panics in the accept loop
-        wait_listening(port);
-        let started = Instant::now();
-        let mut answer = get(port, "/ping", 30);
-        while answer.0 == 0 && started.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(100));
-            answer = get(port, "/ping", 30);
-        }
-        assert_eq!(answer, (200, "pong".to_string()), "workers {}: the accept loop stopped after the panic", workers);
+        // the first accepted connection panics in the accept loop and is dropped; the next one is served
+        assert_eq!(get(port, "/ping", 30).0, 0, "workers {}: the connection that panicked should have been dropped", workers);
+        assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()), "workers {}: the accept loop stopped after the panic", workers);
         assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()));
         let out = srv.stop();
         assert!(out.contains("connection dropped"), "{}", out);
@@ -168,18 +185,18 @@ fn a_panic_in_the_accept_loop_drops_one_connection() {
 
 #[test]
 fn a_panic_on_the_rejecter_drops_one_connection() {
-    let (srv, port) = start("http:reject", 1, "");
-    wait_listening(port);
+    let (mut srv, port) = start("http:reject", 1, "");
+    // the server gives the connection's place back before it writes the reply, so the next connection
+    // (here /slow, right after) is never refused because of this one
     assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()));
-    // the worker counts a connection as pending until just after its reply: let it finish
-    std::thread::sleep(Duration::from_millis(300));
     // one worker, no queue: while /slow runs every other connection goes to the rejecter
     let slow = std::thread::spawn(move || get(port, "/slow", 60));
-    std::thread::sleep(Duration::from_millis(700));
+    srv.wait_slow_started();
     assert_eq!(get(port, "/ping", 30).0, 0, "the connection whose refusal panicked should have been dropped");
     let t = Instant::now();
     assert_eq!(get(port, "/ping", 30).0, 503, "the rejecter stopped answering after the panic");
     assert!(t.elapsed() < Duration::from_secs(3), "the refusal took {:?}", t.elapsed());
+    // the reply to /slow is written after its place is free: the next request is served, not refused
     assert_eq!(slow.join().unwrap(), (200, "slow done".to_string()));
     assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()));
     let out = srv.stop();

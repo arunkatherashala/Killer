@@ -263,20 +263,28 @@ impl GgufFile {
     pub fn open(path: &str) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("Cannot open '{}': {}", path, e))?;
         let file_len = file.metadata().map_err(|e| format!("Cannot stat '{}': {}", path, e))?.len();
-        let mut r = BufReader::new(file);
+        Self::parse(&mut BufReader::new(file), file_len, path)
+    }
 
+    /// Parse the header, metadata and tensor descriptors of GGUF bytes held in memory (the
+    /// tensors cannot be loaded from the result: `file_path` is empty). Used by the fuzz targets.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse(&mut std::io::Cursor::new(bytes), bytes.len() as u64, "")
+    }
+
+    fn parse<R: Read + Seek>(r: &mut R, file_len: u64, path: &str) -> Result<Self, String> {
         // Header
-        let magic = read_u32(&mut r)?;
+        let magic = read_u32(r)?;
         if magic != GGUF_MAGIC {
             return Err(format!("Not a GGUF file (magic=0x{:08x})", magic));
         }
-        let version = read_u32(&mut r)?;
+        let version = read_u32(r)?;
         if version > GGUF_VERSION_MAX {
             return Err(format!("Unsupported GGUF version {} (max {})", version, GGUF_VERSION_MAX));
         }
 
-        let n_tensors = read_u64(&mut r)? as usize;
-        let n_kv      = read_u64(&mut r)? as usize;
+        let n_tensors = read_u64(r)? as usize;
+        let n_kv      = read_u64(r)? as usize;
 
         // Metadata
         // Untrusted counts: never pre-allocate more than the file could possibly hold
@@ -284,25 +292,25 @@ impl GgufFile {
         let max_entries = (file_len / 8) as usize;
         let mut metadata = HashMap::with_capacity(n_kv.min(max_entries));
         for _ in 0..n_kv {
-            let key = read_string(&mut r)?;
-            let val = read_value(&mut r)?;
+            let key = read_string(r)?;
+            let val = read_value(r)?;
             metadata.insert(key, val);
         }
 
         // Tensor info
         let mut tensors = HashMap::with_capacity(n_tensors.min(max_entries));
         for _ in 0..n_tensors {
-            let name   = read_string(&mut r)?;
-            let n_dims = read_u32(&mut r)? as usize;
+            let name   = read_string(r)?;
+            let n_dims = read_u32(r)? as usize;
             if n_dims > MAX_TENSOR_DIMS {
                 return Err(format!("Tensor '{}' has too many dimensions ({})", name, n_dims));
             }
             let mut shape = Vec::with_capacity(n_dims);
-            for _ in 0..n_dims { shape.push(read_u64(&mut r)?); }
-            let type_id = read_u32(&mut r)?;
+            for _ in 0..n_dims { shape.push(read_u64(r)?); }
+            let type_id = read_u32(r)?;
             let dtype   = GgmlType::from_u32(type_id)
                 .ok_or_else(|| format!("Unknown tensor type {} for '{}'", type_id, name))?;
-            let offset = read_u64(&mut r)?;
+            let offset = read_u64(r)?;
             tensors.insert(name.clone(), TensorInfo { name, shape, dtype, offset });
         }
 

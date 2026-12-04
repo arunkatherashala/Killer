@@ -262,3 +262,84 @@ fn oversized_and_non_utf8_frames_do_not_close_the_adapter() {
     let r = d.request("threads", "{}");
     assert!(r.contains("\"main\""), "{r}");
 }
+
+/// Line of the frame `stackTrace` reports.
+fn top_line(d: &mut Dap) -> i64 {
+    let st = d.request("stackTrace", "{}");
+    let at = st.find("\"line\":").expect("a frame line") + 7;
+    st[at..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
+}
+
+fn stop_and_line(d: &mut Dap) -> (String, i64) {
+    let stopped = d.until(&["\"event\":\"stopped\""]);
+    (stopped, top_line(d))
+}
+
+/// Breakpoints and stepping inside callbacks run by builtins (OPEN_ITEMS #60): a `return` line in
+/// a `map` callback is hit once per call, `next` does not enter callbacks, `stepOut` leaves one.
+#[test]
+fn callbacks_breakpoints_next_and_step_out() {
+    watchdog(120);
+    let src = "out = map([3, 4], fn(v) {\n  w = v * v\n  return w\n})\nev = filter([1, 2], fn(x) {\n  keep = x > 1\n  return keep\n})\nprint(out, ev)\n";
+    let (prog, path) = temp_prog("cb", src);
+    let mut d = Dap::start();
+    d.request("initialize", "{}");
+    d.request("launch", &format!(r#"{{"program":"{path}"}}"#));
+    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}}]}}"#));
+    d.request("configurationDone", "{}");
+
+    // the `return w` line, once per element
+    for v in ["3", "4"] {
+        let (stopped, line) = stop_and_line(&mut d);
+        assert!(stopped.contains("\"reason\":\"breakpoint\"") && line == 3, "{stopped} at {line}");
+        let st = d.request("stackTrace", "{}");
+        assert!(st.contains("\"name\":\"<lambda>\""), "{st}");
+        let locals = d.request("variables", r#"{"variablesReference":1}"#);
+        assert!(locals.contains(&format!(r#""name":"v","value":"{v}""#)), "{locals}");
+        if v == "3" {
+            d.request("continue", "{}");
+        }
+    }
+    // stepOut from the callback: the statement after the `map` call, not the filter callback
+    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#));
+    d.request("stepOut", "{}");
+    let (_, line) = stop_and_line(&mut d);
+    assert_eq!(line, 5, "stepOut leaves the callback");
+    // next over the `filter` statement does not stop in its callback
+    d.request("next", "{}");
+    let (_, line) = stop_and_line(&mut d);
+    assert_eq!(line, 9, "next steps over the callback");
+    d.request("continue", "{}");
+    d.until(&["\"event\":\"output\"", "[9, 16] [2]"]);
+    d.until(&["\"event\":\"terminated\""]);
+    d.request("disconnect", "{}");
+    let _ = d.child.wait();
+    let _ = std::fs::remove_dir_all(prog.parent().unwrap());
+}
+
+/// `next` inside a recursive function stays in the same call (the old range-based check could not
+/// tell the frames of one function apart).
+#[test]
+fn next_in_a_recursive_function_stays_in_its_call() {
+    watchdog(120);
+    let src = "fn fact(n) {\n  if n <= 1 {\n    return 1\n  }\n  r = n * fact(n - 1)\n  return r\n}\nprint(fact(3))\n";
+    let (prog, path) = temp_prog("rec", src);
+    let mut d = Dap::start();
+    d.request("initialize", "{}");
+    d.request("launch", &format!(r#"{{"program":"{path}"}}"#));
+    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":5}}]}}"#));
+    d.request("configurationDone", "{}");
+    let (_, line) = stop_and_line(&mut d);
+    assert_eq!(line, 5);
+    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#));
+    d.request("next", "{}");
+    let (_, line) = stop_and_line(&mut d);
+    assert_eq!(line, 6, "next over the recursive call");
+    let locals = d.request("variables", r#"{"variablesReference":1}"#);
+    assert!(locals.contains(r#""name":"r","value":"6""#), "the outermost call: {locals}");
+    d.request("continue", "{}");
+    d.until(&["\"event\":\"terminated\""]);
+    d.request("disconnect", "{}");
+    let _ = d.child.wait();
+    let _ = std::fs::remove_dir_all(prog.parent().unwrap());
+}

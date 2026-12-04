@@ -393,8 +393,18 @@ impl AIRuntime {
             })
             .unwrap_or(0.7);
 
-        // Check cache first
-        let cache_key = format!("gen:{}:{}:{}", model, prompt.len(), temperature as u32);
+        // Get provider based on configuration
+        let provider_name = options
+            .get("provider")
+            .and_then(|v| match v {
+                Value::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.config.default_provider.clone().into());
+
+        // Check cache first. The key is everything that shapes the reply: the whole prompt (not its
+        // length: two prompts of equal length got each other's answers), provider, model and sampling.
+        let cache_key = gen_cache_key(&provider_name, &model, temperature, max_tokens, prompt);
         if let Some(cached) = self.cache.get(&cache_key) {
             self.stats.cache_hits += 1;
             self.ghost.record_success("ai_generate");
@@ -405,15 +415,6 @@ impl AIRuntime {
 
         self.stats.cache_misses += 1;
         self.stats.total_requests += 1;
-
-        // Get provider based on configuration
-        let provider_name = options
-            .get("provider")
-            .and_then(|v| match v {
-                Value::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| self.config.default_provider.clone().into());
 
         // GHOST: Monitor execution
         let start = Instant::now();
@@ -472,7 +473,7 @@ impl AIRuntime {
         }
 
         // Check cache
-        let cache_key = format!("embed:{}:{}", model, text.len());
+        let cache_key = format!("embed:{}:{}", model, text);
         if let Some(cached) = self.cache.get(&cache_key) {
             self.stats.cache_hits += 1;
             // Parse cached embedding
@@ -758,9 +759,38 @@ fn parse_embedding_string(s: &str) -> Result<Vec<f32>, String> {
     }
 }
 
+fn gen_cache_key(provider: &str, model: &str, temperature: f64, max_tokens: usize, prompt: &str) -> String {
+    format!("gen:{}:{}:{}:{}:{}", provider, model, temperature, max_tokens, prompt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gen_opts(provider: &str) -> HashMap<String, Value> {
+        let mut o = HashMap::new();
+        o.insert("provider".to_string(), Value::Str(provider.to_string().into()));
+        o.insert("model".to_string(), Value::Str("m".to_string().into()));
+        o
+    }
+
+    /// The generate cache was keyed on the prompt's length, so "ping" was answered with the cached
+    /// reply to "pong" (and any other 4-character prompt).
+    #[test]
+    fn generate_cache_is_keyed_on_the_whole_prompt() {
+        let mut rt = AIRuntime::new();
+        rt.cache.put(gen_cache_key("nosuch", "m", 0.7, 256, "ping"), "PING-ANSWER".to_string(), Some(3600));
+        assert_eq!(rt.ai_generate("ping", gen_opts("nosuch")).unwrap(), "PING-ANSWER");
+        // same length, different prompt: not a cache hit (the unknown provider is an error)
+        let other = rt.ai_generate("pong", gen_opts("nosuch"));
+        assert!(other.is_err(), "{:?}", other);
+        // another model or provider does not share the entry either
+        let mut o = gen_opts("nosuch");
+        o.insert("model".to_string(), Value::Str("m2".to_string().into()));
+        assert!(rt.ai_generate("ping", o).is_err());
+        assert_ne!(gen_cache_key("a", "m", 0.7, 256, "ab"), gen_cache_key("a", "m", 0.7, 256, "cd"));
+        assert_ne!(gen_cache_key("a", "m", 0.2, 256, "ab"), gen_cache_key("a", "m", 0.7, 256, "ab"));
+    }
 
     #[test]
     fn test_ai_runtime_creation() {

@@ -857,6 +857,67 @@ fn fill(stream: &mut Conn, buf: &mut Vec<u8>, need: usize, ms: u64) -> Result<bo
     Ok(true)
 }
 
+/// One step of decoding the frames at the front of a receive buffer (see [`ws_parse_frame`]).
+#[derive(Debug, PartialEq)]
+pub enum WsParse {
+    /// The buffer holds less than the next frame: at least this many bytes are needed in total.
+    Need(usize),
+    /// A whole frame (unmasked payload) that takes up the first `consumed` bytes of the buffer.
+    Frame { fin: bool, opcode: u8, payload: Vec<u8>, consumed: usize },
+    /// A protocol violation: the close code to send (if any) and the error message.
+    Fail(Option<u16>, &'static str),
+}
+
+/// Decode the frame at the front of `buf` without any I/O. `message_len` is the size of the
+/// fragments of the current message received so far (for the 64 MB cap on a whole message).
+/// Pure, so the fuzz targets exercise exactly the code `ws_recv` runs.
+pub fn ws_parse_frame(buf: &[u8], message_len: usize) -> WsParse {
+    if buf.len() < 2 {
+        return WsParse::Need(2);
+    }
+    let (b0, b1) = (buf[0], buf[1]);
+    let masked = b1 & 0x80 != 0;
+    let (len, head) = match b1 & 0x7F {
+        126 => {
+            if buf.len() < 4 {
+                return WsParse::Need(4);
+            }
+            (u16::from_be_bytes([buf[2], buf[3]]) as usize, 4)
+        }
+        127 => {
+            if buf.len() < 10 {
+                return WsParse::Need(10);
+            }
+            let mut n8 = [0u8; 8];
+            n8.copy_from_slice(&buf[2..10]);
+            let n = u64::from_be_bytes(n8);
+            if n > MAX_WS_MESSAGE as u64 {
+                return WsParse::Fail(None, "ws_recv(): a message frame larger than 64 MB");
+            }
+            (n as usize, 10)
+        }
+        n => (n as usize, 2),
+    };
+    if len > MAX_WS_MESSAGE || message_len.saturating_add(len) > MAX_WS_MESSAGE {
+        return WsParse::Fail(Some(1009), "ws_recv(): message larger than 64 MB");
+    }
+    if b0 & 0x08 != 0 && (len > 125 || b0 & 0x80 == 0) {
+        return WsParse::Fail(Some(1002), "ws_recv(): invalid control frame (payload over 125 bytes or fragmented)");
+    }
+    let total = head + if masked { 4 } else { 0 } + len;
+    if buf.len() < total {
+        return WsParse::Need(total);
+    }
+    let mut payload = buf[total - len..total].to_vec();
+    if masked {
+        let key = &buf[head..head + 4];
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b ^= key[i % 4];
+        }
+    }
+    WsParse::Frame { fin: b0 & 0x80 != 0, opcode: b0 & 0x0F, payload, consumed: total }
+}
+
 /// Next text/binary message: `null` on timeout or once the peer has sent close. Pings are answered.
 fn ws_read(stream: &mut Conn, buf: &mut Vec<u8>, client: bool, closed: &mut bool, ms: u64) -> Result<Value, VmError> {
     if *closed {
@@ -866,56 +927,28 @@ fn ws_read(stream: &mut Conn, buf: &mut Vec<u8>, client: bool, closed: &mut bool
     let mut started = false;
     loop {
         // a frame is consumed only when all of it has arrived, so a timeout never loses part of one
-        if !fill(stream, buf, 2, ms)? {
-            return Ok(Value::Null);
-        }
-        let (b0, b1) = (buf[0], buf[1]);
-        let masked = b1 & 0x80 != 0;
-        let (len, head) = match b1 & 0x7F {
-            126 => {
-                if !fill(stream, buf, 4, ms)? {
+        let (fin, opcode, payload) = match ws_parse_frame(buf, message.len()) {
+            WsParse::Need(n) => {
+                if !fill(stream, buf, n, ms)? {
                     return Ok(Value::Null);
                 }
-                (u16::from_be_bytes([buf[2], buf[3]]) as usize, 4)
+                continue;
             }
-            127 => {
-                if !fill(stream, buf, 10, ms)? {
-                    return Ok(Value::Null);
+            WsParse::Fail(code, msg) => {
+                if let Some(code) = code {
+                    *closed = true;
+                    let _ = stream.write_all(&frame(8, &code.to_be_bytes(), client));
                 }
-                let n = u64::from_be_bytes(buf[2..10].try_into().unwrap());
-                if n > 64 * 1024 * 1024 {
-                    return err("ws_recv(): a message frame larger than 64 MB");
-                }
-                (n as usize, 10)
+                return err(msg);
             }
-            n => (n as usize, 2),
+            WsParse::Frame { fin, opcode, payload, consumed } => {
+                buf.drain(..consumed);
+                (fin, opcode, payload)
+            }
         };
-        if len > MAX_WS_MESSAGE || message.len() + len > MAX_WS_MESSAGE {
-            *closed = true;
-            let _ = stream.write_all(&frame(8, &1009u16.to_be_bytes(), client));
-            return err("ws_recv(): message larger than 64 MB");
-        }
-        if b0 & 0x08 != 0 && (len > 125 || b0 & 0x80 == 0) {
-            *closed = true;
-            let _ = stream.write_all(&frame(8, &1002u16.to_be_bytes(), client));
-            return err("ws_recv(): invalid control frame (payload over 125 bytes or fragmented)");
-        }
-        let total = head + if masked { 4 } else { 0 } + len;
-        if !fill(stream, buf, total, ms)? {
-            return Ok(Value::Null);
-        }
-        let all: Vec<u8> = buf.drain(..total).collect();
-        let mut payload = all[total - len..].to_vec();
-        if masked {
-            let key = &all[head..head + 4];
-            for (i, b) in payload.iter_mut().enumerate() {
-                *b ^= key[i % 4];
-            }
-        }
-        let fin = b0 & 0x80 != 0;
-        match b0 & 0x0F {
+        match opcode {
             0 | 1 | 2 => {
-                if b0 & 0x0F == 0 && !started {
+                if opcode == 0 && !started {
                     *closed = true;
                     let _ = stream.write_all(&frame(8, &1002u16.to_be_bytes(), client));
                     return err("ws_recv(): continuation frame without a start frame");

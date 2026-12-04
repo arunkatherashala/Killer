@@ -131,3 +131,122 @@ fn gui_open_refuses_bad_targets() {
     assert!(!out.status.success());
     assert!(lf(&out.stderr).contains("not an http(s) address"), "{}", lf(&out.stderr));
 }
+
+/// Breakpoints and stepping in closures and in callbacks run by builtins (OPEN_ITEMS #60).
+const CALLBACKS: &str = "xs = [3, 1, 2]
+ev = filter(xs, fn(v) {
+  keep = v > 1
+  return keep
+})
+total = reduce(xs, fn(acc, v) {
+  s = acc + v
+  return s
+}, 0)
+ys = sort(xs, fn(a) {
+  d = 0 - a
+  return d
+})
+sq = map(xs, fn(v) { return v * v })
+fn outer(n) {
+  k = 2
+  f = fn(x) {
+    print(x * k)
+  }
+  f(n)
+  fn inner(m) {
+    t = m * k
+    return t
+  }
+  return inner(n) + 1
+}
+println(ev, total, ys, sq, outer(4))
+";
+
+fn debug_src(src: &str, input: &str, extra: &[&str]) -> (bool, String, String) {
+    let file = script(src);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("debug")
+        .arg(&file)
+        .args(extra)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    (out.status.success(), lf(&out.stdout), lf(&out.stderr))
+}
+
+/// The source lines the debugger stopped at, in order (`<script>:N:` after each prompt).
+fn stops(out: &str) -> Vec<u32> {
+    out.split("(kdb) ")
+        .flat_map(|part| part.lines())
+        .filter_map(|l| {
+            let l = l.strip_prefix("[breakpoint] ").unwrap_or(l);
+            let rest = l.strip_prefix("<script>:")?;
+            rest.split(':').next()?.parse().ok()
+        })
+        .collect()
+}
+
+#[test]
+fn debugger_breakpoints_on_callback_return_lines_hit_once_per_call() {
+    let cont = "c\n".repeat(40);
+    let (ok, out, err) = debug_src(CALLBACKS, &cont, &["-b", "4", "-b", "8", "-b", "12", "-b", "23"]);
+    assert!(ok, "{err}");
+    let s = stops(&out);
+    // first stop is the program's first line; then filter, reduce and sort run their callbacks 3 times each
+    // (sort may call its key function in any order, but once per element), and inner once
+    let count = |n: u32| s.iter().filter(|&&l| l == n).count();
+    assert_eq!(count(4), 3, "filter callback `return keep`: {out}");
+    assert_eq!(count(8), 3, "reduce callback `return s`: {out}");
+    assert_eq!(count(12), 3, "sort callback `return d`: {out}");
+    assert_eq!(count(23), 1, "nested function `return t`: {out}");
+    assert!(out.contains("[3, 2] 6 [3, 2, 1] [9, 1, 4] 9"), "program output: {out}");
+}
+
+#[test]
+fn debugger_breakpoint_on_a_closures_last_line_stops_only_when_it_runs() {
+    let (ok, out, err) = debug_src(CALLBACKS, &"c\n".repeat(10), &["-b", "18"]);
+    assert!(ok, "{err}");
+    // once, inside the call `f(n)`: not again while the closure value is built in outer's frame
+    assert_eq!(stops(&out), vec![1, 18], "{out}");
+    // stepping through outer: the closure's body is not visited when it is defined
+    let (ok, out, err) = debug_src(CALLBACKS, &format!("c\n{}", "s\n".repeat(12)), &["-b", "16"]);
+    assert!(ok, "{err}");
+    let s = stops(&out);
+    let at = s.iter().position(|&l| l == 16).unwrap();
+    assert_eq!(&s[at..at + 8], &[16, 17, 20, 18, 20, 21, 25, 22], "{out}");
+}
+
+#[test]
+fn debugger_breakpoint_on_a_calling_line_does_not_fire_again_after_the_call() {
+    let (ok, out, err) = debug_src(CALLBACKS, &"c\n".repeat(10), &["-b", "2", "-b", "20", "-b", "25"]);
+    assert!(ok, "{err}");
+    assert_eq!(stops(&out), vec![1, 2, 20, 25], "{out}");
+}
+
+#[test]
+fn debugger_breakpoint_on_a_one_line_callback_hits_for_every_call() {
+    let (ok, out, err) = debug_src(CALLBACKS, &"c\n".repeat(10), &["-b", "14"]);
+    assert!(ok, "{err}");
+    // the statement itself, then each of the three calls of `fn(v) { return v * v }`
+    assert_eq!(stops(&out), vec![1, 14, 14, 14, 14], "{out}");
+}
+
+#[test]
+fn debugger_next_does_not_enter_callbacks_and_finish_leaves_them() {
+    let (ok, out, err) = debug_src(CALLBACKS, &"n\n".repeat(20), &[]);
+    assert!(ok, "{err}");
+    assert_eq!(stops(&out), vec![1, 2, 6, 10, 14, 15, 27], "{out}");
+    // finish inside a callback: back at the statement that called filter, then on to the next one
+    let (ok, out, err) = debug_src(CALLBACKS, "c\nd 3\nf\nn\nc\n", &["-b", "3"]);
+    assert!(ok, "{err}");
+    assert_eq!(stops(&out), vec![1, 3, 2, 6], "{out}");
+    // next on a callback's last line: the next call of the callback, not its builtin's internals
+    let (ok, out, err) = debug_src(CALLBACKS, "c\nd 4\nn\nn\nc\n", &["-b", "4"]);
+    assert!(ok, "{err}");
+    assert_eq!(stops(&out), vec![1, 4, 3, 4], "{out}");
+}

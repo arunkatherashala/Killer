@@ -14,6 +14,79 @@ All notable changes to `killer-native` are documented here.
   unchanged (parity 166/166). Release build, median of 9 alternating runs (wall s, old -> new): str_index_long
   1.60 -> 0.21, str_index 0.37 -> 0.24, str_index_unicode 0.37 -> 0.32; split_join, word_freq, dict_ops, json_bench,
   sorted_key, nested_data, str_concat, fib(32), 5M loop within noise.
+### Language
+- Compound assignment for every binary operator that has one: `**=`, `<<=`, `>>=`, `&=`, `|=`, `^=` join `+=`, `-=`,
+  `*=`, `/=`, `%=`, on variables, index targets and fields (`x op= e` is `x = x op (e)`, an index call is evaluated
+  once). There is no `//=` (`//` is a comment). The debugger, LSP and closure scans recognise the new operators.
+- A `"..."` string that is not closed on its line is now the parse error "unterminated string literal"
+  on the line where it started, suggesting `"""..."""` or `\n`, instead of "unsupported expression" (only computed
+  after a compile already failed; no cost for valid programs).
+- New builtin `chan_poll(ch)`: non-blocking receive returning `[true, value]` or `[false, null]`, so an empty channel
+  is no longer ambiguous with a received `null`. `chan_try_recv` is unchanged.
+- Docs: `docs/LANGUAGE.md` documents the new operators, the unterminated-string error, `chan_poll`, and that
+  out-of-range reads (`xs[5]`, `xs[-4]`, `d["missing"]`) give `null` by design, with the safe alternatives.
+  One-line bodies (`fn sq(x) { return x * x }`, one-line methods, lambdas) already worked; they now have tests.
+- Tests: `tests/language_rough_edges.rs`, `sugar::tests`, `hints::tests`.
+### LLM providers (`src/llm.rs`, `Conversation`, `AIRuntime`, tool calling)
+- `json_mode` / `with_json_mode(true)` / `Conversation::say_json` now reach the provider: OpenAI and Groq get
+  `response_format: {"type":"json_object"}`, Ollama `format: "json"`, and every provider a JSON-only system
+  instruction (before, the flag was stored and never sent).
+- Replies are parsed as JSON (`json_lang`) instead of by searching for the first `"content":` / `"text":` key.
+  An OpenAI reply that only requests tool calls (`content: null`) is a clear error naming the tool calls (before:
+  "cannot parse"); content sent as a list of parts is joined; `"error": null` is not an error; an Anthropic reply
+  returns all of its text blocks in order (before: only the first), skipping thinking and tool_use blocks, and a
+  reply with no text block is an error naming the block types; token counts come from the `usage` object.
+- A non-2xx reply that is not provider JSON (a gateway's HTML page, Ollama's plain-text 404) says
+  `HTTP <status>: ...`. A `base_url` ending in `/` works for chat completions (it already did for embeddings).
+- Embeddings: pretty-printed replies (`"embedding": [ ... ]`) parse; an empty or non-numeric vector is an error
+  (an empty one was returned as a success); the model name is JSON-escaped in the request.
+- `Conversation::say` / `say_json`: a failed turn no longer leaves its user message in the history (it was sent
+  again, two user messages in a row, with the next turn).
+- `AIRuntime` (`ai_generate`, `ai_embed`): the cache key was the prompt's length, so two different prompts of the
+  same length got each other's answers; it is now the whole prompt plus provider, model and sampling options.
+- `TOOL_CALL:` lines from a model are parsed with the JSON parser (escaped quotes, `]` and nested JSON in
+  arguments used to cut the arguments short); the `TOOL_CALL` / `TOOL_RESULT` lines fed back to the model are
+  fully escaped, and a tool result cut at 500 bytes stays one valid JSON string.
+- Tests: `tests/ai_integration_tests.rs` replaces the 11 tests removed with the archived stub modules with 21 tests
+  of the real client code against a fake provider on 127.0.0.1 (`tests/fake_llm`, shared with `tests/llm_live.rs`):
+  exact request bodies and headers for OpenAI, Anthropic, Groq and Ollama, usage, multi-turn history, JSON mode,
+  concurrent clients, 15 kinds of malformed or truncated reply per provider, a hung provider with a 1 s timeout,
+  truncated streams, keys kept off the curl command line, the tool registry, and two `killer_super` scripts (a RAG
+  pipeline and a tool-using agent loop against a fake Ollama). Unit tests for the cache key and tool-call parsing.
+
+### Debugger (`killer debug`, `killer_dap`)
+- A breakpoint on a short line of an anonymous function (`return w` in `map([3], fn(v) {
+ w = v*v
+ return w
+})`)
+  now stops: lambda lifting had mapped such lines to the line above (it located body lines by their text, and lines
+  under two characters after `return ` were never matched). Runtime error locations in lambdas are fixed with it.
+- A breakpoint on the last line of a closure body stops once per call: the code that builds the closure value (in the
+  enclosing frame) was attributed to that line, so it also stopped while the closure was being defined.
+- `killer debug`: returning from a call into the rest of the calling line no longer fires that line's breakpoint again
+  or stops a `next` there; each call of a one-line callback (`map(xs, fn(v) { return v * v })`) is a new stop.
+- `killer_dap`: checkpoints carry the call depth (the VM debug event is now `(line, depth, vars)`); `next` / `stepOut`
+  compare depths instead of guessing from named-function line ranges, so `next` no longer stops inside `map` / `filter`
+  callbacks, `stepOut` leaves a callback, and `next` in a recursive function stays in its call. Multi-line lambdas
+  appear as `<lambda>` in `stackTrace`, with their own parameter names.
+- Tests: `tests/new_features.rs` (`debugger_*`), `tests/dap_session.rs` (callbacks, recursion).
+### Fuzzing
+- `src/fuzz_targets.rs`: one entry point per untrusted-input decoder (lexer, compiler, JSON, CSV, HTTP request and
+  response heads, WebSocket frames, SQL, GGUF header, `.kore` reader, JWT, `@lang` front end) with seed corpora.
+  `fuzz/` is a separate cargo-fuzz crate (own workspace, `libfuzzer-sys`; the offline build never touches it) with
+  one target per entry point; see `fuzz/README.md`. `tests/fuzz_smoke.rs` runs the same entry points in the normal
+  test suite: seeded xorshift mutation plus pathological inputs, checking no panic, no hang (30 s watchdog per input)
+  and no stack overflow (8 MB for decoders, 128 MB for the compiler and SQL), about a second in debug
+  (`KILLER_FUZZ_ITERS`, `KILLER_FUZZ_SEED`, `KILLER_FUZZ_ONLY`, `KILLER_FUZZ_TRACE`, `KILLER_FUZZ_WRITE_CORPUS`).
+- WebSocket frame decoding is the pure `net_sock::ws_parse_frame` (what `ws_recv` runs); `GgufFile::from_bytes`
+  parses GGUF bytes in memory.
+- Fixed (found by the fuzzer): `polyglot_front::decode` panicked on a non-ASCII character after the hex prefix
+  (reachable from `polyglot_exec`); the expression compiler recursed without bound on `not not ...`,
+  `await await ...`, inline `a if c else b if ...` chains and lambdas nested in lambda bodies and overflowed the
+  stack (runs of `not` / `await` are limited to 200, an inline `else` counts as an operator, and a new
+  `limits::MAX_EXPR_DEPTH` = 1000 bounds the recursion); the compiler hung forever on a second multi-line literal
+  opened on an already joined line (`normalize_lines` re-appended the same lines); `parse_csv` and `to_csv` were
+  quadratic in the number of columns.
 
 ### Polyglot blocks
 - Memory and CPU limits for `@lang { }` blocks, without new dependencies: `KILLER_POLYGLOT_MAX_MEMORY_MB` (default
@@ -59,14 +132,23 @@ All notable changes to `killer-native` are documented here.
   lsp:<method> | dap:<command> | mcp:<tool>>` (`tests/panic_boundary.rs`).
 - A hostile `.kore` file can no longer make the reader allocate hundreds of MB. Everything a file declares (the
   decompressed sizes in its Huffman / range-coder block headers, raw and LZ77 block lengths, dictionary, decoded
-  rows x columns) is charged to a per-file budget before it is allocated: min(max(file size x 4096, 64 MiB), 1 GiB)
-  by default, `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
+  rows x columns) is charged to a per-file budget before it is allocated (default: see the next entry),
+  `KoreReadOptions { max_bytes }` (`KoreReader::open_with` / `from_bytes_with`) or
   `KILLER_KORE_MAX_BYTES`. Over budget, opening fails with `... allocation budget of N bytes ...`. Each block
   decompression (LZ77 included) is capped by the budget, and dictionary / RLE string blocks whose repeated text
-  would exceed it decode as nulls with a warning. Behaviour change: decoded rows cost about 40 bytes per value, so a
-  legitimate file over 1 GiB decoded (about 9M rows x 3 columns) or an extremely compressible one (1M rows x 3
-  constant columns is 1858 bytes on disk, 120 MB decoded) needs `KILLER_KORE_MAX_BYTES`; 1M rows of mixed data
-  (2.8 MB on disk) opens with the default.
+  would exceed it decode as nulls with a warning.
+- The `.kore` allocation budget is now based on the value counts a file declares, not on its length. The default is
+  a quarter of physical memory, clamped to 1 GiB .. 16 GiB (2 GiB if it cannot be read), so 1M rows x 3 constant
+  columns (1.4 KB on disk, 120 MB decoded) and 10M-row files load without `KILLER_KORE_MAX_BYTES` (which still
+  overrides it, as does `KoreReadOptions::max_bytes`). A lying file still cannot make the reader allocate without
+  bound: the header row count is checked against the budget before anything is decompressed and must equal the
+  footer's chunk row counts; a fixed-width (Int / Float / Bool) column block may declare at most 21 bytes per row
+  of its chunk, other blocks at most 65536x their compressed size or 16 MiB with the default budget (LZ77 output is
+  capped the same way); each block must decode to the row count its chunk declares; and the repeated string text
+  of one read call is reserved from one budget shared by all its blocks (it was per block). Behaviour change:
+  `read_all` / `for_each_row` (`kore_checkout`, `kore_as_of`, ...) now fail on a block that is truncated, fails its
+  CRC, does not decompress, holds fewer values than declared or exceeds the text budget (it decoded as nulls);
+  `read_column`, `read_row` and `filter_pushdown` still return the declared number of nulls with a warning.
 
 ### Inference
 - Byte-level BPE models now split text into pre-tokens before merges, like the reference tokenizers: GPT-2,
@@ -110,6 +192,12 @@ All notable changes to `killer-native` are documented here.
   `metric_set(name, value[, labels])` and `metrics_text()`, with name validation and at most 1000 label sets per
   metric (`src/http_metrics.rs`, `tests/http_metrics.rs`).
 - `jwt_sign(claims, secret[, opts])` / `jwt_verify(token, secret[, opts])`: JSON Web Tokens with HS256 (default), HS384, HS512 (`src/jwt.rs`, `tests/jwt.rs`, RFC 7515 A.1 vector). `alg: none` is always refused, the alg must be in `opts.algorithms` (default `["HS256"]`), constant-time signature compare, `exp`/`nbf`/`iat` with 60 s leeway and `exp` required by default, `aud`/`iss` checks, strict base64url, 16 KiB token limit, secrets shorter than 32/48/64 bytes refused. RS256/ES256/PS256/EdDSA fail with "unsupported algorithm X: needs a public-key crate (not built)". No capability needed (pure computation). See docs/LANGUAGE.md, "JSON Web Tokens (JWT)".
+- PostgreSQL client: `pg_connect(url_or_dict[, opts])`, `pg_query(conn, sql[, params])` (columns, rows as dicts of
+  text values, command tag, row count), `pg_exec(conn, sql[, params])` (affected rows), `pg_close(conn)`. Protocol v3
+  over plain TCP, SCRAM-SHA-256 with server-signature check, MD5/cleartext only with `allow_md5`/`allow_cleartext`,
+  `$1` parameters bound as text through the extended protocol, errors carry the SQLSTATE, every length field is
+  bounds-checked (64 MiB per message; 256 MiB of estimated memory per result, counting the column names every row
+  repeats; 256 KiB of column names). No TLS (`sslmode=require` is an error; use a local TLS proxy). Tested against an in-test fake server (`tests/pg_client.rs`); a live test runs when `KILLER_PG_URL` is set.
 - Tooling: `killer new|init|add|remove|install|update|list|publish|check` in the `killer` driver (same code as `killer_pkg`); tests for `killer lsp` (hover, completion, definition of classes and variables), the VS Code extension files (`tests/vscode_extension.rs`), lockfile checksum verification when a registry and its checksum are both rewritten, `fmt` convergence over `examples/` with comments kept, and every lint suppression form.
 
 ### Security

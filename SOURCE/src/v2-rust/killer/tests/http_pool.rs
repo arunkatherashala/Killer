@@ -29,6 +29,56 @@ fn free_port() -> u16 {
     panic!("no free port in 20000..32000")
 }
 
+/// A file a handler writes when it starts (`file_write("<lit>", "1")` in the script), so a test waits until
+/// the handler runs instead of sleeping a fixed time and hoping. Removed on drop.
+struct Started(std::path::PathBuf);
+
+impl Started {
+    fn new() -> Started {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!("killer_started_{}_{}_{}.txt", module_path!(), std::process::id(), n));
+        let _ = std::fs::remove_file(&p);
+        Started(p)
+    }
+
+    /// The path for a Killer string literal (forward slashes, nothing to escape).
+    fn lit(&self) -> String {
+        self.0.to_string_lossy().replace('\\', "/")
+    }
+
+    fn wait(&self) {
+        let started = Instant::now();
+        while !self.0.exists() {
+            assert!(started.elapsed() < Duration::from_secs(60), "the handler never started ({})", self.0.display());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Connect and send a GET on this thread, read the reply on another. The server accepts connections in the
+/// order they were made, so a connection made after this returns is accepted after this one.
+fn send_get(port: u16, path: &str, timeout_s: u64) -> std::thread::JoinHandle<(u16, String)> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
+    let nl = crlf();
+    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes()).expect("send");
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = s.read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let sep = format!("{nl}{nl}");
+        let body = text.find(&sep).map(|i| text[i + 4..].to_string()).unwrap_or_default();
+        (status, body)
+    })
+}
+
 struct Server {
     child: Option<Child>,
     path: std::path::PathBuf,
@@ -142,12 +192,36 @@ println("served", n)
     assert_eq!(srv.finish(60), "served 22");
 }
 
+/// One worker and no queue: a client that has its reply and connects again at once is served, never
+/// refused because its previous connection still held the only place (it is given back before the reply
+/// is written). Also for the built-in endpoints, answered by a reader.
+#[test]
+fn back_to_back_requests_on_a_server_with_one_place_are_all_served() {
+    let port = free_port();
+    let _srv = start(&format!(
+        r#"fn h(req) {{
+  return "ok"
+}}
+serve({port}, h, {{"workers": 1, "queue": 0, "metrics": true, "health": true}})
+"#
+    ));
+    wait_ready(port);
+    for i in 0..40 {
+        assert_eq!(get(port, "/x", 60), (200, "ok".to_string()), "request {}", i);
+        assert_eq!(get(port, "/healthz", 60), (200, "ok".to_string()), "probe {}", i);
+        assert_eq!(get(port, "/metrics", 60).0, 200, "scrape {}", i);
+    }
+}
+
 #[test]
 fn a_full_queue_answers_503_at_once() {
     let port = free_port();
+    let started = Started::new();
+    let marker = started.lit();
     let srv = start(&format!(
         r#"fn h(req) {{
   if req["path"] == "/slow" {{
+    file_write("{marker}", "1")
     sleep_ms(12000)
     return "slow"
   }}
@@ -159,15 +233,14 @@ println("served", n)
     ));
     wait_ready(port);
     // A takes the only worker, B waits in the queue (size 1), C finds the queue full
-    // (generous gaps: on a loaded machine a client thread or a reader can stall for a second)
     let a = std::thread::spawn(move || get(port, "/slow", 120));
-    std::thread::sleep(Duration::from_millis(1500));
-    let b = std::thread::spawn(move || get(port, "/b", 120));
-    std::thread::sleep(Duration::from_millis(1500));
+    started.wait();
+    // B is accepted before every later connection: it takes the queue's only place
+    let b = send_get(port, "/b", 120);
     let t = Instant::now();
     let c = get(port, "/c", 60);
     assert_eq!(c.0, 503, "queue full: {:?}", c);
-    // C arrives 3 s into A's 12 s handler: waiting for a place would take 9 s or more
+    // C arrives while A's 12 s handler runs: waiting for a place would take several seconds
     assert!(t.elapsed() < Duration::from_secs(5), "the 503 took {:?}", t.elapsed());
     assert_eq!(a.join().unwrap(), (200, "slow".to_string()));
     assert_eq!(b.join().unwrap(), (200, "ok".to_string()));
@@ -245,9 +318,12 @@ println("served", n)
 #[test]
 fn server_stop_answers_at_once_and_drains_in_flight_requests() {
     let port = free_port();
+    let started = Started::new();
+    let marker = started.lit();
     let srv = start(&format!(
         r#"fn h(req) {{
   if req["path"] == "/slow" {{
+    file_write("{marker}", "1")
     sleep_ms(8000)
     return "slow done"
   }}
@@ -263,7 +339,7 @@ println("served", n)
     ));
     wait_ready(port);
     let slow = std::thread::spawn(move || get(port, "/slow", 120));
-    std::thread::sleep(Duration::from_millis(500));
+    started.wait();
     let t = Instant::now();
     assert_eq!(get(port, "/stop", 60), (200, "stopping".to_string()));
     // waiting behind /slow would take 7.5 s or more
@@ -276,9 +352,12 @@ println("served", n)
 #[test]
 fn server_stop_gives_up_on_a_stuck_handler_after_the_drain_timeout() {
     let port = free_port();
+    let started = Started::new();
+    let marker = started.lit();
     let srv = start(&format!(
         r#"fn h(req) {{
   if req["path"] == "/stuck" {{
+    file_write("{marker}", "1")
     sleep_ms(30000)
     return "late"
   }}
@@ -294,7 +373,7 @@ println("served", n)
     ));
     wait_ready(port);
     let _stuck = std::thread::spawn(move || get(port, "/stuck", 120));
-    std::thread::sleep(Duration::from_millis(500));
+    started.wait();
     assert_eq!(get(port, "/stop", 60).0, 200);
     let t = Instant::now();
     // ping and stop completed; the stuck handler is abandoned after about 1 s

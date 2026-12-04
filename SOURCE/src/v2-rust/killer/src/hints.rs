@@ -200,9 +200,103 @@ pub fn silent_floor_division(source: &str) -> Option<usize> {
     None
 }
 
+/// Scan a program for a `"..."` or `'...'` string that is not closed on the line it starts on
+/// (Killer strings are one line; `"""..."""`, `'''...'''` and backtick strings may span lines).
+/// Returns the 1-based line where that string starts and its quote character. Comments
+/// (`#` after whitespace, `//`, `--`) and `@lang { }` blocks are skipped. Only called after a
+/// compile already failed, so it costs nothing on a program that compiles.
+pub fn unterminated_string(source: &str) -> Option<(usize, char)> {
+    let mut poly_depth = 0i32;
+    // a multi-line string still open from an earlier line: its closing delimiter
+    let mut open_multi: Option<&'static str> = None;
+    for (index, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        if open_multi.is_none() {
+            if poly_depth > 0 {
+                poly_depth += trimmed.matches('{').count() as i32 - trimmed.matches('}').count() as i32;
+                continue;
+            }
+            if trimmed.starts_with('@') && trimmed.contains('{') {
+                poly_depth = trimmed.matches('{').count() as i32 - trimmed.matches('}').count() as i32;
+                continue;
+            }
+        }
+        let b = line.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if let Some(delim) = open_multi {
+                match line[i..].find(delim) {
+                    Some(p) => {
+                        i += p + delim.len();
+                        open_multi = None;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            let c = b[i];
+            let comment = (c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()))
+                || ((c == b'/' || c == b'-') && b.get(i + 1) == Some(&c));
+            if comment {
+                break;
+            }
+            if c == b'`' {
+                open_multi = Some("`");
+                i += 1;
+                continue;
+            }
+            if c == b'"' || c == b'\'' {
+                if b.get(i + 1) == Some(&c) && b.get(i + 2) == Some(&c) {
+                    open_multi = Some(if c == b'"' { "\"\"\"" } else { "'''" });
+                    i += 3;
+                    continue;
+                }
+                let mut j = i + 1;
+                let mut closed = false;
+                while j < b.len() {
+                    if b[j] == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if b[j] == c {
+                        closed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if !closed {
+                    return Some((index + 1, c as char));
+                }
+                i = j + 1;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+/// The message for a string literal that does not end on its line.
+pub fn unterminated_string_message(quote: char) -> String {
+    format!(
+        "unterminated string literal: the {q} opened on this line is never closed (a {q}...{q} string must end on \
+         the line it starts on; use triple quotes {q}{q}{q}...{q}{q}{q} for multi-line text, or \\n for a line break)",
+        q = quote
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unterminated_strings_are_found_on_their_starting_line() {
+        assert_eq!(unterminated_string("x = 1\ns = \"abc\ndef\"\n"), Some((2, '"')));
+        assert_eq!(unterminated_string("s = 'it\n"), Some((1, '\'')));
+        assert_eq!(unterminated_string("s = \"a\\\"b\"\n# don't\nt = \"\"\"x\ny\"\"\"\n// it's\nu = `p\nq`\n"), None);
+        assert_eq!(unterminated_string("@python {\nprint('x)\n}\n"), None);
+        assert_eq!(unterminated_string("x = 1 -- it's\n"), None);
+    }
 
     #[test]
     fn silent_floor_division_is_found() {

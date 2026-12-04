@@ -156,8 +156,11 @@ println("big" if x > 2 else "small")
 # expect: big
 ```
 
-Assignment forms: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `x++`, `x--`, and multiple assignment
-`a, b = 1, 2` (so `a, b = b, a` swaps).
+Assignment forms: `=`, the compound operators `+=`, `-=`, `*=`, `/=`, `%=`, `**=`, `<<=`, `>>=`,
+`&=`, `|=`, `^=`, `x++`, `x--`, and multiple assignment `a, b = 1, 2` (so `a, b = b, a` swaps).
+`x op= e` means `x = x op (e)`; it works on variables, index targets (`a[i] <<= 1`, `d["k"] ^= 1`) and
+fields (`this.n **= 2`), and an index containing a call (`a[next()] += 1`) is evaluated once. There is
+no `//=`, because `//` starts a comment.
 
 ```killer
 x = 10
@@ -173,10 +176,23 @@ println(b)
 i = 1
 i++
 println(i)
+f = 1
+f <<= 4
+f >>= 1
+f |= 1
+f &= 7
+f ^= 2
+f **= 2
+println(f)
+a = [1, 2]
+a[0] <<= 3
+println(a)
 # expect: 6
 # expect: 2
 # expect: 1
 # expect: 2
+# expect: 9
+# expect: [8, 2]
 ```
 
 Division by zero is a runtime error, not infinity:
@@ -350,8 +366,10 @@ become `i` and a `while i > 0` loop would never end. A name, `)` or `]` with `--
 ## Strings
 
 Strings use `"..."` or `'...'`, support the escapes `\n \t \\ \"`, triple-quoted `"""..."""` for
-multiple lines, indexing and slicing (negative indexes count from the end), `+` and `*`
-(repetition), and iteration over characters. `f"..."` interpolates `{expr}`; `k"..."` is the same
+multiple lines (a `"..."` string must end on the line it starts on: one left open is the parse error
+"unterminated string literal" on the line where it started; use `"""..."""` or `\n` instead),
+indexing and slicing (negative indexes count from the end), `+` and `*` (repetition), and iteration
+over characters. `f"..."` interpolates `{expr}`; `k"..."` is the same
 with Killer's own string type.
 
 ```killer
@@ -470,6 +488,35 @@ println(len(a))
 # expect: [0, 2, 4, 6]
 # expect: 3
 # expect: 5
+```
+
+**Out-of-range reads give `null`, not an error.** `xs[5]` on a three-element list is `null`, and so is
+`xs[-4]` (negative indexes count from the end); `d["missing"]` on a dict is `null` too. This is
+deliberate and will stay. When a missing element must be told apart from a stored `null`, or you want a
+default, use one of:
+
+- a bounds check: `if i < len(xs) { ... }` (or `-len(xs) <= i < len(xs)` when `i` may be negative);
+- `xs[i] ?? default` when the list never holds `null`;
+- for dicts, `get(d, key, default)` or `key in d`.
+
+```killer
+xs = [1, 2, 3]
+println(xs[5])
+println(xs[-4])
+println(xs[5] ?? "none")
+i = 5
+println(xs[i] if -len(xs) <= i < len(xs) else "none")
+d = {"a": 1}
+println(d["b"])
+println(get(d, "b", 0))
+println("b" in d)
+# expect: null
+# expect: null
+# expect: none
+# expect: none
+# expect: null
+# expect: 0
+# expect: false
 ```
 
 `sorted(list, key_fn)` takes an optional key function; `map`, `filter`, `reduce`, `zip`,
@@ -1442,6 +1489,49 @@ println(sql_query(db, "SELECT COUNT(*) AS n, AVG(age) AS mean FROM users")[0]["m
 # expect: 30.333333333333332
 ```
 
+## PostgreSQL client
+
+`pg_connect(url_or_dict[, opts])` connects to a PostgreSQL server (frontend/backend protocol 3) and returns a handle.
+The URL form is `postgres://user:password@host:port/database` (or `postgresql://`; user, password and database are
+percent-decoded; URL parameters `sslmode`, `application_name`, `connect_timeout` in seconds). The dict form has
+`host` (default `localhost`), `port` (5432), `user` (required), `password`, `database` (default: the user name).
+Options, in the dict or in `opts`: `allow_md5`, `allow_cleartext` (both false), `connect_timeout_ms` (10000),
+`timeout_ms` (30000; a deadline for each whole call, the login or one query with all its rows; 0 waits forever),
+`application_name`, `sslmode`.
+
+`pg_query(conn, sql[, params])` returns `{"columns": [...], "rows": [...], "command": "SELECT 2", "row_count": 2}`.
+Each row is a dict from column name to the value **as text** (`null` for SQL NULL; convert with `int()` / `float()`);
+two columns with the same name keep the last value in the row dict (the `columns` list keeps both; use `AS`).
+Without `params` the simple query protocol runs the text (several `;`-separated statements are allowed and the
+result of the last one is returned). With `params` (a list of strings, numbers, booleans or null) the extended
+protocol binds `$1`, `$2`, ... as text, so a value is never parsed as SQL. `pg_exec(conn, sql[, params])` returns the
+affected row count from the command tag (`UPDATE 3` gives 3; `BEGIN`, `COMMIT` and DDL give 0). Transactions are
+plain statements: `pg_exec(c, "BEGIN")` ... `pg_exec(c, "COMMIT")`. `pg_close(conn)` sends Terminate and closes.
+
+```text
+c = pg_connect("postgres://app:secret@127.0.0.1:5432/shop")
+pg_exec(c, "BEGIN")
+n = pg_exec(c, "UPDATE items SET stock = stock - 1 WHERE id = $1", [42])
+r = pg_query(c, "SELECT id, name FROM items WHERE name LIKE $1", ["pen%"])
+pg_exec(c, "COMMIT")
+for row in r["rows"] { println(row["id"], row["name"]) }
+try { pg_query(c, "SELECT * FROM nope") } catch e { println(e) }   # ...ERROR: relation "nope" does not exist (SQLSTATE 42P01)
+pg_close(c)
+```
+
+Authentication is SCRAM-SHA-256 with the server's signature checked (a server that skips its proof is refused;
+an iteration count above 1,000,000 is refused, PostgreSQL's default is 4096).
+MD5 (weak) and cleartext passwords are refused unless `allow_md5` / `allow_cleartext` is set; `trust` needs no
+password. The password is used as its UTF-8 bytes without SASLprep normalization (ASCII passwords are unaffected).
+A server error is a catchable error containing the severity, message, SQLSTATE, detail and hint; the connection stays
+usable. A protocol problem (malformed or oversized message, the server hanging up, a timeout) breaks the connection:
+later calls on it fail until `pg_close`. One server message may be at most 64 MiB, one result at most 256 MiB of estimated memory (values, overhead, and
+the column names that every row dict repeats), and the column names of one result at most 256 KiB in total.
+**There is no TLS**: `sslmode=require`, `verify-ca` and `verify-full` are an error; use a local TLS proxy (stunnel,
+pgbouncer, an SSH tunnel) for a server across a network, and plaintext only on trusted networks. Not supported:
+COPY, LISTEN/NOTIFY delivery, binary results, cancel requests, prepared statement reuse. Every call needs the network
+capability; handles belong to the thread that opened them.
+
 ## Windows (GUI) and the step debugger
 
 **Browser windows.** The browser is the window. `gui_show(title, body_html, handlers, opts)` serves the page on a free local
@@ -1490,6 +1580,9 @@ input: `s` step into, `n` next (step over), `f` finish the function, `c` continu
 `l [N]` list source, `bt` call stack, `locals`, `globals`, `p NAME`, `q` quit. `locals` shows the frame slots of
 the current call by their source names (parameters, also of anonymous `fn(..)`, the read-only variables a closure
 captured, locals), from the debug info the compiler keeps; only compiler temporaries show as `slot N`.
+Callbacks run by builtins (`map`, `filter`, `reduce`, `sort`, ...) are ordinary calls: a breakpoint in one stops at
+every call, `n` on the line that calls the builtin does not enter the callback, and `f` inside it returns to that
+line. Returning from a call into the rest of the calling line does not fire that line's breakpoint again.
 
 ## TLS (`wss://`) and WebAssembly
 
@@ -1779,6 +1872,28 @@ println(len(items))
 # expect: 9
 # expect: 3
 # expect: 2
+```
+
+`chan_recv(ch)` blocks until a value arrives. `chan_try_recv(ch)` does not block and returns `null` when
+nothing is waiting, which looks the same as a received `null`. `chan_poll(ch)` does not block either and
+is unambiguous: it returns `[true, value]` when it took a value (even a `null`) and `[false, null]` when
+the channel is empty (or closed and drained).
+
+```killer
+ch = chan_new()
+println(chan_poll(ch))
+chan_send(ch, null)
+chan_send(ch, 7)
+println(chan_poll(ch))
+r = chan_poll(ch)
+if r[0] {
+  println(r[1])
+}
+println(chan_try_recv(ch))
+# expect: [false, null]
+# expect: [true, null]
+# expect: 7
+# expect: null
 ```
 
 ## HTTP servers and clients
@@ -2103,7 +2218,9 @@ with one-line docs, go-to-definition and the document outline. `editors/vscode` 
 (syntax highlighting, snippets including `test` blocks, and the language client); see its README for
 installation. **Debugger.** `killer_dap` is a Debug Adapter Protocol server (stdio) with line
 breakpoints, step in/over/out, continue and variable inspection; point any DAP client at it. It reports
-only the innermost scope plus globals and a single stack frame.
+only the innermost scope plus globals and a single stack frame. Step over / out compare the real call depth, so
+they also handle callbacks passed to `map` / `filter` / `sort` and recursive calls; a stop inside a multi-line
+anonymous function is named `<lambda>`.
 
 ## Resource limits and capabilities
 

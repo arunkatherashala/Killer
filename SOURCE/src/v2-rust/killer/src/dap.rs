@@ -13,10 +13,10 @@
 //!   stepping mode, whether the client sees a `stopped` event or the checkpoint is passed
 //!   silently.
 //!
-//! Limits: the VM reports only the line and the variables of the innermost scope (plus the
-//! globals while inside a function), not the call stack, so `stackTrace` returns the top frame
-//! only and `next`/`stepOut` use the enclosing function of each line as an approximation of the
-//! stack depth.
+//! Limits: the VM reports the line, the call depth and the variables of the innermost scope (plus
+//! the globals while inside a function), not the frames of the call stack, so `stackTrace` returns
+//! the top frame only. `next` / `stepOut` compare call depths, so they also treat callbacks run by
+//! builtins (`map`, `filter`, `sort`, ...) and recursion correctly.
 
 use crate::json_lang;
 use crate::value::{SharedDict, Value};
@@ -119,7 +119,7 @@ fn assigned_name(t: &str) -> Option<String> {
     }
     let rest = t[name.len()..].trim_start();
     let plain = rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>");
-    let compound = ["+=", "-=", "*=", "/=", "%="].iter().any(|op| rest.starts_with(op));
+    let compound = crate::sugar::starts_with_compound_assign(rest);
     if plain || compound {
         Some(name)
     } else {
@@ -127,31 +127,42 @@ fn assigned_name(t: &str) -> Option<String> {
     }
 }
 
-/// Line ranges (1-based, inclusive) and names of the functions in `source`.
+/// Line ranges (1-based, inclusive) and names of the functions in `source`. Anonymous functions
+/// (`map(xs, fn(v) {` ... `})`) that span lines are included as `<lambda>`, so a stop inside a
+/// callback names the callback and its parameters, not the function around it.
 pub fn function_ranges(source: &str) -> Vec<(String, usize, usize)> {
     let mut out: Vec<(String, usize, usize)> = Vec::new();
     let mut depth = 0i64;
     let mut open: Vec<(usize, i64)> = Vec::new(); // (index into out, depth at declaration)
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     for (i, line) in source.lines().enumerate() {
-        let masked = crate::formatter::mask_code(line);
-        let t = masked.trim();
-        let t2 = t.strip_prefix("async ").unwrap_or(t);
-        for kw in ["fn ", "kfn ", "akfn "] {
-            if let Some(rest) = t2.strip_prefix(kw) {
-                let name: String = rest.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                if !name.is_empty() {
-                    out.push((name, i + 1, i + 1));
-                    open.push((out.len() - 1, depth));
+        let c: Vec<char> = crate::formatter::mask_code(line).chars().collect();
+        let mut j = 0;
+        while j < c.len() {
+            if is_word(c[j]) {
+                let end = (j..c.len()).find(|&k| !is_word(c[k])).unwrap_or(c.len());
+                let word: String = c[j..end].iter().collect();
+                if (j == 0 || !is_word(c[j - 1])) && matches!(word.as_str(), "fn" | "kfn" | "akfn") {
+                    let k = (end..c.len()).find(|&k| !matches!(c[k], ' ' | '\t')).unwrap_or(c.len());
+                    let name: String = c[k..].iter().take_while(|&&ch| is_word(ch)).collect();
+                    let opens_body = c[k..].contains(&'{');
+                    if !name.is_empty() && !name.starts_with(|ch: char| ch.is_ascii_digit()) {
+                        out.push((name, i + 1, i + 1));
+                        open.push((out.len() - 1, depth));
+                    } else if c.get(k) == Some(&'(') && opens_body {
+                        out.push(("<lambda>".to_string(), i + 1, i + 1));
+                        open.push((out.len() - 1, depth));
+                    }
                 }
+                j = end;
+                continue;
             }
-        }
-        for c in masked.chars() {
-            match c {
+            match c[j] {
                 '{' | '[' | '(' => depth += 1,
                 '}' | ']' | ')' => {
                     depth = (depth - 1).max(0);
                     if let Some(&(idx, d)) = open.last() {
-                        if depth == d && c == '}' {
+                        if depth == d && c[j] == '}' {
                             out[idx].2 = i + 1;
                             open.pop();
                         }
@@ -159,8 +170,12 @@ pub fn function_ranges(source: &str) -> Vec<(String, usize, usize)> {
                 }
                 _ => {}
             }
+            j += 1;
         }
     }
+    // the body of a one-line lambda (`fn(x) { return x }`) has no checkpoint of its own: its line
+    // belongs to the statement around it
+    out.retain(|(n, s, e)| n != "<lambda>" || e > s);
     out
 }
 
@@ -216,10 +231,11 @@ pub fn run_debuggee(file: &str, port: u16) -> i32 {
     });
     let mut writer = stream.try_clone().expect("clone stream");
     let mut reader = BufReader::new(stream);
-    for (line, vars) in ev_rx {
+    for (line, depth, vars) in ev_rx {
         let vars_json: Vec<Value> = vars.into_iter().map(|(k, v)| Value::from(vec![Value::Str(k.into()), Value::Str(v.into())])).collect();
         let msg = Value::Dict(SharedDict::from_pairs(vec![
             ("line".to_string(), Value::Number(line as f64)),
+            ("depth".to_string(), Value::Number(depth as f64)),
             ("vars".to_string(), Value::from(vars_json)),
         ]));
         if writeln!(writer, "{}", json_lang::stringify(&msg, 0).unwrap_or_default()).is_err() {
@@ -254,7 +270,8 @@ pub fn run_debuggee(file: &str, port: u16) -> i32 {
 enum Msg {
     Dap(Value),
     DapClosed,
-    Checkpoint(usize, Vec<(String, String)>),
+    /// line, call depth, variables
+    Checkpoint(usize, usize, Vec<(String, String)>),
     Exited(i32),
     Output(&'static str, String),
 }
@@ -305,13 +322,15 @@ struct Session<W: Write> {
     breakpoints: HashSet<usize>,
     stop_on_entry: bool,
     mode: Mode,
-    origin: Option<usize>,
-    skipping: bool,
+    /// call depth where the last `next` / `stepOut` started
+    origin_depth: usize,
     first_event: bool,
     child: Option<std::process::Child>,
     to_child: Option<std::net::TcpStream>,
     paused: bool,
     line: usize,
+    /// call depth of the checkpoint we are stopped at
+    depth: usize,
     vars: Vec<(String, String)>,
     terminated: bool,
 }
@@ -409,6 +428,7 @@ impl<W: Write> Session<W> {
                             break;
                         }
                         let line = as_i64(&get(&v, "line")).unwrap_or(0) as usize;
+                        let depth = as_i64(&get(&v, "depth")).unwrap_or(0).max(0) as usize;
                         let mut vars = Vec::new();
                         if let Value::Array(a) = get(&v, "vars") {
                             for p in a.to_vec() {
@@ -420,7 +440,7 @@ impl<W: Write> Session<W> {
                                 }
                             }
                         }
-                        let _ = tx2.send(Msg::Checkpoint(line, vars));
+                        let _ = tx2.send(Msg::Checkpoint(line, depth, vars));
                     }
                 }
             } else {
@@ -461,12 +481,10 @@ impl<W: Write> Session<W> {
         }
     }
 
-    fn should_stop(&mut self, line: usize) -> Option<&'static str> {
-        let here = enclosing(&self.ranges, line);
+    fn should_stop(&mut self, line: usize, depth: usize) -> Option<&'static str> {
         let first = self.first_event;
         self.first_event = false;
         if self.breakpoints.contains(&line) {
-            self.skipping = false;
             return Some("breakpoint");
         }
         if first && self.stop_on_entry {
@@ -475,33 +493,20 @@ impl<W: Write> Session<W> {
         match self.mode {
             Mode::Continue => None,
             Mode::StepIn => Some("step"),
-            Mode::Next => {
-                // skip events inside functions other than the one we started in
-                if here == self.origin || here.is_none() {
-                    self.skipping = false;
-                    Some("step")
-                } else if self.skipping || self.origin.is_some() || here.is_some() {
-                    self.skipping = true;
-                    None
-                } else {
-                    Some("step")
-                }
-            }
-            Mode::StepOut => {
-                if here != self.origin {
-                    Some("step")
-                } else {
-                    None
-                }
-            }
+            // the real call depth, not the source ranges: a callback run by `map` / `filter` / `sort`
+            // (an anonymous function) or a recursive call is deeper even when its lines are not
+            // inside any named function
+            Mode::Next => (depth <= self.origin_depth).then_some("step"),
+            Mode::StepOut => (depth < self.origin_depth).then_some("step"),
         }
     }
 
-    fn handle_checkpoint(&mut self, line: usize, vars: Vec<(String, String)>) {
-        match self.should_stop(line) {
+    fn handle_checkpoint(&mut self, line: usize, depth: usize, vars: Vec<(String, String)>) {
+        match self.should_stop(line, depth) {
             Some(reason) => {
                 self.paused = true;
                 self.line = line;
+                self.depth = depth;
                 self.vars = vars;
                 self.event("stopped", obj(vec![("reason", s(reason)), ("threadId", num(1)), ("allThreadsStopped", Value::Bool(true))]));
             }
@@ -511,8 +516,7 @@ impl<W: Write> Session<W> {
 
     fn resume(&mut self, mode: Mode) {
         self.mode = mode;
-        self.origin = enclosing(&self.ranges, self.line);
-        self.skipping = false;
+        self.origin_depth = self.depth;
         self.paused = false;
         self.answer_child(true);
     }
@@ -618,15 +622,20 @@ impl<W: Write> Session<W> {
                 let in_function = func.is_some();
                 // the VM keeps parameters as `arg0`, `arg1`, ... and `args`: show the source names
                 let params: Vec<String> = func
-                    .and_then(|i| self.source.lines().nth(self.ranges[i].1 - 1))
-                    .map(|decl| {
+                    .and_then(|i| self.source.lines().nth(self.ranges[i].1 - 1).map(|d| (i, d)))
+                    .map(|(i, decl)| {
+                        // a lambda's parameters follow its own `fn`, not the first `(` of the line
+                        let decl = match (self.ranges[i].0.as_str(), decl.rfind("fn(").or_else(|| decl.rfind("fn ("))) {
+                            ("<lambda>", Some(at)) => &decl[at..],
+                            _ => decl,
+                        };
                         let inner = decl.split_once('(').map(|x| x.1).unwrap_or("");
                         let inner = inner.split(')').next().unwrap_or("");
                         inner.split(',').filter_map(|p| p.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().filter(|w| !w.is_empty()).map(|w| w.to_string())).collect()
                     })
                     .unwrap_or_default();
-                // frame slots only exist inside a call, also of an anonymous `fn(..)` the ranges do not know
-                let in_function = in_function || self.vars.iter().any(|(k, _)| k.starts_with("__slot:"));
+                // inside a call (the VM reports the depth), also of a one-line `fn(..)` the ranges do not know
+                let in_function = in_function || self.depth > 0 || self.vars.iter().any(|(k, _)| k.starts_with("__slot:"));
                 let mut list: Vec<Value> = Vec::new();
                 let mut seen: HashSet<String> = HashSet::new();
                 for (k, v) in &self.vars {
@@ -755,13 +764,13 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(mut input: R, output: W) -> 
         breakpoints: HashSet::new(),
         stop_on_entry: false,
         mode: Mode::Continue,
-        origin: None,
-        skipping: false,
+        origin_depth: 0,
         first_event: true,
         child: None,
         to_child: None,
         paused: false,
         line: 0,
+        depth: 0,
         vars: Vec::new(),
         terminated: false,
     };
@@ -783,7 +792,7 @@ pub fn serve<R: BufRead + Send + 'static, W: Write>(mut input: R, output: W) -> 
                 }
                 return 0;
             }
-            Msg::Checkpoint(line, vars) => sess.handle_checkpoint(line, vars),
+            Msg::Checkpoint(line, depth, vars) => sess.handle_checkpoint(line, depth, vars),
             Msg::Output(cat, text) => sess.event("output", obj(vec![("category", s(cat)), ("output", s(&text))])),
             Msg::Exited(code) => {
                 if let Some(mut c) = sess.child.take() {
@@ -829,5 +838,14 @@ mod tests {
         assert_eq!(r, vec![("f".to_string(), 2, 4), ("g".to_string(), 5, 7)]);
         assert_eq!(enclosing(&r, 3), Some(0));
         assert_eq!(enclosing(&r, 1), None);
+    }
+
+    #[test]
+    fn function_ranges_include_multi_line_lambdas() {
+        let src = "fn f(xs) {\n  ys = map(xs, fn(v) {\n    return v\n  })\n  zs = map(xs, fn(v) { return v })\n  return ys\n}\nasync fn h() {\n  return 1\n}\n";
+        let r = function_ranges(src);
+        assert_eq!(r, vec![("f".to_string(), 1, 7), ("<lambda>".to_string(), 2, 4), ("h".to_string(), 8, 10)]);
+        assert_eq!(enclosing(&r, 3), Some(1));
+        assert_eq!(enclosing(&r, 5), Some(0));
     }
 }

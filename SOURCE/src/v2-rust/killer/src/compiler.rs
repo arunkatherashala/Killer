@@ -526,6 +526,21 @@ pub fn compile_killer_subset(source: &str) -> Result<Program, VmError> {
     if imported.len() != source.len() {
         crate::limits::check_source(&imported)?;
     }
+    compile_imported(&imported, &map).map_err(|e| match e {
+        // a `"...` left open breaks the lines after it in confusing ways: name the real cause
+        VmError::ParseError { .. } => match crate::hints::unterminated_string(&imported) {
+            Some((line, quote)) => remap_error(
+                VmError::parse_error_simple(format!("Line {}: {}", line, crate::hints::unterminated_string_message(quote))),
+                &map,
+            ),
+            None => e,
+        },
+        other => other,
+    })
+}
+
+/// The passes of [`compile_killer_subset`] after imports were resolved (`map` maps `imported` to the user's files).
+fn compile_imported(imported: &str, map: &crate::sourcemap::SourceMap) -> Result<Program, VmError> {
     // `@lang { ... }` bodies are taken verbatim from the untouched text before any other pass can
     // strip `//` / `--`, re-indent or rewrite quotes in them (same line count, so `map` is unchanged)
     // A block that never closes is an error here, never a fallback to another parser.
@@ -4356,6 +4371,7 @@ fn compile_expr_str(
     state: &mut CompilerState,
     context: &CompileContext,
 ) -> Result<(), VmError> {
+    let _depth = crate::limits::ExprDepth::enter(line_no)?;
     let expr = expr.trim();
 
     // One complete `"..."` literal: none of the operator splits below can apply (they only look outside
@@ -6577,6 +6593,10 @@ fn compile_fn_definition(
 
     let after_fn = state.instructions.len();
     state.instructions[skip_jump_index] = Instruction::Jump(after_fn);
+    // the code after the body (a closure's captures and function value, run in the enclosing frame)
+    // belongs to the `fn` line, not to the body's last line: the debugger stopped on that line
+    // a second time, in the enclosing frame, while the closure was being created
+    state.line_marks.push((after_fn, line_no));
     let cap_names: Vec<String> = slot_caps.iter().map(|(n, _, _)| n.clone()).collect();
     record_slot_names(state, fn_start, after_fn, &param_list, &cap_names, &fn_context);
 
@@ -7090,7 +7110,7 @@ fn scan_globals(lines: &[(usize, String)]) -> std::collections::HashSet<String> 
                 if !name.is_empty() && !name.chars().next().unwrap().is_ascii_digit() {
                     let rest = t[name.len()..].trim_start();
                     let is_assign = (rest.starts_with('=') && !rest.starts_with("=="))
-                        || ["+=", "-=", "*=", "/=", "%="].iter().any(|op| rest.starts_with(op));
+                        || crate::sugar::starts_with_compound_assign(rest);
                     if is_assign {
                         assigned_at_top.insert(name);
                     }
@@ -7529,6 +7549,7 @@ const BUILTINS: &[&str] = &[
     "hex", "bin", "oct", "uuid", "dict_merge",
     "jwt_sign", "jwt_verify",
     "eval", "exec", "gui_open", "gui_win_new", "gui_win_add", "gui_win_get", "gui_win_set", "gui_win_items", "gui_win_wait", "gui_win_click", "gui_win_close", "gui_win_mode", "gui_message_box", "sql_open", "sql_exec", "sql_query", "sql_close",
+    "pg_connect", "pg_query", "pg_exec", "pg_close",
     "tls_listen", "tls_accept", "tcp_listen", "tcp_accept", "tcp_connect", "sock_send", "sock_recv", "sock_recv_line", "sock_addr", "sock_peer",
     "sock_close", "tcp_connect_tls", "tls_error", "udp_bind", "udp_send", "udp_recv", "ws_connect", "ws_accept", "ws_send", "ws_recv", "ws_close",
     "ord", "chr", "pad_left", "pad_right", "repeat", "strip", "lstrip", "rstrip", "startsWith", "endsWith",
@@ -7752,7 +7773,7 @@ const BUILTINS: &[&str] = &[
     // Standard-library builtins that were implemented in builtin.rs but not callable from scripts
     "appendFile", "async_all", "async_await", "async_chain", "async_map", "async_race",
     "async_reject", "async_resolve", "async_sleep", "async_spawn", "async_timeout", "await_future",
-    "chan_close", "chan_new", "chan_recv", "chan_send", "chan_try_recv", "date_add",
+    "chan_close", "chan_new", "chan_poll", "chan_recv", "chan_send", "chan_try_recv", "date_add",
     "date_day", "date_diff", "date_format", "date_month", "date_now", "date_parse", "date_year",
     "deleteFile", "entries", "fileCopy", "fileExists", "fileSize", "filter", "http_delete",
     "http_get_json", "http_patch", "http_put", "http_with_headers", "join_thread", "json_encode",
@@ -8571,7 +8592,6 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
     while line_index < source_lines.len() {
         let line_no = line_index + 1;
         let mut text = source_lines[line_index].trim().to_string();
-        let first_line = line_index;
         line_index += 1;
         if text.is_empty() || text.starts_with('#') || text.starts_with("//") {
             continue;
@@ -8663,7 +8683,12 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
                     }
                     // a dictionary literal spread over several lines
                     if brace_opens_literal(&current) {
-                        if let Some((joined, last)) = join_multiline_literal(&source_lines, first_line, &text, i) {
+                        // `text` already holds the source lines up to `line_index - 1` (a literal
+                        // joined before): continue from there. Joining again from the statement's
+                        // first line re-appended those lines, whose `}` closed the new `{` every
+                        // time, so the text grew without end (fuzz_smoke: `d = {"a": 1, "{""bad"`
+                        // then `} x [{"c":`).
+                        if let Some((joined, last)) = join_multiline_literal(&source_lines, line_index - 1, &text, i) {
                             text = joined;
                             next_quote = None;
                             line_index = last + 1;
