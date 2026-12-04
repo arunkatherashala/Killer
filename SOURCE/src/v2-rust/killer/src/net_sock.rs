@@ -391,12 +391,26 @@ fn resolve(addr: &str, who: &str) -> Result<SocketAddr, VmError> {
     }
 }
 
+/// Connect to the first address `addr` resolves to that accepts. A name such as `localhost` can resolve to both
+/// `::1` and `127.0.0.1`, in an order that differs between machines, while a server listens on only one of them.
 fn connect(addr: &str, ms: u64, who: &str) -> Result<TcpStream, VmError> {
-    let sa = resolve(addr, who)?;
-    let r = match timeout(ms) {
-        Some(d) => TcpStream::connect_timeout(&sa, d),
-        None => TcpStream::connect(sa),
+    let addrs: Vec<SocketAddr> = match addr.to_socket_addrs() {
+        Ok(it) => it.collect(),
+        Err(e) => return err(format!("{}(): bad address \"{}\": {}", who, addr, e)),
     };
+    if addrs.is_empty() {
+        return err(format!("{}(): cannot resolve \"{}\"", who, addr));
+    }
+    let mut r = Err(std::io::Error::other("no address"));
+    for sa in &addrs {
+        r = match timeout(ms) {
+            Some(d) => TcpStream::connect_timeout(sa, d),
+            None => TcpStream::connect(sa),
+        };
+        if r.is_ok() {
+            break;
+        }
+    }
     let s = io(who, r)?;
     let _ = s.set_nodelay(true);
     Ok(s)
