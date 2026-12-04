@@ -317,7 +317,7 @@ pub const DEFAULT_MAX_MEMORY_MB: u64 = 1024;
 /// per-job user-mode CPU time limit (all processes of the tree together). Unix: `setrlimit` in the
 /// child before `exec`: `RLIMIT_DATA` on Linux (private writable memory: it does not count the
 /// large address-space reservations of V8, the JVM or Go, which `RLIMIT_AS` would), `RLIMIT_AS`
-/// elsewhere (macOS does not enforce it), and `RLIMIT_CPU` (per process: each child of the block
+/// on other Unix except macOS (which neither enforces nor accepts it: no memory limit there), and `RLIMIT_CPU` (per process: each child of the block
 /// gets its own budget).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Limits {
@@ -1206,6 +1206,11 @@ fn pump<R: Read + Send + 'static>(mut r: R, total: Arc<AtomicUsize>, cap: usize,
 #[allow(unsafe_code)] // pre_exec, getrlimit / setrlimit
 fn apply_rlimits(cmd: &mut Command, limits: Limits) {
     use std::os::unix::process::CommandExt;
+    // macOS does not enforce `RLIMIT_AS` and its kernel rejects a finite value with EINVAL (`ulimit -v`
+    // fails the same way): setting it made every block fail to start. No memory rlimit there.
+    #[cfg(target_os = "macos")]
+    let mem: Option<u64> = None;
+    #[cfg(not(target_os = "macos"))]
     let mem = limits.memory_bytes();
     let cpu = limits.cpu_secs();
     if mem.is_none() && cpu.is_none() {

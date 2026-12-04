@@ -94,6 +94,10 @@ fn last_line(b: &[u8]) -> String {
     String::from_utf8_lossy(b).lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").trim().to_string()
 }
 
+/// Held while a TLS helper's port is picked and the helper is started (see [`terminate`]).
+#[cfg(not(windows))]
+static HELPER_SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn free_loopback_port() -> std::io::Result<u16> {
     let l = TcpListener::bind(("127.0.0.1", 0))?;
     Ok(l.local_addr()?.port())
@@ -217,6 +221,14 @@ fn base64(data: &[u8]) -> String {
 /// Start TLS termination for an accepted connection. Returns at once; the handshake happens in the background and the
 /// first read on `stdout` waits for it.
 pub fn terminate(raw: TcpStream, cert: &str, key: &str, who: &str) -> Result<Terminated, VmError> {
+    // Picking the port and starting the helper happen under one lock (Unix). Where a new socket gets its
+    // close-on-exec flag only after it was created (macOS: no SOCK_CLOEXEC), a helper started by another thread
+    // at that moment inherits the listening probe socket of `free_loopback_port`. That copy keeps listening on
+    // the port after the probe is dropped: this connection's `s_server` then cannot bind it, the bridge below
+    // connects into the copy's backlog instead, and the connection is reset when the other helper exits (curl:
+    // "SSL_ERROR_SYSCALL" during the handshake).
+    #[cfg(not(windows))]
+    let spawn_guard = HELPER_SPAWN.lock().unwrap_or_else(|p| p.into_inner());
     let port = match free_loopback_port() {
         Ok(p) => p,
         Err(e) => return fail(format!("{}(): cannot find a free local port for TLS: {}", who, e)),
@@ -227,6 +239,8 @@ pub fn terminate(raw: TcpStream, cert: &str, key: &str, who: &str) -> Result<Ter
         Ok(c) => c,
         Err(e) => return fail(format!("{}(): cannot start the TLS helper process ({})", who, e)),
     };
+    #[cfg(not(windows))]
+    drop(spawn_guard);
     let (stdin, stdout, stderr) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let _ = raw.set_nonblocking(false);
     let _ = raw.set_read_timeout(None);

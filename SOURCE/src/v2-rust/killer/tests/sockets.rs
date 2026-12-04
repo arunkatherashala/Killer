@@ -200,3 +200,29 @@ fn wss_to_an_untrusted_server_is_a_clear_error() {
     assert!(!ok);
     assert!(err.contains("closed during the handshake") && err.contains("TLS"), "{err}");
 }
+
+/// `localhost` may resolve to `::1` before `127.0.0.1` (GitHub's runners) or the other way round (many desktops):
+/// a connection to `localhost` reaches a server listening on either one, whatever the order.
+#[test]
+fn connecting_to_localhost_tries_every_address_it_resolves_to() {
+    use std::net::ToSocketAddrs;
+    let resolved: Vec<_> = ("localhost", 1).to_socket_addrs().map(|a| a.collect()).unwrap_or_default();
+    for listen in ["127.0.0.1:0", "[::1]:0"] {
+        let v6 = listen.starts_with('[');
+        if !resolved.iter().any(|a: &std::net::SocketAddr| a.is_ipv6() == v6) || std::net::TcpListener::bind(listen).is_err() {
+            eprintln!("localhost does not resolve to {listen} here: skipping it");
+            continue;
+        }
+        let (ok, out, err) = run(&format!(
+            r#"l = tcp_listen("{listen}")
+parts = split(sock_addr(l), ":")
+c = tcp_connect("localhost:" + parts[len(parts) - 1], 5000)
+s = tcp_accept(l, 5000)
+sock_send(c, "hi\n")
+println(sock_recv_line(s, 5000))
+"#
+        ));
+        assert!(ok, "{listen}: {err}");
+        assert_eq!(out, "hi", "{listen}");
+    }
+}
