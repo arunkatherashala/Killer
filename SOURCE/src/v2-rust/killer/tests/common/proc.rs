@@ -24,11 +24,15 @@ pub struct Proc {
     /// everything the child printed on stdout so far (for failure messages)
     seen: Vec<u8>,
     err: Arc<Mutex<Vec<u8>>>,
+    /// disconnects when the stderr reader reached EOF
+    err_done: Option<Receiver<()>>,
     status: Option<ExitStatus>,
 }
 
-fn drain_into<R: Read + Send + 'static>(mut r: R, sink: Arc<Mutex<Vec<u8>>>) {
+fn drain_into<R: Read + Send + 'static>(mut r: R, sink: Arc<Mutex<Vec<u8>>>) -> Receiver<()> {
+    let (done_tx, done_rx) = channel::<()>();
     std::thread::spawn(move || {
+        let _done = done_tx; // dropped at EOF
         let mut b = [0u8; 8192];
         while let Ok(n) = r.read(&mut b) {
             if n == 0 {
@@ -39,6 +43,7 @@ fn drain_into<R: Read + Send + 'static>(mut r: R, sink: Arc<Mutex<Vec<u8>>>) {
             }
         }
     });
+    done_rx
 }
 
 impl Proc {
@@ -63,10 +68,8 @@ impl Proc {
             rx
         });
         let err = Arc::new(Mutex::new(Vec::new()));
-        if let Some(e) = child.stderr.take() {
-            drain_into(e, err.clone());
-        }
-        Proc { child: Some(child), what: what.to_string(), rx, buf: Vec::new(), seen: Vec::new(), err, status: None }
+        let err_done = child.stderr.take().map(|e| drain_into(e, err.clone()));
+        Proc { child: Some(child), what: what.to_string(), rx, buf: Vec::new(), seen: Vec::new(), err, err_done, status: None }
     }
 
     pub fn id(&self) -> u32 {
@@ -188,8 +191,16 @@ impl Proc {
         let st = self.wait(limit);
         // the output is complete once the pipe closes; a helper process holding it open is given `DRAIN`
         while let Ok(true) = self.fill(Instant::now() + DRAIN) {}
+        self.wait_stderr(DRAIN);
         let out = String::from_utf8_lossy(&std::mem::take(&mut self.buf)).into_owned();
         (st, out, self.stderr())
+    }
+
+    /// Give the stderr reader up to `limit` to reach EOF (it does as soon as no process holds the pipe any more).
+    fn wait_stderr(&self, limit: Duration) {
+        if let Some(rx) = self.err_done.as_ref() {
+            let _ = rx.recv_timeout(limit);
+        }
     }
 
     /// Everything the child wrote to stderr so far.
@@ -223,6 +234,7 @@ impl Proc {
                 self.seen.extend_from_slice(&chunk);
             }
         }
+        self.wait_stderr(Duration::from_millis(500));
         panic!(
             "{}: {why} ({})\n--- stdout ---\n{}\n--- stderr ---\n{}",
             self.what,

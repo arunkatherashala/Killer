@@ -83,3 +83,17 @@ fn line_and_exact_split_the_output() {
     assert!(st.success(), "{err}");
     assert_eq!(rest.trim_end(), "def");
 }
+
+/// `finish` returns all of stderr, not just what the reader thread had picked up when the child exited.
+#[test]
+fn finish_waits_for_the_whole_stderr() {
+    for i in 0..5 {
+        let file = std::env::temp_dir().join(format!("killer_proc_bounded_err_{}_{i}.killer", std::process::id()));
+        std::fs::write(&file, "println(\"out\")\nthrow \"boom-from-the-script\"\n").unwrap();
+        let mut p = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(Stdio::piped()), "killer run");
+        let (st, out, err) = p.finish(Duration::from_secs(120));
+        let _ = std::fs::remove_file(&file);
+        assert!(!st.success(), "{out}{err}");
+        assert!(out.contains("out") && err.contains("boom-from-the-script"), "run {i}: stdout {out:?} stderr {err:?}");
+    }
+}
