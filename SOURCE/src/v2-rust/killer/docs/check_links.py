@@ -43,8 +43,10 @@ def read(path):
         return f.read().replace("\r\n", "\n")
 
 
-def strip_code(text):
-    """Blank out fenced code blocks and inline code spans (keeps line numbers)."""
+def strip_code(text, keep_inline=False):
+    """Blank out fenced code blocks and inline code spans (keeps line numbers).
+
+    keep_inline keeps inline code spans: GitHub keeps their text in a heading's anchor."""
     out = []
     fence = None
     for line in text.split("\n"):
@@ -58,7 +60,7 @@ def strip_code(text):
                 fence = None
             out.append("")
             continue
-        out.append(re.sub(r"`[^`]*`", "``", line))
+        out.append(line if keep_inline else re.sub(r"`[^`]*`", "``", line))
     return "\n".join(out)
 
 
@@ -76,7 +78,7 @@ def anchors(path):
     if path not in _anchor_cache:
         found = set()
         counts = {}
-        for line in strip_code(read(path)).split("\n"):
+        for line in strip_code(read(path), keep_inline=True).split("\n"):
             m = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
             if m:
                 s = slug(m.group(1))
