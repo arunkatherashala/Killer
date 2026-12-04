@@ -6,6 +6,7 @@ VS Code opens a window for the duration of the test and closes it itself when ru
 does not finish within --timeout the process this script started (and only that one) is killed.
 
     python test/smoke/run_smoke.py --killer PATH/TO/killer.exe [--vsix FILE] [--work DIR] [--code Code.exe]
+    python test/smoke/run_smoke.py --no-server      # missing server: language id and snippets still work
 
 Exit code 0 when every check passed. Prints the checks as JSON.
 """
@@ -35,11 +36,13 @@ def find_code_exe():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--killer", required=True, help="killer executable used as `killer lsp`")
+    ap.add_argument("--killer", default="killer", help="killer executable used as `killer lsp`")
     ap.add_argument("--vsix", help="package to test (default: build one with package_vsix.py)")
     ap.add_argument("--work", default=os.path.join(EXT_ROOT, "dist", "smoke"), help="scratch folder")
     ap.add_argument("--code", help="path to Code.exe (default: next to the `code` CLI on PATH)")
     ap.add_argument("--timeout", type=int, default=180)
+    ap.add_argument("--no-server", action="store_true",
+                    help="point killer.server.path at a missing file and check the extension still works")
     args = ap.parse_args()
 
     code_exe = args.code or find_code_exe()
@@ -74,7 +77,7 @@ def main():
     os.makedirs(settings_dir, exist_ok=True)
     with open(os.path.join(settings_dir, "settings.json"), "w", encoding="utf-8") as f:
         json.dump({
-            "killer.server.path": os.path.abspath(args.killer),
+            "killer.server.path": os.path.join(work, "no-such-killer.exe") if args.no_server else os.path.abspath(args.killer),
             "killer.server.args": ["lsp"],
             "security.workspace.trust.enabled": False,
             "telemetry.telemetryLevel": "off",
@@ -86,6 +89,8 @@ def main():
     result_file = os.path.join(work, "smoke_result.json")
     env = dict(os.environ, KILLER_SMOKE_OUT=result_file, KILLER_SMOKE_WS=ws)
     env.pop("ELECTRON_RUN_AS_NODE", None)
+    if args.no_server:
+        env["KILLER_SMOKE_NO_SERVER"] = "1"
     cmd = [code_exe, *profile, "--extensionDevelopmentPath=" + installed, "--extensionTestsPath=" + HERE,
            "--disable-extensions", "--skip-welcome", "--skip-release-notes", "--disable-workspace-trust",
            "--disable-telemetry", "--disable-updates", "--new-window", ws]

@@ -50,6 +50,17 @@ async function run() {
     check("extension activated on onLanguage:killer", ext.isActive, true);
     const api = ext.exports;
     const up = await api.serverReady();
+    if (process.env.KILLER_SMOKE_NO_SERVER) {
+      // server path points at a missing executable: the extension must stay usable without it
+      check("missing server reported, not started", up === false, api.serverCommand());
+      await sleep(1000);
+      check("no diagnostics without a server", vscode.languages.getDiagnostics(doc.uri).length === 0, null);
+      const comp = await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", doc.uri, new vscode.Position(4, 0));
+      const labels = ((comp && comp.items) || []).map((i) => (typeof i.label === "string" ? i.label : i.label.label));
+      check("snippets still offered", labels.includes("fn") && labels.includes("class"), labels.slice(0, 20));
+      results.ok = true;
+      return;
+    }
     check("language server started", up, api.serverCommand());
 
     const diags = await waitFor("diagnostics", () => {

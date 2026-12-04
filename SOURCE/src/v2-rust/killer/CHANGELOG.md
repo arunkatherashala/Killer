@@ -4,6 +4,22 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### VS Code extension (`editors/vscode`)
+- `client/extension.js` is a dependency-free LSP client (Node built-ins and the host's `vscode` module only):
+  Content-Length framing, `initialize`/`initialized`, `didOpen`/`didChange`/`didClose`, `publishDiagnostics`,
+  hover, completion, definition, document symbols, `shutdown`/`exit`. The server defaults to `killer lsp`
+  (`killer.server.path` = `killer`, `killer.server.args` = `["lsp"]`; a `killer_lsp` path drops the subcommand;
+  empty disables it). A missing server gives one clear warning and highlighting/snippets keep working. New
+  command `Killer: Restart Language Server`.
+- `package_vsix.py` builds `dist/killer-lang-<version>.vsix` without Node, npm or vsce: the vsce layout
+  (`[Content_Types].xml`, `extension.vsixmanifest`, `extension/...`), fixed timestamps and stored entries, so
+  rebuilding gives byte-identical output; it first validates the `package.json` fields VS Code needs and rejects
+  `require()` of anything but Node built-ins and `vscode` (`--check` validates only).
+- Installed and run in VS Code 1.149 with an isolated `--extensions-dir`/`--user-data-dir`:
+  `test/smoke/run_smoke.py` runs `test/smoke/index.js` through `--extensionTestsPath` (language id, activation,
+  server start, diagnostics, hover, definition, completion, diagnostics clearing after an edit).
+- Tests: `tests/vscode_extension.rs` packages the extension, reads the zip and checks the manifest, content types,
+  file list and contents.
 ### Debugger (`killer debug`, `killer_dap`)
 - A breakpoint on a short line of an anonymous function (`return w` in `map([3], fn(v) {
  w = v*v
