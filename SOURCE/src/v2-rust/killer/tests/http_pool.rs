@@ -620,45 +620,62 @@ println("served", n)
 
 #[test]
 fn clients_that_send_slowly_do_not_hold_the_workers() {
-    // six clients trickle their request head over about 8 s (the default read timeout is 10 s); with only 2
-    // workers a fast client must still be answered at once (reading a request must not occupy a worker and its VM)
+    // six clients have sent part of their request head and keep the rest back until the fast client has its
+    // reply; with only 2 workers that reply can only come if reading a request occupies no worker and its VM.
+    // No timing: the senders wait for the fast reply itself (they give up after 60 s, and the test then fails),
+    // and the server's read timeout is far longer than that (a loaded macOS runner once needed more than the
+    // default 10 s to trickle 8 s worth of bytes, and the slow clients got no reply at all).
     let port = free_port();
     let srv = start(&format!(
         r#"fn h(req) {{
   return "hi " + req["path"]
 }}
-n = serve({port}, h, {{"workers": 2, "max_requests": 8}})
+n = serve({port}, h, {{"workers": 2, "max_requests": 8, "read_timeout": 300}})
 println("served", n)
 "#
     ));
     wait_ready(port);
+    let waiting = std::sync::Arc::new(AtomicUsize::new(0));
+    let fast_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let slow: Vec<_> = (0..6)
         .map(|i| {
+            let (waiting, fast_done) = (waiting.clone(), fast_done.clone());
             std::thread::spawn(move || {
                 let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let _ = s.set_nodelay(true);
                 s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
                 let nl = crlf();
                 let head = format!("GET /slow{i} HTTP/1.1{nl}Host: x{nl}Connection: close{nl}{nl}");
-                let step = Duration::from_millis(8000 / head.len() as u64);
-                for b in head.as_bytes() {
-                    if s.write_all(&[*b]).is_err() {
-                        return String::new();
-                    }
-                    std::thread::sleep(step);
+                let (first, rest) = head.as_bytes().split_at(head.len() - 3);
+                for b in first {
+                    s.write_all(&[*b]).expect("send");
+                    std::thread::sleep(Duration::from_millis(5));
                 }
+                waiting.fetch_add(1, Ordering::SeqCst);
+                let t = Instant::now();
+                while !fast_done.load(Ordering::SeqCst) && t.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let released = fast_done.load(Ordering::SeqCst);
+                s.write_all(rest).expect("send");
                 let mut out = String::new();
                 let _ = s.read_to_string(&mut out);
-                out
+                (released, out)
             })
         })
         .collect();
-    std::thread::sleep(Duration::from_millis(700));
     let t = Instant::now();
-    assert_eq!(get(port, "/fast", 60), (200, "hi /fast".to_string()));
-    // waiting for the senders' heads would take 7 s or more
-    assert!(t.elapsed() < Duration::from_secs(4), "the fast request waited {:?} behind slow senders", t.elapsed());
+    while waiting.load(Ordering::SeqCst) < 6 {
+        assert!(t.elapsed() < Duration::from_secs(60), "the slow clients never got their partial heads out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // every slow client now holds a connection with half a request: the fast one must still be answered
+    let fast = get(port, "/fast", 30);
+    fast_done.store(true, Ordering::SeqCst);
+    assert_eq!(fast, (200, "hi /fast".to_string()), "the fast request was not answered while slow senders held connections");
     for (i, h) in slow.into_iter().enumerate() {
-        let out = h.join().unwrap();
+        let (released, out) = h.join().unwrap();
+        assert!(released, "slow {i} gave up waiting for the fast reply");
         assert!(out.starts_with("HTTP/1.1 200") && out.ends_with(&format!("hi /slow{}", i)), "slow {}: {}", i, out);
     }
     assert_eq!(srv.finish(60), "served 8");
