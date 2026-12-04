@@ -1,4 +1,5 @@
 //! Network and AI building blocks: HTTP server/client, vector store, chunking, embeddings, logging.
+mod common;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -429,7 +430,7 @@ fn run_watchdog(src: &str, secs: u64) -> String {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let out = child.wait_with_output().unwrap();
+    let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_file(&path);
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
 }

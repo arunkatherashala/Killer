@@ -8,6 +8,7 @@
 //! a real CTRL_BREAK with `GenerateConsoleCtrlEvent` and skips itself when this process has no console.
 //!
 //! Ports come from 20000..32000; timeouts are generous (debug builds on loaded machines).
+mod common;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -135,12 +136,12 @@ impl Server {
         while child.try_wait().unwrap().is_none() {
             if started.elapsed() > Duration::from_secs(secs) {
                 let _ = child.kill();
-                let o = child.wait_with_output().unwrap();
+                let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
                 panic!("server script did not exit within {} s: {}{}", secs, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        let o = child.wait_with_output().unwrap();
+        let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
         (o.status, format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     }
 }

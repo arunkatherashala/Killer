@@ -1,6 +1,7 @@
 //! Concurrency stress tests: threads, spawn, channels, futures and mutex cells driven from Killer
 //! scripts, many iterations each, to catch lost updates, lost messages, hangs and flakiness.
 //! Every script runs in its own process with a generous watchdog so a hang fails instead of stalling.
+mod common;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,7 +34,7 @@ fn run(src: &str) -> String {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let out = child.wait_with_output().unwrap();
+    let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(&dir);
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
         .replace("\r\n", "\n")

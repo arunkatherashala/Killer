@@ -69,6 +69,22 @@ impl Mcp {
     }
 }
 
+/// Wait up to `secs` for the server to exit by itself; kill it and fail otherwise.
+fn wait_exit(child: &mut Child, secs: u64) -> std::process::ExitStatus {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            return st;
+        }
+        if start.elapsed() > Duration::from_secs(secs) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("killer-mcp did not exit within {secs} s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 impl Drop for Mcp {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -85,7 +101,7 @@ fn huge_content_length_is_refused_without_allocating_and_server_survives() {
     assert!(r.contains("-32600") && r.contains("too large"), "{r}");
     // close stdin: the server must exit by itself, cleanly
     drop(m.child.stdin.take());
-    let status = m.child.wait().unwrap();
+    let status = wait_exit(&mut m.child, 60);
     assert!(status.success(), "{status:?}");
 }
 

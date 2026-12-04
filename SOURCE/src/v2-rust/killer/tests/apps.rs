@@ -1,7 +1,7 @@
 //! Real-application trial: the five example apps under examples/apps/ run through the `killer`
 //! driver (`killer test`, `killer run`), plus regression tests for every bug the trial found
 //! (see examples/apps/FRICTION.md).
-use std::io::Read;
+mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,35 +32,24 @@ fn norm(b: &[u8]) -> String {
 /// Wait for `child` (whose stdout/stderr are piped) for at most `secs` seconds, reading both pipes on
 /// threads so a chatty child cannot block on a full pipe. On timeout the child is killed and a marker
 /// line is appended to stderr so the failing assertion shows what happened.
-fn finish(mut child: std::process::Child, secs: u64) -> Output {
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let read_all = |p: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut v = Vec::new();
-            if let Some(mut p) = p {
-                let _ = p.read_to_end(&mut v);
-            }
-            v
-        })
-    };
-    let t_out = read_all(out_pipe.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let t_err = read_all(err_pipe.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+fn finish(child: std::process::Child, secs: u64) -> Output {
+    let mut child = common::proc::Proc::from_child(child, "app");
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut timed_out = false;
-    let status = loop {
-        match child.try_wait().unwrap() {
-            Some(s) => break s,
+    loop {
+        match child.try_status() {
+            Some(_) => break,
             None if Instant::now() >= deadline => {
                 timed_out = true;
-                let _ = child.kill();
-                break child.wait().unwrap();
+                child.kill();
+                break;
             }
             None => std::thread::sleep(Duration::from_millis(25)),
         }
-    };
-    let stdout = t_out.join().unwrap();
-    let mut stderr = t_err.join().unwrap();
+    }
+    // collect the output without waiting for a pipe a process the app started may still hold open
+    let (status, stdout, stderr) = child.finish(Duration::from_secs(10));
+    let (stdout, mut stderr) = (stdout.into_bytes(), stderr.into_bytes());
     if timed_out {
         stderr.extend_from_slice(format!("\n[test harness: process killed after {secs} s]\n").as_bytes());
     }

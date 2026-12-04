@@ -5,6 +5,7 @@
 //! block on this machine and prints a `skip:` line otherwise (CI has python3 and bash; java, ruby,
 //! node and go may be missing). Each test runs the `killer` binary as a child process with its own
 //! environment, so tests never change the environment of this test process.
+mod common;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,29 +61,24 @@ fn run_watch(src: &str, env: &[(&str, &str)], cwd: Option<&std::path::Path>, lim
         cmd.env(k, v);
     }
     let start = std::time::Instant::now();
-    let mut child = cmd.spawn().unwrap();
-    let mut so = child.stdout.take().unwrap();
-    let mut se = child.stderr.take().unwrap();
-    let t1 = std::thread::spawn(move || { let mut v = Vec::new(); let _ = std::io::Read::read_to_end(&mut so, &mut v); v });
-    let t2 = std::thread::spawn(move || { let mut v = Vec::new(); let _ = std::io::Read::read_to_end(&mut se, &mut v); v });
+    let mut child = common::proc::Proc::spawn(&mut cmd, "killer run");
     let mut code = -2;
     while start.elapsed() < limit {
-        if let Ok(Some(st)) = child.try_wait() {
+        if let Some(st) = child.try_status() {
             code = st.code().unwrap_or(-1);
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     if code == -2 {
-        let _ = child.kill();
-        let _ = child.wait();
         let _ = std::fs::remove_file(&path);
-        panic!("killer run did not finish within {:?}", limit);
+        child.fail(&format!("killer run did not finish within {:?}", limit));
     }
     let elapsed = start.elapsed();
     let _ = std::fs::remove_file(&path);
-    let (o, e) = (t1.join().unwrap(), t2.join().unwrap());
-    (Out { stdout: norm(&o), stderr: norm(&e), code }, elapsed)
+    // bounded even when a foreign runtime the script started still holds the pipes
+    let (_, o, e) = child.finish(std::time::Duration::from_secs(10));
+    (Out { stdout: norm(o.as_bytes()), stderr: norm(e.as_bytes()), code }, elapsed)
 }
 
 fn run(src: &str) -> Out {

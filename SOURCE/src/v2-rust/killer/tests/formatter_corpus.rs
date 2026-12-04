@@ -1,4 +1,5 @@
 //! The formatter must be idempotent and behaviour preserving on every real program we have.
+mod common;
 
 use killer_native::formatter::Formatter;
 use std::path::{Path, PathBuf};
@@ -104,7 +105,7 @@ fn run(file: &Path, cwd: &Path) -> Option<(bool, String, String)> {
             Err(_) => return None,
         }
     }
-    let out = child.wait_with_output().ok()?;
+    let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     Some((
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).to_string(),

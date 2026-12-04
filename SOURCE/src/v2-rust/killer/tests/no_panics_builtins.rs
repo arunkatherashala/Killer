@@ -2,9 +2,8 @@
 //! binary with huge / negative / NaN-ish / empty / odd values.  A call may fail with a
 //! Killer error (caught by try/catch), but the process must never panic, overflow its stack,
 //! abort on a huge allocation or hang.
-use std::io::Read;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+mod common;
+use std::time::Duration;
 
 const VALUES: &[&str] = &[
     "0",
@@ -80,43 +79,8 @@ fn tuples(arity: usize) -> Vec<Vec<&'static str>> {
 
 /// Run a script file with the real binary; returns (timed_out, exit_code, combined_output).
 fn run_script(path: &std::path::Path, limit: Duration) -> (bool, Option<i32>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_killer"))
-        .arg(path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn killer");
-    let mut so = child.stdout.take().unwrap();
-    let mut se = child.stderr.take().unwrap();
-    let t_out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
-    let start = Instant::now();
-    let mut timed_out = false;
-    let code = loop {
-        match child.try_wait().expect("wait") {
-            Some(st) => break st.code(),
-            None => {
-                if start.elapsed() > limit {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    };
-    let mut text = String::from_utf8_lossy(&t_out.join().unwrap()).into_owned();
-    text.push_str(&String::from_utf8_lossy(&t_err.join().unwrap()));
-    (timed_out, code, text)
+    let o = common::run_killer(&[path.as_os_str()], &std::env::temp_dir(), limit);
+    (o.timed_out, o.code, o.text)
 }
 
 fn crashed(timed_out: bool, code: Option<i32>, text: &str) -> Option<String> {

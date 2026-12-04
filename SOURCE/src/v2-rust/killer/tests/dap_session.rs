@@ -1,42 +1,43 @@
 //! A scripted Debug Adapter Protocol session against the real `killer_dap` binary over pipes.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+mod common;
+use common::proc::Proc;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// Longest wait for one message from the adapter, or for it to exit.
+const LIMIT: Duration = Duration::from_secs(60);
 
 struct Dap {
-    child: Child,
-    stdin: ChildStdin,
-    out: BufReader<ChildStdout>,
+    child: Proc,
     seq: i64,
     log: Vec<String>,
 }
 
 impl Dap {
     fn start() -> Dap {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_killer_dap"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        Dap { child, stdin, out, seq: 0, log: Vec::new() }
+        let child = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer_dap")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()), "killer_dap");
+        Dap { child, seq: 0, log: Vec::new() }
     }
 
     fn send(&mut self, command: &str, args: &str) -> i64 {
         self.seq += 1;
         let body = format!(r#"{{"seq":{},"type":"request","command":"{}","arguments":{}}}"#, self.seq, command, args);
-        write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.child.stdin();
+        write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        stdin.flush().unwrap();
         self.seq
     }
 
     fn read(&mut self) -> String {
         let mut len = 0usize;
         loop {
-            let mut line = String::new();
-            assert!(self.out.read_line(&mut line).unwrap() > 0, "adapter closed; log: {:#?}", self.log);
+            let line = match self.child.try_line(LIMIT) {
+                Ok(Some(l)) => l,
+                Ok(None) => self.child.fail(&format!("adapter closed; log: {:#?}", self.log)),
+                Err(why) => self.child.fail(&format!("{why} waiting for a message; log: {:#?}", self.log)),
+            };
             let t = line.trim();
             if t.is_empty() {
                 break;
@@ -45,8 +46,7 @@ impl Dap {
                 len = v.trim().parse().unwrap();
             }
         }
-        let mut buf = vec![0u8; len];
-        self.out.read_exact(&mut buf).unwrap();
+        let buf = self.child.exact(len, LIMIT);
         let m = String::from_utf8(buf).unwrap();
         self.log.push(m.clone());
         m
@@ -112,7 +112,7 @@ fn breakpoint_step_variables_continue() {
     assert!(out.contains("stdout"));
     d.until(&["\"event\":\"terminated\""]);
     d.request("disconnect", "{}");
-    let _ = d.child.wait();
+    d.child.wait(LIMIT);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -137,7 +137,7 @@ fn stop_on_entry_and_step_over_a_call() {
     d.request("continue", "{}");
     d.until(&["\"event\":\"terminated\""]);
     d.request("disconnect", "{}");
-    let _ = d.child.wait();
+    d.child.wait(LIMIT);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -176,7 +176,7 @@ fn captured_variables_and_lambda_parameters_are_shown_by_name() {
     d.request("continue", "{}");
     d.until(&["\"event\":\"terminated\""]);
     d.request("disconnect", "{}");
-    let _ = d.child.wait();
+    d.child.wait(LIMIT);
     let _ = std::fs::remove_dir_all(prog.parent().unwrap());
 }
 
@@ -244,19 +244,21 @@ fn oversized_and_non_utf8_frames_do_not_close_the_adapter() {
     let mut d = Dap::start();
     // a frame over the cap: refused, body discarded, next request answered
     let big = 33 * 1024 * 1024usize;
-    write!(d.stdin, "Content-Length: {}\r\n\r\n", big).unwrap();
+    let stdin = d.child.stdin();
+    write!(stdin, "Content-Length: {}\r\n\r\n", big).unwrap();
     let chunk = vec![b' '; 1024 * 1024];
     for _ in 0..33 {
-        d.stdin.write_all(&chunk).unwrap();
+        stdin.write_all(&chunk).unwrap();
     }
-    d.stdin.flush().unwrap();
+    stdin.flush().unwrap();
     // a body with bytes that are not UTF-8
     let mut body = br#"{"seq":50,"type":"request","command":"threads","arguments":{"x":""#.to_vec();
     body.extend_from_slice(&[0xff, 0xfe]);
     body.extend_from_slice(br#""}}"#);
-    write!(d.stdin, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
-    d.stdin.write_all(&body).unwrap();
-    d.stdin.flush().unwrap();
+    let stdin = d.child.stdin();
+    write!(stdin, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+    stdin.write_all(&body).unwrap();
+    stdin.flush().unwrap();
     let r = d.until(&["\"request_seq\":50"]);
     assert!(r.contains("\"success\":true"), "{r}");
     let r = d.request("threads", "{}");
@@ -313,7 +315,7 @@ fn callbacks_breakpoints_next_and_step_out() {
     d.until(&["\"event\":\"output\"", "[9, 16] [2]"]);
     d.until(&["\"event\":\"terminated\""]);
     d.request("disconnect", "{}");
-    let _ = d.child.wait();
+    d.child.wait(LIMIT);
     let _ = std::fs::remove_dir_all(prog.parent().unwrap());
 }
 
@@ -340,6 +342,6 @@ fn next_in_a_recursive_function_stays_in_its_call() {
     d.request("continue", "{}");
     d.until(&["\"event\":\"terminated\""]);
     d.request("disconnect", "{}");
-    let _ = d.child.wait();
+    d.child.wait(LIMIT);
     let _ = std::fs::remove_dir_all(prog.parent().unwrap());
 }

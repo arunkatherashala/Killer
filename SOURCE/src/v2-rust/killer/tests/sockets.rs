@@ -1,8 +1,13 @@
 //! Real sockets: TCP, UDP and WebSocket builtins (`src/net_sock.rs`), all on 127.0.0.1 with OS-chosen ports.
-use std::io::{BufRead, BufReader};
+mod common;
+use common::proc::{self, Proc};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// Longest wait for one line of server output, or for a process to exit.
+const LIMIT: Duration = Duration::from_secs(180);
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -16,10 +21,10 @@ fn script(src: &str) -> PathBuf {
 
 fn run(src: &str) -> (bool, String, String) {
     let file = script(src);
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
+    let (st, out, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file), "killer", LIMIT);
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
-    let s = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
-    (out.status.success(), s(&out.stdout).trim_end().to_string(), s(&out.stderr))
+    let s = |t: String| t.replace("\r\n", "\n");
+    (st.success(), s(out).trim_end().to_string(), s(err))
 }
 
 #[test]
@@ -80,11 +85,8 @@ ws_send(w, repeat("y", 70000))
 println(ws_recv(w, 20000))
 "#;
     let file = script(server_src);
-    let mut server = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-    let mut lines = BufReader::new(server.stdout.take().unwrap());
-    let mut addr = String::new();
-    lines.read_line(&mut addr).unwrap();
-    let addr = addr.trim().to_string();
+    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(Stdio::piped()), "websocket server script");
+    let addr = server.line(LIMIT).trim().to_string();
     assert!(addr.starts_with("127.0.0.1:"), "server printed {addr:?}");
 
     let (ok, out, err) = run(&format!(
@@ -98,10 +100,8 @@ ws_close(c)
     assert!(ok, "{err}");
     assert_eq!(out, "echo:hi\n70000");
     // the server sees the close as the end of the conversation (null)
-    let mut last = String::new();
-    lines.read_line(&mut last).unwrap();
-    assert_eq!(last.trim(), "null");
-    assert!(server.wait().unwrap().success());
+    assert_eq!(server.line(LIMIT).trim(), "null");
+    assert!(server.wait(LIMIT).success());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
