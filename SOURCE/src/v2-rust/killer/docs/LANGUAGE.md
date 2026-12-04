@@ -1964,11 +1964,12 @@ routes_clear()
 
 `jwt_sign(claims, secret[, opts])` returns a compact token `header.payload.signature`; `jwt_verify(token,
 secret[, opts])` returns the claims dict or throws. The default build has the HMAC algorithms HS256 (default),
-HS384 and HS512; a build with `--features jwt-pubkey` adds ES256 (see "ES256" below). The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
+HS384 and HS512; a build with `--features jwt-pubkey` adds ES256 verification (see "ES256" below; ES256 signing is
+disabled). The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
 HS384, 64 for HS512 (RFC 7518 section 3.2); shorter secrets are an error on both sides. Use a random secret,
 for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 characters).
 
-`jwt_sign` options: `alg` (`"HS256"`, `"HS384"`, `"HS512"`), `kid` (copied into the header), `expires_in`
+`jwt_sign` options: `alg` (`"HS256"`, `"HS384"`, `"HS512"`; `"ES256"` is refused, see below), `kid` (copied into the header), `expires_in`
 (seconds; sets `iat` to now and `exp` to now + `expires_in`).
 
 `jwt_verify` options and rules:
@@ -1986,7 +1987,8 @@ for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 ch
 - An HS secret that contains a PEM block (`-----BEGIN `) is refused, and so is a key dict: a public or private
   key is never used as an HMAC secret (this stops the "verify an HS256 token with the server's public key"
   forgery even when both kinds of algorithm are in `algorithms`).
-- Without the `jwt-pubkey` feature ES256 fails with `unsupported algorithm ES256: needs the jwt-pubkey feature`.
+- Without the `jwt-pubkey` feature ES256 verification fails with `unsupported algorithm ES256: needs the jwt-pubkey
+  feature`; `jwt_sign` refuses ES256 in every build (see below).
   RS256/384/512, PS256/384/512, ES384, ES512 and EdDSA are not built in any configuration (their crates are not
   available offline); they fail with `unsupported algorithm RS256: not built: needs a crate not available offline`.
 
@@ -1995,35 +1997,39 @@ Both functions are pure computation and need no capability, so they work under `
 ### ES256 (optional feature `jwt-pubkey`)
 
 Build with `cargo build --features jwt-pubkey` (RustCrypto `p256`: ECDSA on P-256 with SHA-256, RFC 7518
-section 3.4). Then `jwt_sign(claims, private_key, {"alg": "ES256"})` and
-`jwt_verify(token, public_key, {"algorithms": ["ES256"]})` work like the HMAC versions; ES256 must be listed in
-`algorithms` (the default is only `["HS256"]`).
+section 3.4). Then `jwt_verify(token, public_key, {"algorithms": ["ES256"]})` works like the HMAC version; ES256
+must be listed in `algorithms` (the default is only `["HS256"]`).
 
-- Private key (signing): a PKCS#8 PEM string (`-----BEGIN PRIVATE KEY-----`, as written by
-  `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`), a SEC1 PEM string
-  (`-----BEGIN EC PRIVATE KEY-----`), or a JWK dict `{"kty": "EC", "crv": "P-256", "x": ..., "y": ..., "d": ...}`
-  (`x`, `y`, `d`: base64url of 32 bytes; `d` must match `x`, `y`). Encrypted PEM is not supported.
-- Public key (verifying): an SPKI PEM string (`-----BEGIN PUBLIC KEY-----`, from `openssl pkey -pubout`) or a
-  JWK dict `{"kty": "EC", "crv": "P-256", "x": ..., "y": ...}` (a `d` in it is ignored; a JWK `alg`, when present,
-  must be `"ES256"`). A private-key PEM is refused for verification: give verifiers only the public key.
+**ES256 is verify-only.** `jwt_sign(claims, key, {"alg": "ES256"})` always fails, in every build and with any key:
+`jwt_sign(): ES256 signing is disabled: the p256 dependency (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387
+that could leak the private key; ES256 verification is available (with the jwt-pubkey feature)`. The advisory is
+about timing variability in big-integer operations that are meant to be constant time; that matters when a private
+key is used, so the signing code is not compiled into Killer at all. Verification only handles public data (the
+token, its signature and the public key), so it stays available. Sign ES256 tokens with another tool (for example
+`openssl dgst -sha256 -sign`, converting the DER signature to `r || s`) until p256 / crypto-bigint can be upgraded;
+see SECURITY.md (`SOURCE/docs/project/SECURITY.md`).
+
+- Public key: an SPKI PEM string (`-----BEGIN PUBLIC KEY-----`, from `openssl pkey -pubout`) or a JWK dict
+  `{"kty": "EC", "crv": "P-256", "x": ..., "y": ...}` (`x`, `y`: base64url of 32 bytes; a JWK `alg`, when present,
+  must be `"ES256"`). A JWK that also has the private `d` is accepted and `d` is ignored (it is not parsed or
+  checked); a private-key PEM (`BEGIN PRIVATE KEY` / `BEGIN EC PRIVATE KEY`) is refused: give verifiers only the
+  public key.
 - The key kind must match the algorithm: a plain string or bytes is an HMAC secret and is never used for ES256, so
   an HS secret can never verify an ES256 token, and an EC key can never verify an HS token.
 - The signature must be exactly 64 bytes, `r || s` (RFC 7518 section 3.4); DER-encoded signatures and r or s out
-  of range are refused. Signing is deterministic (RFC 6979). Like RFC 7518 and FIPS 186, verification accepts
+  of range are refused. Like RFC 7518 and FIPS 186, verification accepts
   both low-S and high-S signatures, so a token has two valid signatures: do not use the token text as a unique id
   (use `jti`).
 
 ```killer skip
 x = "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
 y = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
-d = "jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI"
-priv = {"kty": "EC", "crv": "P-256", "x": x, "y": y, "d": d}
 pub = {"kty": "EC", "crv": "P-256", "x": x, "y": y}
-t = jwt_sign({"sub": "ada"}, priv, {"alg": "ES256", "expires_in": 600})
-println(jwt_verify(t, pub, {"algorithms": ["ES256"]})["sub"])   # ada
+t = readFile("token.txt")   # an ES256 token signed by the issuer
+println(jwt_verify(t, pub, {"algorithms": ["ES256"]})["sub"])
 ```
 
-(The key above is the RFC 7515 Appendix A.3 example key: never use it for real tokens.)
+(The key above is the public half of the RFC 7515 Appendix A.3 example key: never use it for real tokens.)
 
 ```killer
 secret = "0123456789abcdef0123456789abcdef"
