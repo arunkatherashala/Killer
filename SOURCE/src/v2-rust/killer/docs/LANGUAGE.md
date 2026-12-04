@@ -156,8 +156,11 @@ println("big" if x > 2 else "small")
 # expect: big
 ```
 
-Assignment forms: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `x++`, `x--`, and multiple assignment
-`a, b = 1, 2` (so `a, b = b, a` swaps).
+Assignment forms: `=`, the compound operators `+=`, `-=`, `*=`, `/=`, `%=`, `**=`, `<<=`, `>>=`,
+`&=`, `|=`, `^=`, `x++`, `x--`, and multiple assignment `a, b = 1, 2` (so `a, b = b, a` swaps).
+`x op= e` means `x = x op (e)`; it works on variables, index targets (`a[i] <<= 1`, `d["k"] ^= 1`) and
+fields (`this.n **= 2`), and an index containing a call (`a[next()] += 1`) is evaluated once. There is
+no `//=`, because `//` starts a comment.
 
 ```killer
 x = 10
@@ -173,10 +176,23 @@ println(b)
 i = 1
 i++
 println(i)
+f = 1
+f <<= 4
+f >>= 1
+f |= 1
+f &= 7
+f ^= 2
+f **= 2
+println(f)
+a = [1, 2]
+a[0] <<= 3
+println(a)
 # expect: 6
 # expect: 2
 # expect: 1
 # expect: 2
+# expect: 9
+# expect: [8, 2]
 ```
 
 Division by zero is a runtime error, not infinity:
@@ -350,8 +366,10 @@ become `i` and a `while i > 0` loop would never end. A name, `)` or `]` with `--
 ## Strings
 
 Strings use `"..."` or `'...'`, support the escapes `\n \t \\ \"`, triple-quoted `"""..."""` for
-multiple lines, indexing and slicing (negative indexes count from the end), `+` and `*`
-(repetition), and iteration over characters. `f"..."` interpolates `{expr}`; `k"..."` is the same
+multiple lines (a `"..."` string must end on the line it starts on: one left open is the parse error
+"unterminated string literal" on the line where it started; use `"""..."""` or `\n` instead),
+indexing and slicing (negative indexes count from the end), `+` and `*` (repetition), and iteration
+over characters. `f"..."` interpolates `{expr}`; `k"..."` is the same
 with Killer's own string type.
 
 ```killer
@@ -470,6 +488,35 @@ println(len(a))
 # expect: [0, 2, 4, 6]
 # expect: 3
 # expect: 5
+```
+
+**Out-of-range reads give `null`, not an error.** `xs[5]` on a three-element list is `null`, and so is
+`xs[-4]` (negative indexes count from the end); `d["missing"]` on a dict is `null` too. This is
+deliberate and will stay. When a missing element must be told apart from a stored `null`, or you want a
+default, use one of:
+
+- a bounds check: `if i < len(xs) { ... }` (or `-len(xs) <= i < len(xs)` when `i` may be negative);
+- `xs[i] ?? default` when the list never holds `null`;
+- for dicts, `get(d, key, default)` or `key in d`.
+
+```killer
+xs = [1, 2, 3]
+println(xs[5])
+println(xs[-4])
+println(xs[5] ?? "none")
+i = 5
+println(xs[i] if -len(xs) <= i < len(xs) else "none")
+d = {"a": 1}
+println(d["b"])
+println(get(d, "b", 0))
+println("b" in d)
+# expect: null
+# expect: null
+# expect: none
+# expect: none
+# expect: null
+# expect: 0
+# expect: false
 ```
 
 `sorted(list, key_fn)` takes an optional key function; `map`, `filter`, `reduce`, `zip`,
@@ -1825,6 +1872,28 @@ println(len(items))
 # expect: 9
 # expect: 3
 # expect: 2
+```
+
+`chan_recv(ch)` blocks until a value arrives. `chan_try_recv(ch)` does not block and returns `null` when
+nothing is waiting, which looks the same as a received `null`. `chan_poll(ch)` does not block either and
+is unambiguous: it returns `[true, value]` when it took a value (even a `null`) and `[false, null]` when
+the channel is empty (or closed and drained).
+
+```killer
+ch = chan_new()
+println(chan_poll(ch))
+chan_send(ch, null)
+chan_send(ch, 7)
+println(chan_poll(ch))
+r = chan_poll(ch)
+if r[0] {
+  println(r[1])
+}
+println(chan_try_recv(ch))
+# expect: [false, null]
+# expect: [true, null]
+# expect: 7
+# expect: null
 ```
 
 ## HTTP servers and clients

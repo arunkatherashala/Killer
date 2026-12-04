@@ -113,6 +113,8 @@ pub fn builtin_doc(name: &str) -> Option<&'static str> {
         "chan_new" => "chan_new() - create a channel",
         "chan_send" => "chan_send(channel, value) - send a value on a channel",
         "chan_recv" => "chan_recv(channel) - receive a value from a channel (blocks)",
+        "chan_try_recv" => "chan_try_recv(channel) - receive without blocking; null when empty (also for a sent null)",
+        "chan_poll" => "chan_poll(channel) - receive without blocking: [true, value], or [false, null] when empty",
         _ => return None,
     })
 }
@@ -252,7 +254,7 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
                         let after: String = rest_trim.chars().skip(name.chars().count()).collect();
                         let after = after.trim_start();
                         let assigns = after.starts_with('=') && !after.starts_with("==")
-                            || ["+=", "-=", "*=", "/="].iter().any(|p| after.starts_with(p));
+                            || crate::sugar::starts_with_compound_assign(after);
                         if assigns && !syms.iter().any(|s| s.kind == SymKind::Variable && s.name == name) {
                             syms.push(Symbol {
                                 name: name.clone(),

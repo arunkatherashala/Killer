@@ -526,6 +526,21 @@ pub fn compile_killer_subset(source: &str) -> Result<Program, VmError> {
     if imported.len() != source.len() {
         crate::limits::check_source(&imported)?;
     }
+    compile_imported(&imported, &map).map_err(|e| match e {
+        // a `"...` left open breaks the lines after it in confusing ways: name the real cause
+        VmError::ParseError { .. } => match crate::hints::unterminated_string(&imported) {
+            Some((line, quote)) => remap_error(
+                VmError::parse_error_simple(format!("Line {}: {}", line, crate::hints::unterminated_string_message(quote))),
+                &map,
+            ),
+            None => e,
+        },
+        other => other,
+    })
+}
+
+/// The passes of [`compile_killer_subset`] after imports were resolved (`map` maps `imported` to the user's files).
+fn compile_imported(imported: &str, map: &crate::sourcemap::SourceMap) -> Result<Program, VmError> {
     // `@lang { ... }` bodies are taken verbatim from the untouched text before any other pass can
     // strip `//` / `--`, re-indent or rewrite quotes in them (same line count, so `map` is unchanged)
     // A block that never closes is an error here, never a fallback to another parser.
@@ -7095,7 +7110,7 @@ fn scan_globals(lines: &[(usize, String)]) -> std::collections::HashSet<String> 
                 if !name.is_empty() && !name.chars().next().unwrap().is_ascii_digit() {
                     let rest = t[name.len()..].trim_start();
                     let is_assign = (rest.starts_with('=') && !rest.starts_with("=="))
-                        || ["+=", "-=", "*=", "/=", "%="].iter().any(|op| rest.starts_with(op));
+                        || crate::sugar::starts_with_compound_assign(rest);
                     if is_assign {
                         assigned_at_top.insert(name);
                     }
@@ -7758,7 +7773,7 @@ const BUILTINS: &[&str] = &[
     // Standard-library builtins that were implemented in builtin.rs but not callable from scripts
     "appendFile", "async_all", "async_await", "async_chain", "async_map", "async_race",
     "async_reject", "async_resolve", "async_sleep", "async_spawn", "async_timeout", "await_future",
-    "chan_close", "chan_new", "chan_recv", "chan_send", "chan_try_recv", "date_add",
+    "chan_close", "chan_new", "chan_poll", "chan_recv", "chan_send", "chan_try_recv", "date_add",
     "date_day", "date_diff", "date_format", "date_month", "date_now", "date_parse", "date_year",
     "deleteFile", "entries", "fileCopy", "fileExists", "fileSize", "filter", "http_delete",
     "http_get_json", "http_patch", "http_put", "http_with_headers", "join_thread", "json_encode",
