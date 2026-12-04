@@ -48,3 +48,63 @@ fn for_over_array_args_in_hot_native_function_matches_interpreter() {
     let src = "fn total(a) {\n  s = 0\n  for x in a {\n    if x % 2 == 0 {\n      continue\n    }\n    s = s + x\n  }\n  return s\n}\nfn main() {\n  data = [1, 2, 3, 4, 5, 6, 7]\n  r = 0\n  for i in range(100) {\n    r = r + total(data)\n  }\n  return r\n}\nprintln(main())\n";
     assert_eq!(run(src), "1600");
 }
+
+#[test]
+fn loop_body_reading_the_loop_variable_first() {
+    // `ForNext` hands the element straight to a body that starts with `Load(var)` (and to a
+    // comprehension's `LoadSlot(result); Load(var)`): every shape must give the old results
+    let src = r#"s = "héllo wörld"
+out = [s[i] for i in range(len(s))]
+println(out)
+println(i)
+print_len = [len(w) for w in ["ab", "cde", ""]]
+println(print_len)
+println(w)
+fs = []
+for k in range(3) {
+  push(fs, fn() { return k })
+}
+println([f() for f in fs])
+tot = 0
+for x in [1, 2, 3] {
+  x = x * 10
+  tot = tot + x
+}
+println(tot)
+println(x)
+d = {"a": 1, "b": 2}
+println([k + "!" for k in d])
+println([c for c in "xyz" if c != "y"])
+fn gen() {
+  yield 4
+  yield 5
+}
+println([g * 2 for g in gen()])
+m = [[a, b] for a in range(2) for b in range(a, 3) if a + b > 0]
+println(m)
+println(a)
+println(b)
+try {
+  bad = [10 / q for q in [1, 0, 3]]
+} catch (e) {
+  println("caught")
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[h, é, l, l, o,  , w, ö, r, l, d]
+10
+[2, 3, 0]
+
+[0, 1, 2]
+60
+30
+[a!, b!]
+[x, z]
+[8, 10]
+[[0, 1], [0, 2], [1, 1], [1, 2]]
+1
+2
+caught"
+    );
+}

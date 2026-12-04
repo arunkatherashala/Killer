@@ -296,7 +296,7 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
     // copy so expires_in never changes the caller's dict
     let mut pairs: Vec<(String, Value)> = {
         let m = claims.borrow();
-        m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        m.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
     };
     match opt(&opts, "expires_in") {
         None => {}

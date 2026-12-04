@@ -307,7 +307,7 @@ impl SharedDict {
         SharedDict::from_pairs(pairs)
     }
     /// From pairs in order; a repeated key keeps its first position and its last value.
-    pub fn from_pairs(pairs: Vec<(String, Value)>) -> Self {
+    pub fn from_pairs<K: Into<KStr>>(pairs: Vec<(K, Value)>) -> Self {
         Self::registered(Rc::new(RefCell::new(pairs.into_iter().collect())))
     }
     pub fn empty() -> Self {
@@ -335,7 +335,7 @@ impl SharedDict {
         self.0.borrow().contains_key(key)
     }
     #[inline]
-    pub fn insert(&self, key: String, value: Value) -> Option<Value> {
+    pub fn insert<K: Into<KStr>>(&self, key: K, value: Value) -> Option<Value> {
         self.0.borrow_mut().insert(key, value)
     }
     /// Set `key`, reusing the existing key allocation when it is already present.
@@ -346,6 +346,17 @@ impl SharedDict {
             Some(slot) => *slot = value,
             None => {
                 m.insert(key.to_string(), value);
+            }
+        }
+    }
+    /// [`SharedDict::set`] with a shared key: a new entry keeps the key's text without copying it.
+    #[inline]
+    pub fn set_k(&self, key: &KStr, value: Value) {
+        let mut m = self.0.borrow_mut();
+        match m.get_mut(key) {
+            Some(slot) => *slot = value,
+            None => {
+                m.insert(key.clone(), value);
             }
         }
     }
@@ -364,6 +375,10 @@ impl SharedDict {
     }
     /// Snapshot of the keys.
     pub fn keys(&self) -> Vec<String> {
+        self.0.borrow().keys().map(|k| k.to_string()).collect()
+    }
+    /// Snapshot of the keys as shared strings (no copy of the text).
+    pub fn keys_k(&self) -> Vec<KStr> {
         self.0.borrow().keys().cloned().collect()
     }
     /// Snapshot of the values.
@@ -372,17 +387,21 @@ impl SharedDict {
     }
     /// Snapshot of the entries (safe to hold while the dict is modified).
     pub fn iter(&self) -> std::vec::IntoIter<(String, Value)> {
+        self.0.borrow().iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<Vec<_>>().into_iter()
+    }
+    /// Like [`SharedDict::iter`], with the keys as shared strings (no copy of the text).
+    pub fn iter_k(&self) -> std::vec::IntoIter<(KStr, Value)> {
         self.0.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>().into_iter()
     }
     /// Copy of the underlying map (values themselves are shared handles where they are arrays/dicts).
     pub fn to_map(&self) -> HashMap<String, Value> {
-        self.0.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        self.0.borrow().iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
     }
     /// New, independent dict with the same entries in the same order.
     pub fn copy(&self) -> SharedDict {
-        SharedDict::from_pairs(self.iter().collect())
+        SharedDict::from_pairs(self.iter_k().collect())
     }
-    pub fn extend<I: IntoIterator<Item = (String, Value)>>(&self, iter: I) {
+    pub fn extend<K: Into<KStr>, I: IntoIterator<Item = (K, Value)>>(&self, iter: I) {
         self.0.borrow_mut().extend(iter);
     }
     pub fn borrow(&self) -> std::cell::Ref<'_, crate::ordered_map::OrderedMap<Value>> {
@@ -635,7 +654,11 @@ impl Captures {
             frame.resize(arity, Value::Unbound);
         }
         let items = self.0.borrow();
-        frame.extend(items.iter().take(n).map(|(_, v)| v.clone()));
+        let take = n.min(items.len());
+        frame.reserve(take);
+        for (_, v) in &items[..take] {
+            frame.push(v.clone());
+        }
     }
     /// Visit the by-name captures (everything after the slot-bound ones).
     #[inline]

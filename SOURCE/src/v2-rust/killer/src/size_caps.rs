@@ -331,8 +331,8 @@ mod tests {
         let n = |x: f64| Value::Number(x);
         let inner = Value::from(vec![n(1.0), n(-23.0), Value::Str("abc".into()), Value::Bool(false), Value::Null]);
         let dict = SharedDict::empty();
-        dict.insert("key".into(), inner.clone());
-        dict.insert("f".into(), n(0.25));
+        dict.insert("key", inner.clone());
+        dict.insert("f", n(0.25));
         let shared = Value::from((0..100).map(|_| inner.clone()).collect::<Vec<_>>());
         let selfref = SharedArray::new(vec![n(1.0)]);
         selfref.push(Value::Array(selfref.clone()));

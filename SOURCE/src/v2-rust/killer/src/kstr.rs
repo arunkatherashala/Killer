@@ -21,7 +21,7 @@ use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Longest string kept inside the handle itself.
 const INLINE: usize = 22;
@@ -30,6 +30,41 @@ struct Inner {
     s: String,
     /// Number of `char`s in `s`; equal to `s.len()` exactly when `s` is ASCII.
     chars: usize,
+    /// Non-ASCII strings only, built on the first index past [`MARK_MIN`]: `marks[k]` is the byte
+    /// offset of character `k * MARK_STEP`, so `s[i]` scans at most `MARK_STEP` characters.
+    marks: OnceLock<Vec<u32>>,
+}
+
+/// Characters between two checkpoints of `Inner::marks`.
+const MARK_STEP: usize = 32;
+/// Indexes below this character position just scan (cheap); past it the checkpoint table is used.
+const MARK_MIN: usize = 256;
+
+impl Inner {
+    #[inline]
+    fn new(s: String, chars: usize) -> Inner {
+        Inner { s, chars, marks: OnceLock::new() }
+    }
+
+    fn build_marks(s: &str) -> Vec<u32> {
+        let mut m = Vec::with_capacity(s.len() / MARK_STEP + 1);
+        Self::extend_marks(&mut m, s.as_bytes(), 0, 0);
+        m
+    }
+
+    /// Adds the checkpoints that fall inside `bytes`, whose first byte is character `c0` at byte
+    /// offset `b0` of the whole string (`m` already holds every checkpoint before `c0`).
+    fn extend_marks(m: &mut Vec<u32>, bytes: &[u8], c0: usize, b0: usize) {
+        let mut c = c0;
+        for (j, &b) in bytes.iter().enumerate() {
+            if (b as i8) >= -0x40 {
+                if c % MARK_STEP == 0 {
+                    m.push((b0 + j) as u32);
+                }
+                c += 1;
+            }
+        }
+    }
 }
 
 #[inline]
@@ -62,7 +97,7 @@ impl KStr {
             return KStr(inline_of(&s));
         }
         let chars = count_chars(&s);
-        KStr(Repr::Heap(Arc::new(Inner { s, chars })))
+        KStr(Repr::Heap(Arc::new(Inner::new(s, chars))))
     }
 
     #[inline]
@@ -121,9 +156,31 @@ impl KStr {
         if self.is_ascii() {
             self.as_bytes().get(i).map(|&b| b as char)
         } else {
-            let off = crate::lang_builtins::char_byte_offset(self.as_str(), i)?;
+            let off = self.char_byte_offset(i)?;
             self.as_str()[off..].chars().next()
         }
+    }
+
+    /// Byte offset at which character `i` starts (`None` past the end). O(1) for ASCII; for a long
+    /// non-ASCII string a checkpoint table (built once, on the first index past 256) bounds the
+    /// scan to 32 characters.
+    pub fn char_byte_offset(&self, i: usize) -> Option<usize> {
+        if self.is_ascii() {
+            return if i < self.len() { Some(i) } else { None };
+        }
+        if let Repr::Heap(h) = &self.0 {
+            if i >= MARK_MIN && h.s.len() <= u32::MAX as usize {
+                if i >= h.chars {
+                    return None;
+                }
+                let m = h.marks.get_or_init(|| Inner::build_marks(&h.s));
+                let k = i / MARK_STEP;
+                let start = *m.get(k)? as usize;
+                let rel = crate::lang_builtins::char_byte_offset(&h.s[start..], i - k * MARK_STEP)?;
+                return Some(start + rel);
+            }
+        }
+        crate::lang_builtins::char_byte_offset(self.as_str(), i)
     }
 
     /// The `i`-th character as a string (O(1) and allocation-free for ASCII strings).
@@ -145,6 +202,13 @@ impl KStr {
         }
         if self.is_ascii() {
             return KStr::from_str_ref(&self.as_str()[start..end]);
+        }
+        if start >= MARK_MIN {
+            // long non-ASCII string: both ends through the checkpoint table
+            if let Some(from) = self.char_byte_offset(start) {
+                let to = self.char_byte_offset(end).unwrap_or(self.len());
+                return KStr::from_str_ref(&self.as_str()[from..to]);
+            }
         }
         KStr::new(crate::lang_builtins::char_slice(self.as_str(), start, end))
     }
@@ -193,8 +257,17 @@ impl KStr {
         }
         if let Repr::Heap(h) = &mut self.0 {
             if let Some(inner) = Arc::get_mut(h) {
+                let (c0, b0) = (inner.chars, inner.s.len());
                 inner.s.push_str(t);
                 inner.chars += t_chars;
+                // keep an existing checkpoint table valid (O(len(t)), like the append itself)
+                if let Some(m) = inner.marks.get_mut() {
+                    if inner.s.len() <= u32::MAX as usize {
+                        Inner::extend_marks(m, t.as_bytes(), c0, b0);
+                    } else {
+                        inner.marks = OnceLock::new();
+                    }
+                }
                 return;
             }
         }
@@ -205,7 +278,7 @@ impl KStr {
         let mut s = String::with_capacity(need.max(2 * INLINE + 4));
         s.push_str(cur);
         s.push_str(t);
-        self.0 = Repr::Heap(Arc::new(Inner { s, chars }));
+        self.0 = Repr::Heap(Arc::new(Inner::new(s, chars)));
     }
 
     /// Appends `t` (copy-on-write; amortised O(len(t)) while unshared).
@@ -514,5 +587,44 @@ mod tests {
         assert_eq!(format!("{:?}", a), format!("{:?}", String::from("a\"b")));
         assert_eq!(format!("{:>5}|", KStr::from("ab")), "   ab|");
         assert_eq!(KStr::default(), "");
+    }
+
+    #[test]
+    fn checkpoint_index_matches_scan() {
+        // mixed 1-, 2-, 3- and 4-byte characters, long enough to use the checkpoint table
+        let unit = "aé€😀bc";
+        let text: String = unit.repeat(400);
+        let k = KStr::from(text.as_str());
+        let chars: Vec<char> = text.chars().collect();
+        for i in 0..chars.len() + 3 {
+            assert_eq!(k.char_at(i), chars.get(i).copied(), "index {i}");
+            assert_eq!(k.char_byte_offset(i), crate::lang_builtins::char_byte_offset(&text, i), "offset {i}");
+        }
+        for (a, b) in [(0usize, 5usize), (250, 300), (300, 1000), (1000, 5000), (2390, 2400), (700, 700)] {
+            let want: String = chars.iter().skip(a).take(b.saturating_sub(a)).collect();
+            assert_eq!(k.char_slice(a, b).as_str(), want, "slice {a}..{b}");
+        }
+        // appending to the sole owner keeps the (already built) table valid
+        let mut m = k.clone();
+        drop(k);
+        let mut all = chars.clone();
+        for step in 0..50 {
+            let piece = if step % 3 == 0 { "xyz" } else { "é😀" };
+            m.push_str(piece);
+            all.extend(piece.chars());
+            let i = all.len() - 1 - step;
+            assert_eq!(m.char_at(i), Some(all[i]), "after append {step}");
+            assert_eq!(m.char_at(all.len()), None);
+        }
+        for i in (0..all.len()).step_by(7) {
+            assert_eq!(m.char_at(i), Some(all[i]));
+        }
+        // a shared handle is copied on append; the original keeps its own table
+        let n = m.clone();
+        let mut o = m.clone();
+        o.push('q');
+        assert_eq!(o.char_at(all.len()), Some('q'));
+        assert_eq!(n.char_at(all.len()), None);
+        assert_eq!(n.char_at(all.len() - 1), Some(all[all.len() - 1]));
     }
 }
