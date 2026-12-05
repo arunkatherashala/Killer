@@ -140,8 +140,9 @@ fn pump(mut from: TcpStream, mut to: TcpStream, tag: &str) {
 ///
 /// Everywhere but Windows this is `openssl s_server` on 127.0.0.1:`port`. On Windows the `openssl s_server` build was
 /// found to block on its piped standard input (it only handles the network while stdin delivers data), so a small
-/// PowerShell script using .NET `SslStream` does the TLS work there; `openssl` converts the PEM files to a one-off
-/// PKCS#12 file, which the script deletes as soon as it has loaded it. The script listens on a port of its own choice
+/// PowerShell script using .NET `SslStream` does the TLS work there; `openssl` converts the PEM files to PKCS#12 once
+/// per certificate and key ([`pkcs12_bundle`]), and each helper gets a one-off file with those bytes, which the script
+/// deletes as soon as it has loaded it. The script listens on a port of its own choice
 /// and reports it as the first line `KILLER_TLS_PORT <n>` on stderr once it listens (see [`terminate`]), and it gives
 /// up when no connection arrives within [`HELPER_START`].
 #[cfg(not(windows))]
@@ -152,19 +153,80 @@ fn terminator_command(port: u16, cert: &str, key: &str, _who: &str) -> Result<Co
     Ok(cmd)
 }
 
+/// Which certificate and key files a cached PKCS#12 bundle was made from: the paths plus each file's length and
+/// modification time, so that a replaced or edited file makes a new bundle.
+#[cfg(windows)]
+type PfxKey = (String, String, Option<(u64, std::time::SystemTime)>, Option<(u64, std::time::SystemTime)>);
+
+/// A PKCS#12 bundle and the password it is encrypted with.
+#[cfg(windows)]
+type Pfx = std::sync::Arc<(Vec<u8>, String)>;
+
+/// PKCS#12 bundles made by `openssl pkcs12 -export` in this process. Without the cache every connection costs one
+/// more `openssl` process (to convert the same PEM files again) before PowerShell can start.
+#[cfg(windows)]
+static PFX_CACHE: std::sync::Mutex<Vec<(PfxKey, Pfx)>> = std::sync::Mutex::new(Vec::new());
+
+/// At most this many bundles are kept (one per certificate and key pair in use; the oldest is dropped).
+#[cfg(windows)]
+const PFX_CACHE_MAX: usize = 8;
+
+#[cfg(windows)]
+fn file_stamp(path: &str) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// The PKCS#12 bundle of `cert` + `key`, made once per pair of files (again when either file changes).
+#[cfg(windows)]
+fn pkcs12_bundle(cert: &str, key: &str, who: &str) -> Result<Pfx, VmError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let id: PfxKey = (cert.to_string(), key.to_string(), file_stamp(cert), file_stamp(key));
+    if let Some((_, b)) = PFX_CACHE.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(k, _)| *k == id) {
+        tdbg!("PKCS#12 bundle from the cache");
+        return Ok(b.clone());
+    }
+    let n = SEQ.fetch_add(1, Ordering::SeqCst);
+    let pfx = std::env::temp_dir().join(format!("killer_tls_mk_{}_{}.pfx", std::process::id(), n));
+    let pfx_s = pfx.to_string_lossy().to_string();
+    // password for the PKCS#12 data, handed over through the environment (not argv)
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let pw = format!("k{}-{}-{}", std::process::id(), nanos, n);
+    let made = run_openssl_env(&["pkcs12", "-export", "-inkey", key, "-in", cert, "-out", &pfx_s, "-passout", "env:KILLER_PFX_PW"], &[("KILLER_PFX_PW", &pw)], who);
+    let bytes = std::fs::read(&pfx);
+    let _ = std::fs::remove_file(&pfx);
+    let made = made?;
+    if !made.status.success() {
+        return fail(format!("{}(): cannot prepare the certificate for TLS: {}", who, last_line(&made.stderr)));
+    }
+    let bytes = match bytes {
+        Ok(b) if !b.is_empty() => b,
+        _ => return fail(format!("{}(): cannot prepare the certificate for TLS: openssl wrote no PKCS#12 data", who)),
+    };
+    tdbg!("PKCS#12 bundle made ({} bytes)", bytes.len());
+    let bundle: Pfx = std::sync::Arc::new((bytes, pw));
+    let mut cache = PFX_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|(k, _)| !(k.0 == id.0 && k.1 == id.1)); // an older bundle of the same paths is stale
+    if cache.len() >= PFX_CACHE_MAX {
+        cache.remove(0);
+    }
+    cache.push((id, bundle.clone()));
+    Ok(bundle)
+}
+
 #[cfg(windows)]
 fn terminator_command(cert: &str, key: &str, who: &str) -> Result<Command, VmError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
+    let bundle = pkcs12_bundle(cert, key, who)?;
+    let (pfx_bytes, pw) = (&bundle.0, &bundle.1);
+    // one file per connection (the script deletes it once loaded), so concurrent helpers never share one
     let pfx = std::env::temp_dir().join(format!("killer_tls_{}_{}.pfx", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
     let pfx_s = pfx.to_string_lossy().to_string();
-    // one-off password for the temporary PKCS#12 file, handed over through the environment (not argv)
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let pw = format!("k{}-{}-{}", std::process::id(), nanos, SEQ.load(Ordering::SeqCst));
-    let made = run_openssl_env(&["pkcs12", "-export", "-inkey", key, "-in", cert, "-out", &pfx_s, "-passout", "env:KILLER_PFX_PW"], &[("KILLER_PFX_PW", &pw)], who)?;
-    if !made.status.success() {
+    if let Err(e) = std::fs::write(&pfx, pfx_bytes) {
         let _ = std::fs::remove_file(&pfx);
-        return fail(format!("{}(): cannot prepare the certificate for TLS: {}", who, last_line(&made.stderr)));
+        return fail(format!("{}(): cannot prepare the certificate for TLS: {}", who, e));
     }
     let q = pfx_s.replace('\'', "''");
     let accept_ms = HELPER_START.as_millis();
@@ -216,7 +278,7 @@ $c.Close()
     let ps = crate::tool_path::powershell().map_err(|e| VmError::runtime_error(format!("{}(): cannot find PowerShell for TLS: {}", who, e)))?;
     let mut cmd = Command::new(ps);
     cmd.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &base64(&utf16)]);
-    cmd.env("KILLER_PFX_PW", &pw);
+    cmd.env("KILLER_PFX_PW", pw);
     Ok(cmd)
 }
 
@@ -687,5 +749,67 @@ mod b64_rfc4648_vectors {
         }
         assert_eq!(super::base64(&[0xfb, 0xff, 0xfe]), "+//+");
         assert_eq!(super::base64(&[0, 0, 0, 0]), "AAAAAA==");
+    }
+}
+
+/// The Windows helper's PKCS#12 bundle is made once per certificate and key and made again when a file changes.
+#[cfg(all(test, windows))]
+mod pkcs12_cache {
+    use std::process::Command;
+
+    fn make_pair(dir: &std::path::Path, cn: &str) -> bool {
+        Command::new("openssl")
+            .env("MSYS_NO_PATHCONV", "1")
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", &format!("/CN={}", cn)])
+            .arg("-keyout")
+            .arg(dir.join("key.pem"))
+            .arg("-out")
+            .arg(dir.join("cert.pem"))
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn bundle_is_cached_until_a_file_changes() {
+        if crate::tool_path::openssl().is_err() {
+            eprintln!("openssl not found: skipping");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("killer_pfx_cache_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        if !make_pair(&dir, "one") {
+            eprintln!("openssl req failed: skipping");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let (cert, key) = (dir.join("cert.pem").to_string_lossy().to_string(), dir.join("key.pem").to_string_lossy().to_string());
+        let a = super::pkcs12_bundle(&cert, &key, "test").unwrap();
+        let b = super::pkcs12_bundle(&cert, &key, "test").unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "the second call must reuse the bundle");
+        assert!(!a.0.is_empty() && !a.1.is_empty());
+        // a new certificate and key at the same paths: a new bundle, and the old one is dropped from the cache
+        assert!(make_pair(&dir, "two"));
+        let c = super::pkcs12_bundle(&cert, &key, "test").unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&a, &c), "a changed file must make a new bundle");
+        let same_paths = super::PFX_CACHE.lock().unwrap().iter().filter(|(k, _)| k.0 == cert && k.1 == key).count();
+        assert_eq!(same_paths, 1);
+        // every helper gets its own file with the cached bytes
+        let cmd = super::terminator_command(&cert, &key, "test").unwrap();
+        let pw = cmd.get_envs().find(|(k, _)| *k == "KILLER_PFX_PW").and_then(|(_, v)| v).map(|v| v.to_string_lossy().to_string());
+        assert_eq!(pw.as_deref(), Some(c.1.as_str()));
+        let written: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with(&format!("killer_tls_{}_", std::process::id()))).unwrap_or(false))
+            .collect();
+        assert!(written.iter().any(|p| std::fs::read(p).map(|b| b == c.0).unwrap_or(false)), "{:?}", written);
+        for p in written {
+            let _ = std::fs::remove_file(p);
+        }
+        // a missing key is still a clear error, not a cached bundle
+        assert!(super::pkcs12_bundle(&cert, &dir.join("nope.pem").to_string_lossy(), "test").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

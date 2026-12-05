@@ -1606,7 +1606,8 @@ in-process through rustls (no helper processes; PEM chain plus PKCS#8, RSA or EC
 describes the `--no-default-features` build. Design: every accepted connection starts
 one TLS helper child on a private loopback port (`openssl s_server -naccept 1`; on Windows a short PowerShell script using
 .NET `SslStream`, because the Windows build of `openssl s_server` was found to ignore the network while its piped stdin is
-idle; `openssl` turns the PEM files into a one-off PKCS#12 file that the script deletes once loaded; the script listens on
+idle; `openssl` turns the PEM files into a PKCS#12 bundle once per certificate and key file pair (kept in the process
+until either file changes), which is written to a one-off file per connection that the script deletes once loaded; the script listens on
 a port of its own choice and reports it on stderr once it listens, so the bridge never connects too early or to a port
 something else took, and a script that gets no connection within 120 s exits), and a bridge thread
 copies the encrypted bytes between the client and that child while the plain text goes through the child's pipes. The handshake runs in the background, so

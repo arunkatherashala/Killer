@@ -12,6 +12,15 @@ All notable changes to `killer-native` are documented here.
   corporate CA with `{"ca_file": path}`. `http_request` and LLM calls still use `curl`.
 - The old OS-helper backend (`openssl s_client` / `s_server`, a PowerShell `SslStream` script for the TLS server on
   Windows) is still there: `cargo build --no-default-features`.
+- Helper backend start-up (#77, `--no-default-features` on Windows): the PKCS#12 bundle the PowerShell TLS helper
+  loads is now made by `openssl pkcs12 -export` once per certificate and key file pair and kept in the process
+  (made again when either file's length or modification time changes; at most 8 pairs). Each connection used to
+  start one `openssl` process for that before PowerShell; that conversion measured about 115-130 ms per connection
+  on an idle machine here (more under load), a cache hit about 1 ms. Each helper still gets its own one-off file,
+  deleted by the script once loaded. New unit test `net_tls_server::pkcs12_cache`. Not changed: one PowerShell
+  process per connection on Windows (about 0.5 s on an idle machine, much more under load) and one `openssl s_server`
+  per connection elsewhere; removing that needs a long-lived multi-connection helper, which was not done. Use the
+  default rustls build for TLS under load.
 - CI: the `test` job (whole suite) now runs the default build, i.e. with rustls; the former `tls-rustls` job is now
   `no-default-features`: it builds and compiles every test without default features and runs the TLS tests
   (`tls_server`, `sockets`, `tls_verify`, `tool_resolution`, `panic_budget`) against the openssl helper backend on
