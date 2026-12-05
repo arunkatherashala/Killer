@@ -4,6 +4,12 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### CI: checkout v5, fuzz job blocking
+- Every workflow uses `actions/checkout` v5.1.0 (runs on Node 24; v4 ran on the deprecated Node 20), still pinned by
+  commit SHA (`fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09`).
+- The `fuzz` job in `killer-native.yml` is now blocking (no `continue-on-error`): its first run fuzzed all six
+  targets for 60 s each (35,797 to 1,840,900 executions per target) with no crash, hang or out-of-memory input.
+
 ### JWT: ES256 is verify-only (RUSTSEC-2026-0387)
 - `jwt_sign` with `alg: "ES256"` now fails in every build: "jwt_sign(): ES256 signing is disabled: the p256 dependency
   (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387 that could leak the private key; ES256 verification is

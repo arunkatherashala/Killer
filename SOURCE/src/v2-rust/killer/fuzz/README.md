@@ -67,8 +67,8 @@ target from `cargo fuzz list` for 60 seconds:
 cargo +nightly fuzz run <target> -- -max_total_time=60 -timeout=10   # compiler, sql: also -rss_limit_mb=4096
 ```
 
-The job is non-blocking for now (`continue-on-error: true`): a crash, hang or out-of-memory input
-fails the job (an `::error::` line names the target) but not the workflow. Whatever libFuzzer saved
+The job is blocking (the first run, 2026-12-04, was clean on every target): a crash, hang or
+out-of-memory input fails the job and the workflow (an `::error::` line names the target). Whatever libFuzzer saved
 under `fuzz/artifacts/` is uploaded as the `fuzz-artifacts` artifact; download it and reproduce with
 `cargo +nightly fuzz run <target> fuzz/artifacts/<target>/<file>` as above. The corpus is rebuilt from
 the seeds on each run (nothing is cached between runs).
