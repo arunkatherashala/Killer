@@ -376,8 +376,8 @@ fn http_post_ollama(base_url: Option<&str>, path: &str, body: &str, timeout_s: u
     stream.read_to_end(&mut response)
           .map_err(|e| format!("Read error: {}", e))?;
 
-    let text = String::from_utf8_lossy(&response).to_string();
-    Ok((http_status_of(&text), extract_http_body(&text)?))
+    let (status, body) = http_response_body(&response);
+    Ok((status, body?))
 }
 
 /// Status code from a raw `HTTP/1.x NNN reason` response, 0 when there is none.
@@ -464,8 +464,7 @@ fn http_get_ollama(path: &str) -> Result<String, String> {
 
     let mut response = Vec::new();
     stream.read_to_end(&mut response).map_err(|e| format!("Read: {}", e))?;
-    let text = String::from_utf8_lossy(&response).to_string();
-    extract_http_body(&text)
+    http_response_body(&response).1
 }
 
 // --- OpenAI (curl subprocess) ------------------------------------------------
@@ -5695,6 +5694,40 @@ fn extract_http_body(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
+/// Status and body of a raw HTTP/1.x response. A chunked body is decoded on the bytes, before UTF-8
+/// decoding: a chunk boundary may fall inside a multi-byte character (Go's net/http, which Ollama
+/// uses, cuts chunks at buffer boundaries), and decoding the text first lost the whole body then.
+fn http_response_body(raw: &[u8]) -> (u16, Result<String, String>) {
+    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        let head = String::from_utf8_lossy(&raw[..pos]);
+        if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+            return (http_status_of(&head), Ok(String::from_utf8_lossy(&unchunk_bytes(&raw[pos + 4..])).into_owned()));
+        }
+    }
+    let text = String::from_utf8_lossy(raw);
+    (http_status_of(&text), extract_http_body(&text))
+}
+
+/// Decode a chunked body on bytes (stops at the last chunk, a malformed size or a short chunk).
+fn unchunk_bytes(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
+        // the size may carry `;extensions`
+        let line = String::from_utf8_lossy(&rest[..eol]);
+        let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16) else { break };
+        if size == 0 {
+            break;
+        }
+        let start = eol + 2;
+        let Some(chunk) = start.checked_add(size).and_then(|end| rest.get(start..end)) else { break };
+        out.extend_from_slice(chunk);
+        rest = &rest[start + size..];
+        rest = rest.strip_prefix(b"\r\n").unwrap_or(rest);
+    }
+    out
+}
+
 /// Decode HTTP/1.1 chunked transfer encoding.
 fn unchunk(body: &str) -> String {
     let mut result = String::new();
@@ -5734,6 +5767,20 @@ fn resolve_api_key(config: &LlmConfig, env_var: &str) -> Result<String, String> 
 #[cfg(test)]
 mod utf8_safety_tests {
     use super::*;
+
+    #[test]
+    fn chunked_reply_with_a_character_split_across_chunks_stays_whole() {
+        // "a\u{e9}b" with the boundary inside the 2-byte \u{e9}: decoding the text first lost the body
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\na\xc3\r\n2\r\n\xa9b\r\n0\r\n\r\n";
+        let (status, body) = http_response_body(raw);
+        assert_eq!(status, 200);
+        assert_eq!(body.unwrap(), "a\u{e9}b");
+        // chunk extensions, a size without its chunk, and a plain Content-Length reply
+        assert_eq!(unchunk_bytes(b"3;x=1\r\nabc\r\n0\r\n\r\n"), b"abc");
+        assert_eq!(unchunk_bytes(b"ffffffffffffffff\r\nabc"), b"");
+        let (status, body) = http_response_body(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}");
+        assert_eq!((status, body.unwrap().as_str()), (404, "{}"));
+    }
 
     #[test]
     fn unchunk_does_not_split_utf8_or_overflow() {
