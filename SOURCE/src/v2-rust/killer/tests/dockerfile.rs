@@ -1,4 +1,5 @@
-//! The container image is not built here (no Docker in CI), so this checks what can be checked
+//! The default suite does not build the image (the docker-image job of the killer-integration workflow
+//! does), so this checks what can be checked
 //! without it: every `COPY` source in `Dockerfile` exists in the crate and is not excluded by
 //! `.dockerignore`, the build stage copies everything the manifest needs for `cargo build --locked
 //! --bin killer`, the runtime stage runs as a non-root user, exposes a port and has a HEALTHCHECK whose

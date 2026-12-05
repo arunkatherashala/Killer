@@ -1,0 +1,250 @@
+# Integration checks that need a live service, containers or big downloads, so they cannot run on a developer laptop
+# without Docker / Ollama / WSL: #23 live LLM tests against Ollama, #42 Killer's GGUF dequantizers against ggml's own
+# reference (gguf-py), #57 the Docker image, #65 the polyglot sandboxes and Unix limits for real.
+# ubuntu-latest only. Every job is `continue-on-error: true` until it has passed a few times.
+name: killer-integration
+
+on:
+  push:
+    branches: [feature/assistant-ki, main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: SOURCE/src/v2-rust/killer
+
+jobs:
+  # tests/llm_live.rs: the live_ollama_* tests run against a real Ollama with a small chat model and a small
+  # embedding model. KILLER_LIVE_REQUIRE=ollama turns their "skipped:" into a failure, so the job cannot pass by
+  # skipping. The OpenAI / Anthropic tests still skip (no keys here).
+  llm-live:
+    name: "#23 live LLM tests (Ollama)"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    env:
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_TEST_MODEL: qwen2.5:0.5b
+      OLLAMA_EMBED_MODEL: all-minilm
+      KILLER_LIVE_REQUIRE: ollama
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "SOURCE/src/v2-rust/killer"
+      - name: Build the test
+        run: cargo test --locked --test llm_live --no-run
+      - name: Install Ollama (official script)
+        run: curl -fsSL https://ollama.com/install.sh | sh
+      - name: Start Ollama
+        run: |
+          # the install script starts a systemd service when it can; start it by hand otherwise
+          if ! curl -fsS http://127.0.0.1:11434/api/version; then
+            nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
+          fi
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:11434/api/version; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:11434/api/version
+      - name: Pull the models
+        run: |
+          ollama pull "$OLLAMA_TEST_MODEL"
+          ollama pull "$OLLAMA_EMBED_MODEL"
+          ollama list
+          # load the chat model once, so the first test does not wait for it
+          ollama run "$OLLAMA_TEST_MODEL" "Reply with one word: ready"
+      - name: Live LLM tests
+        run: cargo test --locked --test llm_live --no-fail-fast -- --nocapture --test-threads=1
+      - name: Ollama log
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/ollama.log" 2>/dev/null || sudo journalctl -u ollama --no-pager | tail -n 200 || true
+
+  # tests/quant_ggml_reference.rs reads reference data written by scripts/quant_reference.py with gguf-py (the
+  # llama.cpp project's Python package; gguf.quants has numpy ports of ggml's dequantizers): first random blocks of
+  # every supported type (plus blocks gguf-py quantized itself), then the smallest tensors of real GGUF models.
+  # Each prints per-type PASS / FAIL lines.
+  quant-ggml:
+    name: "#42 quantization vs ggml reference (gguf-py)"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "SOURCE/src/v2-rust/killer"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install gguf-py and numpy
+        run: |
+          python -m pip install --upgrade gguf numpy
+          python -m pip show gguf numpy
+      - name: Build the test
+        run: cargo test --locked --test quant_ggml_reference --no-run
+      - name: Synthetic blocks (reference)
+        run: python scripts/quant_reference.py synthetic "$RUNNER_TEMP/quant_synthetic"
+      - name: Synthetic blocks (Killer vs reference)
+        env:
+          KILLER_QUANT_REF_DIR: ${{ runner.temp }}/quant_synthetic
+          KILLER_QUANT_REF_EXPECT: F32,F16,BF16,Q4_0,Q4_1,Q5_0,Q5_1,Q8_0,Q2_K,Q3_K,Q4_K,Q5_K,Q6_K,IQ4_NL,IQ4_XS,TQ2_0
+        run: cargo test --locked --test quant_ggml_reference -- --nocapture
+      - name: Download small GGUF models from Hugging Face
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          python - "$RUNNER_TEMP/models" <<'EOF'
+          import json, os, subprocess, sys, urllib.request
+          out = sys.argv[1]
+          # SmolLM2-135M (~100-150 MB per file): its 576-wide tensors fall back to Q5_0 / Q5_1 / Q8_0 / IQ4_NL, the
+          # 1536-wide ones keep the K / IQ4_XS type. TinyLlama (2048 wide) Q2_K / Q3_K_M (~480 / 550 MB) for Q2_K, Q3_K.
+          wanted = {
+              "bartowski/SmolLM2-135M-Instruct-GGUF": ["Q2_K", "Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0", "IQ4_XS", "Q4_0"],
+              "TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF": ["Q2_K", "Q3_K_M"],
+          }
+          for repo, quants in wanted.items():
+              try:
+                  with urllib.request.urlopen("https://huggingface.co/api/models/" + repo, timeout=60) as r:
+                      files = [s["rfilename"] for s in json.load(r).get("siblings", [])]
+              except Exception as e:
+                  print("::warning::cannot list %s: %s" % (repo, e))
+                  continue
+              for q in quants:
+                  hits = [f for f in files if f.endswith(".gguf") and ("." + q + "." in f or "-" + q + "." in f)]
+                  if not hits:
+                      print("::warning::%s has no %s file" % (repo, q))
+                      continue
+                  dest = os.path.join(out, repo.split("/")[1] + "--" + os.path.basename(hits[0]))
+                  url = "https://huggingface.co/%s/resolve/main/%s" % (repo, hits[0])
+                  print("download", url, flush=True)
+                  if subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-filesize", str(700 * 1024 * 1024), "-o", dest, url]).returncode != 0:
+                      print("::warning::download failed: " + url)
+                      if os.path.exists(dest):
+                          os.remove(dest)
+          EOF
+          ls -la "$RUNNER_TEMP/models"
+      - name: Real tensors (reference)
+        run: |
+          if ! ls "$RUNNER_TEMP"/models/*.gguf > /dev/null 2>&1; then
+            echo "::error::no GGUF model was downloaded"
+            exit 1
+          fi
+          python scripts/quant_reference.py tensors "$RUNNER_TEMP/quant_tensors" "$RUNNER_TEMP"/models/*.gguf
+      - name: Real tensors (Killer vs reference)
+        env:
+          KILLER_QUANT_REF_DIR: ${{ runner.temp }}/quant_tensors
+          KILLER_QUANT_REF_EXPECT: Q2_K,Q3_K,Q4_K,Q5_K,Q6_K,Q8_0
+        run: cargo test --locked --test quant_ggml_reference -- --nocapture
+
+  # The Dockerfile in the crate directory: build it, `killer --version`, a tiny script, TLS from the slim image
+  # (rustls with bundled roots, no CA package), the server's /healthz and the image HEALTHCHECK, then the variant
+  # with curl + CA certificates for http_get over HTTPS.
+  docker-image:
+    name: "#57 Docker image"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Build the image
+        run: docker build -t killer:ci .
+      - name: killer --version
+        run: docker run --rm --entrypoint /usr/local/bin/killer killer:ci --version
+      - name: A tiny script and a TLS connection
+        run: |
+          d="$RUNNER_TEMP/scripts"
+          mkdir -p "$d"
+          chmod 755 "$d"
+          cat > "$d/hello.killer" <<'EOF'
+          x = 6 * 7
+          println("hello from the image " + str(x))
+          EOF
+          cat > "$d/tls.killer" <<'EOF'
+          c = tcp_connect_tls("example.com:443")
+          sock_send(c, "HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+          println("status line: " + str(sock_recv_line(c, 15000)))
+          println("tls error: " + str(tls_error(c)))
+          sock_close(c)
+          EOF
+          cat > "$d/https.killer" <<'EOF'
+          body = http_get("https://example.com/")
+          println("https body has Example Domain: " + str(contains(body, "Example Domain")))
+          EOF
+          chmod 644 "$d"/*.killer
+          docker run --rm -v "$d:/scripts:ro" killer:ci /scripts/hello.killer | tee "$RUNNER_TEMP/hello.out"
+          grep -qx "hello from the image 42" "$RUNNER_TEMP/hello.out"
+          docker run --rm -v "$d:/scripts:ro" killer:ci /scripts/tls.killer | tee "$RUNNER_TEMP/tls.out"
+          grep -q "^status line: HTTP/1\.[01] [23]" "$RUNNER_TEMP/tls.out"
+      - name: The default server, /healthz and the HEALTHCHECK
+        run: |
+          docker run -d --name killer-srv -p 8080:8080 killer:ci
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz; then ok=1; break; fi
+            sleep 1
+          done
+          echo
+          curl -fsS http://127.0.0.1:8080/hello && echo
+          status=""
+          for i in $(seq 1 60); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' killer-srv)
+            if [ "$status" != "starting" ]; then break; fi
+            sleep 2
+          done
+          echo "health: $status"
+          docker logs killer-srv
+          docker rm -f killer-srv
+          [ -n "$ok" ] && [ "$status" = "healthy" ]
+      - name: The image with curl and CA certificates (http_get over HTTPS)
+        run: |
+          docker build --build-arg RUNTIME_PACKAGES="ca-certificates curl" -t killer:ci-curl .
+          docker run --rm -v "$RUNNER_TEMP/scripts:/scripts:ro" killer:ci-curl /scripts/https.killer | tee "$RUNNER_TEMP/https.out"
+          grep -qx "https body has Example Domain: true" "$RUNNER_TEMP/https.out"
+
+  # tests/polyglot_real_sandbox.rs with KILLER_TEST_REAL_SANDBOX=1: @python blocks on the host (rlimits only), in
+  # bubblewrap and in docker. Shows that a write outside the sandbox fails, the network is denied, the CPU limit
+  # (RLIMIT_CPU / SIGXCPU) kills a spinning block and the memory limit (RLIMIT_DATA / the container's cgroup) stops a
+  # 2 GB allocation. Then the existing sandbox / limit tests of tests/polyglot.rs, which skip without bwrap or the image.
+  polyglot-sandbox:
+    name: "#65 polyglot sandboxes and limits (bwrap, docker)"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    env:
+      KILLER_TEST_REAL_SANDBOX: "1"
+      KILLER_TEST_REAL_SANDBOX_ENGINES: none,bwrap,docker
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "SOURCE/src/v2-rust/killer"
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; bwrap needs them
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --version
+          bwrap --unshare-all --ro-bind / / true && echo "bwrap can create namespaces"
+      - name: Pull the python image
+        run: docker pull python:3-slim
+      - name: Host python
+        run: command -v python3 && python3 --version
+      - name: Real sandbox tests
+        run: cargo test --locked --test polyglot_real_sandbox --no-fail-fast -- --nocapture --test-threads=1
+      - name: Sandbox and limit tests of tests/polyglot.rs
+        run: cargo test --locked --test polyglot --no-fail-fast -- --nocapture sandbox limit
