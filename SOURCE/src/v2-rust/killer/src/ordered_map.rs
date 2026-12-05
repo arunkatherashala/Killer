@@ -6,6 +6,7 @@
 //! that is compacted away once tombstones outnumber live entries.
 
 use crate::fast_hash::FastMap;
+use crate::kstr::KStr;
 
 /// Up to this many entries the map is a plain vector scanned linearly: no hash table, no second
 /// copy of every key (a 4-key dictionary literal used to cost a table plus four extra strings).
@@ -13,9 +14,9 @@ const SMALL: usize = 8;
 
 #[derive(Clone)]
 pub struct OrderedMap<V> {
-    entries: Vec<Option<(String, V)>>,
+    entries: Vec<Option<(KStr, V)>>,
     /// key -> position in `entries`; only maintained once `indexed` is set.
-    index: FastMap<String, usize>,
+    index: FastMap<KStr, usize>,
     /// False while the map is small: then `entries` has no tombstones and `index` is empty.
     indexed: bool,
 }
@@ -68,7 +69,8 @@ impl<V> OrderedMap<V> {
     }
 
     /// Insert or replace; a replaced key keeps its original position.
-    pub fn insert(&mut self, key: String, value: V) -> Option<V> {
+    pub fn insert<K: Into<KStr>>(&mut self, key: K, value: V) -> Option<V> {
+        let key: KStr = key.into();
         if let Some(i) = self.find(&key) {
             if let Some((_, slot)) = self.entries[i].as_mut() {
                 return Some(std::mem::replace(slot, value));
@@ -107,7 +109,7 @@ impl<V> OrderedMap<V> {
     }
 
     fn compact(&mut self) {
-        let live: Vec<(String, V)> = self.entries.drain(..).flatten().collect();
+        let live: Vec<(KStr, V)> = self.entries.drain(..).flatten().collect();
         self.index.clear();
         for (k, v) in live {
             self.index.insert(k.clone(), self.entries.len());
@@ -128,11 +130,11 @@ impl<V> OrderedMap<V> {
         self.indexed = false;
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&KStr, &V)> {
         self.entries.iter().flatten().map(|(k, v)| (k, v))
     }
 
-    pub fn keys(&self) -> impl Iterator<Item = &String> {
+    pub fn keys(&self) -> impl Iterator<Item = &KStr> {
         self.entries.iter().flatten().map(|(k, _)| k)
     }
 
@@ -140,7 +142,7 @@ impl<V> OrderedMap<V> {
         self.entries.iter().flatten().map(|(_, v)| v)
     }
 
-    pub fn extend<I: IntoIterator<Item = (String, V)>>(&mut self, iter: I) {
+    pub fn extend<K: Into<KStr>, I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
         for (k, v) in iter {
             self.insert(k, v);
         }
@@ -160,8 +162,8 @@ impl<V: std::fmt::Debug> std::fmt::Debug for OrderedMap<V> {
     }
 }
 
-impl<V> FromIterator<(String, V)> for OrderedMap<V> {
-    fn from_iter<I: IntoIterator<Item = (String, V)>>(iter: I) -> Self {
+impl<V, K: Into<KStr>> FromIterator<(K, V)> for OrderedMap<V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
         let mut map = OrderedMap::new();
         map.extend(iter);
         map

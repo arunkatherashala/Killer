@@ -1561,8 +1561,8 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Dict(dict) => {
                 let keys: Vec<Value> = dict
-                    .keys()
-                    .into_iter().map(|k| Value::Str(k.clone().into()))
+                    .keys_k()
+                    .into_iter().map(Value::Str)
                     .collect();
                 Ok(Value::from(keys))
             }
@@ -1598,8 +1598,8 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Dict(dict) => {
                 let keys: Vec<Value> = dict
-                    .keys()
-                    .into_iter().map(|k| Value::Str(k.clone().into()))
+                    .keys_k()
+                    .into_iter().map(Value::Str)
                     .collect();
                 Ok(Value::from(keys))
             }
@@ -3175,8 +3175,8 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Dict(dict) => {
                 let keys: Vec<Value> = dict
-                    .keys()
-                    .into_iter().map(|k| Value::Str(k.clone().into()))
+                    .keys_k()
+                    .into_iter().map(Value::Str)
                     .collect();
                 Ok(Value::from(keys))
             }
@@ -7088,7 +7088,7 @@ impl BuiltinFunctions {
             Value::Dict(d) => d,
             _ => return Err(VmError::runtime_error("hash_map_keys: arg must be a Dict")),
         };
-        let mut keys: Vec<Value> = map.keys().into_iter().map(|k| Value::Str(k.clone().into())).collect();
+        let mut keys: Vec<Value> = map.keys_k().into_iter().map(Value::Str).collect();
         keys.sort_by(|a, b| {
             if let (Value::Str(sa), Value::Str(sb)) = (a, b) { sa.cmp(sb) }
             else { std::cmp::Ordering::Equal }

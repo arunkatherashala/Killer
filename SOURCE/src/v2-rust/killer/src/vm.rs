@@ -97,11 +97,11 @@ fn index_str(s: &crate::value::KStr, idx: f64) -> Value {
     }
     // ASCII prefix: character i is byte i (no need to scan the rest of the string)
     let bytes = s.as_bytes();
-    if u < bytes.len() && bytes[..=u].is_ascii() {
+    if u < bytes.len() && u < 256 && bytes[..=u].is_ascii() {
         return Value::Str(crate::value::KStr::from_char(bytes[u] as char));
     }
-    // char_at is a single block-skipping scan and already yields None when out of range
-    crate::lang_builtins::char_at(s, u).map(Value::str).unwrap_or(Value::Null)
+    // checkpoint table for long strings, else a block-skipping scan; None when out of range
+    s.char_str(u).map(Value::Str).unwrap_or(Value::Null)
 }
 
 /// The decimal text of a whole number (what `n.to_string()` gives) written into `buf`, so number
@@ -1582,7 +1582,7 @@ impl VirtualMachine {
                             }
                             // `for k in dict` walks the keys and `for x in set` the members (as Python does)
                             let as_list = match self.locals_stack.last().and_then(|f| f.get(iter_i)) {
-                                Some(Value::Dict(d)) => Some(d.keys().into_iter().map(Value::str).collect::<Vec<_>>()),
+                                Some(Value::Dict(d)) => Some(d.keys_k().into_iter().map(Value::Str).collect::<Vec<_>>()),
                                 Some(Value::Set(s)) => Some(s.iter().map(|k| k.to_value()).collect::<Vec<_>>()),
                                 // `for ch in text`: split into characters once (not an O(n) scan per step)
                                 Some(Value::Str(t)) => Some(t.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>()),
@@ -3390,10 +3390,10 @@ impl VirtualMachine {
                     for _ in 0..*count {
                         let value = self.pop_value()?;
                         let key_val = self.pop_value()?;
-                        let key = match key_val {
-                            Value::Str(k) => k.into_string(),
-                            Value::Number(n) => n.to_string(),
-                            _ => format!("{key_val}"),
+                        let key: crate::value::KStr = match key_val {
+                            Value::Str(k) => k,
+                            Value::Number(n) => n.to_string().into(),
+                            _ => format!("{key_val}").into(),
                         };
                         pairs.push((key, value));
                     }
@@ -3460,7 +3460,7 @@ impl VirtualMachine {
                             }
                         }
                         (Value::Dict(dict), Value::Str(key)) => {
-                            dict.set(key, value);
+                            dict.set_k(key, value);
                             if write_back { self.store_var(name, Value::Dict(dict))?; }
                         }
                         (Value::Dict(dict), idx) => {
@@ -3521,7 +3521,7 @@ impl VirtualMachine {
                             }
                         }
                         (Value::Dict(mut dict), Value::Str(key)) => {
-                            dict.set(key, value);
+                            dict.set_k(key, value);
                             let frame = self.locals_stack.last_mut().ok_or_else(|| {
                                 VmError::runtime_error("No locals frame".to_string())
                             })?;
@@ -7293,7 +7293,11 @@ impl VirtualMachine {
             let base = self.stack.len().saturating_sub(n);
             let take = (self.stack.len() - base).min(expected_arity);
             if let Some(frame) = self.locals_stack.last_mut() {
-                frame.extend(self.stack.drain(base..base + take));
+                // move the arguments over one by one (a `Drain` costs more than the copy for 1-3 values)
+                frame.reserve(expected_arity);
+                for v in &mut self.stack[base..base + take] {
+                    frame.push(std::mem::replace(v, Value::Null));
+                }
                 for _ in take..expected_arity {
                     frame.push(Value::Null);
                 }
@@ -7465,9 +7469,13 @@ impl VirtualMachine {
         if let Some(mut scope) = self.scopes.pop() {
             // recycle the table (keeps its capacity) for the next call
             if self.scope_pool.len() < 64 {
-                for (k, _) in scope.map.drain() {
-                    if self.key_pool.len() < 256 {
-                        self.key_pool.push(k);
+                // most call scopes bind nothing (parameters and captures are slots): draining an
+                // empty table still walks and resets its control bytes
+                if !scope.map.is_empty() {
+                    for (k, _) in scope.map.drain() {
+                        if self.key_pool.len() < 256 {
+                            self.key_pool.push(k);
+                        }
                     }
                 }
                 scope.frame = false;
@@ -8237,7 +8245,7 @@ impl VirtualMachine {
                                     }
                                 }
                                 (Value::Dict(dict), Value::Str(key)) => {
-                                    dict.set(key, val);
+                                    dict.set_k(key, val);
                                 }
                                 _ => {}
                             }
@@ -8265,7 +8273,7 @@ impl VirtualMachine {
                                     }
                                 }
                                 (Value::Dict(mut dict), Value::Str(key)) => {
-                                    dict.set(key, val);
+                                    dict.set_k(key, val);
                                     if let Some(frame) = self.locals_stack.last_mut() {
                                         if si >= frame.len() {
                                             frame.resize(si + 1, Value::Unbound);

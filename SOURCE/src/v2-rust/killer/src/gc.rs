@@ -25,6 +25,33 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use crate::value::{ObjectInstance, SharedArray, Value};
 
+/// Hasher for the collector's address -> node index map: one multiply per key (SipHash was a
+/// visible share of building large lists of lists and dicts).
+#[derive(Default, Clone, Copy)]
+struct PtrHasher(u64);
+
+impl std::hash::Hasher for PtrHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    #[inline]
+    fn write_usize(&mut self, x: usize) {
+        // addresses are 8/16-byte aligned: fold the high half down so both hashbrown's bucket
+        // bits (low) and tag bits (high) vary
+        let h = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = h ^ (h >> 29);
+    }
+}
+
+type PtrMap = HashMap<usize, usize, std::hash::BuildHasherDefault<PtrHasher>>;
+
 /// How many registrations between GC runs.
 pub const GC_INTERVAL: u64 = 50_000;
 
@@ -199,7 +226,7 @@ where
     let heap: Vec<WeakNode> = GC_HEAP.with(|h| std::mem::take(&mut *h.borrow_mut()));
     let nodes: Vec<Node> = heap.iter().filter_map(|w| w.upgrade()).collect();
     let n = nodes.len();
-    let index: HashMap<usize, usize> = nodes.iter().enumerate().map(|(i, nd)| (nd.ptr(), i)).collect();
+    let index: PtrMap = nodes.iter().enumerate().map(|(i, nd)| (nd.ptr(), i)).collect();
 
     // References held inside registered containers.
     let mut internal = vec![0usize; n];
@@ -398,7 +425,7 @@ mod tests {
         let (wd, wo) = {
             let d = SharedDict::empty();
             let o = SharedObject::new(ObjectInstance { class_name: "N".into(), fields: Default::default() });
-            d.insert("o".into(), Value::Object(o.clone()));
+            d.insert("o", Value::Object(o.clone()));
             o.set_field("d".into(), Value::Dict(d.clone()));
             (std::rc::Rc::downgrade(d.rc()), std::rc::Rc::downgrade(o.rc()))
         };
@@ -407,8 +434,8 @@ mod tests {
         assert_eq!((wd.strong_count(), wo.strong_count()), (0, 0), "dict <-> object cycle must be freed");
 
         let held = SharedDict::empty();
-        held.insert("self".into(), Value::Dict(held.clone()));
-        held.insert("n".into(), Value::Number(3.0));
+        held.insert("self", Value::Dict(held.clone()));
+        held.insert("n", Value::Number(3.0));
         gc_collect(std::iter::empty());
         assert!(matches!(held.get("n"), Some(Value::Number(n)) if n == 3.0), "a held cyclic dict must keep its contents");
     }

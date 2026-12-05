@@ -23,6 +23,7 @@ All notable changes to `killer-native` are documented here.
   p256 / crypto-bigint can be upgraded.
 - Tests: the ES256 tests use pre-signed fixtures (the RFC 7515 A.3 token and tokens signed once by openssl with the
   A.3 example key, plus a high-S twin); new `jwt_sign_es256_is_refused_with_the_advisory`.
+
 ### TLS server (default `openssl` backend, Windows)
 - Fixed an occasional `curl: (35) Recv failure: Connection was reset` under load. The PowerShell TLS helper used to be
   given a port picked (and released) by Killer, and the bridge polled it for at most 15 s; PowerShell sometimes took
@@ -52,6 +53,18 @@ All notable changes to `killer-native` are documented here.
   (`-max_total_time=60 -timeout=10`). `continue-on-error: true` for now; crash inputs under `fuzz/artifacts/` are
   uploaded as the `fuzz-artifacts` artifact. Documented in `fuzz/README.md` ("In CI").
 
+### Performance: calls, dictionaries, non-ASCII indexing (bench/RESULTS.md, Round 9)
+- Dictionary keys are `KStr` (inline up to 22 bytes, shared otherwise): dict literals, `d[k] = v` with a new key,
+  `for k in d` and `keys(d)` no longer allocate a `String` per key. dict_ops -12% CPU, a 2,000-key iteration plus
+  200k dict-literal benchmark -20%.
+- Long non-ASCII strings cache a checkpoint table (byte offset of every 32nd character, built on the first index past
+  256, extended on in-place append): `s[i]` and slices scan at most 32 characters instead of the prefix. Indexing every
+  character of a 213k-character string with one `é`: 0.41 s -> 0.06 s CPU. ASCII strings unchanged.
+- Calls move their arguments into the callee frame without a `Drain`, and an empty call scope is not drained when
+  recycled: closures -17% CPU.
+- The cycle collector's address index uses a one-multiply hasher instead of SipHash (nested_data -10% together with
+  the dict-key change).
+- Behaviour unchanged (full suite, parity 166/166); fib(32) and the 5M-iteration loop unchanged.
 ### Performance: strings
 - `Value::Str` holds a `KStr` (src/kstr.rs) instead of a `String`. Strings of up to 22 bytes are stored inline in the
   24-byte handle (no heap allocation); longer ones live in an `Arc` together with their character count, so copying a
