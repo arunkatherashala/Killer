@@ -401,3 +401,74 @@ What changed: `Value::Str(KStr)`. A first version (every string in an `Arc<{Stri
 allocations and cost split_join +35% CPU (0.266 -> 0.359); storing strings of up to 22 bytes inline in the handle removed
 that. `len(s)` reads the cached count, `s[i]` on an ASCII string is a byte read, `s[a:b]` slices bytes; the remaining
 O(n) case is indexing a non-ASCII string (block-skipping scan, as before).
+
+## Round 9 (branch wt-perf2: closures, comprehensions, dict keys, non-ASCII index)
+
+Release `killer_super`, base = 4d98736, new = 9ac829b. Wall and CPU seconds (kernel+user, GetProcessTimes), median of 15
+runs alternating base/new after one warm-up run each, quiet machine, includes process start-up. CPU time has a 15.6 ms
+tick, so single-tick differences on short benchmarks are noise. `8x` rows run the whole benchmark 8 times in one process
+(less start-up noise); `uni_long` indexes every character of a 212,993-character string whose first character is `é`;
+`dict_keys` iterates a 2,000-key dict 200 times and builds 200k 4-key dict literals.
+
+| Benchmark | base wall | new wall | base CPU | new CPU | Change (CPU) |
+|-----------|----------:|---------:|---------:|--------:|-------------:|
+| closures | 0.332 | 0.260 | 0.281 | 0.234 | -17% |
+| closures 8x | 2.337 | 1.887 | 2.125 | 1.750 | -18% |
+| list_comp | 0.272 | 0.264 | 0.250 | 0.234 | noise |
+| list_comp 8x | 2.741 | 2.768 | 2.328 | 2.328 | unchanged |
+| nested_data | 0.343 | 0.303 | 0.297 | 0.266 | -10% |
+| nested_data 8x | 2.786 | 2.529 | 2.391 | 2.141 | -10% |
+| dict_ops | 0.540 | 0.421 | 0.391 | 0.344 | -12% |
+| dict_keys | 0.463 | 0.379 | 0.391 | 0.312 | -20% |
+| uni_long (non-ASCII `s[i]`) | 0.461 | 0.098 | 0.406 | 0.062 | -85% |
+| str_index_unicode | 0.063 | 0.036 | 0.047 | 0.016 | -2 ticks |
+| obj_methods / recursion_objects / word_freq / split_join | | | 0.375 / 0.391 / 0.234 / 0.141 | 0.359 / 0.359 / 0.219 / 0.125 | noise |
+| str_index / str_index_long / str_concat / ASCII `s[i]` over 212,992 chars | | | 0.047 / 0.047 / 0.031 / 0.062 | 0.047 / 0.031 / 0.047 / 0.078 | noise (1 tick) |
+| fib(32) | 0.096 | 0.098 | 0.062 | 0.062 | unchanged |
+| 5M-iteration while loop | 0.521 | 0.484 | 0.484 | 0.438 | unchanged |
+
+Killer/Python on the same quiet machine (`bench/run.py -n 5`, new binary): obj_methods 2.57, closures 2.15,
+recursion_objects 1.86, list_comp 1.75, word_freq 1.63, dict_ops 1.51, nested_data 1.51, try_catch 1.31,
+split_join 1.26, sorted_key 1.24, str_index 1.14, str_index_long 0.98, recursion_global 0.96, list_ops 0.95,
+str_index_unicode 0.94, json_bench 0.82, str_concat 0.03; geometric mean 1.08. No output mismatches.
+
+Profile first: a sampling profiler (thread RIP via SuspendThread/GetThreadContext, resolved with dbghelp against a
+`debug = "line-tables-only"` release build, inline frames included) on 8x versions of the three benchmarks:
+* closures: about 12% in the `Vec` drain/extend that moved call arguments into the callee frame, 10% in recycling the
+  call scope table (draining an empty hash table still walks its control bytes), the rest spread over dispatch
+  (`LoadSlot`, `CallDynamic`, `Ret`).
+* list_comp: about 11% growing the result `Vec`s, 9% in `ForNext`, 10% in the cycle collector (half of it SipHash in its
+  address index), the rest dispatch.
+* nested_data: about 15% in the cycle collector, 7% linear key search of small dicts, string formatting for `str(i)`,
+  and one `String` allocation per key of every dict literal.
+
+Kept:
+1. **Call arguments are moved into the frame one by one** instead of `frame.extend(stack.drain(..))`, and an empty call
+   scope is not drained when it is recycled: closures -17% CPU (the 8x run -18%).
+2. **Dictionary keys are `KStr`** (`OrderedMap` entries and its index): a key of up to 22 bytes lives inline, longer ones
+   are shared, so dict literals (`BuildDict` keeps the literal's `KStr`), `d[k] = v` with a new key (`set_k`), `for k in d`
+   and `keys(d)` (`keys_k`) no longer allocate a `String` per key, and the index's second copy of each key is a
+   reference-count increment. The old `String` API stays (`insert` takes anything `Into<KStr>`, `keys()`/`iter()` still
+   return `String`s for the other callers). dict_ops -12%, dict_keys -20%, part of nested_data.
+3. **The cycle collector's address -> node map uses a one-multiply hasher** instead of SipHash: part of nested_data -10%.
+4. **Non-ASCII `s[i]` and slices use a checkpoint table**: for a heap string, the first index past character 256 builds
+   (once, O(n)) a table of the byte offset of every 32nd character, cached in the string's `Arc` (`OnceLock`, so shared
+   and thread-safe); a lookup scans at most 32 characters. Appending in place (sole owner) extends the table instead of
+   dropping it, so `s = s + x` loops stay incremental. ASCII strings never build it (`is_ascii` is O(1)). uni_long 6.5x
+   faster; ASCII indexing unchanged.
+
+Tried and dropped (no win above noise):
+* `ForNext` pushing the element straight onto the stack when the body starts with `Load(var)` (or
+  `LoadSlot(result); Load(var)` in a comprehension), skipping one name lookup and one or two dispatches per element while
+  still storing the variable by name (so visibility stays exactly as before): 2-5% on list_comp 8x over 21 runs.
+  Removed in 9ac829b; its regression test (`tests/for_loops.rs`, loop bodies that read the loop variable first) stays.
+* Object field names as `KStr` (`ObjectInstance.fields`): obj_methods / recursion_objects within noise; not committed.
+
+Not done, with reason: the comprehension loop variable is still a named binding. Giving it a slot changes what is
+visible after the comprehension and to functions called from its body (a top-level comprehension variable is a global
+that a called function can read), so it was left alone; the measured upper bound of avoiding one lookup per element is
+the 2-5% above. The rest of list_comp is result-list growth and dispatch.
+
+Tests: 4277 passed, 0 failed (full `cargo test --lib --tests`); `kstr::tests::checkpoint_index_matches_scan` (index,
+offset and slice against the plain scan for 1-4 byte characters, incremental append, shared copy-on-write) and
+`for_loops::loop_body_reading_the_loop_variable_first`; parity 166/166; builds with `tls-rustls,jwt-pubkey`.
