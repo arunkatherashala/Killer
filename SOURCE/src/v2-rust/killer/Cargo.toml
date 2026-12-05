@@ -43,7 +43,8 @@ exclude = [
 doctest = false
 
 [features]
-default = []
+# `tls-rustls` is on by default; `--no-default-features` keeps the old OS-helper TLS backend (`openssl`, plus PowerShell on Windows for the TLS server).
+default = ["tls-rustls"]
 # Tier 2: reserve for eframe/winit — add `eframe = { version = "0.29", optional = true }` and `["dep:eframe"]` when online.
 killer-ui-egui = []
 # Gates integration tests that `use killer_rcore::*`. killer-native does **not** depend on that crate by default (avoids pulling tokio/sqlx/axum into this crate’s resolve graph).
@@ -59,7 +60,8 @@ kore-engine = []
 # Make the library install `memcap::CountingAlloc` as the global allocator (for embedders; enables the live-bytes check of the eval memory cap). Off by default; the CLI binaries declare the allocator themselves when this is off.
 mem-cap = []
 # TLS in-process through rustls (ring crypto, bundled Mozilla roots from webpki-roots) instead of the `openssl` helper
-# processes: tcp_connect_tls, wss://, tls_listen/tls_accept and serve({tls}). Off by default; http_request still uses curl.
+# processes: tcp_connect_tls, wss://, tls_listen/tls_accept and serve({tls}). On by default (build with --no-default-features
+# for the openssl helpers); http_request still uses curl.
 tls-rustls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
 # ES256 JSON Web Tokens (jwt_sign / jwt_verify with a P-256 key) through the RustCrypto p256 crate. Off by default.
 # RS256 / PS256 / EdDSA are not available: their crates (rsa, ed25519-dalek) are not in the offline cache.
@@ -73,7 +75,7 @@ sha2 = { version = "0.10", default-features = false }
 hmac = { version = "0.12", default-features = false }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 subtle = { version = "2", default-features = false }
-# Optional, only with `--features tls-rustls` (see docs/FEATURES.md). rustls-pki-types (rustls org) parses PEM.
+# Optional, pulled in by the default `tls-rustls` feature (see docs/FEATURES.md). rustls-pki-types (rustls org) parses PEM.
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
 rustls-pki-types = { version = "1.12", optional = true, features = ["std"] }

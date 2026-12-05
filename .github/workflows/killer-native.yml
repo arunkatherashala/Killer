@@ -1,4 +1,5 @@
-# Curated checks for killer-native (default features; no killer_rcore).
+# Curated checks for killer-native (default features, which include the rustls TLS backend; no killer_rcore), plus a
+# `--no-default-features` job for the openssl helper TLS backend.
 name: killer-native
 
 on:
@@ -46,8 +47,9 @@ jobs:
       - name: Builtin / parser smoke (language surface)
         run: cargo test --test builtin_pythonic --test parser_tests
 
-  # The optional rustls TLS backend (off by default): the TLS tests again with `--features tls-rustls`.
-  tls-rustls:
+  # The old OS-helper TLS backend (`--no-default-features`: `openssl s_client` / `s_server`, PowerShell for the TLS
+  # server on Windows). The default build (job `test` above) uses the in-process rustls backend (feature `tls-rustls`).
+  no-default-features:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -62,13 +64,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - name: Build with tls-rustls
-        run: cargo build --features tls-rustls
-      - name: TLS tests with tls-rustls
-        run: cargo test --features tls-rustls --no-fail-fast --test tls_server --test sockets --test tls_verify --test tool_resolution --test panic_budget
+      - name: Build without default features (openssl helper TLS backend)
+        run: cargo build --no-default-features
+      - name: Compile every test without default features
+        run: cargo test --no-default-features --tests --no-run
+      - name: TLS tests with the openssl helper backend
+        run: cargo test --no-default-features --no-fail-fast --test tls_server --test sockets --test tls_verify --test tool_resolution --test panic_budget
         timeout-minutes: 30
-      - name: rustls unit tests
-        run: cargo test --features tls-rustls --lib net_rustls
+      - name: TLS helper unit tests
+        run: cargo test --no-default-features --lib net_
       # The optional ES256 JWT support (off by default).
       - name: JWT tests with jwt-pubkey
         run: cargo test --features jwt-pubkey --test jwt

@@ -10,6 +10,29 @@ All notable changes to `killer-native` are documented here.
 - The `fuzz` job in `killer-native.yml` is now blocking (no `continue-on-error`): its first run fuzzed all six
   targets for 60 s each (35,797 to 1,840,900 executions per target) with no crash, hang or out-of-memory input.
 
+### TLS: rustls is the default backend
+- The cargo feature `tls-rustls` is now on by default (`default = ["tls-rustls"]`): `tcp_connect_tls`, `wss://`,
+  `tls_listen` / `tls_accept` and `serve(..., {tls})` run TLS in-process through rustls in a plain `cargo build`, and
+  the release binaries and the Docker image no longer need `openssl` (or PowerShell on Windows) for TLS. The client
+  trusts the Mozilla roots compiled in (webpki-roots) plus `ca_file`, not the OS certificate store: add a private or
+  corporate CA with `{"ca_file": path}`. `http_request` and LLM calls still use `curl`.
+- The old OS-helper backend (`openssl s_client` / `s_server`, a PowerShell `SslStream` script for the TLS server on
+  Windows) is still there: `cargo build --no-default-features`.
+- Helper backend start-up (#77, `--no-default-features` on Windows): the PKCS#12 bundle the PowerShell TLS helper
+  loads is now made by `openssl pkcs12 -export` once per certificate and key file pair and kept in the process
+  (made again when either file's length or modification time changes; at most 8 pairs). Each connection used to
+  start one `openssl` process for that before PowerShell; that conversion measured about 115-130 ms per connection
+  on an idle machine here (more under load), a cache hit about 1 ms. Each helper still gets its own one-off file,
+  deleted by the script once loaded. New unit test `net_tls_server::pkcs12_cache`. Not changed: one PowerShell
+  process per connection on Windows (about 0.5 s on an idle machine, much more under load) and one `openssl s_server`
+  per connection elsewhere; removing that needs a long-lived multi-connection helper, which was not done. Use the
+  default rustls build for TLS under load.
+- CI: the `test` job (whole suite) now runs the default build, i.e. with rustls; the former `tls-rustls` job is now
+  `no-default-features`: it builds and compiles every test without default features and runs the TLS tests
+  (`tls_server`, `sockets`, `tls_verify`, `tool_resolution`, `panic_budget`) against the openssl helper backend on
+  Windows, Linux and macOS. Docs (FEATURES, OPERATIONS, LANGUAGE, DEPLOYMENT, STATUS, SECURITY, THREAT_MODEL, README,
+  Dockerfile comment) describe rustls as the default.
+
 ### JWT: ES256 is verify-only (RUSTSEC-2026-0387)
 - `jwt_sign` with `alg: "ES256"` now fails in every build: "jwt_sign(): ES256 signing is disabled: the p256 dependency
   (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387 that could leak the private key; ES256 verification is
@@ -24,7 +47,7 @@ All notable changes to `killer-native` are documented here.
 - Tests: the ES256 tests use pre-signed fixtures (the RFC 7515 A.3 token and tokens signed once by openssl with the
   A.3 example key, plus a high-S twin); new `jwt_sign_es256_is_refused_with_the_advisory`.
 
-### TLS server (default `openssl` backend, Windows)
+### TLS server (`openssl` helper backend, Windows)
 - Fixed an occasional `curl: (35) Recv failure: Connection was reset` under load. The PowerShell TLS helper used to be
   given a port picked (and released) by Killer, and the bridge polled it for at most 15 s; PowerShell sometimes took
   longer to start while a full test suite ran, the bridge then closed the client socket with the ClientHello unread

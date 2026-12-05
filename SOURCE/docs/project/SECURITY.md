@@ -124,11 +124,11 @@ For security concerns or to report issues:
 
 ## Trust model for external helper programs and `eval`
 
-Killer has no HTTP client stack of its own, and the default build has no TLS stack. TLS (`tcp_connect_tls`,
-`ws_connect("wss://...")`, `tls_listen`, `serve` with TLS) runs the `openssl` command-line tool, HTTP (`http_*`, LLM and
-vision calls) runs `curl`, and on Windows the TLS server also uses `powershell.exe`.
+Killer has no HTTP client stack of its own: HTTP (`http_*`, LLM and vision calls) runs `curl`. In a build with
+`--no-default-features` there is no TLS stack either: TLS (`tcp_connect_tls`, `ws_connect("wss://...")`, `tls_listen`,
+`serve` with TLS) runs the `openssl` command-line tool, and on Windows the TLS server also uses `powershell.exe`.
 
-**Optional rustls backend (`--features tls-rustls`, off by default).** TLS sockets and the TLS server run in-process
+**rustls backend (cargo feature `tls-rustls`, on by default).** TLS sockets and the TLS server run in-process
 through rustls 0.23 (`ring` crypto provider); no `openssl` or `powershell` helper is started. The client verifies the
 chain against the Mozilla roots bundled at build time (webpki-roots; the OS store is not used, so a corporate CA must be
 given with `ca_file`) plus the `ca_file`, and checks the host name; expired, not-yet-valid, wrongly named and untrusted
