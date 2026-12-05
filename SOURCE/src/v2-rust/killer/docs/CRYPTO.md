@@ -82,7 +82,7 @@ These return an error rather than something that looks like the real thing:
 
 * AES-256-GCM and AES-256-CBC (`encryption::EncryptionAlgorithm`, `cryptography_solver::aes_*`). Use ChaCha20-Poly1305.
 * SHA-3, Argon2id, scrypt, HKDF (`encryption::HashingAlgorithm::SHA3_*`, `KeyDerivationFunction`).
-* MD5, RSA, elliptic curves, digital signatures, Diffie-Hellman. TLS and HTTPS use the system `openssl`, not this code.
+* MD5, RSA, elliptic curves, digital signatures, Diffie-Hellman. TLS uses rustls (`ring`) in the default build or the system `openssl` with `--no-default-features`, and HTTPS uses `curl`; not this code.
 
 ## `encryption.rs` formats and key management
 

@@ -7,14 +7,14 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
 
 * One native executable (`killer`, plus optional `killer_pkg`, `killer_lsp`, `killer_dap`, `killer-mcp`). Install with
   `install.sh` (checksum-verified; use `--sha256` or `--require-pinned`, see SECURITY.md) or build with
-  `cargo build --release --bin killer`. For TLS without the `openssl` helper processes build with
-  `cargo build --release --bin killer --features tls-rustls` (optional, off by default; rustls with the `ring` crypto
-  provider, which needs the platform C compiler that Rust's own linker setup already provides: MSVC build tools on
-  Windows, `cc` on Linux and macOS; no cmake or nasm).
-* Run-time dependencies outside the binary: `curl` for every HTTP/HTTPS client call and LLM call, `openssl` for TLS
-  sockets and the TLS server front (not with `tls-rustls`), `git` for git dependencies, PowerShell on Windows for the
-  TLS server (not with `tls-rustls`). The default build has no TLS stack of its own. Install and pin these on the host;
-  point `KILLER_CURL` / `KILLER_OPENSSL` at absolute paths. A `tls-rustls` build trusts the Mozilla roots compiled
+  `cargo build --release --bin killer`. TLS is in-process by default (cargo feature `tls-rustls`: rustls with the
+  `ring` crypto provider, which needs the platform C compiler that Rust's own linker setup already provides: MSVC
+  build tools on Windows, `cc` on Linux and macOS; no cmake or nasm). `cargo build --release --bin killer
+  --no-default-features` builds the old backend that runs `openssl` helper processes instead.
+* Run-time dependencies outside the binary: `curl` for every HTTP/HTTPS client call and LLM call, `git` for git
+  dependencies; only in a `--no-default-features` build: `openssl` for TLS sockets and the TLS server front and
+  PowerShell on Windows for the TLS server. Install and pin these on the host; point `KILLER_CURL` /
+  `KILLER_OPENSSL` at absolute paths. The default (`tls-rustls`) build trusts the Mozilla roots compiled
   into it (webpki-roots), not the OS store: add a private or corporate CA with `{"ca_file": path}`.
 * Release profile unwinds on panic: a Rust panic in script work (a request handler, an LSP/DAP request, an MCP tool
   call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic on the HTTP
@@ -28,8 +28,8 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
 * Running a server: `serve(port, handler, {host: "0.0.0.0"})` (default host `127.0.0.1`). Handlers run on a pool of
   `workers` threads (default min(CPUs, 8)) behind a bounded `queue` (default 1024, `503` when full); each worker
   has its own copy of the globals. Put a reverse proxy in front for TLS termination, auth and rate limiting. TLS is available
-  through `serve(..., {tls: {cert, key}})` but costs one `openssl s_server` child per connection (in-process and much
-  cheaper in a `--features tls-rustls` build).
+  through `serve(..., {tls: {cert, key}})`, in-process in the default build; a `--no-default-features` build costs one
+  `openssl s_server` child (a PowerShell process on Windows) per connection, which starts slowly under load.
 * Containers and Kubernetes: [DEPLOYMENT.md](DEPLOYMENT.md) (Dockerfile, probes on `/healthz` and `/readyz`, resource
   limits, the variables that matter).
 

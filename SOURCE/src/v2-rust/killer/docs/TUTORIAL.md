@@ -302,8 +302,8 @@ The client refuses plain `http://` except to localhost and checks TLS certificat
 (it needs `curl` installed). Its SSRF guard also refuses loopback and private-network addresses unless
 the request passes `"allow_private": true`, which is why the client above sets it. Secrets such as API
 keys travel on curl's stdin, never on a command line. Pass `{"host": "0.0.0.0"}` as the options to
-`serve` to accept outside connections; for HTTPS pass `{"tls": {"cert": ..., "key": ...}}` (needs the
-system `openssl`, see LANGUAGE.md).
+`serve` to accept outside connections; for HTTPS pass `{"tls": {"cert": ..., "key": ...}}` (in-process
+through rustls; a `--no-default-features` build needs the system `openssl`, see LANGUAGE.md).
 
 ## Lesson 12: Retrieval-augmented generation, offline
 

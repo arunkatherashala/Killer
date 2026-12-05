@@ -24,8 +24,9 @@ docker run --rm -p 8080:8080 -v "$PWD/app.killer:/app/main.killer:ro" killer:dev
 * Stage 2 `debian:trixie-slim` (same Debian release as the builder, so glibc matches; change both with
   `--build-arg DEBIAN=...`): only `/usr/local/bin/killer`, `/app/main.killer` and `/app/healthcheck.killer`, user
   `10001:10001` (no login shell, no home), `EXPOSE 8080`, `ENTRYPOINT ["killer", "run"]`, `CMD ["/app/main.killer"]`.
-* No `curl` or `openssl` by default. The HTTP client (`http_*`, LLM calls) needs `curl` and TLS serving needs
-  `openssl`: `docker build --build-arg RUNTIME_PACKAGES="ca-certificates curl openssl" -t killer:dev .`
+* No `curl` or `openssl` by default. The HTTP client (`http_*`, LLM calls) needs `curl`; TLS sockets and serving are
+  in-process (rustls, default feature `tls-rustls`): `docker build --build-arg RUNTIME_PACKAGES="ca-certificates curl" -t killer:dev .`
+  (add `openssl` only for a binary built with `--no-default-features`).
 * `HEALTHCHECK` runs `killer run /app/healthcheck.killer`, which sends `GET /healthz` to `127.0.0.1:$PORT` over a raw
   socket (no curl needed) and exits 0 on `200`. Your program must serve with `health: true` on `$PORT`. Kubernetes
   ignores `HEALTHCHECK`; use the probes below.

@@ -68,8 +68,9 @@ The scripts are in the repository root; they download from the project's GitHub 
 cd SOURCE/src/v2-rust/killer
 cargo build --release --bin killer --bin killer_super --bin killer_pkg --bin killer_lsp --bin killer_dap
 # binaries are in target/release/
-# optional: TLS in-process through rustls instead of the system openssl tool
-cargo build --release --bin killer --features tls-rustls
+# TLS is in-process through rustls by default; for the old backend that runs the system openssl tool
+# (and PowerShell for the TLS server on Windows) instead:
+cargo build --release --bin killer --no-default-features
 ```
 
 ## Quickstart
@@ -247,7 +248,7 @@ The constants `T_POS`, `T_ZERO` and `T_NEG` are plain names. Use `x == T_ZERO` t
   (fix in progress); assign it before the block.
 - Whole-number `+ - * **` results beyond 2^53 become exact big integers automatically; integer literals above 2^53 need an `n` suffix.
 - The JIT is x86-64 only and covers pure numeric code; everything else is interpreted.
-- The HTTP server runs handlers on a fixed worker pool (each worker has its own copy of the globals); HTTPS in the server runs through the system `openssl` command (or in-process rustls in a `--features tls-rustls` build) and the HTTP client needs `curl`. See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for what is missing in production use.
+- The HTTP server runs handlers on a fixed worker pool (each worker has its own copy of the globals); HTTPS in the server runs in-process through rustls (or through the system `openssl` command in a `--no-default-features` build) and the HTTP client needs `curl`. See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for what is missing in production use.
 - `len(s)` and `s[i]` are O(n) on very long strings; `count_tokens` is an approximation.
 - The debugger shows one stack frame.
 - Dicts and objects are shared references (like Python or JavaScript): `b = a` aliases, and a dict or

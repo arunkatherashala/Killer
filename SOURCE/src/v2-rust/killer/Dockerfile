@@ -24,9 +24,10 @@ RUN cargo build --release --locked --bin killer \
  && install -m 0755 target/release/killer /killer
 
 FROM debian:${DEBIAN}-slim AS runtime
-# Only the binary by default. `curl` (HTTP client, LLM calls), `openssl` (TLS server and TLS sockets) and
-# CA certificates are optional run-time helpers: pass
-#   --build-arg RUNTIME_PACKAGES="ca-certificates curl openssl"
+# Only the binary by default (TLS sockets and the TLS server are in-process: rustls, default feature `tls-rustls`).
+# `curl` (HTTP client, LLM calls) and CA certificates are optional run-time helpers: pass
+#   --build-arg RUNTIME_PACKAGES="ca-certificates curl"
+# (plus `openssl` only for a binary built with --no-default-features)
 # when your scripts need them (see docs/OPERATIONS.md, "Deployment shape").
 ARG RUNTIME_PACKAGES=""
 RUN if [ -n "$RUNTIME_PACKAGES" ]; then \

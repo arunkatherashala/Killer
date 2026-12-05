@@ -4,6 +4,20 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### TLS: rustls is the default backend
+- The cargo feature `tls-rustls` is now on by default (`default = ["tls-rustls"]`): `tcp_connect_tls`, `wss://`,
+  `tls_listen` / `tls_accept` and `serve(..., {tls})` run TLS in-process through rustls in a plain `cargo build`, and
+  the release binaries and the Docker image no longer need `openssl` (or PowerShell on Windows) for TLS. The client
+  trusts the Mozilla roots compiled in (webpki-roots) plus `ca_file`, not the OS certificate store: add a private or
+  corporate CA with `{"ca_file": path}`. `http_request` and LLM calls still use `curl`.
+- The old OS-helper backend (`openssl s_client` / `s_server`, a PowerShell `SslStream` script for the TLS server on
+  Windows) is still there: `cargo build --no-default-features`.
+- CI: the `test` job (whole suite) now runs the default build, i.e. with rustls; the former `tls-rustls` job is now
+  `no-default-features`: it builds and compiles every test without default features and runs the TLS tests
+  (`tls_server`, `sockets`, `tls_verify`, `tool_resolution`, `panic_budget`) against the openssl helper backend on
+  Windows, Linux and macOS. Docs (FEATURES, OPERATIONS, LANGUAGE, DEPLOYMENT, STATUS, SECURITY, THREAT_MODEL, README,
+  Dockerfile comment) describe rustls as the default.
+
 ### JWT: ES256 is verify-only (RUSTSEC-2026-0387)
 - `jwt_sign` with `alg: "ES256"` now fails in every build: "jwt_sign(): ES256 signing is disabled: the p256 dependency
   (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387 that could leak the private key; ES256 verification is

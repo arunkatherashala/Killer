@@ -31,7 +31,7 @@ at commit `b3de537` (see [`PLATFORMS.md`](PLATFORMS.md)); later changes were che
 - **Standard library:** strings, lists, dicts, sets, JSON, CSV, files, regex, dates, hashing, base64,
   logging, async tasks, channels, mutexes.
 - **AI and network:** a real HTTP server with Killer handlers (including streaming), TLS serving
-  (HTTPS and `wss://` through the system `openssl`, `tests/tls_server.rs`), TCP, UDP and WebSocket
+  (HTTPS and `wss://` in-process through rustls, or the system `openssl` with `--no-default-features`, `tests/tls_server.rs`), TCP, UDP and WebSocket
   sockets, a hardened HTTP client with an SSRF guard (loopback and private addresses refused unless
   `allow_private`), streaming LLM calls, embeddings, a vector store, chunking, an offline RAG demo
   (`examples/rag_demo.killer`).
@@ -81,9 +81,9 @@ Dead code was moved out of `src/` with `git mv` (history kept, nothing deleted):
 - Whole-number `+ - * **` results beyond 2^53 become exact big integers automatically, but an integer
   literal above 2^53 is read as a float: write `123n` for those.
 - The HTTP server runs handlers on a fixed worker pool (each worker has its own copy of the globals;
-  `workers: 1` keeps one shared VM). TLS serving (`serve(..., {tls: {cert, key}})`, `tls_listen`) works but
-  needs the system `openssl` on the PATH (one `openssl s_server` child per connection; there is no TLS stack
-  inside Killer), and HTTPS client calls need `curl`.
+  `workers: 1` keeps one shared VM). TLS serving (`serve(..., {tls: {cert, key}})`, `tls_listen`) runs
+  in-process through rustls (a `--no-default-features` build needs the system `openssl` on the PATH: one
+  `openssl s_server` child per connection), and HTTPS client calls need `curl`.
 - Token counts from `count_tokens` are an approximation (the real tokenizer needs a model file).
 - `__setitem__` applies to non-string keys only (`obj["x"] = v` is a field write).
 - The DAP debugger adapter reports one stack frame (`stackTrace`); the language server does not follow imports across files.
