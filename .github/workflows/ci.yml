@@ -136,9 +136,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "SOURCE/src/v2-rust/killer"
+      # --no-default-features: the default tls-rustls feature pulls ring, whose build script needs a C compiler
+      # for the target, and this Linux runner has none for these targets. The rustls build is compiled and
+      # tested natively on Linux, macOS and Windows (the Tests job and killer-native.yml).
       - name: cargo check (type-check only, no linking)
         working-directory: SOURCE/src/v2-rust/killer
-        run: cargo check --lib --bins --tests --target ${{ matrix.target }}
+        run: cargo check --no-default-features --lib --bins --tests --target ${{ matrix.target }}
 
   bench-smoke:
     name: Benchmark smoke (no gating)

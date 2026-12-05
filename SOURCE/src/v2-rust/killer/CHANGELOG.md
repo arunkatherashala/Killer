@@ -9,6 +9,12 @@ All notable changes to `killer-native` are documented here.
   commit SHA (`fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09`).
 - The `fuzz` job in `killer-native.yml` is now blocking (no `continue-on-error`): its first run fuzzed all six
   targets for 60 s each (35,797 to 1,840,900 executions per target) with no crash, hang or out-of-memory input.
+- The cross-target type-check jobs in `ci.yml` use `--no-default-features`: with tls-rustls on by default, ring's
+  build script needs a C compiler for each target, which the Linux runner lacks. The rustls build is still built and
+  tested natively on all three OSes.
+- Flaky tests: three `tests/streaming_profile.rs` server tests retry on a new port when another process took
+  theirs between the probe and `serve()` ("Address already in use", macOS CI); the Windows `@ps` test gets 200 s
+  (a runner once took over 60 s to start PowerShell during the full suite).
 
 ### TLS: rustls is the default backend
 - The cargo feature `tls-rustls` is now on by default (`default = ["tls-rustls"]`): `tcp_connect_tls`, `wss://`,

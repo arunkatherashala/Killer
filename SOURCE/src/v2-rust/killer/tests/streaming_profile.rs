@@ -532,6 +532,20 @@ fn run_timeout(src: &str, secs: u64) -> String {
     finish(c, p, secs)
 }
 
+/// Run the script `make(port)` on a port from free_port(). Another process (a parallel test binary) can bind
+/// the port between free_port()'s probe and the script's serve(), which then fails with "cannot bind" before
+/// doing anything (seen on macOS CI): retry with a new port.
+fn run_on_free_port(make: impl Fn(u16) -> String, secs: u64) -> String {
+    let mut out = String::new();
+    for _ in 0..5 {
+        out = run_timeout(&make(free_port()), secs);
+        if !out.contains("cannot bind 127.0.0.1:") {
+            break;
+        }
+    }
+    out
+}
+
 fn connect_retry(port: u16) -> TcpStream {
     let start = Instant::now();
     loop {
@@ -585,11 +599,10 @@ fn idle_and_dribbling_clients_cannot_block_the_next_request() {
 
 #[test]
 fn server_stop_from_another_thread_ends_an_idle_server() {
-    let port = free_port();
-    let src = format!(
+    let out = run_on_free_port(|port| format!(
         "fn h(req) {{\n  return \"x\"\n}}\nfn stopper() {{\n  sleep_ms(400)\n  server_stop()\n  return 1\n}}\nt = async_spawn(stopper)\nn = serve({port}, h)\nprintln(\"stopped\", n)\nasync_await(t)\n"
-    );
-    assert_eq!(run_timeout(&src, 20), "stopped 0");
+    ), 20);
+    assert_eq!(out, "stopped 0");
 }
 
 #[test]
@@ -611,8 +624,7 @@ fn server_stop_interrupts_a_connection_that_is_mid_request() {
 
 #[test]
 fn a_runaway_handler_gets_a_503_at_the_deadline_and_the_server_carries_on() {
-    let port = free_port();
-    let src = format!(
+    let out = run_on_free_port(|port| format!(
         r#"
 port = {port}
 fn handler(req) {{
@@ -634,14 +646,13 @@ t = async_spawn(client, port)
 serve(port, handler, {{"max_requests": 3, "request_timeout": 0.5}})
 println(async_await(t))
 "#
-    );
-    assert_eq!(run_timeout(&src, 40), "[503, true, fast]");
+    ), 40);
+    assert_eq!(out, "[503, true, fast]");
 }
 
 #[test]
 fn a_slow_handler_cannot_hold_off_server_stop_beyond_its_deadline() {
-    let port = free_port();
-    let src = format!(
+    let out = run_on_free_port(|port| format!(
         r#"
 port = {port}
 fn handler(req) {{
@@ -689,8 +700,7 @@ println("stopped", n, async_await(c))
 println("lag", lag)
 async_await(s)
 "#
-    );
-    let out = run_timeout(&src, 120);
+    ), 120);
     let mut lines = out.lines();
     assert_eq!(lines.next(), Some("stopped 2 503"), "{out}");
     // serve returned soon after server_stop(): it did not wait for the runaway handler (the drain timeout is

@@ -748,7 +748,10 @@ fn powershell_block_runs_under_the_default_policy() {
         eprintln!("skip: no PowerShell here");
         return;
     }
-    let (o, _) = run_watch("r = @ps { Write-Output 'ps ok' }\nprintln(r)\n", &[], None, WATCH);
+    // a GitHub Windows runner once needed more than the default 60 s to start PowerShell during the full suite:
+    // give this one block more time (it still fails if PowerShell never answers)
+    let slow = std::time::Duration::from_secs(240);
+    let (o, _) = run_watch("r = @ps { Write-Output 'ps ok' }\nprintln(r)\n", &[("KILLER_POLYGLOT_TIMEOUT", "200")], None, slow);
     assert_eq!(o.stdout, "ps ok", "{}", o.all());
 }
 
