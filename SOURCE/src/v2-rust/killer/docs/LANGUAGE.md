@@ -1971,12 +1971,11 @@ routes_clear()
 
 `jwt_sign(claims, secret[, opts])` returns a compact token `header.payload.signature`; `jwt_verify(token,
 secret[, opts])` returns the claims dict or throws. The default build has the HMAC algorithms HS256 (default),
-HS384 and HS512; a build with `--features jwt-pubkey` adds ES256 verification (see "ES256" below; ES256 signing is
-disabled). The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
+HS384 and HS512; a build with `--features jwt-pubkey` adds ES256 (see "ES256" below). The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
 HS384, 64 for HS512 (RFC 7518 section 3.2); shorter secrets are an error on both sides. Use a random secret,
 for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 characters).
 
-`jwt_sign` options: `alg` (`"HS256"`, `"HS384"`, `"HS512"`; `"ES256"` is refused, see below), `kid` (copied into the header), `expires_in`
+`jwt_sign` options: `alg` (`"HS256"`, `"HS384"`, `"HS512"`, `"ES256"`), `kid` (copied into the header), `expires_in`
 (seconds; sets `iat` to now and `exp` to now + `expires_in`).
 
 `jwt_verify` options and rules:
@@ -1994,8 +1993,7 @@ for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 ch
 - An HS secret that contains a PEM block (`-----BEGIN `) is refused, and so is a key dict: a public or private
   key is never used as an HMAC secret (this stops the "verify an HS256 token with the server's public key"
   forgery even when both kinds of algorithm are in `algorithms`).
-- Without the `jwt-pubkey` feature ES256 verification fails with `unsupported algorithm ES256: needs the jwt-pubkey
-  feature`; `jwt_sign` refuses ES256 in every build (see below).
+- Without the `jwt-pubkey` feature ES256 fails with `unsupported algorithm ES256: needs the jwt-pubkey feature`.
   RS256/384/512, PS256/384/512, ES384, ES512 and EdDSA are not built in any configuration (their crates are not
   available offline); they fail with `unsupported algorithm RS256: not built: needs a crate not available offline`.
 
@@ -2004,17 +2002,13 @@ Both functions are pure computation and need no capability, so they work under `
 ### ES256 (optional feature `jwt-pubkey`)
 
 Build with `cargo build --features jwt-pubkey` (RustCrypto `p256`: ECDSA on P-256 with SHA-256, RFC 7518
-section 3.4). Then `jwt_verify(token, public_key, {"algorithms": ["ES256"]})` works like the HMAC version; ES256
-must be listed in `algorithms` (the default is only `["HS256"]`).
+section 3.4). Then `jwt_sign(claims, private_key, {"alg": "ES256"})` and
+`jwt_verify(token, public_key, {"algorithms": ["ES256"]})` work like the HMAC versions; ES256 must be listed in
+`algorithms` (the default is only `["HS256"]`).
 
-**ES256 is verify-only.** `jwt_sign(claims, key, {"alg": "ES256"})` always fails, in every build and with any key:
-`jwt_sign(): ES256 signing is disabled: the p256 dependency (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387
-that could leak the private key; ES256 verification is available (with the jwt-pubkey feature)`. The advisory is
-about timing variability in big-integer operations that are meant to be constant time; that matters when a private
-key is used, so the signing code is not compiled into Killer at all. Verification only handles public data (the
-token, its signature and the public key), so it stays available. Sign ES256 tokens with another tool (for example
-`openssl dgst -sha256 -sign`, converting the DER signature to `r || s`) until p256 / crypto-bigint can be upgraded;
-see SECURITY.md (`SOURCE/docs/project/SECURITY.md`).
+- Private key (signing): a PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`, from `openssl genpkey -algorithm EC -pkeyopt
+  ec_paramgen_curve:P-256`), a SEC1 PEM (`-----BEGIN EC PRIVATE KEY-----`) or a JWK dict with `d`; the JWK's `d` must
+  match its `x`, `y`. Signatures are deterministic (RFC 6979): the same claims and key give the same token.
 
 - Public key: an SPKI PEM string (`-----BEGIN PUBLIC KEY-----`, from `openssl pkey -pubout`) or a JWK dict
   `{"kty": "EC", "crv": "P-256", "x": ..., "y": ...}` (`x`, `y`: base64url of 32 bytes; a JWK `alg`, when present,

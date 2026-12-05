@@ -4,6 +4,22 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### JWT: ES256 signing is back (p256 0.14, crypto-bigint 0.7; #76)
+- The optional `jwt-pubkey` feature now uses `p256` 0.14 (RustCrypto elliptic-curve 0.14 stack), whose
+  crypto-bigint is 0.7.11; RUSTSEC-2026-0387 affected crypto-bigint 0.5 and is fixed from 0.7.6. crypto-bigint 0.5
+  is no longer in `Cargo.lock`. Default builds are unchanged (`cargo tree` with default features lists the same
+  crates before and after).
+- `jwt_sign(claims, key, {"alg": "ES256"})` works again: the key is a PKCS#8 PEM (`BEGIN PRIVATE KEY`), a SEC1 PEM
+  (`BEGIN EC PRIVATE KEY`) or a JWK `{kty: "EC", crv: "P-256", x, y, d}` whose `d` must match `x`, `y`.
+  Signatures are deterministic (RFC 6979) and raw `r || s`. A public key, a JWK without `d` or an HMAC secret is
+  refused with a clear error. Verification is unchanged (a JWK `d` is still ignored there).
+- CI: `cargo audit` no longer ignores RUSTSEC-2026-0387 (the comment in ci.yml and the SECURITY.md section are
+  updated).
+- Tests: unit test `es256_signing_matches_rfc6979_a_2_5` (RFC 6979 A.2.5 P-256 / SHA-256 "sample" vector); in
+  tests/jwt.rs `es256_sign_round_trips_with_every_private_key_form` (PKCS#8, SEC1 and JWK give the same token),
+  `es256_signing_needs_a_matching_private_key`, and the ES256 script test now signs and verifies. The
+  `jwt_sign_es256_is_refused_with_the_advisory` test is replaced by `es256_signing_without_the_feature_names_the_feature`.
+
 ### CI: checkout v5, fuzz job blocking
 - Every workflow uses `actions/checkout` v5.1.0 (runs on Node 24; v4 ran on the deprecated Node 20), still pinned by
   commit SHA (`fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09`).

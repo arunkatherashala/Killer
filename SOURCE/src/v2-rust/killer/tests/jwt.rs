@@ -194,11 +194,10 @@ fn public_key_algorithms_are_reported_as_not_built() {
     }
 }
 
+#[cfg(not(feature = "jwt-pubkey"))]
 #[test]
-fn jwt_sign_es256_is_refused_with_the_advisory() {
-    // ES256 signing is disabled (with or without the jwt-pubkey feature) while p256 pulls crypto-bigint 0.5:
-    // RUSTSEC-2026-0387, timing variability in operations meant to be constant time, matters for private keys.
-    let want = "jwt_sign(): ES256 signing is disabled: the p256 dependency (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387 that could leak the private key; ES256 verification is available";
+fn es256_signing_without_the_feature_names_the_feature() {
+    let want = "unsupported algorithm ES256: needs the jwt-pubkey feature";
     let ec_private_jwk = dict(&[
         ("kty", s("EC")),
         ("crv", s("P-256")),
@@ -206,13 +205,10 @@ fn jwt_sign_es256_is_refused_with_the_advisory() {
         ("y", s("x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0")),
         ("d", s("jpsQnnGQmL-YBIffH1136cspYG6-0iY7X1fCE9-E9LI")),
     ]);
-    // the key does not matter: an EC JWK, an HMAC secret, bytes, a PEM-looking string
-    for key in [ec_private_jwk, secret32(), Value::Bytes(vec![1; 64]), s("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")] {
-        let r = sign(dict(&[("sub", s("x"))]), &key, Some(dict(&[("alg", s("ES256")), ("kid", s("k1")), ("expires_in", n(60.0))])));
+    for key in [ec_private_jwk, secret32()] {
+        let r = sign(dict(&[("sub", s("x"))]), &key, Some(dict(&[("alg", s("ES256"))])));
         assert!(matches!(&r, Err(m) if m.contains(want)), "{r:?}");
     }
-    // other algorithms still sign
-    assert!(sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("HS256"))]))).is_ok());
 }
 
 #[cfg(not(feature = "jwt-pubkey"))]
@@ -776,6 +772,63 @@ w8Hk2kzsgPwu2NI3swIDAQAB
     }
 
     #[test]
+    fn es256_sign_round_trips_with_every_private_key_form() {
+        let claims = dict(&[("sub", s("arun")), ("exp", n(4102444800.0))]);
+        let mut tokens = Vec::new();
+        for key in [s(&pkcs8_pem()), s(&sec1_pem()), jwk_priv()] {
+            let t = sign(claims.clone(), &key, Some(dict(&[("alg", s("ES256")), ("kid", s("k1"))]))).unwrap();
+            let hdr = String::from_utf8(unb64url(t.split('.').next().unwrap())).unwrap();
+            assert!(hdr.contains("\"alg\":\"ES256\"") && hdr.contains("\"kid\":\"k1\""), "{hdr}");
+            assert_eq!(sig_of(&t).len(), 64);
+            for public in [jwk_pub(), s(&spki_pem())] {
+                let c = verify(&t, &public, Some(es_only())).unwrap();
+                assert_eq!(field(&c, "sub"), Some(s("arun")));
+            }
+            tokens.push(t);
+        }
+        // RFC 6979: deterministic, so the three forms of the same key give the same token
+        assert_eq!(tokens[0], tokens[1]);
+        assert_eq!(tokens[0], tokens[2]);
+        // expires_in works for ES256 too
+        let t = sign(dict(&[("sub", s("x"))]), &jwk_priv(), Some(dict(&[("alg", s("ES256")), ("expires_in", n(60.0))]))).unwrap();
+        assert!(verify(&t, &jwk_pub(), Some(es_only())).is_ok());
+        // a token signed with the A.3 key does not verify with another P-256 key
+        let other = dict(&[
+            ("kty", s("EC")),
+            ("crv", s("P-256")),
+            ("x", s("Wa2JMQz-GKuv8Dq93BcDoQAgQZWo89sjH1gUCR3-vf8")),
+            ("y", s("m7lhRFthvSF9Rxf6bgVp-wRkzYKour7r-LqD0Mrokig")),
+        ]);
+        expect_err(verify(&t, &other, Some(es_only())), "invalid signature");
+    }
+
+    #[test]
+    fn es256_signing_needs_a_matching_private_key() {
+        let es = || Some(dict(&[("alg", s("ES256"))]));
+        let claims = || dict(&[("sub", s("x"))]);
+        let fails = |key: Value, needle: &str| {
+            let r = sign(claims(), &key, es());
+            assert!(matches!(&r, Err(m) if m.contains(needle)), "{needle}: {r:?}");
+        };
+        // public keys cannot sign
+        fails(s(&spki_pem()), "needs the private key");
+        fails(jwk_pub(), "the JWK has no d");
+        // HMAC secrets never sign ES256
+        fails(secret32(), "HMAC secret is never used");
+        fails(Value::Bytes(vec![1; 64]), "HMAC secret is never used");
+        // a d that is not a 32-byte scalar, or that belongs to another key
+        let mut junk = jwk_pairs();
+        junk.push(("d", s("bm90LWEta2V5")));
+        fails(dict(&junk), "d must be 32 bytes");
+        let mut wrong = jwk_pairs();
+        wrong.push(("d", s("yK-p2EW6dRZrXCFXZ7HWk05Qw9s26JsSe4piKxIPZyE")));
+        fails(dict(&wrong), "d does not match x, y");
+        // a corrupted private key PEM
+        let broken = pkcs8_pem().replacen("MIGHAgEA", "MIGIAgEA", 1);
+        fails(s(&broken), "not a valid P-256 private key");
+    }
+
+    #[test]
     fn pem_fixtures_match_the_jwk() {
         // the SPKI PEM built above is the same key as the JWK: the same openssl-signed tokens verify with both
         for token in [ES_TOKEN, SCRIPT_TOKEN] {
@@ -785,7 +838,7 @@ w8Hk2kzsgPwu2NI3swIDAQAB
     }
 
     #[test]
-    fn scripts_can_verify_es256_with_a_jwk() {
+    fn scripts_can_sign_and_verify_es256_with_a_jwk() {
         let dir = std::env::temp_dir().join(format!("killer_jwt_es256_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("t.killer");
@@ -802,10 +855,13 @@ try {{
 }}
 try {{
   jwt_sign({{"sub": "x"}}, pub, {{"alg": "ES256"}})
-  println("signed ES256")
+  println("signed with a public key")
 }} catch e {{
-  println("sign refused")
+  println("public key cannot sign")
 }}
+priv = {{"kty": "EC", "crv": "P-256", "x": "{A3_X}", "y": "{A3_Y}", "d": "{A3_D}"}}
+t2 = jwt_sign({{"sub": "round-trip"}}, priv, {{"alg": "ES256", "expires_in": 60}})
+println(jwt_verify(t2, pub, {{"algorithms": ["ES256"]}})["sub"])
 "#
         );
         std::fs::write(&file, script).unwrap();
@@ -813,6 +869,6 @@ try {{
         let _ = std::fs::remove_dir_all(&dir);
         let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(stdout.trim_end(), "script\nrejected\nsign refused");
+        assert_eq!(stdout.trim_end(), "script\nrejected\npublic key cannot sign\nround-trip");
     }
 }

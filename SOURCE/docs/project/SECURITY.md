@@ -227,18 +227,12 @@ case applies. `tests/eval_memory_embedded.rs` covers the no-allocator case.
 
 ## Dependency advisories (cargo audit)
 
-CI runs `cargo audit` on every package in `Cargo.lock`. One advisory is ignored, on purpose and with a reason:
+CI runs `cargo audit` on every package in `Cargo.lock` (`.github/workflows/ci.yml`). No advisory is ignored.
 
-- **RUSTSEC-2026-0387, crypto-bigint 0.5.5** ("Multiple timing variability issues in operations intended to be
-  constant-time"; fixed in crypto-bigint 0.7.6, which is not yet available to this build). crypto-bigint is reached only
-  through `p256` 0.13, which only the optional, default-off cargo feature `jwt-pubkey` (ES256 JSON Web Tokens) pulls in;
-  default builds do not contain it. Timing leaks matter for private-key operations, so **ES256 signing is disabled**:
-  `jwt_sign` with `alg: "ES256"` fails with an error that names this advisory, and no ECDSA private-key code is compiled
-  into Killer (no `SigningKey` is used; PEM private keys and a JWK `d` are never parsed). ES256 *verification* stays
-  available with the feature: it works only on public data (the token, the signature and the public key), so timing
-  variability there reveals nothing secret. The ignore is in `.github/workflows/ci.yml`
-  (`cargo audit --ignore RUSTSEC-2026-0387`). Remove it, and re-enable ES256 signing, once `p256` / crypto-bigint can
-  be upgraded to a fixed version.
+- **RUSTSEC-2026-0387, crypto-bigint 0.5** ("Multiple timing variability issues in operations intended to be
+  constant-time") was ignored in CI while the optional `jwt-pubkey` feature used `p256` 0.13 (crypto-bigint 0.5.5),
+  and ES256 signing was disabled for that time. The feature now uses `p256` 0.14, whose crypto-bigint is 0.7.11
+  (fixed from 0.7.6); crypto-bigint 0.5 is no longer in `Cargo.lock`, the ignore is removed and ES256 signing is back.
 
 ## Network targets (SSRF guard)
 

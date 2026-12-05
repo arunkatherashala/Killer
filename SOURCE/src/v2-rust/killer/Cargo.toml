@@ -64,7 +64,7 @@ mem-cap = []
 # for the openssl helpers); http_request still uses curl.
 tls-rustls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
 # ES256 JSON Web Tokens (jwt_sign / jwt_verify with a P-256 key) through the RustCrypto p256 crate. Off by default.
-# RS256 / PS256 / EdDSA are not available: their crates (rsa, ed25519-dalek) are not in the offline cache.
+# RS256 / PS256 / EdDSA are not available yet.
 jwt-pubkey = ["dep:p256"]
 
 [dependencies]
@@ -79,8 +79,9 @@ subtle = { version = "2", default-features = false }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
 rustls-pki-types = { version = "1.12", optional = true, features = ["std"] }
-# Optional, only with `--features jwt-pubkey`: ECDSA P-256 (ES256) with PKCS#8 / SPKI PEM keys.
-p256 = { version = "0.13", optional = true, default-features = false, features = ["ecdsa", "pem", "std"] }
+# Optional, only with `--features jwt-pubkey`: ECDSA P-256 (ES256) with PKCS#8 / SEC1 / SPKI PEM keys. p256 0.14 uses
+# crypto-bigint 0.7 (>= 0.7.6 fixes timing advisory RUSTSEC-2026-0387 in crypto-bigint 0.5).
+p256 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa", "pem", "alloc"] }
 
 [dev-dependencies]
 # RFC 8439 primitive vectors in src/aead.rs tests (already in the dependency tree via chacha20poly1305).
