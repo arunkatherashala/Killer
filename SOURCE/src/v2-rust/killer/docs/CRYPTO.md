@@ -82,7 +82,8 @@ These return an error rather than something that looks like the real thing:
 
 * AES-256-GCM and AES-256-CBC (`encryption::EncryptionAlgorithm`, `cryptography_solver::aes_*`). Use ChaCha20-Poly1305.
 * SHA-3, Argon2id, scrypt, HKDF (`encryption::HashingAlgorithm::SHA3_*`, `KeyDerivationFunction`).
-* MD5, RSA, elliptic curves, digital signatures, Diffie-Hellman. TLS uses rustls (`ring`) in the default build or the system `openssl` with `--no-default-features`, and HTTPS uses `curl`; not this code.
+* MD5 and Diffie-Hellman. RSA, ECDSA and Ed25519 exist only as JWT signature algorithms behind the optional
+  `jwt-pubkey` feature (see "JWT signatures" below); there is no general signing or key-exchange builtin. TLS uses rustls (`ring`) in the default build or the system `openssl` with `--no-default-features`, and HTTPS uses `curl`; not this code.
 
 ## `encryption.rs` formats and key management
 
@@ -123,6 +124,27 @@ scripts with `==` is not constant time.
 Source files that were never compiled (`src/stdlib_impl/*`, `src/security_module.rs`) contain placeholder
 "simulated" hashes and encryption (a `hash * 31` "SHA-256", `format!("encrypted_{}", 0)`). They are not part of the
 build and must not be wired in without being replaced.
+
+## JWT signatures (`jwt_sign` / `jwt_verify`)
+
+HS256 / HS384 / HS512 use the `hmac` and `sha2` crates in every build (RFC 4231 vectors and the RFC 7515 A.1 token
+in `src/jwt.rs` and `tests/jwt.rs`). The cargo feature `jwt-pubkey` (off by default; a default build does not
+contain these crates) adds the public-key algorithms, all through RustCrypto crates fetched from crates.io with the
+owner's approval:
+
+| Algorithms | Crate | Vectors and checks |
+|---|---|---|
+| RS256 / RS384 / RS512 (RSASSA-PKCS1-v1_5), PS256 / PS384 / PS512 (RSASSA-PSS, salt = hash length) | `rsa` 0.10.0 (crypto-bigint 0.7.11) | RFC 7515 A.2: the RS256 signature is reproduced byte for byte and the RFC token verifies; tokens signed by openssl (RS256, RS512, PS256/384/512) verify with SPKI, PKCS#1 and JWK public keys |
+| ES256 / ES384 (ECDSA P-256 / P-384, RFC 6979 deterministic `k`) | `p256` / `p384` 0.14.0 (crypto-bigint 0.7.11) | RFC 6979 A.2.5 (P-256, SHA-256) and A.2.6 (P-384, SHA-384) "sample" signatures reproduced; RFC 7515 A.3 token; openssl-signed tokens |
+| EdDSA (Ed25519, RFC 8037) | `ed25519-dalek` 3.0.0 (curve25519-dalek 5.1.0) | RFC 8037 A.4 signature reproduced; openssl-signed token; `verify_strict` |
+
+Advisories checked against the RustSec database when these versions were chosen (2026-12-05): RUSTSEC-2026-0387
+(crypto-bigint, fixed from 0.7.6), RUSTSEC-2023-0071 (`rsa` Marvin timing attack, fixed from 0.10.0),
+RUSTSEC-2022-0093 (ed25519-dalek, fixed from 2), RUSTSEC-2024-0344 and RUSTSEC-2026-0620 (curve25519-dalek, fixed
+from 4.1.3 and 5.1.0), RUSTSEC-2026-0003 (cmov) and RUSTSEC-2026-0385 (ctutils), both fixed from 0.4.4: every
+version in use is at or above the fix. CI runs `cargo audit` with no ignored advisory. RSA private-key operations
+also use base blinding with the OS generator (`os_random`), which also provides the PSS salt; RSA keys must have at
+least 2048 bits. Key material passed as Killer strings or dicts is not wiped from memory (see "Read this first").
 
 ## Constant time
 

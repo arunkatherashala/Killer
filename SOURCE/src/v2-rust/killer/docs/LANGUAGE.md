@@ -1971,12 +1971,12 @@ routes_clear()
 
 `jwt_sign(claims, secret[, opts])` returns a compact token `header.payload.signature`; `jwt_verify(token,
 secret[, opts])` returns the claims dict or throws. The default build has the HMAC algorithms HS256 (default),
-HS384 and HS512; a build with `--features jwt-pubkey` adds ES256 verification (see "ES256" below; ES256 signing is
-disabled). The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
+HS384 and HS512; a build with `--features jwt-pubkey` adds RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA (see
+"Public-key algorithms" below). The secret is a string or bytes and must be at least as long as the hash: 32 bytes for HS256, 48 for
 HS384, 64 for HS512 (RFC 7518 section 3.2); shorter secrets are an error on both sides. Use a random secret,
 for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 characters).
 
-`jwt_sign` options: `alg` (`"HS256"`, `"HS384"`, `"HS512"`; `"ES256"` is refused, see below), `kid` (copied into the header), `expires_in`
+`jwt_sign` options: `alg` (`"HS256"`, `"HS384"`, `"HS512"`, or a public-key algorithm), `kid` (copied into the header), `expires_in`
 (seconds; sets `iat` to now and `exp` to now + `expires_in`).
 
 `jwt_verify` options and rules:
@@ -1994,27 +1994,22 @@ for example `secure_random_bytes(48)` (a base64 string of 48 random bytes, 64 ch
 - An HS secret that contains a PEM block (`-----BEGIN `) is refused, and so is a key dict: a public or private
   key is never used as an HMAC secret (this stops the "verify an HS256 token with the server's public key"
   forgery even when both kinds of algorithm are in `algorithms`).
-- Without the `jwt-pubkey` feature ES256 verification fails with `unsupported algorithm ES256: needs the jwt-pubkey
-  feature`; `jwt_sign` refuses ES256 in every build (see below).
-  RS256/384/512, PS256/384/512, ES384, ES512 and EdDSA are not built in any configuration (their crates are not
-  available offline); they fail with `unsupported algorithm RS256: not built: needs a crate not available offline`.
+- Without the `jwt-pubkey` feature the public-key algorithms fail with `unsupported algorithm RS256: needs the
+  jwt-pubkey feature`. ES512 (P-521) is not built in any configuration: `unsupported algorithm ES512: P-521 is not
+  supported`. Algorithm names are case-sensitive.
 
 Both functions are pure computation and need no capability, so they work under `--sandbox`.
 
 ### ES256 (optional feature `jwt-pubkey`)
 
 Build with `cargo build --features jwt-pubkey` (RustCrypto `p256`: ECDSA on P-256 with SHA-256, RFC 7518
-section 3.4). Then `jwt_verify(token, public_key, {"algorithms": ["ES256"]})` works like the HMAC version; ES256
-must be listed in `algorithms` (the default is only `["HS256"]`).
+section 3.4). Then `jwt_sign(claims, private_key, {"alg": "ES256"})` and
+`jwt_verify(token, public_key, {"algorithms": ["ES256"]})` work like the HMAC versions; ES256 must be listed in
+`algorithms` (the default is only `["HS256"]`).
 
-**ES256 is verify-only.** `jwt_sign(claims, key, {"alg": "ES256"})` always fails, in every build and with any key:
-`jwt_sign(): ES256 signing is disabled: the p256 dependency (crypto-bigint 0.5) has timing advisory RUSTSEC-2026-0387
-that could leak the private key; ES256 verification is available (with the jwt-pubkey feature)`. The advisory is
-about timing variability in big-integer operations that are meant to be constant time; that matters when a private
-key is used, so the signing code is not compiled into Killer at all. Verification only handles public data (the
-token, its signature and the public key), so it stays available. Sign ES256 tokens with another tool (for example
-`openssl dgst -sha256 -sign`, converting the DER signature to `r || s`) until p256 / crypto-bigint can be upgraded;
-see SECURITY.md (`SOURCE/docs/project/SECURITY.md`).
+- Private key (signing): a PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`, from `openssl genpkey -algorithm EC -pkeyopt
+  ec_paramgen_curve:P-256`), a SEC1 PEM (`-----BEGIN EC PRIVATE KEY-----`) or a JWK dict with `d`; the JWK's `d` must
+  match its `x`, `y`. Signatures are deterministic (RFC 6979): the same claims and key give the same token.
 
 - Public key: an SPKI PEM string (`-----BEGIN PUBLIC KEY-----`, from `openssl pkey -pubout`) or a JWK dict
   `{"kty": "EC", "crv": "P-256", "x": ..., "y": ...}` (`x`, `y`: base64url of 32 bytes; a JWK `alg`, when present,
@@ -2037,6 +2032,34 @@ println(jwt_verify(t, pub, {"algorithms": ["ES256"]})["sub"])
 ```
 
 (The key above is the public half of the RFC 7515 Appendix A.3 example key: never use it for real tokens.)
+
+### Public-key algorithms (optional feature `jwt-pubkey`)
+
+The same build also has RS256, RS384, RS512 (RSASSA-PKCS1-v1_5), PS256, PS384, PS512 (RSASSA-PSS, salt as long as
+the hash), ES384 (ECDSA P-384, 96-byte `r || s`) and EdDSA (Ed25519, RFC 8037). Each must be listed in `algorithms`.
+The algorithm decides the key type; any other key is an error:
+
+| Algorithms | Private key (`jwt_sign`) | Public key (`jwt_verify`) |
+|---|---|---|
+| RS*, PS* | PKCS#8 PEM (`BEGIN PRIVATE KEY`), PKCS#1 PEM (`BEGIN RSA PRIVATE KEY`), JWK `{"kty": "RSA", n, e, d, p, q}` (`p`, `q` optional together) | SPKI PEM (`BEGIN PUBLIC KEY`), PKCS#1 PEM (`BEGIN RSA PUBLIC KEY`), JWK `{"kty": "RSA", n, e}` |
+| ES256, ES384 | PKCS#8 PEM, SEC1 PEM (`BEGIN EC PRIVATE KEY`), JWK `{"kty": "EC", "crv": "P-256"` / `"P-384", x, y, d}` | SPKI PEM, JWK `{"kty": "EC", crv, x, y}` |
+| EdDSA | PKCS#8 PEM, JWK `{"kty": "OKP", "crv": "Ed25519", x, d}` | SPKI PEM, JWK `{"kty": "OKP", "crv": "Ed25519", x}` |
+
+- RSA keys need at least 2048 bits (RFC 7518 section 3.3). RS*, ES* and EdDSA signatures are deterministic; PS*
+  draws a random salt from the operating system each time.
+- Verification takes only public keys: a private-key PEM is refused, and the private members of a JWK are ignored.
+  Encrypted PEM keys and certificates are refused with a hint (`openssl pkey`, `openssl x509 -pubkey -noout`).
+- A JWK `alg`, when present, must be the algorithm in use (an `RS256` key does not verify `PS256`); `use`, when
+  present, must be `"sig"`. Ed448 and multi-prime RSA (`oth`) are not supported.
+- An HMAC secret (string or bytes) is never a public-key algorithm key, and a PEM key or JWK is never an HMAC secret,
+  so listing both kinds in `algorithms` does not open the "HS256 signed with the public key" forgery.
+
+```killer skip
+priv = readFile("rsa_private.pem")   # openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048
+pub = readFile("rsa_public.pem")     # openssl pkey -in rsa_private.pem -pubout
+t = jwt_sign({"sub": "ada"}, priv, {"alg": "PS256", "kid": "2026-12", "expires_in": 3600})
+println(jwt_verify(t, pub, {"algorithms": ["PS256", "RS256"]})["sub"])
+```
 
 ```killer
 secret = "0123456789abcdef0123456789abcdef"
