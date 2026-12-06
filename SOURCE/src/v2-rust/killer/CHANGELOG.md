@@ -4,6 +4,18 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Performance: the interpreter loop no longer pays for `panic = "unwind"` (#61)
+- The release build keeps `panic = "unwind"` (panics become Killer errors at the VM boundaries). Under unwind,
+  `Vec::push` carries a cleanup funclet and LLVM left it out of line in the dispatch loop (183 calls, plus 46 to
+  `pop_value`), so a top-level loop over globals ran 15% slower than the same source built with `panic = "abort"`.
+- The operand stack now uses an inlined push whose growth is a cold `extern "C"` (nounwind) call, `pop_value` is
+  inlined with a cold error path, `Add`/`Sub`/`Lt` on two numbers and `JumpIfFalse` on a Bool work on the stack in
+  place, `Load` copies numbers without `Value::clone`, and `Store` moved history and live-variable recomputation out
+  of line. No behaviour change.
+- Measured (CPU, median, release, round-robin with the abort build): the 50M-iteration top-level loop went from +15.3%
+  to +4.2% over abort and is 22.8% faster than before (7.29 -> 5.63 s); 10M: +15.3% -> +1.4%, -22.7%. fib(36), the
+  loop inside a function and `bench/run.py` workloads: unchanged or faster. Details in `bench/RESULTS.md`, Round 10.
+
 ### CI: checkout v5, fuzz job blocking
 - Every workflow uses `actions/checkout` v5.1.0 (runs on Node 24; v4 ran on the deprecated Node 20), still pinned by
   commit SHA (`fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09`).

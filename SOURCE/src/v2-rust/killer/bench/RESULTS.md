@@ -472,3 +472,55 @@ the 2-5% above. The rest of list_comp is result-list growth and dispatch.
 Tests: 4277 passed, 0 failed (full `cargo test --lib --tests`); `kstr::tests::checkpoint_index_matches_scan` (index,
 offset and slice against the plain scan for 1-4 byte characters, incremental append, shared copy-on-write) and
 `for_loops::loop_body_reading_the_loop_variable_first`; parity 166/166; builds with `tls-rustls,jwt-pubkey`.
+
+## Round 10 (branch wt-unwind2: the cost of `panic = "unwind"` in the interpreter loop, #61)
+
+The release profile keeps `panic = "unwind"` (panics are caught at the VM boundaries and become Killer errors, see
+`src/panic_guard.rs`). Measured against the same source built with `CARGO_PROFILE_RELEASE_PANIC=abort`, the
+interpreter paid 10-19% for it on a top-level loop over globals (`s = s + i; i = i + 1` while `i < N`), within noise
+on JIT code and a few percent inside a function.
+
+Cause, from the release assembly of `run_loop_inner` (`cargo rustc --release -- --emit asm`, fat LTO, both panic
+modes): under unwind, `Vec::push` keeps its value alive across the reallocation call, so it has a cleanup funclet
+(MSVC SEH), and LLVM stopped inlining it into the 19 KB-frame dispatch function: 183 out-of-line calls to
+`Vec::push_mut` and 46 to `VirtualMachine::pop_value`, against 0 and 9 in the abort build. Every push in every arm
+became a call with its own frame, the 48-byte `Value` going through memory. The binary operators also popped both
+operands into owned `Value`s and dropped them at the end of the arm (77 out-of-line `drop_in_place<[Value; 2]>`
+calls under unwind, inlined under abort).
+
+Changes (all in `src/vm.rs`, no behaviour change):
+1. `push_fast` (`ValueStack`) for the operand stack in `run_loop_inner`: a capacity check, a cold out-of-line grow,
+   then a direct write; `pop_value` is `#[inline(always)]` with a cold `stack_underflow()` error.
+2. The grow function is `extern "C"`, so LLVM treats the call as `nounwind` and no push site needs a landing pad.
+   Without this, step 1 alone doubled `run_loop_inner` (55,791 -> 123,083 asm lines, 811 drop calls in cleanup
+   blocks) and made the abort build about 5% slower. `reserve` cannot unwind here in practice (out of memory already
+   aborts; a capacity above `isize::MAX` bytes cannot be reached first).
+3. Number-number fast paths for `Add`, `Sub` and `Lt` (`number_binop`: replace the two top values in place, no owned
+   operands, no drop glue), `JumpIfFalse` on a `Bool` tests the top in place, `Load` copies a number without calling
+   `Value::clone`, and `Store` moved its rarely used parts (history for `LoadHistory`, recomputing live variables)
+   into `#[inline(never)]` methods, recording history before the pop so no popped value is held across a call.
+
+Release `killer`, base = c523f50, new = this round. CPU seconds (kernel+user, GetProcessTimes), median of 12 runs
+(8 for the 50M loop), the four binaries round-robin with the order rotated each round, quiet machine, includes
+process start-up. CPU time has a 15.6 ms tick, so loopfn and fib differences are a tick or two (noise).
+`loop` = 50M iterations of the top-level loop above, `loop10m` = 10M, `loopfn` = the same 50M loop inside a function
+(slots, so the JIT takes it), `fib` = fib(36) (JIT).
+
+| Benchmark | base abort | base unwind | unwind/abort | new abort | new unwind | unwind/abort | new vs base (unwind) |
+|-----------|-----------:|------------:|-------------:|----------:|-----------:|-------------:|---------------------:|
+| loop | 6.320 | 7.289 | +15.3% | 5.398 | 5.625 | +4.2% | -22.8% |
+| loop10m | 1.281 | 1.477 | +15.3% | 1.125 | 1.141 | +1.4% | -22.7% |
+| loopfn | 0.250 | 0.273 | noise | 0.266 | 0.250 | noise | noise |
+| fib(36) | 0.211 | 0.203 | noise | 0.219 | 0.203 | noise | unchanged |
+
+Steps on loop10m (same method, 6 binaries round-robin): base +10.3%, steps 1+3 without 2 +11.3% (both modes about
+15% faster), all three +3.5%. On a loaded machine, step 1 alone measured +4.3% but with the abort build 5% slower
+than base (the code growth above), which is why step 2 is needed.
+
+`bench/*.killer`, base unwind vs new unwind, CPU median of 11 alternating runs (41 for the short ones that looked
+off): no slowdown. list_comp -6%, list_ops -7%, obj_methods -8%, recursion_objects -4%, word_freq -6%; closures,
+dict_ops, json_bench, nested_data, sorted_key, split_join, str_concat, str_index*, recursion_global unchanged (same
+tick count). try_catch read one tick higher at its normal size (0.094 -> 0.109 s CPU, wall -1.7%); at 10x the
+iterations it is 11.6% faster (0.672 -> 0.594 s CPU).
+
+Tests: 4285 passed, 0 failed (full `cargo test --lib --tests`); parity 166/166.
