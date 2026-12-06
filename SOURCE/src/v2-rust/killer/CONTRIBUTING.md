@@ -73,7 +73,8 @@ cargo run --bin killer_super -- examples/hello.killer --run
 ## Code style
 
 - Rust edition 2021, `#![deny(unsafe_code)]` crate-wide — modules that need `unsafe` use a local `#![allow(unsafe_code)]`
-- No clippy warnings in new code (run `cargo clippy`)
+- Run `cargo fmt` before committing; CI runs `cargo fmt --check` (rustfmt.toml: `max_width = 120`)
+- No clippy warnings: CI runs `cargo clippy --all-targets --locked -- -D warnings` (also with `--features jwt-pubkey` and `--no-default-features`). Allow a lint only on the one item, with a comment saying why
 - Keep doc comments to one line — longer explanations belong in `docs/`
 - No `unimplemented!()` or `todo!()` in code that will be called at runtime
 
