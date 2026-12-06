@@ -123,6 +123,17 @@ impl Node {
             Node::Cell(r) => r.try_borrow().map(|b| f(&b)).is_ok(),
         }
     }
+    /// Holds no container (so it cannot be on a cycle). A container borrowed right now is not a leaf:
+    /// it stays in the graph, where it is treated as live.
+    fn is_leaf(&self) -> bool {
+        let mut edge = false;
+        let readable = self.each_value(&mut |v| {
+            if !edge {
+                each_edge(v, &mut |_| edge = true);
+            }
+        });
+        readable && !edge
+    }
     /// Move the contents out (to be dropped by the caller once no borrow is held); None when borrowed.
     fn take_contents(&self) -> Option<Vec<Value>> {
         match self {
@@ -233,7 +244,16 @@ where
 {
     // Work on a private copy of the registry: dropping garbage below may run code that registers or prunes.
     let heap: Vec<WeakNode> = GC_HEAP.with(|h| std::mem::take(&mut *h.borrow_mut()));
-    let nodes: Vec<Node> = heap.iter().filter_map(|w| w.upgrade()).collect();
+    // Leaves (containers holding no container: a list of numbers, a dict of strings) cannot be part of a
+    // cycle, so they are left out of the graph: nothing they hold can be counted, and they are never
+    // cleared themselves (one held only by a garbage cycle is freed when the cycle's contents are
+    // dropped). The result for every other container is the same as with them included; the map and the
+    // passes below shrink by the leaves (typically half the containers of record-like data).
+    let nodes: Vec<Node> = heap
+        .iter()
+        .filter_map(|w| w.upgrade())
+        .filter(|n| !n.is_leaf())
+        .collect();
     let n = nodes.len();
     let index: PtrMap = nodes.iter().enumerate().map(|(i, nd)| (nd.ptr(), i)).collect();
 
