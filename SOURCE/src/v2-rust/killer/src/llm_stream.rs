@@ -210,6 +210,13 @@ pub struct Plan {
 }
 
 pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Plan, String> {
+    build_plan_with(opts, messages, true)
+}
+
+/// `build_plan`, or (with `stream: false`) the same request as one plain JSON reply, which is what
+/// `llm_complete(opts, prompt)` sends. Errors name `llm_stream` or `llm_complete` accordingly.
+pub fn build_plan_with(opts: &SharedDict, messages: &[(String, String)], stream: bool) -> Result<Plan, String> {
+    let who = if stream { "llm_stream" } else { "llm_complete" };
     let provider = opt_str(opts, "provider")
         .unwrap_or_else(|| "openai".to_string())
         .to_lowercase();
@@ -232,15 +239,15 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
         "ollama" => (Wire::Ollama, Some("http://127.0.0.1:11434"), None),
         other => {
             return Err(format!(
-                "llm_stream: provider {} is not supported (openai, openai_compatible, groq, anthropic, ollama, mock)",
-                other
+                "{}: provider {} is not supported (openai, openai_compatible, groq, anthropic, ollama, mock)",
+                who, other
             ))
         }
     };
     let base = match (opt_str(opts, "base_url"), default_base) {
         (Some(b), _) => b.trim_end_matches('/').to_string(),
         (None, Some(b)) => b.to_string(),
-        (None, None) => return Err("llm_stream: provider openai_compatible needs a base_url".to_string()),
+        (None, None) => return Err(format!("{}: provider openai_compatible needs a base_url", who)),
     };
     let key = crate::embed_builtins::resolve_key(opts, default_env)?;
     let key = if key.is_none() {
@@ -256,7 +263,8 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
     let needs_key = matches!(provider.as_str(), "openai" | "groq" | "anthropic") && opt_str(opts, "base_url").is_none();
     if needs_key && key.is_none() {
         return Err(format!(
-            "llm_stream: no API key: pass key, key_env, or set {}",
+            "{}: no API key: pass key, key_env, or set {}",
+            who,
             default_env.unwrap_or("the provider key variable")
         ));
     }
@@ -282,7 +290,7 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
                 ("model", Value::Str(model.into())),
                 ("messages", Value::Array(SharedArray::new(all))),
                 ("max_tokens", Value::Number(max_tokens)),
-                ("stream", Value::Bool(true)),
+                ("stream", Value::Bool(stream)),
             ];
             if let Some(t) = temperature {
                 p.push(("temperature", Value::Number(t)));
@@ -294,7 +302,7 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
                 ("model", Value::Str(model.into())),
                 ("messages", Value::Array(SharedArray::new(all))),
                 ("max_tokens", Value::Number(max_tokens)),
-                ("stream", Value::Bool(true)),
+                ("stream", Value::Bool(stream)),
             ];
             if let Some(s) = sys {
                 p.push(("system", Value::Str(s.into())));
@@ -317,7 +325,7 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
                 dict(vec![
                     ("model", Value::Str(model.into())),
                     ("messages", Value::Array(SharedArray::new(all))),
-                    ("stream", Value::Bool(true)),
+                    ("stream", Value::Bool(stream)),
                     ("options", dict(o)),
                 ]),
             )
@@ -343,7 +351,9 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
     }
     spec.headers.push((
         "Accept".to_string(),
-        if wire == Wire::Ollama {
+        if !stream {
+            "application/json"
+        } else if wire == Wire::Ollama {
             "application/x-ndjson"
         } else {
             "text/event-stream"

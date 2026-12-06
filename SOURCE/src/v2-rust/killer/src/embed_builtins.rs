@@ -7,6 +7,8 @@
 //! OPENAI_API_KEY), `dim` (mock dimension, or OpenAI `dimensions`), `timeout`, `retries`,
 //! `batch_size` (default 64), `insecure`, `allow_http`.
 //!
+//! Remote embeddings go through the AI disk cache (`ai_cache`, see `embed_many_cached`).
+//!
 //! Keys are only ever sent through `http_req` (curl's stdin), never on a command line, and they
 //! are never echoed into error messages.
 
@@ -194,9 +196,18 @@ pub fn parse_ollama_embeddings(body: &str, expected: usize) -> Result<Vec<Vec<f6
     Ok(rows)
 }
 
-fn embed_remote(opts: &SharedDict, provider: &str, texts: &[String]) -> Result<Vec<Vec<f64>>, String> {
-    let timeout = opt_num(opts, "timeout").unwrap_or(30.0);
-    let retries = opt_num(opts, "retries").unwrap_or(0.0).clamp(0.0, 10.0) as u32;
+/// Where and how a remote embedding request goes (no secrets).
+struct Target {
+    ollama: bool,
+    base: String,
+    /// full request URL
+    url: String,
+    model: String,
+    /// `,"dimensions":N` when sent (OpenAI only), else empty
+    dims: String,
+}
+
+fn target(opts: &SharedDict, provider: &str) -> Result<Target, String> {
     let compat = matches!(provider, "openai_compatible" | "compat");
     let ollama = provider == "ollama";
     let base = match opt_str(opts, "base_url") {
@@ -205,11 +216,6 @@ fn embed_remote(opts: &SharedDict, provider: &str, texts: &[String]) -> Result<V
         None if compat => return Err("provider openai_compatible needs a base_url".to_string()),
         None => "https://api.openai.com/v1".to_string(),
     };
-    let default_env = if compat || ollama { None } else { Some("OPENAI_API_KEY") };
-    let key = resolve_key(opts, default_env)?;
-    if key.is_none() && !ollama && !compat && opt_str(opts, "base_url").is_none() {
-        return Err("no API key: pass key, key_env, or set OPENAI_API_KEY".to_string());
-    }
     let model = opt_str(opts, "model").unwrap_or_else(|| {
         if ollama {
             "nomic-embed-text".to_string()
@@ -217,28 +223,52 @@ fn embed_remote(opts: &SharedDict, provider: &str, texts: &[String]) -> Result<V
             "text-embedding-3-small".to_string()
         }
     });
+    let dims = match opt_num(opts, "dim") {
+        Some(d) if d >= 1.0 && !compat && !ollama => format!(",\"dimensions\":{}", d as u64),
+        _ => String::new(),
+    };
+    let url = if ollama {
+        format!("{}/api/embed", base)
+    } else {
+        format!("{}/embeddings", base)
+    };
+    Ok(Target {
+        ollama,
+        base,
+        url,
+        model,
+        dims,
+    })
+}
+
+fn embed_remote(opts: &SharedDict, provider: &str, texts: &[String]) -> Result<Vec<Vec<f64>>, String> {
+    let timeout = opt_num(opts, "timeout").unwrap_or(30.0);
+    let retries = opt_num(opts, "retries").unwrap_or(0.0).clamp(0.0, 10.0) as u32;
+    let compat = matches!(provider, "openai_compatible" | "compat");
+    let Target {
+        ollama,
+        base,
+        url,
+        model,
+        dims,
+    } = target(opts, provider)?;
+    let default_env = if compat || ollama { None } else { Some("OPENAI_API_KEY") };
+    let key = resolve_key(opts, default_env)?;
+    if key.is_none() && !ollama && !compat && opt_str(opts, "base_url").is_none() {
+        return Err("no API key: pass key, key_env, or set OPENAI_API_KEY".to_string());
+    }
     let batch = opt_num(opts, "batch_size").unwrap_or(64.0).max(1.0) as usize;
     let mut all: Vec<Vec<f64>> = Vec::with_capacity(texts.len());
     for group in texts.chunks(batch) {
         let input: Vec<String> = group.iter().map(|t| json_str(t)).collect();
-        let (url, body) = if ollama {
-            (
-                format!("{}/api/embed", base),
-                format!("{{\"model\":{},\"input\":[{}]}}", json_str(&model), input.join(",")),
-            )
+        let body = if ollama {
+            format!("{{\"model\":{},\"input\":[{}]}}", json_str(&model), input.join(","))
         } else {
-            let dims = match opt_num(opts, "dim") {
-                Some(d) if d >= 1.0 && !compat => format!(",\"dimensions\":{}", d as u64),
-                _ => String::new(),
-            };
-            (
-                format!("{}/embeddings", base),
-                format!(
-                    "{{\"model\":{},\"input\":[{}]{}}}",
-                    json_str(&model),
-                    input.join(","),
-                    dims
-                ),
+            format!(
+                "{{\"model\":{},\"input\":[{}]{}}}",
+                json_str(&model),
+                input.join(","),
+                dims
             )
         };
         let mut spec = ReqSpec::new("POST", &url);
@@ -290,12 +320,72 @@ pub fn embed_many(opts: &SharedDict, texts: &[String]) -> Result<Vec<Vec<f64>>, 
     }
 }
 
+/// The cache key of one text's embedding: provider, request URL, model, `dimensions`, text.
+fn embed_key(provider: &str, t: &Target, text: &str) -> crate::ai_cache::Key {
+    let provider = if provider == "compat" {
+        "openai_compatible"
+    } else {
+        provider
+    };
+    crate::ai_cache::KeyBuilder::new(crate::ai_cache::Kind::Embed, provider, &t.url, &t.model)
+        .field("dimensions", t.dims.as_bytes())
+        .field("input", text.as_bytes())
+        .finish()
+}
+
+/// `embed_many` through the AI disk cache: each text is looked up on its own and only the misses
+/// (each distinct text once) are sent, in `batch_size` groups. Rows are cached only after the whole
+/// call succeeded. `provider: "mock"`, `cache: false` and `KILLER_AI_CACHE=0` bypass the cache.
+pub fn embed_many_cached(opts: &SharedDict, texts: &[String]) -> Result<Vec<Vec<f64>>, String> {
+    use crate::ai_cache;
+    let provider = opt_str(opts, "provider")
+        .unwrap_or_else(|| "openai".to_string())
+        .to_lowercase();
+    let remote = matches!(provider.as_str(), "openai" | "openai_compatible" | "compat" | "ollama");
+    if !remote || texts.is_empty() || !ai_cache::embed_enabled(ai_cache::opt_cache(opts)) {
+        return embed_many(opts, texts);
+    }
+    let t = target(opts, &provider)?;
+    let keys: Vec<ai_cache::Key> = texts.iter().map(|x| embed_key(&provider, &t, x)).collect();
+    let mut out: Vec<Option<Vec<f64>>> = Vec::with_capacity(texts.len());
+    let mut slot: std::collections::HashMap<[u8; 32], usize> = std::collections::HashMap::new();
+    let mut miss_texts: Vec<String> = Vec::new();
+    let mut miss_keys: Vec<&ai_cache::Key> = Vec::new();
+    for (i, k) in keys.iter().enumerate() {
+        if slot.contains_key(&k.hash) {
+            out.push(None); // a repeat of a miss earlier in this call
+            continue;
+        }
+        let hit = ai_cache::get(k).and_then(|p| ai_cache::bytes_to_f64s(&p));
+        if hit.is_none() {
+            slot.insert(k.hash, miss_texts.len());
+            miss_texts.push(texts[i].clone());
+            miss_keys.push(k);
+        }
+        out.push(hit);
+    }
+    if !miss_texts.is_empty() {
+        let rows = embed_many(opts, &miss_texts)?;
+        for (k, row) in miss_keys.iter().zip(&rows) {
+            ai_cache::put(k, &ai_cache::f64s_to_bytes(row));
+        }
+        for (o, k) in out.iter_mut().zip(&keys) {
+            if o.is_none() {
+                *o = slot.get(&k.hash).map(|&j| rows[j].clone());
+            }
+        }
+    }
+    out.into_iter()
+        .map(|o| o.ok_or_else(|| "internal: missing embedding row".to_string()))
+        .collect()
+}
+
 /// `llm_embed(opts, text)` -> vector. Returns `None` for the legacy 4-argument form.
 pub fn llm_embed_opts(args: &[Value]) -> Option<Result<Value, VmError>> {
     match args {
         [Value::Dict(opts), Value::Str(text)] => Some((|| {
             crate::security::require_llm()?;
-            let mut rows = embed_many(opts, std::slice::from_ref(&text.to_string()))
+            let mut rows = embed_many_cached(opts, std::slice::from_ref(&text.to_string()))
                 .map_err(|e| VmError::runtime_error(format!("llm_embed: {}", e)))?;
             Ok(vec_value(&rows.remove(0)))
         })()),
@@ -330,8 +420,8 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                         }
                     }
                 }
-                let rows =
-                    embed_many(opts, &list).map_err(|e| VmError::runtime_error(format!("llm_embed_batch: {}", e)))?;
+                let rows = embed_many_cached(opts, &list)
+                    .map_err(|e| VmError::runtime_error(format!("llm_embed_batch: {}", e)))?;
                 Ok(Value::Array(SharedArray::new(
                     rows.iter().map(|r| vec_value(r)).collect(),
                 )))

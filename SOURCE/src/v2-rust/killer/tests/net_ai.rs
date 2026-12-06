@@ -7,6 +7,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 fn net_cmd(bin: &str) -> Command {
     let mut c = Command::new(bin);
     c.env("KILLER_ALLOW_PRIVATE_NET", "1");
+    // remote embeddings are disk-cached by default: keep these runs out of ~/.killer/cache
+    c.env(
+        "KILLER_CACHE_DIR",
+        std::env::temp_dir().join("killer_net_ai_test_cache"),
+    );
     c
 }
 

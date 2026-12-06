@@ -231,6 +231,8 @@ pub mod killer_super;
 pub mod time_machine;
 
 // -- LLM Integration (native, zero external deps) -----------------------------
+pub mod ai_cache; // content-hash disk cache for embeddings and opt-in completions
+pub mod ai_complete; // llm_complete(opts, prompt): non-streaming completion with the options dict
 pub mod bigint; // arbitrary-precision integers (Value::BigInt)
 pub mod bigint_ops; // BigInt operators and builtins
 pub mod cli_tools; // fmt / lint / run helpers behind the `killer` driver
