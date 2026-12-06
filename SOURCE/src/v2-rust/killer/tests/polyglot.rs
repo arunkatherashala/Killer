@@ -726,9 +726,7 @@ fn allow_list_admits_only_the_listed_languages() {
     let lines: Vec<&str> = o.stdout.lines().collect();
     assert_eq!(lines.first().copied(), Some("1"), "{}", o.all());
     assert!(
-        lines
-            .get(1)
-            .map_or(false, |l| l.starts_with("POLYGLOT_E_POLICY_DENIED")),
+        lines.get(1).is_some_and(|l| l.starts_with("POLYGLOT_E_POLICY_DENIED")),
         "{}",
         o.all()
     );
@@ -957,7 +955,7 @@ fn bash_block_receives_variables_and_the_json() {
     let (o, _) = run_watch(src, &[], None, WATCH);
     let lines: Vec<&str> = o.stdout.lines().collect();
     assert_eq!(lines.first().copied(), Some("it's $HOME `id`"), "{}", o.all());
-    assert!(lines.get(1).map_or(false, |l| l.starts_with("{\"x\":")), "{}", o.all());
+    assert!(lines.get(1).is_some_and(|l| l.starts_with("{\"x\":")), "{}", o.all());
 }
 
 #[test]

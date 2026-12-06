@@ -168,7 +168,7 @@ fn decode(bytes: &[u8]) -> Module {
                     for _ in 0..r.uleb() {
                         let n = r.uleb() as usize;
                         let t = valtype(r.u8());
-                        locals.extend(std::iter::repeat(t).take(n));
+                        locals.extend(std::iter::repeat_n(t, n));
                     }
                     let mut ops = Vec::new();
                     let mut open: Vec<usize> = Vec::new();

@@ -44,7 +44,7 @@ fn hostile_requests() -> Vec<(&'static str, Vec<u8>)> {
     v.push(("only_crlf", b"\r\n\r\n\r\n".to_vec()));
     v.push(("giant_request_line", {
         let mut b = b"GET /".to_vec();
-        b.extend(std::iter::repeat(b'a').take(2_000_000));
+        b.extend(std::iter::repeat_n(b'a', 2_000_000));
         b.extend_from_slice(b" HTTP/1.1\r\n\r\n");
         b
     }));
@@ -59,7 +59,7 @@ fn hostile_requests() -> Vec<(&'static str, Vec<u8>)> {
     }));
     v.push(("giant_header_value", {
         let mut b = b"GET / HTTP/1.1\r\nX: ".to_vec();
-        b.extend(std::iter::repeat(b'b').take(10_000_000));
+        b.extend(std::iter::repeat_n(b'b', 10_000_000));
         b.extend_from_slice(b"\r\n\r\n");
         b
     }));

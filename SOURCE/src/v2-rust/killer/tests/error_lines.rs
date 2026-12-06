@@ -66,7 +66,7 @@ fn assert_runtime_line(err: &str, line: usize) {
     let want = format!("main.killer:{line}");
     let at = err.find("main.killer:").map(|i| &err[i..]);
     assert!(
-        err.contains(&want) && at.map_or(false, |s| !s[want.len()..].starts_with(|c: char| c.is_ascii_digit())),
+        err.contains(&want) && at.is_some_and(|s| !s[want.len()..].starts_with(|c: char| c.is_ascii_digit())),
         "expected {want} in:\n{err}"
     );
 }

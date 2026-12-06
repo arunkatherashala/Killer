@@ -132,7 +132,7 @@ impl Proc {
             if exited_at.is_none() && self.try_status().is_some() {
                 exited_at = Some(Instant::now());
             }
-            if exited_at.map_or(false, |t| t.elapsed() >= DRAIN) {
+            if exited_at.is_some_and(|t| t.elapsed() >= DRAIN) {
                 return Ok(false);
             }
         }

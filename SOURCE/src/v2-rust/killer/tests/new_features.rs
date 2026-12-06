@@ -112,7 +112,8 @@ fn debugger_names_captured_variables_and_lambda_parameters() {
         assert!(shown(inner, want), "closure locals must show {want}: {text}");
     }
     let lambda = text.split(":10:").nth(1).unwrap_or("");
-    for want in ["v = 3"] {
+    {
+        let want = "v = 3";
         assert!(shown(lambda, want), "lambda locals must show {want}: {text}");
     }
     assert!(

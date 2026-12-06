@@ -444,7 +444,7 @@ fn clear_errors_for_missing_or_mismatched_credentials() {
             "does not match",
         ),
         (
-            format!("l = tcp_listen(\"127.0.0.1:0\")\ntls_accept(l, 10)"),
+            "l = tcp_listen(\"127.0.0.1:0\")\ntls_accept(l, 10)".to_string(),
             "not a TLS listener",
         ),
         (

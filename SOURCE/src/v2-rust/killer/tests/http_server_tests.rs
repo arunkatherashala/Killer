@@ -126,7 +126,7 @@ mod http_server_tests {
 
     #[test]
     fn test_exact_route_matching() {
-        let mut server = HttpServer::new("127.0.0.1", 8080);
+        let server = HttpServer::new("127.0.0.1", 8080);
 
         // Register exact route
         server
@@ -141,7 +141,7 @@ mod http_server_tests {
 
     #[test]
     fn test_parameterized_route_matching() {
-        let router = killer_native::web_framework::Router::new();
+        let _router = killer_native::web_framework::Router::new();
 
         // Test path pattern matching
         let params = killer_native::web_framework::Router::extract_params("/api/users/:id", "/api/users/123");
@@ -151,7 +151,7 @@ mod http_server_tests {
 
     #[test]
     fn test_multiple_path_parameters() {
-        let router = killer_native::web_framework::Router::new();
+        let _router = killer_native::web_framework::Router::new();
 
         let params = killer_native::web_framework::Router::extract_params(
             "/api/users/:userId/posts/:postId",
@@ -266,7 +266,7 @@ mod http_server_tests {
 
     #[test]
     fn test_server_creation() {
-        let server = HttpServer::new("127.0.0.1", 8080);
+        let _server = HttpServer::new("127.0.0.1", 8080);
         // If we get here without panic, creation succeeded
         assert!(true);
     }

@@ -197,7 +197,7 @@ fn many_trivial_tasks_return_everything_they_counted_when_their_thread_ends() {
         .stack_size(512 * 1024 * 1024)
         .spawn(|| {
             let _cap = memcap::enter(256);
-            let mut counted_after = |rounds: usize| {
+            let counted_after = |rounds: usize| {
                 let program = killer_native::compiler::compile_killer_default(&trivial_tasks(rounds)).unwrap();
                 let mut vm = killer_native::vm::VirtualMachine::new();
                 vm.run(&program).unwrap();

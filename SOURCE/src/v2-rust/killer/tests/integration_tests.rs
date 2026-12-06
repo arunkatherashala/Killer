@@ -1,3 +1,25 @@
+/// Macro for easier test assertions
+#[macro_export]
+macro_rules! assert_security_error {
+    ($result:expr) => {
+        match $result {
+            Err(killer_native::error::VmError::SecurityError { .. }) => {}
+            other => panic!("Expected SecurityError, got {:?}", other),
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! assert_not_security_error {
+    ($result:expr) => {
+        match $result {
+            Err(killer_native::error::VmError::SecurityError { message, .. }) => {
+                panic!("Unexpected SecurityError: {}", message)
+            }
+            _ => {}
+        }
+    };
+}
 /// Killer Language - Comprehensive Test Suite
 /// Tests cover:
 /// - Parser (lexer, indentation, syntax)
@@ -50,7 +72,7 @@ mod tests {
 
     #[test]
     fn test_recursion_guard_tracks_depth() {
-        let mut guard = RecursionGuard::new(5);
+        let guard = RecursionGuard::new(5);
 
         // Should increment depth
         assert_eq!(guard.current(), 0);
@@ -72,7 +94,7 @@ mod tests {
 
     #[test]
     fn test_recursion_guard_auto_cleanup() {
-        let mut guard = RecursionGuard::new(10);
+        let guard = RecursionGuard::new(10);
 
         {
             let _token = guard.enter().unwrap();
@@ -173,8 +195,8 @@ mod tests {
 
     #[test]
     fn test_multiple_recursion_guards_independent() {
-        let mut guard1 = RecursionGuard::new(5);
-        let mut guard2 = RecursionGuard::new(10);
+        let guard1 = RecursionGuard::new(5);
+        let guard2 = RecursionGuard::new(10);
 
         let _token1 = guard1.enter().unwrap();
         let _token2 = guard2.enter().unwrap();
@@ -204,7 +226,7 @@ mod tests {
 
     #[test]
     fn test_recursion_guard_zero_overhead_when_ok() {
-        let mut guard = RecursionGuard::new(1000);
+        let guard = RecursionGuard::new(1000);
 
         for _ in 0..100 {
             let _token = guard.enter().unwrap();
@@ -237,27 +259,4 @@ mod tests {
         // Verify stats are non-zero/valid
         assert!(stats.scope_var_cache_hit_rate >= 0.0 && stats.scope_var_cache_hit_rate <= 1.0);
     }
-}
-
-/// Macro for easier test assertions
-#[macro_export]
-macro_rules! assert_security_error {
-    ($result:expr) => {
-        match $result {
-            Err(killer_native::error::VmError::SecurityError { .. }) => {}
-            other => panic!("Expected SecurityError, got {:?}", other),
-        }
-    };
-}
-
-#[macro_export]
-macro_rules! assert_not_security_error {
-    ($result:expr) => {
-        match $result {
-            Err(killer_native::error::VmError::SecurityError { message, .. }) => {
-                panic!("Unexpected SecurityError: {}", message)
-            }
-            _ => {}
-        }
-    };
 }

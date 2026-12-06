@@ -1,3 +1,7 @@
+fn main() {
+    println!("\nKILLER TIME MACHINE - INTEGRATION TEST SUITE");
+    println!("All 8 Phases Ready for Production\n");
+}
 /// ULTIMATE TIME MACHINE INTEGRATION TEST
 /// All 8 Phases Working Together
 /// Production Readiness Validation
@@ -59,7 +63,7 @@ mod integration_tests {
             Reversibility::FullyReversible,
             vec![],
         );
-        let op2 = reversible.register_operation(
+        let _op2 = reversible.register_operation(
             "update".to_string(),
             2000,
             vec![150, 250],
@@ -111,7 +115,7 @@ mod integration_tests {
             quantum.evolve_step();
         }
 
-        let results = quantum.measure();
+        let _results = quantum.measure();
         println!("  • Timelines in superposition: {}", quantum.timeline_count());
         println!("  • Branch created: 2 divergence paths");
         println!("  • Wave function collapses: {}", quantum.collapse_count());
@@ -142,7 +146,7 @@ mod integration_tests {
         println!("\n✓ Phase 7: Temporal Machine Learning");
         let mut ml = TemporalMLEngine::new();
 
-        let pattern = ml.discover_pattern(vec![1, 2, 3, 4, 5], 1000);
+        let _pattern = ml.discover_pattern(vec![1, 2, 3, 4, 5], 1000);
 
         let detector = ml.create_detector(100.0, 15.0, 2.0);
         ml.detect_anomaly(detector, 100, 140.0); // Anomaly: 2.67 sigma away
@@ -271,7 +275,7 @@ mod integration_tests {
         reversible.register_operation("op2".to_string(), 2000, vec![], Reversibility::Irreversible, vec![]);
 
         let pct = reversible.reversibility_percentage();
-        assert!(pct >= 0.0 && pct <= 100.0);
+        assert!((0.0..=100.0).contains(&pct));
         println!("✓ Reversibility tracking: {:.1}%", pct);
 
         // Test physics constraints
@@ -318,9 +322,4 @@ mod integration_tests {
 
         println!("\n=== SCALABILITY CONFIRMED ===\n");
     }
-}
-
-fn main() {
-    println!("\nKILLER TIME MACHINE - INTEGRATION TEST SUITE");
-    println!("All 8 Phases Ready for Production\n");
 }

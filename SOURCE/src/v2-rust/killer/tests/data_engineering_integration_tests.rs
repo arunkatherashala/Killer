@@ -11,13 +11,13 @@
 
 #[cfg(test)]
 mod data_engineering_tests {
-    use killer_native::batch_processing::*;
+
     use killer_native::data_sharding::*;
     use killer_native::distributed_queues::*;
     use killer_native::lazy_evaluation::*;
     use killer_native::spill_to_disk::*;
     use killer_native::stream_processing::*;
-    use std::collections::HashMap;
+
     use std::time::Instant;
 
     /// Test: 100,000 concurrent operations end-to-end
@@ -236,7 +236,7 @@ mod data_engineering_tests {
         }
 
         let elapsed = start.elapsed();
-        let (mem_ratio, disk_count) = manager.spill_ratio();
+        let (_mem_ratio, disk_count) = manager.spill_ratio();
         let (used, available) = manager.memory_stats();
 
         println!("  ✓ Time: {:.2} seconds", elapsed.as_secs_f64());
@@ -356,7 +356,7 @@ mod data_engineering_tests {
         }
 
         let phase1_time = phase1_start.elapsed();
-        let phase1_throughput = (100_000 as f64 / phase1_time.as_secs_f64()) as u64;
+        let phase1_throughput = (100_000_f64 / phase1_time.as_secs_f64()) as u64;
 
         println!("✓ Processed: 100,000 operations");
         println!("✓ Time: {:.2}s", phase1_time.as_secs_f64());
@@ -418,7 +418,7 @@ mod data_engineering_tests {
         while hierarchy.build_next_batch(1024).is_some() {}
 
         let mut total_executed = 0;
-        while let Some(_) = hierarchy.next_executable_batch() {
+        while hierarchy.next_executable_batch().is_some() {
             let results = hierarchy.execute_active();
             total_executed += results.len();
         }

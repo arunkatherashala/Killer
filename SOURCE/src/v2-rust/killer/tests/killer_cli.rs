@@ -117,7 +117,7 @@ fn test_command_runs_blocks_and_writes_junit() {
     assert!(out.contains("FAIL") && out.contains("fails with diff"), "{out}");
     assert!(out.contains("index 2: left 3, right 4"), "{out}");
     assert!(out.contains("legacy ok"), "legacy files still run whole: {out}");
-    assert!(out.contains("3 failed") == false && out.contains("1 failed"), "{out}");
+    assert!(!out.contains("3 failed") && out.contains("1 failed"), "{out}");
     let xml = std::fs::read_to_string(d.0.join("out.xml")).unwrap();
     assert!(xml.contains("<testsuites tests=\"5\" failures=\"1\""), "{xml}");
     assert!(xml.contains("<failure message=\"assert_eq failed\">"), "{xml}");
@@ -152,7 +152,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
         let t = to.join(e.file_name());
         if p.is_dir() {
             copy_dir(&p, &t);
-        } else if p.extension().map_or(false, |x| x == "killer") {
+        } else if p.extension().is_some_and(|x| x == "killer") {
             std::fs::copy(&p, &t).unwrap();
         }
     }

@@ -12,7 +12,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             collect(&p, out);
-        } else if p.extension().map_or(false, |x| x == "killer") {
+        } else if p.extension().is_some_and(|x| x == "killer") {
             out.push(p);
         }
     }
