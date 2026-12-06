@@ -8,6 +8,7 @@
 //! type that has no reference data a failure.
 //!
 //! A value passes when it is bit-identical or within 1e-6 (relative above 1.0); NaN matches NaN.
+//! A reference NaN/Inf also matches Killer's 0.0: `quant::f16_to_f32` maps f16 NaN/Inf to 0.0 on purpose.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,6 +77,10 @@ fn compare(got: &[f32], want: &[f32]) -> Result<usize, String> {
     let mut exact = 0;
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         if g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan()) {
+            exact += 1;
+        } else if !w.is_finite() && *g == 0.0 {
+            // by design: quant::f16_to_f32 maps an f16 NaN/Inf (exponent 31) to 0.0 so one bad value cannot
+            // poison every matrix product downstream; ggml keeps the NaN/Inf. Random F16 data hits this.
             exact += 1;
         } else if !((g - w).abs() <= 1e-6 * w.abs().max(1.0)) {
             return Err(format!("element {} (block {}): killer {:e} reference {:e}", i, i / 256, g, w));
