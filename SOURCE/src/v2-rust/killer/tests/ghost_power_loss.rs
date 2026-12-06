@@ -201,6 +201,14 @@ fn random_kills_never_change_the_result() {
     let mut rng = Rng(0x6A09_E667_F3BC_C908);
     let mut killed_mid_run = 0;
     let mut seqs = Vec::new();
+    let mut max_reached = 0u64;
+    let mut rounds = 0usize;
+    let check_monotonic = |seqs: &[u64]| {
+        assert!(
+            seqs.windows(2).all(|w| w[0] <= w[1]),
+            "checkpoint sequence went backwards: {seqs:?}"
+        );
+    };
     for i in 0..KILL_ITERATIONS {
         let start_seq = read_seq().unwrap_or(0);
         let target = start_seq + rng.below(max_step + 1);
@@ -219,29 +227,50 @@ fn random_kills_never_change_the_result() {
             std::thread::sleep(Duration::from_millis(1));
         }
         std::thread::sleep(Duration::from_millis(rng.below(8)));
-        match child.try_wait().unwrap() {
-            Some(st) => assert!(st.success(), "iteration {i}: run failed on its own: {st:?}"),
+        let finished = match child.try_wait().unwrap() {
+            Some(st) => {
+                assert!(st.success(), "iteration {i}: run failed on its own: {st:?}");
+                true
+            }
             None => {
                 let _ = child.kill();
                 killed_mid_run += 1;
+                false
             }
-        }
+        };
         let _ = child.wait();
         reaper.0 = None;
         // Whatever instant the kill hit, the newest checkpoint must decode (atomic rename: never torn).
         if let Some(seq) = read_seq() {
             seqs.push(seq);
+            max_reached = max_reached.max(seq);
+        }
+        if finished {
+            // On a fast disk (Linux, macOS) the whole run can finish between two polls. The run that survived
+            // the earlier kills must hold the right answer; then start a new round so later kills still land
+            // on a running process.
+            let (code, out, err) = run_to_end(&["durable", p, "--quiet"], None);
+            assert_eq!(code, 0, "iteration {i}: {err}");
+            assert_eq!(
+                result_line(&out),
+                reference,
+                "iteration {i}: round finished with a wrong result"
+            );
+            rounds += 1;
+            check_monotonic(&seqs);
+            seqs.clear();
+            for f in [ckpt.clone(), dir.path("work.ghst.recover.prev")] {
+                let _ = std::fs::remove_file(f);
+            }
+            write_capsule(&path, &work);
         }
     }
+    check_monotonic(&seqs);
     assert!(
         killed_mid_run >= KILL_ITERATIONS / 2,
         "only {killed_mid_run} kills hit a running process"
     );
-    assert!(
-        seqs.windows(2).all(|w| w[0] <= w[1]),
-        "checkpoint sequence went backwards: {seqs:?}"
-    );
-    let reached = seqs.last().copied().unwrap_or(0);
+    let reached = max_reached;
     assert!(
         reached * 4 >= ref_seq,
         "kills did not spread over the run: seq {reached} of {ref_seq}"
@@ -256,8 +285,8 @@ fn random_kills_never_change_the_result() {
     assert_eq!(code, 0);
     assert_eq!(result_line(&out2), reference);
     eprintln!(
-        "random kills: {KILL_ITERATIONS} iterations, {killed_mid_run} mid-run, seq {reached} of {ref_seq} \
-         before the last run (reference run {ref_ms} ms)"
+        "random kills: {KILL_ITERATIONS} iterations, {killed_mid_run} mid-run, {rounds} rounds finished early, \
+         max seq {reached} of {ref_seq} (reference run {ref_ms} ms)"
     );
 }
 
