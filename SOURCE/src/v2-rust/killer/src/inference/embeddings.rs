@@ -132,7 +132,7 @@ impl KillerEmbedder {
 pub use super::vector_store::cosine_similarity as embed_cosine;
 
 /// L2-normalize a vector in-place (makes magnitude = 1.0).
-pub fn l2_normalize(v: &mut Vec<f32>) {
+pub fn l2_normalize(v: &mut [f32]) {
     let norm: f32 = v.iter().map(|&x| x * x).sum::<f32>().sqrt();
     if norm > 1e-8 {
         for x in v.iter_mut() {

@@ -7268,11 +7268,7 @@ fn unchunk_bytes(body: &[u8]) -> Vec<u8> {
 fn unchunk(body: &str) -> String {
     let mut result = String::new();
     let mut rest = body;
-    loop {
-        let end_of_size = match rest.find("\r\n") {
-            Some(p) => p,
-            None => break,
-        };
+    while let Some(end_of_size) = rest.find("\r\n") {
         let hex_str = rest[..end_of_size].trim();
         let size = usize::from_str_radix(hex_str, 16).unwrap_or(0);
         if size == 0 {
@@ -7604,6 +7600,9 @@ impl Conversation {
     /// Number of messages in the conversation so far.
     pub fn len(&self) -> usize {
         self.messages.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
     }
 
     /// Clear history (keep system prompt if present).

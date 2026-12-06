@@ -1,0 +1,3 @@
+# KStr caches its character index inside an Arc (interior mutability), but its Ord/Hash only read the
+# bytes, so set/map keys built from it (SetKey) are sound.
+ignore-interior-mutability = ["killer_native::kstr::KStr"]

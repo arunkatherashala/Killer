@@ -417,38 +417,30 @@ fn apply_one(root: &mut VNode, patch: &PatchOp) {
         }
 
         PatchOp::UpdateText { path, text } => {
-            if let Some(node) = get_node_mut(root, path) {
-                if let VNode::Text(t) = node {
-                    *t = text.clone();
-                }
+            if let Some(VNode::Text(t)) = get_node_mut(root, path) {
+                *t = text.clone();
             }
         }
 
         PatchOp::SetAttrs { path, attrs } => {
-            if let Some(node) = get_node_mut(root, path) {
-                if let VNode::Element { attrs: node_attrs, .. } = node {
-                    for (k, v) in attrs {
-                        node_attrs.insert(k.clone(), v.clone());
-                    }
+            if let Some(VNode::Element { attrs: node_attrs, .. }) = get_node_mut(root, path) {
+                for (k, v) in attrs {
+                    node_attrs.insert(k.clone(), v.clone());
                 }
             }
         }
 
         PatchOp::RemoveAttrs { path, names } => {
-            if let Some(node) = get_node_mut(root, path) {
-                if let VNode::Element { attrs, .. } = node {
-                    for name in names {
-                        attrs.remove(name);
-                    }
+            if let Some(VNode::Element { attrs, .. }) = get_node_mut(root, path) {
+                for name in names {
+                    attrs.remove(name);
                 }
             }
         }
 
         PatchOp::SetClasses { path, class } => {
-            if let Some(node) = get_node_mut(root, path) {
-                if let VNode::Element { class: c, .. } = node {
-                    *c = class.clone();
-                }
+            if let Some(VNode::Element { class: c, .. }) = get_node_mut(root, path) {
+                *c = class.clone();
             }
         }
 
@@ -488,10 +480,8 @@ fn apply_one(root: &mut VNode, patch: &PatchOp) {
         }
 
         PatchOp::UpdateProps { path, props } => {
-            if let Some(node) = get_node_mut(root, path) {
-                if let VNode::Component { props: p, .. } = node {
-                    *p = props.clone();
-                }
+            if let Some(VNode::Component { props: p, .. }) = get_node_mut(root, path) {
+                *p = props.clone();
             }
         }
     }

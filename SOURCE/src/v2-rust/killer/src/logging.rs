@@ -44,7 +44,7 @@ pub struct LogEntry {
 }
 
 impl LogEntry {
-    pub fn to_string(&self) -> String {
+    fn render_string(&self) -> String {
         let time_str = self
             .timestamp
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -114,6 +114,12 @@ impl LogEntry {
                 .unwrap_or_else(|| "null".to_string()),
             context_json
         )
+    }
+}
+
+impl std::fmt::Display for LogEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.render_string())
     }
 }
 
@@ -196,7 +202,7 @@ impl StructuredLogger {
         }
 
         if self.output_to_stderr {
-            eprintln!("{}", entry.to_string());
+            eprintln!("{}", entry);
         }
 
         if let Ok(mut entries) = self.entries.lock() {

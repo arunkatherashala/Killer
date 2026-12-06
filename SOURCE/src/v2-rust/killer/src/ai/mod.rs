@@ -131,11 +131,13 @@ mod tests {
 
     #[test]
     fn test_ai_stats() {
-        let mut stats = AIStats::default();
-        stats.total_requests = 100;
-        stats.successful_requests = 95;
-        stats.cache_hits = 50;
-        stats.cache_misses = 50;
+        let stats = AIStats {
+            total_requests: 100,
+            successful_requests: 95,
+            cache_hits: 50,
+            cache_misses: 50,
+            ..Default::default()
+        };
 
         assert_eq!(stats.cache_hit_rate(), 50.0);
         assert!(stats.success_rate() > 94.0 && stats.success_rate() < 96.0);

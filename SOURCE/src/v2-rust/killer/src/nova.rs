@@ -801,10 +801,7 @@ fn encode_col(col_type: ColType, raw: &[&str], buf: &mut Vec<u8>) -> u8 {
             let mut sorted = nums.clone();
             sorted.sort_unstable();
             sorted.dedup();
-            if sorted.len() <= 1 {
-                encode_rle_int(&nums, buf);
-                A_RLE
-            } else if sorted.len() <= 16 {
+            if sorted.len() <= 16 {
                 encode_rle_int(&nums, buf);
                 A_RLE
             } else {
@@ -1093,11 +1090,7 @@ pub fn nova_info(args: &[Value]) -> Result<Value, VmError> {
         let payload = lz77_decompress(&data[schema_end..(schema_end + h.payload_len).min(data.len())]);
         payload.len()
     };
-    let ratio_payload = if payload_raw_sz > 0 {
-        h.payload_len * 100 / payload_raw_sz
-    } else {
-        0
-    };
+    let ratio_payload = (h.payload_len * 100).checked_div(payload_raw_sz).unwrap_or(0);
 
     Ok(Value::Str(format!(
         "NOVA file: {path}\nFormat: Nova Compression v{ver} (columnar+bitpack+LZ77 hash-table)\nColumns: {ncols}  Rows: {nrows}\nFile size: {file_sz} bytes  Header: {overhead} bytes\nSchema:  {sraw} B raw → {scomp} B compressed ({sratio}%)\nPayload: {praw} B raw → {pcomp} B compressed ({pratio}%)\nFirst 5 cols: {first5}",
@@ -2745,8 +2738,6 @@ fn xml_safe_tag(name: &str) -> String {
     for (i, c) in name.chars().enumerate() {
         if c.is_alphanumeric() || c == '_' || c == '-' || (c == '.' && i > 0) {
             t.push(c);
-        } else if i == 0 {
-            t.push('_');
         } else {
             t.push('_');
         }
@@ -5205,11 +5196,7 @@ fn parse_xlsx_sst(xml: &str) -> Vec<String> {
     let b = xml.as_bytes();
     let mut result: Vec<String> = Vec::new();
     let mut i = 0;
-    loop {
-        let si = match find_bytes(b, i, b"<si") {
-            Some(p) => p,
-            None => break,
-        };
+    while let Some(si) = find_bytes(b, i, b"<si") {
         let si_end = match find_bytes(b, si + 3, b"</si>") {
             Some(p) => p,
             None => break,
@@ -5218,11 +5205,7 @@ fn parse_xlsx_sst(xml: &str) -> Vec<String> {
         let sc = si_content.as_bytes();
         let mut text = String::new();
         let mut j = 0;
-        loop {
-            let t_open = match find_bytes(sc, j, b"<t") {
-                Some(p) => p,
-                None => break,
-            };
+        while let Some(t_open) = find_bytes(sc, j, b"<t") {
             let t_gt = match find_bytes(sc, t_open + 2, b">") {
                 Some(p) => p,
                 None => break,
@@ -5248,11 +5231,7 @@ fn parse_xlsx_sheet(xml: &str, sst: &[String]) -> Vec<Vec<String>> {
     let sd_start = find_bytes(b, 0, b"<sheetData").unwrap_or(0);
     let sd_end = find_bytes(b, sd_start, b"</sheetData>").unwrap_or(b.len());
     let mut i = sd_start;
-    loop {
-        let row_open = match find_bytes(b, i, b"<row") {
-            Some(p) => p,
-            None => break,
-        };
+    while let Some(row_open) = find_bytes(b, i, b"<row") {
         if row_open >= sd_end {
             break;
         }
@@ -5264,11 +5243,7 @@ fn parse_xlsx_sheet(xml: &str, sst: &[String]) -> Vec<Vec<String>> {
         let row_bytes = row_str.as_bytes();
         let mut cells: Vec<(usize, String)> = Vec::new();
         let mut j = 0usize;
-        loop {
-            let c_open = match find_bytes(row_bytes, j, b"<c") {
-                Some(p) => p,
-                None => break,
-            };
+        while let Some(c_open) = find_bytes(row_bytes, j, b"<c") {
             let c_gt = match find_bytes(row_bytes, c_open + 2, b">") {
                 Some(p) => p,
                 None => break,

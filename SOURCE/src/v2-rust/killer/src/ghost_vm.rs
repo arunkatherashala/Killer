@@ -1974,8 +1974,10 @@ mod tests {
 
     #[test]
     fn decode_rejects_trailing_garbage() {
-        let mut c = Capsule::default();
-        c.code = vec![OP_HALT];
+        let c = Capsule {
+            code: vec![OP_HALT],
+            ..Default::default()
+        };
         let mut v = c.encode().unwrap();
         v.push(0xAB);
         assert!(Capsule::decode(&v).is_err());
@@ -2880,13 +2882,13 @@ mod tests {
 
     #[test]
     fn test_float_basic() {
-        let src = "fconst 3.14\nfconst 2.0\nfmul\nhalt\n";
+        let src = "fconst 1.5\nfconst 2.0\nfmul\nhalt\n";
         let mut c = assemble_capsule(src).unwrap();
         let st = run(&mut c, &mut NullHost, Some(50)).unwrap();
         assert_eq!(st, RunStatus::Halted);
         let bits = *c.stack.last().unwrap() as u64;
         let result = f64::from_bits(bits);
-        assert!((result - 6.28).abs() < 0.001);
+        assert!((result - 3.0).abs() < 0.001);
     }
 
     #[test]

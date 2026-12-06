@@ -150,12 +150,7 @@ impl HttpResponse {
     pub fn to_string_http(&self) -> String {
         let mut response_line = format!("{} {} {}\r\n", self.version, self.status_code, self.status_text);
 
-        // Add Content-Length if body exists
-        let body_to_send = if self.body.is_empty() {
-            self.body.clone()
-        } else {
-            self.body.clone()
-        };
+        let body_to_send = self.body.clone();
 
         for (key, value) in &self.headers {
             response_line.push_str(&format!("{}: {}\r\n", key, value));

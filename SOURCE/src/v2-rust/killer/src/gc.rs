@@ -116,9 +116,9 @@ impl Node {
     /// Visit the values held directly; false when the container is borrowed right now (left alone).
     fn each_value(&self, f: &mut dyn FnMut(&Value)) -> bool {
         match self {
-            Node::Arr(r) => r.try_borrow().map(|b| b.iter().for_each(|v| f(v))).is_ok(),
-            Node::Dict(r) => r.try_borrow().map(|b| b.values().for_each(|v| f(v))).is_ok(),
-            Node::Obj(r) => r.try_borrow().map(|b| b.fields.values().for_each(|v| f(v))).is_ok(),
+            Node::Arr(r) => r.try_borrow().map(|b| b.iter().for_each(&mut *f)).is_ok(),
+            Node::Dict(r) => r.try_borrow().map(|b| b.values().for_each(&mut *f)).is_ok(),
+            Node::Obj(r) => r.try_borrow().map(|b| b.fields.values().for_each(&mut *f)).is_ok(),
             Node::Caps(r) => r.try_borrow().map(|b| b.iter().for_each(|(_, v)| f(v))).is_ok(),
             Node::Cell(r) => r.try_borrow().map(|b| f(&b)).is_ok(),
         }

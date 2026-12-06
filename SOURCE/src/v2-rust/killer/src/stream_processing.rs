@@ -128,11 +128,10 @@ impl CorePipeline {
             core_id: self.core_id,
             processed: self.processed_count,
             pending: self.queue.len() as u64,
-            avg_execution_time_us: if self.processed_count > 0 {
-                self.total_execution_time_us / self.processed_count
-            } else {
-                0
-            },
+            avg_execution_time_us: self
+                .total_execution_time_us
+                .checked_div(self.processed_count)
+                .unwrap_or(0),
         }
     }
 }

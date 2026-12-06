@@ -312,9 +312,11 @@ fn detect_domain(s: &str) -> &'static str {
         || s.contains("time meach")
         || s.contains("time maach")
         || s.contains("time travell")
+        || s.contains("time")
+        || s.contains("past")
+        || s.contains("future")
+        || s.contains("age")
     {
-        "Time"
-    } else if s.contains("time") || s.contains("past") || s.contains("future") || s.contains("age") {
         "Time"
     } else {
         "General"

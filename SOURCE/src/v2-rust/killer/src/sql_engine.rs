@@ -308,6 +308,8 @@ struct Select {
     offset: usize,
 }
 
+// Built once per INSERT statement; boxing the `Select` would only add an indirection.
+#[allow(clippy::large_enum_variant)]
 enum InsSrc {
     Values(Vec<Vec<Expr>>),
     Select(Select),
@@ -760,9 +762,7 @@ fn parse_select(p: &mut Parser) -> Result<Select, VmError> {
         } else {
             let start = p.p;
             let e = p.expr()?;
-            let name = if p.accept_kw("as") {
-                p.ident()?
-            } else if matches!(p.peek(), Some(Tok::Word(w)) if !reserved(w)) {
+            let name = if p.accept_kw("as") || matches!(p.peek(), Some(Tok::Word(w)) if !reserved(w)) {
                 p.ident()?
             } else {
                 match &e {

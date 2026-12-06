@@ -726,10 +726,11 @@ mod tests {
                 // this test process started before now, and not days ago
                 assert!(t <= now + 1.0 && t > now - 86400.0, "start {} now {}", t, now);
             }
-            None => assert!(
-                !cfg!(any(windows, target_os = "linux")),
-                "the OS start time must be available here"
-            ),
+            None => {
+                if cfg!(any(windows, target_os = "linux")) {
+                    panic!("the OS start time must be available here");
+                }
+            }
         }
     }
 }

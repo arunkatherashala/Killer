@@ -132,7 +132,7 @@ impl LoopUnroller {
             code.push_str(&format!("let remainder = ({}) % {};\n", upper_bound, factor));
             code.push_str("for i in 0..remainder {\n");
             code.push_str(&format!("    let {} = {} - remainder + i;\n", loop_var, upper_bound));
-            code.push_str(&body.replace(loop_var, loop_var));
+            code.push_str(body);
             code.push_str("}\n");
 
             code

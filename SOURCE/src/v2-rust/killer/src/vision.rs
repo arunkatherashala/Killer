@@ -357,7 +357,7 @@ fn offline_vision(bytes: &[u8], path: &str, question: &str) -> String {
     format!(
         "+-- Vision (Offline Analysis) ───────────────────────────\n\
          |  File      : {}\n\
-         |  Format    : {}  |  {}x{}px  |  {}\n\
+         |  Format    : {}  |  {}x{}px  |  {} bytes\n\
          |  Q: {}\n\
          +─────────────────────────────────────────────────────────\n\n\
          This is a {fmt} image ({orientation}, {complexity}). \
@@ -378,7 +378,7 @@ fn offline_vision(bytes: &[u8], path: &str, question: &str) -> String {
         fmt,
         width,
         height,
-        format!("{} bytes", bytes.len()),
+        bytes.len(),
         question,
         fmt = fmt,
         orientation = orientation,

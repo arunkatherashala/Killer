@@ -166,7 +166,7 @@ pub const PBKDF2_MIN_LEGACY_ITERATIONS: u32 = 1_000;
 pub const PBKDF2_LEGACY_ITERATIONS: u32 = 100_000;
 
 impl PasswordHash {
-    pub fn to_string(&self) -> String {
+    fn render_string(&self) -> String {
         match self.version {
             1 => format!(
                 "${}${}${}${}",
@@ -222,6 +222,12 @@ impl PasswordHash {
     /// True when this hash is older than what new hashes use and should be rewritten after a successful check.
     pub fn needs_rehash(&self) -> bool {
         self.version < 2 || self.iterations < PBKDF2_ITERATIONS
+    }
+}
+
+impl std::fmt::Display for PasswordHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.render_string())
     }
 }
 
@@ -776,7 +782,7 @@ mod tests {
 
     #[test]
     fn new_hashes_use_at_least_600k_rounds_and_report_the_time() {
-        assert!(PBKDF2_ITERATIONS >= 600_000);
+        const { assert!(PBKDF2_ITERATIONS >= 600_000) };
         let hasher = PasswordHasher::new(KeyDerivationFunction::PBKDF2);
         let t = std::time::Instant::now();
         let h = hasher.hash_password("timing").unwrap();

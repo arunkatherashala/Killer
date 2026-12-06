@@ -343,9 +343,9 @@ pub fn silent_decrement(source: &str) -> Option<usize> {
                     if c == b'"' || c == 39 || c == b'`' {
                         quote = Some(c);
                         run = None;
-                    } else if c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()) {
-                        break;
-                    } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+                    } else if (c == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()))
+                        || (c == b'/' && b.get(i + 1) == Some(&b'/'))
+                    {
                         break;
                     } else if c == b'-' && b.get(i + 1) == Some(&b'-') {
                         let glued =

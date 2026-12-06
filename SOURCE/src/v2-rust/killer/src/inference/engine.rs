@@ -1001,7 +1001,7 @@ impl KillerInference {
 
     /// Forward pass returning last-layer hidden state (before lm_head).
     /// Used by `embed_text()` to extract semantic representations.
-    fn forward_hidden(&self, token: u32, pos: usize, kv: &mut Vec<KVLayer>) -> Result<Vec<f32>, String> {
+    fn forward_hidden(&self, token: u32, pos: usize, kv: &mut [KVLayer]) -> Result<Vec<f32>, String> {
         let mut x = self.embed(token);
         for layer in 0..self.config.n_layers {
             x = self.layer(&x, pos, layer, kv)?;
@@ -1012,7 +1012,7 @@ impl KillerInference {
 
     // -- Transformer forward pass ----------------------------------------------
 
-    fn forward(&self, token: u32, pos: usize, kv: &mut Vec<KVLayer>) -> Result<Vec<f32>, String> {
+    fn forward(&self, token: u32, pos: usize, kv: &mut [KVLayer]) -> Result<Vec<f32>, String> {
         // 1. Embedding lookup
         let mut x = self.embed(token);
 
@@ -1066,7 +1066,7 @@ impl KillerInference {
 
     // -- Single transformer layer ----------------------------------------------
 
-    fn layer(&self, x: &[f32], pos: usize, layer: usize, kv: &mut Vec<KVLayer>) -> Result<Vec<f32>, String> {
+    fn layer(&self, x: &[f32], pos: usize, layer: usize, kv: &mut [KVLayer]) -> Result<Vec<f32>, String> {
         // Attention sublayer
         let attn_norm_w = self.weights.get(&format!("blk.{}.attn_norm.weight", layer));
         let x_normed = rms_norm(x, attn_norm_w.map(|v| v.as_slice()), self.config.norm_eps);
@@ -1103,7 +1103,7 @@ impl KillerInference {
 
     // -- Self-attention with RoPE + GQA + KV cache + optional QKV bias ---------
 
-    fn attention(&self, x: &[f32], pos: usize, layer: usize, kv: &mut Vec<KVLayer>) -> Result<Vec<f32>, String> {
+    fn attention(&self, x: &[f32], pos: usize, layer: usize, kv: &mut [KVLayer]) -> Result<Vec<f32>, String> {
         let cfg = &self.config;
         let hd = cfg.head_dim;
         let q_dim = cfg.n_heads * hd;
@@ -1490,7 +1490,7 @@ mod tests {
                 ("ffn_up", vec![8, 16]),
                 ("ffn_down", vec![16, 8]),
             ] {
-                let suffix = if n.ends_with("norm") { "weight" } else { "weight" };
+                let suffix = "weight";
                 t.push((format!("blk.0.{}.{}", n, suffix), d));
             }
             t

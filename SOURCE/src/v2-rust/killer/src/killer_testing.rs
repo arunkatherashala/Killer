@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn assertion_approx_eq() {
-        assert!(assert_approx_eq(3.14159, 3.14160, 0.001).passed);
+        assert!(assert_approx_eq(1.23456, 1.23457, 0.001).passed);
         assert!(!assert_approx_eq(1.0, 2.0, 0.5).passed);
     }
 

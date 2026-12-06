@@ -4588,11 +4588,8 @@ fn detect_csv_type(vals: &[&str]) -> KType {
     }
     if all_bool {
         KType::Bool
-    } else if all_timestamp {
-        KType::Int
-    }
-    // timestamps → epoch seconds
-    else if all_int {
+    } else if all_timestamp || all_int {
+        // timestamps → epoch seconds
         KType::Int
     } else if all_float {
         KType::Float

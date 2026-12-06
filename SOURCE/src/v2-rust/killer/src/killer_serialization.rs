@@ -626,11 +626,11 @@ numbers = [1, 2, 3]
 
     #[test]
     fn msgpack_roundtrip_float() {
-        let val = SerValue::Float(3.14159);
+        let val = SerValue::Float(1.23456);
         let bytes = msgpack_encode(&val);
         let decoded = msgpack_decode(&bytes).unwrap();
         if let SerValue::Float(f) = decoded {
-            assert!((f - 3.14159).abs() < 1e-10);
+            assert!((f - 1.23456).abs() < 1e-10);
         } else {
             panic!("expected float");
         }

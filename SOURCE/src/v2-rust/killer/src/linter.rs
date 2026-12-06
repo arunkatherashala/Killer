@@ -802,7 +802,6 @@ mod tests {
 
         // Just verify linter runs without error
         let (_errors, _warnings, _infos) = linter.count_by_severity();
-        assert!(true); // Test passes if no panic
     }
 
     #[test]

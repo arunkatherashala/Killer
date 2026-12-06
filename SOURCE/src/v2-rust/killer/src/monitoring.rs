@@ -466,9 +466,11 @@ mod tests {
 
     #[test]
     fn test_resource_metrics_display() {
-        let mut res = ResourceMetrics::default();
-        res.memory_bytes = 1024 * 1024;
-        res.peak_memory_bytes = 2 * 1024 * 1024;
+        let res = ResourceMetrics {
+            memory_bytes: 1024 * 1024,
+            peak_memory_bytes: 2 * 1024 * 1024,
+            ..Default::default()
+        };
 
         assert_eq!(res.memory_display(), "1.00 MB");
         assert_eq!(res.peak_memory_display(), "2.00 MB");

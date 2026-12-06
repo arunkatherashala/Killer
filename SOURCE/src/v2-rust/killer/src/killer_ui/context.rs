@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(ContextValue::Str("hi".into()).as_str(), Some("hi"));
         assert_eq!(ContextValue::Int(42).as_int(), Some(42));
         assert_eq!(ContextValue::Bool(true).as_bool(), Some(true));
-        assert_eq!(ContextValue::Float(3.14).as_float(), Some(3.14));
+        assert_eq!(ContextValue::Float(1.25).as_float(), Some(1.25));
         assert_eq!(ContextValue::Null.as_str(), None);
     }
 }

@@ -718,9 +718,8 @@ impl GhostHost for WorldHost {
                 let addr2 = Self::pop(capsule)? as usize;
                 let len1 = Self::pop(capsule)? as usize;
                 let addr1 = Self::pop(capsule)? as usize;
-                if len1 != len2 {
-                    Self::push(capsule, 0)?;
-                } else if addr1.saturating_add(len1) > capsule.ram.len()
+                if len1 != len2
+                    || addr1.saturating_add(len1) > capsule.ram.len()
                     || addr2.saturating_add(len2) > capsule.ram.len()
                 {
                     Self::push(capsule, 0)?;
@@ -1171,22 +1170,24 @@ mod tests {
 
     #[test]
     fn sys_format_int_roundtrip() {
-        let mut c = Capsule::default();
-        c.code = vec![
-            OP_PUSH,
-            0,
-            2,
-            0,
-            0, // dest_addr = 512
-            OP_PUSH,
-            42,
-            0,
-            0,
-            0, // value = 42
-            OP_SYSCALL,
-            SYS_FORMAT_INT,
-            OP_HALT,
-        ];
+        let mut c = Capsule {
+            code: vec![
+                OP_PUSH,
+                0,
+                2,
+                0,
+                0, // dest_addr = 512
+                OP_PUSH,
+                42,
+                0,
+                0,
+                0, // value = 42
+                OP_SYSCALL,
+                SYS_FORMAT_INT,
+                OP_HALT,
+            ],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1299,27 +1300,29 @@ mod tests {
 
     #[test]
     fn sys_mem_fill() {
-        let mut c = Capsule::default();
-        c.code = vec![
-            OP_PUSH,
-            0x41,
-            0,
-            0,
-            0, // value = 65 ('A')
-            OP_PUSH,
-            5,
-            0,
-            0,
-            0, // length = 5
-            OP_PUSH,
-            0,
-            1,
-            0,
-            0, // addr = 256
-            OP_SYSCALL,
-            SYS_MEM_FILL,
-            OP_HALT,
-        ];
+        let mut c = Capsule {
+            code: vec![
+                OP_PUSH,
+                0x41,
+                0,
+                0,
+                0, // value = 65 ('A')
+                OP_PUSH,
+                5,
+                0,
+                0,
+                0, // length = 5
+                OP_PUSH,
+                0,
+                1,
+                0,
+                0, // addr = 256
+                OP_SYSCALL,
+                SYS_MEM_FILL,
+                OP_HALT,
+            ],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1529,8 +1532,10 @@ mod tests {
 
     #[test]
     fn sys_time_now() {
-        let mut c = Capsule::default();
-        c.code = vec![OP_SYSCALL, SYS_TIME_NOW, OP_HALT];
+        let mut c = Capsule {
+            code: vec![OP_SYSCALL, SYS_TIME_NOW, OP_HALT],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(50)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1544,8 +1549,10 @@ mod tests {
 
     #[test]
     fn sys_time_ms() {
-        let mut c = Capsule::default();
-        c.code = vec![OP_SYSCALL, SYS_TIME_MS, OP_HALT];
+        let mut c = Capsule {
+            code: vec![OP_SYSCALL, SYS_TIME_MS, OP_HALT],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(50)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1555,8 +1562,10 @@ mod tests {
 
     #[test]
     fn sys_platform() {
-        let mut c = Capsule::default();
-        c.code = vec![OP_SYSCALL, SYS_PLATFORM, OP_HALT];
+        let mut c = Capsule {
+            code: vec![OP_SYSCALL, SYS_PLATFORM, OP_HALT],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(50)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1569,35 +1578,37 @@ mod tests {
 
     #[test]
     fn page_alloc_write_read_roundtrip() {
-        let mut c = Capsule::default();
-        c.code = vec![
-            OP_SYSCALL,
-            SYS_PAGE_ALLOC, // → page_id (0)
-            OP_DUP,
-            OP_DUP,
-            // PAGE_WRITE: pop page_id, pop offset, pop value
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // offset = 0
-            OP_PUSH,
-            99,
-            0,
-            0,
-            0, // value = 99
-            OP_SYSCALL,
-            SYS_PAGE_WRITE,
-            // PAGE_READ: pop page_id, pop offset
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // offset = 0
-            OP_SYSCALL,
-            SYS_PAGE_READ,
-            OP_HALT,
-        ];
+        let mut c = Capsule {
+            code: vec![
+                OP_SYSCALL,
+                SYS_PAGE_ALLOC, // → page_id (0)
+                OP_DUP,
+                OP_DUP,
+                // PAGE_WRITE: pop page_id, pop offset, pop value
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // offset = 0
+                OP_PUSH,
+                99,
+                0,
+                0,
+                0, // value = 99
+                OP_SYSCALL,
+                SYS_PAGE_WRITE,
+                // PAGE_READ: pop page_id, pop offset
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // offset = 0
+                OP_SYSCALL,
+                SYS_PAGE_READ,
+                OP_HALT,
+            ],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(200)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1607,16 +1618,18 @@ mod tests {
 
     #[test]
     fn page_alloc_and_free() {
-        let mut c = Capsule::default();
-        c.code = vec![
-            OP_SYSCALL,
-            SYS_PAGE_ALLOC, // → page_id 0
-            OP_SYSCALL,
-            SYS_PAGE_FREE, // free page 0
-            OP_SYSCALL,
-            SYS_PAGE_ALLOC, // → should reuse slot 0
-            OP_HALT,
-        ];
+        let mut c = Capsule {
+            code: vec![
+                OP_SYSCALL,
+                SYS_PAGE_ALLOC, // → page_id 0
+                OP_SYSCALL,
+                SYS_PAGE_FREE, // free page 0
+                OP_SYSCALL,
+                SYS_PAGE_ALLOC, // → should reuse slot 0
+                OP_HALT,
+            ],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(200)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1625,74 +1638,76 @@ mod tests {
 
     #[test]
     fn page_copy() {
-        let mut c = Capsule::default();
-        c.code = vec![
-            // Alloc page 0 and page 1
-            OP_SYSCALL,
-            SYS_PAGE_ALLOC, // → 0
-            OP_SYSCALL,
-            SYS_PAGE_ALLOC, // → 1
-            // Write 42 to page 0 offset 0
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // page_id = 0
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // offset = 0
-            OP_PUSH,
-            42,
-            0,
-            0,
-            0, // value = 42
-            OP_SYSCALL,
-            SYS_PAGE_WRITE,
-            // Copy 4 bytes from page 0 off 0 to page 1 off 0
-            OP_PUSH,
-            4,
-            0,
-            0,
-            0, // len
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // dst_off
-            OP_PUSH,
-            1,
-            0,
-            0,
-            0, // dst_page
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // src_off
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // src_page
-            OP_SYSCALL,
-            SYS_PAGE_COPY,
-            // Read from page 1 offset 0
-            OP_PUSH,
-            1,
-            0,
-            0,
-            0, // page_id = 1
-            OP_PUSH,
-            0,
-            0,
-            0,
-            0, // offset = 0
-            OP_SYSCALL,
-            SYS_PAGE_READ,
-            OP_HALT,
-        ];
+        let mut c = Capsule {
+            code: vec![
+                // Alloc page 0 and page 1
+                OP_SYSCALL,
+                SYS_PAGE_ALLOC, // → 0
+                OP_SYSCALL,
+                SYS_PAGE_ALLOC, // → 1
+                // Write 42 to page 0 offset 0
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // page_id = 0
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // offset = 0
+                OP_PUSH,
+                42,
+                0,
+                0,
+                0, // value = 42
+                OP_SYSCALL,
+                SYS_PAGE_WRITE,
+                // Copy 4 bytes from page 0 off 0 to page 1 off 0
+                OP_PUSH,
+                4,
+                0,
+                0,
+                0, // len
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // dst_off
+                OP_PUSH,
+                1,
+                0,
+                0,
+                0, // dst_page
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // src_off
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // src_page
+                OP_SYSCALL,
+                SYS_PAGE_COPY,
+                // Read from page 1 offset 0
+                OP_PUSH,
+                1,
+                0,
+                0,
+                0, // page_id = 1
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // offset = 0
+                OP_SYSCALL,
+                SYS_PAGE_READ,
+                OP_HALT,
+            ],
+            ..Default::default()
+        };
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(300)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1847,12 +1862,14 @@ mod tests {
     fn sys_argv_access() {
         let mut h = make_world_host();
         h.argv = vec!["ghost_vm".into(), "world".into(), "test.ghst".into()];
-        let mut c = Capsule::default();
-        c.code = vec![
-            OP_PUSH, 0, 2, 0, 0, // dest_addr = 512
-            OP_PUSH, 1, 0, 0, 0, // index = 1
-            OP_SYSCALL, SYS_ARGV, OP_HALT,
-        ];
+        let mut c = Capsule {
+            code: vec![
+                OP_PUSH, 0, 2, 0, 0, // dest_addr = 512
+                OP_PUSH, 1, 0, 0, 0, // index = 1
+                OP_SYSCALL, SYS_ARGV, OP_HALT,
+            ],
+            ..Default::default()
+        };
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
         assert_eq!(c.stack, vec![5]); // "world" = 5
@@ -1863,11 +1880,13 @@ mod tests {
     fn sys_argv_out_of_range() {
         let mut h = make_world_host();
         h.argv = vec!["test".into()];
-        let mut c = Capsule::default();
-        c.code = vec![
-            OP_PUSH, 0, 0, 0, 0, OP_PUSH, 99, 0, 0, 0, // index 99 → out of range
-            OP_SYSCALL, SYS_ARGV, OP_HALT,
-        ];
+        let mut c = Capsule {
+            code: vec![
+                OP_PUSH, 0, 0, 0, 0, OP_PUSH, 99, 0, 0, 0, // index 99 → out of range
+                OP_SYSCALL, SYS_ARGV, OP_HALT,
+            ],
+            ..Default::default()
+        };
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
         assert_eq!(c.stack, vec![-1]);

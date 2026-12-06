@@ -382,8 +382,8 @@ mod tests {
 
     #[test]
     fn number_format() {
-        let r = pipe_number(&PipeValue::Float(3.14159), &[PipeValue::Int(2)]);
-        assert_eq!(r, PipeValue::Str("3.14".into()));
+        let r = pipe_number(&PipeValue::Float(1.23456), &[PipeValue::Int(2)]);
+        assert_eq!(r, PipeValue::Str("1.23".into()));
     }
 
     #[test]

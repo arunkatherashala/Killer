@@ -1573,7 +1573,7 @@ impl SGD {
         }
     }
 
-    pub fn step(&mut self, params: &mut Vec<f64>, grads: &[f64]) {
+    pub fn step(&mut self, params: &mut [f64], grads: &[f64]) {
         if self.velocity.len() != params.len() {
             self.velocity = vec![0.0; params.len()];
         }
@@ -1606,7 +1606,7 @@ impl Adam {
         }
     }
 
-    pub fn step(&mut self, params: &mut Vec<f64>, grads: &[f64]) {
+    pub fn step(&mut self, params: &mut [f64], grads: &[f64]) {
         if self.m.len() != params.len() {
             self.m = vec![0.0; params.len()];
             self.v = vec![0.0; params.len()];
@@ -3011,6 +3011,9 @@ impl ReplayBuffer {
     pub fn len(&self) -> usize {
         self.buffer.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.buffer.is_empty()
+    }
 
     /// Sample a mini-batch deterministically (for reproducibility, no rand needed).
     pub fn sample(&self, batch_size: usize, seed: usize) -> Vec<&Transition> {
@@ -3067,7 +3070,7 @@ impl DQN {
         }
     }
 
-    fn forward_net(net: &mut Vec<DenseLayer>, state: &[f64]) -> Vec<f64> {
+    fn forward_net(net: &mut [DenseLayer], state: &[f64]) -> Vec<f64> {
         let mut out = state.to_vec();
         for layer in net.iter_mut() {
             out = layer.forward(&out);
@@ -3162,7 +3165,7 @@ impl Autoencoder {
         }
     }
 
-    fn run_layers(layers: &mut Vec<DenseLayer>, x: &[f64]) -> Vec<f64> {
+    fn run_layers(layers: &mut [DenseLayer], x: &[f64]) -> Vec<f64> {
         let mut out = x.to_vec();
         for layer in layers.iter_mut() {
             out = layer.forward(&out);
@@ -3574,6 +3577,9 @@ impl AgentMemory {
 
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 

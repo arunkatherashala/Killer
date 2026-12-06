@@ -592,7 +592,7 @@ fn decode_column_block(
     col: &KoreColumn,
     algo: &KoreAlgo,
     count: usize,
-    dict_rev: &Vec<String>,
+    dict_rev: &[String],
 ) -> Vec<KoreValue> {
     // Decrypt first
     let decrypted;

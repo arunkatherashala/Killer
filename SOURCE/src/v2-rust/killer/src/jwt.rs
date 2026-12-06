@@ -740,7 +740,7 @@ mod tests {
             "Zlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2",
             "PAcDTW9gb54h4FRWyuXpoQ"
         );
-        const A2_E: &str = concat!("AQAB");
+        const A2_E: &str = "AQAB";
         const A2_D: &str = concat!(
             "Eq5xpGnNCivDflJsRQBXHx1hdR1k6Ulwe2JZD50LpXyWPEAeP88vLNO97IjlA7_GQ5sLKMgvfTeXZx9S",
             "E-7YwVol2NXOoAJe46sui395IW_GO-pWJ1O0BkTGoVEn2bKVRUCgu-GjBVaYLU6f3l9kJfFNS3E0QbVd",

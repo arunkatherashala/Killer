@@ -85,11 +85,9 @@ impl ObjectManager {
                     }
 
                     // Check parent class
-                    if let Some((parent, _)) = program.classes.get(&current_class) {
-                        if let Some(parent_name) = parent {
-                            current_class = parent_name.clone();
-                            continue;
-                        }
+                    if let Some((Some(parent_name), _)) = program.classes.get(&current_class) {
+                        current_class = parent_name.clone();
+                        continue;
                     }
 
                     // No parent or method not found

@@ -807,14 +807,7 @@ pub fn builtin_bench_run(args: &[Value]) -> Result<Value, VmError> {
         0
     };
     Ok(Value::Str(
-        format!(
-            "{}: {}ms ({} iterations, ~{} ops/sec)",
-            label,
-            format!("{:.2}", ms),
-            iterations,
-            rate
-        )
-        .into(),
+        format!("{}: {:.2}ms ({} iterations, ~{} ops/sec)", label, ms, iterations, rate).into(),
     ))
 }
 
@@ -947,7 +940,7 @@ pub struct ParsedDoc {
 }
 
 impl ParsedDoc {
-    pub fn to_string(&self) -> String {
+    fn render_string(&self) -> String {
         let mut out = String::new();
         if !self.summary.is_empty() {
             out.push_str(&self.summary);
@@ -974,6 +967,12 @@ impl ParsedDoc {
             }
         }
         out
+    }
+}
+
+impl std::fmt::Display for ParsedDoc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.render_string())
     }
 }
 
@@ -1057,7 +1056,7 @@ pub fn builtin_doc_parse(args: &[Value]) -> Result<Value, VmError> {
                     let start = if trimmed.starts_with("akfn") { 5 } else { 4 };
                     trimmed[start..].split('(').next().unwrap_or("").trim()
                 };
-                results.push(format!("{}:\n{}", name, doc.to_string()));
+                results.push(format!("{}:\n{}", name, doc));
             }
             comment_block.clear();
         }

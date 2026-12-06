@@ -173,11 +173,9 @@ impl BatchExecutor {
 
         let elapsed = start.elapsed();
         let execution_time_ms = elapsed.as_millis() as u64;
-        let throughput = if execution_time_ms > 0 {
-            (batch.operations.len() as u64 * 1000) / execution_time_ms
-        } else {
-            0
-        };
+        let throughput = (batch.operations.len() as u64 * 1000)
+            .checked_div(execution_time_ms)
+            .unwrap_or(0);
 
         self.execution_count += 1;
         self.total_execution_time_ms += execution_time_ms;
@@ -315,11 +313,7 @@ impl ResultAggregator {
         }
 
         let total_time: u64 = self.results.iter().map(|r| r.execution_time_ms).sum();
-        if total_time > 0 {
-            (self.total_operations * 1000) / total_time
-        } else {
-            0
-        }
+        (self.total_operations * 1000).checked_div(total_time).unwrap_or(0)
     }
 
     pub fn success_rate(&self) -> f64 {
