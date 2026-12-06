@@ -226,7 +226,7 @@ impl FromIterator<Value> for SharedArray {
     }
 }
 
-impl<'a> IntoIterator for &'a SharedArray {
+impl IntoIterator for &SharedArray {
     type Item = Value;
     type IntoIter = std::vec::IntoIter<Value>;
     fn into_iter(self) -> Self::IntoIter {

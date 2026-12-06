@@ -110,7 +110,7 @@ pub fn unpack_novt_trits(blob: &[u8]) -> Result<Vec<i8>, NovaTritCodecError> {
     let trit_count = u64::from_le_bytes(blob[5..13].try_into().map_err(|_| NovaTritCodecError::Truncated)?) as usize;
     let payload = &blob[HEADER_LEN..];
     let need_bits = trit_count.saturating_mul(2);
-    let need_bytes = (need_bits + 7) / 8;
+    let need_bytes = need_bits.div_ceil(8);
     if payload.len() < need_bytes {
         return Err(NovaTritCodecError::Truncated);
     }

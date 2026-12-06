@@ -350,7 +350,7 @@ mod tests {
         let linearity = orchestrator.scaling_linearity();
         // Should be less than 1.0 if scaling is better than linear
         // Clamped to (0.5, 2.0)
-        assert!(linearity >= 0.5 && linearity <= 2.0);
+        assert!((0.5..=2.0).contains(&linearity));
     }
 
     #[test]

@@ -1611,13 +1611,11 @@ pub fn search_google_html(name: &str) -> Result<String, String> {
                 && !text.contains("Sign in")
                 && !text.contains("captcha")
                 && !text.contains("JavaScript")
-            {
-                if !snippets
+                && !snippets
                     .iter()
                     .any(|s: &String| s.contains(&text[..text.len().min(30)]))
-                {
-                    snippets.push(text);
-                }
+            {
+                snippets.push(text);
             }
             pos = cs + ct + 1;
         }
@@ -2072,9 +2070,7 @@ pub fn search_wikipedia(query: &str) -> Result<String, String> {
     let wiki_title = if let Some(url_pos) = search_body.find(wiki_prefix) {
         let after_prefix = &search_body[url_pos + wiki_prefix.len()..];
         // Extract until closing quote or comma
-        let end = after_prefix
-            .find(|c| c == '"' || c == ',')
-            .unwrap_or(after_prefix.len());
+        let end = after_prefix.find(['"', ',']).unwrap_or(after_prefix.len());
         after_prefix[..end].to_string()
     } else {
         // Fallback: manually capitalize first letter and replace spaces with underscores

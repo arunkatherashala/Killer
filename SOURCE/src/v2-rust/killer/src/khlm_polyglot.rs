@@ -241,7 +241,7 @@ impl KhLmPolyglotConfig {
         }
         if let Ok(mt) = std::env::var("KILLER_KHLM_LLM_MAX_TOKENS") {
             if let Ok(n) = mt.trim().parse::<usize>() {
-                if n >= 64 && n <= 32000 {
+                if (64..=32000).contains(&n) {
                     c.max_tokens = n;
                 }
             }
@@ -357,7 +357,7 @@ fn cag_lookup(query: &str, lang: &str) -> Option<String> {
         }
         if q_lower.contains(entry.keyword) {
             let score: u8 = if entry.lang == lang_lower { 10 } else { 5 };
-            if best.map_or(true, |(_, s)| score > s) {
+            if best.is_none_or(|(_, s)| score > s) {
                 best = Some((entry.answer, score));
             }
         }
@@ -659,40 +659,38 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
     };
 
     let mut code = String::new();
-    code += &format!("# ══════════════════════════════════════════════\n");
+    code += "# ══════════════════════════════════════════════\n";
     code += &format!(
         "# Program: {} — {} loops{}\n",
         cap_name,
         loop_count,
         if with_agents { " + agents" } else { "" }
     );
-    code += &format!("# ══════════════════════════════════════════════\n\n");
+    code += "# ══════════════════════════════════════════════\n\n";
 
     if with_agents {
-        code += &format!("# Agent definition\n");
-        code += &format!("kfn create_agent(id, role) {{\n");
-        code += &format!("  agent = {{}}\n");
-        code += &format!("  agent[\"id\"] = id\n");
-        code += &format!("  agent[\"role\"] = role\n");
-        code += &format!("  agent[\"status\"] = \"idle\"\n");
-        code += &format!("  agent[\"tasks_done\"] = 0\n");
-        code += &format!("  return agent\n");
-        code += &format!("}}\n\n");
+        code += "# Agent definition\n";
+        code += "kfn create_agent(id, role) {\n";
+        code += "  agent = {}\n";
+        code += "  agent[\"id\"] = id\n";
+        code += "  agent[\"role\"] = role\n";
+        code += "  agent[\"status\"] = \"idle\"\n";
+        code += "  agent[\"tasks_done\"] = 0\n";
+        code += "  return agent\n";
+        code += "}\n\n";
 
-        code += &format!("kfn agent_work(agent, task_id) {{\n");
-        code += &format!("  agent[\"status\"] = \"working\"\n");
-        code += &format!(
-            "  print(K\"  [Agent {{agent[\\\"id\\\"]}}] ({{agent[\\\"role\\\"]}}) → processing task #{{task_id}}\")\n"
-        );
-        code += &format!("  agent[\"tasks_done\"] = agent[\"tasks_done\"] + 1\n");
-        code += &format!("  agent[\"status\"] = \"done\"\n");
-        code += &format!("  return agent\n");
-        code += &format!("}}\n\n");
+        code += "kfn agent_work(agent, task_id) {\n";
+        code += "  agent[\"status\"] = \"working\"\n";
+        code += "  print(K\"  [Agent {agent[\\\"id\\\"]}] ({agent[\\\"role\\\"]}) → processing task #{task_id}\")\n";
+        code += "  agent[\"tasks_done\"] = agent[\"tasks_done\"] + 1\n";
+        code += "  agent[\"status\"] = \"done\"\n";
+        code += "  return agent\n";
+        code += "}\n\n";
 
         let roles = ["researcher", "analyzer", "builder", "validator", "optimizer"];
         let agent_count = 5.min(loop_count);
         code += &format!("# Create {} agents\n", agent_count);
-        code += &format!("agents = []\n");
+        code += "agents = []\n";
         let mut idx = 0;
         while idx < agent_count {
             code += &format!(
@@ -703,43 +701,41 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
             );
             idx += 1;
         }
-        code += &format!("\n");
+        code += "\n";
 
         code += &format!("# Run {} loops — distribute tasks across agents\n", loop_count);
         code += &format!(
             "print(K\"\\n🚀 Starting {{{}}} — {{{}}} loops with {{len(agents)}} agents\\n\")\n",
             cap_name, loop_count
         );
-        code += &format!("i = 0\n");
+        code += "i = 0\n";
         code += &format!("while i < {} {{\n", loop_count);
-        code += &format!("  agent_idx = i % len(agents)\n");
-        code += &format!("  current = agents[agent_idx]\n");
-        code += &format!("  current = agent_work(current, i + 1)\n");
-        code += &format!("  agents[agent_idx] = current\n");
-        code += &format!("  i = i + 1\n");
-        code += &format!("}}\n\n");
+        code += "  agent_idx = i % len(agents)\n";
+        code += "  current = agents[agent_idx]\n";
+        code += "  current = agent_work(current, i + 1)\n";
+        code += "  agents[agent_idx] = current\n";
+        code += "  i = i + 1\n";
+        code += "}\n\n";
 
-        code += &format!("# Results summary\n");
+        code += "# Results summary\n";
         code += &format!("print(K\"\\n══════ {} Complete ══════\")\n", cap_name);
-        code += &format!("j = 0\n");
-        code += &format!("while j < len(agents) {{\n");
-        code += &format!("  a = agents[j]\n");
-        code += &format!(
-            "  print(K\"  Agent {{a[\\\"id\\\"]}} ({{a[\\\"role\\\"]}}) completed {{a[\\\"tasks_done\\\"]}} tasks\")\n"
-        );
-        code += &format!("  j = j + 1\n");
-        code += &format!("}}\n");
+        code += "j = 0\n";
+        code += "while j < len(agents) {\n";
+        code += "  a = agents[j]\n";
+        code += "  print(K\"  Agent {a[\\\"id\\\"]} ({a[\\\"role\\\"]}) completed {a[\\\"tasks_done\\\"]} tasks\")\n";
+        code += "  j = j + 1\n";
+        code += "}\n";
         code += &format!("print(K\"Total loops executed: {}\")\n", loop_count);
     } else {
         code += &format!("print(K\"🚀 Starting {} — {} loops\")\n\n", cap_name, loop_count);
-        code += &format!("results = []\n");
-        code += &format!("i = 1\n");
+        code += "results = []\n";
+        code += "i = 1\n";
         code += &format!("while i <= {} {{\n", loop_count);
-        code += &format!("  result = i * i\n");
-        code += &format!("  results = results + [result]\n");
+        code += "  result = i * i\n";
+        code += "  results = results + [result]\n";
         code += &format!("  print(K\"Loop {{i}}/{}: result = {{result}}\")\n", loop_count);
-        code += &format!("  i = i + 1\n");
-        code += &format!("}}\n\n");
+        code += "  i = i + 1\n";
+        code += "}\n\n";
         code += &format!(
             "print(K\"\\n✅ {} done — {{len(results)}} results collected\")\n",
             cap_name
@@ -3370,15 +3366,14 @@ pub fn khlm_ai_lab(question: &str) -> String {
         || q.starts_with("write ")
         || q.starts_with("implement ");
     if is_code_req {
-        return format!(
-            "I'd love to help you write code! 💻\n\n\
+        return "I'd love to help you write code! 💻\n\n\
              For the best code generation experience, **switch to Code mode** (📝 in the sidebar).\n\n\
              But I can also help right here — just tell me specifically what you need:\n\
              - *\"Write a sorting algorithm in Python\"*\n\
              - *\"Create a REST API in Rust\"*\n\
              - *\"Build a linked list in Killer\"*\n\n\
              **What would you like me to code?**"
-        );
+            .to_string();
     }
 
     // Image/video/audio generation requests → tell user to switch mode or be specific
@@ -3391,15 +3386,14 @@ pub fn khlm_ai_lab(question: &str) -> String {
         || q.contains("generate music")
         || q.contains("draw ");
     if is_gen_req {
-        return format!(
-            "I can generate that for you! 🎨\n\n\
+        return "I can generate that for you! 🎨\n\n\
              For media generation, try **Ask mode** or **Imagine mode** — they have the full generation pipeline.\n\n\
              Just say exactly what you want:\n\
              - *\"Generate image of a sunset over mountains\"*\n\
              - *\"Create video of ocean waves\"*\n\
              - *\"Generate music ambient beat\"*\n\n\
              **Switch to Ask mode and tell me what to generate!**"
-        );
+            .to_string();
     }
 
     // Vague "help me with AI" requests → guide them interactively
@@ -3410,8 +3404,7 @@ pub fn khlm_ai_lab(question: &str) -> String {
         || q.contains("ai help")
         || (q.contains("help") && q.split_whitespace().count() <= 8);
     if is_vague_help {
-        return format!(
-            "Of course I can help! 🤝 What kind of AI work are you interested in?\n\n\
+        return "Of course I can help! 🤝 What kind of AI work are you interested in?\n\n\
              Here's what the **AI Lab** specializes in — pick one and I'll dive deep:\n\n\
              🧮 **Math & Statistics** — *\"show me gradient descent\"*\n\
              📊 **Machine Learning** — *\"explain decision trees\"*\n\
@@ -3422,7 +3415,7 @@ pub fn khlm_ai_lab(question: &str) -> String {
              🎨 **Generative AI** — *\"explain diffusion models\"*\n\
              👥 **AI Agents** — *\"build a research agent\"*\n\n\
              Or just ask me any AI question in plain English — I'll figure out where to route it."
-        );
+            .to_string();
     }
 
     // General question — try expert ask (web + LLM) instead of static table
@@ -3447,8 +3440,7 @@ pub fn khlm_ai_lab(question: &str) -> String {
     }
 
     // Fallback: short or ambiguous — prompt user interactively (NOT static table)
-    format!(
-        "I'm here in **AI Lab** mode — ready to explore AI with you! 🔬\n\n\
+    "I'm here in **AI Lab** mode — ready to explore AI with you! 🔬\n\n\
          I didn't catch a specific AI topic in your message. Could you be more specific?\n\n\
          Try something like:\n\
          - *\"Explain neural networks\"*\n\
@@ -3457,7 +3449,7 @@ pub fn khlm_ai_lab(question: &str) -> String {
          - *\"Run a reinforcement learning demo\"*\n\n\
          Or if you need something outside AI research, try **Ask mode** for general questions \
          or **Code mode** for programming."
-    )
+        .to_string()
 }
 
 const KALA_AI_LAB_SYSTEM_PROMPT: &str = "\
@@ -3659,7 +3651,7 @@ $$PE_{{pos,2i}} = \\sin\\!\\Bigl(\\frac{{pos}}{{10000^{{2i/d}}}}\\Bigr) \\quad P
 }
 
 fn lab_genai() -> String {
-    format!("## 🎨 Kala AI Lab — Generative AI Engine\n\n\
+    "## 🎨 Kala AI Lab — Generative AI Engine\n\n\
 ### Models (pure Rust)\n\
 | Model | Class | Use Case |\n|---|---|---|\n\
 | Variational Autoencoder | `VAE::new(input, latent)` | Smooth latent space generation |\n\
@@ -3671,10 +3663,10 @@ fn lab_genai() -> String {
 - 🎥 **Video**: `generate video of space` → animated GIF, ~80ms\n\
 - 🎵 **Audio**: `generate music beat` → WAV, ~60ms\n\n\
 ### GAN Training\n\
-```killer\ngan = GAN::new(gen=Generator::new([100,256,512]),\n               disc=Discriminator::new([512,256,1]))\nfor epoch in 0..1000 {{ gan.train_step(real_data, noise) }}\n```\n\n\
+```killer\ngan = GAN::new(gen=Generator::new([100,256,512]),\n               disc=Discriminator::new([512,256,1]))\nfor epoch in 0..1000 { gan.train_step(real_data, noise) }\n```\n\n\
 ### Diffusion (DDPM)\n\
 ```killer\nmodel = DiffusionModel::new(steps=1000, beta_start=0.0001, beta_end=0.02)\nnoisy = model.forward_process(x0, t)\nrecon = model.reverse_process(noisy, t)\n```\n\
-*Ask: \"explain VAE latent space\" · \"how does diffusion work\" · \"generate a space image\"*")
+*Ask: \"explain VAE latent space\" · \"how does diffusion work\" · \"generate a space image\"*".to_string()
 }
 
 fn lab_agents() -> String {
@@ -3689,7 +3681,7 @@ fn lab_agents() -> String {
         description: "search knowledge".into(),
     });
     agent.add_message("user", "hello");
-    format!("## \u{1f916} Kala AI Lab — AI Agents Engine\n\n\
+    "## \u{1f916} Kala AI Lab — AI Agents Engine\n\n\
 **Live agent initialized:**\nAgent **\"Kala\"** · tools: [calculator, search] · 1 message in context\n\n\
 ### Agent Components\n\
 | Component | Purpose |\n|---|---|\n\
@@ -3697,12 +3689,12 @@ fn lab_agents() -> String {
 | `register_tool(tool)` | Add callable tool |\n\
 | `AgentMemory` | Short+long-term with recall |\n\
 | `MemoryEntry` | Individual memory entry |\n\
-| `Tool {{ name, description }}` | Tool definition |\n\n\
+| `Tool { name, description }` | Tool definition |\n\n\
 ### ReAct Pattern\n\
-```killer\nagent = ReasoningAgent::new(\"Planner\", \"strategic AI\", 50)\nagent.register_tool(Tool {{ name: \"web_search\", description: \"search web\" }})\nagent.register_tool(Tool {{ name: \"calculator\", description: \"compute math\" }})\n```\n\
+```killer\nagent = ReasoningAgent::new(\"Planner\", \"strategic AI\", 50)\nagent.register_tool(Tool { name: \"web_search\", description: \"search web\" })\nagent.register_tool(Tool { name: \"calculator\", description: \"compute math\" })\n```\n\
 ### Memory Architecture\n\
 - Short-term: sliding window of messages\n- Long-term: importance-ranked with cosine-similarity recall\n- Working: active context during reasoning\n\n\
-*Ask: \"build a research agent\" · \"how do tool calls work\" · \"show multi-agent\"*")
+*Ask: \"build a research agent\" · \"how do tool calls work\" · \"show multi-agent\"*".to_string()
 }
 
 fn lab_multi_agent() -> String {
@@ -3734,7 +3726,7 @@ fn lab_multi_agent() -> String {
 }
 
 fn lab_agi() -> String {
-    format!("## 🧠 Kala AI Lab — AGI (curriculum & roadmap)\n\n\
+    "## 🧠 Kala AI Lab — AGI (curriculum & roadmap)\n\n\
 **AGI is not implemented** as a product capability here — this mode is for **definitions, gaps, and research context**.\n\n\
 ### What Killer actually ships today (narrow / specialist AI)\n\
 | Area | In runtime (honest scope) |\n|---|---|\n\
@@ -3747,11 +3739,11 @@ fn lab_agi() -> String {
 Causal reasoning · compositional generalization · continual learning · value alignment · robust world models.\n\n\
 > *\"An AGI that cannot be stopped is not intelligent — it's dangerous.\"*\n\
 > Killer keeps human oversight hooks; that does **not** mean AGI exists in this codebase.\n\n\
-*Ask: \"what's missing for AGI\" · \"causal reasoning\" · \"value alignment\"*")
+*Ask: \"what's missing for AGI\" · \"causal reasoning\" · \"value alignment\"*".to_string()
 }
 
 fn lab_asi() -> String {
-    format!("## ⚡ Kala AI Lab — ASI (curriculum only)\n\n\
+    "## ⚡ Kala AI Lab — ASI (curriculum only)\n\n\
 **ASI is not implemented** in Killer — this is **educational framing** about a hypothetical future class of systems.\n\n\
 ### ASI vs human vs AGI (conceptual)\n\
 | Dimension | Human | AGI (goal) | ASI (hypothetical) |\n|---|---|---|---|\n\
@@ -3763,11 +3755,11 @@ fn lab_asi() -> String {
 ### Alignment-related pieces in Killer (real, but limited)\n\
 - **Guardian** — checks content / policy; not a full alignment solution.\n\
 - Bounded autonomy by design.\n\n\
-*Ask: \"does consciousness need biology\" · \"value alignment\" · \"is ASI inevitable\"*")
+*Ask: \"does consciousness need biology\" · \"value alignment\" · \"is ASI inevitable\"*".to_string()
 }
 
 fn lab_aios() -> String {
-    format!("## 💻 Kala AI Lab — “AI OS” (concept vs what Killer is)\n\n\
+    "## 💻 Kala AI Lab — “AI OS” (concept vs what Killer is)\n\n\
 **Killer is not a general-purpose operating system.** It is a **language runtime + libraries + Kala UI** with AI features baked in. \
 The phrase “AI OS” here means **curriculum**: how people *imagine* an AI-first stack — not a shipped kernel replacing Windows/Linux/macOS.\n\n\
 ### Conceptual stack (how pieces fit — not a real OS monolith)\n\
@@ -3786,11 +3778,11 @@ The phrase “AI OS” here means **curriculum**: how people *imagine* an AI-fir
 | Killer + Kala | Traditional OS |\n|---|---|\n\
 | App / runtime you run **on** an OS | Manages hardware & processes |\n\
 | AI-assisted developer experience | General scheduling & drivers |\n\n\
-*Ask: \"what makes Killer AI-native\" · \"compare to Linux\" — we answer as **language+runtime**, not OS replacement.*")
+*Ask: \"what makes Killer AI-native\" · \"compare to Linux\" — we answer as **language+runtime**, not OS replacement.*".to_string()
 }
 
 fn lab_ai_systems() -> String {
-    format!("## ⚙️ Kala AI Lab — AI Systems Architecture\n\n\
+    "## ⚙️ Kala AI Lab — AI Systems Architecture\n\n\
 ### End-to-End ML Pipeline\n\
 ```\nData → [Ingest] → [Preprocess] → [Feature Eng]\n     → [Train] → [Evaluate] → [Deploy]\n     → [Monitor] → [Feedback] → [Retrain]\n```\n\n\
 ### Native Module per Stage\n\
@@ -3807,11 +3799,11 @@ fn lab_ai_systems() -> String {
 - `BiasDetector` — fairness metrics\n\
 - `DifferentialPrivacy` — ε-δ guarantees\n\
 - `ModelCard` — auto-generate model docs\n\n\
-*Ask: \"build full ML pipeline\" · \"explain model cards\" · \"differential privacy\"*")
+*Ask: \"build full ML pipeline\" · \"explain model cards\" · \"differential privacy\"*".to_string()
 }
 
 fn lab_programming() -> String {
-    format!("## 💻 Kala AI Lab — Programming Engine\n\n\
+    "## 💻 Kala AI Lab — Programming Engine\n\n\
 ### Code Generation\n\
 Say: `write python hello world` · `write html page` · `write rust fibonacci`\n\n\
 ### Built-in Algorithms\n\
@@ -3822,12 +3814,11 @@ Say: `write python hello world` · `write html page` · `write rust fibonacci`\n
 | MergeSort | O(n log n) | O(n) |\n\
 | BinarySearch | O(log n) | O(1) |\n\
 | Dijkstra | O((V+E) log V) | O(V) |\n\n\
-*Ask: \"write a binary tree\" · \"explain Big O\" · \"write a REST API\"*")
+*Ask: \"write a binary tree\" · \"explain Big O\" · \"write a REST API\"*".to_string()
 }
 
 fn lab_overview() -> String {
-    format!(
-        "## 🧪 Kala AI Lab — What is real vs curriculum\n\n\
+    "## 🧪 Kala AI Lab — What is real vs curriculum\n\n\
 ### A) Native Rust engines (runs in this binary)\n\
 | Topic | Try saying | What you get |\n|---|---|---|\n\
 | **Math** | `math gradient descent` | Live stats / gradients (see Math lab) |\n\
@@ -3848,7 +3839,7 @@ fn lab_overview() -> String {
 ### Media (when generation paths are enabled)\n\
 - Image / video / audio prompts may route to Nova / Ask / Imagine — timing depends on build and host.\n\n\
 *Pick a row from (A) for hands-on Rust demos, or (B) for honest conceptual depth.*"
-    )
+        .to_string()
 }
 
 // Unified 5-Tier Router
@@ -4292,10 +4283,7 @@ fn topic_is_code_or_implementation_request(topic: &str) -> bool {
 
 /// When the user says only "tell me a story" (no subject), the topic must not be pasted into templates verbatim.
 fn normalize_story_topic_for_prose(topic: &str) -> String {
-    let s = topic
-        .trim()
-        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?'))
-        .trim();
+    let s = topic.trim().trim_end_matches(['.', '!', '?']).trim();
     let low = s.to_lowercase();
     let meta_only = matches!(
         low.as_ref(),

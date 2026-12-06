@@ -406,7 +406,7 @@ impl Parser {
         self.t.get(self.p)
     }
     fn peek_kw(&self, word: &str) -> bool {
-        self.peek().map_or(false, |t| kw(t, word))
+        self.peek().is_some_and(|t| kw(t, word))
     }
     fn accept_kw(&mut self, word: &str) -> bool {
         if self.peek_kw(word) {
@@ -506,7 +506,7 @@ impl Parser {
             && self
                 .t
                 .get(self.p + 1)
-                .map_or(false, |t| kw(t, "like") || kw(t, "in") || kw(t, "between"));
+                .is_some_and(|t| kw(t, "like") || kw(t, "in") || kw(t, "between"));
         if neg {
             self.p += 1;
         }
@@ -1046,7 +1046,7 @@ fn resolve<'x>(cx: &'x Ctx<'x>, name: &str) -> Result<(&'x Ctx<'x>, usize), VmEr
     let mut cur = Some(cx);
     while let Some(x) = cur {
         let hits: Vec<usize> = (0..x.cols.len())
-            .filter(|&i| x.cols[i].eq_ignore_ascii_case(c) && q.map_or(true, |q| x.quals[i].eq_ignore_ascii_case(q)))
+            .filter(|&i| x.cols[i].eq_ignore_ascii_case(c) && q.is_none_or(|q| x.quals[i].eq_ignore_ascii_case(q)))
             .collect();
         match hits.len() {
             0 => cur = x.outer,
@@ -1255,7 +1255,7 @@ fn call_func(name: &str, a: &[Cell]) -> Result<Cell, VmError> {
             if a.len() < 2 || a.len() > 3 {
                 return err("sql: substr() takes 2 or 3 arguments");
             }
-            if a.iter().any(|c| *c == Cell::Null) {
+            if a.contains(&Cell::Null) {
                 return Ok(Cell::Null);
             }
             let s: Vec<char> = cell_text(&a[0]).chars().collect();
@@ -1548,9 +1548,9 @@ fn has_agg(e: &Expr) -> bool {
         Expr::In(a, l, _) => has_agg(a) || l.iter().any(has_agg),
         Expr::Func(_, l) => l.iter().any(has_agg),
         Expr::Case(o, arms, other) => {
-            o.as_deref().map_or(false, has_agg)
+            o.as_deref().is_some_and(has_agg)
                 || arms.iter().any(|(c, r)| has_agg(c) || has_agg(r))
-                || other.as_deref().map_or(false, has_agg)
+                || other.as_deref().is_some_and(has_agg)
         }
         _ => false,
     }
@@ -1953,7 +1953,7 @@ fn run_select(
             SelItem::Star(q) => {
                 let mut any = false;
                 for i in 0..rel.cols.len() {
-                    if q.as_ref().map_or(true, |q| rel.quals[i].eq_ignore_ascii_case(q)) {
+                    if q.as_ref().is_none_or(|q| rel.quals[i].eq_ignore_ascii_case(q)) {
                         any = true;
                         star_pos.push((names.len(), i));
                         names.push(rel.cols[i].clone());

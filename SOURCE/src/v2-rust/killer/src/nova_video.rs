@@ -123,7 +123,7 @@ fn make_palette(prompt: &str) -> Vec<[u8; 3]> {
         }
         for i in 0..16 {
             let v = (i * 14) as u8;
-            pal.push([v / 3, 0, v.min(255)]);
+            pal.push([v / 3, 0, v]);
         }
         for i in 0..16 {
             let v = (200 + i * 3).min(255) as u8;
@@ -338,7 +338,7 @@ pub fn generate_video_native(prompt: &str) -> String {
 
 fn base64_encode_bytes(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };

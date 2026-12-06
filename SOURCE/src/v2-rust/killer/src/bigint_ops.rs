@@ -171,7 +171,10 @@ pub fn mul(x: f64, y: f64) -> Value {
 #[inline]
 pub fn pow(base: f64, exp: f64) -> Value {
     let r = base.powf(exp);
-    if r.abs() >= EXACT_LIMIT && exp >= 0.0 && exp <= 4096.0 && base.abs() < OPERAND_LIMIT && whole_operands(base, exp)
+    if r.abs() >= EXACT_LIMIT
+        && (0.0..=4096.0).contains(&exp)
+        && base.abs() < OPERAND_LIMIT
+        && whole_operands(base, exp)
     {
         return exact(Op::Pow, base, exp, r);
     }

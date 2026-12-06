@@ -265,7 +265,7 @@ impl Dependency {
     /// Check if version satisfies constraint (see [`VersionReq`] for the syntax; an
     /// unparsable constraint matches nothing).
     pub fn satisfies(&self, version: &Version) -> bool {
-        VersionReq::parse(&self.version_constraint).map_or(false, |r| r.matches(version))
+        VersionReq::parse(&self.version_constraint).is_ok_and(|r| r.matches(version))
     }
 }
 
@@ -361,13 +361,10 @@ impl PackageRegistry {
 
         // Index keywords
         for keyword in &package.keywords {
-            self.index
-                .entry(keyword.clone())
-                .or_insert_with(Vec::new)
-                .push(name.clone());
+            self.index.entry(keyword.clone()).or_default().push(name.clone());
         }
 
-        self.packages.entry(name.clone()).or_insert_with(Vec::new).push(package);
+        self.packages.entry(name.clone()).or_default().push(package);
 
         Ok(())
     }
@@ -471,7 +468,7 @@ impl DependencyResolver {
         self.conflicts.clear();
 
         for dep in &package.dependencies {
-            self.resolve_dependency(&dep)?;
+            self.resolve_dependency(dep)?;
         }
 
         Ok(())

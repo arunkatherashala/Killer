@@ -447,7 +447,7 @@ impl fmt::Display for KillerError {
         // Context (source line)
         if let Some(ctx) = &self.context {
             writeln!(f, "  | {}", ctx)?;
-            writeln!(f, "  | {}{}", " ".repeat(self.column.saturating_sub(1)), "^")?;
+            writeln!(f, "  | {}^", " ".repeat(self.column.saturating_sub(1)))?;
         }
 
         // Suggestion

@@ -261,7 +261,7 @@ mod tests {
     fn test_lcg_range() {
         for seed in 0..100 {
             let r = lcg_f32(seed);
-            assert!(r >= 0.0 && r < 1.0, "lcg out of [0,1): {}", r);
+            assert!((0.0..1.0).contains(&r), "lcg out of [0,1): {}", r);
         }
     }
 
@@ -270,7 +270,7 @@ mod tests {
         let mut max = 0.0f32;
         for seed in 0..10_000 {
             let r = lcg_f32(seed);
-            assert!(r >= 0.0 && r < 1.0);
+            assert!((0.0..1.0).contains(&r));
             if r > max {
                 max = r;
             }

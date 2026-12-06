@@ -991,13 +991,13 @@ fn handle_req_inner(
             format!("Not Found: {} {}", req.method, req.path),
         )),
         Some(f) => {
-            match vm.call_value_nested_with_deadline(&f, vec![req_to_value(&req, &params)], program, lim.request_ms) {
+            match vm.call_value_nested_with_deadline(&f, vec![req_to_value(req, &params)], program, lim.request_ms) {
                 Ok(v) => match crate::http_sse::stream_reply(&v) {
                     Some(reply) => {
                         crate::http_sse::write_stream(stream, vm, program, &reply, lim.stream_limit);
                         None
                     }
-                    None => Some(value_to_resp(&v).unwrap_or_else(|e| internal_error(&req, &e, lim.debug))),
+                    None => Some(value_to_resp(&v).unwrap_or_else(|e| internal_error(req, &e, lim.debug))),
                 },
                 Err(VmError::SecurityError { ref message, .. }) if message.contains("time limit") => Some(text_resp(
                     503,
@@ -1007,7 +1007,7 @@ fn handle_req_inner(
                         lim.request_ms as f64 / 1000.0
                     ),
                 )),
-                Err(e) => Some(internal_error(&req, &e, lim.debug)),
+                Err(e) => Some(internal_error(req, &e, lim.debug)),
             }
         }
     });
@@ -1015,7 +1015,7 @@ fn handle_req_inner(
         Ok(r) => r,
         Err(message) => {
             vm.restore_checkpoint(cp);
-            Some(internal_error(&req, &VmError::runtime_error(message), lim.debug))
+            Some(internal_error(req, &VmError::runtime_error(message), lim.debug))
         }
     };
     let status = resp.as_ref().map_or(200, |r| r.status);
@@ -1416,7 +1416,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         if deadline.is_none() && stop_requested() {
             deadline = Some(Instant::now() + drain);
         }
-        if deadline.map_or(false, |d| Instant::now() >= d) {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));

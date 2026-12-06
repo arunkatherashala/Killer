@@ -242,8 +242,8 @@ pub fn img_height() -> u32 {
 /// Nature: sky gradient + FBM terrain + sun glow
 fn scene_nature(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
-    let sun_x = rng.range(0.3, 0.7) as f64;
-    let horizon = rng.range(0.38, 0.52) as f64;
+    let sun_x = rng.range(0.3, 0.7);
+    let horizon = rng.range(0.38, 0.52);
     let time = rng.range(0.0, 1.0);
     // Sky colours: dawn/dusk/midday
     let (sky_top, sky_mid, sky_hor) = if time < 0.33 {
@@ -762,7 +762,7 @@ fn scene_mountain(seed: u64) -> Vec<u8> {
 fn scene_wildlife(seed: u64, prompt: &str) -> Vec<u8> {
     let mut rng = Rng::new(seed);
     let horizon = 0.55;
-    let sun_x = rng.range(0.35, 0.65) as f64;
+    let sun_x = rng.range(0.35, 0.65);
     let sun_y = 0.35;
 
     // Determine silhouette shape from animal type
@@ -860,8 +860,8 @@ fn scene_wildlife(seed: u64, prompt: &str) -> Vec<u8> {
 /// Desert: sand dunes + warm sky + heat haze
 fn scene_desert(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
-    let sun_x = rng.range(0.3, 0.7) as f64;
-    let horizon = rng.range(0.42, 0.55) as f64;
+    let sun_x = rng.range(0.3, 0.7);
+    let horizon = rng.range(0.42, 0.55);
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
@@ -1178,7 +1178,7 @@ pub fn generate_image_native(prompt: &str) -> String {
 
 fn base64_encode_bytes(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };

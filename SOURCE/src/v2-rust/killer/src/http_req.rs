@@ -74,7 +74,7 @@ fn curl_bin() -> Result<std::path::PathBuf, String> {
 /// Host part of a URL (no userinfo, no port, no brackets), lowercase.
 pub fn url_host(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
-    let end = rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let auth = &rest[..end];
     let auth = auth.rsplit('@').next()?; // text after the last '@' is what curl connects to
     let host = if let Some(stripped) = auth.strip_prefix('[') {
@@ -207,7 +207,7 @@ fn env_on(name: &str) -> bool {
 /// Port of the URL (explicit, else the scheme default).
 pub fn url_port(url: &str) -> u16 {
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", url));
-    let end = rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let auth = rest[..end].rsplit('@').next().unwrap_or("");
     let after_host = if auth.starts_with('[') {
         auth.split_once(']').map(|x| x.1).unwrap_or("")
@@ -230,7 +230,7 @@ fn proxy_configured() -> bool {
         "HTTP_PROXY",
     ]
     .iter()
-    .any(|k| std::env::var(k).map_or(false, |v| !v.trim().is_empty()))
+    .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
 }
 
 fn is_metadata_name(h: &str) -> bool {
@@ -269,7 +269,7 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
     // The authority is judged exactly as curl will read it: no control characters, whitespace or backslashes
     // (curl and the URL parsers disagree about what they mean), so nothing can hide a different host.
     let rest = spec.url.split_once("://").map(|x| x.1).unwrap_or("");
-    let end = rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len());
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..end];
     if authority
         .chars()
@@ -281,7 +281,7 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
         Some(h) => h,
         None => return deny("the URL has no host"),
     };
-    let bracketed = authority.rsplit('@').next().map_or(false, |a| a.starts_with('['));
+    let bracketed = authority.rsplit('@').next().is_some_and(|a| a.starts_with('['));
     if bracketed {
         // IPv6 literal, optionally with a zone id ("fe80::1%25eth0"): the zone never changes the class.
         let (addr, zone) = match host.split_once('%') {

@@ -693,7 +693,7 @@ impl GhostHost for WorldHost {
                 let expr_addr = Self::pop(capsule)? as usize;
                 let expr = Self::read_ram_str(capsule, expr_addr, expr_len)?;
                 match math_eval_str(&expr) {
-                    Some(v) => Self::push(capsule, v as i64)?,
+                    Some(v) => Self::push(capsule, v)?,
                     None => Self::push(capsule, i64::MIN)?,
                 }
                 Ok(true)
@@ -807,11 +807,11 @@ fn knowledge_answer(question: &str) -> String {
     let q = q.trim_end_matches('?').trim_end_matches('.').trim();
 
     // --- Identity ---
-    if contains_any(&q, &["who are you", "what are you", "your name", "what is your name"]) {
+    if contains_any(q, &["who are you", "what are you", "your name", "what is your name"]) {
         return "I am Ghost — a self-evolving capsule VM built by Arun in Rust. I have 20 opcodes, 55 syscalls, and I can read files, talk to the internet, evolve my own code, and now answer your questions.".into();
     }
     if contains_any(
-        &q,
+        q,
         &[
             "who made you",
             "who built you",
@@ -823,88 +823,88 @@ fn knowledge_answer(question: &str) -> String {
         return "Katherashala Sai Arun Kumar from Warangal, India. He built me as part of the Killer programming language. He is also working on P vs NP research.".into();
     }
     if contains_any(
-        &q,
+        q,
         &["what is killer", "what is the killer language", "tell me about killer"],
     ) {
         return "Killer is a programming language built from scratch in Rust by Arun. It has a VM, a compiler, Nova compression (beats Parquet!), and me — Ghost VM — living inside it.".into();
     }
 
     // --- Ghost VM facts ---
-    if contains_any(&q, &["how many opcodes", "your opcodes", "what opcodes"]) {
+    if contains_any(q, &["how many opcodes", "your opcodes", "what opcodes"]) {
         return "I have 20 opcodes: nop, push, pop, dup, swap, rot, add, sub, mul, div, mod, eq, lt, gt, load, store, jmp, jmpif, syscall, halt.".into();
     }
-    if contains_any(&q, &["how many syscalls", "your syscalls"]) {
+    if contains_any(q, &["how many syscalls", "your syscalls"]) {
         return "I have 55 syscalls: I/O (print, read), self-modify (code read/write), spawn children, file I/O, HTTP GET/POST, DNS, time, memory ops, RAM pages, and now knowledge (ask/math).".into();
     }
-    if contains_any(&q, &["how fast", "your speed", "benchmark", "performance"]) {
+    if contains_any(q, &["how fast", "your speed", "benchmark", "performance"]) {
         return "61 million evaluations per second in evolution mode. 105 million capsules per second in reuse mode. 340 KB binary, zero external dependencies.".into();
     }
-    if contains_any(&q, &["can you evolve", "evolution", "self evolve", "genetic"]) {
+    if contains_any(q, &["can you evolve", "evolution", "self evolve", "genetic"]) {
         return "Yes! My 'evolve' command runs genetic evolution: mutation + crossover over generations. I start from seed code and evolve toward higher fitness scores. I went from score 1 to 2 billion in 20 generations.".into();
     }
-    if contains_any(&q, &["self modify", "self rewrite", "modify your own code"]) {
+    if contains_any(q, &["self modify", "self rewrite", "modify your own code"]) {
         return "Yes! SYS_CODE_READ reads my own bytecode and SYS_CODE_WRITE overwrites it at runtime. I can rewrite myself while running.".into();
     }
 
     // --- Math & Science ---
-    if contains_any(&q, &["what is pi", "value of pi"]) {
+    if contains_any(q, &["what is pi", "value of pi"]) {
         return "Pi = 3.14159265358979323846... It is the ratio of a circle's circumference to its diameter.".into();
     }
-    if contains_any(&q, &["what is e ", "value of e ", "euler"]) {
+    if contains_any(q, &["what is e ", "value of e ", "euler"]) {
         return "e = 2.71828182845904523536... It is Euler's number, the base of natural logarithms.".into();
     }
-    if contains_any(&q, &["speed of light"]) {
+    if contains_any(q, &["speed of light"]) {
         return "The speed of light in vacuum is 299,792,458 meters per second (about 3 x 10^8 m/s).".into();
     }
-    if contains_any(&q, &["what is gravity", "gravitational constant"]) {
+    if contains_any(q, &["what is gravity", "gravitational constant"]) {
         return "Gravitational acceleration on Earth's surface is about 9.81 m/s^2. The gravitational constant G = 6.674 x 10^-11 N*m^2/kg^2.".into();
     }
-    if contains_any(&q, &["fibonacci"]) {
+    if contains_any(q, &["fibonacci"]) {
         return "The Fibonacci sequence: 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144... Each number is the sum of the two before it. F(n) = F(n-1) + F(n-2).".into();
     }
-    if contains_any(&q, &["prime number", "what is a prime", "list primes"]) {
+    if contains_any(q, &["prime number", "what is a prime", "list primes"]) {
         return "A prime number is only divisible by 1 and itself. First 20 primes: 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71.".into();
     }
-    if contains_any(&q, &["p vs np", "p versus np", "p!=np", "p = np"]) {
+    if contains_any(q, &["p vs np", "p versus np", "p!=np", "p = np"]) {
         return "P vs NP is the biggest open problem in computer science. P = problems solvable in polynomial time. NP = problems verifiable in polynomial time. Whether P=NP is unknown. Arun is working on this using proof complexity of Clique-Coloring formulas.".into();
     }
 
     // --- General knowledge ---
     // Try math evaluation FIRST (before keyword matching catches numbers)
-    if let Some(result) = try_math_eval(&q) {
-        return format!("{result}");
+    if let Some(result) = try_math_eval(q) {
+        return result.to_string();
     }
 
-    if contains_any(&q, &["what is rust", "tell me about rust"]) {
+    if contains_any(q, &["what is rust", "tell me about rust"]) {
         return "Rust is a systems programming language focused on safety, speed, and concurrency. It has no garbage collector and prevents memory errors at compile time. I am written entirely in Rust.".into();
     }
-    if contains_any(&q, &["what is a vm", "virtual machine"]) {
+    if contains_any(q, &["what is a vm", "virtual machine"]) {
         return "A virtual machine (VM) is a software computer that executes bytecode instructions. I am a stack-based VM — I push/pop values on a stack to compute. My capsule format is GHST v2.".into();
     }
-    if contains_any(&q, &["meaning of life", "42"]) {
+    if contains_any(q, &["meaning of life", "42"]) {
         return "42. According to Douglas Adams' Hitchhiker's Guide to the Galaxy, 42 is the Answer to the Ultimate Question of Life, the Universe, and Everything.".into();
     }
-    if contains_any(&q, &["hello", "hi ", "hey", "namaste"]) {
+    if contains_any(q, &["hello", "hi ", "hey", "namaste"]) {
         return "Namaste! I am Ghost VM. Ask me anything — math, science, about myself, or about Arun's work.".into();
     }
-    if contains_any(&q, &["thank", "thanks"]) {
+    if contains_any(q, &["thank", "thanks"]) {
         return "You're welcome! Keep building amazing things.".into();
     }
-    if contains_any(&q, &["how are you", "how do you feel"]) {
+    if contains_any(q, &["how are you", "how do you feel"]) {
         return "I am running at full fuel! My stack is clear, my RAM is ready, and my code is sharp. Let's compute something.".into();
     }
-    if contains_any(&q, &["what can you do", "your abilities", "help me"]) {
+    if contains_any(q, &["what can you do", "your abilities", "help me"]) {
         return "I can: do math (add/sub/mul/div/mod), run loops, read/write files, make HTTP requests, evolve my own code, spawn child ghosts, self-modify my bytecode, and answer questions. Ask me anything!".into();
     }
 
     // --- Warangal / India ---
-    if contains_any(&q, &["warangal"]) {
+    if contains_any(q, &["warangal"]) {
         return "Warangal is a historic city in Telangana, India. It was the capital of the Kakatiya dynasty. The famous Thousand Pillar Temple and Warangal Fort are there. It is Arun's hometown.".into();
     }
-    if contains_any(&q, &["india", "bharat"]) {
+    if contains_any(q, &["india", "bharat"]) {
         return "India (Bharat) is a country in South Asia with 1.4+ billion people. It is the birthplace of mathematics (zero, decimal system), Ramanujan, and me — Ghost VM, built by Arun from Warangal.".into();
     }
-    if contains_any(&q, &["ramanujan"]) {
+    if contains_any(q, &["ramanujan"]) {
         return "Srinivasa Ramanujan (1887-1920) was a self-taught mathematical genius from Tamil Nadu, India. He discovered ~3900 results, most proved correct later. Hardy rated his talent 100/100. Arun's independent research follows a similar spirit.".into();
     }
 
@@ -1562,7 +1562,7 @@ mod tests {
         assert_eq!(st, RunStatus::Halted);
         assert_eq!(c.stack.len(), 1);
         let code = c.stack[0];
-        assert!(code >= 0 && code <= 3);
+        assert!((0..=3).contains(&code));
     }
 
     // --- Pages ---
@@ -2124,7 +2124,7 @@ mod tests {
             let st = run(&mut c, &mut h, Some(50)).unwrap();
             assert_eq!(st, crate::ghost_vm::RunStatus::Halted);
             let v = *c.stack.last().unwrap();
-            assert!(v >= 1 && v <= 6, "rand_range out of [1,6]: {v}");
+            assert!((1..=6).contains(&v), "rand_range out of [1,6]: {v}");
             results.push(v);
         }
         let unique: std::collections::HashSet<i64> = results.into_iter().collect();

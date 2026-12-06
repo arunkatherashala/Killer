@@ -179,7 +179,7 @@ fn dest_components(p: &str) -> Vec<String> {
             _ => out.push(c),
         }
     }
-    if out.first().map_or(false, |c| c.len() == 2 && c.ends_with(':')) {
+    if out.first().is_some_and(|c| c.len() == 2 && c.ends_with(':')) {
         out.remove(0);
     }
     out

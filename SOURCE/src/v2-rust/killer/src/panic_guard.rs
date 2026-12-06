@@ -52,7 +52,7 @@ fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 fn backtrace_requested() -> bool {
-    std::env::var_os("RUST_BACKTRACE").map_or(false, |v| !v.is_empty() && v != "0")
+    std::env::var_os("RUST_BACKTRACE").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 fn install_hook() {

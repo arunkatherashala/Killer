@@ -616,7 +616,7 @@ impl Stats {
         let mut sorted = data.to_vec();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let n = sorted.len();
-        if n % 2 == 0 {
+        if n.is_multiple_of(2) {
             (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
         } else {
             sorted[n / 2]
@@ -940,7 +940,7 @@ impl NaiveBayes {
         let n_features = x[0].dim();
         let mut class_samples: HashMap<usize, Vec<&Vector>> = HashMap::new();
         for (xi, &yi) in x.iter().zip(y) {
-            class_samples.entry(yi).or_insert_with(Vec::new).push(xi);
+            class_samples.entry(yi).or_default().push(xi);
         }
         for (&class, samples) in &class_samples {
             self.class_priors.insert(class, samples.len() as f64 / n);
@@ -2208,7 +2208,7 @@ pub struct MultiHeadAttention {
 
 impl MultiHeadAttention {
     pub fn new(d_model: usize, n_heads: usize) -> Self {
-        assert!(d_model % n_heads == 0, "d_model must be divisible by n_heads");
+        assert!(d_model.is_multiple_of(n_heads), "d_model must be divisible by n_heads");
         let d_k = d_model / n_heads;
         let scale = (1.0 / d_model as f64).sqrt();
         let make_3d = |seed: usize| -> Vec<Vec<Vec<f64>>> {
@@ -3101,6 +3101,8 @@ impl DQN {
     }
 
     /// One gradient update step on a mini-batch.
+    // `%` keeps the divide-by-zero panic for `update_target_every == 0`; `is_multiple_of(0)` would silently differ.
+    #[allow(clippy::manual_is_multiple_of)]
     pub fn learn(&mut self) {
         if self.replay.len() < self.batch_size {
             return;
@@ -3794,7 +3796,7 @@ impl AgentTeam {
         let mut no = 0;
         for (i, agent) in self.agents.iter().enumerate() {
             let hash: usize = agent.name.bytes().map(|b| b as usize).sum::<usize>() + i;
-            if hash % 2 == 0 {
+            if hash.is_multiple_of(2) {
                 yes += 1;
             } else {
                 no += 1;

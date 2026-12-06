@@ -83,16 +83,10 @@ impl CausalityGraph {
         }
 
         // Add forward edge
-        self.forward_edges
-            .entry(prerequisite)
-            .or_insert_with(Vec::new)
-            .push(dependent);
+        self.forward_edges.entry(prerequisite).or_default().push(dependent);
 
         // Add backward edge
-        self.backward_edges
-            .entry(dependent)
-            .or_insert_with(Vec::new)
-            .push(prerequisite);
+        self.backward_edges.entry(dependent).or_default().push(prerequisite);
 
         // Store dependency metadata
         self.dependencies.insert(

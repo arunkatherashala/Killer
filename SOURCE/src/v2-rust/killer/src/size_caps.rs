@@ -78,7 +78,7 @@ pub fn collect_list<I: Iterator<Item = Value>>(what: &str, items: I) -> Result<V
             let grow = out.capacity().saturating_mul(2).clamp(16, MAX_LIST_LEN);
             crate::memcap::reserve(grow.saturating_mul(std::mem::size_of::<Value>()))?;
             out.reserve_exact(grow - out.len());
-        } else if out.len() % CHECK_EVERY == 0 {
+        } else if out.len().is_multiple_of(CHECK_EVERY) {
             crate::memcap::check()?;
         }
         out.push(v);

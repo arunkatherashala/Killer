@@ -108,10 +108,7 @@ impl ProductionOptimizer {
         };
 
         // Track metrics
-        self.accuracy_by_type
-            .entry(loop_type)
-            .or_insert_with(Vec::new)
-            .push(accuracy);
+        self.accuracy_by_type.entry(loop_type).or_default().push(accuracy);
 
         self.conservative_effectiveness.push(conservative_accurate);
         self.total_deployments += 1;

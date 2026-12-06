@@ -241,7 +241,7 @@ fn cmd_init(a: &Args, dir: &Path) -> Result<(), String> {
             }
         })
         .collect();
-    if !name.chars().next().map_or(false, |c| c.is_ascii_alphabetic()) {
+    if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
         name = format!("p{}", name);
     }
     scaffold(dir, &name, a.has("--lib"))?;
@@ -500,13 +500,13 @@ pub fn packages_dir(project: &Path) -> PathBuf {
 
 fn cmd_install(a: &Args, dir: &Path, update: bool, only: Option<&str>) -> Result<Lockfile, String> {
     let manifest = Manifest::load(dir)?;
-    let require_pins = a.has("--require-pins") || std::env::var("KILLER_REQUIRE_PINS").map_or(false, |v| v == "1");
+    let require_pins = a.has("--require-pins") || std::env::var("KILLER_REQUIRE_PINS").is_ok_and(|v| v == "1");
     let old = Lockfile::load(dir)?;
     let mut prefer: HashMap<String, Version> = HashMap::new();
     let mut locked_git = HashMap::new();
     if let Some(l) = &old {
         for p in &l.packages {
-            if update && only.map_or(true, |o| o == p.name) {
+            if update && only.is_none_or(|o| o == p.name) {
                 continue; // let this one float
             }
             if let Ok(v) = Version::parse(&p.version) {

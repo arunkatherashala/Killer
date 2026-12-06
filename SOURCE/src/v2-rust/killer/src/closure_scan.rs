@@ -123,7 +123,7 @@ fn assigned_in_line(line: &str, with_decls: bool) -> Vec<String> {
         return out;
     }
     let name: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    if name.is_empty() || name.chars().next().map_or(false, |c| c.is_ascii_digit()) {
+    if name.is_empty() || name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return out;
     }
     let rest = t[name.len()..].trim_start();
@@ -298,7 +298,7 @@ pub(crate) fn captures_readonly(body: &[(usize, String)], names: &[String]) -> b
             }
             rest = tail;
         }
-        for seg in m.split(|c| c == ';' || c == '{' || c == '}') {
+        for seg in m.split([';', '{', '}']) {
             let t = seg.trim();
             if t.is_empty() {
                 continue;

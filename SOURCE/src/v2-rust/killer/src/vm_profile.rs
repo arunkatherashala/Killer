@@ -235,13 +235,13 @@ impl Profiler {
     /// `call_stack.len()` before the VM pops the return address). Also used after an error
     /// unwound the call stack.
     pub fn exit(&mut self, depth: usize) {
-        if self.frames.len() <= 1 || self.frames.last().map_or(true, |f| f.depth < depth) {
+        if self.frames.len() <= 1 || self.frames.last().is_none_or(|f| f.depth < depth) {
             return;
         }
         let now = Instant::now();
         self.close_line(now);
         let mut caller_line = None;
-        while self.frames.len() > 1 && self.frames.last().map_or(false, |f| f.depth >= depth) {
+        while self.frames.len() > 1 && self.frames.last().is_some_and(|f| f.depth >= depth) {
             let f = self.frames.pop().expect("checked");
             Self::account(&mut self.flat, &mut self.nodes, &f, now);
             let elapsed = now.duration_since(f.start).as_nanos() as u64;

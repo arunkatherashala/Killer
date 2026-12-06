@@ -5,46 +5,22 @@
 //! Unsafe is denied crate-wide; modules that need `unsafe` (JIT, FFI, VM bridges) use `#![allow(unsafe_code)]`.
 
 #![deny(unsafe_code)]
+// Clippy: `cargo clippy --all-targets -- -D warnings` is a CI gate. The lints below are allowed crate-wide
+// on purpose; everything else is fixed or allowed on the single item with its own reason.
 // VmError carries rich diagnostics; boxing every `Err` would touch most call sites for little benefit.
 #![allow(clippy::result_large_err)]
-// Style / API-shape lints that are intentionally relaxed in this large VM + stdlib codebase.
-#![allow(clippy::empty_line_after_doc_comments)]
+// Compiler and VM helpers thread several pieces of state explicitly instead of bundling them in structs.
 #![allow(clippy::too_many_arguments)]
+// Nested generic types (callbacks, caches) are spelled out where they are used.
 #![allow(clippy::type_complexity)]
+// Many runtime types have a `new()` with side effects or arguments-by-convention; a `Default` would add API.
 #![allow(clippy::new_without_default)]
-// Pedantic / style lints: low signal for this codebase; tighten per-module when refactoring.
-#![allow(clippy::manual_clamp)]
-#![allow(clippy::useless_format)]
-#![allow(clippy::no_effect_replace)]
-#![allow(clippy::needless_borrows_for_generic_args)]
-#![allow(clippy::unwrap_or_default)]
-#![allow(clippy::should_implement_trait)]
-#![allow(clippy::write_literal)]
+// Index loops in the VM, JIT and numeric kernels mirror the algorithms; iterator rewrites risk behaviour/speed.
 #![allow(clippy::needless_range_loop)]
-#![allow(clippy::match_like_matches_macro)]
-#![allow(clippy::redundant_closure)]
-#![allow(clippy::needless_lifetimes)]
-#![allow(clippy::unnecessary_cast)]
-#![allow(clippy::inherent_to_string)]
-#![allow(clippy::manual_flatten)]
-#![allow(clippy::manual_find)]
-#![allow(clippy::manual_div_ceil)]
-#![allow(clippy::manual_range_contains)]
-#![allow(clippy::unnecessary_map_or)]
-#![allow(clippy::nonminimal_bool)]
-#![allow(clippy::redundant_field_names)]
-#![allow(clippy::manual_pattern_char_comparison)]
-#![allow(clippy::needless_borrow)]
-#![allow(clippy::collapsible_str_replace)]
-#![allow(clippy::format_in_format_args)]
-#![allow(clippy::manual_contains)]
-#![allow(clippy::manual_is_multiple_of)]
-#![allow(clippy::unnecessary_min_or_max)]
-#![allow(clippy::needless_return)]
-#![allow(clippy::manual_next_back)]
-#![allow(clippy::lines_filter_map_ok)]
-#![allow(clippy::collapsible_if)]
-#![allow(clippy::ptr_arg)]
+// `clamp` panics when min > max or a bound is NaN; the manual max/min form never panics.
+#![allow(clippy::manual_clamp)]
+// Script-facing methods named `add`, `next`, `from_str`, ... are part of the API, not trait impls.
+#![allow(clippy::should_implement_trait)]
 
 // v4.3 Refactoring: Source location tracking and safe mutex operations
 pub mod safe_mutex;

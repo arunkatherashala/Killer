@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(fully, 1);
         assert_eq!(partial, 1);
         assert_eq!(irrev, 1);
-        assert!(pct >= 50.0 && pct <= 70.0); // Should be 50%
+        assert!((50.0..=70.0).contains(&pct)); // Should be 50%
     }
 
     #[test]
@@ -352,7 +352,7 @@ mod tests {
         }
 
         let pct = engine.reversibility_percentage();
-        assert!(pct >= 99.0 && pct <= 100.0);
+        assert!((99.0..=100.0).contains(&pct));
     }
 
     #[test]

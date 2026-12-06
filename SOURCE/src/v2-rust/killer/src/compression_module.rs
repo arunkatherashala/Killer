@@ -135,7 +135,7 @@ impl CompressionModule {
             }
         }
         let bytes = encoded.as_bytes();
-        if bytes.len() % 4 != 0 {
+        if !bytes.len().is_multiple_of(4) {
             return None;
         }
         let groups = bytes.len() / 4;
@@ -180,7 +180,7 @@ impl CompressionModule {
     /// Decode from hexadecimal
     /// hex_decode("414243") => Some("ABC")
     pub fn hex_decode(hex: &str) -> Option<String> {
-        if hex.len() % 2 != 0 {
+        if !hex.len().is_multiple_of(2) {
             return None;
         }
 

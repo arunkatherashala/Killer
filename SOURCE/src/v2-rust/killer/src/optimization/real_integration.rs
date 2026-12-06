@@ -159,15 +159,14 @@ impl RealCompiler {
         let code = match loop_type {
             LoopType::CpuBound => {
                 // CPU-intensive: arithmetic loop
-                format!(
-                    r#"let mut result: u64 = 0;
-    for i in 0..iterations {{
+                r#"let mut result: u64 = 0;
+    for i in 0..iterations {
         result = result.wrapping_mul(31).wrapping_add(i);
         result ^= result >> 17;
         result = result.wrapping_mul(13).wrapping_add(i >> 3);
-    }}
+    }
     result"#
-                )
+                    .to_string()
             }
             LoopType::MemoryBound => {
                 // Memory-intensive: irregular access
@@ -225,7 +224,7 @@ impl RealCompiler {
             std::collections::HashMap::new();
 
         for result in &self.results {
-            by_type.entry(result.loop_type).or_insert_with(Vec::new).push(result);
+            by_type.entry(result.loop_type).or_default().push(result);
         }
 
         for loop_type in [LoopType::CpuBound, LoopType::MemoryBound, LoopType::Mixed].iter() {

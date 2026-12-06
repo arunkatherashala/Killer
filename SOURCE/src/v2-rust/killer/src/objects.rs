@@ -94,10 +94,8 @@ impl ObjectManager {
 
                     // No parent or method not found
                     // Fall back to field access for zero-arg calls
-                    if args.is_empty() {
-                        if obj_inst.has_field(method_name) {
-                            return Ok(None);
-                        }
+                    if args.is_empty() && obj_inst.has_field(method_name) {
+                        return Ok(None);
                     }
 
                     return Err(VmError::runtime_error(format!(
@@ -164,7 +162,7 @@ impl ObjectManager {
                     return Err(VmError::runtime_error("repeat() expects 1 argument".to_string()));
                 }
                 let times = match &args[0] {
-                    Value::Number(n) => (*n as usize).max(0),
+                    Value::Number(n) => *n as usize,
                     _ => return Err(VmError::runtime_error("repeat() expects numeric argument".to_string())),
                 };
                 crate::vm::check_string_size(s.len().saturating_mul(times))?;

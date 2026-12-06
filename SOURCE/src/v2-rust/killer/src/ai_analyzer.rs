@@ -183,7 +183,7 @@ impl PatternDetector {
                             depth: self.loop_depth,
                             loop_types: vec!["for/while".to_string(); self.loop_depth],
                         },
-                        location: (self.current_line, self.current_line + (body.len() as usize)),
+                        location: (self.current_line, self.current_line + body.len()),
                         severity: (self.loop_depth as f32) * 0.2,
                         description: format!("Nested loop (depth={}) - vectorization opportunity", self.loop_depth),
                     });

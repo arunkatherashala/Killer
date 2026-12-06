@@ -138,7 +138,7 @@ fn legacy_decrypt(encrypted: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
 
 fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -177,7 +177,7 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         .bytes()
         .filter(|&b| b != b'\n' && b != b'\r' && b != b' ')
         .collect();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("invalid base64 length".to_string());
     }
 

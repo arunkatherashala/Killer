@@ -981,7 +981,7 @@ impl BuiltinFunctions {
             // insert(map, key, value)            → Dict (friendly alias)
             "hash_map_new" => Self::hm_new(args),
             "insert" if matches!(args.first(), Some(Value::Array(_))) => {
-                return crate::lang_builtins::call("insert", args).expect("insert is owned by lang_builtins");
+                crate::lang_builtins::call("insert", args).expect("insert is owned by lang_builtins")
             }
             "hash_map_insert" | "insert" => Self::hm_insert(args),
             "hash_map_get" => Self::hm_get(args),
@@ -1874,7 +1874,7 @@ impl BuiltinFunctions {
             (Value::Dict(dict), Value::Number(n)) => Ok(Value::Bool(dict.contains_key(&n.to_string()))),
             (Value::Dict(dict), other) => Ok(Value::Bool(dict.contains_key(&format!("{other}")))),
             (Value::Set(set), val) => Ok(Value::Bool(
-                crate::value::SetKey::from_value(val).map_or(false, |k| set.contains(&k)),
+                crate::value::SetKey::from_value(val).is_some_and(|k| set.contains(&k)),
             )),
             _ => Err(VmError::runtime_error(
                 "contains() expects string, array, dict or set".to_string(),
@@ -1953,7 +1953,7 @@ impl BuiltinFunctions {
         }
         match (&args[0], &args[1]) {
             (Value::Str(s), Value::Number(count)) => {
-                let times = (*count as usize).max(0);
+                let times = *count as usize;
                 crate::vm::check_string_size(s.len().saturating_mul(times))?;
                 Ok(Value::Str(s.repeat(times).into()))
             }
@@ -3305,7 +3305,7 @@ impl BuiltinFunctions {
 
         match &args[0] {
             Value::Number(ms) => {
-                let millis = (*ms as u64).max(0);
+                let millis = *ms as u64;
                 std::thread::sleep(std::time::Duration::from_millis(millis));
                 Ok(Value::Null)
             }
@@ -4134,7 +4134,7 @@ impl BuiltinFunctions {
             Value::Array(_) => crate::bigint_ops::json_array(&args[0]),
             Value::Bool(b) => b.to_string(),
             Value::Null => "null".to_string(),
-            _ => format!("null"),
+            _ => "null".to_string(),
         };
 
         Ok(Value::Str(json_string.into()))
@@ -6429,7 +6429,7 @@ impl BuiltinFunctions {
     fn standalone_b64_encode(input: &str) -> String {
         const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let bytes = input.as_bytes();
-        let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
         for chunk in bytes.chunks(3) {
             let b0 = chunk[0] as u32;
             let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -6465,7 +6465,7 @@ impl BuiltinFunctions {
             }
         }
         let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-        if bytes.len() % 4 != 0 {
+        if !bytes.len().is_multiple_of(4) {
             return None;
         }
         let mut out = Vec::new();
@@ -6517,7 +6517,7 @@ impl BuiltinFunctions {
 
     fn standalone_hex_decode(input: &str) -> Option<String> {
         let b = input.as_bytes();
-        if b.len() % 2 != 0 {
+        if !b.len().is_multiple_of(2) {
             return None;
         }
         let nib = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
@@ -8051,9 +8051,9 @@ impl BuiltinFunctions {
         }
     }
 
-    fn two_sets<'a>(
+    fn two_sets(
         who: &str,
-        args: &'a [Value],
+        args: &[Value],
     ) -> Result<
         (
             std::collections::BTreeSet<crate::value::SetKey>,
@@ -8903,17 +8903,13 @@ impl BuiltinFunctions {
 
         // Normalize Unicode math operators to ASCII equivalents
         let question = question
-            .replace('\u{2212}', "-") // − MINUS SIGN
-            .replace('\u{2013}', "-") //  EN DASH
-            .replace('\u{2014}', "-") //  EM DASH
+            .replace(['\u{2212}', '\u{2013}', '\u{2014}'], "-") //  EM DASH
             .replace('\u{00D7}', "*") // × MULTIPLICATION SIGN
             .replace('\u{00F7}', "/") // ÷ DIVISION SIGN
             .replace('\u{00B2}', "^2") // ² SUPERSCRIPT TWO
             .replace('\u{00B3}', "^3") // ³ SUPERSCRIPT THREE
-            .replace('\u{2018}', "'") // ' LEFT SINGLE QUOTE
-            .replace('\u{2019}', "'") // ' RIGHT SINGLE QUOTE
-            .replace('\u{201C}', "\"") // " LEFT DOUBLE QUOTE
-            .replace('\u{201D}', "\""); // " RIGHT DOUBLE QUOTE
+            .replace(['\u{2018}', '\u{2019}'], "'") // ' RIGHT SINGLE QUOTE
+            .replace(['\u{201C}', '\u{201D}'], "\""); // " RIGHT DOUBLE QUOTE
         let question = question.trim();
 
         let q_lower = question.to_lowercase();
@@ -8952,7 +8948,7 @@ impl BuiltinFunctions {
                         && q_lower
                             .as_bytes()
                             .get(pos - 1)
-                            .map_or(false, |&b| b.is_ascii_alphabetic())
+                            .is_some_and(|&b| b.is_ascii_alphabetic())
                     {
                         continue;
                     }
@@ -10184,9 +10180,7 @@ impl BuiltinFunctions {
                     || q_lower.contains("layman");
 
                 let topic = q_lower
-                    .replace('?', "")
-                    .replace('!', "")
-                    .replace('.', "")
+                    .replace(['?', '!', '.'], "")
                     .replace("can you explain ", "")
                     .replace("could you explain ", "")
                     .replace("please explain ", "")
@@ -10833,7 +10827,7 @@ impl BuiltinFunctions {
             "ping" =>
                 Some("🏓 **Pong!** \n\nLatency: 0ms (I'm literally inside your browser!) ⚡".to_string()),
             "flip a coin" | "coin flip" | "heads or tails" => {
-                let result = if q.len() % 2 == 0 { "**Heads!** 🪙" } else { "**Tails!** 🪙" };
+                let result = if q.len().is_multiple_of(2) { "**Heads!** 🪙" } else { "**Tails!** 🪙" };
                 Some(format!("*flipping...* 🪙\n\n🎯 {}\n\n*Flip again by typing \"flip a coin\"!*", result))
             }
             "roll a dice" | "roll dice" | "dice" => {
@@ -11103,7 +11097,7 @@ impl BuiltinFunctions {
         }
 
         if q.starts_with("/about") || q == "who made you" || q == "who created you" {
-            return Some(format!(
+            return Some(
                 "⚡ **About Kala**\n\n\
                  I'm **Kala**  the AI soul of the **Killer** programming language.\n\n\
                  🔧 **Built with:** Pure Rust, zero external AI dependencies\n\
@@ -11114,7 +11108,8 @@ impl BuiltinFunctions {
                  💾 **Memory:** I remember you across our conversations\n\n\
                  *Created by the Killer team. Made with ❤️ and lots of Rust.*\n\n\
                  Type `/help` to see all my special powers! ⚡"
-            ));
+                    .to_string(),
+            );
         }
 
         None
@@ -11222,9 +11217,7 @@ impl BuiltinFunctions {
             .replace("found of ", "founder of ")
             .replace("founder or ", "founder of ");
         let lq = lq
-            .replace('?', "")
-            .replace('!', "")
-            .replace('.', "")
+            .replace(['?', '!', '.'], "")
             .replace("what is ", "")
             .replace("what are ", "")
             .replace("who is ", "")
@@ -13029,12 +13022,13 @@ impl BuiltinFunctions {
                         name_str
                     ));
                 } else if is_negative {
-                    return Some(format!(
+                    return Some(
                         "Got it  that's not what you were looking for. 🤔\n\n\
                          Can you tell me more about what you need? \
                          The more specific you are, the better I can help.\n\n\
                          *What's the actual question or topic on your mind?*"
-                    ));
+                            .to_string(),
+                    );
                 }
             }
             // No history: treat as fresh prompt
@@ -13217,14 +13211,15 @@ impl BuiltinFunctions {
                     .filter(|w| w.len() > 3 && !stop_words.contains(&w.to_lowercase().as_str()))
                     .count();
                 if content_words > 5 && overlap as f64 / content_words as f64 > 0.75 {
-                    return Some(format!(
+                    return Some(
                         "I see you're quoting my previous response. 🤔\n\n\
                          What would you like me to do differently?\n\
                          - **Explain simpler**  less detail?\n\
                          - **Go deeper**  more detail?\n\
                          - **Try again**  different approach?\n\n\
                          *Just tell me in your own words.*"
-                    ));
+                            .to_string(),
+                    );
                 }
             }
         }

@@ -60,7 +60,7 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, String> {
             while i < c.len() && c[i] != NL {
                 i += 1;
             }
-        } else if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).map_or(false, |d| d.is_ascii_digit())) {
+        } else if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
             let s = i;
             while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.' || ((c[i] == 'e' || c[i] == 'E') && i > s)) {
                 if (c[i] == 'e' || c[i] == 'E') && matches!(c.get(i + 1), Some('+') | Some('-')) {
@@ -1016,7 +1016,7 @@ impl Data {
         let at = DATA_BASE + self.bytes.len() as u32;
         self.bytes.extend_from_slice(&(s.len() as u32).to_le_bytes());
         self.bytes.extend_from_slice(s.as_bytes());
-        while self.bytes.len() % 4 != 0 {
+        while !self.bytes.len().is_multiple_of(4) {
             self.bytes.push(0);
         }
         self.map.insert(s.to_string(), at);
@@ -1904,7 +1904,7 @@ pub fn compile_full(source: &str) -> Result<(Vec<u8>, Vec<Export>), String> {
     section(3, fs, &mut m);
     let heap_start = (DATA_BASE + data.bytes.len() as u32 + 7) & !7;
     if heap {
-        let pages = (heap_start as u64 + 65535) / 65536;
+        let pages = (heap_start as u64).div_ceil(65536);
         let mut mem = Vec::new();
         uleb(1, &mut mem);
         mem.push(0x00);

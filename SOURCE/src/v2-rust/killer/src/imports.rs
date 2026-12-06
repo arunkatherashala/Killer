@@ -105,10 +105,7 @@ fn import_target(line: &str) -> Option<(&str, bool)> {
     let name = rest.split(|c: char| c.is_whitespace() || c == '{').next().unwrap_or("");
     let tail = rest[name.len()..].trim();
     let valid = !name.is_empty()
-        && name
-            .chars()
-            .next()
-            .map_or(false, |c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && (tail.is_empty() || (tail.starts_with('{') && tail.ends_with('}')));
     valid.then_some((name, false))
@@ -280,7 +277,7 @@ impl Expander {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| dir.to_path_buf());
             let shown = if canonical.starts_with(&self.base)
-                || self.project.as_deref().map_or(false, |p| canonical.starts_with(p))
+                || self.project.as_deref().is_some_and(|p| canonical.starts_with(p))
             {
                 self.display_name(&canonical)
             } else {

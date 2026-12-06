@@ -485,7 +485,7 @@ pub struct DeleteBitmap {
 
 impl DeleteBitmap {
     pub fn new(total_rows: usize) -> Self {
-        let nwords = (total_rows + 63) / 64;
+        let nwords = total_rows.div_ceil(64);
         DeleteBitmap {
             bits: vec![0u64; nwords],
             total_rows,
@@ -1244,7 +1244,7 @@ fn huffman_compress(input: &[u8]) -> Vec<u8> {
     // Single symbol edge case — sparse header
     if heap.len() == 1 {
         let sym = heap.pop().unwrap().sym.unwrap();
-        let bitstream_len = (input.len() + 7) / 8;
+        let bitstream_len = input.len().div_ceil(8);
         let mut out = Vec::with_capacity(2 + 2 + 4 + bitstream_len);
         out.push(0xFF); // sparse tag
         out.push(1); // 1 active entry
@@ -2102,7 +2102,7 @@ fn decode_dict_rle(
 
 // ── Codec 4: Bitpack (booleans: 8 per byte, LSB-first) ─────────────────────
 fn encode_bitpack(bits: &[bool]) -> Vec<u8> {
-    let mut out = Vec::with_capacity((bits.len() + 7) / 8);
+    let mut out = Vec::with_capacity(bits.len().div_ceil(8));
     for chunk in bits.chunks(8) {
         let mut byte = 0u8;
         for (i, &b) in chunk.iter().enumerate() {
@@ -2116,7 +2116,7 @@ fn encode_bitpack(bits: &[bool]) -> Vec<u8> {
 }
 
 fn decode_bitpack(data: &[u8], pos: usize, nrows: usize) -> (Vec<bool>, usize) {
-    let nbytes = (nrows + 7) / 8;
+    let nbytes = nrows.div_ceil(8);
     let mut out = Vec::with_capacity(cap_hint(nrows));
     for i in 0..nrows {
         let byte_idx = pos + i / 8;
@@ -2139,7 +2139,7 @@ fn encode_bdict(vals: &[&str]) -> Vec<u8> {
 
     // Phase 2: Sort by frequency descending (most common → index 0)
     let mut entries: Vec<(&str, u32)> = freq_map.into_iter().collect();
-    entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
 
     // Phase 3: Build ordered dictionary
     let mut dict_map: HashMap<&str, u32> = HashMap::with_capacity(entries.len());
@@ -2237,7 +2237,7 @@ fn encode_huffdict(vals: &[&str]) -> Vec<u8> {
         *freq_map.entry(v).or_insert(0) += 1;
     }
     let mut entries: Vec<(&str, u32)> = freq_map.into_iter().collect();
-    entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
 
     let n_unique = entries.len();
     if n_unique > 256 {
@@ -2393,7 +2393,7 @@ fn decode_for(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
     }
 
     let mask = (1u64 << bits_per) - 1;
-    let total_bytes = (bits_per * nrows + 7) / 8;
+    let total_bytes = (bits_per * nrows).div_ceil(8);
     let avail = data.len().saturating_sub(p);
     let packed = sub(data, p, p.saturating_add(total_bytes.min(avail)));
     let mut out = Vec::with_capacity(cap_hint(nrows));
@@ -2438,7 +2438,7 @@ fn decode_for(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
         out.push(min_val.wrapping_add(((word >> bit_offset) & mask) as i64));
         bitpos += bits_per;
     }
-    (out, p + (bitpos + 7) / 8)
+    (out, p + bitpos.div_ceil(8))
 }
 
 // ── RLE for strings ─────────────────────────────────────────────────────────
@@ -2602,7 +2602,7 @@ fn select_str_codec(vals: &[&str]) -> Codec {
         // Estimate BDict size: dictionary overhead + bit-packed indices
         let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
         let dict_overhead: usize = seen.iter().map(|k| k.len() + 5).sum();
-        let bdict_est = dict_overhead + (bits_per as usize * vals.len() + 7) / 8;
+        let bdict_est = dict_overhead + (bits_per as usize * vals.len()).div_ceil(8);
 
         // Estimate RLE size: count actual runs
         let mut runs = 1usize;
@@ -2736,7 +2736,7 @@ fn select_encode_str_col(vals: &[KVal]) -> (Codec, Vec<u8>, ColStats, Bloom) {
     // Estimate BDict vs RLE
     let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
     let dict_overhead: usize = dict_list.iter().map(|k| k.len() + 5).sum();
-    let bdict_est = dict_overhead + (bits_per as usize * n + 7) / 8;
+    let bdict_est = dict_overhead + (bits_per as usize * n).div_ceil(8);
     let avg_str_len = dict_list.iter().map(|s| s.len()).sum::<usize>() / uniq.max(1);
     let rle_est = runs * (avg_str_len + 5);
 
@@ -2748,7 +2748,7 @@ fn select_encode_str_col(vals: &[KVal]) -> (Codec, Vec<u8>, ColStats, Bloom) {
         codec = Codec::BDict;
         // We already have the dict_map — encode BDict directly without rebuilding
         let bits = bits_per as usize;
-        let mut buf = Vec::with_capacity(dict_overhead + (bits * n + 7) / 8 + 16);
+        let mut buf = Vec::with_capacity(dict_overhead + (bits * n).div_ceil(8) + 16);
         write_varint(&mut buf, uniq as u64);
         for &s in &dict_list {
             let b = s.as_bytes();
@@ -3253,7 +3253,7 @@ impl KoreWriter {
         }
         let ncols = self.columns.len();
         let nrows = rows.len();
-        let nchunks = (nrows + self.chunk_size - 1) / self.chunk_size;
+        let nchunks = nrows.div_ceil(self.chunk_size);
 
         // ── Build global dictionary (all unique strings) ──────────────────
         let mut dict_map: HashMap<String, u32> = HashMap::new();
@@ -3486,7 +3486,7 @@ impl KoreWriter {
             return Err("No rows to write".to_string());
         }
         let ncols = self.columns.len();
-        let nchunks = (nrows + self.chunk_size - 1) / self.chunk_size;
+        let nchunks = nrows.div_ceil(self.chunk_size);
 
         // Build global dictionary (scan string columns)
         let mut dict_map: HashMap<String, u32> = HashMap::new();
@@ -3880,7 +3880,7 @@ impl KoreReader {
 
         if footer_offset
             .checked_add(footer_comp_len)
-            .map_or(true, |e| e > data.len())
+            .is_none_or(|e| e > data.len())
         {
             return Err("Corrupt footer offset".to_string());
         }
@@ -4243,12 +4243,11 @@ impl KoreReader {
             }
 
             // ── Bloom filter check for equality on strings ────────────────
-            if op == "=" || op == "==" {
-                if self.columns[ci].ktype == KType::Str {
-                    if !meta.bloom.may_contain(filter_val.as_str()) {
-                        continue; // Bloom says definitely not here
-                    }
-                }
+            if (op == "=" || op == "==")
+                && self.columns[ci].ktype == KType::Str
+                && !meta.bloom.may_contain(filter_val.as_str())
+            {
+                continue; // Bloom says definitely not here
             }
 
             // ── Decode filter column first to find matches ────────────────
@@ -4378,7 +4377,7 @@ impl KoreReader {
         let offset = usize::try_from(meta.file_offset).unwrap_or(usize::MAX);
 
         // Read: [crc32(4)] [comp_len(4)] [compressed_data]
-        if offset.checked_add(8).map_or(true, |e| e > self.data.len()) {
+        if offset.checked_add(8).is_none_or(|e| e > self.data.len()) {
             return Err(format!(
                 "column '{}' chunk {}: block offset {} is past the end of the file",
                 col.name, chunk_idx, offset
@@ -5262,7 +5261,7 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                                         // BDict: uniform bits per index
                                         let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
                                         let dict_overhead: usize = freq.keys().map(|k| k.len() + 5).sum();
-                                        let bdict_est = dict_overhead + (bits_per as usize * strs.len() + 7) / 8;
+                                        let bdict_est = dict_overhead + (bits_per as usize * strs.len()).div_ceil(8);
                                         // HuffDict: entropy-based bits per index
                                         let total = strs.len() as f64;
                                         let entropy_bits: f64 = freq
@@ -5273,7 +5272,7 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                                             })
                                             .sum();
                                         let huffdict_est =
-                                            dict_overhead + ((entropy_bits as usize + 7) / 8) + 260 + uniq * 2;
+                                            dict_overhead + (entropy_bits as usize).div_ceil(8) + 260 + uniq * 2;
                                         let best_est = huffdict_est.min(bdict_est);
                                         if rle_est <= best_est {
                                             Codec::RLE
@@ -5286,7 +5285,7 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                                         // HuffDict for medium-cardinality with skewed distributions
                                         let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
                                         let dict_overhead: usize = freq.keys().map(|k| k.len() + 5).sum();
-                                        let bdict_est = dict_overhead + (bits_per as usize * strs.len() + 7) / 8;
+                                        let bdict_est = dict_overhead + (bits_per as usize * strs.len()).div_ceil(8);
                                         let total_s = strs.len() as f64;
                                         let entropy_bits: f64 = freq
                                             .values()
@@ -5296,7 +5295,7 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                                             })
                                             .sum();
                                         let huffdict_est =
-                                            dict_overhead + ((entropy_bits as usize + 7) / 8) + 260 + uniq * 2;
+                                            dict_overhead + (entropy_bits as usize).div_ceil(8) + 260 + uniq * 2;
                                         let avg_s = freq.keys().map(|s| s.len()).sum::<usize>() / uniq.max(1);
                                         let rle_est_m = runs * (avg_s + 5);
                                         let best_est = huffdict_est.min(bdict_est);
@@ -5679,7 +5678,7 @@ fn fast_parse_i64(b: &[u8]) -> Option<i64> {
     let mut n: i64 = 0;
     while i < b.len() {
         let d = b[i];
-        if d < b'0' || d > b'9' {
+        if !d.is_ascii_digit() {
             return None;
         }
         n = n.wrapping_mul(10).wrapping_add((d - b'0') as i64);

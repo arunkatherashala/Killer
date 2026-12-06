@@ -214,7 +214,7 @@ fn eval_agent(code: &[u8], config: &HiveConfig) -> i64 {
         FitnessMode::MaxOutput => eval_single(code, 0, config.fuel_per_eval),
         FitnessMode::Target(target) => {
             let result = eval_single(code, 0, config.fuel_per_eval);
-            let diff = (result as i64 - *target as i64).abs();
+            let diff = (result - *target as i64).abs();
             -(diff) // closer to target = higher fitness (less negative)
         }
         FitnessMode::Longevity => eval_longevity(code, config.fuel_per_eval),
@@ -241,7 +241,7 @@ fn eval_longevity(code: &[u8], fuel: u32) -> i64 {
     let _ = ghost_vm::run(&mut capsule, &mut host, Some(fuel));
     // Score = how much fuel was consumed (higher = ran longer)
     let remaining = capsule.stack.last().copied().unwrap_or(0);
-    (fuel as i64) - (remaining.max(0) as i64)
+    (fuel as i64) - remaining.max(0)
 }
 
 fn eval_diversity(code: &[u8], fuel: u32) -> i64 {
@@ -360,7 +360,7 @@ impl HiveEngine {
                 agent.fitness = eval_agent(&agent.code, config);
             }
         } else {
-            let chunk_size = (self.population.len() + num_threads - 1) / num_threads;
+            let chunk_size = self.population.len().div_ceil(num_threads);
             let pop_slice = &mut self.population[..];
 
             std::thread::scope(|s| {

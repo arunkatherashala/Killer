@@ -83,16 +83,10 @@ impl CausalityEngine {
         }
 
         // Add forward edge
-        self.forward_edges
-            .entry(cause)
-            .or_insert_with(Vec::new)
-            .push(consequence);
+        self.forward_edges.entry(cause).or_default().push(consequence);
 
         // Add backward edge
-        self.backward_edges
-            .entry(consequence)
-            .or_insert_with(Vec::new)
-            .push(cause);
+        self.backward_edges.entry(consequence).or_default().push(cause);
 
         // Invalidate cache
         self.trace_cache.clear();

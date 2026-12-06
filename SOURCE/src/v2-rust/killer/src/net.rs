@@ -178,7 +178,7 @@ pub fn builtin_tcp_stream_read(args: &[Value]) -> Result<Value, VmError> {
 
     match &args[1] {
         Value::Number(size) => {
-            let buf_size = (*size as usize).max(0);
+            let buf_size = *size as usize;
             // In real implementation, would read from actual stream
             // For now, return empty buffer
             let data = vec![0u8; buf_size];

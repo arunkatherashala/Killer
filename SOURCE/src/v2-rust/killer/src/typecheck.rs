@@ -379,7 +379,7 @@ fn parse_header(trimmed: &str) -> Option<Result<Header, String>> {
     let rest: String = chars[close + 1..].iter().collect();
     let rest_trim = rest.trim_start();
     let (ret, tail) = if let Some(after) = rest_trim.strip_prefix("->") {
-        let end = after.find(|c| c == '{' || c == ':').unwrap_or(after.len());
+        let end = after.find(['{', ':']).unwrap_or(after.len());
         let tname = after[..end].trim();
         match Ty::parse(tname) {
             Some(t) => {

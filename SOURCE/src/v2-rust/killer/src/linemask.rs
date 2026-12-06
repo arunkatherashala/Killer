@@ -34,7 +34,7 @@ pub struct Span {
 }
 
 fn prev_is_word(src: &str, i: usize) -> bool {
-    src[..i].chars().next_back().map_or(false, |c| c.is_alphanumeric())
+    src[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric())
 }
 
 /// True when the quote at `i` is glued to a string prefix (`f'..'`, `k'..'`, either case) that is itself a whole
@@ -43,7 +43,7 @@ fn prev_is_word(src: &str, i: usize) -> bool {
 fn prefix_before(src: &str, i: usize) -> bool {
     let mut it = src[..i].chars().rev();
     match it.next() {
-        Some('f' | 'F' | 'k' | 'K') => it.next().map_or(true, |c| !(c.is_alphanumeric() || c == '_')),
+        Some('f' | 'F' | 'k' | 'K') => it.next().is_none_or(|c| !(c.is_alphanumeric() || c == '_')),
         _ => false,
     }
 }

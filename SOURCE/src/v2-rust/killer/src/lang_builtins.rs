@@ -164,7 +164,7 @@ fn set_from(items: &[Value]) -> Result<Value, VmError> {
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
@@ -220,7 +220,7 @@ fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
     if data_chars % 4 == 1 {
         return Err("invalid base64: truncated input".to_string());
     }
-    if padding > 2 || (padding > 0 && (data_chars + padding) % 4 != 0) {
+    if padding > 2 || (padding > 0 && !(data_chars + padding).is_multiple_of(4)) {
         return Err("invalid base64: wrong padding".to_string());
     }
     if buf != 0 {
@@ -409,7 +409,7 @@ fn group_thousands(int_part: &str) -> String {
     let n = int_part.len();
     let mut out = String::new();
     for (i, ch) in int_part.chars().enumerate() {
-        if i > 0 && (n - i) % 3 == 0 {
+        if i > 0 && (n - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);

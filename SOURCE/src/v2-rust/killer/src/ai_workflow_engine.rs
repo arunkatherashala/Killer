@@ -181,7 +181,7 @@ impl AIWorkflowEngine {
         // Security: Validate execution in sandbox
         self.step_statuses.insert(step_id.clone(), StepStatus::ValidatingSecure);
 
-        match self.validate_secure_execution(&step) {
+        match self.validate_secure_execution(step) {
             Ok(_) => {
                 self.step_statuses.insert(step_id.clone(), StepStatus::Running);
 

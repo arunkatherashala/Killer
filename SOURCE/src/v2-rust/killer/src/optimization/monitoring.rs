@@ -103,10 +103,7 @@ impl PerformanceMonitor {
             1.0
         };
 
-        self.accuracy_windows
-            .entry(loop_type)
-            .or_insert_with(Vec::new)
-            .push(accuracy);
+        self.accuracy_windows.entry(loop_type).or_default().push(accuracy);
 
         // Keep window size limited
         if let Some(window) = self.accuracy_windows.get_mut(&loop_type) {

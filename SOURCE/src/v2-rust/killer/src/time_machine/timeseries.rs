@@ -71,13 +71,10 @@ impl TimeSeriesDatabase {
         let metric_len = metric.len();
 
         // Add to series data
-        self.series_data
-            .entry(metric.clone())
-            .or_insert_with(Vec::new)
-            .push(point.clone());
+        self.series_data.entry(metric.clone()).or_default().push(point.clone());
 
         // Add to time index
-        self.time_index.entry(timestamp).or_insert_with(Vec::new).push(metric);
+        self.time_index.entry(timestamp).or_default().push(metric);
 
         // Update statistics
         self.total_points += 1;
@@ -125,7 +122,7 @@ impl TimeSeriesDatabase {
         // Calculate median
         let mut sorted = values.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let median = if sorted.len() % 2 == 0 {
+        let median = if sorted.len().is_multiple_of(2) {
             (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2.0
         } else {
             sorted[sorted.len() / 2]

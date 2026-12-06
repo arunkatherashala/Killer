@@ -167,11 +167,9 @@ pub mod fs {
         match fs::read_dir(path) {
             Ok(entries) => {
                 let mut files = Vec::new();
-                for entry in entries {
-                    if let Ok(entry) = entry {
-                        if let Ok(name) = entry.file_name().into_string() {
-                            files.push(name);
-                        }
+                for entry in entries.flatten() {
+                    if let Ok(name) = entry.file_name().into_string() {
+                        files.push(name);
                     }
                 }
                 Ok(files)

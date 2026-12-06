@@ -326,7 +326,7 @@ impl BigInt {
     }
 
     pub fn is_even(&self) -> bool {
-        self.mag.first().map_or(true, |l| l & 1 == 0)
+        self.mag.first().is_none_or(|l| l & 1 == 0)
     }
 
     /// -1, 0 or 1.
@@ -516,7 +516,7 @@ impl BigInt {
         if self.is_zero() {
             return Some(BigInt::zero());
         }
-        let mut x = BigInt::from_parts(false, shl_bits_mag(&[1], ((self.bit_length() + 1) / 2) as usize));
+        let mut x = BigInt::from_parts(false, shl_bits_mag(&[1], self.bit_length().div_ceil(2) as usize));
         loop {
             let (q, _) = divmod_mag(&self.mag, &x.mag);
             let y = BigInt::from_parts(false, shr_bits_mag(&add_mag(&x.mag, &q), 1));
@@ -529,7 +529,7 @@ impl BigInt {
 
     fn bit(&self, i: u64) -> bool {
         let (limb, off) = ((i / 32) as usize, (i % 32) as u32);
-        self.mag.get(limb).map_or(false, |l| (l >> off) & 1 == 1)
+        self.mag.get(limb).is_some_and(|l| (l >> off) & 1 == 1)
     }
 
     /// `self ** exp mod m` (Python `pow(a, b, m)`): `exp >= 0`, `m != 0`, result takes the sign of `m`.

@@ -115,7 +115,7 @@ fn build_wav(samples: &[i16]) -> Vec<u8> {
 // ── Base64 encoder (pure Rust, no deps) ───────────────────────
 fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
     let chunks = data.chunks(3);
     for chunk in chunks {
         let b0 = chunk[0] as u32;
@@ -459,7 +459,7 @@ pub fn builtin_mic_record_start(args: &[Value]) -> Result<Value, VmError> {
                 AudioSource::VoiceCommunication
             }
         } else if let Value::Str(src_name) = &args[0] {
-            AudioSource::from_name(&src_name).unwrap_or(AudioSource::VoiceCommunication)
+            AudioSource::from_name(src_name).unwrap_or(AudioSource::VoiceCommunication)
         } else {
             AudioSource::VoiceCommunication
         }

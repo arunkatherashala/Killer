@@ -333,7 +333,7 @@ impl PropGen {
     }
 
     pub fn gen_bool(&mut self) -> bool {
-        self.next_u64() % 2 == 0
+        self.next_u64().is_multiple_of(2)
     }
 
     pub fn gen_int(&mut self, min: i64, max: i64) -> i64 {

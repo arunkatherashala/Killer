@@ -162,7 +162,7 @@ pub fn count_tokens(text: &str) -> usize {
     let mut letters = 0usize;
     let mut digits = 0usize;
     let flush = |letters: &mut usize, digits: &mut usize, n: &mut usize| {
-        *n += (*letters + 3) / 4 + (*digits + 2) / 3;
+        *n += (*letters).div_ceil(4) + (*digits).div_ceil(3);
         *letters = 0;
         *digits = 0;
     };

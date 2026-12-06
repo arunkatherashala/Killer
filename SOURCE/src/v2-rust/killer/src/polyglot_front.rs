@@ -72,7 +72,7 @@ fn dedent(raw: &str) -> String {
     }
     let first = lines.remove(0).trim();
     // the line holding the closing `}` contributes nothing when it is only indentation
-    if lines.last().map_or(false, |l| l.trim().is_empty()) {
+    if lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }
     let indent = lines
@@ -103,10 +103,10 @@ fn dedent(raw: &str) -> String {
             out.push(l.strip_prefix(indent).unwrap_or(l).trim_end().to_string());
         }
     }
-    while out.first().map_or(false, |l| l.is_empty()) {
+    while out.first().is_some_and(|l| l.is_empty()) {
         out.remove(0);
     }
-    while out.last().map_or(false, |l| l.is_empty()) {
+    while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
     }
     out.join("\n")
@@ -454,7 +454,7 @@ fn heredoc_word(b: &[u8], mut j: usize, dash: bool) -> Option<(String, usize)> {
 
 /// Can a `/` after `prev` (the last non-blank byte before it) start a JS regex literal?
 fn regex_may_start(prev: Option<u8>) -> bool {
-    prev.map_or(true, |p| b"(,=:[!&|?{};+-*%<>~^".contains(&p))
+    prev.is_none_or(|p| b"(,=:[!&|?{};+-*%<>~^".contains(&p))
 }
 
 /// Find the `}` that closes a block whose body starts at `v.get(line)[col..]`. Returns the closing
@@ -504,8 +504,7 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
             _ => {}
         }
         if let (Mode::Code, Some(end), 0) = (&mode, syn.doc_end, i) {
-            if b.first() == Some(&b'=') && b.get(1).map_or(false, |c| c.is_ascii_alphabetic()) && !text.starts_with(end)
-            {
+            if b.first() == Some(&b'=') && b.get(1).is_some_and(|c| c.is_ascii_alphabetic()) && !text.starts_with(end) {
                 mode = Mode::Doc(end);
                 opened = li;
                 li += 1;
@@ -565,7 +564,7 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                         let comment = match syn.hash {
                             Hash::No => false,
                             Hash::Any => true,
-                            Hash::WordStart => prev.map_or(true, |p| p.is_ascii_whitespace() || b";|&()".contains(&p)),
+                            Hash::WordStart => prev.is_none_or(|p| p.is_ascii_whitespace() || b";|&()".contains(&p)),
                             Hash::NotAfterDollar => prev != Some(b'$'),
                         };
                         if comment {
@@ -582,9 +581,7 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                     }
                     if syn.rust_raw
                         && c == b'r'
-                        && prev.map_or(true, |p| {
-                            !ident_byte(p) || (p == b'b' && (i < 2 || !ident_byte(b[i - 2])))
-                        })
+                        && prev.is_none_or(|p| !ident_byte(p) || (p == b'b' && (i < 2 || !ident_byte(b[i - 2]))))
                     {
                         let mut j = i + 1;
                         while b.get(j) == Some(&b'#') {
@@ -610,7 +607,7 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                         let before = &text[..i];
                         let arith = before
                             .rfind("((")
-                            .map_or(false, |o| before.rfind("))").map_or(true, |e| e < o));
+                            .is_some_and(|o| before.rfind("))").is_none_or(|e| e < o));
                         if !arith {
                             if let Some((word, j)) = heredoc_word(b, i + 2, true) {
                                 pending.push(word);
@@ -912,7 +909,7 @@ fn parse_header(
             if a.is_empty() {
                 continue;
             }
-            if !a.chars().next().map_or(false, is_ident_start) || !a.chars().all(is_ident) {
+            if !a.chars().next().is_some_and(is_ident_start) || !a.chars().all(is_ident) {
                 return None;
             }
             args.push(a.to_string());
@@ -961,7 +958,7 @@ fn find_block(
             Some(b[k - 1].1)
         };
         // comments run to the end of the line
-        if (c == '#' && prev.map_or(true, |p| p.is_whitespace()))
+        if (c == '#' && prev.is_none_or(|p| p.is_whitespace()))
             || seg[i..].starts_with("//")
             || seg[i..].starts_with("--")
         {
@@ -988,7 +985,7 @@ fn find_block(
             }
             continue;
         }
-        if c == '@' && !prev.map_or(false, |p| is_ident(p) || p == '@') {
+        if c == '@' && !prev.is_some_and(|p| is_ident(p) || p == '@') {
             let before = format!("{}{}", prefix_out, &seg[..i]);
             let before = before.trim_end();
             let statement = line_start && before.is_empty();
@@ -1129,7 +1126,7 @@ fn has_header_candidate(source: &str) -> bool {
         let i = from + p;
         if (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'@'))
             && b.get(i + 1)
-                .map_or(false, |&n| n.is_ascii_alphabetic() || n == b'_' || n >= 0x80)
+                .is_some_and(|&n| n.is_ascii_alphabetic() || n == b'_' || n >= 0x80)
         {
             return true;
         }
@@ -1221,7 +1218,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no block found in {out}"));
         let hex: String = out[start..].chars().take_while(|c| *c != '"').collect();
         let rest = out[start + hex.len()..]
-            .trim_start_matches(|c| c == '"' || c == ')')
+            .trim_start_matches(['"', ')'])
             .trim()
             .to_string();
         (decode(&hex).into_owned(), rest)

@@ -47,7 +47,7 @@ pub fn instrument(source: &str) -> String {
         let masked = crate::formatter::mask_code(line);
         let t = masked.trim();
         let first: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        let starts_closer = t.starts_with(|c| matches!(c, '}' | ')' | ']'));
+        let starts_closer = t.starts_with(['}', ')', ']']);
         let continuation_start = t.starts_with(|c| {
             matches!(
                 c,

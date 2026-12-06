@@ -218,7 +218,7 @@ pub fn apply_fxaa(target: &mut RenderTarget) {
                     + original[(y * w + x + 1) * 4 + ch] as f64
                     + original[(y * w + x - 1) * 4 + ch] as f64)
                     / 4.0;
-                target.color[base + ch] = ((center * 0.5 + avg * 0.5) as u8).min(255);
+                target.color[base + ch] = (center * 0.5 + avg * 0.5) as u8;
             }
         }
     }

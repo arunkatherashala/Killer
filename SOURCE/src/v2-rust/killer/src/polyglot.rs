@@ -1442,8 +1442,8 @@ fn kill_tree(child: &mut Child, job: Option<&job::Job>, app_alias: bool) -> Kill
         // list the tree first: once a parent dies its children can no longer be told from strangers
         let found = job::descendants(child);
         // a descendant outside our job escaped it: what it started may not be found either
-        let outside = job.map_or(true, |j| found.iter().any(|&pid| !j.holds(pid)));
-        let by_job = job.map_or(false, |j| j.terminate());
+        let outside = job.is_none_or(|j| found.iter().any(|&pid| !j.holds(pid)));
+        let by_job = job.is_some_and(|j| j.terminate());
         let mut killed = by_job;
         if !killed && !matches!(child.try_wait(), Ok(Some(_))) {
             if let Some(root) = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")) {
@@ -1455,7 +1455,7 @@ fn kill_tree(child: &mut Child, job: Option<&job::Job>, app_alias: bool) -> Kill
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
-                    .map_or(false, |s| s.success());
+                    .is_ok_and(|s| s.success());
             }
         }
         let root_done = killed || matches!(child.try_wait(), Ok(Some(_)));
@@ -1655,7 +1655,7 @@ fn run_limited(
     };
     let t_out = pump(out_pipe, total.clone(), cap, over.clone(), echo);
     let t_err = pump(err_pipe, total.clone(), cap, over.clone(), false);
-    let expired = |start: &Instant| timeout.map_or(false, |t| start.elapsed() >= t);
+    let expired = |start: &Instant| timeout.is_some_and(|t| start.elapsed() >= t);
     let mut nap = Duration::from_millis(1);
     let status = loop {
         if over.load(Ordering::SeqCst) {
@@ -2551,10 +2551,7 @@ pub fn cmd_doctor(args: &[String]) -> i32 {
         .iter()
         .filter(|l| match find_runtime(l) {
             None => true,
-            Some(rt) => rows
-                .iter()
-                .find(|r| r.name == rt.name)
-                .map_or(true, |r| r.status != "ok"),
+            Some(rt) => rows.iter().find(|r| r.name == rt.name).is_none_or(|r| r.status != "ok"),
         })
         .cloned()
         .collect();

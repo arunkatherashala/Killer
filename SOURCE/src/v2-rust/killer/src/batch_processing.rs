@@ -344,7 +344,7 @@ mod tests {
     fn test_batch_sizer() {
         let sizer = BatchSizer::new(12 * 1024 * 1024, 100, 4);
         let size = sizer.calculate_optimal_size();
-        assert!(size >= 256 && size <= 4096);
+        assert!((256..=4096).contains(&size));
     }
 
     #[test]

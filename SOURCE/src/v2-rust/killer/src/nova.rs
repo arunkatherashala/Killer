@@ -285,7 +285,7 @@ fn huffman_compress(input: &[u8]) -> Vec<u8> {
     // Edge case: single unique symbol
     if heap.len() == 1 {
         let sym = heap.pop().unwrap().sym.unwrap();
-        let mut out = vec![0u8; 512 + 4 + ((input.len() + 7) / 8)];
+        let mut out = vec![0u8; 512 + 4 + input.len().div_ceil(8)];
         // code_len table: 256 × u16
         out[sym as usize * 2] = 1;
         out[sym as usize * 2 + 1] = 0;
@@ -725,7 +725,7 @@ fn encode_bits(bits: &[bool], buf: &mut Vec<u8>) {
 }
 
 fn decode_bits(data: &[u8], pos: usize, nrows: usize) -> (Vec<bool>, usize) {
-    let nbytes = (nrows + 7) / 8;
+    let nbytes = nrows.div_ceil(8);
     let end = (pos + nbytes).min(data.len());
     let mut out = Vec::with_capacity(nrows);
     for i in 0..nrows {
@@ -3830,10 +3830,8 @@ pub fn nova_dir_list(args: &[Value]) -> Result<Value, VmError> {
     let entries = std::fs::read_dir(&path)
         .map_err(|e| VmError::runtime_error(format!("nova_dir_list: cannot read dir '{}': {}", path, e)))?;
     let mut names: Vec<Value> = Vec::new();
-    for entry in entries {
-        if let Ok(e) = entry {
-            names.push(Value::Str(e.file_name().to_string_lossy().into_owned().into()));
-        }
+    for e in entries.flatten() {
+        names.push(Value::Str(e.file_name().to_string_lossy().into_owned().into()));
     }
     Ok(Value::from(names))
 }
@@ -4604,7 +4602,7 @@ pub fn nova_read_lines(args: &[Value]) -> Result<Value, VmError> {
 //   AND keeps rows that satisfy ALL predicates; OR keeps rows that satisfy ANY.
 // ==============================================================================
 pub fn nova_multi_filter(args: &[Value]) -> Result<Value, VmError> {
-    if args.len() < 6 || (args.len() - 3) % 3 != 0 {
+    if args.len() < 6 || !(args.len() - 3).is_multiple_of(3) {
         return Err(VmError::runtime_error(
             "nova_multi_filter(in, out, AND|OR, col, op, val, ...) expects 6+ args, predicates in triples".to_string(),
         ));
@@ -5148,7 +5146,7 @@ fn xlsx_col_letter(idx: usize) -> String {
 fn xlsx_col_idx(cell_ref: &str) -> usize {
     let mut col = 0usize;
     for b in cell_ref.bytes() {
-        if b >= b'A' && b <= b'Z' {
+        if b.is_ascii_uppercase() {
             col = col * 26 + (b - b'A' + 1) as usize;
         } else {
             break;

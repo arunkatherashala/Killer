@@ -859,9 +859,7 @@ fn get_hover_info(word: &str) -> Option<String> {
 fn handle_lsp_request(method: &str, json_body: &str) -> String {
     match method {
         "initialize" => {
-            format!(
-                r#"{{"jsonrpc":"2.0","id":1,"result":{{"capabilities":{{"completionProvider":{{}},"hoverProvider":true,"diagnosticProvider":true,"documentFormattingProvider":true}},"serverInfo":{{"name":"killer-lsp","version":"1.0.0"}}}}}}"#
-            )
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"completionProvider":{},"hoverProvider":true,"diagnosticProvider":true,"documentFormattingProvider":true},"serverInfo":{"name":"killer-lsp","version":"1.0.0"}}}"#.to_string()
         }
         "textDocument/completion" => {
             let items = get_completions("", 1, 0);
@@ -2019,12 +2017,7 @@ fn build_language_reference() -> String {
         md.push_str(&format!(
             "- [{}](#{})\n",
             section,
-            section
-                .to_lowercase()
-                .replace(' ', "-")
-                .replace('/', "")
-                .replace('(', "")
-                .replace(')', "")
+            section.to_lowercase().replace(' ', "-").replace(['/', '(', ')'], "")
         ));
     }
     md.push('\n');

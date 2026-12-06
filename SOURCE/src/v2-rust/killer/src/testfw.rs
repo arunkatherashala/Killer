@@ -58,7 +58,7 @@ pub fn parse_test_header(line: &str) -> Option<(String, usize, usize)> {
     let indent = line.len() - line.trim_start().len();
     let rest = &line[indent..];
     let after_kw = rest.strip_prefix("test")?;
-    if !after_kw.starts_with(|c: char| c == ' ' || c == '\t') {
+    if !after_kw.starts_with([' ', '\t']) {
         return None;
     }
     let ws = after_kw.len() - after_kw.trim_start().len();
@@ -330,7 +330,7 @@ pub fn run_source(source: &str, selected: &[TestCase]) -> Result<Vec<(String, bo
 }
 
 fn is_legacy_test_file(path: &Path) -> bool {
-    path.file_name().and_then(|n| n.to_str()).map_or(false, |name| {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
         name.ends_with(".killer")
             && (name.starts_with("test_") || name.starts_with("_test_") || name.ends_with("_test.killer"))
     })
@@ -342,7 +342,7 @@ fn is_test_dir_file(path: &Path) -> bool {
     let in_tests = path.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()) == Some("tests");
     in_tests
         && path.extension().and_then(|e| e.to_str()) == Some("killer")
-        && std::fs::read_to_string(path).map_or(false, |src| !discover(&src).is_empty())
+        && std::fs::read_to_string(path).is_ok_and(|src| !discover(&src).is_empty())
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -380,7 +380,7 @@ pub fn run_file(path: &Path, filter: Option<&str>) -> Vec<TestResult> {
     crate::cli_tools::prepare_script(path);
     let tests = discover(&source);
     let started = std::time::Instant::now();
-    let matches = |name: &str| filter.map_or(true, |f| f.is_empty() || format!("{file}::{name}").contains(f));
+    let matches = |name: &str| filter.is_none_or(|f| f.is_empty() || format!("{file}::{name}").contains(f));
     if tests.is_empty() {
         // legacy file: the whole program is the test
         if !matches(&file) && !matches("") {

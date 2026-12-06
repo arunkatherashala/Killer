@@ -457,49 +457,51 @@ impl Linter {
             }
 
             // Rule: use-early-return
-            if self.enabled_rules.contains("use-early-return") && line.contains("else") {
-                if line.contains("return") && line.contains("if") {
-                    self.violations.push(
-                        LintViolation::new(
-                            "use-early-return".to_string(),
-                            LintSeverity::Info,
-                            "Consider using early return to reduce nesting".to_string(),
-                        )
-                        .with_line(line_number),
-                    );
-                }
+            if self.enabled_rules.contains("use-early-return")
+                && line.contains("else")
+                && line.contains("return")
+                && line.contains("if")
+            {
+                self.violations.push(
+                    LintViolation::new(
+                        "use-early-return".to_string(),
+                        LintSeverity::Info,
+                        "Consider using early return to reduce nesting".to_string(),
+                    )
+                    .with_line(line_number),
+                );
             }
 
             // Rule: hardcoded-credentials
-            if self.enabled_rules.contains("hardcoded-credentials") {
-                if line.contains("password") || line.contains("secret") || line.contains("api_key") {
-                    if line.contains("= ") && (line.contains("\"") || line.contains("'")) {
-                        self.violations.push(
-                            LintViolation::new(
-                                "hardcoded-credentials".to_string(),
-                                LintSeverity::Error,
-                                "Hardcoded credentials found - use environment variables instead".to_string(),
-                            )
-                            .with_line(line_number)
-                            .with_suggestion("Use environment variables or secure vaults".to_string()),
-                        );
-                    }
-                }
+            if self.enabled_rules.contains("hardcoded-credentials")
+                && (line.contains("password") || line.contains("secret") || line.contains("api_key"))
+                && line.contains("= ")
+                && (line.contains("\"") || line.contains("'"))
+            {
+                self.violations.push(
+                    LintViolation::new(
+                        "hardcoded-credentials".to_string(),
+                        LintSeverity::Error,
+                        "Hardcoded credentials found - use environment variables instead".to_string(),
+                    )
+                    .with_line(line_number)
+                    .with_suggestion("Use environment variables or secure vaults".to_string()),
+                );
             }
 
             // Rule: hardcoded-paths
-            if self.enabled_rules.contains("hardcoded-paths") {
-                if line.contains("\"/") || line.contains("\"C:\\") || line.contains("\"./") {
-                    self.violations.push(
-                        LintViolation::new(
-                            "hardcoded-paths".to_string(),
-                            LintSeverity::Warning,
-                            "Hardcoded file paths reduce portability".to_string(),
-                        )
-                        .with_line(line_number)
-                        .with_suggestion("Use configuration or environment variables".to_string()),
-                    );
-                }
+            if self.enabled_rules.contains("hardcoded-paths")
+                && (line.contains("\"/") || line.contains("\"C:\\") || line.contains("\"./"))
+            {
+                self.violations.push(
+                    LintViolation::new(
+                        "hardcoded-paths".to_string(),
+                        LintSeverity::Warning,
+                        "Hardcoded file paths reduce portability".to_string(),
+                    )
+                    .with_line(line_number)
+                    .with_suggestion("Use configuration or environment variables".to_string()),
+                );
             }
 
             // Rule: inefficient-string-concat (double-check)
@@ -518,18 +520,19 @@ impl Linter {
             }
 
             // Rule: space-after-comma
-            if self.enabled_rules.contains("space-after-comma") {
-                if line.contains(",") && (line.contains(",\"") || line.contains(",'")) {
-                    self.violations.push(
-                        LintViolation::new(
-                            "space-after-comma".to_string(),
-                            LintSeverity::Info,
-                            "Missing space after comma".to_string(),
-                        )
-                        .with_line(line_number)
-                        .with_suggestion("Add space after comma".to_string()),
-                    );
-                }
+            if self.enabled_rules.contains("space-after-comma")
+                && line.contains(",")
+                && (line.contains(",\"") || line.contains(",'"))
+            {
+                self.violations.push(
+                    LintViolation::new(
+                        "space-after-comma".to_string(),
+                        LintSeverity::Info,
+                        "Missing space after comma".to_string(),
+                    )
+                    .with_line(line_number)
+                    .with_suggestion("Add space after comma".to_string()),
+                );
             }
 
             // Rule: no-multiple-declarations-per-line
@@ -548,17 +551,15 @@ impl Linter {
             }
 
             // Rule: no-mixed-spaces-tabs
-            if self.enabled_rules.contains("no-mixed-spaces-tabs") {
-                if line.contains("    ") && line.contains("\t") {
-                    self.violations.push(
-                        LintViolation::new(
-                            "no-mixed-spaces-tabs".to_string(),
-                            LintSeverity::Warning,
-                            "Mixed spaces and tabs in indentation".to_string(),
-                        )
-                        .with_line(line_number),
-                    );
-                }
+            if self.enabled_rules.contains("no-mixed-spaces-tabs") && line.contains("    ") && line.contains("\t") {
+                self.violations.push(
+                    LintViolation::new(
+                        "no-mixed-spaces-tabs".to_string(),
+                        LintSeverity::Warning,
+                        "Mixed spaces and tabs in indentation".to_string(),
+                    )
+                    .with_line(line_number),
+                );
             }
 
             // Rule: too-many-branches (heuristic)
@@ -578,43 +579,42 @@ impl Linter {
             }
 
             // Rule: description-parameter-names
-            if self.enabled_rules.contains("descriptive-parameter-names") {
-                if (line.contains("fn ") || line.contains("def "))
-                    && (line.contains("x,") || line.contains("y,") || line.contains("z,"))
-                {
-                    self.violations.push(
-                        LintViolation::new(
-                            "descriptive-parameter-names".to_string(),
-                            LintSeverity::Warning,
-                            "Single-letter parameter names reduce code clarity".to_string(),
-                        )
-                        .with_line(line_number),
-                    );
-                }
+            if self.enabled_rules.contains("descriptive-parameter-names")
+                && (line.contains("fn ") || line.contains("def "))
+                && (line.contains("x,") || line.contains("y,") || line.contains("z,"))
+            {
+                self.violations.push(
+                    LintViolation::new(
+                        "descriptive-parameter-names".to_string(),
+                        LintSeverity::Warning,
+                        "Single-letter parameter names reduce code clarity".to_string(),
+                    )
+                    .with_line(line_number),
+                );
             }
 
             // Rule: resource-not-closed (heuristic)
-            if self.enabled_rules.contains("resource-not-closed") {
-                if line.contains("open(") && !line.contains("with ") {
-                    self.violations.push(
-                        LintViolation::new(
-                            "resource-not-closed".to_string(),
-                            LintSeverity::Warning,
-                            "File opened without using 'with' statement or error handling".to_string(),
-                        )
-                        .with_line(line_number)
-                        .with_suggestion("Use 'with' statement or 'try-finally'".to_string()),
-                    );
-                }
+            if self.enabled_rules.contains("resource-not-closed") && line.contains("open(") && !line.contains("with ") {
+                self.violations.push(
+                    LintViolation::new(
+                        "resource-not-closed".to_string(),
+                        LintSeverity::Warning,
+                        "File opened without using 'with' statement or error handling".to_string(),
+                    )
+                    .with_line(line_number)
+                    .with_suggestion("Use 'with' statement or 'try-finally'".to_string()),
+                );
             }
 
             // Rule: null-safety-violation
-            if self.enabled_rules.contains("null-safety-violation") {
-                if line.contains(".") && !line.contains("null?") && !line.contains("nil?") {
-                    if !line.contains("?.") && line.contains("let ") {
-                        // Heuristic: potential null pointer access
-                    }
-                }
+            if self.enabled_rules.contains("null-safety-violation")
+                && line.contains(".")
+                && !line.contains("null?")
+                && !line.contains("nil?")
+                && !line.contains("?.")
+                && line.contains("let ")
+            {
+                // Heuristic: potential null pointer access
             }
         }
     }
@@ -694,7 +694,7 @@ impl Linter {
 
 /// Helper function to check if a string looks like a number
 fn is_number(s: &str) -> bool {
-    s.trim().chars().next().map_or(false, |c| c.is_numeric())
+    s.trim().chars().next().is_some_and(|c| c.is_numeric())
 }
 
 impl Default for Linter {
@@ -936,7 +936,7 @@ fn assignment_target(masked: &str) -> Option<(usize, String)> {
             .iter()
             .take_while(|c| c.is_alphanumeric() || **c == '_')
             .collect();
-        if w.is_empty() || w.chars().next().map_or(true, |c| c.is_ascii_digit()) {
+        if w.is_empty() || w.chars().next().is_none_or(|c| c.is_ascii_digit()) {
             None
         } else {
             Some(w)
@@ -1302,7 +1302,7 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
                 // `global x` reaches the outer scope: not a local
                 let declared_global = range.clone().any(|j| {
                     let ws = words_with_pos(&lines[j].masked);
-                    ws.first().map_or(false, |(_, w)| w == "global") && ws.iter().skip(1).any(|(_, w)| *w == n)
+                    ws.first().is_some_and(|(_, w)| w == "global") && ws.iter().skip(1).any(|(_, w)| *w == n)
                 });
                 if !declared_global {
                     add(
@@ -1332,14 +1332,14 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
         if lines[i].depth_after != lines[i].depth_before {
             continue; // `return [` continues on the next lines
         }
-        if t.ends_with(|c| matches!(c, '+' | '-' | '*' | '/' | ',' | '&' | '|' | '=')) {
+        if t.ends_with(['+', '-', '*', '/', ',', '&', '|', '=']) {
             continue;
         }
         if let Some(j) = (i + 1..lines.len()).find(|&j| !lines[j].masked.trim().is_empty()) {
             let nt = lines[j].masked.trim();
             let nfirst: String = nt.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             if lines[j].depth_before == lines[i].depth_before
-                && !nt.starts_with(|c| matches!(c, '}' | ')' | ']' | ':'))
+                && !nt.starts_with(['}', ')', ']', ':'])
                 && !matches!(
                     nfirst.as_str(),
                     "case" | "default" | "else" | "elif" | "catch" | "finally"
@@ -1368,11 +1368,11 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
         let ends_operand = before
             .chars()
             .last()
-            .map_or(false, |c| c.is_alphanumeric() || c == '_' || c == ')' || c == ']');
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ')' || c == ']');
         let in_expr = before.contains('=') || before.trim_start().starts_with("return");
-        let numeric_after = after.chars().next().map_or(false, |c| c.is_ascii_digit())
+        let numeric_after = after.chars().next().is_some_and(|c| c.is_ascii_digit())
             && after
-                .trim_end_matches(|c| matches!(c, ')' | ']' | ' '))
+                .trim_end_matches([')', ']', ' '])
                 .chars()
                 .all(|c| c.is_ascii_digit() || c == '.' || c == '_');
         if ends_operand && (crate::hints::floor_division_hint(l.raw).is_some() || (in_expr && numeric_after)) {
@@ -1415,7 +1415,7 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
     out.retain(|v| {
         let ln = v.line.unwrap_or(1) - 1;
         let ign = |list: &Vec<String>| list.iter().any(|r| r == "*" || *r == v.rule);
-        !(ign(&file_ignores) || line_ignores.get(ln).map_or(false, |l| ign(l)))
+        !(ign(&file_ignores) || line_ignores.get(ln).is_some_and(|l| ign(l)))
     });
     out.sort_by_key(|v| (v.line, v.column));
     out.dedup_by(|a, b| a.line == b.line && a.rule == b.rule && a.message == b.message);

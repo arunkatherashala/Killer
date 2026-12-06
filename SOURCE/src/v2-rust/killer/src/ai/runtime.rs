@@ -254,7 +254,7 @@ impl AssassinShield {
                     &format!("Blocked pattern: {}", blocked),
                     9,
                 );
-                return Err(format!("Prompt validation failed: suspicious pattern detected"));
+                return Err("Prompt validation failed: suspicious pattern detected".to_string());
             }
         }
 

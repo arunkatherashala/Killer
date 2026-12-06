@@ -255,7 +255,7 @@ impl IntegratedOptimizer {
         // Summary by loop type
         let mut by_type: HashMap<LoopType, Vec<&OptimizationResult>> = HashMap::new();
         for result in &self.results {
-            by_type.entry(result.loop_type).or_insert_with(Vec::new).push(result);
+            by_type.entry(result.loop_type).or_default().push(result);
         }
 
         for loop_type in [LoopType::CpuBound, LoopType::MemoryBound, LoopType::Mixed].iter() {

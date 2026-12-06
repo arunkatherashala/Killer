@@ -166,7 +166,7 @@ fn llm_vision_call(
     cfg: &crate::khlm_polyglot::KhLmPolyglotConfig,
 ) -> Option<String> {
     let (fmt, _, _) = detect_image(bytes);
-    let mime = fmt_to_mime(&fmt);
+    let mime = fmt_to_mime(fmt);
     let b64 = base64_encode(bytes);
 
     let result = match cfg.llm_provider.to_lowercase().as_str() {
@@ -329,7 +329,7 @@ fn vision_gemini(
 
 fn offline_vision(bytes: &[u8], path: &str, question: &str) -> String {
     let (fmt, width, height) = detect_image(bytes);
-    let colours = sample_colours(bytes, &fmt);
+    let colours = sample_colours(bytes, fmt);
     let palette = describe_palette(&colours);
     let brightness = brightness_class(&colours);
     let complexity = if width * height > 500_000 {
@@ -352,8 +352,7 @@ fn offline_vision(bytes: &[u8], path: &str, question: &str) -> String {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("image")
-        .replace('_', " ")
-        .replace('-', " ");
+        .replace(['_', '-'], " ");
 
     format!(
         "+-- Vision (Offline Analysis) ───────────────────────────\n\
@@ -723,7 +722,7 @@ fn json_str(s: &str) -> String {
 /// Minimal base64 encoder — no external crate needed
 fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     let mut i = 0;
     while i < data.len() {
         let b0 = data[i] as u32;

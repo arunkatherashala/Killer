@@ -38,27 +38,21 @@ impl TemporalIndex {
         operation_type: &str,
     ) {
         // Timestamp index
-        self.timestamp_index
-            .entry(timestamp)
-            .or_insert_with(Vec::new)
-            .push(event_id);
+        self.timestamp_index.entry(timestamp).or_default().push(event_id);
 
         // Entity index
         self.entity_index
             .entry(entity_id.to_string())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(event_id);
 
         // Causal index
-        self.causal_index
-            .entry(causal_chain)
-            .or_insert_with(Vec::new)
-            .push(event_id);
+        self.causal_index.entry(causal_chain).or_default().push(event_id);
 
         // Operation index
         self.operation_index
             .entry(operation_type.to_string())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(event_id);
     }
 

@@ -202,7 +202,7 @@ impl Partitioner {
 
         for op in ops {
             let (core_id, partitioned_op) = self.partition(op);
-            partitions.entry(core_id).or_insert_with(Vec::new).push(partitioned_op);
+            partitions.entry(core_id).or_default().push(partitioned_op);
         }
 
         partitions

@@ -420,7 +420,7 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
                     }
                 }
                 Instruction::Store(name) | Instruction::StoreLocal(name) => {
-                    if name.strip_prefix("arg").map_or(false, |r| r.parse::<usize>().is_ok()) {
+                    if name.strip_prefix("arg").is_some_and(|r| r.parse::<usize>().is_ok()) {
                         return None;
                     }
                     let ty = st.stack.pop()?;
@@ -603,7 +603,7 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
                     if !matches!(slot_ty(&st, is), Some(Ty::Arr | Ty::Rng)) || slot_ty(&st, xs) != Some(Ty::Num) {
                         return None;
                     }
-                    if var.strip_prefix("arg").map_or(false, |r| r.parse::<usize>().is_ok()) {
+                    if var.strip_prefix("arg").is_some_and(|r| r.parse::<usize>().is_ok()) {
                         return None;
                     }
                     // exit path: unchanged state; body path: loop variable assigned a number

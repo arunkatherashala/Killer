@@ -186,19 +186,19 @@ pub fn validate_model_shapes(
     if cfg.n_ff == 0 {
         return Err("invalid feed_forward_length 0".to_string());
     }
-    if cfg.n_embd % cfg.n_heads != 0 {
+    if !cfg.n_embd.is_multiple_of(cfg.n_heads) {
         return Err(format!(
             "embedding_length {} is not divisible by head_count {}",
             cfg.n_embd, cfg.n_heads
         ));
     }
-    if cfg.n_heads % cfg.n_kv_heads != 0 {
+    if !cfg.n_heads.is_multiple_of(cfg.n_kv_heads) {
         return Err(format!(
             "head_count {} is not a multiple of head_count_kv {}",
             cfg.n_heads, cfg.n_kv_heads
         ));
     }
-    if cfg.head_dim % 2 != 0 {
+    if !cfg.head_dim.is_multiple_of(2) {
         return Err(format!("head_dim {} must be even for RoPE", cfg.head_dim));
     }
     let q_dim = cfg.n_heads.checked_mul(cfg.head_dim).ok_or("q_dim overflows")?;
@@ -294,7 +294,7 @@ impl QuantTensor {
     fn dequant_row(&self, r: usize, in_dim: usize) -> Vec<f32> {
         let epb = self.dtype.elements_per_block();
         let bpb = self.dtype.bytes_per_block();
-        let n_blocks = (in_dim + epb - 1) / epb;
+        let n_blocks = in_dim.div_ceil(epb);
         let bytes_per_row = n_blocks * bpb;
         let start = r * bytes_per_row;
         let end = (start + bytes_per_row).min(self.data.len());
@@ -320,7 +320,7 @@ impl QuantTensor {
     fn matvec(&self, x: &[f32], out_dim: usize, in_dim: usize) -> Result<Vec<f32>, String> {
         let epb = self.dtype.elements_per_block();
         let bpb = self.dtype.bytes_per_block();
-        let n_blocks = (in_dim + epb - 1) / epb;
+        let n_blocks = in_dim.div_ceil(epb);
         let bytes_per_row = n_blocks * bpb;
         let in_safe = in_dim.min(x.len());
         let x_safe = &x[..in_safe];
@@ -363,7 +363,7 @@ where
     if y.is_empty() {
         return Ok(());
     }
-    let chunk = ((y.len() + n_threads.max(1) - 1) / n_threads.max(1)).max(1);
+    let chunk = y.len().div_ceil(n_threads.max(1)).max(1);
     let f = &f;
     std::thread::scope(|scope| {
         let handles: Vec<_> = y
@@ -432,7 +432,7 @@ fn dot_q4k(data: &[u8], x: &[f32], n: usize) -> f32 {
     const QK: usize = 256;
     const BYTES: usize = 144;
     let mut acc = 0.0f32;
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -490,7 +490,7 @@ fn dot_q6k(data: &[u8], x: &[f32], n: usize) -> f32 {
     const QK: usize = 256;
     const BYTES: usize = 210;
     let mut acc = 0.0f32;
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -559,7 +559,7 @@ fn dot_q5k(data: &[u8], x: &[f32], n: usize) -> f32 {
     const QK: usize = 256;
     const BYTES: usize = 176;
     let mut acc = 0.0f32;
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -1526,13 +1526,13 @@ mod tests {
             b.extend(off.to_le_bytes());
             let bytes = dims.iter().product::<u64>() * 4;
             sizes.push(bytes);
-            off += (bytes + 31) / 32 * 32;
+            off += bytes.div_ceil(32) * 32;
         }
         while b.len() % 32 != 0 {
             b.push(0);
         }
         for bytes in sizes {
-            b.extend(vec![0u8; ((bytes + 31) / 32 * 32) as usize]);
+            b.extend(vec![0u8; (bytes.div_ceil(32) * 32) as usize]);
         }
         std::fs::write(path, b).unwrap();
     }

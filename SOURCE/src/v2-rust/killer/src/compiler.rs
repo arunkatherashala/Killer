@@ -637,28 +637,28 @@ fn compile_imported(imported: &str, map: &crate::sourcemap::SourceMap) -> Result
     // strip `//` / `--`, re-indent or rewrite quotes in them (same line count, so `map` is unchanged)
     // A block that never closes is an error here, never a fallback to another parser.
     let imported =
-        crate::polyglot_front::extract(&imported).map_err(|m| remap_error(VmError::parse_error_simple(m), &map))?;
+        crate::polyglot_front::extract(imported).map_err(|m| remap_error(VmError::parse_error_simple(m), map))?;
     // `x // 2` would silently become `x` (`//` starts a comment): make that mistake an error
     if let Some(line) = crate::hints::silent_floor_division(&imported) {
         return Err(remap_error(
             VmError::parse_error_simple(format!("Line {}: {}", line, crate::hints::FLOOR_DIVISION_MESSAGE)),
-            &map,
+            map,
         ));
     }
     // `i--` would silently become `i` (`--` starts a comment): make that mistake an error too
     if let Some(line) = crate::hints::silent_decrement(&imported) {
         return Err(remap_error(
             VmError::parse_error_simple(format!("Line {}: {}", line, crate::hints::DECREMENT_MESSAGE)),
-            &map,
+            map,
         ));
     }
     // `test "name" { }` blocks become functions (same line count, so `map` is unchanged)
     let imported = crate::testfw::lower(&imported);
     // `const NAME = value`: assigning it again is a compile error; the word `const` is removed (same line count)
-    let imported = crate::controlflow::check_consts(&imported).map_err(|e| remap_error(e, &map))?;
+    let imported = crate::controlflow::check_consts(&imported).map_err(|e| remap_error(e, map))?;
     // `private fn name()` / `private field` inside a class: mangled inside the class, an error elsewhere (same line count)
-    let imported = crate::controlflow::check_private(&imported).map_err(|e| remap_error(e, &map))?;
-    let checked = crate::typecheck::process(&imported).map_err(|e| remap_error(e, &map))?;
+    let imported = crate::controlflow::check_private(&imported).map_err(|e| remap_error(e, map))?;
+    let checked = crate::typecheck::process(&imported).map_err(|e| remap_error(e, map))?;
     let (lowered, pass) = crate::controlflow::lower_mapped(&checked);
     let map = map.compose(&pass);
     let (lifted, pass) = crate::lambda::lift_mapped(&lowered);
@@ -727,11 +727,11 @@ fn remap_error(error: VmError, map: &crate::sourcemap::SourceMap) -> VmError {
 fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceMap) -> Result<Program, VmError> {
     let mut state = CompilerState::default();
     state.param_slots = param_slots_enabled();
-    state.global_vars = scan_globals(&lines);
-    state.signatures = scan_signatures(&lines);
+    state.global_vars = scan_globals(lines);
+    state.signatures = scan_signatures(lines);
     let mut cursor = 0usize;
     let mut context = CompileContext::default();
-    compile_block(&lines, &mut cursor, &mut state, &mut context, false, false)?;
+    compile_block(lines, &mut cursor, &mut state, &mut context, false, false)?;
 
     // Auto-invoke `main()` if it was defined and nothing in the top-level code
     // already called it explicitly.  This matches the common pattern of Killer
@@ -3126,7 +3126,7 @@ fn compile_block(
             continue;
         }
         let is_fn_body = block_is_tail;
-        let next_is_close = lines.get(end_phys + 1).map_or(false, |(_, l)| l.trim() == "}");
+        let next_is_close = lines.get(end_phys + 1).is_some_and(|(_, l)| l.trim() == "}");
         let last_piece = pieces.len().saturating_sub(1);
         for (index, piece) in pieces.iter().enumerate() {
             context.tail_position = is_fn_body && next_is_close && index == last_piece;
@@ -3527,11 +3527,11 @@ fn if_chain_is_tail_value(lines: &[(usize, String)], start: usize) -> bool {
         let Some((_, next)) = lines.get(i) else { return false };
         let next = next.trim();
         if next == "else" {
-            if lines.get(i + 1).map_or(true, |(_, l)| l.trim() != "{") {
+            if lines.get(i + 1).is_none_or(|(_, l)| l.trim() != "{") {
                 return false;
             }
             let end = skip_braced_block(lines, i + 1);
-            return lines.get(end).map_or(false, |(_, l)| l.trim() == "}");
+            return lines.get(end).is_some_and(|(_, l)| l.trim() == "}");
         }
         if next.starts_with("else if ") || next.starts_with("else if(") {
             i += 1;
@@ -3981,7 +3981,7 @@ fn compile_simple_statement(
     }
 
     // single-argument `print(x)`; several arguments go through the builtin like `println(a, b)`
-    if let Some(inner) = extract_call_arg(stmt, "print").filter(|i| split_arguments(i).map_or(true, |a| a.len() <= 1)) {
+    if let Some(inner) = extract_call_arg(stmt, "print").filter(|i| split_arguments(i).is_none_or(|a| a.len() <= 1)) {
         compile_expr_str(inner, line_no, state, context)?;
         state.instructions.push(Instruction::Print);
         return Ok(());
@@ -4343,20 +4343,19 @@ fn extract_identifiers(expr: &str) -> Vec<String> {
             }
         }
     }
-    if !word.is_empty() {
-        if word
+    if !word.is_empty()
+        && word
             .chars()
             .next()
             .map(|c| c.is_alphabetic() || c == '_')
             .unwrap_or(false)
-        {
-            let skip = matches!(
-                word.as_str(),
-                "let" | "fn" | "if" | "else" | "while" | "for" | "true" | "false" | "null" | "return"
-            );
-            if !skip {
-                ids.push(word);
-            }
+    {
+        let skip = matches!(
+            word.as_str(),
+            "let" | "fn" | "if" | "else" | "while" | "for" | "true" | "false" | "null" | "return"
+        );
+        if !skip {
+            ids.push(word);
         }
     }
     ids.sort();
@@ -6177,7 +6176,7 @@ fn find_assignment_equals(stmt: &str) -> Option<usize> {
 /// `total = total + i` and mixed-type chains keep their normal evaluation order and semantics.
 fn string_append_terms<'a>(name: &str, expr: &'a str) -> Option<Vec<&'a str>> {
     let rest = expr.trim().strip_prefix(name)?;
-    if rest.chars().next().map_or(false, |c| c.is_alphanumeric() || c == '_') {
+    if rest.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_') {
         return None;
     }
     let rest = rest.trim_start().strip_prefix('+')?;
@@ -6524,7 +6523,7 @@ fn parse_dot_call_expr(expr: &str) -> Option<(&str, &str, Vec<String>)> {
             // before the final member (decimal points are not member dots)
             b'.' if depth == 0 && i > 0 => {
                 let decimal_point =
-                    bytes[i - 1].is_ascii_digit() && bytes.get(i + 1).map_or(false, |c| c.is_ascii_digit());
+                    bytes[i - 1].is_ascii_digit() && bytes.get(i + 1).is_some_and(|c| c.is_ascii_digit());
                 if !decimal_point {
                     dot_pos = Some(i);
                 }
@@ -6814,7 +6813,7 @@ fn compile_fn_definition(
     let (name, params, defaults) = parse_function_signature_full(&sig_line, line_no)?;
 
     // a function nested in another function is keyed `outer/inner`
-    let nested = parent.as_deref().map_or(false, |p| p.in_function) && !state.fn_scope.is_empty();
+    let nested = parent.as_deref().is_some_and(|p| p.in_function) && !state.fn_scope.is_empty();
     let scoped_key = if nested {
         format!("{}/{}", state.fn_scope.join("/"), name)
     } else {
@@ -8816,7 +8815,7 @@ fn patch_pending_calls(state: &mut CompilerState) -> Result<(), VmError> {
 }
 
 fn extract_keyword_condition<'a>(line: &'a str, keyword: &str, line_no: usize) -> Result<&'a str, VmError> {
-    let prefix = format!("{}", keyword);
+    let prefix = keyword.to_string();
     if !line.starts_with(&prefix) {
         return Err(VmError::parse_error_simple(format!(
             "Line {}: expected `{}` statement",

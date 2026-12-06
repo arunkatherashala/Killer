@@ -195,7 +195,7 @@ impl LLVMModule {
         let mut ir = String::new();
 
         // Module header
-        ir.push_str(&format!("; ModuleID = 'killer.module'\n"));
+        ir.push_str("; ModuleID = 'killer.module'\n");
         ir.push_str(&format!("target datalayout = \"{}\"\n", self.data_layout));
         ir.push_str(&format!("target triple = \"{}\"\n\n", self.target_triple));
 

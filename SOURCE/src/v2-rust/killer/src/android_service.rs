@@ -209,7 +209,7 @@ pub fn builtin_permission_check(args: &[Value]) -> Result<Value, VmError> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = &perm_name;
-        return Ok(Value::Bool(true));
+        Ok(Value::Bool(true))
     }
 
     #[cfg(target_os = "android")]
@@ -279,7 +279,7 @@ pub fn builtin_permission_request(args: &[Value]) -> Result<Value, VmError> {
             .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         state.permissions_granted.insert(perm_name.into_string(), true);
-        return Ok(Value::Bool(true));
+        Ok(Value::Bool(true))
     }
 
     #[cfg(target_os = "android")]

@@ -62,7 +62,7 @@ impl Inner {
         let mut c = c0;
         for (j, &b) in bytes.iter().enumerate() {
             if (b as i8) >= -0x40 {
-                if c % MARK_STEP == 0 {
+                if c.is_multiple_of(MARK_STEP) {
                     m.push((b0 + j) as u32);
                 }
                 c += 1;

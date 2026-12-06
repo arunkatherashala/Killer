@@ -425,7 +425,7 @@ mod tests {
 
         // Compute-heavy should allow larger blocks
         assert!(compute_block > memory_block);
-        assert!(compute_block >= 64 && compute_block <= 4096);
-        assert!(memory_block >= 64 && memory_block <= 4096);
+        assert!((64..=4096).contains(&compute_block));
+        assert!((64..=4096).contains(&memory_block));
     }
 }

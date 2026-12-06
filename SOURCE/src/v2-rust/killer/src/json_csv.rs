@@ -348,7 +348,7 @@ pub fn merge_dicts(dict1: &HashMap<String, String>, dict2: &HashMap<String, Stri
 /// Filter CSV rows by condition (simple implementation)
 pub fn filter_csv_rows(rows: &[HashMap<String, String>], field: &str, value: &str) -> Vec<HashMap<String, String>> {
     rows.iter()
-        .filter(|row| row.get(field).map_or(false, |v| v.contains(value)))
+        .filter(|row| row.get(field).is_some_and(|v| v.contains(value)))
         .cloned()
         .collect()
 }

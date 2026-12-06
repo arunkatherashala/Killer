@@ -983,7 +983,7 @@ mod tests {
 
         // TRIM score should be valid (0.0 to 1.0)
         let trim_score = dq.get_trim_score();
-        assert!(trim_score >= 0.0 && trim_score <= 1.0);
+        assert!((0.0..=1.0).contains(&trim_score));
     }
 
     #[test]

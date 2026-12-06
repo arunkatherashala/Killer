@@ -449,7 +449,7 @@ pub fn set_in_section(text: &str, section: &str, key: &str, value_text: &str) ->
     let start = lines.iter().position(|l| l.trim() == header);
     match start {
         None => {
-            if lines.last().map_or(false, |l| !l.trim().is_empty()) {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 lines.push(String::new());
             }
             lines.push(header);

@@ -226,7 +226,7 @@ impl PasswordHash {
 }
 
 fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return Err("bad hex in password hash".to_string());
     }
     (0..s.len() / 2)

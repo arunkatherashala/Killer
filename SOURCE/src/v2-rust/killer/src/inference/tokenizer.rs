@@ -254,7 +254,7 @@ impl KillerTokenizer {
             let mut best: Option<(u32, usize)> = None;
             for i in 0..pieces.len() - 1 {
                 if let Some(&r) = self.merge_ranks.get(&(pieces[i].clone(), pieces[i + 1].clone())) {
-                    if best.map_or(true, |(br, _)| r < br) {
+                    if best.is_none_or(|(br, _)| r < br) {
                         best = Some((r, i));
                     }
                 }

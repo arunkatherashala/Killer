@@ -199,7 +199,7 @@ impl GeneratorManager {
     }
 
     pub fn has_peeked(&self, id: &str) -> bool {
-        self.slots.get(id).map_or(false, |s| s.peeked.is_some())
+        self.slots.get(id).is_some_and(|s| s.peeked.is_some())
     }
 
     /// Take the frame out to run it.

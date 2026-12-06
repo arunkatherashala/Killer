@@ -98,7 +98,7 @@ impl GridHelper {
             out.push(LineSegment {
                 start: Vec3::new(-half, 0.0, t),
                 end: Vec3::new(half, 0.0, t),
-                color: color,
+                color,
             });
             // line along Z
             out.push(LineSegment {

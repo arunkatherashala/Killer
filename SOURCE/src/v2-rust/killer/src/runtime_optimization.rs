@@ -340,7 +340,7 @@ impl PerformanceProfiler {
 
     /// Record sample
     pub fn record_sample(&mut self, func: String, time: u64) {
-        self.samples.entry(func).or_insert_with(Vec::new).push(time);
+        self.samples.entry(func).or_default().push(time);
     }
 
     /// Identify hotspots
@@ -407,7 +407,7 @@ impl MemoryOptimizer {
 
     /// Run garbage collection
     pub fn collect(&mut self) -> u64 {
-        let freed = (self.heap_size / 10) as u64; // Mock: free 10%
+        let freed = self.heap_size / 10; // Mock: free 10%
         self.gc_stats.record_collection(10, freed);
         freed
     }
@@ -419,7 +419,7 @@ impl MemoryOptimizer {
 
     /// Compact memory
     pub fn compact(&mut self) -> Result<u64, String> {
-        Ok((self.heap_size / 20) as u64)
+        Ok(self.heap_size / 20)
     }
 }
 
@@ -996,7 +996,7 @@ mod tests {
         let mut compiler2 = BasecodeJITCompiler::new();
         compiler2.compile_arithmetic_loop(1, 1000);
         let speedup = compiler2.estimate_speedup();
-        assert!(speedup >= 3.0 && speedup <= 5.0);
+        assert!((3.0..=5.0).contains(&speedup));
     }
 
     #[test]

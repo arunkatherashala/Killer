@@ -150,7 +150,7 @@ fn format_timestamp(ts: u64) -> String {
     let mut y = 1970u64;
     let mut remaining_days = days;
     loop {
-        let days_in_year = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+        let days_in_year = if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) {
             366
         } else {
             365
@@ -163,7 +163,7 @@ fn format_timestamp(ts: u64) -> String {
     }
     let month_days = [
         31,
-        28 + if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+        28 + if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) {
             1
         } else {
             0

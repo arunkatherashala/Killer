@@ -161,7 +161,7 @@ impl QuantizedModel {
             let mut byte = 0u8;
             for (i, &w) in chunk.iter().enumerate() {
                 let q = ((w - min) / scale) as u8;
-                let q = q.max(0).min(15);
+                let q = q.min(15);
                 byte |= (q & 0xF) << (4 - i * 4);
             }
             quantized.push(byte);
@@ -184,8 +184,8 @@ impl QuantizedModel {
     /// Get compression stats
     pub fn stats(&self) -> QuantStats {
         // Use byte-level ratio to avoid float precision loss on very small (< 1 KB) quantized data
-        let original_bytes = (self.original_size_mb * 1024.0 * 1024.0) as f32;
-        let quantized_bytes = (self.quantized_size_mb * 1024.0 * 1024.0).max(1.0) as f32;
+        let original_bytes = self.original_size_mb * 1024.0 * 1024.0;
+        let quantized_bytes = (self.quantized_size_mb * 1024.0 * 1024.0).max(1.0);
         let compression_ratio = original_bytes / quantized_bytes;
         let speedup = match self.precision {
             QuantizationPrecision::FP32 => 1.0,

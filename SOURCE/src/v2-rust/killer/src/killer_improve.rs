@@ -1055,7 +1055,7 @@ pub fn builtin_doc_parse(args: &[Value]) -> Result<Value, VmError> {
                     trimmed[6..].split_whitespace().next().unwrap_or("")
                 } else {
                     let start = if trimmed.starts_with("akfn") { 5 } else { 4 };
-                    &trimmed[start..].split('(').next().unwrap_or("").trim()
+                    trimmed[start..].split('(').next().unwrap_or("").trim()
                 };
                 results.push(format!("{}:\n{}", name, doc.to_string()));
             }

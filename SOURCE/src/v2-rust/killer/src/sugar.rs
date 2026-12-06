@@ -122,7 +122,7 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
             // f"..." / f'...' -> k"..."
             if out.ends_with('f') || out.ends_with('F') {
                 let before = out.chars().rev().nth(1);
-                if before.map_or(true, |b| !is_ident(b)) {
+                if before.is_none_or(|b| !is_ident(b)) {
                     out.pop();
                     out.push('k');
                 }
@@ -213,7 +213,7 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
             }
             let word: String = chars[start..j].iter().collect();
             let preceded_by_dot = out.trim_end().ends_with('.');
-            if word.chars().next().map_or(false, |d| d.is_ascii_digit()) {
+            if word.chars().next().is_some_and(|d| d.is_ascii_digit()) {
                 // number: 0xFF 0b101 0o17 1_000 1_000.5
                 let mut text = word.clone();
                 if j + 1 < n
@@ -389,7 +389,7 @@ fn target_len(s: &str) -> Option<usize> {
         }
         i
     };
-    let starts_name = |c: Option<char>| c.map_or(false, |c| c.is_alphabetic() || c == '_');
+    let starts_name = |c: Option<char>| c.is_some_and(|c| c.is_alphabetic() || c == '_');
     if !starts_name(at(0)) {
         return None;
     }
@@ -622,7 +622,7 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
             && lhs_m.split(',').all(|p| {
                 let p = p.trim();
                 !p.is_empty()
-                    && p.chars().next().map_or(false, |c| c.is_alphabetic() || c == '_')
+                    && p.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
                     && p.chars().all(is_ident)
             })
             && !rhs_m.starts_with('=')

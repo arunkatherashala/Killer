@@ -153,7 +153,7 @@ impl Formatter {
 
     /// `true` when `source` is already formatted.
     pub fn is_formatted(&mut self, source: &str) -> bool {
-        self.format(source).map_or(false, |f| f == source)
+        self.format(source).is_ok_and(|f| f == source)
     }
 
     /// Format spacing around operators and keywords (token-aware, preserves strings/comments)
@@ -311,10 +311,9 @@ impl Formatter {
                 if matches!(
                     kw.as_str(),
                     "if" | "for" | "while" | "switch" | "catch" | "return" | "throw"
-                ) {
-                    if !out.ends_with(' ') {
-                        out.push(' ');
-                    }
+                ) && !out.ends_with(' ')
+                {
+                    out.push(' ');
                 }
             }
 
@@ -533,12 +532,12 @@ fn is_indentation_sensitive(lines: &[&str]) -> bool {
             continue;
         }
         let next = masked[i + 1..].iter().map(|s| s.trim()).find(|s| !s.is_empty());
-        if next.map_or(false, |n| n.starts_with('{')) {
+        if next.is_some_and(|n| n.starts_with('{')) {
             continue;
         }
         // a statement continuing over lines (open bracket) is fine too
-        let opens = t.matches(|c| c == '(' || c == '[').count() as i64;
-        let closes = t.matches(|c| c == ')' || c == ']').count() as i64;
+        let opens = t.matches(['(', '[']).count() as i64;
+        let closes = t.matches([')', ']']).count() as i64;
         if opens > closes {
             continue;
         }
@@ -685,7 +684,7 @@ pub fn normalize_source(source: &str, config: &FormatterConfig) -> String {
             out.push(trimmed.to_string());
         }
     }
-    while out.last().map_or(false, |l| l.is_empty()) {
+    while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
     }
     if out.is_empty() {

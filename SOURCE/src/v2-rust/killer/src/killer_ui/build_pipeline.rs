@@ -229,10 +229,8 @@ pub fn minify(code: &str) -> String {
         let next = chars.get(i + 1).copied().unwrap_or('\0');
 
         // Handle string literals
-        if !in_line_comment && !in_block_comment {
-            if (ch == '"' || ch == '\'') && last_ch != '\\' {
-                in_string = !in_string;
-            }
+        if !in_line_comment && !in_block_comment && (ch == '"' || ch == '\'') && last_ch != '\\' {
+            in_string = !in_string;
         }
 
         if in_string {

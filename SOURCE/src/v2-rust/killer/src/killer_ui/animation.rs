@@ -631,7 +631,7 @@ fn handle_repeat(t_raw: f64, repeat: &AnimRepeat) -> (f64, bool) {
         AnimRepeat::PingPong => {
             let cycle = t_raw.floor() as u32;
             let frac = t_raw.fract();
-            if cycle % 2 == 0 {
+            if cycle.is_multiple_of(2) {
                 (frac, false)
             } else {
                 (1.0 - frac, false)

@@ -221,7 +221,7 @@ fn re_match(re: &Re, text: &[char], pos: usize) -> Option<usize> {
                 positions.push(np);
                 p = np;
             }
-            positions.into_iter().rev().next()
+            positions.into_iter().next_back()
         }
         Re::Quantifier(inner, QKind::Plus) => {
             let first = re_match(inner, text, pos)?;

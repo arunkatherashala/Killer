@@ -109,7 +109,7 @@ impl RustCompiler {
     /// Detect the current compilation target triple
     fn detect_target_triple() -> Result<String, String> {
         let output = Command::new("rustc")
-            .args(&["--version", "--verbose"])
+            .args(["--version", "--verbose"])
             .output()
             .map_err(|e| format!("Failed to run rustc: {}", e))?;
 
@@ -195,7 +195,7 @@ fn {name}_loop(iterations: u64) -> u64 {{
     /// Invoke rustc compiler with specified optimization level
     fn invoke_rustc(&self, rs_file: &Path, bin_file: &Path, opt_level: OptLevel) -> Result<(), String> {
         let output = Command::new("rustc")
-            .args(&[
+            .args([
                 rs_file.to_string_lossy().as_ref(),
                 "-o",
                 bin_file.to_string_lossy().as_ref(),

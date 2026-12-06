@@ -63,11 +63,11 @@ impl Lexer {
 
     fn skip_whitespace_and_comments(&mut self) {
         loop {
-            while self.peek().map_or(false, |c| c.is_whitespace()) {
+            while self.peek().is_some_and(|c| c.is_whitespace()) {
                 self.advance();
             }
             if self.pos + 1 < self.chars.len() && self.chars[self.pos] == '/' && self.chars[self.pos + 1] == '/' {
-                while self.peek().map_or(false, |c| c != '\n') {
+                while self.peek().is_some_and(|c| c != '\n') {
                     self.advance();
                 }
                 continue;
@@ -171,7 +171,7 @@ impl Lexer {
                 c if c.is_ascii_digit() => {
                     let mut num_str = String::new();
                     let mut is_float = false;
-                    while self.peek().map_or(false, |ch| ch.is_ascii_digit() || ch == '.') {
+                    while self.peek().is_some_and(|ch| ch.is_ascii_digit() || ch == '.') {
                         let ch = self.advance().unwrap();
                         if ch == '.' {
                             is_float = true;
@@ -188,7 +188,7 @@ impl Lexer {
                 }
                 c if c.is_ascii_alphabetic() || c == '_' => {
                     let mut ident = String::new();
-                    while self.peek().map_or(false, |ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                    while self.peek().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
                         ident.push(self.advance().unwrap());
                     }
                     tokens.push(match ident.as_str() {

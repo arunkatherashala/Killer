@@ -453,7 +453,7 @@ pub fn slice_4d(mesh: &Mesh4D, w_plane: f64) -> Vec<(Vec3, Vec3)> {
             continue;
         }
         let t = (w_plane - va.w) / dw;
-        if t < 0.0 || t > 1.0 {
+        if !(0.0..=1.0).contains(&t) {
             continue;
         }
         let intersection = va.lerp(vb, t).to_vec3_ortho();

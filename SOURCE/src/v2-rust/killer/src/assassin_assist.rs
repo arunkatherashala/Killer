@@ -234,7 +234,7 @@ impl AssassinAssistLayer {
 
     /// Simple token estimator: ~4 chars per token (GPT-4 calibration).
     pub fn estimate_tokens(text: &str) -> u64 {
-        ((text.len() as u64) + 3) / 4
+        (text.len() as u64).div_ceil(4)
     }
 
     /// Hash a (lang, code) pair quickly for cache keying.

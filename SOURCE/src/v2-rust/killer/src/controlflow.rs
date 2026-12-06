@@ -903,7 +903,7 @@ fn lower_do_while(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Opti
     let flag = format!("__dw_{}", counter.next());
     let out = format!(
         "{flag} = true\n{indent}while true {{\n{indent}  if {flag} {{\n{indent}    {flag} = false\n{indent}  }} else {{\n{indent}    if !({cond}) {{\n{indent}      break\n{indent}    }}\n{indent}  }}{}\n{indent}}}",
-        body.trim_end_matches(|c| c == ' ' || c == '\t')
+        body.trim_end_matches([' ', '\t'])
     );
     Some((out, cond_end))
 }
@@ -1462,7 +1462,7 @@ pub fn check_consts(src: &str) -> Result<String, crate::error::VmError> {
                         let body = String::from_utf8_lossy(&m[open..close]).to_string();
                         let declares_global = body.lines().any(|l| {
                             let t = l.trim_start();
-                            t.strip_prefix("global ").map_or(false, |rest| {
+                            t.strip_prefix("global ").is_some_and(|rest| {
                                 rest.split(|c: char| c == ',' || c.is_whitespace()).any(|w| w == name)
                             })
                         });
@@ -1486,17 +1486,16 @@ pub fn check_consts(src: &str) -> Result<String, crate::error::VmError> {
                 if &src[q..e] == name.as_str()
                     && at_statement_start(&m, q)
                     && !skipped.iter().any(|(s, c)| *s < q && q < *c)
+                    && assigns_at(&m, e)
                 {
-                    if assigns_at(&m, e) {
-                        return fail(
-                            q,
-                            format!(
-                                "cannot assign to constant `{}` (declared with const on line {})",
-                                name,
-                                line_of(*name_at)
-                            ),
-                        );
-                    }
+                    return fail(
+                        q,
+                        format!(
+                            "cannot assign to constant `{}` (declared with const on line {})",
+                            name,
+                            line_of(*name_at)
+                        ),
+                    );
                 }
                 // a second declaration of the same name in the same block
                 if &src[q..e] == "const" {
@@ -1605,7 +1604,7 @@ fn lower_with_block(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Op
         Some(i) => (header[..i].trim(), Some(header[i + 4..].trim())),
         None => (header, None),
     };
-    if expr.is_empty() || name.map_or(false, |n| !is_ident(n)) {
+    if expr.is_empty() || name.is_some_and(|n| !is_ident(n)) {
         return None;
     }
     let close = matching(m, open)?;
@@ -1627,7 +1626,7 @@ fn lower_with_block(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Op
 {indent}}} finally {{
 {indent}  {w}.__exit__({e})
 {indent}}}",
-        body = body.trim_end_matches(|ch| ch == ' ' || ch == '\t')
+        body = body.trim_end_matches([' ', '\t'])
     );
     Some((out, close + 1))
 }
@@ -2203,7 +2202,7 @@ fn hygienic_body(body: &str, params: &[String], n: usize) -> String {
             i += 1;
             continue;
         }
-        if c == b'$' && m.get(i + 1).map_or(false, |&x| is_word(x) && !x.is_ascii_digit()) {
+        if c == b'$' && m.get(i + 1).is_some_and(|&x| is_word(x) && !x.is_ascii_digit()) {
             out.push_str(&body[last..i]);
             last = i + 1;
             i = word_end(&m, i + 1);

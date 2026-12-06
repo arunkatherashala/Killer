@@ -221,7 +221,7 @@ impl Framebuffer {
 
     /// Convert to BGR (no alpha) for Win32 StretchDIBits (bottom-up row order).
     pub fn to_bgr_bottom_up(&self) -> Vec<u8> {
-        let stride = ((self.width * 3 + 3) / 4 * 4) as usize; // 4-byte aligned rows
+        let stride = ((self.width * 3).div_ceil(4) * 4) as usize; // 4-byte aligned rows
         let mut out = vec![0u8; stride * self.height as usize];
         for y in 0..self.height {
             let flip_y = self.height - 1 - y;
@@ -247,7 +247,7 @@ const FONT_H: u8 = 10;
 /// Returns 10-byte glyph bitmap for char `ch`. Each byte = 1 row, MSB-first, 6 bits wide.
 fn font_glyph(ch: char) -> [u8; 10] {
     let idx = ch as u32;
-    if idx < 32 || idx > 126 {
+    if !(32..=126).contains(&idx) {
         return FONT_DATA[0]; // space fallback
     }
     FONT_DATA[(idx - 32) as usize]

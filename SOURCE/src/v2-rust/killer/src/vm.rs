@@ -2059,11 +2059,9 @@ impl VirtualMachine {
                         self.ip += 1;
                         continue;
                     }
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("add", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("add", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // PERF: fast path for number+number (most common case)
                     let rhs = self.pop_value()?;
@@ -2168,11 +2166,9 @@ impl VirtualMachine {
                         self.ip += 1;
                         continue;
                     }
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("sub", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("sub", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // Phase 12: Check for __sub__ operator overload
                     let rhs = self.pop_value()?;
@@ -2250,11 +2246,9 @@ impl VirtualMachine {
                     } // close else block for Integer/Pointer fast path
                 }
                 Instruction::Mul => {
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("mul", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("mul", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // Phase 12: Check for __mul__ operator overload
                     let rhs = self.pop_value()?;
@@ -2323,11 +2317,9 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::Div => {
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("div", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("div", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // Phase 12: Check for __div__ operator overload
                     let rhs = self.pop_value()?;
@@ -2437,11 +2429,9 @@ impl VirtualMachine {
                     self.stack.push(Value::Number((lhs_num / rhs_num).floor()));
                 }
                 Instruction::Mod => {
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("mod", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("mod", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // "%d items" % 3, "%s=%.2f" % [name, x]: printf-style formatting when the left side is text
                     if self.stack.len() >= 2 && matches!(self.stack[self.stack.len() - 2], Value::Str(_)) {
@@ -2637,11 +2627,9 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::Gt => {
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("gt", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("gt", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // Phase 12: Check for __gt__ operator overload on left operand
                     let rhs = self.pop_value()?;
@@ -2693,11 +2681,9 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::Ge => {
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("ge", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("ge", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // Phase 12: Check for __ge__ operator overload
                     let rhs = self.pop_value()?;
@@ -2752,11 +2738,9 @@ impl VirtualMachine {
                         self.ip += 1;
                         continue;
                     }
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("lt", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("lt", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     let rhs = self.pop_value()?;
                     let lhs = self.pop_value()?;
@@ -2815,11 +2799,9 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::Le => {
-                    if self.objects_on_stack_top() {
-                        if self.object_binop("le", program)? {
-                            self.ip += 1;
-                            continue;
-                        }
+                    if self.objects_on_stack_top() && self.object_binop("le", program)? {
+                        self.ip += 1;
+                        continue;
                     }
                     // Phase 12: Check for __le__ operator overload
                     let rhs = self.pop_value()?;
@@ -3922,13 +3904,13 @@ impl VirtualMachine {
                     // `try { return x }`: the returning frame's handlers die with it (otherwise a
                     // later error in a *different* frame at the same depth lands in this catch)
                     let depth = self.call_stack.len();
-                    while self.handlers.last().map_or(false, |h| h.call_len >= depth) {
+                    while self.handlers.last().is_some_and(|h| h.call_len >= depth) {
                         self.handlers.pop();
                     }
                     if self
                         .closure_frames
                         .last()
-                        .map_or(false, |(d, _)| *d == self.call_stack.len())
+                        .is_some_and(|(d, _)| *d == self.call_stack.len())
                     {
                         let (_, caps) = self.closure_frames.pop().expect("checked");
                         caps.refresh_with(|name| self.load_var(name).ok());
@@ -4836,7 +4818,7 @@ impl VirtualMachine {
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(count)) => {
-                                    let times = (*count as usize).max(0);
+                                    let times = *count as usize;
                                     check_string_size(s.len().saturating_mul(times))?;
                                     Value::Str(s.repeat(times).into())
                                 }
@@ -6197,7 +6179,7 @@ impl VirtualMachine {
                                         return Err(VmError::runtime_error("repeat() expects 1 argument".to_string()));
                                     }
                                     let times = match &args[0] {
-                                        Value::Number(n) => (*n as usize).max(0),
+                                        Value::Number(n) => *n as usize,
                                         _ => {
                                             return Err(VmError::runtime_error(
                                                 "repeat() expects numeric argument".to_string(),
@@ -7158,7 +7140,7 @@ impl VirtualMachine {
                     while self
                         .handlers
                         .last()
-                        .map_or(false, |h| h.catch_ip == *catch_target && h.call_len == depth)
+                        .is_some_and(|h| h.catch_ip == *catch_target && h.call_len == depth)
                     {
                         self.handlers.pop();
                     }
@@ -7174,7 +7156,7 @@ impl VirtualMachine {
                 }
                 Instruction::TryEnd => {
                     let depth = self.call_stack.len();
-                    if self.handlers.last().map_or(false, |h| h.call_len == depth) {
+                    if self.handlers.last().is_some_and(|h| h.call_len == depth) {
                         self.handlers.pop();
                     }
                 }
@@ -7214,7 +7196,7 @@ impl VirtualMachine {
                     let closure = if self
                         .closure_frames
                         .last()
-                        .map_or(false, |(d, _)| *d == self.call_stack.len())
+                        .is_some_and(|(d, _)| *d == self.call_stack.len())
                     {
                         self.closure_frames.pop().map(|(_, caps)| caps)
                     } else {
@@ -7270,7 +7252,7 @@ impl VirtualMachine {
                         h.scopes_len = h.scopes_len.saturating_sub(base_scopes);
                         h.locals_len = h.locals_len.saturating_sub(base_locals);
                     }
-                    let captured = if self.closure_frames.last().map_or(false, |(d, _)| *d == depth) {
+                    let captured = if self.closure_frames.last().is_some_and(|(d, _)| *d == depth) {
                         self.closure_frames.pop().map(|(_, caps)| caps)
                     } else {
                         None
@@ -7625,10 +7607,7 @@ impl VirtualMachine {
     #[inline(never)]
     fn record_history(&mut self, name: &str) {
         if let Ok(old) = self.load_var(name) {
-            let hist = self
-                .var_history
-                .entry(name.to_string())
-                .or_insert_with(std::collections::VecDeque::new);
+            let hist = self.var_history.entry(name.to_string()).or_default();
             if hist.len() >= 10 {
                 hist.pop_front();
             }
@@ -8038,11 +8017,11 @@ impl VirtualMachine {
                 }
                 Ok(acc)
             }
-            10 | 45 if args.get(1).map_or(false, is_fn) => {
+            10 | 45 if args.get(1).is_some_and(is_fn) => {
                 // sorted(array, key_function[, reverse]) -- stable, by key
                 let arr = array_arg("sorted")?;
                 let f = args[1].clone();
-                let reverse = args.get(2).map_or(false, |v| self.is_truthy(v));
+                let reverse = args.get(2).is_some_and(|v| self.is_truthy(v));
                 let mut keyed: Vec<(Value, Value)> = Vec::new();
                 for item in arr.to_vec() {
                     let key = self.call_value_nested(&f, vec![item.clone()], program)?;
@@ -8532,7 +8511,7 @@ impl VirtualMachine {
                 .variable_cache
                 .cache
                 .get_index(name)
-                .map_or(false, |i| self.variable_cache.cache.get(i).is_some())
+                .is_some_and(|i| self.variable_cache.cache.get(i).is_some())
     }
 
     /// True when the string load at `ip` is followed by `len(..)` or by `<index> IndexRead`.

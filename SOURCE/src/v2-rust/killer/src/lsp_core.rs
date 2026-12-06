@@ -262,7 +262,7 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
                     });
                 }
             }
-            "async" if words.get(1).map_or(false, |w| *w == "fn" || *w == "kfn") => {
+            "async" if words.get(1).is_some_and(|w| *w == "fn" || *w == "kfn") => {
                 if let Some(name) = words.get(2) {
                     syms.push(Symbol {
                         name: name.to_string(),
@@ -301,7 +301,7 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
                     let lead = rest.chars().count() - rest_trim.chars().count();
                     let name: String = rest_trim.chars().take_while(|c| is_ident_char(*c)).collect();
                     if !name.is_empty()
-                        && name.chars().next().map_or(false, is_ident_start)
+                        && name.chars().next().is_some_and(is_ident_start)
                         && !KEYWORDS.contains(&name.as_str())
                     {
                         let after: String = rest_trim.chars().skip(name.chars().count()).collect();

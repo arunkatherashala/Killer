@@ -282,9 +282,9 @@ fn msgpack_encode_value(value: &SerValue, buf: &mut Vec<u8>) {
         SerValue::Bool(true) => buf.push(0xc3),
         SerValue::Int(n) => {
             let n = *n;
-            if n >= 0 && n <= 127 {
+            if (0..=127).contains(&n) {
                 buf.push(n as u8);
-            } else if n >= -32 && n < 0 {
+            } else if (-32..0).contains(&n) {
                 buf.push(n as u8); // negative fixnum
             } else if n >= i8::MIN as i64 && n <= i8::MAX as i64 {
                 buf.push(0xd0);
@@ -384,7 +384,7 @@ fn msgpack_decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(SerVal
     }
 
     // Fixstr (0xa0 - 0xbf)
-    if byte >= 0xa0 && byte <= 0xbf {
+    if (0xa0..=0xbf).contains(&byte) {
         let len = (byte & 0x1f) as usize;
         let end = pos + 1 + len;
         if end > data.len() {
@@ -395,7 +395,7 @@ fn msgpack_decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(SerVal
     }
 
     // Fixarray (0x90 - 0x9f)
-    if byte >= 0x90 && byte <= 0x9f {
+    if (0x90..=0x9f).contains(&byte) {
         let len = (byte & 0x0f) as usize;
         let mut arr = Vec::with_capacity(len.min(data.len() - pos));
         let mut p = pos + 1;
@@ -408,7 +408,7 @@ fn msgpack_decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(SerVal
     }
 
     // Fixmap (0x80 - 0x8f)
-    if byte >= 0x80 && byte <= 0x8f {
+    if (0x80..=0x8f).contains(&byte) {
         let len = (byte & 0x0f) as usize;
         let mut entries = Vec::with_capacity(len.min(data.len() - pos));
         let mut p = pos + 1;

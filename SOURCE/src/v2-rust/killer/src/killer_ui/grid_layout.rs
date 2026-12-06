@@ -224,9 +224,7 @@ pub fn compute_grid(
         .max()
         .unwrap_or(0);
     let auto_rows = if num_items > 0 {
-        ((num_items + num_cols - 1) / num_cols)
-            .max(explicit_rows)
-            .max(max_explicit_row)
+        num_items.div_ceil(num_cols).max(explicit_rows).max(max_explicit_row)
     } else {
         explicit_rows.max(1)
     };

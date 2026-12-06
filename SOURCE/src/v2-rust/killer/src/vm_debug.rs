@@ -115,7 +115,7 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
     // Back from a call into the rest of the line that made it: the same visit of that line, so a
     // breakpoint on it does not fire again and `next` over it does not stop there a second time.
     let resumed =
-        last_depth.map_or(false, |d| d > depth) && s.frames.get(depth).map_or(false, |(f, l)| *f == file && *l == line);
+        last_depth.is_some_and(|d| d > depth) && s.frames.get(depth).is_some_and(|(f, l)| *f == file && *l == line);
     s.last = Some((file.clone(), line, depth));
     s.frames.truncate(depth);
     s.frames.resize(depth, (String::new(), 0));

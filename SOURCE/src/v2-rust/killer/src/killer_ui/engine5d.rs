@@ -394,7 +394,7 @@ pub fn slice_5d_to_4d(mesh: &Mesh5D, v_plane: f64) -> Vec<(Vec4, Vec4)> {
             continue;
         }
         let t = (v_plane - va.v) / dv;
-        if t < 0.0 || t > 1.0 {
+        if !(0.0..=1.0).contains(&t) {
             continue;
         }
         let pt = va.lerp(vb, t).to_vec4();
@@ -414,7 +414,7 @@ pub fn slice_5d_to_3d(mesh: &Mesh5D, v_plane: f64, w_plane: f64) -> Vec<Vec3> {
             continue;
         }
         let t1 = (v_plane - va.v) / dv;
-        if t1 < 0.0 || t1 > 1.0 {
+        if !(0.0..=1.0).contains(&t1) {
             continue;
         }
         let p4 = va.lerp(vb, t1);

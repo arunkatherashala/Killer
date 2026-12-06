@@ -121,7 +121,7 @@ impl DynamicOptimizer {
     pub fn record_feedback(&mut self, loop_id: &str, feedback: PerformanceFeedback) {
         self.feedback_history
             .entry(loop_id.to_string())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(feedback);
     }
 

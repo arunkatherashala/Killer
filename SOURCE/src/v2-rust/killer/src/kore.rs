@@ -407,7 +407,7 @@ fn xor_encrypt(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
     let mut state = u64::from_le_bytes(key[..8].try_into().unwrap_or([0u8; 8]));
     let mut i = 0;
     while stream_key.len() < data.len() {
-        state ^= u64::from_le_bytes(key[i % 32..(i % 32) + 8.min(32)].try_into().unwrap_or_else(|_| {
+        state ^= u64::from_le_bytes(key[i % 32..(i % 32) + 8].try_into().unwrap_or_else(|_| {
             let mut b = [0u8; 8];
             b[..key[i % 32..].len().min(8)].copy_from_slice(&key[i % 32..i % 32 + key[i % 32..].len().min(8)]);
             b
@@ -508,7 +508,7 @@ fn encode_column_block(
         }
         KoreType::Bool => {
             // Pack 8 bools per byte
-            let mut out = Vec::with_capacity((values.len() + 7) / 8);
+            let mut out = Vec::with_capacity(values.len().div_ceil(8));
             for chunk in values.chunks(8) {
                 let mut byte = 0u8;
                 for (i, v) in chunk.iter().enumerate() {

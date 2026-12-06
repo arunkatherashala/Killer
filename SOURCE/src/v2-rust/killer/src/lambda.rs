@@ -95,7 +95,7 @@ fn find_last(src: &str, m: &[u8]) -> Option<Found> {
     while j + 1 < m.len() {
         if m[j] == b'=' && m[j + 1] == b'>' && (j == 0 || !matches!(m[j - 1], b'=' | b'<' | b'>' | b'!')) {
             if let Some(f) = arrow_at(src, m, j) {
-                if best.as_ref().map_or(true, |b| f.start > b.start) {
+                if best.as_ref().is_none_or(|b| f.start > b.start) {
                     best = Some(f);
                 }
             }
@@ -325,7 +325,7 @@ fn lift_segment(segment: &str, mut map: Vec<usize>, counter: &mut usize) -> (Str
         // body line k sits on line `first_body + k` of the text (the leading line breaks trimmed
         // off the body are counted back in); searching for the line's text instead matched short
         // lines such as `return w` to the line above, so a breakpoint on them never hit
-        let trimmed = found.body.len() - found.body.trim_start_matches(|c| c == '\n' || c == '\r').len();
+        let trimmed = found.body.len() - found.body.trim_start_matches(['\n', '\r']).len();
         let first_body = start_line
             + text[found.start..found.body_at].bytes().filter(|&b| b == b'\n').count()
             + found.body[..trimmed].bytes().filter(|&b| b == b'\n').count();

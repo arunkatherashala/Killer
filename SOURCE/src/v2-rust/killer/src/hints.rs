@@ -71,7 +71,7 @@ fn operand_like(rest: &str) -> bool {
     }
     !words
         .get(1)
-        .map_or(false, |w| w.chars().next().map_or(false, |c| c.is_alphabetic()))
+        .is_some_and(|w| w.chars().next().is_some_and(|c| c.is_alphabetic()))
 }
 
 /// Keywords after which a `//` can only be a comment (they do not end an expression).
@@ -145,13 +145,12 @@ pub fn silent_floor_division(source: &str) -> Option<usize> {
         in_backtick = quote == Some(b'`');
         let code_end = found.unwrap_or(line.len());
         let before = &line[..code_end];
-        let flagged = found.map_or(false, |at| {
+        let flagged = found.is_some_and(|at| {
             let after = &line[at + 2..];
             let before_trim = before.trim_end();
             let last = before_trim.chars().last();
-            let ends_expression = last.map_or(false, |c| {
-                c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '"' | '\'')
-            });
+            let ends_expression =
+                last.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '"' | '\''));
             let last_word: String = {
                 let mut w: Vec<char> = before_trim
                     .chars()

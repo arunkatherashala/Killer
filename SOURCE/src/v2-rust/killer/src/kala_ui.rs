@@ -2563,7 +2563,7 @@ fn request_origin_ok(host: Option<&str>, origin: Option<&str>) -> bool {
         Some(o) => {
             let o = o.trim().to_ascii_lowercase();
             o.strip_prefix("http://")
-                .map_or(false, |a| a.trim_end_matches('/') == host)
+                .is_some_and(|a| a.trim_end_matches('/') == host)
         }
     }
 }
@@ -3049,7 +3049,7 @@ fn extract_topic(q: &str, _mode: &str) -> String {
         }
     }
     let q_words: Vec<&str> = q.split_whitespace().collect();
-    if q_words.iter().any(|w| *w == "ai") {
+    if q_words.contains(&"ai") {
         return "Artificial Intelligence".into();
     }
 
@@ -3365,7 +3365,7 @@ fn unix_secs_to_date_iso(secs: u64) -> String {
     let y1 = (rem / 365).min(3);
     let year = y400 * 400 + y100 * 100 + y4 * 4 + y1 + 1970;
     let doy = rem - y1 * 365;
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     let mdays: [u64; 12] = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let (mut month, mut day) = (1u64, doy);
     for m in 0..12 {

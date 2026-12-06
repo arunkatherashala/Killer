@@ -239,7 +239,7 @@ pub struct DataGridColumn {
 
 /// Build a full DataGrid with pagination.
 pub fn data_grid(columns: &[DataGridColumn], rows: &[Vec<String>], page: usize, page_size: usize) -> Widget {
-    let total_pages = (rows.len() + page_size - 1) / page_size;
+    let total_pages = rows.len().div_ceil(page_size);
     let start = page * page_size;
     let end = (start + page_size).min(rows.len());
     let page_rows: Vec<Vec<String>> = rows[start..end].to_vec();

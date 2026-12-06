@@ -326,8 +326,6 @@ pub fn migrate_local_models() -> String {
             out.push_str(&errors.join("\n"));
         }
     }
-    out.push_str(&format!(
-        "\n\nUse 'killer-native --model-list' to see installed models."
-    ));
+    out.push_str("\n\nUse 'killer-native --model-list' to see installed models.");
     out
 }

@@ -228,7 +228,7 @@ pub fn dequant_q4_k(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 144; // 2 + 2 + 12 + 128
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -303,7 +303,7 @@ pub fn dequant_q5_k(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 176; // 2 + 2 + 12 + 32 + 128
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -382,7 +382,7 @@ pub fn dequant_q6_k(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 210; // 128 + 64 + 16 + 2
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -452,7 +452,7 @@ pub fn dequant_q2_k(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 84;
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -499,7 +499,7 @@ pub fn dequant_q3_k(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 110;
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -552,7 +552,7 @@ pub fn dequant_q8_k(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 292; // 4 + 256 + 32
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -647,7 +647,7 @@ pub fn dequant_iq4_xs(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 136;
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;
@@ -689,7 +689,7 @@ pub fn dequant_tq2_0(data: &[u8], n: usize) -> Vec<f32> {
     const BYTES: usize = 66;
     let mut out = vec![0.0f32; n];
 
-    for b in 0..((n + QK - 1) / QK) {
+    for b in 0..n.div_ceil(QK) {
         let src = b * BYTES;
         if src + BYTES > data.len() {
             break;

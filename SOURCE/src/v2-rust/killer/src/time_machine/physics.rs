@@ -272,7 +272,7 @@ impl PhysicsEngine {
         let state = QuantumRelativistic::new(state_id);
         self.quantum_states.push(state);
 
-        state_id as u64
+        state_id
     }
 
     /// Calculate time dilation between events
@@ -469,7 +469,7 @@ mod tests {
         engine.add_event(coord, 100.0, 0.1);
         let ratio = engine.consistency_ratio();
 
-        assert!(ratio >= 0.0 && ratio <= 1.0);
+        assert!((0.0..=1.0).contains(&ratio));
     }
 
     #[test]

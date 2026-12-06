@@ -18,7 +18,7 @@ pub fn expand_paths(args: &[String]) -> Vec<PathBuf> {
                 if name != "target" && !name.starts_with('.') && name != "node_modules" {
                     walk(&p, out);
                 }
-            } else if p.extension().map_or(false, |e| e == "killer") {
+            } else if p.extension().is_some_and(|e| e == "killer") {
                 out.push(p);
             }
         }
