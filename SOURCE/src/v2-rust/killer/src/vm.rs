@@ -8317,6 +8317,25 @@ impl VirtualMachine {
                     let key = self.call_value_nested(&f, vec![item.clone()], program)?;
                     keyed.push((key, item));
                 }
+                // all keys numbers (the common case): sort 16-byte (key, position) pairs instead of moving
+                // the (key, item) value pairs around; the same comparison and the same stable order
+                if keyed.iter().all(|(k, _)| matches!(k, Value::Number(_))) {
+                    let mut order: Vec<(f64, usize)> = keyed
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (k, _))| (if let Value::Number(n) = k { *n } else { 0.0 }, i))
+                        .collect();
+                    order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    let mut items: Vec<Option<Value>> = keyed.into_iter().map(|(_, v)| Some(v)).collect();
+                    let mut out: Vec<Value> = order
+                        .iter()
+                        .map(|&(_, i)| items[i].take().unwrap_or(Value::Null))
+                        .collect();
+                    if reverse {
+                        out.reverse();
+                    }
+                    return Ok(Value::from(out));
+                }
                 let mut failure: Option<VmError> = None;
                 keyed.sort_by(|a, b| match compare_sort_keys(&a.0, &b.0) {
                     Some(o) => o,

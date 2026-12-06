@@ -745,3 +745,18 @@ println(first(21))
 "#;
     assert_eq!(same(src), "3\n42");
 }
+
+#[test]
+fn sorted_with_number_keys_is_stable_and_reverses_like_before() {
+    let src = r#"xs = [5, 3, 8, 3, 1, 8, 0, 5, 2]
+println(sorted(xs, fn(v) { return v % 3 }))
+println(sorted(xs, fn(v) { return v % 3 }, true))
+println(sorted(["bb", "a", "ccc", "dd"], fn(s) { return len(s) }))
+println(sorted([[2, "x"], [1, "y"], [2, "a"]], fn(p) { return p[0] }))
+println(sorted(xs, fn(v) { return [v % 2, v] }))
+"#;
+    assert_eq!(
+        same(src),
+        "[3, 3, 0, 1, 5, 8, 8, 5, 2]\n[2, 5, 8, 8, 5, 1, 0, 3, 3]\n[a, bb, dd, ccc]\n[[1, y], [2, x], [2, a]]\n[0, 2, 8, 8, 1, 3, 3, 5, 5]"
+    );
+}
