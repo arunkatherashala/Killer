@@ -152,53 +152,124 @@ fn values_equal(a: &Value, b: &Value) -> bool {
 }
 
 // --- math -----------------------------------------------------------------------
+//
+// `dot`, `norm`, `cosine` and `top_k` read the numbers straight out of the array (no copy of the
+// `Value`s) into a per-thread f64 scratch buffer and run the kernels of `simd_ops` (AVX2 + FMA when
+// the CPU has them). Values keep full f64 precision; before 2026-12 they were rounded to f32 first.
 
-fn pair(args: &[Value], who: &str) -> Result<(Vec<f64>, Vec<f64>), VmError> {
-    let get = |v: &Value| -> Result<Vec<f64>, VmError> { Ok(floats(v, who)?.into_iter().map(|x| x as f64).collect()) };
-    match args {
-        [a, b] => {
-            let (a, b) = (get(a)?, get(b)?);
-            if a.len() != b.len() {
+/// Scratch buffers kept larger than this (in elements) are freed after the call.
+const SCRATCH_KEEP: usize = 1 << 16;
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<(Vec<f64>, Vec<f64>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Copy the numbers of array `v` into `buf` (cleared first). Errors name `who` and match the
+/// checks of `floats`: non-arrays, non-numbers, NaN and infinity are rejected.
+fn fill_f64(buf: &mut Vec<f64>, v: &Value, who: &str) -> Result<(), VmError> {
+    buf.clear();
+    let Value::Array(a) = v else {
+        return err(format!("{}() expects an array of numbers, got {}", who, v.type_name()));
+    };
+    let items = a.borrow();
+    buf.reserve(items.len());
+    for x in items.iter() {
+        match x {
+            Value::Number(n) if n.is_finite() => buf.push(*n),
+            Value::Integer(i) => buf.push(*i as f64),
+            Value::Number(_) => return err(format!("{}(): vector contains NaN or infinity", who)),
+            other => {
                 return err(format!(
-                    "{}(): vectors differ in length ({} vs {})",
+                    "{}(): vector elements must be numbers, got {}",
                     who,
-                    a.len(),
-                    b.len()
-                ));
+                    other.type_name()
+                ))
             }
-            Ok((a, b))
         }
-        _ => err(format!("{}(a, b) expects two arrays", who)),
+    }
+    Ok(())
+}
+
+fn trim_scratch(buf: &mut Vec<f64>) {
+    if buf.capacity() > SCRATCH_KEEP {
+        *buf = Vec::new();
     }
 }
 
+/// Run `f` on the f64 contents of one array argument.
+fn with_one<R>(v: &Value, who: &str, f: impl FnOnce(&[f64]) -> R) -> Result<R, VmError> {
+    SCRATCH.with(|s| {
+        let mut s = s.borrow_mut();
+        let r = fill_f64(&mut s.0, v, who).map(|_| f(&s.0));
+        trim_scratch(&mut s.0);
+        r
+    })
+}
+
+/// Run `f` on the f64 contents of two array arguments of equal length.
+fn with_pair<R>(args: &[Value], who: &str, f: impl FnOnce(&[f64], &[f64]) -> R) -> Result<R, VmError> {
+    let [a, b] = args else {
+        return err(format!("{}(a, b) expects two arrays", who));
+    };
+    SCRATCH.with(|s| {
+        let mut s = s.borrow_mut();
+        let (x, y) = &mut *s;
+        let r = fill_f64(x, a, who).and_then(|_| fill_f64(y, b, who)).and_then(|_| {
+            if x.len() != y.len() {
+                return err(format!(
+                    "{}(): vectors differ in length ({} vs {})",
+                    who,
+                    x.len(),
+                    y.len()
+                ));
+            }
+            Ok(f(x, y))
+        });
+        trim_scratch(x);
+        trim_scratch(y);
+        r
+    })
+}
+
+/// Dot product (SIMD when available, see `simd_ops::dot_f64`).
 pub fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    crate::simd_ops::dot_f64(a, b)
 }
 
 pub fn norm(a: &[f64]) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// Cosine similarity; 0 when either vector has (near) zero length.
 pub fn cosine(a: &[f64], b: &[f64]) -> f64 {
-    let (na, nb) = (norm(a), norm(b));
+    let (ab, aa, bb) = crate::simd_ops::dot3_f64(a, b);
+    let (na, nb) = (aa.sqrt(), bb.sqrt());
     if na < 1e-12 || nb < 1e-12 {
         0.0
     } else {
-        dot(a, b) / (na * nb)
+        ab / (na * nb)
     }
 }
 
 /// Indices of the `k` largest scores, best first (ties keep the earlier index first).
+/// NaN scores are never selected. Selects the `k` best in linear time, then sorts only those.
 pub fn top_k_indices(scores: &[f64], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..scores.len()).filter(|&i| !scores[i].is_nan()).collect();
-    idx.sort_by(|&a, &b| {
-        scores[b]
-            .partial_cmp(&scores[a])
+    // a strict total order (no NaN left): higher score first, then lower index
+    let order = |a: &usize, b: &usize| {
+        scores[*b]
+            .partial_cmp(&scores[*a])
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.cmp(&b))
-    });
-    idx.truncate(k);
+            .then(a.cmp(b))
+    };
+    if k == 0 {
+        return Vec::new();
+    }
+    if k < idx.len() {
+        idx.select_nth_unstable_by(k - 1, order);
+        idx.truncate(k);
+    }
+    idx.sort_unstable_by(order);
     idx
 }
 
@@ -469,26 +540,25 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             }
             _ => err("vec_load(path) expects a path string"),
         })(),
-        "cosine" => pair(args, "cosine").map(|(a, b)| Value::Number(cosine(&a, &b))),
-        "dot" => pair(args, "dot").map(|(a, b)| Value::Number(dot(&a, &b))),
-        "norm" => (|| match args {
-            [a] => Ok(Value::Number(norm(
-                &floats(a, "norm")?.into_iter().map(|x| x as f64).collect::<Vec<_>>(),
-            ))),
+        "cosine" => with_pair(args, "cosine", |a, b| Value::Number(cosine(a, b))),
+        "dot" => with_pair(args, "dot", |a, b| Value::Number(dot(a, b))),
+        "norm" => match args {
+            [a] => with_one(a, "norm", |a| Value::Number(norm(a))),
             _ => err("norm(a) expects 1 argument"),
-        })(),
+        },
         "top_k" => (|| match args {
             [a, k] => {
-                let scores: Vec<f64> = floats(a, "top_k")?.into_iter().map(|x| x as f64).collect();
                 let k = match num(k) {
                     Some(n) if n >= 0.0 => n as usize,
-                    _ => return err("top_k(scores, k): k must be a non-negative number"),
+                    _ => {
+                        // the scores are checked first, as before
+                        with_one(a, "top_k", |_| ())?;
+                        return err("top_k(scores, k): k must be a non-negative number");
+                    }
                 };
+                let best = with_one(a, "top_k", |scores| top_k_indices(scores, k))?;
                 Ok(Value::Array(SharedArray::new(
-                    top_k_indices(&scores, k)
-                        .into_iter()
-                        .map(|i| Value::Number(i as f64))
-                        .collect(),
+                    best.into_iter().map(|i| Value::Number(i as f64)).collect(),
                 )))
             }
             _ => err("top_k(scores, k) expects 2 arguments"),
