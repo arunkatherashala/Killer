@@ -6,9 +6,11 @@
 // The two blit calls below are `unsafe` (raw window handle); each has a SAFETY comment.
 #![allow(unsafe_code)]
 
+#[cfg(target_os = "windows")]
 use super::framebuffer::Framebuffer;
 use super::graph::OperatorGraph;
 use super::patch::UiPatch;
+#[cfg(target_os = "windows")]
 use super::render_widgets::{self, RenderTheme};
 
 #[cfg(target_os = "windows")]
@@ -106,6 +108,7 @@ pub fn run_window_with_patch(patch: Option<&UiPatch>, summary: &str) -> std::io:
 
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = patch;
         eprintln!("killer_ui Phase B: native window requires Windows (Win32 GDI backend).");
         eprintln!("  {}", summary);
         Ok(())

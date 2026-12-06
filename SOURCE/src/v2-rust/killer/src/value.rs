@@ -63,12 +63,6 @@ impl SharedArray {
         arr
     }
 
-    /// The shared storage, for the cycle collector.
-    #[inline]
-    pub(crate) fn rc(&self) -> &Rc<RefCell<Vec<Value>>> {
-        &self.0
-    }
-
     /// Raw pointer of the inner Rc allocation — used as a stable identity by the GC.
     #[inline]
     pub fn rc_ptr(&self) -> usize {
@@ -316,7 +310,8 @@ impl SharedDict {
         crate::gc::gc_register_node(crate::gc::WeakNode::Dict(Rc::downgrade(&rc)));
         SharedDict(rc)
     }
-    /// The shared storage, for the cycle collector.
+    /// The shared storage (the cycle collector's tests use it).
+    #[cfg(test)]
     #[inline]
     pub(crate) fn rc(&self) -> &Rc<RefCell<crate::ordered_map::OrderedMap<Value>>> {
         &self.0
@@ -528,7 +523,8 @@ impl SharedObject {
         crate::gc::gc_register_node(crate::gc::WeakNode::Obj(Rc::downgrade(&rc)));
         SharedObject(rc)
     }
-    /// The shared storage, for the cycle collector.
+    /// The shared storage (the cycle collector's tests use it).
+    #[cfg(test)]
     #[inline]
     pub(crate) fn rc(&self) -> &Rc<RefCell<ObjectInstance>> {
         &self.0
@@ -631,11 +627,6 @@ impl Captures {
         let rc = Rc::new(RefCell::new(items));
         crate::gc::gc_register_node(crate::gc::WeakNode::Caps(Rc::downgrade(&rc)));
         Captures(rc, readonly, slots)
-    }
-    /// The shared storage, for the cycle collector.
-    #[inline]
-    pub(crate) fn rc(&self) -> &Rc<RefCell<Vec<(String, Value)>>> {
-        &self.0
     }
     /// Captures in the given order, bound by name (the pre-slot behaviour).
     pub fn from_items(items: Vec<(String, Value)>) -> Self {

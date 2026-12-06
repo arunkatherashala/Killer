@@ -1067,7 +1067,6 @@ struct DapSession {
 
 #[derive(Clone, Debug, PartialEq)]
 enum DapState {
-    Running,
     Paused,
     Stopped,
 }

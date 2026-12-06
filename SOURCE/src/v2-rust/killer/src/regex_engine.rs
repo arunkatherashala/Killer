@@ -27,6 +27,8 @@ enum ClassItem {
     Space,
 }
 
+// `{n}`, `{n,}` and `{n,m}` are matched below but the parser does not produce them yet.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 enum Quantifier {
     One,
@@ -42,6 +44,8 @@ enum Quantifier {
 struct Node {
     token: Token,
     quantifier: Quantifier,
+    // Lazy `*?` / `+?` are parsed into this flag, but matching is always greedy for now.
+    #[allow(dead_code)]
     greedy: bool,
 }
 

@@ -288,7 +288,6 @@ pub(crate) struct TryHandler {
 
 /// Where a running generator's frame sits in the VM, so `Yield` can lift it back out.
 struct GenCtx {
-    id: String,
     base_stack: usize,
     base_scopes: usize,
     base_locals: usize,
@@ -2970,6 +2969,8 @@ impl VirtualMachine {
                                         // a total at or beyond 2^53 is no longer exact as a float: nothing has been
                                         // written yet, so drop native code for this loop and let the interpreter run
                                         // it, promoting to an exact big integer where needed
+                                        // `!(x < LIMIT)` on purpose: a NaN total must take this branch too
+                                        #[allow(clippy::neg_cmp_op_on_partial_ord)]
                                         if !((existing_acc + acc_result).abs() < crate::bigint_ops::EXACT_LIMIT) {
                                             self.jit_engine.blacklist(dest);
                                             self.ip = dest;
@@ -5607,11 +5608,9 @@ impl VirtualMachine {
                                     }
 
                                     // Method not found, check parent class
-                                    if let Some((parent, _)) = program.classes.get(&current_class) {
-                                        if let Some(parent_name) = parent {
-                                            current_class = parent_name.clone();
-                                            continue;
-                                        }
+                                    if let Some((Some(parent_name), _)) = program.classes.get(&current_class) {
+                                        current_class = parent_name.clone();
+                                        continue;
                                     }
 
                                     // No parent or method not found anywhere. A field that holds a function is
@@ -7848,7 +7847,6 @@ impl VirtualMachine {
             self.handlers.push(h);
         }
         self.gen_ctx.push(GenCtx {
-            id: id.to_string(),
             base_stack,
             base_scopes,
             base_locals,
@@ -9031,11 +9029,9 @@ impl VirtualMachine {
             }
 
             // Check parent class
-            if let Some((parent, _)) = program.classes.get(&current_class) {
-                if let Some(parent_name) = parent {
-                    current_class = parent_name.clone();
-                    continue;
-                }
+            if let Some((Some(parent_name), _)) = program.classes.get(&current_class) {
+                current_class = parent_name.clone();
+                continue;
             }
 
             // No parent, method not found

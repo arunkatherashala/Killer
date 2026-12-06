@@ -115,6 +115,7 @@ fn check_credentials_openssl(cert: &str, key: &str, who: &str) -> Result<(), VmE
     Ok(())
 }
 
+#[cfg(any(windows, not(feature = "tls-rustls")))] // the openssl and PKCS#12 helpers
 fn last_line(b: &[u8]) -> String {
     String::from_utf8_lossy(b)
         .lines()
@@ -879,7 +880,7 @@ mod conn_cap_tests {
         assert_eq!(n.load(Ordering::SeqCst), 3);
         n.fetch_sub(1, Ordering::SeqCst);
         assert!(super::admit(&n, 3));
-        assert!(super::MAX_TLS_CONNECTIONS > 0);
+        const { assert!(super::MAX_TLS_CONNECTIONS > 0) };
     }
 }
 

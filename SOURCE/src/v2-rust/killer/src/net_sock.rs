@@ -270,7 +270,7 @@ fn tls_connect_openssl(addr: &str, host: &str, port: &str, ca_file: Option<&str>
         .arg("-connect")
         .arg(format!("{}:{}", host, port))
         .arg("-servername")
-        .arg(&host);
+        .arg(host);
     cmd.arg("-verify_return_error").arg("-verify_hostname").arg(host);
     if let Some(f) = ca_file {
         if !std::path::Path::new(f).is_file() {

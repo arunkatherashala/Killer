@@ -4064,82 +4064,6 @@ impl BuiltinFunctions {
         }
     }
 
-    fn parse_json(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "parse_json() expects 1 argument (json string)".to_string(),
-            ));
-        }
-
-        let json_str = match &args[0] {
-            Value::Str(s) => s,
-            _ => {
-                return Err(VmError::runtime_error(
-                    "parse_json(): argument must be a JSON string".to_string(),
-                ))
-            }
-        };
-
-        // Simple JSON parsing (delegate to http module)
-        use crate::http::parse_json_basic;
-
-        match parse_json_basic(json_str) {
-            Ok(parsed) => {
-                let mut result = std::collections::HashMap::new();
-                for (key, value) in parsed {
-                    // Try to parse as number
-                    if let Ok(num) = value.parse::<f64>() {
-                        result.insert(key, Value::Number(num));
-                    } else if value == "true" {
-                        result.insert(key, Value::Bool(true));
-                    } else if value == "false" {
-                        result.insert(key, Value::Bool(false));
-                    } else {
-                        result.insert(key, Value::Str(value.into()));
-                    }
-                }
-                Ok(Value::Dict(crate::value::SharedDict::new(result)))
-            }
-            Err(e) => Err(VmError::runtime_error(format!("parse_json(): {}", e))),
-        }
-    }
-
-    fn json_stringify(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "json_stringify() expects 1 argument (dict_or_value)".to_string(),
-            ));
-        }
-
-        let json_string = match &args[0] {
-            Value::Dict(dict) => {
-                let mut parts = Vec::new();
-                for (key, value) in dict.iter() {
-                    let value_str = match value {
-                        Value::Str(s) => format!("\"{}\"", s.replace("\"", "\\\"")),
-                        Value::Number(n) => n.to_string(),
-                        Value::BigInt(b) => b.to_string(),
-                        Value::Array(_) => crate::bigint_ops::json_array(&value),
-                        Value::Bool(b) => b.to_string(),
-                        Value::Null => "null".to_string(),
-                        _ => format!("\"{}\"", value),
-                    };
-                    parts.push(format!("\"{}\":{}", key, value_str));
-                }
-                format!("{{{}}}", parts.join(","))
-            }
-            Value::Str(s) => format!("\"{}\"", s.replace("\"", "\\\"")),
-            Value::Number(n) => n.to_string(),
-            Value::BigInt(b) => b.to_string(),
-            Value::Array(_) => crate::bigint_ops::json_array(&args[0]),
-            Value::Bool(b) => b.to_string(),
-            Value::Null => "null".to_string(),
-            _ => "null".to_string(),
-        };
-
-        Ok(Value::Str(json_string.into()))
-    }
-
     fn http_server_new(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         use crate::http::KillerHttpServer;
@@ -4256,115 +4180,6 @@ impl BuiltinFunctions {
         }
     }
 
-    fn parse_csv(args: &[Value]) -> Result<Value, VmError> {
-        use crate::json_csv::parse_csv as parse_csv_impl;
-
-        if args.is_empty() || args.len() > 2 {
-            return Err(VmError::runtime_error(
-                "parse_csv() expects 1-2 arguments (csv_string, [delimiter])".to_string(),
-            ));
-        }
-
-        let csv_str = match &args[0] {
-            Value::Str(s) => s.clone(),
-            _ => {
-                return Err(VmError::runtime_error(
-                    "parse_csv(): first argument must be a CSV string".to_string(),
-                ))
-            }
-        };
-
-        let delimiter = if args.len() > 1 {
-            match &args[1] {
-                Value::Str(s) => {
-                    if s.len() != 1 {
-                        return Err(VmError::runtime_error(
-                            "parse_csv(): delimiter must be a single character".to_string(),
-                        ));
-                    }
-                    s.chars().next().unwrap()
-                }
-                _ => ',',
-            }
-        } else {
-            ','
-        };
-
-        match parse_csv_impl(&csv_str, delimiter) {
-            Ok(rows) => {
-                // Convert to array of dicts
-                let mut result = Vec::new();
-                for row in rows {
-                    let mut row_dict = std::collections::HashMap::new();
-                    for (key, value) in row {
-                        row_dict.insert(key, Value::Str(value.into()));
-                    }
-                    result.push(Value::Dict(crate::value::SharedDict::new(row_dict)));
-                }
-                Ok(Value::from(result))
-            }
-            Err(e) => Err(VmError::runtime_error(format!("parse_csv(): {}", e))),
-        }
-    }
-
-    fn to_csv(args: &[Value]) -> Result<Value, VmError> {
-        use crate::json_csv::to_csv as to_csv_impl;
-
-        if args.is_empty() || args.len() > 2 {
-            return Err(VmError::runtime_error(
-                "to_csv() expects 1-2 arguments (rows, [delimiter])".to_string(),
-            ));
-        }
-
-        let delimiter = if args.len() > 1 {
-            match &args[1] {
-                Value::Str(s) => {
-                    if s.len() != 1 {
-                        return Err(VmError::runtime_error(
-                            "to_csv(): delimiter must be a single character".to_string(),
-                        ));
-                    }
-                    s.chars().next().unwrap()
-                }
-                _ => ',',
-            }
-        } else {
-            ','
-        };
-
-        // Convert array of dicts to CSV rows
-        let mut csv_rows = Vec::new();
-        match &args[0] {
-            Value::Array(arr) => {
-                for item in arr.iter_cloned() {
-                    if let Value::Dict(d) = item {
-                        let mut row = std::collections::HashMap::new();
-                        for (k, v) in d.iter() {
-                            let val_str = match v {
-                                Value::Str(s) => s.to_string(),
-                                Value::Number(n) => n.to_string(),
-                                Value::Bool(b) => b.to_string(),
-                                _ => String::new(),
-                            };
-                            row.insert(k.clone(), val_str);
-                        }
-                        csv_rows.push(row);
-                    }
-                }
-            }
-            _ => {
-                return Err(VmError::runtime_error(
-                    "to_csv(): first argument must be an array of dicts".to_string(),
-                ))
-            }
-        }
-
-        match to_csv_impl(&csv_rows, delimiter) {
-            Ok(csv_str) => Ok(Value::Str(csv_str.into())),
-            Err(e) => Err(VmError::runtime_error(format!("to_csv(): {}", e))),
-        }
-    }
-
     fn to_yaml(args: &[Value]) -> Result<Value, VmError> {
         use crate::json_csv::to_yaml;
 
@@ -4401,108 +4216,6 @@ impl BuiltinFunctions {
             }
             _ => Err(VmError::runtime_error(
                 "to_yaml(): first argument must be a dict".to_string(),
-            )),
-        }
-    }
-
-    fn ws_connect(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "ws_connect() expects 1 argument (websocket)".to_string(),
-            ));
-        }
-
-        match &args[0] {
-            Value::Dict(ws_dict) => {
-                // Simulate connection for v3.0
-                if ws_dict.contains_key("url") {
-                    let result = ws_dict.copy();
-                    result.insert("state".to_string(), Value::Str("connected".to_string().into()));
-                    Ok(Value::Dict(result))
-                } else {
-                    Err(VmError::runtime_error(
-                        "ws_connect(): invalid WebSocket object".to_string(),
-                    ))
-                }
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_connect(): argument must be a WebSocket object".to_string(),
-            )),
-        }
-    }
-
-    fn ws_send(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "ws_send() expects 2 arguments (websocket, message)".to_string(),
-            ));
-        }
-
-        match (&args[0], &args[1]) {
-            (Value::Dict(_ws_dict), Value::Str(message)) => {
-                // Simulate message sending for v3.0
-                let result = std::collections::HashMap::from([
-                    ("status".to_string(), Value::Str("sent".to_string().into())),
-                    ("message".to_string(), Value::Str(message.clone())),
-                    (
-                        "timestamp".to_string(),
-                        Value::Str("2026-03-14T00:00:00".to_string().into()),
-                    ),
-                ]);
-                Ok(Value::Dict(crate::value::SharedDict::new(result)))
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_send(): arguments must be (websocket, message: string)".to_string(),
-            )),
-        }
-    }
-
-    fn ws_receive(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "ws_receive() expects 1 argument (websocket)".to_string(),
-            ));
-        }
-
-        match &args[0] {
-            Value::Dict(_ws_dict) => {
-                // Simulate message receiving for v3.0
-                let result = std::collections::HashMap::from([
-                    ("type".to_string(), Value::Str("message".to_string().into())),
-                    ("data".to_string(), Value::Str("[simulated message]".to_string().into())),
-                    (
-                        "timestamp".to_string(),
-                        Value::Str("2026-03-14T00:00:00".to_string().into()),
-                    ),
-                ]);
-                Ok(Value::Dict(crate::value::SharedDict::new(result)))
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_receive(): argument must be a WebSocket object".to_string(),
-            )),
-        }
-    }
-
-    fn ws_disconnect(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "ws_disconnect() expects 1 argument (websocket)".to_string(),
-            ));
-        }
-
-        match &args[0] {
-            Value::Dict(ws_dict) => {
-                // Simulate disconnection for v3.0
-                let result = ws_dict.copy();
-                result.insert("state".to_string(), Value::Str("disconnected".to_string().into()));
-                Ok(Value::Dict(result))
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_disconnect(): argument must be a WebSocket object".to_string(),
             )),
         }
     }
@@ -9103,10 +8816,8 @@ impl BuiltinFunctions {
                 stripped
             } else if let Some(stripped) = q_clean.strip_prefix("hey ") {
                 stripped
-            } else if let Some(stripped) = q_clean.strip_prefix("hello ") {
-                stripped
             } else {
-                ""
+                q_clean.strip_prefix("hello ").unwrap_or_default()
             }
             .trim();
             let after_wc = after_greeting.split_whitespace().count();
@@ -10669,9 +10380,7 @@ impl BuiltinFunctions {
                 if is_creative {
                     let style = if ql.contains("story") || ql.contains("tell a ") {
                         "story"
-                    } else if ql.contains("poem") {
-                        "casual"
-                    } else if ql.contains("joke") || ql.contains("riddle") {
+                    } else if ql.contains("poem") || ql.contains("joke") || ql.contains("riddle") {
                         "casual"
                     } else if ql.contains("essay") {
                         "essay"
@@ -15105,6 +14814,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
+            .truncate(false) // blocks are written in place; the rest of the file stays
             .open(&path)
             .map_err(|e| VmError::runtime_error(format!("disk_write_block: {}", e)))?;
         f.seek(SeekFrom::Start(block_num.saturating_mul(data.len() as u64)))

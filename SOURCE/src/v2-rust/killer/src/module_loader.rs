@@ -119,6 +119,7 @@ pub mod stdlib {
 
     /// Get the path to a stdlib module (json, math, string, etc)
     pub fn get_stdlib_path(module_name: &str) -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
         let stdlib_dirs = [PathBuf::from("./stdlib"), PathBuf::from("stdlib")];
 
         #[cfg(not(target_os = "windows"))]

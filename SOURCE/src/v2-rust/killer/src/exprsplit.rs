@@ -90,10 +90,6 @@ fn starts_at(b: &[u8], i: usize, pat: &str) -> bool {
     b.len() >= i + pat.len() && &b[i..i + pat.len()] == pat.as_bytes()
 }
 
-fn is_word_byte(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
-}
-
 /// `cond ? a : b`  ->  (cond, a, b). The `:` matching the first `?` is found by counting nested `?`.
 pub fn split_ternary(expr: &str) -> Option<(&str, &str, &str)> {
     let b = expr.as_bytes();

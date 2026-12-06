@@ -725,10 +725,12 @@ fn remap_error(error: VmError, map: &crate::sourcemap::SourceMap) -> VmError {
 
 /// Compile the normalized lines (`(line number in the rewritten text, statement)`).
 fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceMap) -> Result<Program, VmError> {
-    let mut state = CompilerState::default();
-    state.param_slots = param_slots_enabled();
-    state.global_vars = scan_globals(lines);
-    state.signatures = scan_signatures(lines);
+    let mut state = CompilerState {
+        param_slots: param_slots_enabled(),
+        global_vars: scan_globals(lines),
+        signatures: scan_signatures(lines),
+        ..Default::default()
+    };
     let mut cursor = 0usize;
     let mut context = CompileContext::default();
     compile_block(lines, &mut cursor, &mut state, &mut context, false, false)?;
@@ -5672,25 +5674,6 @@ fn compile_list_comprehension(
     Ok(())
 }
 
-fn parse_list_comprehension(inner: &str) -> Option<(String, String, String, Option<String>)> {
-    // Find " for " at top level (depth 0, not inside strings)
-    let for_pos = find_top_level_op(inner, " for ")?;
-    let expr_part = inner[..for_pos].trim().to_string();
-    let after_for = inner[for_pos + 5..].trim(); // " for " is 5 chars
-                                                 // Find " in " after for
-    let in_pos = find_top_level_op(after_for, " in ")?;
-    let var_name = after_for[..in_pos].trim().to_string();
-    let after_in = after_for[in_pos + 4..].trim(); // " in " is 4 chars
-                                                   // Optionally find " if " at top level
-    if let Some(if_pos) = find_top_level_op(after_in, " if ") {
-        let iterable = after_in[..if_pos].trim().to_string();
-        let cond = after_in[if_pos + 4..].trim().to_string();
-        Some((expr_part, var_name, iterable, Some(cond)))
-    } else {
-        Some((expr_part, var_name, after_in.to_string(), None))
-    }
-}
-
 /// Compile `left op right` for the logical operators `&&`, `||` and `??` with short-circuit
 /// evaluation: `right` runs only when `left` does not already decide the result.
 fn compile_short_circuit(
@@ -7546,11 +7529,6 @@ fn scan_globals(lines: &[(usize, String)]) -> std::collections::HashSet<String> 
         }
     }
     used_in_functions.intersection(&assigned_at_top).cloned().collect()
-}
-
-fn parse_function_signature(line: &str, line_no: usize) -> Result<(String, Vec<String>), VmError> {
-    let (name, params, _defaults) = parse_function_signature_full(line, line_no)?;
-    Ok((name, params))
 }
 
 /// Like [`parse_function_signature`], but also returns `(parameter index, default expression)`
