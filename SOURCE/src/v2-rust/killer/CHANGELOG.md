@@ -4,6 +4,27 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Quality: rustfmt and clippy are blocking CI gates (#11)
+- The whole crate is formatted with `cargo fmt` in one commit that changes no code (`rustfmt.toml`: `max_width = 120`,
+  the width the tree was already written to; otherwise rustfmt's defaults). The commit is listed in the new
+  `.git-blame-ignore-revs` at the repository root (`git config blame.ignoreRevsFile .git-blame-ignore-revs`).
+- `cargo clippy --all-targets --locked -- -D warnings` passes, also with `--features jwt-pubkey`,
+  `--no-default-features`, `--features kore-engine` and for the Linux target. Before: 570 warnings and 7 deny-level
+  errors with all targets, plus about 900 more hidden by a 39-lint allow list in `src/lib.rs`. That list now holds 7
+  lints, each with a reason (`result_large_err`, `too_many_arguments`, `type_complexity`, `new_without_default`,
+  `needless_range_loop`, `manual_clamp`, `should_implement_trait`); everything else is fixed or allowed on the one
+  item, with a comment. `clippy.toml` tells `mutable_key_type` that `KStr` is a sound key.
+- The fixes keep behaviour: same-type casts, clones of `Copy` values, `map_or(false, ..)`, manual `strip_prefix` /
+  `div_ceil` / `checked_div`, identical `if` branches, nested `if let`, `&mut Vec` parameters that only need a slice,
+  and dead code (superseded `parse_json` / `parse_csv` / `ws_*` helpers in `builtin.rs`, two unused compiler
+  functions, a write-only generator field in the VM). Four `to_string` methods became `Display` impls that print
+  the same text. Where clippy's form would change behaviour (a `% 0` panic, `flatten` vs `map_while` on lines, a NaN
+  check written `!(x < limit)`) the code stays and the lint is allowed on that item.
+- Fixed while doing this: `--features kore-engine` did not compile after the first automatic clippy pass (now
+  cfg-gated properly), and the Linux build had unused imports in `killer_ui::runtime_native`.
+- CI (`ci.yml`, job "Check & Lint"): `cargo fmt --check` and the three clippy runs above are blocking.
+  `CONTRIBUTING.md` says so. The panic budget drops by the 3 sites removed with the dead code (TOTAL 231).
+
 ### CI: killer-integration workflow (#23, #42, #57, #65)
 - New `.github/workflows/killer-integration.yml` (push to feature/assistant-ki and main, pull requests, manual), one
   ubuntu-latest job per item, each `continue-on-error: true` until it has passed a few times:
