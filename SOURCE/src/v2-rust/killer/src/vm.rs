@@ -207,6 +207,14 @@ impl ValueStack for Vec<Value> {
     }
 }
 
+/// The A1 fast paths (method/field/dunder caches, see docs/ARCHITECTURE.md "Inline caches") are
+/// on unless `KILLER_NO_IC` is set. The switch exists for differential testing and for bisecting a
+/// report; read once per process.
+pub(crate) fn fast_ic_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
+}
+
 /// Grows the operand stack for [`ValueStack::push_fast`]. `extern "C"` makes the call `nounwind` for LLVM, so a `push_fast` site needs no landing pad to
 /// drop the value it holds while the stack grows (with an unwinding call, every inlined push carried
 /// one, which doubled the size of `run_loop_inner`). `reserve` cannot unwind here in practice: running
@@ -513,6 +521,9 @@ pub struct VirtualMachine {
     init_cache: crate::fast_hash::FastMap<String, Option<usize>>,
     /// Inline cache for `CallMethodDynamic`, keyed by instruction index: (class, method start, arity).
     method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize)>,
+    /// The object / method / dict fast paths of speed plan A1 are on (`KILLER_NO_IC=1` turns them
+    /// off, see [`fast_ic_enabled`]; tests/obj_fast_paths.rs compares both).
+    fast_ic: bool,
     /// Emptied scope tables kept for reuse by `push_scope` (one is created per call).
     scope_pool: Vec<Scope>,
     /// Key strings recycled from popped scope tables (a call binds the same few names each time).
@@ -587,6 +598,7 @@ impl Default for VirtualMachine {
             frame_pool: Vec::new(),
             init_cache: Default::default(),
             method_ic: Default::default(),
+            fast_ic: fast_ic_enabled(),
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -935,6 +947,7 @@ impl VirtualMachine {
             frame_pool: Vec::new(),
             init_cache: Default::default(),
             method_ic: Default::default(),
+            fast_ic: fast_ic_enabled(),
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -2550,12 +2563,18 @@ impl VirtualMachine {
 
                     match &lhs {
                         Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__eq__",
-                                vec![rhs.clone()],
-                                program,
-                            )? {
+                            // (no class defines `__eq__`: skip building the call's arguments)
+                            let hook = if !self.fast_ic || self.method_names.contains("__eq__") {
+                                self.try_call_operator_method(
+                                    Value::Object(obj.clone()),
+                                    "__eq__",
+                                    vec![rhs.clone()],
+                                    program,
+                                )?
+                            } else {
+                                None
+                            };
+                            if let Some(result) = hook {
                                 // Convert result to bool
                                 let bool_result = match result {
                                     Value::Bool(b) => b,
@@ -2594,12 +2613,18 @@ impl VirtualMachine {
 
                     match &lhs {
                         Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__ne__",
-                                vec![rhs.clone()],
-                                program,
-                            )? {
+                            // (no class defines `__ne__`: skip building the call's arguments)
+                            let hook = if !self.fast_ic || self.method_names.contains("__ne__") {
+                                self.try_call_operator_method(
+                                    Value::Object(obj.clone()),
+                                    "__ne__",
+                                    vec![rhs.clone()],
+                                    program,
+                                )?
+                            } else {
+                                None
+                            };
+                            if let Some(result) = hook {
                                 // Convert result to bool and negate
                                 let bool_result = match result {
                                     Value::Bool(b) => !b,
@@ -9082,6 +9107,14 @@ impl VirtualMachine {
         method_name: &str,
         program: &Program,
     ) -> Option<(usize, Vec<String>)> {
+        // `method_names` holds every method name of every class of the running program (set by `run`,
+        // copied into task / worker VMs with the class table), so a name no class defines is not found
+        // anywhere: answer without the walk. Hot for `obj == null` (`__eq__`), `obj.x = v` and `obj[k]`
+        // probes (`__set_x`, `__getitem__`), `str(obj)` (`toString`), which allocated a visited set and
+        // two key strings per probe.
+        if self.fast_ic && !self.method_names.contains(method_name) {
+            return None;
+        }
         let mut current_class = class_name.to_string();
         let mut visited = std::collections::HashSet::new();
 
