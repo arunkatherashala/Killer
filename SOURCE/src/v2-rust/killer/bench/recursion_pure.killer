@@ -1,0 +1,29 @@
+// Naive pure recursion: no globals, no side effects, every call recomputes.
+// Baseline for B1 (automatic memoization of pure functions).
+fn fib(n) {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+fn paths(r, c) {
+  if r == 0 {
+    return 1
+  }
+  if c == 0 {
+    return 1
+  }
+  return paths(r - 1, c) + paths(r, c - 1)
+}
+fn ack(m, n) {
+  if m == 0 {
+    return n + 1
+  }
+  if n == 0 {
+    return ack(m - 1, 1)
+  }
+  return ack(m - 1, ack(m, n - 1))
+}
+println(fib(29))
+println(paths(11, 11))
+println(ack(2, 300))

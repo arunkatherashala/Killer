@@ -1,0 +1,26 @@
+// The same 8 tasks as parallel_work.killer, each on its own thread with async_spawn / async_await.
+// Python side uses a thread pool too (GIL-bound, so it cannot use more than one core).
+fn task(seed) {
+  x = seed
+  acc = 0
+  for i in range(300000) {
+    x = (x * 75 + 74) % 65537
+    if x % 3 == 0 {
+      acc = acc + x % 101
+    } else {
+      acc = acc - x % 7
+    }
+  }
+  return acc
+}
+hs = []
+for s in range(8) {
+  push(hs, async_spawn(task, s * 1000 + 1))
+}
+total = 0
+for h in hs {
+  r = async_await(h)
+  total = total + r
+  println(r)
+}
+println(total)

@@ -551,3 +551,14 @@ fib (JIT) and str_concat, and is behind Python on obj_methods (about 3x), dict_o
 closures (1.6-1.9x). Ruby without YJIT is about 2.8x slower than Python; Rust is about 2.7x faster than Python
 here and far more on long-running work.
 
+
+## Phase 0 baseline (2026-12-06)
+
+Before/after reference for the speed plan (A1 JIT for objects/dicts/closures, A2 SIMD vector builtins
+and parallel_map, B1 automatic memoization, B2 embedding cache and incremental RAG). Five new
+benchmarks (recursion_pure, vector_math, parallel_work, parallel_spawn, rag_pipeline) plus the
+existing suite, measured with `python bench/run.py -n 11 --warmup 1 --alternate` (median of 11,
+warm-up, alternating order), two full passes under 25-55 percent background CPU load. Geometric
+mean Killer/Python: 0.56 on the new benchmarks, 1.10 on the existing ones, 0.94 overall.
+Full table, conditions and findings (async_spawn tasks run without the JIT): see
+[phase0_baseline.md](phase0_baseline.md).

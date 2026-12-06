@@ -2,6 +2,7 @@
 
     python bench/run.py                 # all benchmarks, 5 runs each, median wall time
     python bench/run.py -n 3 str_ dict  # only benchmarks whose name contains str_ or dict
+    python bench/run.py -n 9 --warmup 1 --alternate   # the Phase 0 baseline method (phase0_baseline.md)
     KILLER_BIN=path/to/killer_super.exe python bench/run.py
 
 For every NAME there is bench/NAME.killer and bench/NAME.py. Both must print identical stdout,
@@ -41,6 +42,8 @@ def main():
     ap.add_argument("filters", nargs="*")
     ap.add_argument("-n", "--runs", type=int, default=5)
     ap.add_argument("--bin", default=os.environ.get("KILLER_BIN") or default_bin())
+    ap.add_argument("--warmup", type=int, default=0, help="untimed runs of each side before timing")
+    ap.add_argument("--alternate", action="store_true", help="run Python first on every other round")
     args = ap.parse_args()
 
     names = sorted(f[:-7] for f in os.listdir(HERE) if f.endswith(".killer"))
@@ -54,17 +57,26 @@ def main():
         kt, pt = [], []
         kout = pout = None
         status = "ok"
-        for _ in range(args.runs):
-            dt, out, rc, err = run([args.bin, kfile, "--run"], HERE)
-            if rc != 0 or "ERROR" in err:
-                status = "KILLER-FAIL: " + (err.strip().splitlines() or ["rc=%d" % rc])[0][:70]
-            kt.append(dt)
-            kout = out
-            dt, out, rc, err = run([sys.executable, pfile], HERE)
-            if rc != 0:
-                status = "PY-FAIL"
-            pt.append(dt)
-            pout = out
+        for _ in range(args.warmup):
+            run([args.bin, kfile, "--run"], HERE)
+            run([sys.executable, pfile], HERE)
+        for i in range(args.runs):
+            sides = ["k", "p"]
+            if args.alternate and i % 2 == 1:
+                sides.reverse()
+            for side in sides:
+                if side == "k":
+                    dt, out, rc, err = run([args.bin, kfile, "--run"], HERE)
+                    if rc != 0 or "ERROR" in err:
+                        status = "KILLER-FAIL: " + (err.strip().splitlines() or ["rc=%d" % rc])[0][:70]
+                    kt.append(dt)
+                    kout = out
+                else:
+                    dt, out, rc, err = run([sys.executable, pfile], HERE)
+                    if rc != 0:
+                        status = "PY-FAIL"
+                    pt.append(dt)
+                    pout = out
         if status == "ok" and kout != pout:
             status = "MISMATCH"
         km, pm = statistics.median(kt), statistics.median(pt)
