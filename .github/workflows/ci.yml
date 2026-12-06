@@ -19,9 +19,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # The lint toolchain is PINNED: every Rust release adds clippy lints, and an unpinned `stable` would turn a
+      # new release into a red build with no code change. The tree is clean on this version; moving to a newer one
+      # is a deliberate commit (bump the version here, fix what its clippy reports). Tests still run on `stable`.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: 1.96.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
