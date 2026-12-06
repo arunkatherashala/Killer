@@ -594,3 +594,116 @@ the ones that moved): fib(30) 0.181 / 0.183 s, 10M for-loop 1.305 / 1.271 s, 10M
 ranged 0.77-1.34 in pass 1 and the outliers (dict_ops 1.21, list_comp 1.23, nested_data 1.34,
 str_index_unicode 1.22) came back at 1.06, 1.10, 1.01 and 0.81 in pass 2, i.e. noise. None of
 those benchmarks call the changed code paths.
+
+## A1: objects, methods, dicts and closures (2026-12-06)
+
+Release `killer_super`, old = f2e020d (feature/assistant-ki before A1), new = branch wt-objjit (commits listed
+below). Wall seconds including process start-up (about 0.09-0.12 s: `println(1)` row), median of 9 runs alternating
+old/new after one warm-up run of each, `--run`. The machine carried 25-55 percent background load throughout and
+the absolute numbers moved by up to 50 percent between sets (a full test suite or a build ran in parallel at times),
+so compare within a row; rows marked * were re-run with 15-21 rounds because the first set was within noise or
+looked like a regression.
+
+How the time was found (profile first):
+* an rdtsc-per-instruction histogram (temporary, removed) gave instruction counts and cost per instruction kind
+  and per instruction index;
+* a sampling profiler (thread RIP of the busiest thread via SuspendThread/GetThreadContext, resolved with dbghelp
+  inline frames against a `debug = "line-tables-only"` release build) gave the hot source lines; the profiler and
+  the histogram patch stayed outside the repository;
+* micro-benchmarks for single operations (1M of `f()`, `c.m()`, `c.rd()`, `c.wr()`, `g()` closure, `x = c.n`,
+  `c.n = 3`, `new C()`), which showed for example that a JIT-compiled `f()` cost 210 ns per call (more than an
+  interpreted one) and `new C()` 1.2 us.
+
+Findings per target (old binary):
+* obj_methods: 13 dispatched instructions per `c.inc()`; the expensive ones were the field write
+  `IndexWrite("this")` (load `this` by name, setter check, a new `String` key), `CallMethodDynamic` (inline-cache
+  hash, `this` inserted into a fresh call scope) and `Ret` (scope drained and recycled); every `this.x` hashed
+  `this` and the field name. Sampling: dispatch about 50 percent, call-scope push/pop 10 percent.
+* recursion_objects: `n == null` on an object probed `__eq__` through `find_method_in_class`, which allocated a
+  visited set and two key strings and hashed with SipHash on every probe: about 28 percent of the run. Each
+  `new Node(..)` made 5-6 allocations (class-name string, field hash table, one string per field name); field reads
+  12 percent; cycle collector 11 percent.
+* nested_data: the cycle collector about 30 percent (address map over every container, three scans of each), then
+  dict literals, `str(i)` formatting, small-dict scans.
+* dict_ops: `OrderedMap::find` 27 percent (hash index holding a second copy of every key: three dependent cache
+  misses per lookup on a 200k-key dict), insert/remove 12 percent, `delete` dispatched by name (1700 ticks per
+  call), `str(i)` through the formatter.
+* closures: per call `CallDynamic` + `Ret` about 900 ticks; scope push/pop 7 percent; closures never reached the
+  function JIT (only static `Call` did).
+
+Commits, each measured against the previous one (wall, median of 9-15 alternating runs, same binary pair):
+
+| Commit | Change | Effect |
+|--------|--------|--------|
+| f64aeb7 | method lookup answers "not defined" from the method-name set | recursion_objects -22%; others unchanged |
+| d2aeeb2 | object fields as `KStr`-keyed `FieldMap`, inline class name | recursion_objects -13%, obj_methods -5% |
+| 1e6043f | `this` in a frame slot | obj_methods -13% |
+| 34371c4 | GC: leaf containers left out of the graph | recursion_objects -12%, obj_methods -9% (build running in parallel: noisy) |
+| 7be9516 | dict index: compact 4-byte open addressing | dict_ops -16%, word_freq -12% |
+| 7c86aea | in-place index writes, IC receiver pop, inlined scope push/pop, `str(n)` / `delete`, FnJit hit path | obj_methods -13%, dict_ops -11% |
+| 4d6da1d | closures / function values through the function JIT | closures -12% |
+| 32e9644 | GC: edges recorded once | nested_data -8%, recursion_objects -3% |
+| 429b321 | calls without a call scope for scope-free bodies | obj_methods -11%, closures -7% |
+| 4ae8249 | GC survivors from the first pass, single-scan field write, rustfmt | recursion_objects -5%, others within noise |
+| 257da91 | `sorted(list, key)` with number keys sorts (f64, position) pairs | keyed sort of 150k numbers 135-165 ms -> 75-95 ms (in-script) |
+
+Tried and reverted (no gain above noise, 15-run sets within +-3%): a per-instruction flag table so the field
+shortcuts skip the method-name hash, the method inline cache as a table indexed by instruction instead of a hash
+map, and fusing `ConstNull; Ret` (implicit `return null`) into one dispatch.
+
+Final old (f2e020d) / new (257da91), 9 alternating rounds after a warm-up, wall and CPU (kernel+user,
+GetProcessTimes; 15.6 ms tick) medians, under the background load described above:
+
+| Benchmark | old wall | new wall | new/old | old CPU | new CPU | new/old |
+|-----------|---------:|---------:|--------:|--------:|--------:|--------:|
+| obj_methods | 0.648 | 0.468 | 0.72 | 0.516 | 0.359 | 0.70 |
+| recursion_objects | 0.582 | 0.353 | 0.61 | 0.547 | 0.344 | 0.63 |
+| nested_data | 0.495 | 0.445 | 0.90 | 0.438 | 0.391 | 0.89 |
+| dict_ops | 0.793 | 0.682 | 0.86 | 0.516 | 0.453 | 0.88 |
+| closures | 0.481 | 0.436 | 0.91 | 0.344 | 0.312 | 0.91 |
+| list_comp | 0.448 | 0.428 | 0.96 | 0.375 | 0.375 | 1.00 |
+| word_freq | 0.441 | 0.422 | 0.96 | 0.391 | 0.375 | 0.96 |
+| sorted_key * | 0.271 | 0.274 | 1.01 | 0.203 | 0.219 | 1.08 (one tick) |
+| parallel_work * | 0.300 | 0.282 | 0.94 | 0.266 | 0.234 | 0.88 |
+| rag_pipeline * | 0.187 | 0.211 | 1.13 | 0.172 | 0.156 | 0.91 |
+| json_bench * | 0.262 | 0.274 | 1.05 | 0.234 | 0.219 | 0.93 |
+| parallel_map | 0.150 | 0.164 | 1.09 | 0.266 | 0.250 | 0.94 |
+| vector_math | 0.240 | 0.234 | 0.98 | 0.219 | 0.188 | 0.86 |
+| fib(30) | 0.154 | 0.155 | 1.01 | 0.094 | 0.094 | 1.00 |
+| 10M `for` loop (`s = s + i`) | 0.917 | 0.935 | 1.02 | 0.781 | 0.766 | 0.98 |
+| 10M `while` loop | 0.734 | 0.736 | 1.00 | 0.641 | 0.625 | 0.98 |
+| `println(1)` (start-up) | 0.100 | 0.094 | 0.94 | 0.094 | 0.078 | 0.83 |
+
+The other suite benchmarks (list_ops, recursion_global, recursion_pure, split_join, str_*, try_catch,
+parallel_spawn) were within 0.89-1.09 in a 9-round wall-time set and printed identical output; none of them runs
+the changed paths heavily. Rows marked * showed 1.16-1.45 in single wall-time sets while a build or the test
+suite ran; the CPU-time set above and 15-21 round reruns put them within noise. `sorted_key` showed 1.17-1.21
+reproducibly in wall time on one program shape and 0.5 on others with the same sort (a second `sorted` call or a
+`map` before it): the difference also appears with `KILLER_NO_IC=1`, so it is not one of the fast paths; it looks
+like code layout of the interpreter loop. Keyed sorts themselves are faster (257da91).
+
+Earlier, quieter sets (same binaries, 11-15 rounds): obj_methods 0.61-0.66, recursion_objects 0.56-0.65,
+dict_ops 0.71-0.80, closures 0.82-0.87, nested_data 0.88-0.93 (new/old wall).
+
+With start-up subtracted (CPU minus the `println(1)` row), the targets went from 0.422 / 0.453 / 0.344 / 0.422 /
+0.250 s to 0.281 / 0.266 / 0.313 / 0.375 / 0.234 s: obj_methods 1.5x, recursion_objects 1.7x, nested_data 1.1x,
+dict_ops 1.1x, closures 1.1x in this loaded set (1.2-1.4x for dict_ops and closures in the quieter sets). The 2-3x
+target was reached by none of them.
+
+Killer/Python on the new binary (`bench/run.py -n 9 --warmup 1 --alternate`, same loaded machine; phase 0 values
+in parentheses): obj_methods 1.71 (2.37), recursion_objects 1.18 (2.17), nested_data 1.44 (1.94), dict_ops 1.29
+(1.75), closures 1.61 (1.64), list_comp 1.69 (1.47), word_freq 1.29 (1.43); geometric mean over the 23 benchmarks
+with a Python twin 0.79. Every benchmark printed the same output as Python.
+
+What is left (measured, not done): the remaining time in these benchmarks is spread over instruction dispatch in
+the interpreter loop (the hottest single line in obj_methods is the first instruction after a call, about 12
+percent of samples), the named `for` loop variable at top level (a hash store per iteration), object and dict
+allocation plus the cycle collector (still 10-13 percent in recursion_objects / nested_data), and `Value` clones and
+drops. Bigger steps would be a register-style or superinstruction-heavy loop, slots for top-level loop variables
+(changes what functions called from the loop can see), or method bodies in the function JIT (needs field access
+from native code).
+
+Gates: `cargo test --lib --tests --no-fail-fast` 4378 passed, 0 failed, 13 ignored (4359 before plus the new
+tests); purity_memo 22 passed / 2 ignored; parity 166/166 (debug build); `docs/check_examples.py` 77 examples,
+0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings`
+with default features and with `--no-default-features`.

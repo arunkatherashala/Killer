@@ -158,7 +158,7 @@ rename writes; a damaged entry is a miss and is deleted). `ai_cache_stats()`, `a
 
 ### Compiler switches (debugging only, any value sets them)
 
-`KILLER_NO_FUSION`, `KILLER_NO_PARAM_SLOTS`, `KILLER_NO_RO_CAPTURES`, `KILLER_NO_CAP_SLOTS`. They turn optimizations off to bisect a miscompile; not for production.
+`KILLER_NO_FUSION`, `KILLER_NO_PARAM_SLOTS`, `KILLER_NO_RO_CAPTURES`, `KILLER_NO_CAP_SLOTS`, `KILLER_NO_IC`. They turn optimizations off to bisect a miscompile; not for production. `KILLER_NO_IC` turns off the object / method / dict / closure fast paths of speed plan A1 (the `this` slot rewrite, calls without a call scope, the method-name early-out, in-place index writes, closures through the function JIT, the `str(n)` and `delete` shortcuts; see [ARCHITECTURE.md](ARCHITECTURE.md#inline-caches-and-fast-paths-speed-plan-a1)).
 
 ### Installer (`install.sh`)
 

@@ -4,6 +4,41 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Speed plan A1: objects, methods, dicts and closures
+- **Objects**: fields are a `KStr`-keyed insertion-ordered table (`FieldMap`, linear up to 8 fields) and the class
+  name is an inline `KStr`, so `new C(..)` allocates 2 blocks instead of 5-6 and a field read is a short scan
+  instead of a hash probe through a heap key. Field writes (`obj.f = v`), dict writes (`d[k] = v`) and list writes
+  (`a[i] = v`) go through the shared handle in place (setters, `__setitem__` and unusual keys keep the old path).
+- **Methods**: an instance method whose only uses of `this` are plain reads and `this.f = v` writes keeps `this` in
+  frame slot `arity` (no named binding per call, no name lookups for `this.x`); a method name no class defines is
+  answered without walking the class chain (`obj == null`, setter / `__getitem__` / `toString` probes allocated a
+  set and two strings each time); `new C` takes constructor start and arity from its cache.
+- **Calls**: function and method bodies that touch no named variable are entered without a call scope (the
+  call-stack entry is marked, `Ret` pops none); the method inline cache pops a receiver instead of shifting the
+  stack.
+- **Closures**: closures with read-only number/list captures and plain function values called through a variable
+  run through the function JIT (captures passed as trailing arguments); the JIT's hit path no longer clones its
+  name list or allocates per call (an interpreted `f()` used to be faster than a compiled one).
+- **Dicts**: the index of dicts with more than 8 keys is a compact open-addressing table of 4-byte positions
+  (CPython's layout) instead of a `HashMap<KStr, usize>` with a second copy of every key; `str(n)` of whole
+  numbers and `delete(d, k)` skip the generic builtin path.
+- **GC**: containers that hold no container are left out of the cycle collection graph, each container's edges
+  are recorded once, and survivors are kept without touching every container again.
+- New switch `KILLER_NO_IC=1` turns these fast paths off (documented in docs/OPERATIONS.md); the invariants and
+  invalidation rules are in docs/ARCHITECTURE.md ("Inline caches and fast paths") and docs/call_frames.md.
+- Tests: `tests/obj_fast_paths.rs` runs every program with and without `KILLER_NO_IC` (dunders through inheritance,
+  late and many fields, methods vs function-valued fields, polymorphic call sites and `super`, errors through
+  constructors and methods, recursion, objects in `parallel_map` / `async_spawn`, `this` in methods with closures /
+  nested functions / generators, methods without a receiver, a seeded randomized object program, closures through
+  the JIT, scoping around scope-free calls, in-place writes, `str` / `delete`); `ordered_map` gains a randomized
+  test against a reference map.
+- Speed (release, old = f2e020d, new/old wall and CPU time including about 0.09 s process start, 9 alternating rounds
+  on a loaded machine; see bench/RESULTS.md "A1"): obj_methods 0.72 / 0.70, recursion_objects 0.61 / 0.63,
+  nested_data 0.90 / 0.89, dict_ops 0.86 / 0.88, closures 0.91 / 0.91 (quieter sets: 0.61-0.66, 0.56-0.65,
+  0.88-0.93, 0.71-0.80, 0.82-0.87). With start-up subtracted obj_methods is 1.5x and recursion_objects 1.7x faster,
+  the dict and closure benchmarks 1.1-1.4x; the 2-3x target was not reached. fib(30), the 10M loops, vector_math
+  and parallel_map are unchanged; the rest of the suite is within noise.
+
 ### AI cache: repeated embeddings and completions are not paid for twice (speed plan B2)
 - New content-hash disk cache (`src/ai_cache.rs`). Embeddings (`llm_embed(opts, text)`, `llm_embed_batch`, the
   positional `llm_embed`) are cached per text by default, so a re-run RAG pipeline re-embeds only changed chunks and a
