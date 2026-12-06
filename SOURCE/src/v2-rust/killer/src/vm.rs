@@ -209,9 +209,15 @@ impl ValueStack for Vec<Value> {
     }
 }
 
+/// Grows the operand stack for [`ValueStack::push_fast`]. `extern "C"` makes the call `nounwind` for LLVM, so a `push_fast` site needs no landing pad to
+/// drop the value it holds while the stack grows (with an unwinding call, every inlined push carried
+/// one, which doubled the size of `run_loop_inner`). `reserve` cannot unwind here in practice: running
+/// out of memory already aborts the process, and the only panic, a capacity above `isize::MAX` bytes,
+/// cannot be reached before that; were it ever hit, it would abort instead of unwinding.
 #[cold]
 #[inline(never)]
-fn grow_value_stack(stack: &mut Vec<Value>) {
+#[allow(improper_ctypes_definitions)]
+extern "C" fn grow_value_stack(stack: &mut Vec<Value>) {
     stack.reserve(1);
 }
 
@@ -220,6 +226,29 @@ fn grow_value_stack(stack: &mut Vec<Value>) {
 #[inline(never)]
 fn stack_underflow() -> VmError {
     VmError::runtime_error("Stack underflow".to_string())
+}
+
+/// Number-number fast path of a binary instruction: when the two values on top of the stack are
+/// both plain numbers, replace them by `op(lhs, rhs)` and return true; otherwise leave the stack as
+/// it is and return false (the instruction's general path runs). Nothing droppable is held and no
+/// drop glue runs (the operands own no heap data), so the hot arms need no cleanup code.
+#[inline(always)]
+fn number_binop(stack: &mut Vec<Value>, op: impl FnOnce(f64, f64) -> Value) -> bool {
+    let n = stack.len();
+    if n < 2 {
+        return false;
+    }
+    let (lhs, rhs) = match (&stack[n - 2], &stack[n - 1]) {
+        (Value::Number(l), Value::Number(r)) => (*l, *r),
+        _ => return false,
+    };
+    let result = op(lhs, rhs);
+    // both are `Value::Number`: forgetting them frees nothing
+    std::mem::forget(stack.pop());
+    if let Some(top) = stack.last_mut() {
+        std::mem::forget(std::mem::replace(top, result));
+    }
+    true
 }
 
 /// One variable scope: a name table plus a flag saying whether it is the outermost scope of a
@@ -1809,83 +1838,18 @@ impl VirtualMachine {
                     else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Eq, "EqSlotConst")?; }
                 }
                 Instruction::Store(name) => {
+                    // TIME-TRAVEL: keep the current value in the history before overwriting it
+                    // (only when the program reads history; it clones the old value). Done before the
+                    // pop so no popped value is held across the call.
+                    if self.track_history {
+                        self.record_history(name);
+                    }
                     let value = self.stack.pop().ok_or_else(|| {
                         VmError::runtime_error("STORE requires one value on stack".to_string())
                     })?;
-
-                    // TIME-TRAVEL: push current value to history before overwriting
-                    // (only when the program reads history; it clones the old value)
-                    if self.track_history {
-                        if let Ok(old) = self.load_var(name) {
-                            let hist = self.var_history.entry(name.clone()).or_insert_with(std::collections::VecDeque::new);
-                            if hist.len() >= 10 { hist.pop_front(); }
-                            hist.push_back(old);
-                        }
-                    }
-
                     self.store_var(name, value)?;
-
-                    // REACTIVE: recompute any live vars that depend on this name
-                    let dependents: Vec<(String, usize, usize)> = if self.reactive_graph.is_empty() { Vec::new() } else { self.reactive_graph
-                        .iter()
-                        .filter(|(_, (deps, _, _))| deps.contains(name))
-                        .map(|(k, (_, s, c))| (k.clone(), *s, *c))
-                        .collect() };
-                    for (live_name, instr_start, instr_count) in dependents {
-                        let saved_ip = self.ip;
-                        self.ip = instr_start;
-                        let end = instr_start + instr_count;
-                        while self.ip < end {
-                            let instr = program.instructions[self.ip].clone();
-                            self.ip += 1;
-                            // Execute single instruction inline (simple subset)
-                            match &instr {
-                                Instruction::Load(n) => {
-                                    let v = self.load_var(n).unwrap_or(Value::Null);
-                                    self.stack.push_fast(v);
-                                }
-                                Instruction::ConstNum(n) => self.stack.push_fast(Value::Number(*n)),
-                                Instruction::ConstStr(s) => self.stack.push_fast(Value::Str(s.clone().into())),
-                                Instruction::Add => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x + y)),
-                                            _ => self.stack.push_fast(Value::Null),
-                                        }
-                                    }
-                                }
-                                Instruction::Sub => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x - y)),
-                                            _ => self.stack.push_fast(Value::Null),
-                                        }
-                                    }
-                                }
-                                Instruction::Mul => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x * y)),
-                                            _ => self.stack.push_fast(Value::Null),
-                                        }
-                                    }
-                                }
-                                Instruction::Div => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) if *y != 0.0 => self.stack.push_fast(Value::Number(x / y)),
-                                            _ => self.stack.push_fast(Value::Null),
-                                        }
-                                    }
-                                }
-                                _ => { /* skip complex instructions in reactive recompute */ }
-                            }
-                        }
-                        // Pop result and store as the live var's new value
-                        if let Some(new_val) = self.stack.pop() {
-                            let _ = self.store_var(&live_name, new_val);
-                        }
-                        self.ip = saved_ip;
+                    if !self.reactive_graph.is_empty() {
+                        self.recompute_live_dependents(name, program);
                     }
                 }
                 Instruction::StoreLocal(name) => {
@@ -1935,6 +1899,7 @@ impl VirtualMachine {
                                     fused = self.fused_str_op(program, s);
                                 }
                             }
+                            Some(Value::Number(n)) => direct = Some(Value::Number(*n)),
                             Some(Value::Cell(c)) => direct = Some(c.borrow().clone()),
                             Some(other) => direct = Some(other.clone()),
                             None => {}
@@ -1954,6 +1919,10 @@ impl VirtualMachine {
                     self.stack.push_fast(value);
                 }
                 Instruction::Add => {
+                    if number_binop(&mut self.stack, crate::bigint_ops::add) {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() {
                         if self.object_binop("add", program)? {
                             self.ip += 1;
@@ -2057,6 +2026,10 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::Sub => {
+                    if number_binop(&mut self.stack, crate::bigint_ops::sub) {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() {
                         if self.object_binop("sub", program)? {
                             self.ip += 1;
@@ -2620,6 +2593,10 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::Lt => {
+                    if number_binop(&mut self.stack, |l, r| Value::Bool(l < r)) {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() {
                         if self.object_binop("lt", program)? {
                             self.ip += 1;
@@ -2858,6 +2835,13 @@ impl VirtualMachine {
                     continue;
                 }
                 Instruction::JumpIfFalse(target) => {
+                    // a comparison leaves a Bool: test it in place (nothing to drop)
+                    if let Some(Value::Bool(b)) = self.stack.last() {
+                        let jump = !*b;
+                        std::mem::forget(self.stack.pop());
+                        self.ip = if jump { *target } else { self.ip + 1 };
+                        continue;
+                    }
                     let condition = self.pop_value()?;
                     // PERF: fast path for Bool (comparison ops always return Bool)
                     let condition_false = match &condition {
@@ -6831,6 +6815,84 @@ impl VirtualMachine {
         }
 
         Ok(())
+    }
+
+    /// `Store` keeps the last ten values of a variable for `LoadHistory` (kept out of the interpreter loop).
+    #[inline(never)]
+    fn record_history(&mut self, name: &str) {
+        if let Ok(old) = self.load_var(name) {
+            let hist = self.var_history.entry(name.to_string()).or_insert_with(std::collections::VecDeque::new);
+            if hist.len() >= 10 { hist.pop_front(); }
+            hist.push_back(old);
+        }
+    }
+
+    /// After `Store(name)`: recompute the live variables that depend on `name` (kept out of the
+    /// interpreter loop; only called when the program registered live variables).
+    #[inline(never)]
+    fn recompute_live_dependents(&mut self, name: &String, program: &Program) {
+        // REACTIVE: recompute any live vars that depend on this name
+        let dependents: Vec<(String, usize, usize)> = if self.reactive_graph.is_empty() { Vec::new() } else { self.reactive_graph
+            .iter()
+            .filter(|(_, (deps, _, _))| deps.contains(name))
+            .map(|(k, (_, s, c))| (k.clone(), *s, *c))
+            .collect() };
+        for (live_name, instr_start, instr_count) in dependents {
+            let saved_ip = self.ip;
+            self.ip = instr_start;
+            let end = instr_start + instr_count;
+            while self.ip < end {
+                let instr = program.instructions[self.ip].clone();
+                self.ip += 1;
+                // Execute single instruction inline (simple subset)
+                match &instr {
+                    Instruction::Load(n) => {
+                        let v = self.load_var(n).unwrap_or(Value::Null);
+                        self.stack.push_fast(v);
+                    }
+                    Instruction::ConstNum(n) => self.stack.push_fast(Value::Number(*n)),
+                    Instruction::ConstStr(s) => self.stack.push_fast(Value::Str(s.clone().into())),
+                    Instruction::Add => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x + y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    Instruction::Sub => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x - y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    Instruction::Mul => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x * y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    Instruction::Div => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) if *y != 0.0 => self.stack.push_fast(Value::Number(x / y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    _ => { /* skip complex instructions in reactive recompute */ }
+                }
+            }
+            // Pop result and store as the live var's new value
+            if let Some(new_val) = self.stack.pop() {
+                let _ = self.store_var(&live_name, new_val);
+            }
+            self.ip = saved_ip;
+        }
     }
 
     /// Resume generator `id` until its next `yield`. `Some(value)` for a yielded value, `None`
