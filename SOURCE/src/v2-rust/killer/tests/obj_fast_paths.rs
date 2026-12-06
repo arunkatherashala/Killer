@@ -506,6 +506,90 @@ fn randomized_object_programs_match_without_fast_paths() {
 }
 
 #[test]
+fn closures_through_the_function_jit() {
+    // hot closures with number captures are compiled natively (captures as trailing arguments); every
+    // other shape must keep interpreter semantics
+    let src = r#"fn make_adder(k) {
+  fn add(x) {
+    return x + k
+  }
+  return add
+}
+fn make_poly(a, b, c) {
+  return fn(x) { return a * x * x + b * x + c }
+}
+fn make_sum(xs) {
+  return fn(n) {
+    t = 0
+    for i in range(n) {
+      t = t + xs[i]
+    }
+    return t
+  }
+}
+fn make_label(p) {
+  return fn(x) { return p + str(x) }
+}
+fn counter() {
+  n = 0
+  fn inc() {
+    n = n + 1
+    return n
+  }
+  return inc
+}
+fn direct(k) {
+  fn add(x) {
+    return x + k
+  }
+  s = 0
+  for i in range(300) {
+    s = add(s)
+  }
+  return s
+}
+add5 = make_adder(5)
+s = 0
+for i in range(5000) {
+  s = add5(s)
+}
+println(s)
+p = make_poly(2, -3, 1)
+t = 0
+for i in range(3000) {
+  t = t + p(i % 50)
+}
+println(t)
+sum3 = make_sum([1, 2, 3, 4, 5])
+u = 0
+for i in range(2000) {
+  u = u + sum3(i % 6)
+}
+println(u)
+lab = make_label("n=")
+println(lab(3))
+c = counter()
+for i in range(2000) {
+  c()
+}
+println(c())
+println(direct(7))
+println(add5(0.5))
+println(add5("x"))
+fz = make_adder(1)
+println(fz(1, 2))
+println(add5())
+"#;
+    let out = same(src);
+    assert!(out.starts_with("25000\n"), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[3], "n=3");
+    assert_eq!(lines[4], "2001");
+    assert_eq!(lines[5], "2100");
+    assert_eq!(lines[6], "5.5");
+}
+
+#[test]
 fn in_place_index_writes_str_and_delete_keep_their_semantics() {
     let src = r#"class S {
   fn init() {

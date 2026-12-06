@@ -698,6 +698,10 @@ impl Captures {
     pub fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
     }
+    /// Number of captured variables (slot-bound and named).
+    pub fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
     /// Address of the shared capture map (identity for the GC).
     #[inline]
     pub fn rc_ptr(&self) -> usize {

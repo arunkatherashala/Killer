@@ -3941,6 +3941,41 @@ impl VirtualMachine {
                             // Validate bytecode address
                             self.ensure_jump_target(program, bytecode_start)?;
 
+                            // A function value whose captures are all read-only frame-slot values (none, for
+                            // a plain function) runs through the function JIT first, like a static `Call`:
+                            // the captures go along as trailing arguments (see `FnJit::try_call_caps`).
+                            let caps = captured.slot_count();
+                            if self.fast_ic
+                                && *arg_count == expected_arity
+                                && *arg_count + caps < 8
+                                && (caps == 0 || captured.is_readonly())
+                                && captured.len() == caps
+                                && self.execution_budget.is_none()
+                                && !self.profiling
+                                && crate::security::current_capabilities().allow_native_jit
+                            {
+                                let base = self.stack.len() - *arg_count;
+                                captured.extend_slots(&mut self.stack, 0);
+                                let r = self.fn_jit.try_call_caps(
+                                    &program.instructions,
+                                    &program.function_arities,
+                                    bytecode_start,
+                                    &self.stack[base..],
+                                    caps,
+                                    &|name: &str| {
+                                        self.variable_cache.cache.get_index(name).is_some()
+                                            || Self::lookup_in(&self.scopes, name).is_some()
+                                    },
+                                );
+                                if let Some(r) = r {
+                                    self.stack.truncate(base);
+                                    self.stack.push_fast(Value::Number(r));
+                                    self.ip += 1;
+                                    continue;
+                                }
+                                self.stack.truncate(base + *arg_count);
+                            }
+
                             self.check_call_depth()?;
                             self.call_stack.push(self.ip + 1);
                             self.push_call_scope();
