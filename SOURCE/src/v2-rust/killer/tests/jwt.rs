@@ -1,4 +1,5 @@
-//! `jwt_sign(claims, secret[, opts])` / `jwt_verify(token, secret[, opts])`: HS256 / HS384 / HS512 JSON Web Tokens.
+//! `jwt_sign(claims, secret[, opts])` / `jwt_verify(token, secret[, opts])`: HS256 / HS384 / HS512 JSON Web Tokens,
+//! and (feature `jwt-pubkey`) ES256 in `mod es256`, RS*/PS*/ES384/EdDSA in `mod pubkey`.
 //!
 //! Covers the RFC 7515 Appendix A.1 example token (verified with the RFC's key), tampering (payload, header,
 //! `alg: none`, algorithm confusion), the time claims with leeway, audience / issuer, the size limit, the minimum
@@ -176,22 +177,33 @@ fn algorithm_confusion_is_rejected() {
 }
 
 #[test]
-fn public_key_algorithms_are_reported_as_not_built() {
-    // RS*/PS*/EdDSA (and ES384/ES512) need crates that are not in the offline cache: never built, with or without
-    // the jwt-pubkey feature.
-    let want = "unsupported algorithm RS256: not built: needs a crate not available offline";
-    let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("RS256"))])));
+fn es512_is_not_built_in_any_configuration() {
+    let want = "unsupported algorithm ES512: P-521 is not supported";
+    let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("ES512"))])));
     assert!(matches!(&r, Err(m) if m.contains(want)), "{r:?}");
+    let h = b64url(b"{\"alg\":\"ES512\"}");
+    let p = b64url(format!("{{\"exp\":{}}}", now() + 600.0).as_bytes());
+    let t = format!("{h}.{p}.c2ln");
+    expect_err(verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s("ES512")]))]))), want);
+    // names are case-sensitive (RFC 7518): "rs256" is not RS256
+    let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("rs256"))])));
+    assert!(matches!(&r, Err(m) if m.contains("unsupported algorithm rs256")), "{r:?}");
+}
+
+#[cfg(not(feature = "jwt-pubkey"))]
+#[test]
+fn public_key_algorithms_without_the_feature_name_the_feature() {
     let h = b64url(b"{\"alg\":\"RS256\"}");
     let p = b64url(format!("{{\"exp\":{}}}", now() + 600.0).as_bytes());
     let t = format!("{h}.{p}.c2ln");
-    expect_err(verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s("RS256")]))]))), want);
-    for alg in ["RS384", "PS256", "EdDSA", "ES384", "ES512"] {
-        let want = format!("unsupported algorithm {alg}: not built: needs a crate not available offline");
+    for alg in ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES384", "EdDSA"] {
+        let want = format!("unsupported algorithm {alg}: needs the jwt-pubkey feature");
         let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s(alg))])));
         assert!(matches!(&r, Err(m) if m.contains(&want)), "{alg}: {r:?}");
         expect_err(verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s(alg)]))]))), &want);
     }
+    // only in the token header
+    expect_err(verify(&t, &secret32(), None), "unsupported algorithm RS256: needs the jwt-pubkey feature");
 }
 
 #[cfg(not(feature = "jwt-pubkey"))]
@@ -491,14 +503,22 @@ mod es256 {
         0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17,
         0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
     ];
-    /// An RSA public key (openssl genpkey -algorithm RSA): the wrong key type for ES256.
-    const RSA_PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----
+    /// A 1024-bit RSA public key (openssl genpkey -algorithm RSA): the wrong key type for ES256, and too small for RS*.
+    pub(super) const RSA_PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----
 MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCm7r6hpIJk/GsMKzvm6ZhoYWJG
 EieIB6DZJGKXO3III9Nqu85IJooqRa4Qyfy6ma3MXNIz0TGwErqUR92Kjd2qSbOk
 DPhaTJ9uYJTRYPih9VYOSOd3ltcbYOS8JK26sT1woKIghAzA279Tx9vXKiEL8kD7
 w8Hk2kzsgPwu2NI3swIDAQAB
 -----END PUBLIC KEY-----
 ";
+
+    pub(super) fn unb64url_pub(t: &str) -> Vec<u8> {
+        unb64url(t)
+    }
+
+    pub(super) fn spki_pem_pub() -> String {
+        spki_pem()
+    }
 
     fn unb64url(t: &str) -> Vec<u8> {
         let val = |c: u8| -> u32 {
@@ -871,4 +891,415 @@ println(jwt_verify(t2, pub, {{"algorithms": ["ES256"]}})["sub"])
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(stdout.trim_end(), "script\nrejected\npublic key cannot sign\nround-trip");
     }
+}
+
+/// RS256/384/512, PS256/384/512, ES384 and EdDSA (feature `jwt-pubkey`). The keys were made once with openssl 3.5
+/// (genpkey; `rsa -traditional` / `-RSAPublicKey_out` for the PKCS#1 forms, `ec` for SEC1) and the OPENSSL_* tokens
+/// signed by openssl (`dgst -sign`, PSS with `rsa_pss_saltlen:digest`, `pkeyutl -rawin` for Ed25519, DER ECDSA
+/// converted to r || s); all have exp 4102444800 (2100-01-01). Test keys only: never use them for real tokens.
+#[cfg(feature = "jwt-pubkey")]
+mod pubkey {
+    use super::*;
+
+    const RSA_PKCS8: &str = "-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDHG7j7KusG92kT
+0Y7pEhn0TCtT5Bjb3CZuWOIpJ7gX8bHRMVTT2jXoMOhmuZKsDB3MUuIR4i+QIsjT
+MI9R8BEMbcyB72EC4dPfIDW/ap9hi2X035FdZZV9EFf8z5KS9pkxJJb5ef7TbLEV
+bVPxBYSiwIyc3MX8/PJe8Wp+HOD0fE1XEQ7pq7LasBm3HiijHzo12Iun+5CqpdmE
+AbhDAyWSUJKg9QKM8DGlGCb3cWdKfoHufAMT0pxEIX11i1T0+1DJQOTVhYM6bGLg
+LW4oEiu6vn+sPW8ySEfanLGhlpa1TdWaCh/LdxP9phhFHL8Gad7AFnnqPGDlFvel
+7MXBbJDHAgMBAAECggEAI6aQmBRmscAiBeTrUEsn74il52b7ln5UOUTb9d+BRHRH
+0Puiwy4aoeED88S9gOXIfhnHFcmol4fK6pmSx+qSuuV8DTXl6mSyEY0MYqI+OHKD
+xnUza4QxYIvJHWCzT3ItGtIA4FmaKZQYHwyMz6abyaJtavbS0ooeAab7WOpl0xCP
+beLSAgw2x+Wsdzb4hxn5P4s9o7p91m9YhmjUep8dkU7qXvpXqVsd6VssKfxbjUfR
+TY6P19jEk3toEw4XRfQjROqvs1RDZYTrP90i3e1KDQciyuP8VUvgAuGh8z9Rv8Zq
+gEHsgoy5JiqUb7FGDobSR7ipNgsSiKZfBaQRHnnTQQKBgQD5dLAChDwV8tU6P9Rf
+nzUgvP/KSAsWwd3dzQ8pUa0T98aUtSGv7GdE2MNmduZ3ziq9I8xlyj64zb0N2oSW
+9qsfhShPS+FTHslV8KpHe3F2lq5J4JyMPwQ3syWv/hqLWESZ9buDw5ixIBt942vL
+TSURnRuW1+nokfq/2KbdZIQthwKBgQDMVOhgHjlDFjQ+xYssZYTuV2cqkn6/ddm1
+qzPmVraRWVedYz3efwIsLJ08N59J/IKSugsXVAOkiiWovheLUyLHDbWtvgAl/XVf
+ctCBcD+gdpmiFCC+y4M2uCJ2TWdRupnxh29qObD+X1Hj3OdKUNlclj8H4bLwUZtk
+AwEEl4dSwQKBgQDQQYuDvlPPWxiKdaleXzLibwb5ICYpzJXmSwCCVU6yYePmWEWU
+cj9QqcqPq2oC0Rq7JrzIqgytCg3wF+MjiTEZsngRo16snwIk/jOaU8NI5skAokTv
+jNh/i89F21TbykgTZKQ0f8Hk9dIdyhQ++NueldPnncAIyn5VVZEROY5j1wKBgAQb
++Qhl0zT8L1TL2D6uU/wPGe4LQC1Ni3FR3htVxxopN8/cfRQKbdrBku/xFm0AfQfC
+YhK4B9K5TISWPhb5NwvVxL+XwJ0C+edPgc34me76M6DE0tvDcAIbteW3LMrB+/KV
+jLIQMvUKqbTxbl1aPuTTyLS530Vh/sQGI3EaMwiBAoGBAOJKE+08Dh90WH1YrhYM
+xMFbbMOhKg7N526nPWQwWEwqTbiOVgcwpHQS7cKR9e6Af8Rf5nj5lzyAbTAsKKLP
+/le7okbMlTB/B7BTsDtRe15IiwZqVos21IjdJjVoxsfRae3Y2oSaJJtVo4QhTZuu
+zC0n41kv9PBflkmIkvgfoC1r
+-----END PRIVATE KEY-----
+";
+    const RSA_PKCS1: &str = "-----BEGIN RSA PRIVATE KEY-----
+MIIEpAIBAAKCAQEAxxu4+yrrBvdpE9GO6RIZ9EwrU+QY29wmbljiKSe4F/Gx0TFU
+09o16DDoZrmSrAwdzFLiEeIvkCLI0zCPUfARDG3Mge9hAuHT3yA1v2qfYYtl9N+R
+XWWVfRBX/M+SkvaZMSSW+Xn+02yxFW1T8QWEosCMnNzF/PzyXvFqfhzg9HxNVxEO
+6auy2rAZtx4oox86NdiLp/uQqqXZhAG4QwMlklCSoPUCjPAxpRgm93FnSn6B7nwD
+E9KcRCF9dYtU9PtQyUDk1YWDOmxi4C1uKBIrur5/rD1vMkhH2pyxoZaWtU3Vmgof
+y3cT/aYYRRy/BmnewBZ56jxg5Rb3pezFwWyQxwIDAQABAoIBACOmkJgUZrHAIgXk
+61BLJ++Ipedm+5Z+VDlE2/XfgUR0R9D7osMuGqHhA/PEvYDlyH4ZxxXJqJeHyuqZ
+ksfqkrrlfA015epkshGNDGKiPjhyg8Z1M2uEMWCLyR1gs09yLRrSAOBZmimUGB8M
+jM+mm8mibWr20tKKHgGm+1jqZdMQj23i0gIMNsflrHc2+IcZ+T+LPaO6fdZvWIZo
+1HqfHZFO6l76V6lbHelbLCn8W41H0U2Oj9fYxJN7aBMOF0X0I0Tqr7NUQ2WE6z/d
+It3tSg0HIsrj/FVL4ALhofM/Ub/GaoBB7IKMuSYqlG+xRg6G0ke4qTYLEoimXwWk
+ER5500ECgYEA+XSwAoQ8FfLVOj/UX581ILz/ykgLFsHd3c0PKVGtE/fGlLUhr+xn
+RNjDZnbmd84qvSPMZco+uM29DdqElvarH4UoT0vhUx7JVfCqR3txdpauSeCcjD8E
+N7Mlr/4ai1hEmfW7g8OYsSAbfeNry00lEZ0bltfp6JH6v9im3WSELYcCgYEAzFTo
+YB45QxY0PsWLLGWE7ldnKpJ+v3XZtasz5la2kVlXnWM93n8CLCydPDefSfyCkroL
+F1QDpIolqL4Xi1Mixw21rb4AJf11X3LQgXA/oHaZohQgvsuDNrgidk1nUbqZ8Ydv
+ajmw/l9R49znSlDZXJY/B+Gy8FGbZAMBBJeHUsECgYEA0EGLg75Tz1sYinWpXl8y
+4m8G+SAmKcyV5ksAglVOsmHj5lhFlHI/UKnKj6tqAtEauya8yKoMrQoN8BfjI4kx
+GbJ4EaNerJ8CJP4zmlPDSObJAKJE74zYf4vPRdtU28pIE2SkNH/B5PXSHcoUPvjb
+npXT553ACMp+VVWRETmOY9cCgYAEG/kIZdM0/C9Uy9g+rlP8DxnuC0AtTYtxUd4b
+VccaKTfP3H0UCm3awZLv8RZtAH0HwmISuAfSuUyElj4W+TcL1cS/l8CdAvnnT4HN
++Jnu+jOgxNLbw3ACG7XltyzKwfvylYyyEDL1Cqm08W5dWj7k08i0ud9FYf7EBiNx
+GjMIgQKBgQDiShPtPA4fdFh9WK4WDMTBW2zDoSoOzedupz1kMFhMKk24jlYHMKR0
+Eu3CkfXugH/EX+Z4+Zc8gG0wLCiiz/5Xu6JGzJUwfwewU7A7UXteSIsGalaLNtSI
+3SY1aMbH0Wnt2NqEmiSbVaOEIU2brswtJ+NZL/TwX5ZJiJL4H6Ataw==
+-----END RSA PRIVATE KEY-----
+";
+    const RSA_SPKI: &str = "-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxxu4+yrrBvdpE9GO6RIZ
+9EwrU+QY29wmbljiKSe4F/Gx0TFU09o16DDoZrmSrAwdzFLiEeIvkCLI0zCPUfAR
+DG3Mge9hAuHT3yA1v2qfYYtl9N+RXWWVfRBX/M+SkvaZMSSW+Xn+02yxFW1T8QWE
+osCMnNzF/PzyXvFqfhzg9HxNVxEO6auy2rAZtx4oox86NdiLp/uQqqXZhAG4QwMl
+klCSoPUCjPAxpRgm93FnSn6B7nwDE9KcRCF9dYtU9PtQyUDk1YWDOmxi4C1uKBIr
+ur5/rD1vMkhH2pyxoZaWtU3Vmgofy3cT/aYYRRy/BmnewBZ56jxg5Rb3pezFwWyQ
+xwIDAQAB
+-----END PUBLIC KEY-----
+";
+    const RSA_PKCS1_PUB: &str = "-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEAxxu4+yrrBvdpE9GO6RIZ9EwrU+QY29wmbljiKSe4F/Gx0TFU09o1
+6DDoZrmSrAwdzFLiEeIvkCLI0zCPUfARDG3Mge9hAuHT3yA1v2qfYYtl9N+RXWWV
+fRBX/M+SkvaZMSSW+Xn+02yxFW1T8QWEosCMnNzF/PzyXvFqfhzg9HxNVxEO6auy
+2rAZtx4oox86NdiLp/uQqqXZhAG4QwMlklCSoPUCjPAxpRgm93FnSn6B7nwDE9Kc
+RCF9dYtU9PtQyUDk1YWDOmxi4C1uKBIrur5/rD1vMkhH2pyxoZaWtU3Vmgofy3cT
+/aYYRRy/BmnewBZ56jxg5Rb3pezFwWyQxwIDAQAB
+-----END RSA PUBLIC KEY-----
+";
+    const ED_PKCS8: &str = "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIP9O/Vd9V7IOr3cWFB0wqq0bG7i6w9S3i6L8NTkcp2br
+-----END PRIVATE KEY-----
+";
+    const ED_SPKI: &str = "-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAVxY1faQ4dItPuZwpigf/lWHx+SC/7aGQBoibmLPYUQI=
+-----END PUBLIC KEY-----
+";
+    const P384_PKCS8: &str = "-----BEGIN PRIVATE KEY-----
+MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDBWjPROcWwLmfc3rbMl
+bh+8ShFjqi++PF7fKVn2zJceAFQTtTm9gde/lgg+BnxfyiOhZANiAAQbn4CP5mdT
+A6vI1ypYo/hDFP/ZYwIJLIPGw/2WysDugSrui83Ysu4MPdyJPGFQf7+x7Z5I3SSa
+OXmB0SRu44nDEowzE1c+LrB76aucRxBGxZ4OwJLrVQf5aBIkad8AsJs=
+-----END PRIVATE KEY-----
+";
+    const P384_SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
+MIGkAgEBBDBWjPROcWwLmfc3rbMlbh+8ShFjqi++PF7fKVn2zJceAFQTtTm9gde/
+lgg+BnxfyiOgBwYFK4EEACKhZANiAAQbn4CP5mdTA6vI1ypYo/hDFP/ZYwIJLIPG
+w/2WysDugSrui83Ysu4MPdyJPGFQf7+x7Z5I3SSaOXmB0SRu44nDEowzE1c+LrB7
+6aucRxBGxZ4OwJLrVQf5aBIkad8AsJs=
+-----END EC PRIVATE KEY-----
+";
+    const P384_SPKI: &str = "-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEG5+Aj+ZnUwOryNcqWKP4QxT/2WMCCSyD
+xsP9lsrA7oEq7ovN2LLuDD3ciTxhUH+/se2eSN0kmjl5gdEkbuOJwxKMMxNXPi6w
+e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
+-----END PUBLIC KEY-----
+";
+    const RSA_N: &str = "xxu4-yrrBvdpE9GO6RIZ9EwrU-QY29wmbljiKSe4F_Gx0TFU09o16DDoZrmSrAwdzFLiEeIvkCLI0zCPUfARDG3Mge9hAuHT3yA1v2qfYYtl9N-RXWWVfRBX_M-SkvaZMSSW-Xn-02yxFW1T8QWEosCMnNzF_PzyXvFqfhzg9HxNVxEO6auy2rAZtx4oox86NdiLp_uQqqXZhAG4QwMlklCSoPUCjPAxpRgm93FnSn6B7nwDE9KcRCF9dYtU9PtQyUDk1YWDOmxi4C1uKBIrur5_rD1vMkhH2pyxoZaWtU3Vmgofy3cT_aYYRRy_BmnewBZ56jxg5Rb3pezFwWyQxw";
+    const RSA_E: &str = "AQAB";
+    const RSA_D: &str = "I6aQmBRmscAiBeTrUEsn74il52b7ln5UOUTb9d-BRHRH0Puiwy4aoeED88S9gOXIfhnHFcmol4fK6pmSx-qSuuV8DTXl6mSyEY0MYqI-OHKDxnUza4QxYIvJHWCzT3ItGtIA4FmaKZQYHwyMz6abyaJtavbS0ooeAab7WOpl0xCPbeLSAgw2x-Wsdzb4hxn5P4s9o7p91m9YhmjUep8dkU7qXvpXqVsd6VssKfxbjUfRTY6P19jEk3toEw4XRfQjROqvs1RDZYTrP90i3e1KDQciyuP8VUvgAuGh8z9Rv8ZqgEHsgoy5JiqUb7FGDobSR7ipNgsSiKZfBaQRHnnTQQ";
+    const RSA_P: &str = "-XSwAoQ8FfLVOj_UX581ILz_ykgLFsHd3c0PKVGtE_fGlLUhr-xnRNjDZnbmd84qvSPMZco-uM29DdqElvarH4UoT0vhUx7JVfCqR3txdpauSeCcjD8EN7Mlr_4ai1hEmfW7g8OYsSAbfeNry00lEZ0bltfp6JH6v9im3WSELYc";
+    const RSA_Q: &str = "zFToYB45QxY0PsWLLGWE7ldnKpJ-v3XZtasz5la2kVlXnWM93n8CLCydPDefSfyCkroLF1QDpIolqL4Xi1Mixw21rb4AJf11X3LQgXA_oHaZohQgvsuDNrgidk1nUbqZ8Ydvajmw_l9R49znSlDZXJY_B-Gy8FGbZAMBBJeHUsE";
+    const ED_D: &str = "_079V31Xsg6vdxYUHTCqrRsbuLrD1LeLovw1ORynZus";
+    const ED_X: &str = "VxY1faQ4dItPuZwpigf_lWHx-SC_7aGQBoibmLPYUQI";
+    const P384_D: &str = "Voz0TnFsC5n3N62zJW4fvEoRY6ovvjxe3ylZ9syXHgBUE7U5vYHXv5YIPgZ8X8oj";
+    const P384_X: &str = "G5-Aj-ZnUwOryNcqWKP4QxT_2WMCCSyDxsP9lsrA7oEq7ovN2LLuDD3ciTxhUH-_";
+    const P384_Y: &str = "se2eSN0kmjl5gdEkbuOJwxKMMxNXPi6we-mrnEcQRsWeDsCS61UH-WgSJGnfALCb";
+    const OPENSSL_RS256: &str = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYTEifQ.eyJzdWIiOiJvcGVuc3NsLXJzMjU2IiwiZXhwIjo0MTAyNDQ0ODAwfQ.mPRd0WlLO0tGtNWClyxVMDRuVsyX_ky0u5yrOnh35J1j7Qt2V4kW2K8jgNjmJ4-iMQ5SC_J965tPCvciWZscd0smSidtu8ifBBNLuDTsJWe4NUoeTrMeFvf1G6RGsFEoUiqfEDULqpuWvu8P-gacSYLzxWD3PKCv-KMCQxhb1CH594f5oSiYGpw8CzhqHgY1T7WSj-g-O8MTwGblL3PD6KWdG3sC0J3f1SSVP87tof6KHnPAxqKmMjpk9XD4ZpIEgArqftNg1SGBq8zN93z_ay6qpd8zQUxCQFeioGKBYWvKjIxoBTy4iT9ixc7jfShIIojJq1SUnryKJnsdnqj70Q";
+    const OPENSSL_RS512: &str = "eyJhbGciOiJSUzUxMiIsInR5cCI6IkpXVCIsImtpZCI6InJzYTEifQ.eyJzdWIiOiJvcGVuc3NsLXJzNTEyIiwiZXhwIjo0MTAyNDQ0ODAwfQ.kdI_NUOHkfRq_WtueLp8_QIm7x1zb06N0XqB6VR5J8r0AMRB_i2YI4ALP3F1aNJa48Bw06Owj6y06BS1Xd8tTakiaGRGDufKRn6Ae_g-6xE-iC2H9whRXjxU2wlV7vKUUTa-kWnCvJ3dLenqCGiBj7EiU_LKI28hiA1WEurPR13riCYuL--lymMCLwcqXEPTwP1kVjep_FNw-H5aEl1zxMMeWdny_Zknp6TwHe-NZ3l6NqCS5p5uOf88bTmk2dgM5ITj7JoiTBhB12roaxhEG_Uf9Z_R9O_D5CaNdCdA6DMFs9qVZRVhro3akm4x2e5M1_ARjB1GzOUx5ZH70YDp7A";
+    const OPENSSL_PS256: &str = "eyJhbGciOiJQUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InJzYTEifQ.eyJzdWIiOiJvcGVuc3NsLXBzMjU2IiwiZXhwIjo0MTAyNDQ0ODAwfQ.Pr3BCLkNRVwQSK-FW_2zokdjNgGnWixLKIyKaYSG68VcWkpO5jL6yMbJc1gFuvDgCj0OanfqQQTvukWp4ch-sJGNySmbfA91CnfMofvFLVqLNQQFDYEYFA3gAhp0p7ZiqIibpnAUaZBxc2jj8Cg4yBUjnyAoC3CrKVkdu9kieY1qfQ-Oy3Fcg7Bg__xQnnzewuJQbJAk7VsKFCfITVLUA7FXaySHwGB9yG9qSfbSDymRwqg2_rqrC5jk3KBKIPY3TkHbmOFJpdciMyrdEOPUVCIDE3rtP1pFDjIXwDUF-abCJ0Su3gLQOoJspA-rKjeOBkiuIEX_5Ne-NgLDQ7ysMQ";
+    const OPENSSL_PS384: &str = "eyJhbGciOiJQUzM4NCIsInR5cCI6IkpXVCIsImtpZCI6InJzYTEifQ.eyJzdWIiOiJvcGVuc3NsLXBzMzg0IiwiZXhwIjo0MTAyNDQ0ODAwfQ.Nogx1ii3IZOGTRzh5rARAr22Wit-vkSYuSSf4AwXWT2ffGkBpP6gTJKrsgKJzQu5GzHt6dZ45eHkYA1QEcetWEchojp7x_7iZAYhMwrHP1di42oj9ongdTZaTIkVKr8z4ATBIkhgVoRrRf4MalleAKVM8AydLqF1eQb50huEDjIq4dvqnHTHQO00UuFFaL3u3x8qjklITdlkYbcbWQ8sC5vkTTtlQ8uD_XlY6mU_uYT-BVnJTOBriscs3GTSP8ERDHGnH6a7ZBneysJi18h5vhfPp46YtoJuASZ76Ji5CwqmuDriTG6EnhGT9sPvEwMrh-nigUgLzbeuRLPq2I1PAg";
+    const OPENSSL_PS512: &str = "eyJhbGciOiJQUzUxMiIsInR5cCI6IkpXVCIsImtpZCI6InJzYTEifQ.eyJzdWIiOiJvcGVuc3NsLXBzNTEyIiwiZXhwIjo0MTAyNDQ0ODAwfQ.K-mR1Do7f4Ws5Q5QKzoh1XfOSeOZ8slae6buN1mf0vQiHP99G9mgX4gq8ziBLHKq7I3F3jSpCmAe6UOltR4J0nTvhKcRbu3wNtag1PY5MgCnbKZP3vICwfuVzN2-7NaJJtTKQNn3tA_hlmVvQzCBowWe47Tpe7QqksWRVVDX6US780wQ6H1AyjmV_gPbnUl08ADZaRuo3_d66NEi-51gHhYbctBb-f-6HovWn3R1xaLS395GJySI0eFoyd9NjayehqNCUGJPGSBoQ-XCGT39Pb7MXmq2TGhoTfgsCiIumcvHgJOrg8ty46PpanO8GOwAMTuGoKGtt_dVojS5Ayp_9g";
+    const OPENSSL_EDDSA: &str = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImVkMSJ9.eyJzdWIiOiJvcGVuc3NsLWVkZHNhIiwiZXhwIjo0MTAyNDQ0ODAwfQ.WIpmD68ZC0IkxirHM1ZKEeMeyoHvpENJXkFuEezK2dtgvO443ALElRePcOC9j8VsftMadmoRYS2vF57eqTHKDw";
+    const OPENSSL_ES384: &str = "eyJhbGciOiJFUzM4NCIsInR5cCI6IkpXVCIsImtpZCI6InAzODQifQ.eyJzdWIiOiJvcGVuc3NsLWVzMzg0IiwiZXhwIjo0MTAyNDQ0ODAwfQ.PFD5H3eMOnsZabLB1HlMgj30u4R3hViL1XGPNtfwdC-BK4AyjxlfGq3u2MQd8Oxa0b4-Ac8lx8ZFFFDNb5JRYiuYiZ0W5tL2GkeqXOHjIzT3JyqNp6mO7CEqel-fu1kP";
+
+    fn rsa_jwk(private: bool) -> Value {
+        let mut p = vec![("kty", s("RSA")), ("n", s(RSA_N)), ("e", s(RSA_E))];
+        if private {
+            p.extend([("d", s(RSA_D)), ("p", s(RSA_P)), ("q", s(RSA_Q))]);
+        }
+        dict(&p)
+    }
+
+    fn p384_jwk(private: bool) -> Value {
+        let mut p = vec![("kty", s("EC")), ("crv", s("P-384")), ("x", s(P384_X)), ("y", s(P384_Y))];
+        if private {
+            p.push(("d", s(P384_D)));
+        }
+        dict(&p)
+    }
+
+    fn ed_jwk(private: bool) -> Value {
+        let mut p = vec![("kty", s("OKP")), ("crv", s("Ed25519")), ("x", s(ED_X))];
+        if private {
+            p.push(("d", s(ED_D)));
+        }
+        dict(&p)
+    }
+
+    fn only(alg: &str) -> Option<Value> {
+        Some(dict(&[("algorithms", list(&[s(alg)]))]))
+    }
+
+    fn alg_opt(alg: &str) -> Option<Value> {
+        Some(dict(&[("alg", s(alg))]))
+    }
+
+    fn sig_len(token: &str) -> usize {
+        let last = token.rsplit('.').next().unwrap();
+        last.len() * 3 / 4
+    }
+
+    fn sub_of(token: &str, key: &Value, alg: &str) -> Option<Value> {
+        field(&verify(token, key, only(alg)).unwrap(), "sub")
+    }
+
+    const RSA_ALGS: [&str; 6] = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+
+    #[test]
+    fn openssl_signed_tokens_verify_with_every_public_key_form() {
+        let rsa_keys = [s(RSA_SPKI), s(RSA_PKCS1_PUB), rsa_jwk(false), rsa_jwk(true)];
+        for (token, alg, sub) in [
+            (OPENSSL_RS256, "RS256", "openssl-rs256"),
+            (OPENSSL_RS512, "RS512", "openssl-rs512"),
+            (OPENSSL_PS256, "PS256", "openssl-ps256"),
+            (OPENSSL_PS384, "PS384", "openssl-ps384"),
+            (OPENSSL_PS512, "PS512", "openssl-ps512"),
+        ] {
+            for key in &rsa_keys {
+                assert_eq!(sub_of(token, key, alg), Some(s(sub)), "{alg}");
+            }
+        }
+        for key in [s(P384_SPKI), p384_jwk(false), p384_jwk(true)] {
+            assert_eq!(sub_of(OPENSSL_ES384, &key, "ES384"), Some(s("openssl-es384")));
+        }
+        for key in [s(ED_SPKI), ed_jwk(false), ed_jwk(true)] {
+            assert_eq!(sub_of(OPENSSL_EDDSA, &key, "EdDSA"), Some(s("openssl-eddsa")));
+        }
+    }
+
+    #[test]
+    fn every_algorithm_round_trips_with_every_key_form() {
+        let claims = || dict(&[("sub", s("arun")), ("exp", n(4102444800.0))]);
+        let check = |alg: &str, privs: &[Value], pubs: &[Value], len: usize| {
+            for k in privs {
+                let t = sign(claims(), k, Some(dict(&[("alg", s(alg)), ("kid", s("k1"))]))).unwrap();
+                assert_eq!(sig_len(&t), len, "{alg}");
+                for p in pubs {
+                    assert_eq!(sub_of(&t, p, alg), Some(s("arun")), "{alg}");
+                }
+            }
+        };
+        let rsa_privs = [s(RSA_PKCS8), s(RSA_PKCS1), rsa_jwk(true)];
+        let rsa_pubs = [s(RSA_SPKI), s(RSA_PKCS1_PUB), rsa_jwk(false)];
+        for alg in RSA_ALGS {
+            check(alg, &rsa_privs, &rsa_pubs, 256);
+        }
+        check("ES384", &[s(P384_PKCS8), s(P384_SEC1), p384_jwk(true)], &[s(P384_SPKI), p384_jwk(false)], 96);
+        check("EdDSA", &[s(ED_PKCS8), ed_jwk(true)], &[s(ED_SPKI), ed_jwk(false)], 64);
+    }
+
+    #[test]
+    fn deterministic_and_randomized_signatures() {
+        let c = || dict(&[("sub", s("x")), ("exp", n(4102444800.0))]);
+        // RS*, ES384 (RFC 6979) and EdDSA are deterministic; PS* uses a fresh random salt each time
+        for (alg, key) in [("RS256", s(RSA_PKCS8)), ("ES384", s(P384_PKCS8)), ("EdDSA", s(ED_PKCS8))] {
+            assert_eq!(sign(c(), &key, alg_opt(alg)).unwrap(), sign(c(), &key, alg_opt(alg)).unwrap(), "{alg}");
+        }
+        let a = sign(c(), &s(RSA_PKCS8), alg_opt("PS256")).unwrap();
+        let b = sign(c(), &s(RSA_PKCS8), alg_opt("PS256")).unwrap();
+        assert_ne!(a, b);
+        assert!(verify(&a, &s(RSA_SPKI), only("PS256")).is_ok() && verify(&b, &s(RSA_SPKI), only("PS256")).is_ok());
+    }
+
+    #[test]
+    fn algorithm_and_key_confusion_is_refused() {
+        // the alg must be in the allow list: an RS256 token is refused by the HS256 default
+        expect_err(verify(OPENSSL_RS256, &s(RSA_SPKI), None), "not allowed");
+        expect_err(verify(OPENSSL_EDDSA, &s(ED_SPKI), only("ES384")), "not allowed");
+        // HS256 signed with the RSA public key text as the secret (the classic forgery) is refused on both sides
+        let parts: Vec<&str> = OPENSSL_RS256.split('.').collect();
+        let input = format!("{}.{}", b64url(b"{\"alg\":\"HS256\"}"), parts[1]);
+        let forged = format!("{input}.{}", b64url(&hmac256(RSA_SPKI.as_bytes(), input.as_bytes())));
+        let both = Some(dict(&[("algorithms", list(&[s("HS256"), s("RS256")]))]));
+        expect_err(verify(&forged, &s(RSA_SPKI), both.clone()), "PEM");
+        expect_err(verify(&forged, &rsa_jwk(false), both.clone()), "not a key dict");
+        assert!(matches!(sign(dict(&[]), &s(RSA_SPKI), None), Err(m) if m.contains("PEM")));
+        // an HMAC secret never verifies or signs a public-key algorithm
+        for (alg, token) in [("RS256", OPENSSL_RS256), ("PS256", OPENSSL_PS256), ("ES384", OPENSSL_ES384), ("EdDSA", OPENSSL_EDDSA)] {
+            expect_err(verify(token, &secret32(), only(alg)), "HMAC secret is never used");
+            assert!(matches!(sign(dict(&[]), &secret32(), alg_opt(alg)), Err(m) if m.contains("HMAC secret is never used")), "{alg}");
+            assert!(matches!(sign(dict(&[]), &Value::Bytes(vec![7; 64]), alg_opt(alg)), Err(m) if m.contains("HMAC secret is never used")));
+        }
+        // RS256 relabelled PS256 (or the reverse) does not verify
+        let relabel = |token: &str, alg: &str| {
+            let p: Vec<&str> = token.split('.').collect();
+            format!("{}.{}.{}", b64url(format!("{{\"alg\":\"{alg}\"}}").as_bytes()), p[1], p[2])
+        };
+        expect_err(verify(&relabel(OPENSSL_RS256, "PS256"), &s(RSA_SPKI), only("PS256")), "invalid signature");
+        expect_err(verify(&relabel(OPENSSL_PS256, "RS256"), &s(RSA_SPKI), only("RS256")), "invalid signature");
+        expect_err(verify(&relabel(OPENSSL_RS256, "RS384"), &s(RSA_SPKI), only("RS384")), "invalid signature");
+        // keys of another type
+        expect_err(verify(OPENSSL_RS256, &p384_jwk(false), only("RS256")), "kty must be \"RSA\"");
+        expect_err(verify(OPENSSL_RS256, &s(P384_SPKI), only("RS256")), "not a valid RSA public key");
+        expect_err(verify(OPENSSL_EDDSA, &s(RSA_SPKI), only("EdDSA")), "not a valid Ed25519 public key");
+        expect_err(verify(OPENSSL_EDDSA, &rsa_jwk(false), only("EdDSA")), "kty must be \"OKP\"");
+        expect_err(verify(OPENSSL_ES384, &s(&super::es256_spki_pem()), only("ES384")), "not a valid P-384 public key");
+        // alg: none is refused even when public-key algorithms are allowed
+        let none = format!("{}.{}.", b64url(b"{\"alg\":\"none\"}"), parts[1]);
+        expect_err(verify(&none, &s(RSA_SPKI), Some(dict(&[("algorithms", list(&[s("RS256"), s("none")]))]))), "none");
+        // a JWK alg / use must fit
+        let mut wrong_alg = vec![("kty", s("RSA")), ("n", s(RSA_N)), ("e", s(RSA_E)), ("alg", s("RS256"))];
+        assert!(verify(OPENSSL_RS256, &dict(&wrong_alg), only("RS256")).is_ok());
+        expect_err(verify(OPENSSL_PS256, &dict(&wrong_alg), only("PS256")), "alg, when given, must be \"PS256\"");
+        wrong_alg.pop();
+        wrong_alg.push(("use", s("enc")));
+        expect_err(verify(OPENSSL_RS256, &dict(&wrong_alg), only("RS256")), "use, when given, must be \"sig\"");
+    }
+
+    #[test]
+    fn signatures_are_strict() {
+        let with_sig = |t: &str, sig: &[u8]| format!("{}.{}", &t[..t.rfind('.').unwrap()], b64url(sig));
+        let sig_bytes = |t: &str| {
+            let k = t.rsplit('.').next().unwrap();
+            // decode through jwt_verify's own rules is not exposed; rebuild with the test decoder
+            super::es256_unb64url(k)
+        };
+        for (token, alg, key, len) in [
+            (OPENSSL_RS256, "RS256", s(RSA_SPKI), 256usize),
+            (OPENSSL_PS256, "PS256", s(RSA_SPKI), 256),
+            (OPENSSL_ES384, "ES384", s(P384_SPKI), 96),
+            (OPENSSL_EDDSA, "EdDSA", s(ED_SPKI), 64),
+        ] {
+            let sig = sig_bytes(token);
+            assert_eq!(sig.len(), len);
+            expect_err(verify(&with_sig(token, &sig[..len - 1]), &key, only(alg)), &format!("needs {len} bytes"));
+            let mut longer = sig.clone();
+            longer.push(0);
+            expect_err(verify(&with_sig(token, &longer), &key, only(alg)), &format!("needs {len} bytes"));
+            for i in [0, len / 2, len - 1] {
+                let mut bad = sig.clone();
+                bad[i] ^= 0x10;
+                expect_err(verify(&with_sig(token, &bad), &key, only(alg)), "invalid signature");
+            }
+            let p: Vec<&str> = token.split('.').collect();
+            let p2 = b64url(b"{\"sub\":\"admin\",\"exp\":4102444800}");
+            expect_err(verify(&format!("{}.{}.{}", p[0], p2, p[2]), &key, only(alg)), "invalid signature");
+        }
+    }
+
+    #[test]
+    fn key_errors_are_clear() {
+        let c = || dict(&[("sub", s("x"))]);
+        let sign_err = |key: Value, alg: &str, needle: &str| {
+            let r = sign(c(), &key, alg_opt(alg));
+            assert!(matches!(&r, Err(m) if m.contains(needle)), "{alg} {needle}: {r:?}");
+        };
+        // public keys cannot sign; private keys are not accepted for verification
+        sign_err(s(RSA_SPKI), "RS256", "needs the private key");
+        sign_err(s(RSA_PKCS1_PUB), "PS256", "needs the private key");
+        sign_err(rsa_jwk(false), "RS256", "the JWK has no d");
+        sign_err(s(ED_SPKI), "EdDSA", "needs the private key");
+        sign_err(ed_jwk(false), "EdDSA", "the JWK has no d");
+        sign_err(p384_jwk(false), "ES384", "the JWK has no d");
+        for (key, alg, token) in [
+            (RSA_PKCS8, "RS256", OPENSSL_RS256),
+            (RSA_PKCS1, "RS256", OPENSSL_RS256),
+            (P384_SEC1, "ES384", OPENSSL_ES384),
+            (ED_PKCS8, "EdDSA", OPENSSL_EDDSA),
+        ] {
+            expect_err(verify(token, &s(key), only(alg)), "takes the public key");
+        }
+        // RSA keys below 2048 bits (RFC 7518 section 3.3)
+        expect_err(verify(OPENSSL_RS256, &s(super::es256::RSA_PUB_PEM), only("RS256")), "at least 2048");
+        // private keys of another kind
+        sign_err(s(P384_PKCS8), "RS256", "not a valid RSA private key");
+        sign_err(s(RSA_PKCS8), "EdDSA", "not a valid Ed25519 private key");
+        sign_err(s(ED_PKCS8), "ES384", "not a valid P-384 private key");
+        sign_err(s(P384_SEC1), "EdDSA", "is not an Ed25519 private key");
+        // encrypted keys and certificates
+        sign_err(s("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n"), "RS256", "encrypted private keys are not supported");
+        expect_err(verify(OPENSSL_RS256, &s("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"), only("RS256")), "certificate is not accepted");
+        // malformed JWKs
+        let rsa = |extra: &[(&str, Value)]| {
+            let mut p = vec![("kty", s("RSA")), ("n", s(RSA_N)), ("e", s(RSA_E)), ("d", s(RSA_D))];
+            p.extend(extra.iter().cloned());
+            dict(&p)
+        };
+        sign_err(rsa(&[("p", s(RSA_P))]), "RS256", "give both p and q");
+        sign_err(rsa(&[("p", s(RSA_Q)), ("q", s(RSA_Q))]), "RS256", "not a valid RSA private key");
+        sign_err(rsa(&[("oth", list(&[]))]), "RS256", "multi-prime");
+        sign_err(dict(&[("kty", s("RSA")), ("n", s("AQAB")), ("e", s(RSA_E)), ("d", s("AQAB"))]), "RS256", "not a valid RSA private key");
+        expect_err(verify(OPENSSL_RS256, &dict(&[("kty", s("RSA")), ("e", s(RSA_E))]), only("RS256")), "n must be a base64url string");
+        expect_err(verify(OPENSSL_RS256, &dict(&[("kty", s("RSA")), ("n", s(RSA_N)), ("e", s("AA"))]), only("RS256")), "e must not be zero");
+        let ed = |crv: &str, x: &str| dict(&[("kty", s("OKP")), ("crv", s(crv)), ("x", s(x))]);
+        expect_err(verify(OPENSSL_EDDSA, &ed("Ed448", ED_X), only("EdDSA")), "Ed448 is not supported");
+        expect_err(verify(OPENSSL_EDDSA, &ed("Ed25519", "AAAA"), only("EdDSA")), "x must be 32 bytes");
+        let mut ed_wrong = vec![("kty", s("OKP")), ("crv", s("Ed25519")), ("x", s(ED_X))];
+        ed_wrong.push(("d", s("nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A")));
+        sign_err(dict(&ed_wrong), "EdDSA", "d does not match x");
+        let mut ec_wrong = vec![("kty", s("EC")), ("crv", s("P-384")), ("x", s(P384_X)), ("y", s(P384_Y))];
+        ec_wrong.push(("d", s(&format!("{}AAAA", &P384_D[..60]))));
+        sign_err(dict(&ec_wrong), "ES384", "d does not match x, y");
+        expect_err(verify(OPENSSL_ES384, &dict(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(P384_X)), ("y", s(P384_Y))]), only("ES384")), "crv must be \"P-384\"");
+        expect_err(verify(OPENSSL_ES384, &dict(&[("kty", s("EC")), ("crv", s("P-384")), ("x", s(P384_X)), ("y", s(P384_X))]), only("ES384")), "not a point on P-384");
+    }
+
+    #[test]
+    fn scripts_can_sign_and_verify_rs256_and_eddsa() {
+        let dir = std::env::temp_dir().join(format!("killer_jwt_pubkey_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rsa.pem"), RSA_PKCS8).unwrap();
+        std::fs::write(dir.join("rsa_pub.pem"), RSA_SPKI).unwrap();
+        let file = dir.join("t.killer");
+        let script = format!(
+            r#"priv = readFile("rsa.pem")
+pub = readFile("rsa_pub.pem")
+t = jwt_sign({{"sub": "rs"}}, priv, {{"alg": "RS256", "expires_in": 60}})
+println(jwt_verify(t, pub, {{"algorithms": ["RS256"]}})["sub"])
+ed = {{"kty": "OKP", "crv": "Ed25519", "x": "{ED_X}", "d": "{ED_D}"}}
+ed_pub = {{"kty": "OKP", "crv": "Ed25519", "x": "{ED_X}"}}
+t2 = jwt_sign({{"sub": "ed"}}, ed, {{"alg": "EdDSA", "expires_in": 60}})
+println(jwt_verify(t2, ed_pub, {{"algorithms": ["EdDSA"]}})["sub"])
+try {{
+  jwt_verify(t, "an-hmac-secret-that-is-long-enough-32b", {{"algorithms": ["RS256", "HS256"]}})
+  println("accepted an hmac secret")
+}} catch e {{
+  println("rejected")
+}}
+"#
+        );
+        std::fs::write(&file, script).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        assert!(out.status.success(), "stdout: {stdout} stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(stdout.trim_end(), "rs\ned\nrejected");
+    }
+}
+
+/// The ES256 module's SPKI PEM and base64url decoder, for the pubkey tests.
+#[cfg(feature = "jwt-pubkey")]
+fn es256_spki_pem() -> String {
+    es256::spki_pem_pub()
+}
+
+#[cfg(feature = "jwt-pubkey")]
+fn es256_unb64url(t: &str) -> Vec<u8> {
+    es256::unb64url_pub(t)
 }

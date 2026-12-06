@@ -63,9 +63,9 @@ mem-cap = []
 # processes: tcp_connect_tls, wss://, tls_listen/tls_accept and serve({tls}). On by default (build with --no-default-features
 # for the openssl helpers); http_request still uses curl.
 tls-rustls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
-# ES256 JSON Web Tokens (jwt_sign / jwt_verify with a P-256 key) through the RustCrypto p256 crate. Off by default.
-# RS256 / PS256 / EdDSA are not available yet.
-jwt-pubkey = ["dep:p256"]
+# Public-key JSON Web Tokens (jwt_sign / jwt_verify with RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA)
+# through the RustCrypto rsa, p256, p384 and ed25519-dalek crates. Off by default (see docs/CRYPTO.md).
+jwt-pubkey = ["dep:p256", "dep:p384", "dep:rsa", "dep:ed25519-dalek"]
 
 [dependencies]
 # Cryptography: RustCrypto crates (the first external dependencies apart from libc on Unix; see docs/CRYPTO.md).
@@ -79,9 +79,12 @@ subtle = { version = "2", default-features = false }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
 rustls-pki-types = { version = "1.12", optional = true, features = ["std"] }
-# Optional, only with `--features jwt-pubkey`: ECDSA P-256 (ES256) with PKCS#8 / SEC1 / SPKI PEM keys. p256 0.14 uses
-# crypto-bigint 0.7 (>= 0.7.6 fixes timing advisory RUSTSEC-2026-0387 in crypto-bigint 0.5).
+# Optional, only with `--features jwt-pubkey`: ECDSA P-256 / P-384 (ES256, ES384), RSA (RS*, PS*) and Ed25519 (EdDSA),
+# with PEM (PKCS#1 / PKCS#8 / SEC1 / SPKI) keys. These use the newer RustCrypto stack (crypto-bigint 0.7, sha2 0.11).
 p256 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa", "pem", "alloc"] }
+p384 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa", "pem", "alloc"] }
+rsa = { version = "0.10", optional = true, default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+ed25519-dalek = { version = "3", optional = true, default-features = false, features = ["fast", "zeroize", "pem"] }
 
 [dev-dependencies]
 # RFC 8439 primitive vectors in src/aead.rs tests (already in the dependency tree via chacha20poly1305).

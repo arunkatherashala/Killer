@@ -4,6 +4,26 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### JWT: RS256/384/512, PS256/384/512, ES384 and EdDSA (#17)
+- The optional `jwt-pubkey` feature adds the remaining JWS algorithms, from crates.io with the owner's approval:
+  `rsa` 0.10.0 (RS*, PS*; RUSTSEC-2023-0071, the Marvin timing attack, is fixed from 0.10.0), `p384` 0.14.0
+  (ES384) and `ed25519-dalek` 3.0.0 with curve25519-dalek 5.1.0 (EdDSA; RUSTSEC-2026-0620 fixed from 5.1.0). No
+  crate in `Cargo.lock` has an open RustSec advisory. Default builds are unchanged (`cargo tree` with default
+  features lists the same crates before and after).
+- Keys: PEM (SPKI, PKCS#1 public and private, PKCS#8, SEC1) and JWK (RSA, EC P-256 / P-384, OKP Ed25519). The
+  algorithm decides the key type; verification takes only public keys; a JWK `alg` / `use` must fit; RSA keys need
+  2048 bits or more; encrypted PEM keys and certificates are refused with a hint. PSS salts and RSA blinding use the
+  OS generator. HMAC secrets and public keys never cross; `alg: none` is still always refused.
+- Errors: without the feature, every public-key algorithm says "unsupported algorithm RS256: needs the jwt-pubkey
+  feature" (the old "not built: needs a crate not available offline" message is gone); ES512 says "P-521 is not
+  supported".
+- Code: `src/jwt/pubkey.rs` (new) holds the public-key algorithms; ES256 moved there from `src/jwt.rs`.
+- Tests: unit tests reproduce RFC 7515 A.2 (RS256), RFC 8037 A.4 (Ed25519) and RFC 6979 A.2.6 (P-384) signatures;
+  tests/jwt.rs `pubkey::*` checks openssl-signed tokens, round trips with every key form, algorithm and key
+  confusion, strict signature lengths, key errors and a script; `public_key_algorithms_are_reported_as_not_built` is
+  replaced by `public_key_algorithms_without_the_feature_name_the_feature` and `es512_is_not_built_in_any_configuration`.
+- Docs: CRYPTO.md (new "JWT signatures" section with crate versions and advisories), LANGUAGE.md, FEATURES.md.
+
 ### JWT: ES256 signing is back (p256 0.14, crypto-bigint 0.7; #76)
 - The optional `jwt-pubkey` feature now uses `p256` 0.14 (RustCrypto elliptic-curve 0.14 stack), whose
   crypto-bigint is 0.7.11; RUSTSEC-2026-0387 affected crypto-bigint 0.5 and is fixed from 0.7.6. crypto-bigint 0.5
