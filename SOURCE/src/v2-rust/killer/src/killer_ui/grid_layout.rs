@@ -66,18 +66,13 @@ impl GridPlacement {
 }
 
 /// Alignment within a grid cell.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum GridAlign {
     Start,
     Center,
     End,
+    #[default]
     Stretch,
-}
-
-impl Default for GridAlign {
-    fn default() -> Self {
-        GridAlign::Stretch
-    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

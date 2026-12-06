@@ -342,7 +342,7 @@ impl GgufFile {
 
         // Data starts at the next multiple of alignment after current file position.
         // Alignment is either stored in metadata as `general.alignment` (uint32) or defaults to 32.
-        let pos = r.seek(SeekFrom::Current(0)).map_err(|e| format!("Seek: {}", e))?;
+        let pos = r.stream_position().map_err(|e| format!("Seek: {}", e))?;
         let alignment: u64 = match metadata.get("general.alignment") {
             Some(GgufValue::U32(v)) => *v as u64,
             Some(GgufValue::U64(v)) => *v,

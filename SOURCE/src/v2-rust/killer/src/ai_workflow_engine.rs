@@ -256,13 +256,10 @@ impl AIWorkflowEngine {
 
     fn validate_secure_execution(&self, step: &WorkflowStep) -> Result<(), String> {
         // Check 1: Pattern type should be valid
-        match &step.pattern {
-            OptimizationPattern::PotentialDeadlock { .. } => {
-                if self.security_level == SecurityLevel::Minimal {
-                    return Err("Deadlock patterns require Standard or higher security".to_string());
-                }
+        if let OptimizationPattern::PotentialDeadlock { .. } = &step.pattern {
+            if self.security_level == SecurityLevel::Minimal {
+                return Err("Deadlock patterns require Standard or higher security".to_string());
             }
-            _ => {}
         }
 
         // Check 2: Resource constraints are respected

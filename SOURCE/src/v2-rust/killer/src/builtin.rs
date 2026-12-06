@@ -4508,7 +4508,7 @@ impl BuiltinFunctions {
     }
 
     fn trait_new(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() < 1 || args.len() > 2 {
+        if args.is_empty() || args.len() > 2 {
             return Err(VmError::runtime_error(
                 "trait_new() expects 1-2 arguments (name, [methods])".to_string(),
             ));
@@ -4638,7 +4638,7 @@ impl BuiltinFunctions {
 
     fn ai_generate(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
-        if args.len() < 1 || args.len() > 2 {
+        if args.is_empty() || args.len() > 2 {
             return Err(VmError::runtime_error(
                 "ai_generate expects 1-2 arguments (prompt, options)".to_string(),
             ));
@@ -4668,7 +4668,7 @@ impl BuiltinFunctions {
 
     fn ai_embed(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
-        if args.len() < 1 || args.len() > 2 {
+        if args.is_empty() || args.len() > 2 {
             return Err(VmError::runtime_error(
                 "ai_embed expects 1-2 arguments (text, model)".to_string(),
             ));
@@ -8061,7 +8061,7 @@ impl BuiltinFunctions {
         ),
         VmError,
     > {
-        match (args.get(0), args.get(1)) {
+        match (args.first(), args.get(1)) {
             (Some(Value::Set(a)), Some(Value::Set(b))) => Ok((a.to_btree(), b.to_btree())),
             _ => Err(VmError::runtime_error(format!("{}(a, b) requires 2 sets", who))),
         }
@@ -8621,7 +8621,7 @@ impl BuiltinFunctions {
                 0x0400..=0x04FF => cyrillic += 1,
                 0x4E00..=0x9FFF | 0x3400..=0x4DBF => cjk += 1,
                 0xAC00..=0xD7AF | 0x1100..=0x11FF => hangul += 1,
-                0x3040..=0x309F | 0x30A0..=0x30FF => hiragana_katakana += 1,
+                0x3040..=0x30FF => hiragana_katakana += 1,
                 0x0600..=0x06FF | 0x0750..=0x077F => arabic_c += 1,
                 0x0E00..=0x0E7F => thai_c += 1,
                 0x0590..=0x05FF => hebrew_c += 1,
@@ -11913,8 +11913,7 @@ impl BuiltinFunctions {
             // Extract the equation line if present from the frame header
             let equation = raw
                 .lines()
-                .filter(|l| l.contains("=") && l.trim_start().starts_with('|'))
-                .last()
+                .rfind(|l| l.contains("=") && l.trim_start().starts_with('|'))
                 .map(|l| l.trim_start_matches('|').trim().to_string());
             if let Some(eq) = equation {
                 return format!("**{}**\n\n*{}*", answer, eq);

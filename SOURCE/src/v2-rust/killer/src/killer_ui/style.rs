@@ -94,7 +94,7 @@ impl Default for Color {
 // ── Units ────────────────────────────────────────────────────────────────────
 
 /// CSS-like length unit.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Unit {
     Px(f64),
     Percent(f64),
@@ -102,13 +102,8 @@ pub enum Unit {
     Rem(f64),
     Vw(f64),
     Vh(f64),
+    #[default]
     Auto,
-}
-
-impl Default for Unit {
-    fn default() -> Self {
-        Unit::Auto
-    }
 }
 
 impl Unit {
@@ -171,19 +166,14 @@ impl BoxEdges {
 
 // ── Border ───────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum BorderStyle {
+    #[default]
     None,
     Solid,
     Dashed,
     Dotted,
     Double,
-}
-
-impl Default for BorderStyle {
-    fn default() -> Self {
-        BorderStyle::None
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -196,22 +186,17 @@ pub struct Border {
 
 // ── Font / typography ────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum FontWeight {
     Thin,
     Light,
+    #[default]
     Normal,
     Medium,
     SemiBold,
     Bold,
     ExtraBold,
     Black,
-}
-
-impl Default for FontWeight {
-    fn default() -> Self {
-        FontWeight::Normal
-    }
 }
 
 impl FontWeight {
@@ -229,32 +214,22 @@ impl FontWeight {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum TextAlign {
+    #[default]
     Left,
     Center,
     Right,
     Justify,
 }
 
-impl Default for TextAlign {
-    fn default() -> Self {
-        TextAlign::Left
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum TextDecoration {
+    #[default]
     None,
     Underline,
     LineThrough,
     Overline,
-}
-
-impl Default for TextDecoration {
-    fn default() -> Self {
-        TextDecoration::None
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -282,35 +257,26 @@ impl Default for Font {
 
 // ── Overflow / visibility ────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Overflow {
+    #[default]
     Visible,
     Hidden,
     Scroll,
     Auto,
 }
 
-impl Default for Overflow {
-    fn default() -> Self {
-        Overflow::Visible
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Visibility {
+    #[default]
     Visible,
     Hidden,
     Collapsed,
 }
 
-impl Default for Visibility {
-    fn default() -> Self {
-        Visibility::Visible
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Cursor {
+    #[default]
     Default,
     Pointer,
     Text,
@@ -323,12 +289,6 @@ pub enum Cursor {
     RowResize,
     Wait,
     Progress,
-}
-
-impl Default for Cursor {
-    fn default() -> Self {
-        Cursor::Default
-    }
 }
 
 // ── Shadow ───────────────────────────────────────────────────────────────────
@@ -345,19 +305,14 @@ pub struct BoxShadow {
 
 // ── Transform ────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Transform {
+    #[default]
     None,
     Translate(f64, f64),
     Scale(f64, f64),
     Rotate(f64),
     Skew(f64, f64),
-}
-
-impl Default for Transform {
-    fn default() -> Self {
-        Transform::None
-    }
 }
 
 // ── Style (the big one) ──────────────────────────────────────────────────────
@@ -414,24 +369,20 @@ pub struct Style {
 }
 
 /// Alignment on the cross-axis (shared with layout).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AlignItems {
     Start,
     End,
     Center,
+    #[default]
     Stretch,
     Baseline,
 }
 
-impl Default for AlignItems {
-    fn default() -> Self {
-        AlignItems::Stretch
-    }
-}
-
 /// Justify on the main axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum JustifyContent {
+    #[default]
     Start,
     End,
     Center,
@@ -440,44 +391,29 @@ pub enum JustifyContent {
     SpaceEvenly,
 }
 
-impl Default for JustifyContent {
-    fn default() -> Self {
-        JustifyContent::Start
-    }
-}
-
 /// Flex direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FlexDirection {
+    #[default]
     Row,
     RowReverse,
     Column,
     ColumnReverse,
 }
 
-impl Default for FlexDirection {
-    fn default() -> Self {
-        FlexDirection::Row
-    }
-}
-
 /// Flex wrap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FlexWrap {
+    #[default]
     NoWrap,
     Wrap,
     WrapReverse,
 }
 
-impl Default for FlexWrap {
-    fn default() -> Self {
-        FlexWrap::NoWrap
-    }
-}
-
 /// Position type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Position {
+    #[default]
     Static,
     Relative,
     Absolute,
@@ -485,28 +421,17 @@ pub enum Position {
     Sticky,
 }
 
-impl Default for Position {
-    fn default() -> Self {
-        Position::Static
-    }
-}
-
 /// Display mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Display {
     Block,
+    #[default]
     Flex,
     InlineFlex,
     Grid,
     Inline,
     InlineBlock,
     None,
-}
-
-impl Default for Display {
-    fn default() -> Self {
-        Display::Flex
-    }
 }
 
 // ── Theme ────────────────────────────────────────────────────────────────────

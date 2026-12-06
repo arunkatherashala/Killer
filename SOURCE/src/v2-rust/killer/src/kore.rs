@@ -146,13 +146,7 @@ impl KoreValue {
         match self {
             KoreValue::Int(x) => *x,
             KoreValue::Float(f) => *f as i64,
-            KoreValue::Bool(b) => {
-                if *b {
-                    1
-                } else {
-                    0
-                }
-            }
+            KoreValue::Bool(b) if *b => 1,
             _ => 0,
         }
     }
@@ -457,7 +451,7 @@ fn rle_decode_bytes(data: &[u8]) -> Vec<u8> {
     while i + 1 < data.len() {
         let run = data[i] as usize;
         let b = data[i + 1];
-        out.extend(std::iter::repeat(b).take(run));
+        out.extend(std::iter::repeat_n(b, run));
         i += 2;
     }
     out
@@ -936,7 +930,7 @@ impl KoreWriter {
         file.write_all(&buf).map_err(|e| format!("Write error: {}", e))?;
 
         let original: usize = rows.iter().flat_map(|r| r.iter().map(|v| v.to_display().len())).sum();
-        let ratio = if buf.len() > 0 {
+        let ratio = if !buf.is_empty() {
             original as f64 / buf.len() as f64
         } else {
             1.0

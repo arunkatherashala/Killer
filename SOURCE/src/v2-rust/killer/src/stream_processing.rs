@@ -436,9 +436,8 @@ mod tests {
                 timestamp: Instant::now(),
             };
 
-            match builder.add(op) {
-                Some(batch) => assert_eq!(batch.len(), 10),
-                None => {}
+            if let Some(batch) = builder.add(op) {
+                assert_eq!(batch.len(), 10)
             }
         }
 

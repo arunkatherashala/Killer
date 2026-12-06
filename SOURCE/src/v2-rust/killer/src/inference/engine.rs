@@ -507,7 +507,7 @@ fn dot_q6k(data: &[u8], x: &[f32], n: usize) -> f32 {
             let bh = base + half * 128;
             for l in 0..32usize {
                 let is = l / 16;
-                let q1 = ((ql[l] & 0x0F) | (((qh[l] >> 0) & 3) << 4)) as i32 - 32;
+                let q1 = ((ql[l] & 0x0F) | ((qh[l] & 3) << 4)) as i32 - 32;
                 let q2 = ((ql[l + 32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) as i32 - 32;
                 let q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) as i32 - 32;
                 let q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) as i32 - 32;
@@ -1658,7 +1658,7 @@ mod tests {
 
     thread_local! {
         /// Test seam: when set on the calling thread, the next `matvec` worker panics.
-        pub(super) static MATVEC_WORKER_PANIC: std::cell::Cell<bool> = std::cell::Cell::new(false);
+        pub(super) static MATVEC_WORKER_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// Tiny F32 model whose lm_head and ffn_down go through the quantized `matvec` path.

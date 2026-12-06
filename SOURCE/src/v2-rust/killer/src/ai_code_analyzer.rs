@@ -443,7 +443,7 @@ mod tests {
         }];
 
         let hints = generator.generate_hints(&patterns);
-        assert!(hints.hints().len() > 0);
+        assert!(!hints.hints().is_empty());
     }
 
     #[test]
@@ -566,7 +566,7 @@ mod tests {
         ];
 
         let hints = generator.generate_hints(&patterns);
-        assert!(hints.hints().len() > 0);
+        assert!(!hints.hints().is_empty());
     }
 
     #[test]

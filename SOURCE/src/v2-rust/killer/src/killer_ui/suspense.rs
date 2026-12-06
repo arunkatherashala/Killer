@@ -524,7 +524,7 @@ mod tests {
         sched.use_deferred_value("search", "filter results");
         // Immediate runs first
         let done = sched.flush(1.0);
-        assert!(done.len() >= 1);
+        assert!(!done.is_empty());
     }
 
     #[test]

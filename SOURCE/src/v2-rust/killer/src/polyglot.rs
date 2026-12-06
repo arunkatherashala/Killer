@@ -1648,8 +1648,7 @@ fn run_limited(
             // both were requested as pipes above; if the OS did not give them, do not leave the child running
             let _ = child.kill();
             let _ = child.wait();
-            return Err(LimitFail::Spawn(std::io::Error::new(
-                std::io::ErrorKind::Other,
+            return Err(LimitFail::Spawn(std::io::Error::other(
                 "child process pipes were not created",
             )));
         }

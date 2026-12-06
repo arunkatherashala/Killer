@@ -460,7 +460,7 @@ impl KoreReader {
                     self.decode_col_block(ci, meta, cnr, chunk_idx, &text)
                 })
                 .collect();
-            let local_start = if start > chunk_start { start - chunk_start } else { 0 };
+            let local_start = start.saturating_sub(chunk_start);
             let local_end = if end < chunk_end { end - chunk_start } else { cnr };
             for ri in local_start..local_end {
                 let row: Vec<KVal> = chunk_cols
@@ -4896,14 +4896,11 @@ fn decode_derived(
                     0.0
                 }
             }
-            1 => {
+            1
                 // A * B
-                if src_vals.len() >= 2 {
+                if src_vals.len() >= 2 => {
                     at(0, ri) * at(1, ri)
-                } else {
-                    0.0
                 }
-            }
             _ => 0.0,
         };
         let pred_scaled = (predicted * scale).round() as i64;
@@ -6261,7 +6258,7 @@ mod tests {
         write_varint(&mut raw, 1);
         write_varint(&mut raw, 1_000_000);
         write_varint(&mut raw, 40_000);
-        raw.extend(std::iter::repeat(b'x').take(40_000));
+        raw.extend(std::iter::repeat_n(b'x', 40_000));
         let f = craft_kore(KType::Str, 1, &[1_000_000], Codec::RLE, &raw, &empty_dict());
         let r = KoreReader::from_bytes(f).unwrap();
         let col = r.read_column("c0").unwrap();
@@ -6270,7 +6267,7 @@ mod tests {
             col.iter().all(|v| v.is_null()),
             "an over-budget block must decode to nulls, not 40 GB of strings"
         );
-        let err = r.read_all().err().expect("read_all reports the over-budget block");
+        let err = r.read_all().expect_err("read_all reports the over-budget block");
         assert!(err.contains("more string text than"), "{}", err);
         // A small run still decodes.
         let mut small = vec![0x02u8];
@@ -6319,7 +6316,7 @@ mod tests {
     fn capped_decompressors_stop_at_the_cap() {
         // LZ77: 16 literal bytes, then 100 back-references of 65535 bytes each.
         let mut lz = vec![0x00u8];
-        lz.extend(std::iter::repeat(b'a').take(16));
+        lz.extend(std::iter::repeat_n(b'a', 16));
         for _ in 0..100 {
             lz.push(0xFF);
             lz.extend(1u16.to_le_bytes());
@@ -6430,7 +6427,7 @@ mod tests {
         write_zvar(&mut raw, 9);
         let f = craft_kore(KType::Int, 1, &[1000], Codec::RLE, &raw, &empty_dict());
         let r = KoreReader::from_bytes(f).unwrap();
-        let err = r.read_all().err().expect("read_all must fail");
+        let err = r.read_all().expect_err("read_all must fail");
         assert!(
             err.contains("block holds 5 values, the footer declares 1000"),
             "{}",
@@ -6493,7 +6490,7 @@ mod tests {
         f[block_off + 4..block_off + 8].copy_from_slice(&1_000_000u32.to_le_bytes());
         f[block_off..block_off + 4].copy_from_slice(&0u32.to_le_bytes());
         let r = KoreReader::from_bytes(f).unwrap();
-        let err = r.read_all().err().expect("truncated block");
+        let err = r.read_all().expect_err("truncated block");
         assert!(err.contains("truncated"), "{}", err);
     }
 
@@ -6505,7 +6502,7 @@ mod tests {
         write_varint(&mut raw, 1);
         write_varint(&mut raw, 1000);
         write_varint(&mut raw, 1000);
-        raw.extend(std::iter::repeat(b'y').take(1000));
+        raw.extend(std::iter::repeat_n(b'y', 1000));
         let f = craft_kore(KType::Str, 1, &[1000; 4], Codec::RLE, &raw, &empty_dict());
         let r = KoreReader::from_bytes_with(
             f.clone(),
@@ -6514,7 +6511,7 @@ mod tests {
             },
         )
         .unwrap();
-        let err = r.read_all().err().expect("4 MB of text in a 3 MB budget");
+        let err = r.read_all().expect_err("4 MB of text in a 3 MB budget");
         assert!(err.contains("more string text than"), "{}", err);
         // streaming holds one chunk at a time, so it fits
         let mut n = 0;

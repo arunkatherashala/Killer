@@ -338,7 +338,7 @@ fn lift_segment(segment: &str, mut map: Vec<usize>, counter: &mut usize) -> (Str
         next_map.extend_from_slice(&map[..start_line.min(map.len())]);
         next_map.extend(def_map);
         next_map.push(map[start_line.min(map.len() - 1)]);
-        if end_line + 1 <= map.len() {
+        if end_line < map.len() {
             next_map.extend_from_slice(&map[end_line + 1..]);
         }
         map = next_map;

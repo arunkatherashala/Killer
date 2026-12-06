@@ -286,8 +286,7 @@ fn resolve_import(name: &str) -> Result<PathBuf, String> {
     }
 
     // 2. Standard library: import "std:math"
-    if name.starts_with("std:") {
-        let module = &name[4..];
+    if let Some(module) = name.strip_prefix("std:") {
         let std_path = PathBuf::from("stdlib").join(format!("{}.killer", module));
         if std_path.exists() {
             return Ok(std_path);
@@ -995,9 +994,8 @@ pub fn parse_doc_comment(comment_lines: &[&str]) -> ParsedDoc {
     for line in comment_lines {
         let trimmed = line.trim().trim_start_matches('/').trim();
 
-        if trimmed.starts_with("@param ") {
+        if let Some(rest) = trimmed.strip_prefix("@param ") {
             in_example = false;
-            let rest = &trimmed[7..];
             let (name, desc) = rest.split_once(' ').unwrap_or((rest, ""));
             doc.params.push((name.to_string(), desc.to_string()));
         } else if trimmed.starts_with("@return ") || trimmed.starts_with("@returns ") {
@@ -1044,7 +1042,7 @@ pub fn builtin_doc_parse(args: &[Value]) -> Result<Value, VmError> {
     let mut results = Vec::new();
     let mut comment_block: Vec<&str> = Vec::new();
 
-    for (_i, line) in lines.iter().enumerate() {
+    for line in lines.iter() {
         let trimmed = line.trim();
         if trimmed.starts_with("///") {
             comment_block.push(trimmed);

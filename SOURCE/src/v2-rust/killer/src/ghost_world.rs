@@ -1705,7 +1705,7 @@ mod tests {
     fn sandbox_rejects_path_traversal() {
         let mut h = WorldHost::new();
         h.allow_files = true;
-        h.sandbox_root = Some(PathBuf::from(std::env::temp_dir().join("ghost_sandbox")));
+        h.sandbox_root = Some(std::env::temp_dir().join("ghost_sandbox"));
         assert!(h.resolve_path("../../etc/passwd").is_err());
         assert!(h.resolve_path("../secret").is_err());
         // Normal relative paths should succeed

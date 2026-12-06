@@ -159,7 +159,7 @@ impl TimeSeriesDatabase {
         let retention_seconds = self.retention_seconds;
         let mut purged = 0u64;
 
-        for (_, series) in &mut self.series_data {
+        for series in self.series_data.values_mut() {
             let original_len = series.len();
             series.retain(|p| {
                 let elapsed = current_time.saturating_sub(p.timestamp);
@@ -273,7 +273,7 @@ mod tests {
         }
 
         let results = db.query_range("temp", 1000, 1500);
-        assert!(results.len() > 0);
+        assert!(!results.is_empty());
     }
 
     #[test]

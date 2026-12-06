@@ -404,7 +404,7 @@ pub fn dequant_q6_k(data: &[u8], n: usize) -> Vec<f32> {
 
             for l in 0..32usize {
                 let is = l / 16; // 0 for l=0..15, 1 for l=16..31
-                let q1 = ((ql[l] & 0x0F) | (((qh[l] >> 0) & 3) << 4)) as i32 - 32;
+                let q1 = ((ql[l] & 0x0F) | ((qh[l] & 3) << 4)) as i32 - 32;
                 let q2 = ((ql[l + 32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) as i32 - 32;
                 let q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) as i32 - 32;
                 let q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) as i32 - 32;
@@ -831,7 +831,7 @@ mod tests {
         let tmp = aux[2];
         aux[2] = ((aux[0] >> 4) & k2) | (((tmp >> 4) & k1) << 4);
         aux[3] = ((aux[1] >> 4) & k2) | (((tmp >> 6) & k1) << 4);
-        aux[0] = (aux[0] & k2) | (((tmp >> 0) & k1) << 4);
+        aux[0] = (aux[0] & k2) | ((tmp & k1) << 4);
         aux[1] = (aux[1] & k2) | (((tmp >> 2) & k1) << 4);
         let scales: Vec<i32> = aux
             .iter()

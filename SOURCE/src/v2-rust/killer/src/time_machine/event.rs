@@ -165,8 +165,8 @@ mod tests {
 
         assert_eq!(event.event_id, 1);
         assert_eq!(event.sequence, 1);
-        assert_eq!(event.reversible, true);
-        assert_eq!(event.valid, true);
+        assert!(event.reversible);
+        assert!(event.valid);
     }
 
     #[test]

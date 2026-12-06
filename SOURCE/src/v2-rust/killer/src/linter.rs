@@ -611,7 +611,7 @@ impl Linter {
             // Rule: null-safety-violation
             if self.enabled_rules.contains("null-safety-violation") {
                 if line.contains(".") && !line.contains("null?") && !line.contains("nil?") {
-                    if line.contains("?.") == false && line.contains("let ") {
+                    if !line.contains("?.") && line.contains("let ") {
                         // Heuristic: potential null pointer access
                     }
                 }
@@ -724,7 +724,7 @@ mod tests {
         let source = "let very_long_variable_name_that_exceeds_max_line_length = 42;";
         linter.lint_source(source).unwrap();
 
-        assert!(linter.violations.len() > 0);
+        assert!(!linter.violations.is_empty());
         assert!(linter.violations.iter().any(|v| v.rule == "max-line-length"));
     }
 
@@ -1275,10 +1275,10 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
         }
         (occurrences, targets, first_target)
     };
-    let mut check_unused = |range: std::ops::RangeInclusive<usize>,
-                            top_level_only: bool,
-                            params: &[String],
-                            add: &mut dyn FnMut(&str, usize, usize, String)| {
+    let check_unused = |range: std::ops::RangeInclusive<usize>,
+                        top_level_only: bool,
+                        params: &[String],
+                        add: &mut dyn FnMut(&str, usize, usize, String)| {
         let mut names: Vec<String> = Vec::new();
         for i in range.clone() {
             if top_level_only && lines[i].depth_before != 0 {

@@ -317,14 +317,8 @@ impl Parser {
             Token::Fn => self.parse_fn_decl(),
             Token::Return => self.parse_return(),
             Token::Print => self.parse_print(),
-            Token::Ident(_) => {
-                if self.pos + 1 < self.tokens.len() && self.tokens[self.pos + 1] == Token::Equals {
-                    self.parse_assign()
-                } else {
-                    let expr = self.parse_expr()?;
-                    self.expect(&Token::Semicolon)?;
-                    Ok(Stmt::ExprStmt(expr))
-                }
+            Token::Ident(_) if self.pos + 1 < self.tokens.len() && self.tokens[self.pos + 1] == Token::Equals => {
+                self.parse_assign()
             }
             _ => {
                 let expr = self.parse_expr()?;

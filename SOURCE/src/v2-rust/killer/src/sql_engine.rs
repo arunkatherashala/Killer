@@ -1923,7 +1923,7 @@ fn run_select(
                 }
                 if !matched && j.kind == JoinKind::Left {
                     let mut row = l.clone();
-                    row.extend(std::iter::repeat(Cell::Null).take(right.cols.len()));
+                    row.extend(std::iter::repeat_n(Cell::Null, right.cols.len()));
                     rows.push(row);
                 }
             }

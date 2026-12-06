@@ -176,16 +176,16 @@ impl TemporalIndex {
         size += self.causal_index.len() * 24;
         size += self.operation_index.len() * 50;
 
-        for (_, events) in &self.timestamp_index {
+        for events in self.timestamp_index.values() {
             size += events.len() * 8;
         }
-        for (_, events) in &self.entity_index {
+        for events in self.entity_index.values() {
             size += events.len() * 8;
         }
-        for (_, events) in &self.causal_index {
+        for events in self.causal_index.values() {
             size += events.len() * 8;
         }
-        for (_, events) in &self.operation_index {
+        for events in self.operation_index.values() {
             size += events.len() * 8;
         }
 

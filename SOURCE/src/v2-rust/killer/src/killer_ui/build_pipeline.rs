@@ -541,7 +541,7 @@ mod tests {
         let g = sample_graph();
         let config = BuildConfig::default();
         let result = build(&g, &config);
-        assert!(result.chunks.len() >= 1);
+        assert!(!result.chunks.is_empty());
         assert!(result.tree_shake_savings > 0);
         assert!(result.total_output < result.total_raw);
     }

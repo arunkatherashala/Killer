@@ -3632,7 +3632,7 @@ impl ReasoningAgent {
             for tool in &self.tools {
                 prompt.push_str(&format!("  - {}: {}\n", tool.name, tool.description));
             }
-            prompt.push_str("\n");
+            prompt.push('\n');
         }
         // Include recalled memories
         if !recalled.is_empty() {
@@ -3640,7 +3640,7 @@ impl ReasoningAgent {
             for m in recalled {
                 prompt.push_str(&format!("  Q: {} → A: {}\n", m.query, m.response));
             }
-            prompt.push_str("\n");
+            prompt.push('\n');
         }
         // History
         for msg in &self.history {

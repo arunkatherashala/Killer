@@ -154,17 +154,12 @@ pub const MAX_PAGES: usize = 256;
 pub const MAX_FILE_READ: usize = 65_536; // 64KB per file/HTTP read into base RAM
 const GPAG_MAGIC: &[u8; 4] = b"GPAG";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DebugMode {
+    #[default]
     None,
     Trace,
     Step,
-}
-
-impl Default for DebugMode {
-    fn default() -> Self {
-        DebugMode::None
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

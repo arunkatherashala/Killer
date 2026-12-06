@@ -315,7 +315,7 @@ impl KillerTokenizer {
                 // Qwen2/GPT-2 stores tokens with bytes mapped to specific Unicode chars
                 // (e.g. '\n' → 'Ċ', ' ' → 'Ġ'). We must encode the text the same way.
                 let gpt2_seg: String = word.bytes().map(|b| Self::byte_to_unicode(b)).collect();
-                let mut pieces = if self.merge_ranks.is_empty() {
+                let pieces = if self.merge_ranks.is_empty() {
                     let mut p = self.initial_tokenize(&gpt2_seg, parse_special);
                     self.bpe_merge(&mut p, parse_special);
                     p
@@ -429,7 +429,7 @@ impl KillerTokenizer {
             // GPT-2/tiktoken: reverse byte-level encoding
             // U+0100–U+017F and printable-direct ranges back to bytes, then UTF-8 decode
             let bytes: Vec<u8> = raw.chars().filter_map(|c| Self::unicode_to_byte(c as u32)).collect();
-            String::from_utf8(bytes).unwrap_or_else(|_| raw)
+            String::from_utf8(bytes).unwrap_or(raw)
         }
     }
 

@@ -286,7 +286,7 @@ fn deserialize(bytes: &[u8]) -> Result<Store, String> {
 
 pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     Some(match name {
-        "vec_new" => (|| match args {
+        "vec_new" => match args {
             [d] => match num(d) {
                 Some(n) if n >= 1.0 && n.fract() == 0.0 && (n as usize) <= MAX_DIM => Ok(register(Store {
                     dim: n as usize,
@@ -299,7 +299,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 )),
             },
             _ => err("vec_new(dim) expects 1 argument"),
-        })(),
+        },
         "vec_add" => (|| {
             if args.len() < 3 || args.len() > 4 {
                 return err("vec_add(store, id, vector[, meta]) expects 3 or 4 arguments");

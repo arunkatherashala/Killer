@@ -213,7 +213,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
         "log_info" => log(INFO, args, name),
         "log_warn" => log(WARN, args, name),
         "log_error" => log(ERROR, args, name),
-        "log_set_level" => (|| match args {
+        "log_set_level" => match args {
             [Value::Str(s)] => match parse_level(s) {
                 Some(l) => {
                     OVERRIDE.store(l, Ordering::Relaxed);
@@ -222,7 +222,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 None => err("log_set_level(): level must be debug, info, warn, error or off"),
             },
             _ => err("log_set_level(level) expects a string"),
-        })(),
+        },
         "load_env" => (|| match args {
             [Value::Str(path)] => {
                 crate::security::require_file_read()?;

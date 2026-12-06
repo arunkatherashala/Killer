@@ -88,7 +88,7 @@ unsafe impl Send for Route {}
 thread_local! {
     /// The routes this thread's server uses; handlers are shared with the registering code, so a
     /// handler that updates a captured list or dict keeps its state between requests.
-    static ROUTES: std::cell::RefCell<Vec<Route>> = std::cell::RefCell::new(Vec::new());
+    static ROUTES: std::cell::RefCell<Vec<Route>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Detached copies of every route registered by any thread. A server started in an `async_spawn`
@@ -1159,7 +1159,7 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let metrics_path = match opts.as_ref().and_then(|o| o.get("metrics")) {
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some("/metrics".to_string()),
-        Some(Value::Str(p)) if p.starts_with('/') && !p.contains(['?', '#', ' ']) => Some(p).map(Into::into),
+        Some(Value::Str(p)) if p.starts_with('/') && !p.contains(['?', '#', ' ']) => Some(Into::into(p)),
         Some(_) => {
             return err(format!(
                 "{}(): metrics must be true, false or a path starting with /",

@@ -458,7 +458,7 @@ impl HiveEngine {
         self.population = next_gen;
         self.generation += 1;
 
-        let best_agent = self.population.first().map(|a| a.clone());
+        let best_agent = self.population.first().cloned();
         GenerationReport {
             generation: self.generation,
             population_size: pop_size,
@@ -1094,7 +1094,7 @@ mod tests {
     #[test]
     fn hive_decode_rejects_truncated() {
         assert!(HiveEngine::decode(&[]).is_err());
-        assert!(HiveEngine::decode(&[b'H', b'I']).is_err());
+        assert!(HiveEngine::decode(b"HI").is_err());
     }
 
     #[test]

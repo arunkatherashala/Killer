@@ -313,7 +313,7 @@ pub mod repl {
         }
 
         fn execute(&mut self, input: &str) -> Result<()> {
-            let parts: Vec<&str> = input.trim().split_whitespace().collect();
+            let parts: Vec<&str> = input.split_whitespace().collect();
             if parts.is_empty() {
                 return Ok(());
             }

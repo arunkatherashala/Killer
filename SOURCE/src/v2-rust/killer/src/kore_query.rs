@@ -483,7 +483,7 @@ fn execute_group_by(
         .collect();
 
     let mut rows: Vec<Vec<KVal>> = Vec::new();
-    for (_key, indices) in &groups {
+    for indices in groups.values() {
         let mut row = Vec::new();
         for sc in &query.select {
             match sc.agg {

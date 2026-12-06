@@ -33,7 +33,7 @@ pub type DbgCmd = bool;
 
 thread_local! {
     static VM_DBG: RefCell<Option<(Sender<DbgEvent>, Receiver<DbgCmd>)>> =
-        RefCell::new(None);
+        const { RefCell::new(None) };
 }
 
 /// Register a debug channel for the **current thread's** VM.
@@ -774,7 +774,7 @@ impl WorkerSeed {
                 child.classes = task.classes;
                 child.method_names = task.method_names;
                 let mut root = Scope::default();
-                root.extend(task.globals.into_iter());
+                root.extend(task.globals);
                 child.scopes.push(root);
                 let program = std::sync::Arc::clone(&task.program);
                 body(&mut child, &program);
@@ -1461,7 +1461,7 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    self.stack.push_fast(Value::Str(value.clone().into()))
+                    self.stack.push_fast(Value::Str(value.clone()))
                 }
                 // Fused K-string: K"prefix{slot}" — 1 alloc instead of 3
                 Instruction::PrefixStrSlot { slot, pre } => {
@@ -2010,18 +2010,16 @@ impl VirtualMachine {
                                 }
                             }
                         }
-                        Instruction::LoadIndexStr { key, .. } => {
-                            if !self.is_special_load_name(name) {
-                                let found = match self.lookup(name) {
-                                    Some(Value::Dict(d)) => Some(d.get(key).unwrap_or(Value::Null)),
-                                    Some(Value::Object(o)) => o.get_field(key),
-                                    _ => None,
-                                };
-                                if let Some(v) = found {
-                                    self.stack.push_fast(v);
-                                    self.ip += 3;
-                                    continue;
-                                }
+                        Instruction::LoadIndexStr { key, .. } if !self.is_special_load_name(name) => {
+                            let found = match self.lookup(name) {
+                                Some(Value::Dict(d)) => Some(d.get(key).unwrap_or(Value::Null)),
+                                Some(Value::Object(o)) => o.get_field(key),
+                                _ => None,
+                            };
+                            if let Some(v) = found {
+                                self.stack.push_fast(v);
+                                self.ip += 3;
+                                continue;
                             }
                         }
                         _ => {}
@@ -4154,7 +4152,7 @@ impl VirtualMachine {
                                 frame[si] = Value::Array(arr);
                             }
                         }
-                        (Value::Dict(mut dict), Value::Str(key)) => {
+                        (Value::Dict(dict), Value::Str(key)) => {
                             dict.set_k(key, value);
                             let frame = self
                                 .locals_stack
@@ -4165,7 +4163,7 @@ impl VirtualMachine {
                             }
                             frame[si] = Value::Dict(dict);
                         }
-                        (Value::Dict(mut dict), idx) => {
+                        (Value::Dict(dict), idx) => {
                             let mut buf = [0u8; 24];
                             match idx {
                                 Value::Number(n) => match int_key(*n, &mut buf) {
@@ -4187,7 +4185,7 @@ impl VirtualMachine {
                             }
                             frame[si] = Value::Dict(dict);
                         }
-                        (Value::Object(mut obj), Value::Str(key)) => {
+                        (Value::Object(obj), Value::Str(key)) => {
                             obj.set_field(key.clone().into_string(), value);
                             let frame = self
                                 .locals_stack
@@ -4912,7 +4910,7 @@ impl VirtualMachine {
                             }
                         }
                         "forEach" => {
-                            if args.len() < 1 {
+                            if args.is_empty() {
                                 return Err(VmError::runtime_error(
                                     "forEach() expects at least an array".to_string(),
                                 ));
@@ -4926,7 +4924,7 @@ impl VirtualMachine {
                             }
                         }
                         "find" => {
-                            if args.len() < 1 {
+                            if args.is_empty() {
                                 return Err(VmError::runtime_error("find() expects at least an array".to_string()));
                             }
                             match &args[0] {
@@ -5785,7 +5783,7 @@ impl VirtualMachine {
                                     let result = match method_name.as_str() {
                                         // Math methods
                                         "sqrt" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5796,7 +5794,7 @@ impl VirtualMachine {
                                             Value::Number(n.sqrt())
                                         }
                                         "pow" => {
-                                            let base = match args.get(0) {
+                                            let base = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5815,7 +5813,7 @@ impl VirtualMachine {
                                             crate::bigint_ops::pow(base, exp)
                                         }
                                         "abs" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5826,7 +5824,7 @@ impl VirtualMachine {
                                             Value::Number(n.abs())
                                         }
                                         "floor" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5837,7 +5835,7 @@ impl VirtualMachine {
                                             Value::Number(n.floor())
                                         }
                                         "ceil" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5848,7 +5846,7 @@ impl VirtualMachine {
                                             Value::Number(n.ceil())
                                         }
                                         "round" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5891,7 +5889,7 @@ impl VirtualMachine {
                                             Value::Number(max_val)
                                         }
                                         "sin" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5902,7 +5900,7 @@ impl VirtualMachine {
                                             Value::Number(n.sin())
                                         }
                                         "cos" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5913,7 +5911,7 @@ impl VirtualMachine {
                                             Value::Number(n.cos())
                                         }
                                         "tan" => {
-                                            let n = match args.get(0) {
+                                            let n = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5944,7 +5942,7 @@ impl VirtualMachine {
                                         // Physics methods
                                         "force" => {
                                             // force = mass * acceleration
-                                            let mass = match args.get(0) {
+                                            let mass = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5966,7 +5964,7 @@ impl VirtualMachine {
                                         }
                                         "acceleration" => {
                                             // acceleration = force / mass
-                                            let force = match args.get(0) {
+                                            let force = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -5993,7 +5991,7 @@ impl VirtualMachine {
                                         }
                                         "velocity" => {
                                             // velocity = distance / time
-                                            let distance = match args.get(0) {
+                                            let distance = match args.first() {
                                                 Some(Value::Number(n)) => *n,
                                                 _ => {
                                                     return Err(VmError::runtime_error(
@@ -6021,7 +6019,7 @@ impl VirtualMachine {
                                         "kineticEnergy" => {
                                             // KE = 0.5 * mass * velocity^2
                                             let mass =
-                                                match args.get(0) {
+                                                match args.first() {
                                                     Some(Value::Number(n)) => *n,
                                                     _ => return Err(VmError::runtime_error(
                                                         "kineticEnergy() requires two number arguments: mass, velocity"
@@ -6040,7 +6038,7 @@ impl VirtualMachine {
                                         }
                                         "potentialEnergy" => {
                                             // PE = mass * gravity * height
-                                            let mass = match args.get(0) {
+                                            let mass = match args.first() {
                                         Some(Value::Number(n)) => *n,
                                         _ => return Err(VmError::runtime_error(
                                             "potentialEnergy() requires three number arguments: mass, gravity, height".to_string()
@@ -6063,7 +6061,7 @@ impl VirtualMachine {
                                         "ohmsLaw" => {
                                             // V = I * R (voltage = current * resistance)
                                             let current =
-                                                match args.get(0) {
+                                                match args.first() {
                                                     Some(Value::Number(n)) => *n,
                                                     _ => return Err(VmError::runtime_error(
                                                         "ohmsLaw() requires two number arguments: current, resistance"
@@ -7666,7 +7664,7 @@ impl VirtualMachine {
                         self.stack.push_fast(v);
                     }
                     Instruction::ConstNum(n) => self.stack.push_fast(Value::Number(*n)),
-                    Instruction::ConstStr(s) => self.stack.push_fast(Value::Str(s.clone().into())),
+                    Instruction::ConstStr(s) => self.stack.push_fast(Value::Str(s.clone())),
                     Instruction::Add => {
                         if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
                             match (&a, &b) {
@@ -9136,7 +9134,7 @@ impl VirtualMachine {
                             break;
                         }
                         Instruction::ConstNum(n) => self.stack.push(Value::Number(*n)),
-                        Instruction::ConstStr(s) => self.stack.push(Value::Str(s.clone().into())),
+                        Instruction::ConstStr(s) => self.stack.push(Value::Str(s.clone())),
                         Instruction::ConstBool(b) => self.stack.push(Value::Bool(*b)),
                         Instruction::ConstNull => self.stack.push(Value::Null),
                         Instruction::Load(name) => {
@@ -9312,7 +9310,7 @@ impl VirtualMachine {
                                         }
                                     }
                                 }
-                                (Value::Dict(mut dict), Value::Str(key)) => {
+                                (Value::Dict(dict), Value::Str(key)) => {
                                     dict.set_k(key, val);
                                     if let Some(frame) = self.locals_stack.last_mut() {
                                         if si >= frame.len() {

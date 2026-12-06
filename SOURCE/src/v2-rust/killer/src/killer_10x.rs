@@ -1459,8 +1459,7 @@ fn parse_killer_file(path: &str) -> Vec<DocEntry> {
         }
 
         // class Name
-        if trimmed.starts_with("class ") {
-            let rest = &trimmed[6..];
+        if let Some(rest) = trimmed.strip_prefix("class ") {
             let name = rest.split_whitespace().next().unwrap_or("").to_string();
             entries.push(DocEntry {
                 name,

@@ -238,8 +238,7 @@ impl Command {
                 continue;
             }
 
-            if arg.starts_with("--") {
-                let name = &arg[2..];
+            if let Some(name) = arg.strip_prefix("--") {
                 // Check for --name=value
                 if let Some(eq_pos) = name.find('=') {
                     let key = &name[..eq_pos];
@@ -331,13 +330,11 @@ impl Command {
                     return;
                 }
             }
-            ArgType::Float => {
-                if value.parse::<f64>().is_err() {
-                    result
-                        .errors
-                        .push(format!("--{}: expected number, got '{}'", def.name, value));
-                    return;
-                }
+            ArgType::Float if value.parse::<f64>().is_err() => {
+                result
+                    .errors
+                    .push(format!("--{}: expected number, got '{}'", def.name, value));
+                return;
             }
             _ => {}
         }

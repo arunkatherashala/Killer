@@ -117,7 +117,7 @@ impl Lexer {
         let mut input: Vec<char> = source.chars().collect();
 
         // Skip UTF-8 BOM if present
-        if input.len() >= 1 && input[0] == '\u{FEFF}' {
+        if !input.is_empty() && input[0] == '\u{FEFF}' {
             input.remove(0);
         }
 

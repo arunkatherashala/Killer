@@ -417,10 +417,8 @@ pub fn has_top_level_operator(expr: &str) -> bool {
                 // a leading unary minus is also looser than member access (`-c.n` is `-(c.n)`)
                 return true;
             }
-            b' ' => {
-                if starts_at(b, i, " in ") || starts_at(b, i, " not in ") || starts_at(b, i, " if ") {
-                    return true;
-                }
+            b' ' if (starts_at(b, i, " in ") || starts_at(b, i, " not in ") || starts_at(b, i, " if ")) => {
+                return true;
             }
             _ => {}
         }

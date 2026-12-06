@@ -1718,103 +1718,6 @@ fn hm_find(masked: &[u8], pat: &str) -> Option<usize> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn line_map_follows_lowered_constructs() {
-        let s = "a = 1\nmatch a {\n  1 => foo()\n  _ => bar()\n}\nz = 2\n";
-        let (out, map) = lower_mapped(s);
-        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
-        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
-        assert_eq!(map[line_of("a = 1")], 0, "{out}");
-        assert_eq!(map[line_of("foo()")], 2, "{out}");
-        assert_eq!(map[line_of("bar()")], 3, "{out}");
-        assert_eq!(map[line_of("z = 2")], 5, "{out}");
-        // a do-while: the body keeps its own lines, the trailing statement its own
-        let s = "n = 0\ndo {\n  n = n + 1\n  work(n)\n} while n < 3\nafter()\n";
-        let (out, map) = lower_mapped(s);
-        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
-        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
-        assert_eq!(map[line_of("work(n)")], 3, "{out}");
-        assert_eq!(map[line_of("after()")], 5, "{out}");
-    }
-
-    #[test]
-    fn plain_source_is_unchanged() {
-        let s = "x = 1\nfor i in range(3) {\n  println(i)\n}\nwhile x < 3 {\n  x = x + 1\n}\n";
-        assert_eq!(lower(s), s);
-    }
-
-    #[test]
-    fn match_becomes_an_if_chain() {
-        let out =
-            lower("match x {\n  1 => println(\"one\")\n  2 | 3 => println(\"few\")\n  _ => println(\"other\")\n}\n");
-        assert!(out.contains("__m_0 = x"), "{out}");
-        assert!(out.contains("if (__m_0 == 1)"), "{out}");
-        assert!(out.contains("else if (__m_0 == 2) || (__m_0 == 3)"), "{out}");
-        assert!(out.contains("else {"), "{out}");
-        assert!(!out.contains("=>"), "{out}");
-    }
-
-    #[test]
-    fn match_binding_and_guard() {
-        let out = lower("match v {\n  n if n > 9 => big(n)\n  _ => small()\n}\n");
-        assert!(out.contains("if (__m_0 > 9)"), "{out}");
-        assert!(out.contains("n = __m_0"), "{out}");
-    }
-
-    #[test]
-    fn match_as_identifier_or_call_is_left_alone() {
-        let s = "match = 5\nr = match(a, b)\n";
-        assert_eq!(lower(s), s);
-    }
-
-    #[test]
-    fn switch_has_no_fallthrough_and_drops_trailing_break() {
-        let out = lower("switch x {\n  case 1:\n    a()\n    break\n  case 2, 3:\n    b()\n  default:\n    c()\n}\n");
-        assert!(out.contains("if (__s_0 == 1)"), "{out}");
-        assert!(out.contains("(__s_0 == 2) || (__s_0 == 3)"), "{out}");
-        assert!(!out.contains("break"), "{out}");
-        assert!(out.contains("else {"), "{out}");
-    }
-
-    #[test]
-    fn do_while_tests_at_the_top_after_the_first_pass() {
-        let out = lower("do {\n  i = i + 1\n} while i < 3\nprintln(i)\n");
-        assert!(out.contains("while true {"), "{out}");
-        assert!(out.contains("if !(i < 3)"), "{out}");
-        assert!(out.contains("println(i)"), "{out}");
-    }
-
-    #[test]
-    fn c_style_for_with_and_without_parentheses() {
-        for header in ["for (i = 0; i < 4; i++) {", "for i = 0; i < 4; i++ {"] {
-            let out = lower(&format!("{header}\n  t = t + i\n}}\n"));
-            assert!(out.contains("i = 0\n"), "{out}");
-            assert!(out.contains("while true {"), "{out}");
-            assert!(out.contains("i++"), "{out}");
-            assert!(out.contains("if !(i < 4)"), "{out}");
-        }
-    }
-
-    #[test]
-    fn for_destructuring() {
-        let out = lower("for i, x in enumerate(xs) {\n  println(i)\n}\n");
-        assert!(out.contains("for __it_0 in __iter_pairs(enumerate(xs)) {"), "{out}");
-        assert!(out.contains("i = __it_0[0]"), "{out}");
-        assert!(out.contains("x = __it_0[1]"), "{out}");
-    }
-
-    #[test]
-    fn nested_constructs_and_strings() {
-        let out = lower("match a {\n  1 => {\n    do {\n      n = n + 1\n    } while n < 2\n  }\n  _ => println(\"match x { 1 => 2 }\")\n}\n");
-        assert!(out.contains("while true"), "{out}");
-        assert!(out.contains("\"match x { 1 => 2 }\""), "{out}");
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // private members
 
@@ -2387,5 +2290,102 @@ fn expand_one(
         text
     } else {
         format!("({})", text.trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_map_follows_lowered_constructs() {
+        let s = "a = 1\nmatch a {\n  1 => foo()\n  _ => bar()\n}\nz = 2\n";
+        let (out, map) = lower_mapped(s);
+        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
+        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
+        assert_eq!(map[line_of("a = 1")], 0, "{out}");
+        assert_eq!(map[line_of("foo()")], 2, "{out}");
+        assert_eq!(map[line_of("bar()")], 3, "{out}");
+        assert_eq!(map[line_of("z = 2")], 5, "{out}");
+        // a do-while: the body keeps its own lines, the trailing statement its own
+        let s = "n = 0\ndo {\n  n = n + 1\n  work(n)\n} while n < 3\nafter()\n";
+        let (out, map) = lower_mapped(s);
+        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
+        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
+        assert_eq!(map[line_of("work(n)")], 3, "{out}");
+        assert_eq!(map[line_of("after()")], 5, "{out}");
+    }
+
+    #[test]
+    fn plain_source_is_unchanged() {
+        let s = "x = 1\nfor i in range(3) {\n  println(i)\n}\nwhile x < 3 {\n  x = x + 1\n}\n";
+        assert_eq!(lower(s), s);
+    }
+
+    #[test]
+    fn match_becomes_an_if_chain() {
+        let out =
+            lower("match x {\n  1 => println(\"one\")\n  2 | 3 => println(\"few\")\n  _ => println(\"other\")\n}\n");
+        assert!(out.contains("__m_0 = x"), "{out}");
+        assert!(out.contains("if (__m_0 == 1)"), "{out}");
+        assert!(out.contains("else if (__m_0 == 2) || (__m_0 == 3)"), "{out}");
+        assert!(out.contains("else {"), "{out}");
+        assert!(!out.contains("=>"), "{out}");
+    }
+
+    #[test]
+    fn match_binding_and_guard() {
+        let out = lower("match v {\n  n if n > 9 => big(n)\n  _ => small()\n}\n");
+        assert!(out.contains("if (__m_0 > 9)"), "{out}");
+        assert!(out.contains("n = __m_0"), "{out}");
+    }
+
+    #[test]
+    fn match_as_identifier_or_call_is_left_alone() {
+        let s = "match = 5\nr = match(a, b)\n";
+        assert_eq!(lower(s), s);
+    }
+
+    #[test]
+    fn switch_has_no_fallthrough_and_drops_trailing_break() {
+        let out = lower("switch x {\n  case 1:\n    a()\n    break\n  case 2, 3:\n    b()\n  default:\n    c()\n}\n");
+        assert!(out.contains("if (__s_0 == 1)"), "{out}");
+        assert!(out.contains("(__s_0 == 2) || (__s_0 == 3)"), "{out}");
+        assert!(!out.contains("break"), "{out}");
+        assert!(out.contains("else {"), "{out}");
+    }
+
+    #[test]
+    fn do_while_tests_at_the_top_after_the_first_pass() {
+        let out = lower("do {\n  i = i + 1\n} while i < 3\nprintln(i)\n");
+        assert!(out.contains("while true {"), "{out}");
+        assert!(out.contains("if !(i < 3)"), "{out}");
+        assert!(out.contains("println(i)"), "{out}");
+    }
+
+    #[test]
+    fn c_style_for_with_and_without_parentheses() {
+        for header in ["for (i = 0; i < 4; i++) {", "for i = 0; i < 4; i++ {"] {
+            let out = lower(&format!("{header}\n  t = t + i\n}}\n"));
+            assert!(out.contains("i = 0\n"), "{out}");
+            assert!(out.contains("while true {"), "{out}");
+            assert!(out.contains("i++"), "{out}");
+            assert!(out.contains("if !(i < 4)"), "{out}");
+        }
+    }
+
+    #[test]
+    fn for_destructuring() {
+        let out = lower("for i, x in enumerate(xs) {\n  println(i)\n}\n");
+        assert!(out.contains("for __it_0 in __iter_pairs(enumerate(xs)) {"), "{out}");
+        assert!(out.contains("i = __it_0[0]"), "{out}");
+        assert!(out.contains("x = __it_0[1]"), "{out}");
+    }
+
+    #[test]
+    fn nested_constructs_and_strings() {
+        let out = lower("match a {\n  1 => {\n    do {\n      n = n + 1\n    } while n < 2\n  }\n  _ => println(\"match x { 1 => 2 }\")\n}\n");
+        assert!(out.contains("while true"), "{out}");
+        assert!(out.contains("\"match x { 1 => 2 }\""), "{out}");
     }
 }

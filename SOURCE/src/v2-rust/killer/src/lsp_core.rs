@@ -1079,7 +1079,7 @@ mod tests {
     fn oversized_body_is_skipped_and_the_session_continues() {
         let big = MAX_MESSAGE_BYTES + 1;
         let mut input = format!("Content-Length: {}\r\n\r\n", big).into_bytes();
-        input.extend(std::iter::repeat(b' ').take(big));
+        input.extend(std::iter::repeat_n(b' ', big));
         for m in [INIT, SHUTDOWN, EXIT] {
             input.extend(frame(m));
         }

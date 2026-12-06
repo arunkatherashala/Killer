@@ -40,7 +40,11 @@ pub fn run_target(t: &Target, data: &[u8]) {
             .spawn_scoped(sc, move || run(data))
         {
             Ok(h) => h.join(),
-            Err(_) => Ok(run(data)), // no thread available: run on this one
+            Err(_) => {
+                // no thread available: run on this one
+                run(data);
+                Ok(())
+            }
         }
     });
     if let Err(p) = r {

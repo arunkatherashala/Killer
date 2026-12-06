@@ -482,7 +482,7 @@ mod tests {
         let mut engine = TemporalMLEngine::new();
         engine.add_causal_link(1, 2, 0.8, 500);
 
-        assert!(engine.causal_links.len() > 0);
+        assert!(!engine.causal_links.is_empty());
     }
 
     #[test]

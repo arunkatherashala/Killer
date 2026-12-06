@@ -615,7 +615,7 @@ fn pad_spec(
         return format!("{}{}", sign_text, body);
     }
     let pad = width - len;
-    let fillers = |n: usize| std::iter::repeat(fill).take(n).collect::<String>();
+    let fillers = |n: usize| std::iter::repeat_n(fill, n).collect::<String>();
     match align.unwrap_or(if numeric { '>' } else { '<' }) {
         '<' => format!("{}{}{}", sign_text, body, fillers(pad)),
         '^' => format!("{}{}{}{}", fillers(pad / 2), sign_text, body, fillers(pad - pad / 2)),
@@ -861,7 +861,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 _ => return err(format!("{}() fill must be a single character", name)),
             };
             let len = char_len(s);
-            let pad: String = std::iter::repeat(fill).take(width.saturating_sub(len)).collect();
+            let pad: String = std::iter::repeat_n(fill, width.saturating_sub(len)).collect();
             Ok(Value::Str(if name == "pad_left" {
                 format!("{}{}", pad, s).into()
             } else {

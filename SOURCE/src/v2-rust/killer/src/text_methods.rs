@@ -119,9 +119,9 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             // same split as CPython: the odd padding character goes on the left when width is odd
             let pad = width - len;
             let left = pad / 2 + (pad & width & 1);
-            let mut out: String = std::iter::repeat(fill).take(left).collect();
+            let mut out: String = std::iter::repeat_n(fill, left).collect();
             out.push_str(s);
-            out.extend(std::iter::repeat(fill).take(pad - left));
+            out.extend(std::iter::repeat_n(fill, pad - left));
             Ok(Value::Str(out.into()))
         })(),
         "zfill" => (|| {
@@ -132,7 +132,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             if width <= len {
                 return Ok(Value::Str(s.to_string().into()));
             }
-            let zeros: String = std::iter::repeat('0').take(width - len).collect();
+            let zeros: String = std::iter::repeat_n('0', width - len).collect();
             Ok(Value::Str(match s.chars().next() {
                 Some(sign @ ('+' | '-')) => format!("{}{}{}", sign, zeros, &s[1..]).into(),
                 _ => format!("{}{}", zeros, s).into(),

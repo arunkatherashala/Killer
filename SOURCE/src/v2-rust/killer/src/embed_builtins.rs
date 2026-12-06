@@ -305,7 +305,7 @@ pub fn llm_embed_opts(args: &[Value]) -> Option<Result<Value, VmError>> {
 
 pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     Some(match name {
-        "mock_embed" => (|| match args {
+        "mock_embed" => match args {
             [Value::Str(t), dim] => match dim {
                 Value::Number(n) if *n >= 1.0 && *n <= 65_536.0 && n.fract() == 0.0 => {
                     Ok(vec_value(&mock_embed(t, *n as usize)))
@@ -314,7 +314,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 _ => err("mock_embed(text, dim): dim must be a whole number from 1 to 65536"),
             },
             _ => err("mock_embed(text, dim) expects a string and a number"),
-        })(),
+        },
         "llm_embed_batch" => (|| match args {
             [Value::Dict(opts), Value::Array(texts)] => {
                 crate::security::require_llm()?;

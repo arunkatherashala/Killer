@@ -288,7 +288,7 @@ pub(super) fn run(
                 if let Some(mut old) = other {
                     kill_tree(&mut old.child, old.job.as_ref(), old.app_alias);
                 }
-                spawn(exe, s).map_err(|e| LimitFail::Spawn(std::io::Error::new(std::io::ErrorKind::Other, e)))?
+                spawn(exe, s).map_err(|e| LimitFail::Spawn(std::io::Error::other(e)))?
             }
         };
         #[cfg(windows)]

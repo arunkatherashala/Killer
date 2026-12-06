@@ -42,9 +42,10 @@ impl RenderError {
 // ══════════════════════════════════════════════════════════════════════════════
 
 /// What to show when a component errors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum ErrorFallback {
     /// Show an Alert widget with the error message.
+    #[default]
     Alert,
     /// Show a custom widget tree.
     Custom(Vec<Widget>),
@@ -56,27 +57,16 @@ pub enum ErrorFallback {
     Placeholder(String),
 }
 
-impl Default for ErrorFallback {
-    fn default() -> Self {
-        ErrorFallback::Alert
-    }
-}
-
 /// Recovery strategy after an error.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum RecoveryStrategy {
     /// Don't retry, show fallback permanently.
     None,
     /// Retry on user action (click retry button).
+    #[default]
     Manual,
     /// Auto-retry up to N times with exponential backoff.
     AutoRetry { max_retries: u32, base_delay_ms: u64 },
-}
-
-impl Default for RecoveryStrategy {
-    fn default() -> Self {
-        RecoveryStrategy::Manual
-    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

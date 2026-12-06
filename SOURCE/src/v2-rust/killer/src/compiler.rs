@@ -319,7 +319,7 @@ struct CompilerState {
     /// Blocks that currently have a runtime scope (`EnterScope`), outermost first. The blocks of
     /// the function being compiled are the topmost `runtime_scope_depth` entries.
     open_blocks: Vec<OpenBlock>,
-    /// > 0 while compiling the body of a `while` loop: its blocks keep their scopes, because the
+    /// Non-zero while compiling the body of a `while` loop: its blocks keep their scopes, because the
     /// native loop recognizers (jit_x86 `on_loop_back`) look at the exact instruction layout of
     /// `while` loops and must see the same code as before.
     in_while_body: usize,
@@ -3032,8 +3032,7 @@ fn compile_block(
             // Detect BOTH forms (after normalize_lines splits on braces):
             //   Form A: line == "@lang"           →  statement (no assign)
             //   Form B: line == "name = @lang"    →  assigns result to name
-            let polyglot_match: Option<(Option<String>, &str)> = if line.starts_with('@') {
-                let rest = &line[1..];
+            let polyglot_match: Option<(Option<String>, &str)> = if let Some(rest) = line.strip_prefix('@') {
                 if rest.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false) {
                     Some((None, rest))
                 } else {
@@ -4135,7 +4134,7 @@ fn compile_let(
     let mut parts = rest.splitn(2, '=');
     let raw_name = parts.next().unwrap_or("").trim();
     // Strip type annotation: `x: Int` → `x`
-    let name = raw_name.splitn(2, ':').next().unwrap_or(raw_name).trim();
+    let name = raw_name.split(':').next().unwrap_or(raw_name).trim();
     let expr = parts.next().unwrap_or("").trim();
 
     if name.is_empty() || expr.is_empty() {
@@ -4204,7 +4203,7 @@ fn compile_live(
 ) -> Result<(), VmError> {
     let mut parts = rest.splitn(2, '=');
     let raw_name = parts.next().unwrap_or("").trim();
-    let name = raw_name.splitn(2, ':').next().unwrap_or(raw_name).trim();
+    let name = raw_name.split(':').next().unwrap_or(raw_name).trim();
     let expr = parts.next().unwrap_or("").trim();
 
     if name.is_empty() || expr.is_empty() {
@@ -4256,7 +4255,7 @@ fn compile_believe(
 ) -> Result<(), VmError> {
     let mut parts = rest.splitn(2, '=');
     let raw_name = parts.next().unwrap_or("").trim();
-    let name = raw_name.splitn(2, ':').next().unwrap_or(raw_name).trim();
+    let name = raw_name.split(':').next().unwrap_or(raw_name).trim();
     let rhs = parts.next().unwrap_or("").trim();
 
     if name.is_empty() || rhs.is_empty() {
@@ -5568,7 +5567,7 @@ fn compile_list_comprehension(
     // Hidden iterator/index/result temporaries live in frame slots above the ones in use
     // (`context` is shared, so they are handed out by a counter on the compiler state).
     let temps_base = state.lc_temps;
-    let mut take_slot = |state: &mut CompilerState| -> u16 {
+    let take_slot = |state: &mut CompilerState| -> u16 {
         let s = context.next_slot.saturating_add(state.lc_temps);
         state.lc_temps += 1;
         s
@@ -5789,10 +5788,8 @@ fn find_top_level_op(expr: &str, op: &str) -> Option<usize> {
                 b'"' => in_string = true,
                 b'(' | b'[' | b'{' => depth += 1,
                 b')' | b']' | b'}' => depth -= 1,
-                _ if depth == 0 => {
-                    if i + op_len <= n && &bytes[i..i + op_len] == op_bytes {
-                        return Some(i);
-                    }
+                _ if depth == 0 && i + op_len <= n && &bytes[i..i + op_len] == op_bytes => {
+                    return Some(i);
                 }
                 _ => {}
             }
@@ -6809,7 +6806,7 @@ fn compile_fn_definition(
     lines: &[(usize, String)],
     cursor: &mut usize,
     state: &mut CompilerState,
-    mut parent: Option<&mut CompileContext>,
+    parent: Option<&mut CompileContext>,
 ) -> Result<(), VmError> {
     let start = *cursor;
     let line_no = lines[start].0;
@@ -7039,7 +7036,7 @@ fn compile_fn_definition(
                 .chain((!slot_caps.is_empty()).then(|| format!("@slots:{}", slot_caps.len())))
                 .collect(),
         });
-        if let Some(p) = parent.as_deref_mut() {
+        if let Some(p) = parent {
             emit_store_variable(&name, state, p);
         }
     }
@@ -7634,7 +7631,7 @@ fn parse_function_signature_full(
             let raw_trim = raw.trim();
             // `x: Type` → `x` ; Killer-style `x int` / `x Type` → first identifier token
             let name_part = if raw_trim.contains(':') {
-                raw_trim.splitn(2, ':').next().unwrap_or(raw_trim).trim()
+                raw_trim.split(':').next().unwrap_or(raw_trim).trim()
             } else {
                 raw_trim.split_whitespace().next().unwrap_or(raw_trim).trim()
             };
@@ -9167,7 +9164,7 @@ fn preprocess_polyglot_mapped(source: &str) -> (String, Vec<usize>) {
     while i < src_lines.len() {
         // attribute the lines emitted for the previous item to the line it started on
         let added = out[mapped_to..].matches('\n').count();
-        map.extend(std::iter::repeat(item_start).take(added));
+        map.extend(std::iter::repeat_n(item_start, added));
         mapped_to = out.len();
         item_start = i;
         let raw = src_lines[i];
@@ -9189,7 +9186,7 @@ fn preprocess_polyglot_mapped(source: &str) -> (String, Vec<usize>) {
         i += 1;
     }
     let added = out[mapped_to..].matches('\n').count();
-    map.extend(std::iter::repeat(item_start).take(added));
+    map.extend(std::iter::repeat_n(item_start, added));
     map.push(item_start); // the empty text after the final newline
     (out, map)
 }

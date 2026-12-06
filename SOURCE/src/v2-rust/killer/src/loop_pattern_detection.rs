@@ -365,7 +365,7 @@ mod tests {
         let loop_ids = vec!["counting_loop", "array_iteration"];
         let recommendations = recommender.recommend_specializations(&loop_ids);
 
-        assert!(recommendations.len() > 0);
+        assert!(!recommendations.is_empty());
         assert_eq!(recommendations[0].0, "counting_loop");
     }
 

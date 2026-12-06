@@ -298,71 +298,6 @@ pub fn unterminated_string_message(quote: char) -> String {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unterminated_strings_are_found_on_their_starting_line() {
-        assert_eq!(unterminated_string("x = 1\ns = \"abc\ndef\"\n"), Some((2, '"')));
-        assert_eq!(unterminated_string("s = 'it\n"), Some((1, '\'')));
-        assert_eq!(
-            unterminated_string("s = \"a\\\"b\"\n# don't\nt = \"\"\"x\ny\"\"\"\n// it's\nu = `p\nq`\n"),
-            None
-        );
-        assert_eq!(unterminated_string("@python {\nprint('x)\n}\n"), None);
-        assert_eq!(unterminated_string("x = 1 -- it's\n"), None);
-    }
-
-    #[test]
-    fn silent_floor_division_is_found() {
-        assert_eq!(silent_floor_division("x = 10\ny = x // 2\n"), Some(2));
-        assert_eq!(silent_floor_division("mid = (lo + hi) // 2"), Some(1));
-        assert_eq!(silent_floor_division("a = 7\nb = 2\nc = a // b\n"), Some(3));
-        assert_eq!(silent_floor_division("n = 9\nh = n //2\n"), Some(2));
-        assert_eq!(silent_floor_division("h = xs[1] // (k + 1)"), Some(1));
-    }
-
-    #[test]
-    fn comments_are_not_flagged_by_the_floor_division_scan() {
-        assert_eq!(silent_floor_division("// whole line\nx = 1 // set x\n"), None);
-        assert_eq!(silent_floor_division("x = 1 // 2 items\n"), None);
-        assert_eq!(silent_floor_division("x = 1 //TODO later\n"), None);
-        assert_eq!(silent_floor_division("x = 1 // increment\n"), None);
-        assert_eq!(silent_floor_division("return // nothing\n"), None);
-        assert_eq!(silent_floor_division("s = \"a // b\"\n"), None);
-        assert_eq!(silent_floor_division("f(a, // first\n  b)\n"), None);
-        assert_eq!(silent_floor_division("@python {\n  x = 4 // 2\n}\n"), None);
-        assert_eq!(silent_floor_division("# 4 // 2\n"), None);
-    }
-
-    #[test]
-    fn detects_floor_division_that_left_brackets_open() {
-        assert!(floor_division_hint("x = (a // 2) + 1").is_some());
-        assert!(floor_division_hint("fn half(n) { return n // 2 }").is_some());
-        assert!(floor_division_hint("mid = (lo + hi) // 2").is_none()); // balanced: nothing broke
-    }
-
-    #[test]
-    fn ordinary_comments_are_not_flagged() {
-        assert!(floor_division_hint("fn f(a, // first arg").is_none());
-        assert!(floor_division_hint("x = (1 + // sum of the parts").is_none());
-        assert!(floor_division_hint("// just a comment").is_none());
-        assert!(floor_division_hint("s = \"a // b\" + (1").is_none());
-    }
-
-    #[test]
-    fn prefixed_single_quote_strings_hide_their_slashes() {
-        // `//` inside f'..' / k'..' is string text, not a comment, so no false hint even with a bracket open
-        assert!(floor_division_hint("s = (f'a//b2'").is_none());
-        assert!(floor_division_hint("s = (k'a//b2'").is_none());
-        assert!(floor_division_hint("s = f'a//b'").is_none());
-        // a real floor division after such a string still gets the hint
-        assert!(floor_division_hint("x = (f'ab' + a // 2").is_some());
-        assert!(floor_division_hint("x = (n // 2").is_some());
-    }
-}
-
 /// The message for a `x--` that was meant as a decrement.
 pub const DECREMENT_MESSAGE: &str = "-- starts a comment in Killer, so `x--` would do nothing; write x -= 1";
 
@@ -429,4 +364,69 @@ pub fn silent_decrement(source: &str) -> Option<usize> {
         in_backtick = quote == Some(b'`');
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unterminated_strings_are_found_on_their_starting_line() {
+        assert_eq!(unterminated_string("x = 1\ns = \"abc\ndef\"\n"), Some((2, '"')));
+        assert_eq!(unterminated_string("s = 'it\n"), Some((1, '\'')));
+        assert_eq!(
+            unterminated_string("s = \"a\\\"b\"\n# don't\nt = \"\"\"x\ny\"\"\"\n// it's\nu = `p\nq`\n"),
+            None
+        );
+        assert_eq!(unterminated_string("@python {\nprint('x)\n}\n"), None);
+        assert_eq!(unterminated_string("x = 1 -- it's\n"), None);
+    }
+
+    #[test]
+    fn silent_floor_division_is_found() {
+        assert_eq!(silent_floor_division("x = 10\ny = x // 2\n"), Some(2));
+        assert_eq!(silent_floor_division("mid = (lo + hi) // 2"), Some(1));
+        assert_eq!(silent_floor_division("a = 7\nb = 2\nc = a // b\n"), Some(3));
+        assert_eq!(silent_floor_division("n = 9\nh = n //2\n"), Some(2));
+        assert_eq!(silent_floor_division("h = xs[1] // (k + 1)"), Some(1));
+    }
+
+    #[test]
+    fn comments_are_not_flagged_by_the_floor_division_scan() {
+        assert_eq!(silent_floor_division("// whole line\nx = 1 // set x\n"), None);
+        assert_eq!(silent_floor_division("x = 1 // 2 items\n"), None);
+        assert_eq!(silent_floor_division("x = 1 //TODO later\n"), None);
+        assert_eq!(silent_floor_division("x = 1 // increment\n"), None);
+        assert_eq!(silent_floor_division("return // nothing\n"), None);
+        assert_eq!(silent_floor_division("s = \"a // b\"\n"), None);
+        assert_eq!(silent_floor_division("f(a, // first\n  b)\n"), None);
+        assert_eq!(silent_floor_division("@python {\n  x = 4 // 2\n}\n"), None);
+        assert_eq!(silent_floor_division("# 4 // 2\n"), None);
+    }
+
+    #[test]
+    fn detects_floor_division_that_left_brackets_open() {
+        assert!(floor_division_hint("x = (a // 2) + 1").is_some());
+        assert!(floor_division_hint("fn half(n) { return n // 2 }").is_some());
+        assert!(floor_division_hint("mid = (lo + hi) // 2").is_none()); // balanced: nothing broke
+    }
+
+    #[test]
+    fn ordinary_comments_are_not_flagged() {
+        assert!(floor_division_hint("fn f(a, // first arg").is_none());
+        assert!(floor_division_hint("x = (1 + // sum of the parts").is_none());
+        assert!(floor_division_hint("// just a comment").is_none());
+        assert!(floor_division_hint("s = \"a // b\" + (1").is_none());
+    }
+
+    #[test]
+    fn prefixed_single_quote_strings_hide_their_slashes() {
+        // `//` inside f'..' / k'..' is string text, not a comment, so no false hint even with a bracket open
+        assert!(floor_division_hint("s = (f'a//b2'").is_none());
+        assert!(floor_division_hint("s = (k'a//b2'").is_none());
+        assert!(floor_division_hint("s = f'a//b'").is_none());
+        // a real floor division after such a string still gets the hint
+        assert!(floor_division_hint("x = (f'ab' + a // 2").is_some());
+        assert!(floor_division_hint("x = (n // 2").is_some());
+    }
 }

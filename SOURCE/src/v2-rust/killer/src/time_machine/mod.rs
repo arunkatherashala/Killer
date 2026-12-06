@@ -311,7 +311,7 @@ mod tests {
         }
 
         let range = tm.events_in_range(1000, 1500);
-        assert!(range.len() > 0);
+        assert!(!range.is_empty());
     }
 
     #[test]

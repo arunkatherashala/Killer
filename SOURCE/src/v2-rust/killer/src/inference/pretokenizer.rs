@@ -491,7 +491,7 @@ mod tests {
     #[ignore]
     fn pretok_throughput() {
         let unit = "Hello world, it's 2024! caf\u{e9} \u{4f60}\u{597d} \u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} x=42;\n\tdone. ";
-        let text: String = std::iter::repeat(unit).take(20_000).collect();
+        let text: String = std::iter::repeat_n(unit, 20_000).collect();
         for p in [PreTokenizer::Gpt2, PreTokenizer::Llama3, PreTokenizer::Qwen2] {
             let t0 = std::time::Instant::now();
             let mut n = 0;

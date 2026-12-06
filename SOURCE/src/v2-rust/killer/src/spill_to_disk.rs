@@ -251,10 +251,7 @@ impl SpillManager {
                     self.access_stats.spills += 1;
                     Ok(())
                 }
-                Err(_) => Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "Failed to insert into memory",
-                )),
+                Err(_) => Err(std::io::Error::other("Failed to insert into memory")),
             }
         } else {
             // Plenty of memory, use it
@@ -266,10 +263,7 @@ impl SpillManager {
                     self.access_stats.spills += 1;
                     Ok(())
                 }
-                Err(_) => Err(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "Failed to insert into memory",
-                )),
+                Err(_) => Err(std::io::Error::other("Failed to insert into memory")),
             }
         }
     }

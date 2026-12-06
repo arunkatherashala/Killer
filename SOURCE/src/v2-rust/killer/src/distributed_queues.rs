@@ -489,7 +489,7 @@ mod tests {
 
         if let Some(_batch) = hierarchy.next_executable_batch() {
             let results = hierarchy.execute_active();
-            assert!(results.len() > 0);
+            assert!(!results.is_empty());
         }
     }
 

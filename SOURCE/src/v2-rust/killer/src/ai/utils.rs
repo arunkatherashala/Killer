@@ -10,17 +10,14 @@ use std::collections::HashMap;
 pub fn parse_model_params(params: &Value) -> HashMap<String, String> {
     let mut result = HashMap::new();
 
-    match params {
-        Value::Dict(map) => {
-            for (key, val) in map.iter() {
-                if let Value::Str(s) = val {
-                    result.insert(key.clone(), s.to_string());
-                } else {
-                    result.insert(key.clone(), val.to_string().into());
-                }
+    if let Value::Dict(map) = params {
+        for (key, val) in map.iter() {
+            if let Value::Str(s) = val {
+                result.insert(key.clone(), s.to_string());
+            } else {
+                result.insert(key.clone(), val.to_string());
             }
         }
-        _ => {}
     }
 
     result

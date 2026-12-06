@@ -279,7 +279,7 @@ mod tests {
         }
 
         let range = log.events_in_range(1000000000 + 500, 1000000000 + 1500);
-        assert!(range.len() > 0);
+        assert!(!range.is_empty());
         assert!(range.len() <= 11);
     }
 

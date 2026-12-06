@@ -387,10 +387,8 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
                 '(' => {
                     paren_depth += 1;
                 }
-                ')' => {
-                    if paren_depth > 0 {
-                        paren_depth -= 1;
-                    }
+                ')' if paren_depth > 0 => {
+                    paren_depth -= 1;
                 }
                 _ => {}
             }

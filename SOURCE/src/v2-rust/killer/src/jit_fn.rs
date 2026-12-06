@@ -14,7 +14,7 @@
 //! are copied into flat buffers on entry and copied back after a successful native run.
 
 use crate::bytecode::Instruction;
-use crate::value::{SharedArray, Value};
+use crate::value::Value;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(target_arch = "x86_64")]
@@ -1290,6 +1290,7 @@ fn compile_group(
 mod tests {
     use super::*;
     use crate::compiler::compile_killer_default;
+    use crate::value::SharedArray;
 
     fn nums(v: &[f64]) -> Vec<Value> {
         v.iter().map(|x| Value::Number(*x)).collect()

@@ -340,7 +340,7 @@ impl Monitor {
         if !self.phases.is_empty() {
             report.push_str("⏱️  COMPILATION PHASES:\n");
             let mut total_time = 0.0;
-            for (_, phase) in &self.phases {
+            for phase in self.phases.values() {
                 report.push_str(&format!("   • {}\n", phase));
                 total_time += phase.duration_ms;
             }
@@ -359,7 +359,7 @@ impl Monitor {
             if self.measurements.len() > 10 {
                 report.push_str(&format!("   ... and {} more\n", self.measurements.len() - 10));
             }
-            report.push_str("\n");
+            report.push('\n');
         }
 
         report.push_str("+============================================================+\n");

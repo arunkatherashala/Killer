@@ -118,8 +118,7 @@ fn check_credentials_openssl(cert: &str, key: &str, who: &str) -> Result<(), VmE
 fn last_line(b: &[u8]) -> String {
     String::from_utf8_lossy(b)
         .lines()
-        .filter(|l| !l.trim().is_empty())
-        .last()
+        .rfind(|l| !l.trim().is_empty())
         .unwrap_or("")
         .trim()
         .to_string()

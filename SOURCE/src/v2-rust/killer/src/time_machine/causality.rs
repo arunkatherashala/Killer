@@ -230,10 +230,10 @@ impl CausalityGraph {
         let mut all_nodes = HashSet::new();
 
         // Collect all nodes
-        for (k, _) in &self.backward_edges {
+        for k in self.backward_edges.keys() {
             all_nodes.insert(*k);
         }
-        for (k, _) in &self.forward_edges {
+        for k in self.forward_edges.keys() {
             all_nodes.insert(*k);
         }
 
@@ -242,7 +242,7 @@ impl CausalityGraph {
             in_degree.insert(*node, 0);
         }
 
-        for (_, dependents) in &self.forward_edges {
+        for dependents in self.forward_edges.values() {
             for &dep in dependents {
                 *in_degree.entry(dep).or_insert(0) += 1;
             }

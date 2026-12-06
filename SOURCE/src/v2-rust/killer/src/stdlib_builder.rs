@@ -1770,7 +1770,7 @@ impl StdlibBuilder {
     pub fn generate_killer_module(&self) -> String {
         let mut output = String::from("// AUTO-GENERATED: Killer Standard Library v1.0\n");
         output.push_str(&format!("// Total Functions: {}\n", self.count()));
-        output.push_str("\n");
+        output.push('\n');
 
         for category in &["math", "string", "collections", "io", "time", "type", "concurrency"] {
             output.push_str(&format!("// --- {} LIBRARY ---\n", category.to_uppercase()));

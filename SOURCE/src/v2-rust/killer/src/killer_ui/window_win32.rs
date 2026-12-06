@@ -287,8 +287,8 @@ pub enum WinEvent {
 }
 
 thread_local! {
-    static PENDING_EVENTS: std::cell::RefCell<Vec<WinEvent>> = std::cell::RefCell::new(Vec::new());
-    static WIN_SIZE: std::cell::RefCell<(u32, u32)> = std::cell::RefCell::new((800, 600));
+    static PENDING_EVENTS: std::cell::RefCell<Vec<WinEvent>> = const { std::cell::RefCell::new(Vec::new()) };
+    static WIN_SIZE: std::cell::RefCell<(u32, u32)> = const { std::cell::RefCell::new((800, 600)) };
 }
 
 fn push_event(e: WinEvent) {

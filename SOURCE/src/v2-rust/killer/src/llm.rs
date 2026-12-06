@@ -858,9 +858,8 @@ pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
     let pos = json.find(&needle)?;
     let rest = json[pos + needle.len()..].trim_start();
 
-    if rest.starts_with('"') {
+    if let Some(inner) = rest.strip_prefix('"') {
         // String value — handle escaped quotes in the value
-        let inner = &rest[1..];
         let mut result = String::new();
         let mut chars = inner.chars().peekable();
         loop {
@@ -1490,7 +1489,7 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
             };
 
             // tds[0]=company, tds[1]=inc_date, tds[2]=industry, tds[3]=status_text, tds[4]=appt_date, tds[5]=as_on, tds[6]=designation
-            if tds.len() >= 1 && !tds[0].is_empty() {
+            if !tds.is_empty() && !tds[0].is_empty() {
                 let company = tds[0].clone();
                 let inc_date = tds.get(1).cloned().unwrap_or_default();
                 let industry = tds.get(2).cloned().unwrap_or_default();
@@ -2859,7 +2858,7 @@ fn parse_number_literal(s: &str, pos: &mut usize) -> Result<f64, String> {
             *pos += 1;
         }
         let exp_start = *pos;
-        while *pos < s.len() && matches!(s.as_bytes()[*pos], b'0'..=b'9') {
+        while *pos < s.len() && s.as_bytes()[*pos].is_ascii_digit() {
             *pos += 1;
         }
         if *pos == exp_start {
@@ -3341,15 +3340,13 @@ pub fn native_think(question: &str) -> String {
             fn num_before(s: &str, pos: usize) -> Option<f64> {
                 s[..pos]
                     .split(|c: char| !c.is_ascii_digit() && c != '.')
-                    .filter(|w| !w.is_empty())
-                    .last()
+                    .rfind(|w| !w.is_empty())
                     .and_then(|w| w.parse().ok())
             }
             fn num_after(s: &str, pos: usize) -> Option<f64> {
                 s[pos..]
                     .split(|c: char| !c.is_ascii_digit() && c != '.')
-                    .filter(|w| !w.is_empty())
-                    .next()
+                    .find(|w| !w.is_empty())
                     .and_then(|w| w.parse().ok())
             }
             let dist_opt = nm.find("km at").and_then(|ki| num_before(&nm, ki));
@@ -3357,8 +3354,7 @@ pub fn native_think(question: &str) -> String {
                 let after = &nm[ki + 5..]; // past "km at"
                 after
                     .split(|c: char| !c.is_ascii_digit() && c != '.')
-                    .filter(|w| !w.is_empty())
-                    .next()
+                    .find(|w| !w.is_empty())
                     .and_then(|w| w.parse::<f64>().ok())
             });
             if let (Some(dist), Some(spd)) = (dist_opt, spd_opt) {
@@ -3418,8 +3414,7 @@ pub fn native_think(question: &str) -> String {
         if let Some(bp) = by_marker {
             let w_opt: Option<f64> = lq[..bp]
                 .split(|c: char| !c.is_ascii_digit() && c != '.')
-                .filter(|w| !w.is_empty())
-                .last()
+                .rfind(|w| !w.is_empty())
                 .and_then(|w| w.parse().ok());
             // skip past "m by " pattern, then find first number
             let skip = ["m by ", "metres by ", "meters by ", "metre by ", "meter by "]
@@ -3429,8 +3424,7 @@ pub fn native_think(question: &str) -> String {
                 .unwrap_or(5);
             let h_opt: Option<f64> = lq[bp + skip..]
                 .split(|c: char| !c.is_ascii_digit() && c != '.')
-                .filter(|w| !w.is_empty())
-                .next()
+                .find(|w| !w.is_empty())
                 .and_then(|w| w.parse().ok());
             let cost_opt: Option<f64> = ["per sqm", "per m2", "per sq m", "per square m", "/sqm", "/m2"]
                 .iter()
@@ -3438,8 +3432,7 @@ pub fn native_think(question: &str) -> String {
                     lq.find(mk).and_then(|p| {
                         lq[..p]
                             .split(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
-                            .filter(|w| !w.is_empty())
-                            .last()
+                            .rfind(|w| !w.is_empty())
                             .and_then(|w| w.replace(',', "").parse().ok())
                     })
                 });
@@ -5914,8 +5907,7 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
             // extract last number before ^ and first number after ^
             fn last_num(s: &str) -> Option<f64> {
                 s.split(|c: char| !c.is_ascii_digit() && c != '.')
-                    .filter(|w| !w.is_empty() && w.contains(|d: char| d.is_ascii_digit()))
-                    .last()
+                    .rfind(|w| !w.is_empty() && w.contains(|d: char| d.is_ascii_digit()))
                     .and_then(|w| w.parse().ok())
             }
             fn first_num(s: &str) -> Option<f64> {
@@ -6102,10 +6094,9 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
                 .next()
                 .and_then(|w| w.parse().ok())
         } else if lq.starts_with('√') {
-            lq[1..].trim().split_whitespace().next().and_then(|w| w.parse().ok())
+            lq[1..].split_whitespace().next().and_then(|w| w.parse().ok())
         } else if lq.starts_with("√") {
             lq.trim_start_matches('√')
-                .trim()
                 .split_whitespace()
                 .next()
                 .and_then(|w| w.parse().ok())

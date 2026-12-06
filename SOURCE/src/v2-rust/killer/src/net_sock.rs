@@ -1157,7 +1157,7 @@ fn ws_read(stream: &mut Conn, buf: &mut Vec<u8>, client: bool, closed: &mut bool
             }
         };
         match opcode {
-            0 | 1 | 2 => {
+            0..=2 => {
                 if opcode == 0 && !started {
                     *closed = true;
                     let _ = stream.write_all(&frame(8, &1002u16.to_be_bytes(), client));
@@ -1401,7 +1401,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         let t = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
+            let (s, _) = l.accept().unwrap();
             let mut buf = Vec::new();
             let mut closed = false;
             let mut s = Conn::Tcp(s);

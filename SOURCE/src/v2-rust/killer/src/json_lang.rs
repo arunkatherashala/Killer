@@ -6,7 +6,6 @@
 
 use crate::error::VmError;
 use crate::value::{SharedDict, Value};
-use std::collections::HashMap;
 
 const MAX_DEPTH: usize = 512;
 const MAX_OUTPUT_BYTES: usize = 1 << 26;
@@ -307,7 +306,7 @@ fn escape_into(out: &mut String, s: &str) {
 fn newline(out: &mut String, indent: usize, level: usize) {
     if indent > 0 {
         out.push('\n');
-        out.extend(std::iter::repeat(' ').take(indent * level));
+        out.extend(std::iter::repeat_n(' ', indent * level));
     }
 }
 

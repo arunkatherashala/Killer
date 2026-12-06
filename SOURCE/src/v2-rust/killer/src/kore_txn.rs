@@ -297,16 +297,8 @@ pub fn diff_versions(kore_path: &str, v1: u64, v2: u64) -> Result<(usize, usize,
     let ver1 = log.get_version(v1).ok_or(format!("Version {} not found", v1))?;
     let ver2 = log.get_version(v2).ok_or(format!("Version {} not found", v2))?;
     // Simple diff: row count comparison
-    let added = if ver2.nrows > ver1.nrows {
-        ver2.nrows - ver1.nrows
-    } else {
-        0
-    };
-    let removed = if ver1.nrows > ver2.nrows {
-        ver1.nrows - ver2.nrows
-    } else {
-        0
-    };
+    let added = ver2.nrows.saturating_sub(ver1.nrows);
+    let removed = ver1.nrows.saturating_sub(ver2.nrows);
     Ok((added, removed, 0))
 }
 

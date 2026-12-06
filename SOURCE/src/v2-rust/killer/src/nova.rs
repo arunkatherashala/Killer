@@ -974,7 +974,7 @@ pub fn nova_write(args: &[Value]) -> Result<Value, VmError> {
     let mut payload_raw: Vec<u8> = Vec::new();
 
     for ci in 0..ncols {
-        let raw: Vec<&str> = columns[ci].iter().copied().collect();
+        let raw: Vec<&str> = columns[ci].to_vec();
         let col_type = detect_type(&raw);
         let type_byte = match col_type {
             ColType::Int => T_INT,
@@ -1083,7 +1083,7 @@ pub fn nova_info(args: &[Value]) -> Result<Value, VmError> {
     }
 
     let first5 = col_info.iter().take(5).cloned().collect::<Vec<_>>().join("  ");
-    let ratio_schema = if schema.len() > 0 {
+    let ratio_schema = if !schema.is_empty() {
         h.schema_len * 100 / schema.len()
     } else {
         0
@@ -1628,7 +1628,7 @@ pub fn nova_read_all(args: &[Value]) -> Result<Value, VmError> {
     let (_h, col_names, cols) = decode_all_columns(&data)?;
 
     let mut map = std::collections::HashMap::new();
-    for (name, col) in col_names.into_iter().zip(cols.into_iter()) {
+    for (name, col) in col_names.into_iter().zip(cols) {
         map.insert(name, Value::from(col));
     }
     Ok(Value::Dict(crate::value::SharedDict::new(map)))
@@ -3356,8 +3356,7 @@ fn extract_json_str_value(json: &str, key: &str) -> String {
         return String::new();
     };
     let after = json[kp + pattern.len()..].trim_start();
-    if after.starts_with('"') {
-        let inner = &after[1..];
+    if let Some(inner) = after.strip_prefix('"') {
         let end = inner.find('"').unwrap_or(inner.len());
         inner[..end].to_string()
     } else {
@@ -3732,7 +3731,7 @@ fn write_kore_from_values(
 // ==============================================================================
 
 pub fn nova_file_read(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -3746,7 +3745,7 @@ pub fn nova_file_read(args: &[Value]) -> Result<Value, VmError> {
 }
 
 pub fn nova_file_write(args: &[Value]) -> Result<Value, VmError> {
-    let (path, data) = match (args.get(0), args.get(1)) {
+    let (path, data) = match (args.first(), args.get(1)) {
         (Some(Value::Str(p)), Some(Value::Str(d))) => (p.clone(), d.clone()),
         _ => {
             return Err(VmError::runtime_error(
@@ -3761,7 +3760,7 @@ pub fn nova_file_write(args: &[Value]) -> Result<Value, VmError> {
 
 pub fn nova_file_append(args: &[Value]) -> Result<Value, VmError> {
     use std::io::Write;
-    let (path, data) = match (args.get(0), args.get(1)) {
+    let (path, data) = match (args.first(), args.get(1)) {
         (Some(Value::Str(p)), Some(Value::Str(d))) => (p.clone(), d.clone()),
         _ => {
             return Err(VmError::runtime_error(
@@ -3780,7 +3779,7 @@ pub fn nova_file_append(args: &[Value]) -> Result<Value, VmError> {
 }
 
 pub fn nova_file_exists(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -3792,7 +3791,7 @@ pub fn nova_file_exists(args: &[Value]) -> Result<Value, VmError> {
 }
 
 pub fn nova_file_delete(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -3806,7 +3805,7 @@ pub fn nova_file_delete(args: &[Value]) -> Result<Value, VmError> {
 }
 
 pub fn nova_file_size(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -3820,7 +3819,7 @@ pub fn nova_file_size(args: &[Value]) -> Result<Value, VmError> {
 }
 
 pub fn nova_dir_list(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -3840,7 +3839,7 @@ pub fn nova_dir_list(args: &[Value]) -> Result<Value, VmError> {
 }
 
 pub fn nova_dir_exists(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -3852,7 +3851,7 @@ pub fn nova_dir_exists(args: &[Value]) -> Result<Value, VmError> {
 }
 
 pub fn nova_dir_create(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -4584,7 +4583,7 @@ pub fn nova_fill(args: &[Value]) -> Result<Value, VmError> {
 // Usage: nova_read_lines(path)
 // ==============================================================================
 pub fn nova_read_lines(args: &[Value]) -> Result<Value, VmError> {
-    let path = match args.get(0) {
+    let path = match args.first() {
         Some(Value::Str(s)) => s.clone(),
         _ => {
             return Err(VmError::runtime_error(
@@ -4644,11 +4643,11 @@ pub fn nova_multi_filter(args: &[Value]) -> Result<Value, VmError> {
             let val = match &c[2] {
                 Value::Str(s) => s.to_string(),
                 Value::Number(n) => {
-                    (if n.fract() == 0.0 {
+                    if n.fract() == 0.0 {
                         format!("{}", *n as i64)
                     } else {
                         format!("{}", n)
-                    })
+                    }
                 }
                 Value::Bool(b) => b.to_string(),
                 _ => "null".to_string(),
@@ -4944,7 +4943,7 @@ pub fn nova_show(args: &[Value]) -> Result<Value, VmError> {
         .map(|(name, &w)| format!(" {:<width$} ", trunc(name, w), width = w))
         .collect::<Vec<_>>()
         .join("|");
-    println!("{}{}{}", "|", hdr, "|");
+    println!("|{}|", hdr);
     println!("{}", border);
 
     // -- data rows -------------------------------------------------------------
@@ -4958,7 +4957,7 @@ pub fn nova_show(args: &[Value]) -> Result<Value, VmError> {
             })
             .collect::<Vec<_>>()
             .join("|");
-        println!("{}{}{}", "|", row, "|");
+        println!("|{}|", row);
     }
     println!("{}", border);
 

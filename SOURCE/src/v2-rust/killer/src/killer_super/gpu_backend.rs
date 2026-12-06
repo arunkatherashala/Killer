@@ -70,7 +70,7 @@ impl GpuDevice {
                 supports_opencl: false,
                 supports_hip: false,
             })
-        } else if let Ok(_) = std::env::var("HIP_PATH") {
+        } else if std::env::var("HIP_PATH").is_ok() {
             Some(GpuDevice {
                 device_type: GpuDeviceType::AmdGpu,
                 name: "AMD GPU".to_string(),

@@ -1731,11 +1731,9 @@ fn unwind_children(mut stack: Vec<Value>) {
                     }
                 }
             }
-            Value::Object(o) => {
-                if Rc::strong_count(&o.0) == 1 {
-                    if let Ok(mut b) = o.0.try_borrow_mut() {
-                        stack.extend(b.fields.drain().map(|(_, v)| v));
-                    }
+            Value::Object(o) if Rc::strong_count(&o.0) == 1 => {
+                if let Ok(mut b) = o.0.try_borrow_mut() {
+                    stack.extend(b.fields.drain().map(|(_, v)| v));
                 }
             }
             _ => {}

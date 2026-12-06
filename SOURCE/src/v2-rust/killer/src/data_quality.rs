@@ -486,7 +486,7 @@ impl DataQuality {
                     self.completeness = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    let missing: Vec<&String> = required_keys.iter().filter(|k| !dict.contains_key(*k)).collect();
+                    let missing: Vec<&String> = required_keys.iter().filter(|k| !dict.contains_key(k)).collect();
                     self.errors.push(format!("Missing required keys: {:?}", missing));
                 }
             }
@@ -566,7 +566,7 @@ impl DataQuality {
                     self.completeness = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    let missing: Vec<&String> = required_fields.iter().filter(|f| !obj.has_field(*f)).collect();
+                    let missing: Vec<&String> = required_fields.iter().filter(|f| !obj.has_field(f)).collect();
                     self.errors
                         .push(format!("Missing required object fields: {:?}", missing));
                 }

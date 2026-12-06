@@ -345,7 +345,7 @@ mod tests {
             end: Vec3::new(0.0, 5.0, 0.0),
         };
         let geo = extrude_along_curve(&curve, 0.5, 8, 6);
-        assert!(geo.vertices.len() > 0);
-        assert!(geo.indices.len() > 0);
+        assert!(!geo.vertices.is_empty());
+        assert!(!geo.indices.is_empty());
     }
 }

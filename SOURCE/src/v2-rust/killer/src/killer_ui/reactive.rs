@@ -18,20 +18,15 @@ pub type EffectId = u64;
 // ── Stored value (UI-layer, independent of VM Value) ─────────────────────────
 
 /// Lightweight value type for the reactive layer (maps 1:1 to VM `Value` in builtins).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum RxValue {
+    #[default]
     Null,
     Bool(bool),
     Number(f64),
     Str(String),
     Array(Vec<RxValue>),
     Dict(HashMap<String, RxValue>),
-}
-
-impl Default for RxValue {
-    fn default() -> Self {
-        RxValue::Null
-    }
 }
 
 impl std::fmt::Display for RxValue {
@@ -448,7 +443,7 @@ impl ReactiveStore {
         // Remove from computed deps
         self.computed.retain(|c| c.signal_id != id);
         // Remove from other signals' dependent lists
-        for (_, s) in &mut self.signals {
+        for s in self.signals.values_mut() {
             s.dependents.remove(&id);
         }
         Ok(slot.value)

@@ -298,8 +298,8 @@ mod tests {
     fn test_round_trip() {
         assert_eq!(NanBox::from_f64(42.0).as_f64(), 42.0);
         assert_eq!(NanBox::from_f64(0.0).as_f64(), 0.0);
-        assert_eq!(NanBox::from_bool(true).as_bool(), true);
-        assert_eq!(NanBox::from_bool(false).as_bool(), false);
+        assert!(NanBox::from_bool(true).as_bool());
+        assert!(!NanBox::from_bool(false).as_bool());
         assert!(NanBox::null().is_null());
         assert_eq!(NanBox::from_trit(1).as_trit(), 1);
         assert_eq!(NanBox::from_trit(-1).as_trit(), -1);
@@ -323,7 +323,7 @@ mod tests {
         let a = NanBox::from_f64(3.0);
         let b = NanBox::from_f64(4.0);
         assert_eq!(a.try_add(b).unwrap().as_f64(), 7.0);
-        assert_eq!(a.try_lt(b).unwrap().as_bool(), true);
+        assert!(a.try_lt(b).unwrap().as_bool());
     }
 
     #[test]

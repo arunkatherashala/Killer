@@ -674,10 +674,10 @@ test \"throws\" {\n  assert_throws(thrower, \"boom\")\n}\nfn test_plain() {\n  a
         assert_eq!(tests.len(), 4);
         let results = run_source(src, &tests).unwrap();
         let by: std::collections::HashMap<_, _> = results.iter().map(|r| (r.0.clone(), r.1)).collect();
-        assert_eq!(by["passes"], true);
-        assert_eq!(by["fails"], false);
-        assert_eq!(by["throws"], true);
-        assert_eq!(by["test_plain"], true);
+        assert!(by["passes"]);
+        assert!(!by["fails"]);
+        assert!(by["throws"]);
+        assert!(by["test_plain"]);
         assert!(results
             .iter()
             .find(|r| r.0 == "fails")

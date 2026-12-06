@@ -165,11 +165,7 @@ impl EventCompressor {
 
     /// Get compression statistics
     pub fn stats(&self) -> CompressionStats {
-        let saved = if self.uncompressed_bytes >= self.compressed_bytes {
-            self.uncompressed_bytes - self.compressed_bytes
-        } else {
-            0
-        };
+        let saved = self.uncompressed_bytes.saturating_sub(self.compressed_bytes);
         CompressionStats {
             uncompressed_bytes: self.uncompressed_bytes,
             compressed_bytes: self.compressed_bytes,

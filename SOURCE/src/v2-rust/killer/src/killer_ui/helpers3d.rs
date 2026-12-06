@@ -45,17 +45,17 @@ impl AxesHelper {
         let o = &self.origin;
         vec![
             LineSegment {
-                start: o.clone(),
+                start: *o,
                 end: Vec3::new(o.x + self.size, o.y, o.z),
                 color: Color3::new(1.0, 0.0, 0.0),
             },
             LineSegment {
-                start: o.clone(),
+                start: *o,
                 end: Vec3::new(o.x, o.y + self.size, o.z),
                 color: Color3::new(0.0, 1.0, 0.0),
             },
             LineSegment {
-                start: o.clone(),
+                start: *o,
                 end: Vec3::new(o.x, o.y, o.z + self.size),
                 color: Color3::new(0.0, 0.0, 1.0),
             },
@@ -93,16 +93,12 @@ impl GridHelper {
         for i in 0..=self.divisions {
             let t = -half + i as f64 * step;
             let is_center = t.abs() < step * 0.01;
-            let color = if is_center {
-                self.color_center.clone()
-            } else {
-                self.color_grid.clone()
-            };
+            let color = if is_center { self.color_center } else { self.color_grid };
             // line along X
             out.push(LineSegment {
                 start: Vec3::new(-half, 0.0, t),
                 end: Vec3::new(half, 0.0, t),
-                color: color.clone(),
+                color: color,
             });
             // line along Z
             out.push(LineSegment {
@@ -178,66 +174,66 @@ impl BoundingBoxHelper {
         vec![
             // bottom face
             LineSegment {
-                start: c000.clone(),
-                end: c100.clone(),
-                color: c.clone(),
+                start: c000,
+                end: c100,
+                color: *c,
             },
             LineSegment {
-                start: c100.clone(),
-                end: c101.clone(),
-                color: c.clone(),
+                start: c100,
+                end: c101,
+                color: *c,
             },
             LineSegment {
-                start: c101.clone(),
-                end: c001.clone(),
-                color: c.clone(),
+                start: c101,
+                end: c001,
+                color: *c,
             },
             LineSegment {
-                start: c001.clone(),
-                end: c000.clone(),
-                color: c.clone(),
+                start: c001,
+                end: c000,
+                color: *c,
             },
             // top face
             LineSegment {
-                start: c010.clone(),
-                end: c110.clone(),
-                color: c.clone(),
+                start: c010,
+                end: c110,
+                color: *c,
             },
             LineSegment {
-                start: c110.clone(),
-                end: c111.clone(),
-                color: c.clone(),
+                start: c110,
+                end: c111,
+                color: *c,
             },
             LineSegment {
-                start: c111.clone(),
-                end: c011.clone(),
-                color: c.clone(),
+                start: c111,
+                end: c011,
+                color: *c,
             },
             LineSegment {
-                start: c011.clone(),
-                end: c010.clone(),
-                color: c.clone(),
+                start: c011,
+                end: c010,
+                color: *c,
             },
             // vertical edges
             LineSegment {
                 start: c000,
                 end: c010,
-                color: c.clone(),
+                color: *c,
             },
             LineSegment {
                 start: c100,
                 end: c110,
-                color: c.clone(),
+                color: *c,
             },
             LineSegment {
                 start: c101,
                 end: c111,
-                color: c.clone(),
+                color: *c,
             },
             LineSegment {
                 start: c001,
                 end: c011,
-                color: c.clone(),
+                color: *c,
             },
         ]
     }
@@ -303,37 +299,37 @@ impl ArrowHelper {
         vec![
             // shaft
             LineSegment {
-                start: self.origin.clone(),
-                end: tip.clone(),
-                color: self.color.clone(),
+                start: self.origin,
+                end: tip,
+                color: self.color,
             },
             // arrowhead
             LineSegment {
-                start: tip.clone(),
+                start: tip,
                 end: Vec3::new(
                     head_base.x + side1.x * hw,
                     head_base.y + side1.y * hw,
                     head_base.z + side1.z * hw,
                 ),
-                color: self.color.clone(),
+                color: self.color,
             },
             LineSegment {
-                start: tip.clone(),
+                start: tip,
                 end: Vec3::new(
                     head_base.x - side1.x * hw,
                     head_base.y - side1.y * hw,
                     head_base.z - side1.z * hw,
                 ),
-                color: self.color.clone(),
+                color: self.color,
             },
             LineSegment {
-                start: tip.clone(),
+                start: tip,
                 end: Vec3::new(
                     head_base.x + side2.x * hw,
                     head_base.y + side2.y * hw,
                     head_base.z + side2.z * hw,
                 ),
-                color: self.color.clone(),
+                color: self.color,
             },
             LineSegment {
                 start: tip,
@@ -342,7 +338,7 @@ impl ArrowHelper {
                     head_base.y - side2.y * hw,
                     head_base.z - side2.z * hw,
                 ),
-                color: self.color.clone(),
+                color: self.color,
             },
         ]
     }
@@ -391,9 +387,9 @@ impl SkeletonHelper {
             .iter()
             .filter_map(|b| {
                 b.parent.map(|pi| LineSegment {
-                    start: self.bones[pi].position.clone(),
-                    end: b.position.clone(),
-                    color: self.color.clone(),
+                    start: self.bones[pi].position,
+                    end: b.position,
+                    color: self.color,
                 })
             })
             .collect()

@@ -324,7 +324,7 @@ impl Package {
 
     /// Get package identifier
     pub fn id(&self) -> String {
-        format!("{}@{}", self.name, self.version.to_string())
+        format!("{}@{}", self.name, self.version)
     }
 
     /// Increment download count
@@ -355,11 +355,7 @@ impl PackageRegistry {
         // Check duplicate version
         if let Some(versions) = self.packages.get(&name) {
             if versions.iter().any(|p| p.version == package.version) {
-                return Err(format!(
-                    "Package {}@{} already exists",
-                    name,
-                    package.version.to_string()
-                ));
+                return Err(format!("Package {}@{} already exists", name, package.version));
             }
         }
 
@@ -488,9 +484,7 @@ impl DependencyResolver {
             if !dep.satisfies(existing_version) {
                 let msg = format!(
                     "Conflict: {} requires {}, but {} is already resolved",
-                    dep.name,
-                    dep.version_constraint,
-                    existing_version.to_string()
+                    dep.name, dep.version_constraint, existing_version
                 );
                 self.conflicts.push(msg.clone());
                 return Err(msg);

@@ -606,7 +606,7 @@ impl Pipe {
     }
 
     pub fn filter<F: Fn(&StreamValue) -> bool>(mut self, f: F) -> Self {
-        self.values = self.values.into_iter().filter(|v| f(v)).collect();
+        self.values.retain(|v| f(v));
         self
     }
 
