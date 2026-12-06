@@ -4598,11 +4598,8 @@ impl BuiltinFunctions {
 
     fn ai_cache_clear(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
-        if !args.is_empty() {
-            return Err(VmError::runtime_error("ai_cache_clear expects 0 arguments".to_string()));
-        }
-        // Each call gets its own runtime; clearing is implicit
-        Ok(Value::Null)
+        // AIRuntime caches live per call; this clears the AI disk cache (src/ai_cache.rs)
+        crate::ai_cache::builtin_clear(args)
     }
 
     // --- Native GGUF Inference -----------------------------------------------
@@ -4950,6 +4947,9 @@ impl BuiltinFunctions {
     ///   prompt:   user message string
     fn llm_complete(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
+        if let Some(r) = crate::ai_complete::llm_complete_opts(args) {
+            return r;
+        }
         if args.len() != 4 {
             return Err(VmError::runtime_error(
                 "llm_complete expects 4 arguments: llm_complete(provider, model, api_key, prompt)".to_string(),
@@ -5014,9 +5014,31 @@ impl BuiltinFunctions {
             json_mode: false,
         };
         let messages = vec![crate::llm::LlmMessage::user(&prompt)];
-        crate::llm::complete(&config, &messages)
-            .map(|r| Value::Str(r.content.into()))
-            .map_err(VmError::runtime_error)
+        // the legacy form has no options dict: it is disk-cached only under KILLER_AI_CACHE=all
+        let key = crate::ai_cache::complete_enabled(None).then(|| {
+            crate::ai_cache::KeyBuilder::new(
+                crate::ai_cache::Kind::Complete,
+                &format!("{:?}", config.provider),
+                &crate::ai_cache::legacy_endpoint(&config.provider),
+                &config.model,
+            )
+            .field("prompt", prompt.as_bytes())
+            .field("temperature", config.temperature.to_string().as_bytes())
+            .field("max_tokens", config.max_tokens.to_string().as_bytes())
+            .finish()
+        });
+        if let Some(text) = key
+            .as_ref()
+            .and_then(crate::ai_cache::get)
+            .and_then(|p| String::from_utf8(p).ok())
+        {
+            return Ok(Value::Str(text.into()));
+        }
+        let r = crate::llm::complete(&config, &messages).map_err(VmError::runtime_error)?;
+        if let Some(k) = &key {
+            crate::ai_cache::put(k, r.content.as_bytes());
+        }
+        Ok(Value::Str(r.content.into()))
     }
 
     /// llm_embed(provider, model, api_key, text) -> Array of Numbers
@@ -5080,13 +5102,33 @@ impl BuiltinFunctions {
             timeout_s: 30,
             json_mode: false,
         };
-        crate::llm::embed(&config, &text)
-            .map(|vec| {
-                Value::Array(crate::value::SharedArray::new(
-                    vec.into_iter().map(Value::Number).collect(),
-                ))
-            })
-            .map_err(VmError::runtime_error)
+        let key = crate::ai_cache::embed_enabled(None).then(|| {
+            crate::ai_cache::KeyBuilder::new(
+                crate::ai_cache::Kind::Embed,
+                &format!("{:?}", config.provider),
+                &crate::ai_cache::legacy_endpoint(&config.provider),
+                &config.model,
+            )
+            .field("input", text.as_bytes())
+            .finish()
+        });
+        let cached = key
+            .as_ref()
+            .and_then(crate::ai_cache::get)
+            .and_then(|p| crate::ai_cache::bytes_to_f64s(&p));
+        let vec = match cached {
+            Some(v) => v,
+            None => {
+                let v = crate::llm::embed(&config, &text).map_err(VmError::runtime_error)?;
+                if let Some(k) = &key {
+                    crate::ai_cache::put(k, &crate::ai_cache::f64s_to_bytes(&v));
+                }
+                v
+            }
+        };
+        Ok(Value::Array(crate::value::SharedArray::new(
+            vec.into_iter().map(Value::Number).collect(),
+        )))
     }
 
     /// llm_info(model_path) -> String

@@ -164,6 +164,8 @@ NEWDESC = {
     "chunk_text": "chunk_text(text, size, overlap): sliding character windows that avoid cutting words", "chunk_by_sentence": "chunk_by_sentence(text, max_chars): pack whole sentences",
     "count_tokens": "approximate token count (no model tokenizer; roughly 10-20 percent off GPT-style counts)", "build_rag_prompt": "build_rag_prompt(question, chunks): grounded prompt text",
     "mock_embed": "mock_embed(text, dim): deterministic offline embedding for tests and demos", "llm_embed_batch": "embed many texts through a provider (OpenAI, Ollama, any compatible server)",
+    "ai_cache_stats": "AI disk cache counters: entries, bytes, hits, misses, writes, dir, mode", "ai_cache_prune": "apply the AI cache size and age limits now; returns entries removed",
+    "ai_cache_clear": "delete every AI disk cache entry; returns how many", "llm_complete": "llm_complete(opts, prompt) or (provider, model, key, prompt): one chat completion; cache: true caches it",
     "log_debug": "log at debug level (message[, fields])", "log_info": "log at info level", "log_warn": "log at warn level", "log_error": "log at error level",
     "log_set_level": "set the minimum log level at run time", "load_env": "load a .env file into the environment without overriding existing variables; returns the names set",
     "pg_connect": "connect to PostgreSQL (postgres:// URL or dict; SCRAM-SHA-256; plaintext, no TLS)", "pg_query": "run SQL on PostgreSQL; $1.. params bound as text; returns columns, rows, command, row_count",
@@ -298,7 +300,7 @@ def main():
             names.append(n)
     # names owned by the net/AI modules (src/net_ai.rs `is_builtin`)
     extra = ["http_request"]
-    for mod in ("http_serve", "http_metrics", "vec_builtins", "rag_builtins", "embed_builtins", "log_builtins"):
+    for mod in ("http_serve", "http_metrics", "vec_builtins", "rag_builtins", "embed_builtins", "ai_cache", "log_builtins"):
         text = open(os.path.join(CRATE, "src", mod + ".rs"), encoding="utf-8").read()
         m = re.search(r"pub const NAMES: &\[&str\] = &\[(.*?)\];", text, re.S)
         extra += re.findall(r'"([A-Za-z_0-9]+)"', m.group(1))

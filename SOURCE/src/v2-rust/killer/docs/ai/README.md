@@ -2,6 +2,10 @@
 
 **Killer AI** brings intelligent code generation, pattern matching, and agent orchestration to the Killer language.
 
+> The language-level LLM and embedding builtins (`llm_embed`, `llm_embed_batch`, `llm_complete`, `llm_stream`) and
+> their disk cache (`KILLER_AI_CACHE`, `KILLER_CACHE_DIR`, what is stored, `ai_cache_stats()`) are documented in
+> [../LANGUAGE.md](../LANGUAGE.md) ("One-shot completions and the AI cache") and [../OPERATIONS.md](../OPERATIONS.md).
+
 ## Overview
 
 The Killer AI Framework consists of **two complementary subsystems**:

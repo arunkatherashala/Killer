@@ -2099,7 +2099,7 @@ Offline building blocks for retrieval-augmented generation, with no model requir
 - `mock_embed(text, dim)` is a deterministic offline embedding for tests and demos. `llm_embed_batch`
   and `llm_embed(opts, text)` call a real provider (`provider`, `model`, `base_url` for any
   OpenAI-compatible server, `key_env` naming the environment variable that holds the key); they use the
-  hardened client above.
+  hardened client above, and their results are cached on disk (see "One-shot completions and the AI cache").
 
 ```killer
 store = vec_new(3)
@@ -2513,6 +2513,52 @@ fn ready() {
   return mutex_get(db_ok) == 1
 }
 serve(8080, handler, {"host": "0.0.0.0", "health": true, "health_check": ready, "metrics": true})
+```
+
+## One-shot completions and the AI cache
+
+`llm_complete(opts, prompt)` sends one non-streaming chat request and returns the reply text. It takes
+the same options as `llm_stream` (below) plus `retries` and `cache`; `prompt` is a string or an array of
+`{role, content}` dicts. The older positional form `llm_complete(provider, model, api_key, prompt)`
+still works.
+
+Repeated AI work is not paid for twice: results are kept in a content-addressed disk cache.
+
+- **Embeddings are cached by default.** `llm_embed(opts, text)`, `llm_embed_batch(opts, texts)` and the
+  positional `llm_embed(provider, model, key, text)` look every text up on its own and send only the
+  misses (each distinct text once, still in `batch_size` groups). Re-running a RAG pipeline therefore
+  re-embeds only the chunks that changed. Cached vectors are bit-identical to the provider's answer.
+- **Completions are cached only on request**, because with `temperature > 0` the same prompt can
+  legitimately give a different answer: pass `cache: true`, or set `KILLER_AI_CACHE=all` for every
+  completion (then `cache: false` opts a call out). The key covers the exact request body, so any change
+  to a message, the system prompt, `temperature`, `max_tokens` or the model is a miss.
+- **Not cached:** streaming (`llm_stream`, `llm_stream_cb`) in this version, `provider: "mock"`, the
+  local GGUF builtins (`llm_chat`, `llm_ask`, ...), and errors or partial responses (never written).
+- **Off switches:** `KILLER_AI_CACHE=0` disables the cache entirely; `cache: false` skips it for one call.
+- **Key:** SHA-256 over the cache format version, kind (embed/complete), provider, endpoint URL (scheme
+  and host lower-cased, trailing `/` dropped), model and the full input. Different models or base URLs
+  never share an entry. The API key is not part of the key, so rotating a key keeps the cache.
+- **Privacy:** the API key is never written to disk. Cached **replies and embedding vectors are stored
+  in plain form**, and replies often repeat what the prompt said; inputs are stored only as their
+  SHA-256 (enough to tell whether a known text was sent). Treat the cache directory like the data you
+  send to the provider; `ai_cache_clear()` or deleting the directory removes it. On Unix it is created
+  mode 0700.
+- **Where and how big:** `KILLER_CACHE_DIR` (default `~/.killer/cache/ai/`, entries fanned out as
+  `ab/cd/<hash>.kac`), at most `KILLER_CACHE_MAX_MB` (default 500) and `KILLER_CACHE_MAX_AGE_DAYS`
+  (default 7). A process prunes on its first write (skipped if another process pruned in the last hour)
+  and whenever a write pushes the cache over its budget: expired entries first, then the oldest by
+  modification time until it is under 90% of the budget. Writes are atomic (temp file + rename), so
+  concurrent tasks and processes are safe; a corrupt or truncated entry is a miss and is deleted.
+- `ai_cache_stats()` returns `{entries, bytes, hits, misses, writes, dir, mode, max_mb, max_age_days}`
+  (hits, misses and writes count this process); `ai_cache_prune()` applies the limits now and returns
+  the number of entries removed; `ai_cache_clear()` deletes every entry and returns how many.
+
+```killer
+println(llm_complete({"provider": "mock", "reply": "pong", "cache": true}, "ping"))
+s = ai_cache_stats()
+println(s["hits"], s["misses"])
+# expect: pong
+# expect: 0 0
 ```
 
 ## Streaming model output

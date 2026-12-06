@@ -47,6 +47,8 @@ def main():
     args = ap.parse_args()
 
     names = sorted(f[:-7] for f in os.listdir(HERE) if f.endswith(".killer"))
+    # only Killer/Python pairs (ai_cache_rag.killer is driven by mock_embed_server.py instead)
+    names = [n for n in names if os.path.exists(os.path.join(HERE, n + ".py"))]
     if args.filters:
         names = [n for n in names if any(f in n for f in args.filters)]
 
