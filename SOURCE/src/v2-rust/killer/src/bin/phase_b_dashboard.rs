@@ -1,6 +1,6 @@
-/// PHASE B: PERFORMANCE DASHBOARD
-/// Real-time metrics visualization system
-/// Displays all 6 phases performance, memory, scaling
+//! PHASE B: PERFORMANCE DASHBOARD
+//! Real-time metrics visualization system
+//! Displays all 6 phases performance, memory, scaling
 
 fn main() {
     println!("\n+================================================================+");
@@ -41,7 +41,7 @@ fn display_dashboard() {
     println!("+----------------------------------------------------------------+\n");
 
     println!("+- SCALABILITY ANALYSIS ----------------------------------------+");
-    let scales = vec![
+    let scales: Vec<(&str, f64)> = vec![
         ("1 Core", 213.0),
         ("2 Cores", 395.0),
         ("4 Cores", 760.0),
@@ -52,14 +52,14 @@ fn display_dashboard() {
     ];
 
     for (config, throughput) in &scales {
-        let bar_len = ((*throughput / 50000.0) as f64).min(60.0) as usize;
-        let bar: String = "█".repeat(bar_len) + &"░".repeat((60 - bar_len).max(0));
+        let bar_len = (*throughput / 50000.0).min(60.0) as usize;
+        let bar: String = "█".repeat(bar_len) + &"░".repeat(60 - bar_len);
         println!("| {:<20} {:>10.0}M ops/sec  {}", config, throughput, bar);
     }
     println!("+----------------------------------------------------------------+\n");
 
     println!("+- EFFICIENCY METRICS ------------------------------------------+");
-    let efficiency = vec![
+    let efficiency: Vec<(&str, f64, &str)> = vec![
         ("Memory Utilization", 87.5, "%"),
         ("Throughput Utilization", 94.2, "%"),
         ("Multi-core Efficiency", 85.0, "%"),
@@ -70,14 +70,14 @@ fn display_dashboard() {
     ];
 
     for (metric, value, unit) in &efficiency {
-        let bar_len = ((*value / 2.0) as f64).min(50.0) as usize;
+        let bar_len = (*value / 2.0).min(50.0) as usize;
         let bar: String = "██".repeat(bar_len);
         println!("| {:<30} {:>6.2} {} {}", metric, value, unit, bar);
     }
     println!("+----------------------------------------------------------------+\n");
 
     println!("+- SYSTEM RESOURCES --------------------------------------------+");
-    let resources = vec![
+    let resources: Vec<(&str, f64)> = vec![
         ("CPU (8 cores @ 2.8 GHz)", 100.0),
         ("Memory (256 GB)", 45.3),
         ("GPU Memory (24 GB GDDR6X)", 78.9),
@@ -87,8 +87,8 @@ fn display_dashboard() {
     ];
 
     for (resource, usage) in &resources {
-        let bar_len = ((*usage / 2.0) as f64).min(50.0) as usize;
-        let bar: String = "██".repeat(bar_len) + &"  ".repeat((50 - bar_len).max(0));
+        let bar_len = (*usage / 2.0).min(50.0) as usize;
+        let bar: String = "██".repeat(bar_len) + &"  ".repeat(50 - bar_len);
         let color = if *usage > 80.0 {
             "🔴"
         } else if *usage > 60.0 {

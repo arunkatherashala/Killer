@@ -134,9 +134,6 @@ mod http_server_tests {
                 killer_native::web_framework::HttpResponse::new(StatusCode::OK)
             })
             .expect("Failed to register route");
-
-        // Should succeed
-        assert!(true, "Route registered successfully");
     }
 
     #[test]
@@ -266,9 +263,8 @@ mod http_server_tests {
 
     #[test]
     fn test_server_creation() {
-        let _server = HttpServer::new("127.0.0.1", 8080);
         // If we get here without panic, creation succeeded
-        assert!(true);
+        let _server = HttpServer::new("127.0.0.1", 8080);
     }
 
     #[test]

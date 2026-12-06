@@ -203,7 +203,8 @@ fn native_function_jit_matches_python() {
 #[test]
 fn builtins_mod_and_rem_match_python() {
     let cs = cases();
-    let picks: [(&str, fn(&Case) -> &String); 2] = [("mod", |c| &c.modulo), ("rem", |c| &c.rem)];
+    type Pick = (&'static str, fn(&Case) -> &String);
+    let picks: [Pick; 2] = [("mod", |c| &c.modulo), ("rem", |c| &c.rem)];
     for (name, pick) in picks {
         for kinds in [&['I', 'F'][..], &['B'][..]] {
             let sel: Vec<&Case> = cs.iter().filter(|c| kinds.contains(&c.kind)).collect();

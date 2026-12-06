@@ -1,3 +1,5 @@
+// VmError carries rich diagnostics (as in the library); boxing every `Err` would touch most call sites.
+#![allow(clippy::result_large_err)]
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::hash::{Hash, Hasher};

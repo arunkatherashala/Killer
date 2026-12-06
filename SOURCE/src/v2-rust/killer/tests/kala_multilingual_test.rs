@@ -19,7 +19,8 @@ fn assert_has(q: &str, expected: &str) {
     );
 }
 
-// Helper: assert response does NOT contain something
+// Helper: assert response does NOT contain something (no case uses it right now)
+#[allow(dead_code)]
 fn assert_not(q: &str, not_expected: &str) {
     let r = ask(q);
     assert!(

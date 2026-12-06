@@ -1,3 +1,5 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop)]
 use std::time::Instant;
 
 /// PHASE 5: GPU ACCELERATION

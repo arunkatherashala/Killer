@@ -2,7 +2,7 @@
 // Tests the complete end-to-end compilation pipeline
 // NOTE: Disabled - uses outdated APIs from Week 3, not relevant to Week 6+
 
-#[cfg(test_disabled)]
+#[cfg(any())] // disabled: uses the outdated Week 3 APIs
 mod week3_integration_tests {
     use killer_rcore::jit::signature::LoopProfile;
     use killer_rcore::{JITCache, JITLoader, LoopSignature, RustCompiler};
@@ -172,7 +172,7 @@ pub extern "C" fn broken() {
     }
 }
 
-#[cfg(test_disabled)]
+#[cfg(any())] // disabled: uses the outdated Week 3 APIs
 mod pipeline_flow_tests {
     use killer_rcore::jit::signature::LoopProfile;
 

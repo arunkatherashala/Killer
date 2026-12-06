@@ -1,3 +1,5 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop, clippy::same_item_push)]
 // KILLER AI - 10 LEVEL HARDCORE BENCHMARK SUITE
 // Extreme stress testing across all metrics
 // Difficulty: Level 1 (Easy) → Level 10 (Extreme)
@@ -415,7 +417,7 @@ fn test_resource_cleanup(level: usize) -> bool {
 
 fn test_type_safety(_level: usize) -> bool {
     let _x: i32 = 42;
-    let _y: f64 = 3.14;
+    let _y: f64 = 2.5;
     let _s: String = "test".to_string();
     true
 }

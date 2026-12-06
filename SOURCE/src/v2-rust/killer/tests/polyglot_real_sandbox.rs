@@ -21,7 +21,9 @@ fn enabled() -> bool {
         .map(|v| v.trim() == "1")
         .unwrap_or(false)
     {
-        assert!(cfg!(target_os = "linux"), "KILLER_TEST_REAL_SANDBOX=1 is for Linux");
+        if !cfg!(target_os = "linux") {
+            panic!("KILLER_TEST_REAL_SANDBOX=1 is for Linux");
+        }
         true
     } else {
         println!("skipped: KILLER_TEST_REAL_SANDBOX is not 1");

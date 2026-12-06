@@ -1,5 +1,5 @@
 /// Benchmark: How many ghost capsule runs per second can we achieve in-process?
-use killer_native::ghost_vm::{self, Capsule, NullHost, RunStatus, OP_ADD, OP_DUP, OP_HALT, OP_LOAD, OP_MUL, OP_PUSH};
+use killer_native::ghost_vm::{self, Capsule, NullHost, OP_DUP, OP_HALT, OP_LOAD, OP_MUL};
 use std::time::Instant;
 
 fn main() {
@@ -14,12 +14,12 @@ fn main() {
     let _ = ghost_vm::run(&mut c, &mut h, Some(100));
 
     // Benchmark: 1 million capsule runs
-    let n = 1_000_000;
+    let n: i32 = 1_000_000;
     let t0 = Instant::now();
     for i in 0..n {
         let mut cap = Capsule::with_ram_and_fuel(64, 100);
         cap.code = child_code.clone();
-        cap.ram[0..4].copy_from_slice(&(i as i32).to_le_bytes());
+        cap.ram[0..4].copy_from_slice(&i.to_le_bytes());
         let mut host = NullHost;
         let _ = ghost_vm::run(&mut cap, &mut host, Some(100));
     }
@@ -43,7 +43,7 @@ fn main() {
     for i in 0..n {
         reuse.pc = 0;
         reuse.stack.clear();
-        reuse.ram[0..4].copy_from_slice(&(i as i32).to_le_bytes());
+        reuse.ram[0..4].copy_from_slice(&i.to_le_bytes());
         let mut host = NullHost;
         let _ = ghost_vm::run(&mut reuse, &mut host, Some(100));
     }

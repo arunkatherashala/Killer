@@ -1,3 +1,5 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop)]
 use std::time::Instant;
 
 /// PHASE 3: MULTI-CORE PARALLELIZATION

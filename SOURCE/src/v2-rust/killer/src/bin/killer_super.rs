@@ -2,7 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::process::Command;
 use std::time::Instant;
@@ -352,8 +352,7 @@ fn real_main() {
 
     // Ultra-fast path: Check if output file already exists and matches current source
     let start = Instant::now();
-    if output_file.exists() && cache_key.is_some() {
-        let cache_key = cache_key.as_ref().unwrap();
+    if let (true, Some(cache_key)) = (output_file.exists(), cache_key.as_ref()) {
         if let Some(ref c) = cache {
             // Try to load from cache with explicit format checking
             match c.load_from_cache(cache_key, &cli_args.emit_format) {
@@ -608,7 +607,7 @@ fn ensure_host_target(target: &TargetArch) -> Result<(), String> {
     }
 }
 
-fn temp_file_stem(output_file: &PathBuf, extension: &str) -> String {
+fn temp_file_stem(output_file: &Path, extension: &str) -> String {
     let stem = output_file
         .file_stem()
         .and_then(|value| value.to_str())
@@ -2279,7 +2278,6 @@ fn transpile_variable_declaration(stmt: &str) -> String {
         left.replace("[Int]", "Vec<i128>")
     } else {
         left.replace(": Int", ": i128")
-            .replace(": String", ": String")
             .replace(": Bool", ": bool")
             .replace(": Float", ": f64")
     };
@@ -2328,7 +2326,7 @@ fn transpile_assignment(stmt: &str) -> String {
 fn transpile_for_loop(stmt: &str) -> String {
     // for item in iterable {
     // Convert to Rust: for item in iterable.iter() {
-    stmt.replace(" in ", " in ").replace("})", "}")
+    stmt.replace("})", "}")
 }
 
 fn transpile_if_statement(stmt: &str) -> String {

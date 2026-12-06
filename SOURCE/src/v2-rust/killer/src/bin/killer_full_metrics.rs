@@ -1,3 +1,5 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop, clippy::same_item_push)]
 // Killer AI Performance & Safety Benchmark Suite
 // Comprehensive metrics: Execution Time, Memory, Compile Time, Startup, Concurrency, Safety
 //
@@ -388,7 +390,7 @@ fn test_type_safety() -> bool {
     // Rust's type system ensures type safety
     // Cannot mix types inappropriately
     let _x: i32 = 42;
-    let _y: f64 = 3.14;
+    let _y: f64 = 2.5;
     // _x + _y;  // Compilation error - types don't match
 
     true

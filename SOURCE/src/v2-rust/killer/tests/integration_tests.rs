@@ -49,9 +49,11 @@ mod tests {
 
     #[test]
     fn test_path_validation_allows_relative_paths() {
-        let mut config = SecurityConfig::default();
         // Files may not exist during CI; skip canonicalize check for this test
-        config.enforce_path_canonicalization = false;
+        let config = SecurityConfig {
+            enforce_path_canonicalization: false,
+            ..Default::default()
+        };
 
         assert!(validate_file_path("src/main.killer", &config).is_ok());
         assert!(validate_file_path("examples/hello.killer", &config).is_ok());
@@ -107,8 +109,8 @@ mod tests {
 
     #[test]
     fn test_max_recursion_depth_constant() {
-        assert!(MAX_RECURSION_DEPTH > 1000);
-        assert!(MAX_RECURSION_DEPTH < 100_000); // Reasonable upper bound
+        const { assert!(MAX_RECURSION_DEPTH > 1000) };
+        const { assert!(MAX_RECURSION_DEPTH < 100_000) }; // Reasonable upper bound
     }
 
     // ========== OPTIMIZATION ENGINE TESTS ==========
@@ -211,6 +213,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)] // the test is about assigning the fields
     fn test_security_config_customizable() {
         let mut config = SecurityConfig::default();
 
@@ -239,8 +242,10 @@ mod tests {
 
     #[test]
     fn test_path_validation_consistent() {
-        let mut config = SecurityConfig::default();
-        config.enforce_path_canonicalization = false;
+        let config = SecurityConfig {
+            enforce_path_canonicalization: false,
+            ..Default::default()
+        };
         let path = "src/test.killer";
 
         let result1 = validate_file_path(path, &config);

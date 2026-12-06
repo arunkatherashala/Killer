@@ -1,3 +1,5 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop)]
 use std::time::Instant;
 
 /// PHASE A: COMPREHENSIVE REAL-WORLD TESTING
@@ -6,7 +8,6 @@ use std::time::Instant;
 /// - Financial calculations (options, risk models)
 /// - Machine learning (matrix ops, neural nets)
 /// - Scientific computing (simulations, physics)
-
 fn main() {
     println!("\n+================================================================+");
     println!("|     🧪 PHASE A: COMPREHENSIVE REAL-WORLD TESTING 🧪         |");
@@ -26,7 +27,7 @@ fn main() {
 fn test_database_workloads() {
     println!("🗄️  DATABASE WORKLOAD TESTING:\n");
 
-    let configs = vec![
+    let configs: Vec<(&str, &str, i32)> = vec![
         ("OLTP", "100M transactions", 100_000_000),
         ("OLAP", "1B aggregations", 1_000_000_000),
         ("Indexing", "500M lookups", 500_000_000),
@@ -37,7 +38,7 @@ fn test_database_workloads() {
         let start = Instant::now();
 
         let mut results = Vec::new();
-        for i in 0..(ops as i32) {
+        for i in 0..ops {
             results.push(i.wrapping_mul(31).wrapping_add(7));
         }
         let _check: u64 = results.iter().take(100).map(|&x| x as u64).sum();

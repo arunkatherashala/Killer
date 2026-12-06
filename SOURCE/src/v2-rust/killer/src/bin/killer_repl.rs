@@ -1,3 +1,5 @@
+// VmError carries rich diagnostics (as in the library); boxing every `Err` would touch most call sites.
+#![allow(clippy::result_large_err)]
 use killer_native::compiler::compile_killer_subset;
 use killer_native::vm::VirtualMachine;
 /// Killer Language REPL — interactive read-eval-print loop

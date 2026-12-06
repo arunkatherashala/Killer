@@ -18,6 +18,8 @@ fn helper(role: &str) -> Command {
 }
 
 #[test]
+// The `parent` role exits while its `holder` child keeps running: that orphan is what the tests need.
+#[allow(clippy::zombie_processes)]
 fn helper_entry() {
     match std::env::var(ROLE).as_deref() {
         Ok("parent") => {

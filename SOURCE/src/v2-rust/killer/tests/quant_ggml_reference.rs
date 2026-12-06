@@ -80,6 +80,8 @@ fn read_f32(path: &Path) -> Vec<f32> {
 }
 
 /// `Err(description)` on the first mismatch; `Ok(bit-identical count)` otherwise.
+// `!(diff <= tol)` on purpose: a NaN difference must count as a mismatch.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn compare(got: &[f32], want: &[f32]) -> Result<usize, String> {
     if got.len() != want.len() {
         return Err(format!("{} values, reference has {}", got.len(), want.len()));

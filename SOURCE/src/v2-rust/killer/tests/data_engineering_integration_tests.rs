@@ -417,10 +417,8 @@ mod data_engineering_tests {
 
         while hierarchy.build_next_batch(1024).is_some() {}
 
-        let mut total_executed = 0;
         while hierarchy.next_executable_batch().is_some() {
-            let results = hierarchy.execute_active();
-            total_executed += results.len();
+            hierarchy.execute_active();
         }
 
         let phase4_time = phase4_start.elapsed();
