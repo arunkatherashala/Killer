@@ -1216,7 +1216,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(123.0));
@@ -1237,7 +1237,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(456.0));
@@ -1254,7 +1254,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields
@@ -1274,7 +1274,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields
@@ -1293,7 +1293,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(789.0));
@@ -1312,7 +1312,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(101.0));
@@ -1332,7 +1332,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(202.0));
@@ -1353,7 +1353,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(303.0));
@@ -1369,7 +1369,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "User".to_string(),
+            class_name: "User".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(404.0));
@@ -1386,7 +1386,7 @@ mod tests {
         use crate::value::ObjectInstance;
 
         let mut obj = ObjectInstance {
-            class_name: "Product".to_string(),
+            class_name: "Product".into(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(505.0));

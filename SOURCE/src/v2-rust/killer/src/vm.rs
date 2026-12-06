@@ -518,7 +518,8 @@ pub struct VirtualMachine {
     /// capacity avoids a malloc/free per call).
     frame_pool: Vec<Vec<Value>>,
     /// `new C(...)`: the constructor (`init`) found for each class, including inherited ones.
-    init_cache: crate::fast_hash::FastMap<String, Option<usize>>,
+    /// (Values: the constructor's start and arity.)
+    init_cache: crate::fast_hash::FastMap<String, Option<(usize, Option<usize>)>>,
     /// Inline cache for `CallMethodDynamic`, keyed by instruction index: (class, method start, arity).
     method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize)>,
     /// The object / method / dict fast paths of speed plan A1 are on (`KILLER_NO_IC=1` turns them
@@ -4117,15 +4118,7 @@ impl VirtualMachine {
                             }
                         }
                         (Value::Object(obj), Value::Str(key)) => {
-                            {
-                                let mut inst = obj.borrow_mut();
-                                match inst.fields.get_mut(key.as_str()) {
-                                    Some(slot) => *slot = value,
-                                    None => {
-                                        inst.fields.insert(key.clone().into_string(), value);
-                                    }
-                                }
-                            }
+                            obj.set_field_k(key, value);
                             if write_back {
                                 self.store_var(name, Value::Object(obj))?;
                             }
@@ -4197,7 +4190,7 @@ impl VirtualMachine {
                             frame[si] = Value::Dict(dict);
                         }
                         (Value::Object(obj), Value::Str(key)) => {
-                            obj.set_field(key.clone().into_string(), value);
+                            obj.set_field_k(key, value);
                             let frame = self
                                 .locals_stack
                                 .last_mut()
@@ -5405,16 +5398,23 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::NewObjectN(class_name, arg_count) => {
-                    if !self.classes.contains_key(class_name) {
+                    // nearest `init` along class -> parent -> grandparent ... and its arity, cached per
+                    // class. An entry exists only for a class that passed the `classes` check below, and
+                    // both tables are only reset together (by `run`), so a hit needs no second probe.
+                    let cached = if self.fast_ic {
+                        self.init_cache.get(class_name.as_str()).copied()
+                    } else {
+                        None
+                    };
+                    if cached.is_none() && !self.classes.contains_key(class_name) {
                         return Err(VmError::runtime_error(format!("Class {} not defined", class_name)));
                     }
                     if self.stack.len() < *arg_count {
                         return Err(VmError::runtime_error("Stack underflow".to_string()));
                     }
 
-                    // nearest `init` along class -> parent -> grandparent ... (cached per class)
-                    let found: Option<usize> = match self.init_cache.get(class_name.as_str()) {
-                        Some(f) => *f,
+                    let found: Option<(usize, Option<usize>)> = match cached {
+                        Some(f) => f,
                         None => {
                             let mut found: Option<usize> = None;
                             let mut current = class_name.clone();
@@ -5430,19 +5430,22 @@ impl VirtualMachine {
                                     _ => break,
                                 }
                             }
+                            let found = found.map(|start| {
+                                (start, program.function_arities.get(&start).copied())
+                            });
                             self.init_cache.insert(class_name.clone(), found);
                             found
                         }
                     };
 
                     let instance = ObjectInstance {
-                        class_name: class_name.clone(),
+                        class_name: class_name.as_str().into(),
                         fields: Default::default(),
                     };
                     let object = Value::Object(crate::value::SharedObject::new(instance));
                     match found {
-                        Some(start) => {
-                            let arity = program.function_arities.get(&start).copied().unwrap_or(*arg_count);
+                        Some((start, arity)) => {
+                            let arity = arity.unwrap_or(*arg_count);
                             self.check_call_depth()?;
                             self.call_stack.push(self.ip + 1);
                             self.push_call_scope();
@@ -5483,7 +5486,7 @@ impl VirtualMachine {
                     }
 
                     let mut instance = ObjectInstance {
-                        class_name: class_name.clone(),
+                        class_name: class_name.as_str().into(),
                         fields: Default::default(),
                     };
 
@@ -5571,7 +5574,7 @@ impl VirtualMachine {
                     if self.stack.len() > *arg_count {
                         let obj_at = self.stack.len() - *arg_count - 1;
                         let hit = match (&self.stack[obj_at], self.method_ic.get(&self.ip)) {
-                            (Value::Object(o), Some((cls, start, arity))) if o.borrow().class_name == *cls => {
+                            (Value::Object(o), Some((cls, start, arity))) if o.class_is(cls) => {
                                 Some((*start, *arity))
                             }
                             _ => None,

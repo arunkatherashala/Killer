@@ -131,7 +131,7 @@ impl Node {
             Node::Obj(r) => r
                 .try_borrow_mut()
                 .ok()
-                .map(|mut b| b.fields.drain().map(|(_, v)| v).collect()),
+                .map(|mut b| b.fields.take_values()),
             Node::Caps(r) => r
                 .try_borrow_mut()
                 .ok()

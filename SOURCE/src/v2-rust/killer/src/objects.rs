@@ -14,7 +14,7 @@ impl ObjectManager {
         constructor_args: Vec<Value>,
     ) -> Result<ObjectInstance, VmError> {
         let mut instance = ObjectInstance {
-            class_name: class_name.to_string(),
+            class_name: class_name.into(),
             fields: Default::default(),
         };
 

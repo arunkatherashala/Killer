@@ -261,10 +261,17 @@ pub struct ClassDef {
     pub methods: HashMap<String, Method>, // method_name -> Method descriptor
 }
 
+/// Fields of an object instance: insertion-ordered, `KStr` keys. Up to 8 fields it is a vector
+/// scanned linearly (no hash table, no key allocation: field names are short and live inline in
+/// the `KStr`), larger objects get a hash index (`OrderedMap`). Field order is not observable
+/// from scripts (objects print as `<C instance>`, JSON output sorts the keys).
+pub type FieldMap = crate::ordered_map::OrderedMap<Value>;
+
 #[derive(Debug, Clone)]
 pub struct ObjectInstance {
-    pub class_name: String,
-    pub fields: crate::fast_hash::FastMap<String, Value>,
+    /// Inline for names up to 22 bytes, so `new C()` does not allocate a name string.
+    pub class_name: KStr,
+    pub fields: FieldMap,
 }
 
 impl PartialEq for Method {
@@ -534,7 +541,12 @@ impl SharedObject {
         Rc::as_ptr(&self.0) as usize
     }
     pub fn class_name(&self) -> String {
-        self.0.borrow().class_name.clone()
+        self.0.borrow().class_name.to_string()
+    }
+    /// The class name without copying it out (compare in place).
+    #[inline]
+    pub fn class_is(&self, name: &str) -> bool {
+        self.0.borrow().class_name.as_str() == name
     }
     pub fn get_field(&self, name: &str) -> Option<Value> {
         self.0.borrow().fields.get(name).cloned()
@@ -545,9 +557,21 @@ impl SharedObject {
     pub fn set_field(&self, name: String, value: Value) {
         self.0.borrow_mut().fields.insert(name, value);
     }
+    /// `obj.name = value` with the key as the program holds it: overwrite in place, or add the
+    /// field (sharing or copying the inline key, no `String`).
+    #[inline]
+    pub fn set_field_k(&self, name: &KStr, value: Value) {
+        let mut inst = self.0.borrow_mut();
+        match inst.fields.get_mut(name.as_str()) {
+            Some(slot) => *slot = value,
+            None => {
+                inst.fields.insert(name.clone(), value);
+            }
+        }
+    }
     /// Copy of the fields map.
     pub fn fields(&self) -> crate::fast_hash::FastMap<String, Value> {
-        self.0.borrow().fields.clone()
+        self.0.borrow().fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
     }
     /// Independent copy of the whole instance.
     pub fn snapshot(&self) -> ObjectInstance {
@@ -1523,14 +1547,14 @@ impl Value {
                     }
                 }
                 DetachJob::Object(src, dst) => {
-                    let fields: Vec<(String, Value)> = src
+                    let fields: Vec<(KStr, Value)> = src
                         .0
                         .borrow()
                         .fields
                         .iter()
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
-                    let fields: crate::fast_hash::FastMap<String, Value> = fields
+                    let fields: FieldMap = fields
                         .into_iter()
                         .map(|(k, v)| (k, v.detach_shell(&mut memo, &mut work, 0)))
                         .collect();
@@ -1724,7 +1748,7 @@ fn unwind_children(mut stack: Vec<Value>) {
             }
             Value::Object(o) if Rc::strong_count(&o.0) == 1 => {
                 if let Ok(mut b) = o.0.try_borrow_mut() {
-                    stack.extend(b.fields.drain().map(|(_, v)| v));
+                    stack.extend(b.fields.take_values());
                 }
             }
             _ => {}
@@ -1761,7 +1785,7 @@ impl Drop for SharedObject {
         if Rc::strong_count(&self.0) == 1 {
             if let Ok(mut b) = self.0.try_borrow_mut() {
                 if b.fields.values().any(is_container) {
-                    unwind_children(b.fields.drain().map(|(_, v)| v).collect());
+                    unwind_children(b.fields.take_values());
                 }
             }
         }
