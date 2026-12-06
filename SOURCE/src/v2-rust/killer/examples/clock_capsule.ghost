@@ -1,0 +1,363 @@
+# Clock capsule: survives power loss and catches up the ticks it missed.
+#
+# On every wake it reads the wall clock (SYS_TIME_NOW, Unix seconds), compares it with the last tick boundary it
+# saved in RAM, and counts the periodic ticks it missed: one tick per PERIOD = 60 seconds. At most CAP = 100 ticks
+# are run per wake; the rest of a long outage is recorded in `skipped` instead of being looped over.
+# Then it prints "YYYY-MM-DD HH:MM:SS ticks=T (+N) skipped=S wakes=W" (UTC), checkpoints and yields.
+#
+# Software cannot keep time while the CPU is off; on a device the time comes from an RTC chip with its own coin
+# cell. What this capsule shows is the other half: whatever instant the power dies, it resumes exactly where it
+# was and catches up from the clock. See docs/GHOST_CAPSULES.md.
+#
+# Assemble: ghost_vm assemble examples/clock_capsule.ghost clock.ghst
+# Run:      ghost_vm durable clock.ghst --wake-ms 1000          (Ctrl+C or pull the plug any time, run again)
+# Test run: KILLER_GHOST_FAKE_TIME=1765000000 ghost_vm durable clock.ghst --wakes 1
+#
+# RAM layout (i64 each): 0 last tick boundary (0 = never ran), 8 ticks, 16 skipped, 24 wakes,
+# 32 now, 40 due, 48 loop counter, 152 ticks added this wake; 56..144 date scratch.
+
+.ram 512
+.fuel 100000
+.data 256 " ticks="
+.data 272 " (+"
+.data 280 ") skipped="
+.data 296 " wakes="
+
+start:
+    syscall 50          # SYS_TIME_NOW -> now
+    store 32
+    push 0
+    store 152           # added = 0
+    load 24
+    push 1
+    add
+    store 24            # wakes += 1
+    load 0
+    push 0
+    eq
+    jmpif anchor        # first wake ever: anchor the schedule at now, no ticks
+    load 32
+    load 0
+    lt
+    jmpif anchor        # clock went backwards (RTC reset): re-anchor, no ticks
+
+    # due = (now - last) / PERIOD; last += due * PERIOD (keeps the phase of the schedule)
+    load 32
+    load 0
+    sub
+    push 60
+    div
+    store 40
+    load 0
+    load 40
+    push 60
+    mul
+    add
+    store 0
+
+    # cap: run at most CAP ticks now, record the rest as skipped
+    load 40
+    push 100
+    gt
+    jmpif capped
+    jmp catch_up
+capped:
+    load 16
+    load 40
+    push 100
+    sub
+    add
+    store 16
+    push 100
+    store 40
+
+catch_up:
+    load 40
+    store 152
+    load 40
+    store 48
+tick_loop:
+    load 48
+    push 0
+    eq
+    jmpif report
+    # --- one tick of periodic work (here: count it) ---
+    load 8
+    push 1
+    add
+    store 8
+    load 48
+    push 1
+    sub
+    store 48
+    jmp tick_loop
+
+anchor:
+    load 32
+    store 0
+    jmp report
+
+report:
+    # civil date from Unix days (H. Hinnant's days_from_civil inverse), valid for now >= 0
+    load 32
+    push 86400
+    div
+    store 56
+    load 32
+    push 86400
+    mod
+    store 64
+    load 56
+    push 719468
+    add
+    store 72
+    load 72
+    push 146097
+    div
+    store 80
+    load 72
+    load 80
+    push 146097
+    mul
+    sub
+    store 88
+    load 88
+    load 88
+    push 1460
+    div
+    sub
+    load 88
+    push 36524
+    div
+    add
+    load 88
+    push 146096
+    div
+    sub
+    push 365
+    div
+    store 96
+    load 96
+    load 80
+    push 400
+    mul
+    add
+    store 104
+    load 88
+    load 96
+    push 365
+    mul
+    load 96
+    push 4
+    div
+    add
+    load 96
+    push 100
+    div
+    sub
+    sub
+    store 112
+    load 112
+    push 5
+    mul
+    push 2
+    add
+    push 153
+    div
+    store 120
+    load 112
+    load 120
+    push 153
+    mul
+    push 2
+    add
+    push 5
+    div
+    sub
+    push 1
+    add
+    store 128
+    load 120
+    push 3
+    add
+    load 120
+    push 9
+    gt
+    push 12
+    mul
+    sub
+    store 136
+    load 104
+    load 136
+    push 3
+    lt
+    add
+    store 104
+    # print YYYY-MM-DD HH:MM:SS
+    load 104
+    push 1000
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 104
+    push 100
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 104
+    push 10
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 104
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    push 45
+    syscall 6
+    load 136
+    push 10
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 136
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    push 45
+    syscall 6
+    load 128
+    push 10
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 128
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    push 32
+    syscall 6
+    load 64
+    push 3600
+    div
+    store 144
+    load 144
+    push 10
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 144
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    push 58
+    syscall 6
+    load 64
+    push 60
+    div
+    push 60
+    mod
+    store 144
+    load 144
+    push 10
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 144
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    push 58
+    syscall 6
+    load 64
+    push 60
+    mod
+    store 144
+    load 144
+    push 10
+    div
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    load 144
+    push 10
+    mod
+    push 48
+    add
+    syscall 6
+    # print counters
+    push 256
+    push 7
+    syscall 4
+    push 400
+    load 8
+    syscall 61
+    push 400
+    swap
+    syscall 4
+    push 272
+    push 3
+    syscall 4
+    push 400
+    load 152
+    syscall 61
+    push 400
+    swap
+    syscall 4
+    push 280
+    push 10
+    syscall 4
+    push 400
+    load 16
+    syscall 61
+    push 400
+    swap
+    syscall 4
+    push 296
+    push 7
+    syscall 4
+    push 400
+    load 24
+    syscall 61
+    push 400
+    swap
+    syscall 4
+    push 10
+    syscall 6
+
+    syscall 2           # SYS_CHECKPOINT: commit this wake (counters + schedule) in one snapshot
+    syscall 8           # SYS_YIELD: sleep until the next wake
+    jmp start
