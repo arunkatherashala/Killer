@@ -316,7 +316,7 @@ pub fn f64s_to_bytes(v: &[f64]) -> Vec<u8> {
 }
 
 pub fn bytes_to_f64s(b: &[u8]) -> Option<Vec<f64>> {
-    if b.len() % 8 != 0 {
+    if !b.len().is_multiple_of(8) {
         return None;
     }
     Some(
