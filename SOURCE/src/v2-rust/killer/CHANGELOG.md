@@ -4,6 +4,35 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Ghost VM: crash-safe checkpoints and a clock capsule that survives power loss
+- **Recovery files are now crash-safe** (`src/ghost_checkpoint.rs`, `ghost_vm::checkpoint`). `save_recovery` used
+  `std::fs::write`, so a power cut mid-write left a torn file, and a damaged file was resumed as garbage. New format
+  `GRC2`: version, flags, sequence number, a SHA-256 binding to the capsule (code, RAM size, GHST format, VM revision,
+  capabilities), the full state (pc, stack, RAM, current code, pages) and a SHA-256 over all of it. A save writes
+  `<p>.tmp`, `sync_all`s it, renames `<p>` to `<p>.prev`, then renames the temp file to `<p>`, so one of the two always
+  holds a complete snapshot; restore takes `<p>`, else `<p>.prev`, else starts fresh. Nothing changes in the capsule
+  unless a file passed every check.
+- **Bound to its capsule and, with a key, authenticated**: a recovery file of another capsule is refused; with
+  `--key-file` / `GHOST_VM_SECRET` (and `--require-sig`) each snapshot carries an HMAC-SHA256 with the capsule's
+  signing key and an edited or unsigned snapshot is refused, so a signed capsule cannot be bypassed through its
+  recovery file. Without a key the checksum only catches accidents (documented threat model).
+- **Old `GRCV` recovery files are still read** (strict length and RAM-size checks) when no key is configured; with a
+  key they are refused. `save_recovery` now always writes `GRC2`; `load_recovery` reads both and no longer changes
+  the capsule before validating.
+- New `ghost_vm durable <file>`: never rewrites the capsule, resumes from `<file>.recover`, checkpoints after every
+  touch and on `SYS_CHECKPOINT`; `--wakes N`, `--wake-ms MS`, `--checkpoint PATH`, `--fresh`; exit code 3 when it
+  refuses a foreign or tampered checkpoint. `ghost_vm run` now replaces the capsule file atomically too.
+- `examples/clock_capsule.ghost`: on each wake reads `SYS_TIME_NOW`, catches up missed 60 s ticks (at most 100 per
+  wake, the rest counted as skipped), prints the UTC date-time and counters, checkpoints, yields. Tick state is
+  exactly-once (it is committed in the same atomic snapshot as the schedule); printed output is at-least-once.
+- Test-only fake clock: `KILLER_GHOST_FAKE_TIME=<unix seconds>` (CLI) / `WorldHost::fake_time` (library).
+- Tests: `tests/ghost_power_loss.rs` (16: 100 random `kill`s of a running `ghost_vm durable` with a seeded RNG and a
+  result identical to an uninterrupted run, torn temp / half-written target / crash between the renames / bit flips /
+  every truncation, wrong capsule, HMAC tampering, legacy files, clock catch-up and cap, crashes inside a wake that
+  never double-count, CLI refusal paths); unit tests in `ghost_checkpoint.rs` and `ghost_world.rs`.
+  Docs: [docs/GHOST_CAPSULES.md](docs/GHOST_CAPSULES.md), including the RTC truth (software cannot keep time while the
+  CPU is off) and what is not built (no `no_std` microcontroller port).
+
 ### AI cache: repeated embeddings and completions are not paid for twice (speed plan B2)
 - New content-hash disk cache (`src/ai_cache.rs`). Embeddings (`llm_embed(opts, text)`, `llm_embed_batch`, the
   positional `llm_embed`) are cached per text by default, so a re-run RAG pipeline re-embeds only changed chunks and a
