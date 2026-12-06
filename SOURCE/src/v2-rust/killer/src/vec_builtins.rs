@@ -550,7 +550,7 @@ mod tests {
         ok("vec_add", &[st.clone(), s("a"), arr(&[1.0, 0.0]), meta("x")]);
         ok("vec_add", &[st.clone(), s("b"), arr(&[0.9, 0.1]), meta("y")]);
         ok("vec_add", &[st.clone(), s("c"), arr(&[0.0, 1.0]), meta("x")]);
-        assert_eq!(ok("vec_len", &[st.clone()]), n(3.0));
+        assert_eq!(ok("vec_len", std::slice::from_ref(&st)), n(3.0));
         let hits = match ok("vec_search", &[st.clone(), arr(&[1.0, 0.0]), n(2.0)]) {
             Value::Array(a) => a.clone_elements(),
             _ => panic!(),
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         // upsert keeps the count
         ok("vec_add", &[st.clone(), s("a"), arr(&[0.0, 1.0])]);
-        assert_eq!(ok("vec_len", &[st.clone()]), n(3.0));
+        assert_eq!(ok("vec_len", std::slice::from_ref(&st)), n(3.0));
         // delete (swap_remove) keeps the index consistent
         assert_eq!(ok("vec_delete", &[st.clone(), s("a")]), Value::Bool(true));
         assert_eq!(ok("vec_delete", &[st.clone(), s("a")]), Value::Bool(false));
@@ -581,7 +581,7 @@ mod tests {
         assert!(call("vec_search", &[st.clone(), arr(&[1.0, 2.0, 3.0]), n(1.0)])
             .unwrap()
             .is_err());
-        assert_eq!(ok("vec_free", &[st.clone()]), Value::Bool(true));
+        assert_eq!(ok("vec_free", std::slice::from_ref(&st)), Value::Bool(true));
         assert!(call("vec_len", &[st]).unwrap().is_err());
     }
 
@@ -602,7 +602,7 @@ mod tests {
         let p = path.to_string_lossy().to_string();
         ok("vec_save", &[st, s(&p)]);
         let loaded = ok("vec_load", &[s(&p)]);
-        assert_eq!(ok("vec_len", &[loaded.clone()]), n(2.0));
+        assert_eq!(ok("vec_len", std::slice::from_ref(&loaded)), n(2.0));
         let hit = match ok("vec_get", &[loaded, s("one")]) {
             Value::Dict(d) => d,
             _ => panic!(),

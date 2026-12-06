@@ -20,6 +20,7 @@ macro_rules! assert_not_security_error {
         }
     };
 }
+
 /// Killer Language - Comprehensive Test Suite
 /// Tests cover:
 /// - Parser (lexer, indentation, syntax)
@@ -28,7 +29,6 @@ macro_rules! assert_not_security_error {
 /// - Optimization Engine (JIT, caching)
 /// - Security (path validation, recursion limits)
 /// - Error Handling (error recovery, messaging)
-
 #[cfg(test)]
 mod tests {
     use killer_native::error::VmError;

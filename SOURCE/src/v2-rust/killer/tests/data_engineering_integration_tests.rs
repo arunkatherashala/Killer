@@ -1,13 +1,13 @@
-/// Real-world performance test for Data Engineering Scalability Architecture
-/// Tests 100,000+ concurrent operations at scale
-///
-/// This test validates:
-/// - 100,000 concurrent operation submission
-/// - 250-300M ops/sec throughput
-/// - Memory efficiency (RAM + disk spilling)
-/// - Data integrity (no lost operations)
-/// - Latency under load
-/// - Thermal behavior
+//! Real-world performance test for Data Engineering Scalability Architecture
+//! Tests 100,000+ concurrent operations at scale
+//!
+//! This test validates:
+//! - 100,000 concurrent operation submission
+//! - 250-300M ops/sec throughput
+//! - Memory efficiency (RAM + disk spilling)
+//! - Data integrity (no lost operations)
+//! - Latency under load
+//! - Thermal behavior
 
 #[cfg(test)]
 mod data_engineering_tests {

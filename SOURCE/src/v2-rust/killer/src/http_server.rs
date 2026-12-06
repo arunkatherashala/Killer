@@ -67,13 +67,11 @@ pub fn parse_http_request(raw_request: &str) -> Result<HttpRequest, String> {
 
     // Parse headers
     let mut _body_start = 0;
-    let mut _header_count = 0;
     for (idx, line) in lines.by_ref().enumerate() {
         if line.is_empty() {
             _body_start = idx;
             break;
         }
-        _header_count += 1;
 
         // Parse header (Key: Value)
         if let Some(colon_idx) = line.find(':') {

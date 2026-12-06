@@ -4255,10 +4255,7 @@ impl VirtualMachine {
                                     }
                                 }
                                 let _ = tx.send((line, self.call_stack.len(), vars));
-                                match rx.recv() {
-                                    Ok(true) => false,
-                                    _ => true,
-                                }
+                                !matches!(rx.recv(), Ok(true))
                             } else {
                                 false
                             }
@@ -6756,7 +6753,9 @@ impl VirtualMachine {
                                 self.stack.push_fast(acc);
                             } else if method_name == "sort" {
                                 // in place, with the same ordering as `sorted` (numbers numerically)
-                                if let Value::Array(ordered) = BuiltinFunctions::call("sorted", &[object.clone()])? {
+                                if let Value::Array(ordered) =
+                                    BuiltinFunctions::call("sorted", std::slice::from_ref(&object))?
+                                {
                                     arr.replace_all(ordered.to_vec());
                                 }
                                 self.stack.push_fast(Value::Array(arr.clone()));

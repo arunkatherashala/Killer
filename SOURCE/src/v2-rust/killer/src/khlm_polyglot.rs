@@ -985,6 +985,8 @@ fn kala_code_offline(question: &str) -> String {
                     && !is_programming_lang(&wl)
             })
         };
+        // "at least two of the three", spelled out; clippy's minimal form hides that
+        #[allow(clippy::nonminimal_bool)]
         let is_specific_request = (has_specific_count && (has_agent || has_name))
             || (has_agent && has_name)
             || (has_specific_count && has_name);

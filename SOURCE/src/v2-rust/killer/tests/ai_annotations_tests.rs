@@ -1,5 +1,5 @@
-/// AI Annotations Feature Tests
-/// Tests for AI-First Language Extensions (@ai_assist, @ai_schedule, @ai_validate)
+//! AI Annotations Feature Tests
+//! Tests for AI-First Language Extensions (@ai_assist, @ai_schedule, @ai_validate)
 
 #[cfg(test)]
 mod ai_annotations_tests {

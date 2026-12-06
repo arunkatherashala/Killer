@@ -1,21 +1,21 @@
-/// Killer Standard Library
-/// File I/O, Networking, JSON, HTTP, and String utilities
-///
-/// Core modules:
-/// - killer_std::fs - File system operations
-/// - killer_std::net - TCP/UDP networking  
-/// - killer_std::json - JSON parsing and encoding
-/// - killer_std::http - HTTP client/server
-/// - killer_std::string - String manipulation
-/// - killer_std::math - Math functions
-/// - killer_std::collections - Data structures
-///
-/// Usage:
-/// ```ignore
-/// let content = killer_std::fs::read_file("data.txt")?;
-/// let json = killer_std::json::parse(&content)?;
-/// let response = killer_std::http::get("https://api.example.com")?;
-/// ```
+//! Killer Standard Library
+//! File I/O, Networking, JSON, HTTP, and String utilities
+//!
+//! Core modules:
+//! - killer_std::fs - File system operations
+//! - killer_std::net - TCP/UDP networking  
+//! - killer_std::json - JSON parsing and encoding
+//! - killer_std::http - HTTP client/server
+//! - killer_std::string - String manipulation
+//! - killer_std::math - Math functions
+//! - killer_std::collections - Data structures
+//!
+//! Usage:
+//! ```ignore
+//! let content = killer_std::fs::read_file("data.txt")?;
+//! let json = killer_std::json::parse(&content)?;
+//! let response = killer_std::http::get("https://api.example.com")?;
+//! ```
 
 /// File system operations
 pub mod fs {

@@ -1,6 +1,6 @@
-/// Phase 8C: Incremental Injection Framework
-/// Runtime parameter injection for optimized loops
-/// Enables per-loop optimization updates without full recompilation
+//! Phase 8C: Incremental Injection Framework
+//! Runtime parameter injection for optimized loops
+//! Enables per-loop optimization updates without full recompilation
 
 /// Injection schedule for parameters
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -6053,11 +6053,8 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
         // Factorial: "10!", "factorial of 10", "factorial(10)"
         let fact_n: Option<u64> = if lq.ends_with('!') {
             lq.trim_end_matches('!').trim().parse().ok()
-        } else if lq.starts_with("factorial of ") {
-            lq["factorial of ".len()..]
-                .split_whitespace()
-                .next()
-                .and_then(|w| w.parse().ok())
+        } else if let Some(stripped) = lq.strip_prefix("factorial of ") {
+            stripped.split_whitespace().next().and_then(|w| w.parse().ok())
         } else if lq.starts_with("factorial(") && lq.ends_with(')') {
             lq["factorial(".len()..lq.len() - 1].trim().parse().ok()
         } else {
@@ -6084,11 +6081,8 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
         // Square root: "sqrt(144)", "square root of 144", "√144"
         let sqrt_n: Option<f64> = if lq.starts_with("sqrt(") && lq.ends_with(')') {
             lq["sqrt(".len()..lq.len() - 1].trim().parse().ok()
-        } else if lq.starts_with("square root of ") {
-            lq["square root of ".len()..]
-                .split_whitespace()
-                .next()
-                .and_then(|w| w.parse().ok())
+        } else if let Some(stripped) = lq.strip_prefix("square root of ") {
+            stripped.split_whitespace().next().and_then(|w| w.parse().ok())
         } else if lq.starts_with('√') {
             lq[1..].split_whitespace().next().and_then(|w| w.parse().ok())
         } else if lq.starts_with("√") {
@@ -6877,7 +6871,7 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
             (matched * 100) / query_words.len()
         };
 
-        candidates.sort_by(|a, b| score_pct(b).cmp(&score_pct(a)));
+        candidates.sort_by_key(|b| std::cmp::Reverse(score_pct(b)));
         let best_pct = score_pct(&candidates[0]);
 
         let tier_label = if best_pct == 100 {

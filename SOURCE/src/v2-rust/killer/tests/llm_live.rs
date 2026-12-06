@@ -111,7 +111,7 @@ fn offline_openai_complete_builds_request_and_parses_reply() {
         r.headers.get("content-type").map(String::as_str),
         Some("application/json")
     );
-    assert!(r.headers.get("x-api-key").is_none());
+    assert!(!r.headers.contains_key("x-api-key"));
     assert!(r.body.contains(r#""model":"gpt-fake""#), "{}", r.body);
     assert!(r.body.contains(r#""max_tokens":77"#), "{}", r.body);
     assert!(r.body.contains(r#""temperature":0.25"#), "{}", r.body);
@@ -292,7 +292,7 @@ fn offline_anthropic_complete_builds_request_and_parses_reply() {
         r.headers.get("anthropic-version").map(String::as_str),
         Some("2023-06-01")
     );
-    assert!(r.headers.get("authorization").is_none());
+    assert!(!r.headers.contains_key("authorization"));
     assert!(r.body.contains(r#""max_tokens":64"#), "{}", r.body);
     // system messages become the top-level "system" field (all of them), never a message role
     assert!(r.body.contains(r#""system":"first rule\nsecond rule""#), "{}", r.body);
@@ -360,7 +360,7 @@ fn offline_ollama_chat_and_embeddings() {
     assert!(chat.body.contains(r#""num_predict":33"#), "{}", chat.body);
     assert!(chat.body.contains(r#""model":"llama-fake""#), "{}", chat.body);
     // Ollama needs no key, so none may be sent
-    assert!(chat.headers.get("authorization").is_none() && chat.headers.get("x-api-key").is_none());
+    assert!(!chat.headers.contains_key("authorization") && !chat.headers.contains_key("x-api-key"));
 }
 
 #[test]
@@ -556,7 +556,7 @@ fn offline_ollama_streaming_reads_ndjson() {
     assert_eq!(chunks.concat(), "Olla!");
     let r = fake.only_request();
     assert_eq!(r.path, "/api/chat");
-    assert!(r.headers.get("authorization").is_none());
+    assert!(!r.headers.contains_key("authorization"));
 }
 
 // ---------------------------------------------------------------------------------------------

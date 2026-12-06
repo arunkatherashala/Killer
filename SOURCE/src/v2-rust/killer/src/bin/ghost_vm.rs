@@ -461,7 +461,7 @@ fn run_evolve(path: &str, out_path_opt: Option<&str>, opts: &CliOpts) -> io::Res
             .iter()
             .map(|code| (score_capsule(code, fuel), code.clone()))
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.sort_by_key(|b| std::cmp::Reverse(b.0));
 
         let gen_best = scored[0].0;
         let gen_avg: i64 = scored.iter().map(|(s, _)| *s).sum::<i64>() / population as i64;

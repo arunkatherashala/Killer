@@ -4,7 +4,6 @@ use std::time::Instant;
 /// Unified GPU + Distributed execution engine
 /// Automatically routes tasks to optimal accelerator
 /// Single API, petascale to exascale transparency
-
 fn main() {
     println!("\n+================================================================+");
     println!("|       ⚡ PHASE C: HYBRID COMPUTING MODE ⚡                  |");

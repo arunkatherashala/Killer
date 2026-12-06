@@ -101,14 +101,8 @@ pub fn check_compatibility(required_version: &str) -> Result<(), String> {
 
 /// Feature availability based on version
 pub fn feature_available(_feature: &str, since_version: &str) -> bool {
-    let current = match get_version().to_string().as_str() {
-        v => {
-            if let Ok(ver) = VersionInfo::parse(v) {
-                ver
-            } else {
-                return false;
-            }
-        }
+    let Ok(current) = VersionInfo::parse(&get_version().to_string()) else {
+        return false;
     };
 
     match VersionInfo::parse(since_version) {

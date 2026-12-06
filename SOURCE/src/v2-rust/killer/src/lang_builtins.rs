@@ -1304,10 +1304,10 @@ mod tests {
     #[test]
     fn statistics_match_known_values() {
         let xs = Value::from(vec![n(2.0), n(4.0), n(4.0), n(4.0), n(5.0), n(5.0), n(7.0), n(9.0)]);
-        assert_eq!(run("mean", &[xs.clone()]), n(5.0));
-        assert_eq!(run("median", &[xs.clone()]), n(4.5));
-        assert_eq!(run("pstdev", &[xs.clone()]), n(2.0));
-        assert_eq!(run("pvariance", &[xs.clone()]), n(4.0));
+        assert_eq!(run("mean", std::slice::from_ref(&xs)), n(5.0));
+        assert_eq!(run("median", std::slice::from_ref(&xs)), n(4.5));
+        assert_eq!(run("pstdev", std::slice::from_ref(&xs)), n(2.0));
+        assert_eq!(run("pvariance", std::slice::from_ref(&xs)), n(4.0));
         match run("stdev", &[xs]) {
             Value::Number(v) => assert!((v - 2.138089935299395).abs() < 1e-12),
             other => panic!("{:?}", other),
@@ -1380,11 +1380,11 @@ mod tests {
     #[test]
     fn mutex_cells_hold_plain_data_and_add_atomically() {
         let m = run("mutex_new", &[n(1.0)]);
-        assert_eq!(run("mutex_get", &[m.clone()]), n(1.0));
+        assert_eq!(run("mutex_get", std::slice::from_ref(&m)), n(1.0));
         assert_eq!(run("mutex_add", &[m.clone(), n(4.0)]), n(5.0));
         run("mutex_set", &[m.clone(), Value::from(vec![n(1.0), s("x")])]);
-        assert_eq!(format!("{}", run("mutex_get", &[m.clone()])), "[1, x]");
-        assert_eq!(run("mutex_free", &[m.clone()]), Value::Bool(true));
+        assert_eq!(format!("{}", run("mutex_get", std::slice::from_ref(&m))), "[1, x]");
+        assert_eq!(run("mutex_free", std::slice::from_ref(&m)), Value::Bool(true));
         assert!(call("mutex_get", &[m]).unwrap().is_err());
         // many threads incrementing one counter never lose an update
         let counter = run("mutex_new", &[n(0.0)]);

@@ -1415,7 +1415,7 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
     out.retain(|v| {
         let ln = v.line.unwrap_or(1) - 1;
         let ign = |list: &Vec<String>| list.iter().any(|r| r == "*" || *r == v.rule);
-        !(ign(&file_ignores) || line_ignores.get(ln).is_some_and(|l| ign(l)))
+        !(ign(&file_ignores) || line_ignores.get(ln).is_some_and(ign))
     });
     out.sort_by_key(|v| (v.line, v.column));
     out.dedup_by(|a, b| a.line == b.line && a.rule == b.rule && a.message == b.message);

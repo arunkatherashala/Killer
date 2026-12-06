@@ -1,6 +1,6 @@
-/// Phase 8C: Scaling Study Orchestrator
-/// Manages optimization of large binaries with 100-1000 loops
-/// Tracks metrics: convergence time, throughput, memory overhead
+//! Phase 8C: Scaling Study Orchestrator
+//! Manages optimization of large binaries with 100-1000 loops
+//! Tracks metrics: convergence time, throughput, memory overhead
 
 /// Binary size category
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

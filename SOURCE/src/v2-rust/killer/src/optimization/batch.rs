@@ -1,6 +1,6 @@
-/// Phase 8C: Batch Loop Optimizer
-/// Optimizes many loops efficiently with parallel analysis
-/// Target: O(log N) GA convergence and 4x speedup with parallel processing
+//! Phase 8C: Batch Loop Optimizer
+//! Optimizes many loops efficiently with parallel analysis
+//! Target: O(log N) GA convergence and 4x speedup with parallel processing
 
 /// Batch optimization result for a single loop
 #[derive(Debug, Clone)]

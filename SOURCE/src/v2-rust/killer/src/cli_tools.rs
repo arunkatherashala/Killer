@@ -276,7 +276,7 @@ mod tests {
     fn fmt_check_and_write() {
         let f = tmp("fmt1.killer", "fn f() {\nreturn 1   \n}\n");
         assert_eq!(cmd_fmt(&["--check".into(), f.clone()]), 1);
-        assert_eq!(cmd_fmt(&[f.clone()]), 0);
+        assert_eq!(cmd_fmt(std::slice::from_ref(&f)), 0);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn f() {\n  return 1\n}\n");
         assert_eq!(cmd_fmt(&["--check".into(), f]), 0);
     }
@@ -290,7 +290,7 @@ mod tests {
         );
         let ok = tmp("lint_ok.killer", "print(1)\n");
         assert_eq!(cmd_lint(&[bad]), 1);
-        assert_eq!(cmd_lint(&[warn.clone()]), 0);
+        assert_eq!(cmd_lint(std::slice::from_ref(&warn)), 0);
         assert_eq!(cmd_lint(&["--deny-warnings".into(), warn]), 1);
         assert_eq!(cmd_lint(&[ok]), 0);
     }

@@ -307,9 +307,9 @@ pub fn parse_gltf_json(json: &str) -> GltfScene {
         let after = &s[pos + pattern.len()..];
         let colon = after.find(':')?;
         let after_colon = after[colon + 1..].trim_start();
-        if after_colon.starts_with('"') {
-            let end = after_colon[1..].find('"')?;
-            Some(after_colon[1..1 + end].to_string())
+        if let Some(stripped) = after_colon.strip_prefix('"') {
+            let end = stripped.find('"')?;
+            Some(stripped[..end].to_string())
         } else {
             None
         }

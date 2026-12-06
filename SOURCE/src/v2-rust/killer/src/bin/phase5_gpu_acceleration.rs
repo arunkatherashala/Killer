@@ -11,7 +11,6 @@ use std::time::Instant;
 /// CPU (8 cores):    213M ops/sec
 /// GPU (10496 cores): 500B+ ops/sec theoretical
 /// Speedup:          2,347x (cores ratio) → ~500x practical
-
 fn main() {
     println!("\n+================================================================+");
     println!("|    🔥 KILLER PHASE 5: GPU ACCELERATION 🔥                   |");

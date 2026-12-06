@@ -107,7 +107,7 @@ impl Shard {
     pub fn get_hot_keys(&self, limit: usize) -> Vec<(u64, u64)> {
         let mut hot_keys: Vec<(u64, u64)> = self.data.iter().map(|(k, v)| (*k, v.metadata.access_count)).collect();
 
-        hot_keys.sort_by(|a, b| b.1.cmp(&a.1));
+        hot_keys.sort_by_key(|b| std::cmp::Reverse(b.1));
         hot_keys.into_iter().take(limit).collect()
     }
 

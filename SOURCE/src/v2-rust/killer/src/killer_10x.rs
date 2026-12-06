@@ -236,7 +236,7 @@ pub fn builtin_pkg_init(args: &[Value]) -> Result<Value, VmError> {
         "0.1.0".to_string()
     };
     let m = KillerManifest::new(&name, &version);
-    save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
+    save_manifest(&m).map_err(VmError::runtime_error)?;
     // Create packages/ directory
     let _ = std::fs::create_dir_all("packages");
     Ok(Value::Str(
@@ -259,13 +259,13 @@ pub fn builtin_pkg_add(args: &[Value]) -> Result<Value, VmError> {
     } else {
         "^1.0.0".to_string()
     };
-    let mut m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let mut m = find_manifest().map_err(VmError::runtime_error)?;
     // Check if already exists
     if m.deps.iter().any(|(n, _)| n == &name) {
         return Ok(Value::Str(format!("'{}' already in dependencies", name).into()));
     }
     m.deps.push((name.clone(), ver.clone()));
-    save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
+    save_manifest(&m).map_err(VmError::runtime_error)?;
     Ok(Value::Str(format!("Added {} = \"{}\"", name, ver).into()))
 }
 
@@ -277,13 +277,13 @@ pub fn builtin_pkg_remove(args: &[Value]) -> Result<Value, VmError> {
         return Err(VmError::runtime_error("pkg_remove(name) — package name required"));
     }
     let name = val_str(&args[0]);
-    let mut m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let mut m = find_manifest().map_err(VmError::runtime_error)?;
     let before = m.deps.len();
     m.deps.retain(|(n, _)| n != &name);
     if m.deps.len() == before {
         return Ok(Value::Str(format!("'{}' not found in dependencies", name).into()));
     }
-    save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
+    save_manifest(&m).map_err(VmError::runtime_error)?;
     Ok(Value::Str(format!("Removed '{}'", name).into()))
 }
 
@@ -291,7 +291,7 @@ pub fn builtin_pkg_remove(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_pkg_list(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     let mut out = format!("{} v{}\n", m.name, m.version);
     if m.deps.is_empty() {
         out.push_str("  (no dependencies)");
@@ -308,7 +308,7 @@ pub fn builtin_pkg_list(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_pkg_resolve(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     let mut resolved = Vec::new();
     let mut errors = Vec::new();
     for (name, constraint) in &m.deps {
@@ -347,7 +347,7 @@ pub fn builtin_pkg_install(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_file_write()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     let _ = std::fs::create_dir_all("packages");
     let mut installed = 0u32;
     let mut not_found = Vec::new();
@@ -458,7 +458,7 @@ pub fn builtin_pkg_publish(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_file_write()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
 
     // Build destination: ~/.killer/registry/<name>/<version>/
     let dest = local_registry_dir().join(&m.name).join(&m.version);
@@ -517,7 +517,7 @@ pub fn builtin_pkg_publish(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_pkg_version(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     Ok(Value::Str(format!("{} v{}", m.name, m.version).into()))
 }
 
@@ -1758,46 +1758,45 @@ pub fn builtin_docs_serve(args: &[Value]) -> Result<Value, VmError> {
         TcpListener::bind(&addr).map_err(|e| VmError::runtime_error(format!("Docs server bind failed: {}", e)))?;
 
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            if let Ok(mut stream) = stream {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..n]);
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
 
-                // Parse path from GET /path HTTP/1.1
-                let path = request
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .unwrap_or("/");
+            // Parse path from GET /path HTTP/1.1
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
 
-                let file_path = if path == "/" || path == "/index.html" {
-                    "docs/index.html".to_string()
+            let file_path = if path == "/" || path == "/index.html" {
+                "docs/index.html".to_string()
+            } else {
+                format!("docs{}", path)
+            };
+
+            let (status, content_type, body) = if let Ok(content) = std::fs::read_to_string(&file_path) {
+                let ct = if file_path.ends_with(".html") {
+                    "text/html"
+                } else if file_path.ends_with(".css") {
+                    "text/css"
+                } else if file_path.ends_with(".js") {
+                    "application/javascript"
                 } else {
-                    format!("docs{}", path)
+                    "text/plain"
                 };
+                ("200 OK", ct, content)
+            } else {
+                ("404 Not Found", "text/html", "<h1>404 — Not Found</h1>".into())
+            };
 
-                let (status, content_type, body) = if let Ok(content) = std::fs::read_to_string(&file_path) {
-                    let ct = if file_path.ends_with(".html") {
-                        "text/html"
-                    } else if file_path.ends_with(".css") {
-                        "text/css"
-                    } else if file_path.ends_with(".js") {
-                        "application/javascript"
-                    } else {
-                        "text/plain"
-                    };
-                    ("200 OK", ct, content)
-                } else {
-                    ("404 Not Found", "text/html", "<h1>404 — Not Found</h1>".into())
-                };
-
-                let response = format!(
-                    "HTTP/1.1 {}\r\nContent-Type: {}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    status, content_type, body.len(), body
-                );
-                let _ = stream.write_all(response.as_bytes());
-            }
+            let response =
+                format!(
+                "HTTP/1.1 {}\r\nContent-Type: {}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status, content_type, body.len(), body
+            );
+            let _ = stream.write_all(response.as_bytes());
         }
     });
 

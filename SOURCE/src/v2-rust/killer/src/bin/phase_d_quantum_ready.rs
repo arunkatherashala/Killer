@@ -1,7 +1,7 @@
-/// PHASE D: QUANTUM-READY ARCHITECTURE
-/// Design hybrid classical-quantum execution model
-/// Quantum circuits for temporal probability calculations
-/// Classical for large-scale aggregation
+//! PHASE D: QUANTUM-READY ARCHITECTURE
+//! Design hybrid classical-quantum execution model
+//! Quantum circuits for temporal probability calculations
+//! Classical for large-scale aggregation
 
 fn main() {
     println!("\n+================================================================+");

@@ -2482,7 +2482,7 @@ impl BuiltinFunctions {
                     }
                     // pairs / rows sort lexicographically, like Python's lists
                     Some(Value::Array(_)) => {
-                        out.sort_by(|a, b| Self::cmp_sortable(a, b));
+                        out.sort_by(Self::cmp_sortable);
                     }
                     _ => {
                         return Err(VmError::runtime_error(
@@ -2667,7 +2667,7 @@ impl BuiltinFunctions {
         let mut result = Vec::new();
         for item in arr.iter_cloned() {
             let keep = if let Some(ref name) = func_name {
-                let test_val = Self::call(name, &[item.clone()])?;
+                let test_val = Self::call(name, std::slice::from_ref(&item))?;
                 is_truthy(&test_val)
             } else {
                 is_truthy(&item)
@@ -4582,15 +4582,15 @@ impl BuiltinFunctions {
         match (&args[0], &args[1]) {
             (Value::Str(type_name), Value::Str(trait_name)) => {
                 // Simulate trait check - in v3.0, always check standard traits
-                let implements = match (type_name.as_str(), trait_name.as_str()) {
-                    ("String", "Display") => true,
-                    ("String", "Cloneable") => true,
-                    ("Number", "Comparable") => true,
-                    ("Bool", "Display") => true,
-                    ("Array", "Iterable") => true,
-                    ("Dict", "Cloneable") => true,
-                    _ => false,
-                };
+                let implements = matches!(
+                    (type_name.as_str(), trait_name.as_str()),
+                    ("String", "Display")
+                        | ("String", "Cloneable")
+                        | ("Number", "Comparable")
+                        | ("Bool", "Display")
+                        | ("Array", "Iterable")
+                        | ("Dict", "Cloneable")
+                );
 
                 Ok(Value::Bool(implements))
             }
@@ -7882,7 +7882,7 @@ impl BuiltinFunctions {
             _ => return Err(VmError::runtime_error("chan_send: first arg must be channel id")),
         };
         let val = args[1].clone();
-        crate::channel_registry::send(id, val).map_err(|e| VmError::runtime_error(e))?;
+        crate::channel_registry::send(id, val).map_err(VmError::runtime_error)?;
         Ok(Value::Null)
     }
 
@@ -7894,7 +7894,7 @@ impl BuiltinFunctions {
             Value::Integer(i) => *i,
             _ => return Err(VmError::runtime_error("chan_recv: arg must be channel id")),
         };
-        crate::channel_registry::recv(id).map_err(|e| VmError::runtime_error(e))
+        crate::channel_registry::recv(id).map_err(VmError::runtime_error)
     }
 
     fn chan_try_recv(args: &[Value]) -> Result<Value, VmError> {
@@ -9099,12 +9099,12 @@ impl BuiltinFunctions {
 
         // If it starts with a greeting word but contains a real request after it, skip greeting
         let has_substantive_request = {
-            let after_greeting = if q_clean.starts_with("hi ") {
-                &q_clean[3..]
-            } else if q_clean.starts_with("hey ") {
-                &q_clean[4..]
-            } else if q_clean.starts_with("hello ") {
-                &q_clean[6..]
+            let after_greeting = if let Some(stripped) = q_clean.strip_prefix("hi ") {
+                stripped
+            } else if let Some(stripped) = q_clean.strip_prefix("hey ") {
+                stripped
+            } else if let Some(stripped) = q_clean.strip_prefix("hello ") {
+                stripped
             } else {
                 ""
             }
@@ -9838,6 +9838,8 @@ impl BuiltinFunctions {
             let is_comparison = q_lower.contains(" vs ") || q_lower.contains(" versus ");
             // Combined: has lang + code word; starts with action verb + code word + lang; direct SQL; algorithm request; conversational
             // "write code" / "give me code"  short requests without a named language
+            // one rule per line on purpose; clippy's minimal form of this is unreadable
+            #[allow(clippy::nonminimal_bool)]
             let is_code = !is_comparison
                 && ((has_lang && has_code_word)
                     || (starts_write && has_lang)
@@ -11008,8 +11010,8 @@ impl BuiltinFunctions {
             return Some(format!("📖 **Story Builder!** Let's create a story together, {}!\n\nI'll start, you continue with the next part:\n\n---\n\n*{}*\n\n---\n\n✍️ **Your turn!** Type what happens next...", name, pick_str(&starters, seed)));
         }
 
-        if q.starts_with("guess ") {
-            if let Ok(num) = q[6..].trim().parse::<i32>() {
+        if let Some(stripped) = q.strip_prefix("guess ") {
+            if let Ok(num) = stripped.trim().parse::<i32>() {
                 let target =
                     ((seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)) % 100 + 1) as i32;
                 let diff = (num - target).abs();
@@ -11561,7 +11563,7 @@ impl BuiltinFunctions {
                 matches.push((topic, overlap));
             }
         }
-        matches.sort_by(|a, b| b.1.cmp(&a.1));
+        matches.sort_by_key(|b| std::cmp::Reverse(b.1));
 
         // Step 3: Gather KB content from top matches
         let mut gathered: Vec<String> = Vec::new();
@@ -14281,7 +14283,6 @@ The fact that you shared this means something. What's underneath it  what are 
         }
         Ok(Value::Integer(val as i64))
     }
-    #[cfg(all())]
     fn io_port_in_u8(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
         Err(VmError::runtime_error(
@@ -14309,7 +14310,6 @@ The fact that you shared this means something. What's underneath it  what are 
         }
         Ok(Value::Integer(val as i64))
     }
-    #[cfg(all())]
     fn io_port_in_u16(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
         Err(VmError::runtime_error(
@@ -14345,7 +14345,6 @@ The fact that you shared this means something. What's underneath it  what are 
         }
         Ok(Value::Null)
     }
-    #[cfg(all())]
     fn io_port_out_u8(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
         Err(VmError::runtime_error(
@@ -14381,7 +14380,6 @@ The fact that you shared this means something. What's underneath it  what are 
         }
         Ok(Value::Null)
     }
-    #[cfg(all())]
     fn io_port_out_u16(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
         Err(VmError::runtime_error(
@@ -15390,7 +15388,7 @@ The fact that you shared this means something. What's underneath it  what are 
         let outer: Vec<Value> = rows
             .iter()
             .map(|row| {
-                let inner: Vec<Value> = row.iter().map(|k| Self::kval_to_value(k)).collect();
+                let inner: Vec<Value> = row.iter().map(Self::kval_to_value).collect();
                 Value::Array(SharedArray::new(inner))
             })
             .collect();
@@ -15685,7 +15683,7 @@ The fact that you shared this means something. What's underneath it  what are 
         match reader.read_row(idx) {
             Some(row) => {
                 use crate::value::SharedArray;
-                let vals: Vec<Value> = row.iter().map(|k| Self::kval_to_value(k)).collect();
+                let vals: Vec<Value> = row.iter().map(Self::kval_to_value).collect();
                 Ok(Value::Array(SharedArray::new(vals)))
             }
             None => Ok(Value::Null),
@@ -15762,7 +15760,7 @@ The fact that you shared this means something. What's underneath it  what are 
         match reader.read_column(&col) {
             Some(col_data) => {
                 use crate::value::SharedArray;
-                let vals: Vec<Value> = col_data.iter().map(|k| Self::kval_to_value(k)).collect();
+                let vals: Vec<Value> = col_data.iter().map(Self::kval_to_value).collect();
                 Ok(Value::Array(SharedArray::new(vals)))
             }
             None => Err(VmError::runtime_error(format!(

@@ -213,7 +213,7 @@ pub fn split_comparison_chain(expr: &str) -> Option<(Vec<&str>, Vec<&'static str
         // two-character comparisons
         if (c == b'=' || c == b'!' || c == b'<' || c == b'>') && next == b'=' && !(c == b'=' && prev == b'=') {
             // `<=` `>=` `==` `!=`, but not part of `<<=`, `=>`, etc.
-            if !(prev == b'<' && c == b'<') && !(prev == b'>' && c == b'>') {
+            if !(prev == b'<' && c == b'<' || prev == b'>' && c == b'>') {
                 let op = match c {
                     b'=' => "==",
                     b'!' => "!=",

@@ -1,9 +1,9 @@
-/// Real-world SuperProcessor performance test
-/// Tests 100,000+ concurrent operations with all optimizations:
-/// - Stream processing + batching + sharding
-/// - Lazy evaluation + spill-to-disk
-/// - Distributed queues + parallel workers
-/// - GPU acceleration + JIT compilation
+//! Real-world SuperProcessor performance test
+//! Tests 100,000+ concurrent operations with all optimizations:
+//! - Stream processing + batching + sharding
+//! - Lazy evaluation + spill-to-disk
+//! - Distributed queues + parallel workers
+//! - GPU acceleration + JIT compilation
 
 #[cfg(test)]
 mod superprocessor_real_world_tests {

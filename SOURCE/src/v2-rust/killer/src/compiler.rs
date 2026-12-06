@@ -5816,12 +5816,10 @@ fn is_binary_minus_at(bytes: &[u8], minus_idx: usize) -> bool {
     if minus_idx == 0 {
         return false;
     }
-    match char_before_skip_ws(bytes, minus_idx) {
-        None => false,
-        Some(b'(' | b'[' | b'{' | b',') => false,
-        Some(b'+' | b'-' | b'*' | b'/' | b'%') => false,
-        _ => true,
-    }
+    !matches!(
+        char_before_skip_ws(bytes, minus_idx),
+        None | Some(b'(' | b'[' | b'{' | b',') | Some(b'+' | b'-' | b'*' | b'/' | b'%')
+    )
 }
 
 /// Rightmost `+` or binary `-` at depth 0 (left-associative additive chain).

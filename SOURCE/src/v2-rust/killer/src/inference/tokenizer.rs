@@ -314,7 +314,7 @@ impl KillerTokenizer {
                 // Convert to GPT-2 byte-level encoding before BPE lookup:
                 // Qwen2/GPT-2 stores tokens with bytes mapped to specific Unicode chars
                 // (e.g. '\n' → 'Ċ', ' ' → 'Ġ'). We must encode the text the same way.
-                let gpt2_seg: String = word.bytes().map(|b| Self::byte_to_unicode(b)).collect();
+                let gpt2_seg: String = word.bytes().map(Self::byte_to_unicode).collect();
                 let pieces = if self.merge_ranks.is_empty() {
                     let mut p = self.initial_tokenize(&gpt2_seg, parse_special);
                     self.bpe_merge(&mut p, parse_special);

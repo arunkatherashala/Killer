@@ -4,6 +4,7 @@
 //! from the script's folder up to the project root (the nearest `killer.toml`):
 //!   1. `<dir>/packages/<name>/`
 //!   2. `<dir>/.killer/packages/<name>/`
+//!
 //! and then the workspace path dependencies declared in the root `killer.toml` and recorded as
 //! `path+...` sources in `killer.lock`.
 

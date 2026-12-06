@@ -1,9 +1,9 @@
-/// KILLER SECURITY ARCHITECTURE
-/// "PADMAVYUHA DEFENSE PROTOCOL"
-///
-/// Inspired by Hindu mythology - multiple chakra layers of defense
-/// Each layer eliminates threats progressively
-/// Brahma Astra & Rudra Astra counter-attack without trace
+//! KILLER SECURITY ARCHITECTURE
+//! "PADMAVYUHA DEFENSE PROTOCOL"
+//!
+//! Inspired by Hindu mythology - multiple chakra layers of defense
+//! Each layer eliminates threats progressively
+//! Brahma Astra & Rudra Astra counter-attack without trace
 
 fn main() {
     println!("\n+================================================================+");

@@ -1,28 +1,28 @@
-/// NaN-boxing for Killer VM hot-path scalar values.
-///
-/// A 64-bit IEEE 754 double has space in its NaN payload.
-/// We use the "NaN-tagging" trick used by LuaJIT, JavaScriptCore, etc.
-///
-/// Layout:
-///   Normal f64:    any value where bits [63..51] are NOT all set to NaN pattern
-///   NaN-tagged:    bits [63..51] = 0x7FF8 (quiet NaN marker)
-///                 bits [50..48] = 3-bit TYPE TAG
-///                 bits [47.. 0] = payload (48 bits)
-///
-/// Type tags:
-///   TAG_FLOAT  = 0  — not used (normal f64 is never a NaN-tagged value)
-///   TAG_BOOL   = 1  — payload: 0 = false, 1 = true
-///   TAG_NULL   = 2  — payload: 0
-///   TAG_TRIT   = 3  — payload: 0xFF = -1 (T_NEG), 0x00 = 0 (T_ZERO), 0x01 = 1 (T_POS)
-///   TAG_INT    = 4  — payload: i32 as two's complement in low 32 bits
-///   TAG_HEAP   = 5  — payload: index into heap (Arc<HeapValue>)
-///
-/// A value that is a real f64 (not NaN, or not our sentinel NaN) is stored directly.
-///
-/// Performance:
-///   copy:   8 bytes, stack-allocated (like f64 itself)
-///   clone:  memcpy 8 bytes — no heap allocation for scalars
-///   match:  bit-extract tag — 1-2 CPU instructions
+//! NaN-boxing for Killer VM hot-path scalar values.
+//!
+//! A 64-bit IEEE 754 double has space in its NaN payload.
+//! We use the "NaN-tagging" trick used by LuaJIT, JavaScriptCore, etc.
+//!
+//! Layout:
+//!   Normal f64:    any value where bits [63..51] are NOT all set to NaN pattern
+//!   NaN-tagged:    bits [63..51] = 0x7FF8 (quiet NaN marker)
+//!                 bits [50..48] = 3-bit TYPE TAG
+//!                 bits [47.. 0] = payload (48 bits)
+//!
+//! Type tags:
+//!   TAG_FLOAT  = 0  — not used (normal f64 is never a NaN-tagged value)
+//!   TAG_BOOL   = 1  — payload: 0 = false, 1 = true
+//!   TAG_NULL   = 2  — payload: 0
+//!   TAG_TRIT   = 3  — payload: 0xFF = -1 (T_NEG), 0x00 = 0 (T_ZERO), 0x01 = 1 (T_POS)
+//!   TAG_INT    = 4  — payload: i32 as two's complement in low 32 bits
+//!   TAG_HEAP   = 5  — payload: index into heap (Arc<HeapValue>)
+//!
+//! A value that is a real f64 (not NaN, or not our sentinel NaN) is stored directly.
+//!
+//! Performance:
+//!   copy:   8 bytes, stack-allocated (like f64 itself)
+//!   clone:  memcpy 8 bytes — no heap allocation for scalars
+//!   match:  bit-extract tag — 1-2 CPU instructions
 
 const NAN_MASK: u64 = 0x7FF8_0000_0000_0000; // quiet NaN mask
 const TAG_BITS: u64 = 0x0007_0000_0000_0000; // 3 tag bits at [50..48]

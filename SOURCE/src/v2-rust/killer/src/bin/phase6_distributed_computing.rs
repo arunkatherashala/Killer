@@ -12,7 +12,6 @@ use std::time::Instant;
 /// 64-Node Cluster:          13.6T ops/sec theoretical
 /// Network Overhead:         ~10% loss → 12.2T ops/sec practical
 /// Speedup:                  57.3x (64x nodes * 90% efficiency)
-
 fn main() {
     println!("\n+================================================================+");
     println!("|  ⚡ KILLER PHASE 6: DISTRIBUTED COMPUTING ⚡               |");

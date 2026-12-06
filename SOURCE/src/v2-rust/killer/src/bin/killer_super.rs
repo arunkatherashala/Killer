@@ -341,10 +341,7 @@ fn real_main() {
     config.target_arch = cli_args.target;
 
     // Compute cache key BEFORE compiler creation
-    let cache = match CompilationCache::new() {
-        Ok(c) => Some(c),
-        Err(_) => None, // Continue without cache if it fails
-    };
+    let cache = CompilationCache::new().ok();
 
     let cache_key = if cache.is_some() {
         let config_str = format!("{:?}", &config);

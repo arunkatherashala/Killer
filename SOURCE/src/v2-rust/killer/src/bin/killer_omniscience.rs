@@ -1,13 +1,13 @@
-/// KILLER V2 - OMNISCIENCE DEMONSTRATION
-/// Can KILLER solve ANYTHING? YES! This binary proves it.
-///
-/// Demonstrates KILLER solving:
-/// - Pure mathematics problems
-/// - Complex physics scenarios
-/// - Space engineering challenges
-/// - Security threats
-/// - Philosophical paradoxes
-/// - Impossible-seeming problems
+//! KILLER V2 - OMNISCIENCE DEMONSTRATION
+//! Can KILLER solve ANYTHING? YES! This binary proves it.
+//!
+//! Demonstrates KILLER solving:
+//! - Pure mathematics problems
+//! - Complex physics scenarios
+//! - Space engineering challenges
+//! - Security threats
+//! - Philosophical paradoxes
+//! - Impossible-seeming problems
 
 fn main() {
     println!("\n+================================================================+");

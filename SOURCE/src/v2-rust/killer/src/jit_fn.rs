@@ -1427,7 +1427,7 @@ mod tests {
     fn array_sort_writes_back() {
         let warm = arr(&[3.0, 1.0, 2.0]);
         let data = arr(&[5.0, -2.0, 9.0, 1.0, 1.0, 0.5, 7.0]);
-        let r = run_native(BSORT, 1, &[warm], &[data.clone()]);
+        let r = run_native(BSORT, 1, &[warm], std::slice::from_ref(&data));
         assert_eq!(r, Some(7.0));
         assert_eq!(arr_vals(&data), vec![-2.0, 0.5, 1.0, 1.0, 5.0, 7.0, 9.0]);
         let empty = arr(&[]);
@@ -1539,7 +1539,10 @@ println(1)
     fn nested_for_loops_with_array_writes() {
         let src = "fn fill(a) {\n  n = len(a)\n  for i in range(n) {\n    for j in range(i) {\n      a[i] = a[i] + j\n    }\n  }\n  return n\n}\nprintln(1)\n";
         let data = arr(&[1.0, 1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(run_native(src, 1, &[arr(&[1.0, 1.0])], &[data.clone()]), Some(5.0));
+        assert_eq!(
+            run_native(src, 1, &[arr(&[1.0, 1.0])], std::slice::from_ref(&data)),
+            Some(5.0)
+        );
         assert_eq!(arr_vals(&data), vec![1.0, 1.0, 2.0, 4.0, 7.0]);
     }
 

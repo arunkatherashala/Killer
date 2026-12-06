@@ -191,7 +191,7 @@ pub fn l2_distance(a: &[f32], b: &[f32]) -> f32 {
 /// - `text`       — source document text
 /// - `chunk_size` — target number of characters per chunk
 /// - `overlap`    — number of characters to repeat at the start of each new chunk
-///                  (preserves context across chunk boundaries)
+///   (preserves context across chunk boundaries)
 ///
 /// # Example
 /// ```

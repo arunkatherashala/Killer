@@ -118,7 +118,7 @@ fn main() {
         "#", "COLUMN", "BYTES", "MB", "%", "bytes/row"
     );
     let mut col_info: Vec<(usize, u64)> = (0..ncols).map(|i| (i, col_sizes[i])).collect();
-    col_info.sort_by(|a, b| b.1.cmp(&a.1));
+    col_info.sort_by_key(|b| std::cmp::Reverse(b.1));
 
     let total_col: u64 = col_sizes.iter().sum();
     for (ci, size) in &col_info {

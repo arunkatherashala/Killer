@@ -148,9 +148,9 @@ impl<'a> TemplateParser<'a> {
                 directives.push(Directive::Show(value));
             } else if attr_name.starts_with("k-model") {
                 directives.push(Directive::Model(value));
-            } else if attr_name.starts_with('@') {
+            } else if let Some(stripped) = attr_name.strip_prefix('@') {
                 events.push(EventBinding {
-                    event: attr_name[1..].to_string(),
+                    event: stripped.to_string(),
                     handler: value,
                 });
             } else {

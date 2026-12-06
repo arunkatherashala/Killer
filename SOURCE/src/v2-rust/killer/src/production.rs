@@ -703,6 +703,8 @@ struct FileDb {
 }
 
 impl FileDb {
+    // `flatten` skips unreadable lines and keeps going; `map_while(Result::ok)` would stop at the first one.
+    #[allow(clippy::lines_filter_map_ok)]
     fn open(path: &str) -> Self {
         let mut data = HashMap::new();
         if let Ok(file) = std::fs::File::open(path) {

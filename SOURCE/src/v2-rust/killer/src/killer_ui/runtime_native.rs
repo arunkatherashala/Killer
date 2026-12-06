@@ -57,7 +57,7 @@ pub fn run_window_with_patch(patch: Option<&UiPatch>, summary: &str) -> std::io:
             "Killer UI".to_string()
         };
 
-        let hwnd = window_win32::create_window(&title, 900, 650).map_err(|e| std::io::Error::other(e))?;
+        let hwnd = window_win32::create_window(&title, 900, 650).map_err(std::io::Error::other)?;
 
         let theme = RenderTheme::light();
         let mut fb = Framebuffer::new(900, 650);

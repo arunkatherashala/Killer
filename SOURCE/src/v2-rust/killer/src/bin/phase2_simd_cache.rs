@@ -8,7 +8,6 @@ use std::time::Instant;
 /// 2. Cache-aware data layout (L1 cache line aligned)
 /// 3. Memory pool pre-allocation (no reallocation)
 /// 4. Prefetch hints for predictable patterns
-
 fn main() {
     println!("\n+================================================================+");
     println!("|     🔥 KILLER PHASE 2: SIMD + CACHE OPTIMIZATION 🔥          |");

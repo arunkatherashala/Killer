@@ -1906,12 +1906,10 @@ fn xor_crypt(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
     }
     let mut state: u64 = u64::from_le_bytes(key[..8].try_into().unwrap_or([0u8; 8]));
     let mut out = Vec::with_capacity(data.len());
-    let mut ki = 0usize;
-    for &b in data {
+    for (ki, &b) in data.iter().enumerate() {
         state ^= key[ki % 32] as u64;
         state = state.wrapping_mul(0x9e3779b97f4a7c15).rotate_left(17);
         out.push(b ^ (state >> 32) as u8);
-        ki += 1;
     }
     out
 }

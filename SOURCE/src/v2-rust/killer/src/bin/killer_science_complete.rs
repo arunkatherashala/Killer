@@ -1,8 +1,8 @@
-/// KILLER V2 - COMPLETE SCIENCE INTEGRATION
-/// All Mathematics, Physics, and Space Science Engines Unified
-///
-/// This binary demonstrates KILLER's capability to solve ANY scientific problem
-/// across math, physics, and space domains simultaneously.
+//! KILLER V2 - COMPLETE SCIENCE INTEGRATION
+//! All Mathematics, Physics, and Space Science Engines Unified
+//!
+//! This binary demonstrates KILLER's capability to solve ANY scientific problem
+//! across math, physics, and space domains simultaneously.
 
 fn main() {
     println!("\n+==================================================================+");

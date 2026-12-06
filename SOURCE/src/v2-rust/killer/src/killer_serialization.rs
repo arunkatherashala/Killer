@@ -257,7 +257,7 @@ fn toml_format_value(v: &SerValue) -> String {
         SerValue::Float(f) => format!("{}", f),
         SerValue::Str(s) => format!("\"{}\"", s),
         SerValue::Array(a) => {
-            let items: Vec<String> = a.iter().map(|v| toml_format_value(v)).collect();
+            let items: Vec<String> = a.iter().map(toml_format_value).collect();
             format!("[{}]", items.join(", "))
         }
         SerValue::Map(_) => "{}".into(), // inline tables not fully supported

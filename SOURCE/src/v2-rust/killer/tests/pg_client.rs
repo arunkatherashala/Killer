@@ -400,7 +400,7 @@ fn scram_login_simple_query_rows_and_close() {
     assert_eq!(field(&rows[1], "name"), Value::Null, "SQL NULL becomes null");
     assert_eq!(text(&field(&r, "command")), "SELECT 2");
     assert_eq!(num(&field(&r, "row_count")), 2.0);
-    call("pg_close", &[c.clone()]).unwrap();
+    call("pg_close", std::slice::from_ref(&c)).unwrap();
     h.join().unwrap();
     let e = call("pg_query", &[c, s("SELECT 1")]).unwrap_err();
     assert!(e.contains("not an open"), "{e}");

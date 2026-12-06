@@ -397,7 +397,7 @@ impl HiveEngine {
         let (best_fitness, avg_fitness) = self.evaluate_parallel();
 
         // Sort descending by fitness
-        self.population.sort_by(|a, b| b.fitness.cmp(&a.fitness));
+        self.population.sort_by_key(|b| std::cmp::Reverse(b.fitness));
 
         // Update hall of fame
         let top10: Vec<Agent> = self.population.iter().take(10).cloned().collect();
@@ -474,14 +474,14 @@ impl HiveEngine {
         if self.hall_of_fame.len() < MAX_HOF {
             if !self.hall_of_fame.iter().any(|a| a.code == agent.code) {
                 self.hall_of_fame.push(agent);
-                self.hall_of_fame.sort_by(|a, b| b.fitness.cmp(&a.fitness));
+                self.hall_of_fame.sort_by_key(|b| std::cmp::Reverse(b.fitness));
             }
         } else {
             let worst = self.hall_of_fame.last().map(|a| a.fitness).unwrap_or(i64::MIN);
             if agent.fitness > worst && !self.hall_of_fame.iter().any(|a| a.code == agent.code) {
                 self.hall_of_fame.pop();
                 self.hall_of_fame.push(agent);
-                self.hall_of_fame.sort_by(|a, b| b.fitness.cmp(&a.fitness));
+                self.hall_of_fame.sort_by_key(|b| std::cmp::Reverse(b.fitness));
             }
         }
     }

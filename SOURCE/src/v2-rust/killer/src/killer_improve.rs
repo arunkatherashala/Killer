@@ -236,7 +236,7 @@ pub fn builtin_error_enhance(args: &[Value]) -> Result<Value, VmError> {
     } else {
         val_str(&args[0])
     };
-    let file = args.get(1).map(|v| val_str(v));
+    let file = args.get(1).map(val_str);
     let line = args.get(2).and_then(|v| match v {
         Value::Number(n) => Some(*n as usize),
         _ => None,
@@ -334,7 +334,7 @@ pub fn builtin_import(args: &[Value]) -> Result<Value, VmError> {
         }
     }
 
-    let path = resolve_import(&name).map_err(|e| VmError::runtime_error(e))?;
+    let path = resolve_import(&name).map_err(VmError::runtime_error)?;
     let source = std::fs::read_to_string(&path)
         .map_err(|e| VmError::runtime_error(format!("Failed to read {}: {}", path.display(), e)))?;
 
@@ -1005,9 +1005,9 @@ pub fn parse_doc_comment(comment_lines: &[&str]) -> ParsedDoc {
         } else if trimmed.starts_with("@example") {
             in_example = true;
             example_buf.clear();
-        } else if trimmed.starts_with("@") {
+        } else if let Some(stripped) = trimmed.strip_prefix("@") {
             in_example = false;
-            if let Some((tag, val)) = trimmed[1..].split_once(' ') {
+            if let Some((tag, val)) = stripped.split_once(' ') {
                 doc.tags.insert(tag.to_string(), val.to_string());
             }
         } else if in_example {
@@ -1051,8 +1051,8 @@ pub fn builtin_doc_parse(args: &[Value]) -> Result<Value, VmError> {
                 && (trimmed.starts_with("kfn ") || trimmed.starts_with("akfn ") || trimmed.starts_with("class "))
             {
                 let doc = parse_doc_comment(&comment_block);
-                let name = if trimmed.starts_with("class ") {
-                    trimmed[6..].split_whitespace().next().unwrap_or("")
+                let name = if let Some(stripped) = trimmed.strip_prefix("class ") {
+                    stripped.split_whitespace().next().unwrap_or("")
                 } else {
                     let start = if trimmed.starts_with("akfn") { 5 } else { 4 };
                     trimmed[start..].split('(').next().unwrap_or("").trim()

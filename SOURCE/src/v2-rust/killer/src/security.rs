@@ -72,13 +72,10 @@ pub fn validate_file_path(path: &str, config: &SecurityConfig) -> Result<PathBuf
     }
 
     // Reject paths with `..` (parent directory traversal)
-    if path_buf.components().any(|c| {
-        if let std::path::Component::ParentDir = c {
-            true
-        } else {
-            false
-        }
-    }) {
+    if path_buf
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return Err(VmError::SecurityError {
             message: format!("Path traversal attempt detected: {}", path),
             location: None,

@@ -601,7 +601,7 @@ impl Pipe {
     }
 
     pub fn map<F: Fn(&StreamValue) -> StreamValue>(mut self, f: F) -> Self {
-        self.values = self.values.iter().map(|v| f(v)).collect();
+        self.values = self.values.iter().map(f).collect();
         self
     }
 

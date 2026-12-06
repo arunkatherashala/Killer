@@ -860,7 +860,7 @@ fn decode_col(type_byte: u8, algo: u8, data: &[u8], pos: usize, nrows: usize) ->
         // Bit-packed booleans (v2 primary path for bool cols)
         (T_BOOL, A_BITS) => {
             let (bits, p) = decode_bits(data, pos, nrows);
-            (bits.into_iter().map(|b| Value::Bool(b)).collect(), p)
+            (bits.into_iter().map(Value::Bool).collect(), p)
         }
         // Legacy RLE booleans (v1 compat)
         (T_BOOL, A_RLE) => {

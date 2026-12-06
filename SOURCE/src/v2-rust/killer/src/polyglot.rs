@@ -484,7 +484,7 @@ impl Settings {
             }
         };
         let timeout = match get("KILLER_POLYGLOT_TIMEOUT").and_then(|v| v.trim().parse::<f64>().ok()) {
-            Some(s) if s == 0.0 => None,
+            Some(0.0) => None,
             Some(s) if s > 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
             _ => Some(Duration::from_secs(DEFAULT_TIMEOUT_S)),
         };
@@ -506,7 +506,7 @@ impl Settings {
             None => Some(DEFAULT_MAX_MEMORY_MB),
         };
         let max_cpu = match get("KILLER_POLYGLOT_MAX_CPU_S").and_then(|v| v.trim().parse::<f64>().ok()) {
-            Some(s) if s == 0.0 => None,
+            Some(0.0) => None,
             Some(s) if s > 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
             _ => timeout,
         };

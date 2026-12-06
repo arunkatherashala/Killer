@@ -36,7 +36,7 @@ fn engines(sandboxes_only: bool) -> Vec<String> {
         .unwrap_or_else(|| "none,bwrap,docker".to_string());
     list.split(',')
         .map(|e| e.trim().to_lowercase())
-        .filter(|e| !e.is_empty() && !(sandboxes_only && e == "none"))
+        .filter(|e| !(e.is_empty() || sandboxes_only && e == "none"))
         .collect()
 }
 

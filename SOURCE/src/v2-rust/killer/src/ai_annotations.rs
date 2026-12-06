@@ -117,19 +117,13 @@ impl AIAnnotation {
 
     /// Parse delay string (e.g., "5000", "5s", "5min")
     fn parse_delay(s: &str) -> Result<u64, String> {
-        if s.ends_with("ms") {
-            s[..s.len() - 2]
-                .parse::<u64>()
-                .map_err(|_| "invalid delay value".to_string())
-        } else if s.ends_with("s") {
-            let val = s[..s.len() - 1]
-                .parse::<u64>()
-                .map_err(|_| "invalid delay value".to_string())?;
+        if let Some(stripped) = s.strip_suffix("ms") {
+            stripped.parse::<u64>().map_err(|_| "invalid delay value".to_string())
+        } else if let Some(stripped) = s.strip_suffix("s") {
+            let val = stripped.parse::<u64>().map_err(|_| "invalid delay value".to_string())?;
             Ok(val * 1000)
-        } else if s.ends_with("min") {
-            let val = s[..s.len() - 3]
-                .parse::<u64>()
-                .map_err(|_| "invalid delay value".to_string())?;
+        } else if let Some(stripped) = s.strip_suffix("min") {
+            let val = stripped.parse::<u64>().map_err(|_| "invalid delay value".to_string())?;
             Ok(val * 60 * 1000)
         } else {
             s.parse::<u64>().map_err(|_| "invalid delay value".to_string())
@@ -209,7 +203,7 @@ impl AIHintSet {
     pub fn add_hint(&mut self, hint: AIHint) {
         self.hints.push(hint);
         // Sort by priority (descending)
-        self.hints.sort_by(|a, b| b.priority.cmp(&a.priority));
+        self.hints.sort_by_key(|b| std::cmp::Reverse(b.priority));
     }
 
     /// Get highest priority hint

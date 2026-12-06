@@ -1,5 +1,5 @@
-/// Phase 8: Physics Engine
-/// Einstein relativity and Planck quantum mechanics in temporal computation
+//! Phase 8: Physics Engine
+//! Einstein relativity and Planck quantum mechanics in temporal computation
 
 /// Spacetime coordinate
 #[derive(Clone, Copy, Debug)]

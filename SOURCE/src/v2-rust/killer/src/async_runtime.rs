@@ -256,7 +256,7 @@ impl TaskScheduler {
 
     /// Run all pending tasks
     pub fn execute_all(&mut self) {
-        while let Some(_) = self.execute_next() {}
+        while self.execute_next().is_some() {}
     }
 
     /// Get task by ID
