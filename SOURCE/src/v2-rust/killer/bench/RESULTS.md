@@ -562,3 +562,35 @@ warm-up, alternating order), two full passes under 25-55 percent background CPU 
 mean Killer/Python: 0.56 on the new benchmarks, 1.10 on the existing ones, 0.94 overall.
 Full table, conditions and findings (async_spawn tasks run without the JIT): see
 [phase0_baseline.md](phase0_baseline.md).
+## A2: SIMD vector builtins, parallel_map, JIT on task threads (2026-12-06)
+
+Old = release build of 488323b, new = branch wt-simd (same flags: opt-level 3, fat LTO, cgu 1).
+Machine heavily loaded during these runs (absolute times about 1.5-2x the Phase 0 table);
+compare the ratios, not the seconds. Medians of 11 runs after 1 warm-up, alternating order.
+
+bench/run.py (Killer vs CPython), same session, old binary then new binary:
+
+| Benchmark | Killer old (s) | Killer new (s) | Python (s) | new Killer/Python |
+|-----------|---------------:|---------------:|-----------:|------------------:|
+| vector_math | 0.425 | 0.327 | 0.76 | 0.43 |
+| parallel_work (sequential) | 0.424 | 0.356 | 0.59-0.63 | 0.61 |
+| parallel_spawn (async_spawn) | 0.357 | 0.200 | 0.64-0.71 | 0.31 |
+| parallel_map (new) | - | 0.197 | 1.215 | 0.16 |
+
+- parallel_map.py uses concurrent.futures.ProcessPoolExecutor (worker processes; their start-up
+  is included). Killer parallel_map vs Killer sequential parallel_work: 0.197 vs 0.356 s with
+  about 0.10 s of process start-up in both, so the work itself runs about 3x faster on 8 threads.
+- Section timings inside vector_math (system_time_ms, 5 runs): builtin section 61-71 ms old,
+  10-16 ms new; the interpreted-loop section is unchanged (67-87 ms, one outlier).
+- Micro-benchmarks (one process, loop overhead included): dot of two 256-element vectors
+  7.5 us -> 0.9 us per call; dot of two 1M-element vectors 70 ms -> 12 ms; top_k(1M scores, 10)
+  120 ms -> 23 ms. The old cost was almost all argument conversion (copy of the Value array,
+  Vec<f32>, Vec<f64>); the arithmetic is well under 5 percent of the new cost.
+- One async_spawn task of 3M iterations: 1.07 s old (interpreted), 0.24 s new = a direct call.
+
+No-slowdown check, old vs new binary directly (python, 11 alternating runs each, two passes for
+the ones that moved): fib(30) 0.181 / 0.183 s, 10M for-loop 1.305 / 1.271 s, 10M while-loop
+1.158 / 1.065 s. Existing suite: every benchmark printed identical output; ratios new/old
+ranged 0.77-1.34 in pass 1 and the outliers (dict_ops 1.21, list_comp 1.23, nested_data 1.34,
+str_index_unicode 1.22) came back at 1.06, 1.10, 1.01 and 0.81 in pass 2, i.e. noise. None of
+those benchmarks call the changed code paths.

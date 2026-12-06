@@ -1903,6 +1903,59 @@ println(chan_try_recv(ch))
 # expect: null
 ```
 
+### parallel_map: one function over a list on all cores
+
+`parallel_map(f, list)` calls `f(item)` for every element and returns the results **in input order**.
+It splits the work over OS threads, one per available CPU (`KILLER_THREADS=N` in the environment
+overrides the count; it is never more than the list length). Workers take the next unprocessed
+element as they finish, so uneven elements balance out, and they run `f` through the function JIT
+like a direct call would, so a numeric `f` runs as native code on every core.
+
+- **Errors**: if `f` throws or fails for any element, `parallel_map` raises that error in the caller;
+  when several elements fail, the one with the lowest index wins (`catch e` receives the thrown value).
+- **Copies, as for tasks**: every element, the function, its captured variables and a snapshot of the
+  globals are deep-copied into each worker, and the results are copied back. Changes `f` makes to
+  captured variables or globals happen on the worker's private copy and are lost; write `f` as a
+  pure function of its argument and return what you need.
+- **Runs inline on the calling thread** (same results, no threads) for lists with fewer than 2
+  elements, when only one thread is available, inside another `parallel_map` (so nesting neither
+  deadlocks nor multiplies the thread count), under an execution budget or without the permission to
+  start threads, and when `f` is a callable object or a builtin name rather than a function. Inline runs
+  use the caller's variables directly.
+- Each call starts its own threads and copies the globals once per worker, so it pays off when the
+  elements take real work (milliseconds, not microseconds); for tiny `f` a plain loop or `map` is faster.
+
+```killer
+fn collatz_steps(n) {
+  steps = 0
+  while n != 1 {
+    if n % 2 == 0 {
+      n = n / 2
+    } else {
+      n = 3 * n + 1
+    }
+    steps = steps + 1
+  }
+  return steps
+}
+println(parallel_map(collatz_steps, [27, 97, 871, 1, 6]))
+fn check(x) {
+  if x < 0 {
+    throw "negative: " + str(x)
+  }
+  return x
+}
+try {
+  parallel_map(check, [1, -2, 3, -4])
+} catch e {
+  println(e)
+}
+println(parallel_map(fn(s) { return upper(s) }, ["a", "b"]))
+# expect: [111, 118, 178, 0, 8]
+# expect: negative: -2
+# expect: [A, B]
+```
+
 ## HTTP servers and clients
 
 **Server.** `serve(port, handler[, opts])` binds a TCP port and runs the accept loop on the calling
@@ -2090,7 +2143,13 @@ Offline building blocks for retrieval-augmented generation, with no model requir
   cosine similarity as `[{id, score, meta}]`, best first, optionally only those whose metadata matches
   `filter`; `vec_get`, `vec_delete`, `vec_len`, `vec_clear`, `vec_free`; `vec_save(store, path)` and
   `vec_load(path)` use a validated binary file.
-- `cosine(a, b)`, `dot(a, b)`, `norm(v)` and `top_k(scores, k)` (indexes of the largest scores).
+- `cosine(a, b)`, `dot(a, b)`, `norm(v)` and `top_k(scores, k)` (indexes of the largest scores, best
+  first, ties in index order). They compute in full f64 precision (until 2026-12 the elements were first
+  rounded to f32, so `dot([0.1], [0.1])` printed `0.010000000298023226`; now `0.010000000000000002`).
+  On x86-64 CPUs with AVX2 and FMA, vectors of 8 or more elements use SIMD kernels that keep several
+  partial sums, so a result can differ from a left-to-right sum in the last bits; other CPUs use the
+  plain loop. Elements must be finite numbers and both vectors the same length, or the call fails.
+  The vector store (`vec_new` / `vec_search`) still keeps f32 values.
 - `chunk_text(text, size, overlap)` makes overlapping character windows that avoid cutting words;
   `chunk_by_sentence(text, max_chars)` packs whole sentences; `count_tokens(text)` is an
   **approximation** (letters cost one token per 4 characters, digits one per 3, punctuation one each),

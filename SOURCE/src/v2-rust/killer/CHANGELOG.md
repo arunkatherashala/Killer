@@ -23,6 +23,35 @@ All notable changes to `killer-native` are documented here.
 - Tests: `tests/ai_cache.rs` (16, fake servers on 127.0.0.1, a temporary cache dir each); `tests/net_ai.rs` keeps its
   runs out of `~/.killer/cache`.
 
+### Speed plan A2: SIMD vector builtins, `parallel_map`, JIT on task threads
+- **Semantics change: `dot`, `norm`, `cosine` and `top_k` now compute in full f64 precision.** They used to round
+  every element to f32 first, so `dot([0.1], [0.1])` printed `0.010000000298023226` and is now
+  `0.010000000000000002`; `top_k` now tells apart scores that are equal in f32. Values that are exact in f32
+  (small whole numbers, halves, quarters) give the same results as before. The vector store (`vec_add`,
+  `vec_search`, `vec_save`) still stores f32. Errors are unchanged (non-arrays, non-numbers, NaN or infinity,
+  different lengths).
+- **Summation order:** on x86-64 CPUs with AVX2 and FMA (detected at run time) vectors of 8 or more elements use
+  SIMD kernels (`src/simd_ops.rs`, 4 lanes, several partial sums, fused multiply-add), so a sum can differ from a
+  left-to-right sum in the last bits. Other CPUs and other architectures (aarch64) use the plain scalar loop.
+- Speed: the old code copied the argument array, converted it to a fresh `Vec<f32>` and again to `Vec<f64>` on
+  every call; that conversion, not the arithmetic, was over 99 percent of the time. The numbers are now read
+  straight from the array into a reused per-thread buffer. `dot` of two 256-element vectors: about 7.5 us -> 0.9 us
+  per call; of two 1M-element vectors: 70 ms -> 12 ms; `top_k` on 1M scores selects the k best in linear time
+  (130 ms -> 23 ms per call). The builtin section of `bench/vector_math` went from about 65 ms to 12 ms.
+- **New builtin `parallel_map(f, list)`**: runs `f` over the list on all CPU cores (worker count =
+  `available_parallelism`, `KILLER_THREADS` overrides), results in input order, the error of the lowest failing
+  index is raised in the caller, deep copies at the thread boundary (workers see a snapshot of globals and
+  captured variables; their writes to them are lost). Runs inline for lists shorter than 2, a single thread,
+  nested calls, an execution budget or no thread permission. See `docs/LANGUAGE.md`
+  ("parallel_map: one function over a list on all cores"). New benchmark pair `bench/parallel_map.killer` / `.py`
+  (Python side: `concurrent.futures.ProcessPoolExecutor`).
+- **Fixed: tasks started with `async_spawn` (and `spawn`) ran without the function JIT**, about 5x slower than a
+  direct call. The function JIT only triggers on `Call` instructions, but a task's entry function is invoked from
+  Rust (`call_value_nested`), and task VMs never set the JIT's calling convention (`param_slots`). Task threads
+  now reset the function JIT for their program (pooled VMs could otherwise keep code compiled for another
+  program) and call the entry function through the JIT first (`VirtualMachine::call_value_fast`).
+  `bench/parallel_spawn`: 0.26 s -> 0.17 s.
+
 ### Quality: rustfmt and clippy are blocking CI gates (#11)
 - The whole crate is formatted with `cargo fmt` in one commit that changes no code (`rustfmt.toml`: `max_width = 120`,
   the width the tree was already written to; otherwise rustfmt's defaults). The commit is listed in the new
