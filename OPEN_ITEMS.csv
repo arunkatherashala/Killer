@@ -1,3 +1,2 @@
 id,opened,area,title,detail,where,status,next_step
-11,2026-11-24,quality,Clippy -D warnings and cargo fmt gate,"322 clippy warnings; ~12,000 lines of fmt diff; do LAST because fmt touches every file",CI ci.yml,open,after all code tracks merge
 24,2026-11-24,release,Release workflow on a real tag; install.ps1 never run,Needs a tag (publishes a public release); PowerShell was denied to agents,"release.yml, install.ps1",blocked-user,user decision

@@ -1,4 +1,3 @@
-# TODO pin to SHA: third-party actions below are referenced by tag; SHAs could not be looked up offline.
 name: kpm CI
 
 on: [push, pull_request]
