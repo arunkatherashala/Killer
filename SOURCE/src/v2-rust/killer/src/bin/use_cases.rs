@@ -48,7 +48,7 @@ fn demonstrate_audit_trail() {
     let mut event_log = EventLog::new(10000);
 
     // Simulate database transactions
-    let transactions = vec![
+    let transactions = [
         ("INSERT", "users", "Alice"),
         ("INSERT", "users", "Bob"),
         ("UPDATE", "users", "Alice -> Active"),
@@ -127,7 +127,7 @@ fn demonstrate_temporal_debugging() {
     println!("System failure scenario: User authentication failure");
     println!("\nEvent causality chain:");
 
-    let events = vec![1, 2, 3, 4];
+    let events = [1, 2, 3, 4];
     for i in 0..events.len() - 1 {
         let _ = causality.link_events(events[i], events[i + 1]);
     }

@@ -373,7 +373,7 @@ fn test_panic_safety() -> bool {
 }
 
 fn test_bounds_safety() -> bool {
-    let data = vec![1, 2, 3, 4, 5];
+    let data = [1, 2, 3, 4, 5];
 
     // Try to access within bounds
     for i in 0..data.len() {
@@ -406,7 +406,7 @@ fn test_undefined_behavior() -> bool {
 fn test_resource_cleanup() -> bool {
     // Test RAII pattern with vectors and strings
     {
-        let _vec = vec![1, 2, 3, 4, 5];
+        let _vec = [1, 2, 3, 4, 5];
         let _string = String::from("test");
         // Resources automatically freed at scope end
     }

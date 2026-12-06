@@ -42,7 +42,7 @@ fn main() {
     };
 
     println!("PERFORMANCE COMPARISON TABLE:");
-    println!("{}-{:-<18}-{:-<15}-{:-<15}-{:-<12}", "+", "-", "-", "-", "-");
+    println!("+-{:-<18}-{:-<15}-{:-<15}-{:-<12}", "-", "-", "-", "-");
     println!(
         "| {:<18} | Latency (ms)    | Throughput      | Memory (MB)  |",
         "Framework"

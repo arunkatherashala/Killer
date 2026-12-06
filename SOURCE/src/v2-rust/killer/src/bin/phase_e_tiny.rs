@@ -47,7 +47,7 @@ fn demonstrate_tiny_performance() {
         sum = sum.wrapping_add(i as u64);
     }
     let duration = start.elapsed();
-    let throughput = 50_000_000 as f64 / duration.as_secs_f64() / 1_000_000.0;
+    let throughput = 50_000_000_f64 / duration.as_secs_f64() / 1_000_000.0;
     println!("    ✅ 50M ops: {:.2}M ops/sec", throughput);
 
     // Jetson simulation
@@ -58,7 +58,7 @@ fn demonstrate_tiny_performance() {
         sum = sum.wrapping_add(i as u64);
     }
     let duration = start.elapsed();
-    let throughput = 100_000_000 as f64 / duration.as_secs_f64() / 1_000_000.0;
+    let throughput = 100_000_000_f64 / duration.as_secs_f64() / 1_000_000.0;
     println!("    ✅ 100M ops: {:.2}M ops/sec", throughput);
 
     // Container simulation
@@ -69,7 +69,7 @@ fn demonstrate_tiny_performance() {
         sum = sum.wrapping_add(i as u64);
     }
     let duration = start.elapsed();
-    let throughput = 20_000_000 as f64 / duration.as_secs_f64() / 1_000_000.0;
+    let throughput = 20_000_000_f64 / duration.as_secs_f64() / 1_000_000.0;
     println!("    ✅ 20M ops: {:.2}M ops/sec", throughput);
 
     // IoT simulation
@@ -80,7 +80,7 @@ fn demonstrate_tiny_performance() {
         sum = sum.wrapping_add(i as u64);
     }
     let duration = start.elapsed();
-    let throughput = 10_000_000 as f64 / duration.as_secs_f64() / 1_000_000.0;
+    let throughput = 10_000_000_f64 / duration.as_secs_f64() / 1_000_000.0;
     println!("    ✅ 10M ops: {:.2}M ops/sec\n", throughput);
 }
 

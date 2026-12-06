@@ -407,7 +407,7 @@ fn test_edge_cases(level: usize) -> bool {
 
 fn test_resource_cleanup(level: usize) -> bool {
     for _ in 0..level * 10 {
-        let _vec = vec![1, 2, 3, 4, 5];
+        let _vec = [1, 2, 3, 4, 5];
         let _string = String::from("test");
     }
     true
@@ -433,7 +433,7 @@ fn test_bounds_checking(level: usize) -> bool {
 fn test_panic_safety(level: usize) -> bool {
     for _ in 0..level {
         let _ = "test".len();
-        let _vec = vec![1, 2, 3];
+        let _vec = [1, 2, 3];
     }
     true
 }

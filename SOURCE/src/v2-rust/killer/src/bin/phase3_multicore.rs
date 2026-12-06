@@ -50,7 +50,7 @@ fn main() {
         // let sum: u64 = data.par_iter().map(|e| process(e)).sum();
 
         // For now, simulate by dividing work across cores
-        let chunk_size = (ops_count + num_cpus - 1) / num_cpus;
+        let chunk_size = ops_count.div_ceil(num_cpus);
         let mut results: Vec<u64> = vec![0; num_cpus];
 
         // Simulate parallel work distribution

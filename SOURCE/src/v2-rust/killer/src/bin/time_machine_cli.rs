@@ -79,7 +79,7 @@ impl TimeMachineContext {
                 break;
             }
 
-            let parts: Vec<&str> = input.trim().split_whitespace().collect();
+            let parts: Vec<&str> = input.split_whitespace().collect();
             if parts.is_empty() {
                 continue;
             }
@@ -261,7 +261,7 @@ impl TimeMachineContext {
                     timestamp: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap()
-                        .as_nanos() as u128,
+                        .as_nanos(),
                     value,
                     measurement: parts[2].to_string(),
                     tags: vec![],
@@ -362,7 +362,7 @@ impl TimeMachineContext {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos(),
-                i as u64,
+                i,
                 OperationType::Add,
                 format!("entity_{}", i),
                 vec![],
@@ -451,7 +451,7 @@ impl TimeMachineContext {
 
             for i in 0..scale {
                 let point = DataPoint {
-                    timestamp: ((i as u128 / 1000) + 1000) as u128,
+                    timestamp: ((i as u128 / 1000) + 1000),
                     value: (i as f64) % 100.0,
                     measurement: format!("stress_{}", i % 10),
                     tags: vec![],

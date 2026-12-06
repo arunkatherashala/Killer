@@ -158,8 +158,7 @@ fn extract_json_str(json: &str, key: &str) -> Option<String> {
         .trim_start()
         .trim_start_matches(':')
         .trim_start();
-    if after.starts_with('"') {
-        let content = &after[1..];
+    if let Some(content) = after.strip_prefix('"') {
         let mut result = String::new();
         let mut escaped = false;
         for ch in content.chars() {

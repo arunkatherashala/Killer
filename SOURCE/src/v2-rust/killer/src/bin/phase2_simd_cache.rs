@@ -54,7 +54,7 @@ fn main() {
         let mut checksums: Vec<u32> = vec![0u32; 100];
 
         // Main processing loop - SIMD optimized
-        let chunks = (ops_count + 3) / 4; // Process 4 at a time
+        let chunks = ops_count.div_ceil(4); // Process 4 at a time
         for chunk_idx in 0..chunks {
             let base = chunk_idx * 4;
 

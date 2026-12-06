@@ -341,8 +341,7 @@ fn run_live(path: &str, opts: &CliOpts) -> io::Result<()> {
             return Ok(());
         }
 
-        let status = ghost_vm::run(&mut capsule, &mut host, Some(fuel_per_touch))
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        let status = ghost_vm::run(&mut capsule, &mut host, Some(fuel_per_touch)).map_err(io::Error::other)?;
 
         match status {
             RunStatus::Yielded => {
@@ -465,7 +464,7 @@ fn run_evolve(path: &str, out_path_opt: Option<&str>, opts: &CliOpts) -> io::Res
         scored.sort_by(|a, b| b.0.cmp(&a.0));
 
         let gen_best = scored[0].0;
-        let gen_avg: i64 = scored.iter().map(|(s, _)| *s as i64).sum::<i64>() / population as i64;
+        let gen_avg: i64 = scored.iter().map(|(s, _)| *s).sum::<i64>() / population as i64;
 
         if gen_best > best_score {
             best_score = gen_best;
@@ -550,8 +549,7 @@ fn run_world(path: &str, opts: &CliOpts) -> io::Result<()> {
             return Ok(());
         }
 
-        let status = ghost_vm::run(&mut capsule, &mut host, Some(fuel_per_touch))
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        let status = ghost_vm::run(&mut capsule, &mut host, Some(fuel_per_touch)).map_err(io::Error::other)?;
 
         match status {
             RunStatus::Yielded | RunStatus::FuelExhausted => continue,
@@ -630,7 +628,7 @@ fn main() -> io::Result<()> {
             let key = load_secret(&opts)?;
             let bytes = fs::read(path)?;
             let mut capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            sign_capsule(&mut capsule, &key).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            sign_capsule(&mut capsule, &key).map_err(io::Error::other)?;
             let out = capsule
                 .encode()
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -645,7 +643,7 @@ fn main() -> io::Result<()> {
             let key = load_secret(&opts)?;
             let bytes = fs::read(path)?;
             let capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            verify_capsule(&capsule, &key).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            verify_capsule(&capsule, &key).map_err(io::Error::other)?;
             println!("OK: signature valid for {path}");
         }
         "dump" => {
@@ -688,18 +686,15 @@ fn main() -> io::Result<()> {
             let mut host = CliHost::new(ghost_vm_log_enabled());
             let result = run_ex(&mut capsule, &mut host, fuel, Some(&ctrlc_flag), debug_mode);
 
-            match &result {
-                Err(GhostError::Interrupted) => {
-                    let recover_path = format!("{path}.recover");
-                    if let Err(e) = save_recovery(&capsule, &recover_path) {
-                        eprintln!("failed to save recovery: {e}");
-                    } else {
-                        eprintln!("interrupted — state saved to {recover_path}");
-                    }
+            if let Err(GhostError::Interrupted) = &result {
+                let recover_path = format!("{path}.recover");
+                if let Err(e) = save_recovery(&capsule, &recover_path) {
+                    eprintln!("failed to save recovery: {e}");
+                } else {
+                    eprintln!("interrupted — state saved to {recover_path}");
                 }
-                _ => {}
             }
-            let status = result.map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            let status = result.map_err(io::Error::other)?;
 
             if !opts.dry_run {
                 save_capsule(path, &capsule)?;
@@ -761,8 +756,7 @@ fn main() -> io::Result<()> {
                 capsule.stack.len()
             );
             let mut host = CliHost::new(ghost_vm_log_enabled());
-            let status = ghost_vm::run(&mut capsule, &mut host, opts.fuel)
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            let status = ghost_vm::run(&mut capsule, &mut host, opts.fuel).map_err(io::Error::other)?;
             save_capsule(path, &capsule)?;
             println!("status: {status:?} (saved)");
         }
@@ -789,8 +783,7 @@ fn main() -> io::Result<()> {
             let mut capsule =
                 ghost_vm::assemble_capsule(&asm).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let mut host = InteractiveHost::new();
-            let status = ghost_vm::run(&mut capsule, &mut host, opts.fuel)
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            let status = ghost_vm::run(&mut capsule, &mut host, opts.fuel).map_err(io::Error::other)?;
             if !opts.quiet {
                 eprintln!("status: {status:?}");
             }

@@ -55,7 +55,7 @@ fn run_cli() -> Result<(), VmError> {
                 .ok_or_else(|| VmError::runtime_error("Usage: killer-native --model-install <path-to-file.gguf>"))?;
             install_model(src)
                 .map(|msg| println!("{}", msg))
-                .map_err(|e| VmError::runtime_error(e))
+                .map_err(VmError::runtime_error)
         }
 
         Some("--model-migrate") => {
@@ -70,12 +70,12 @@ fn run_cli() -> Result<(), VmError> {
                 .ok_or_else(|| VmError::runtime_error(
                     "Usage: killer-native --model <model> \"prompt\"\n  <model> can be a path or short name (e.g. qwen2.5)"
                 ))?;
-            let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
+            let model_path = resolve_model_path(name).map_err(VmError::runtime_error)?;
             let prompt = args.get(3).map(|s| s.as_str()).unwrap_or("Hello! What can you do?");
 
             killer_native::inference::killer_ask(&model_path, prompt, 512)
                 .map(|answer| println!("{}", answer))
-                .map_err(|e| VmError::runtime_error(e))
+                .map_err(VmError::runtime_error)
         }
 
         // -- Chat mode (auto chat template + generate) ------------------------
@@ -84,12 +84,12 @@ fn run_cli() -> Result<(), VmError> {
                 .ok_or_else(|| VmError::runtime_error(
                     "Usage: killer-native --chat <model> \"question\"\n  <model> can be a path or short name (e.g. qwen2.5)"
                 ))?;
-            let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
+            let model_path = resolve_model_path(name).map_err(VmError::runtime_error)?;
             let question = args.get(3).map(|s| s.as_str()).unwrap_or("Hello!");
 
             killer_native::inference::killer_chat_auto(&model_path, question, None, 512)
                 .map(|_answer| ()) // answer already streamed token-by-token to stderr
-                .map_err(|e| VmError::runtime_error(e))
+                .map_err(VmError::runtime_error)
         }
 
         // -- Model info (no weight loading) -----------------------------------
@@ -97,11 +97,11 @@ fn run_cli() -> Result<(), VmError> {
             let name = args
                 .get(2)
                 .ok_or_else(|| VmError::runtime_error("Usage: killer-native --model-info <model>"))?;
-            let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
+            let model_path = resolve_model_path(name).map_err(VmError::runtime_error)?;
 
             killer_native::inference::killer_model_info(&model_path)
                 .map(|info| println!("{}", info))
-                .map_err(|e| VmError::runtime_error(e))
+                .map_err(VmError::runtime_error)
         }
 
         // -- RLM reasoning mode -----------------------------------------------
@@ -109,7 +109,7 @@ fn run_cli() -> Result<(), VmError> {
             let name = args.get(2).ok_or_else(|| {
                 VmError::runtime_error("Usage: killer-native --think <model> \"question\" [max-tokens]")
             })?;
-            let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
+            let model_path = resolve_model_path(name).map_err(VmError::runtime_error)?;
             let question = args
                 .get(3)
                 .map(|s| s.as_str())
@@ -118,7 +118,7 @@ fn run_cli() -> Result<(), VmError> {
 
             killer_native::inference::killer_think(&model_path, question, max_tokens)
                 .map(|resp| println!("{}", resp.display()))
-                .map_err(|e| VmError::runtime_error(e))
+                .map_err(VmError::runtime_error)
         }
 
         // -- Embed text → vector ----------------------------------------------
@@ -126,7 +126,7 @@ fn run_cli() -> Result<(), VmError> {
             let name = args
                 .get(2)
                 .ok_or_else(|| VmError::runtime_error("Usage: killer-native --embed <model> \"text\""))?;
-            let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
+            let model_path = resolve_model_path(name).map_err(VmError::runtime_error)?;
             let text = args.get(3).map(|s| s.as_str()).unwrap_or("Hello world");
 
             killer_native::inference::killer_embed(&model_path, text)
@@ -139,7 +139,7 @@ fn run_cli() -> Result<(), VmError> {
                         if vec.len() > 8 { ", ..." } else { "" }
                     );
                 })
-                .map_err(|e| VmError::runtime_error(e))
+                .map_err(VmError::runtime_error)
         }
 
         // -- Format -----------------------------------------------------------

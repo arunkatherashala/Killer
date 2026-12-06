@@ -141,8 +141,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     const W: usize = 116;
     println!("{}", "=".repeat(W));
     println!(
-        "{:<40} {:>12} {:>18} {:>8} {:>11} {:>11}  {}",
-        "Conversion → output", "Size", "Bytes", "% CSV", "encode ms", "decode ms", "notes"
+        "{:<40} {:>12} {:>18} {:>8} {:>11} {:>11}  notes",
+        "Conversion → output", "Size", "Bytes", "% CSV", "encode ms", "decode ms"
     );
     println!("{}", "-".repeat(W));
 

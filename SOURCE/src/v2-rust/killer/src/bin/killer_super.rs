@@ -336,9 +336,9 @@ fn real_main() {
     if cli_args.no_optimize {
         config.optimization_level = OptimizationLevel::O0;
     } else {
-        config.optimization_level = cli_args.opt_level.clone();
+        config.optimization_level = cli_args.opt_level;
     }
-    config.target_arch = cli_args.target.clone();
+    config.target_arch = cli_args.target;
 
     // Compute cache key BEFORE compiler creation
     let cache = match CompilationCache::new() {
@@ -346,7 +346,7 @@ fn real_main() {
         Err(_) => None, // Continue without cache if it fails
     };
 
-    let cache_key = if let Some(_) = cache {
+    let cache_key = if cache.is_some() {
         let config_str = format!("{:?}", &config);
         Some(CompilationCache::get_cache_key(&source, &config_str))
     } else {
@@ -2165,7 +2165,7 @@ fn extract_var_name(stmt: &str) -> Option<&str> {
 
     let after_let = &stmt[4..];
     let name_end = after_let.find(':').or_else(|| after_let.find('='))?;
-    Some(&after_let[..name_end].trim())
+    Some(after_let[..name_end].trim())
 }
 
 fn parse_function_signature(sig: &str) -> Result<String, String> {
@@ -2195,7 +2195,7 @@ fn parse_function_signature(sig: &str) -> Result<String, String> {
     // Extract and convert return type
     let return_type = if return_part.contains("->") {
         let ret_start = return_part.find("->").unwrap() + 2;
-        convert_type_annotation(&return_part[ret_start..].trim())
+        convert_type_annotation(return_part[ret_start..].trim())
     } else {
         "()".to_string()
     };
