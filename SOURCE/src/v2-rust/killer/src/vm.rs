@@ -183,6 +183,74 @@ fn index_value(object: &Value, index: &Value) -> Result<Value, VmError> {
     }
 }
 
+/// `push` for the operand stack in the interpreter loop. With `panic = "unwind"`, `Vec::push` holds
+/// the value across a call that may unwind (the reallocation), so it carries a cleanup funclet, and
+/// LLVM then leaves it out of line in `run_loop_inner`: every push became a call with its own frame
+/// and the value went through memory. Here the growth is a separate cold call made before the write,
+/// so the common path is a compare, a store and a length update, inlined in both panic modes.
+trait ValueStack {
+    fn push_fast(&mut self, value: Value);
+}
+
+impl ValueStack for Vec<Value> {
+    #[inline(always)]
+    fn push_fast(&mut self, value: Value) {
+        if self.len() == self.capacity() {
+            grow_value_stack(self);
+        }
+        let len = self.len();
+        // SAFETY: `len < capacity` holds here (just checked, or `grow_value_stack` reserved room),
+        // so slot `len` is allocated and uninitialised; writing it and then raising the length by one
+        // is exactly what `Vec::push` does.
+        unsafe {
+            self.as_mut_ptr().add(len).write(value);
+            self.set_len(len + 1);
+        }
+    }
+}
+
+/// Grows the operand stack for [`ValueStack::push_fast`]. `extern "C"` makes the call `nounwind` for LLVM, so a `push_fast` site needs no landing pad to
+/// drop the value it holds while the stack grows (with an unwinding call, every inlined push carried
+/// one, which doubled the size of `run_loop_inner`). `reserve` cannot unwind here in practice: running
+/// out of memory already aborts the process, and the only panic, a capacity above `isize::MAX` bytes,
+/// cannot be reached before that; were it ever hit, it would abort instead of unwinding.
+#[cold]
+#[inline(never)]
+#[allow(improper_ctypes_definitions)]
+extern "C" fn grow_value_stack(stack: &mut Vec<Value>) {
+    stack.reserve(1);
+}
+
+/// The error of a pop from an empty operand stack (kept out of line: see [`ValueStack`]).
+#[cold]
+#[inline(never)]
+fn stack_underflow() -> VmError {
+    VmError::runtime_error("Stack underflow".to_string())
+}
+
+/// Number-number fast path of a binary instruction: when the two values on top of the stack are
+/// both plain numbers, replace them by `op(lhs, rhs)` and return true; otherwise leave the stack as
+/// it is and return false (the instruction's general path runs). Nothing droppable is held and no
+/// drop glue runs (the operands own no heap data), so the hot arms need no cleanup code.
+#[inline(always)]
+fn number_binop(stack: &mut Vec<Value>, op: impl FnOnce(f64, f64) -> Value) -> bool {
+    let n = stack.len();
+    if n < 2 {
+        return false;
+    }
+    let (lhs, rhs) = match (&stack[n - 2], &stack[n - 1]) {
+        (Value::Number(l), Value::Number(r)) => (*l, *r),
+        _ => return false,
+    };
+    let result = op(lhs, rhs);
+    // both are `Value::Number`: forgetting them frees nothing
+    std::mem::forget(stack.pop());
+    if let Some(top) = stack.last_mut() {
+        std::mem::forget(std::mem::replace(top, result));
+    }
+    true
+}
+
 /// One variable scope: a name table plus a flag saying whether it is the outermost scope of a
 /// function call. Name lookup inside a call stops at the call's own frame scope and then goes
 /// straight to the global scope (`scopes[0]`), so it costs O(call-local scopes), not O(call
@@ -1343,7 +1411,7 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    self.stack.push(Value::Str(value.clone().into()))
+                    self.stack.push_fast(Value::Str(value.clone().into()))
                 }
                 // Fused K-string: K"prefix{slot}" — 1 alloc instead of 3
                 Instruction::PrefixStrSlot { slot, pre } => {
@@ -1361,7 +1429,7 @@ impl VirtualMachine {
                         Value::Bool(b) => { let _ = write!(s, "{b}"); }
                         other => s.push_str(&other.to_string()),
                     }
-                    self.stack.push(Value::Str(s.into()));
+                    self.stack.push_fast(Value::Str(s.into()));
                 }
                 // Fused K-string: K"{slot}suffix" — 1 alloc instead of 3
                 Instruction::SlotStrSuffix { slot, suf } => {
@@ -1379,7 +1447,7 @@ impl VirtualMachine {
                         other => s.push_str(&other.to_string()),
                     }
                     s.push_str(suf);
-                    self.stack.push(Value::Str(s.into()));
+                    self.stack.push_fast(Value::Str(s.into()));
                 }
                 // Fused K-string: K"prefix{slot}suffix" — 1 alloc instead of 4+
                 Instruction::PrefixSlotSuffix { slot, pre, suf } => {
@@ -1398,11 +1466,11 @@ impl VirtualMachine {
                         other => s.push_str(&other.to_string()),
                     }
                     s.push_str(suf);
-                    self.stack.push(Value::Str(s.into()));
+                    self.stack.push_fast(Value::Str(s.into()));
                 }
-                Instruction::ConstNum(value) => self.stack.push(Value::Number(*value)),
-                Instruction::ConstBool(value) => self.stack.push(Value::Bool(*value)),
-                Instruction::ConstNull => self.stack.push(Value::Null),
+                Instruction::ConstNum(value) => self.stack.push_fast(Value::Number(*value)),
+                Instruction::ConstBool(value) => self.stack.push_fast(Value::Bool(*value)),
+                Instruction::ConstNull => self.stack.push_fast(Value::Null),
                 Instruction::ConstFunc { params, bytecode_start, captured_names } => {
                     // Capture variables from current scope
                     let mut captured: Vec<(String, Value)> = Vec::with_capacity(captured_names.len());
@@ -1445,11 +1513,11 @@ impl VirtualMachine {
                     if let Some(own) = self_name {
                         captured.set(own, func.clone());
                     }
-                    self.stack.push(func);
+                    self.stack.push_fast(func);
                 }
                 Instruction::ConstBigInt(text) => {
                     let value = crate::bigint::BigInt::parse(text).map_err(VmError::runtime_error)?;
-                    self.stack.push(crate::bigint_ops::big(value));
+                    self.stack.push_fast(crate::bigint_ops::big(value));
                 }
                 Instruction::LoadOrBuiltin { name, start, arity } => {
                     let value = match self.load_var(name) {
@@ -1460,7 +1528,7 @@ impl VirtualMachine {
                             captured: Default::default(),
                         },
                     };
-                    self.stack.push(value);
+                    self.stack.push_fast(value);
                 }
                 Instruction::BoxVar(name) => {
                     if let Some(slot) = self.lookup_mut(name.as_str()) {
@@ -1621,7 +1689,7 @@ impl VirtualMachine {
                         if let Some(Value::Object(o)) = self.stack.last() {
                             if let Some(v) = o.get_field(name) {
                                 self.stack.pop();
-                                self.stack.push(v);
+                                self.stack.push_fast(v);
                                 self.ip += 2;
                                 continue;
                             }
@@ -1651,8 +1719,8 @@ impl VirtualMachine {
                     // Slow path: stack becomes [slot value, term] so the generic Add runs next.
                     let rhs = self.pop_value()?;
                     let lhs = self.locals_stack.last().and_then(|f| f.get(idx)).cloned().unwrap_or(Value::Null);
-                    self.stack.push(lhs);
-                    self.stack.push(rhs);
+                    self.stack.push_fast(lhs);
+                    self.stack.push_fast(rhs);
                 }
                 Instruction::LoadSlot(slot) | Instruction::LoadSlotField { slot, .. } | Instruction::LoadSlotIndexStr { slot, .. } => {
                     let idx = *slot as usize;
@@ -1665,7 +1733,7 @@ impl VirtualMachine {
                             if let Some(Value::Object(o)) = frame.get(idx) {
                                 if !self.method_names.contains(field.as_str()) {
                                     if let Some(v) = o.get_field(field) {
-                                        self.stack.push(v);
+                                        self.stack.push_fast(v);
                                         self.ip += 3;
                                         continue;
                                     }
@@ -1679,7 +1747,7 @@ impl VirtualMachine {
                                 _ => None,
                             };
                             if let Some(v) = found {
-                                self.stack.push(v);
+                                self.stack.push_fast(v);
                                 self.ip += 3;
                                 continue;
                             }
@@ -1697,7 +1765,7 @@ impl VirtualMachine {
                             // instructions that follow are left intact, so jumps stay valid).
                             match self.fused_str_op(program, s) {
                                 Some((r, advance)) => {
-                                    self.stack.push(r);
+                                    self.stack.push_fast(r);
                                     self.ip += advance;
                                     continue;
                                 }
@@ -1706,7 +1774,7 @@ impl VirtualMachine {
                         }
                         Some(other) => other.clone(),
                     };
-                    self.stack.push(value);
+                    self.stack.push_fast(value);
                 }
                 // Fused: LoadSlot(s) + ConstNum(n) + Add + StoreSlot(s) — one instruction
                 Instruction::AddSlotConst(slot, n) => {
@@ -1731,7 +1799,7 @@ impl VirtualMachine {
                     })?;
                     let val = frame.get(idx).unwrap_or(&Value::Null);
                     if let Value::Number(v) = val {
-                        self.stack.push(Value::Bool(v < n));
+                        self.stack.push_fast(Value::Bool(v < n));
                     } else {
                         self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Lt, "LtSlotConst")?;
                     }
@@ -1748,105 +1816,40 @@ impl VirtualMachine {
                 Instruction::GtSlotConst(slot, n) => {
                     let idx = *slot as usize;
                     let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push(Value::Bool(v > n)); }
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool(v > n)); }
                     else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Gt, "GtSlotConst")?; }
                 }
                 Instruction::GeSlotConst(slot, n) => {
                     let idx = *slot as usize;
                     let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push(Value::Bool(v >= n)); }
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool(v >= n)); }
                     else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Ge, "GeSlotConst")?; }
                 }
                 Instruction::LeSlotConst(slot, n) => {
                     let idx = *slot as usize;
                     let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push(Value::Bool(v <= n)); }
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool(v <= n)); }
                     else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Le, "LeSlotConst")?; }
                 }
                 Instruction::EqSlotConst(slot, n) => {
                     let idx = *slot as usize;
                     let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push(Value::Bool((v - n).abs() < f64::EPSILON)); }
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool((v - n).abs() < f64::EPSILON)); }
                     else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Eq, "EqSlotConst")?; }
                 }
                 Instruction::Store(name) => {
+                    // TIME-TRAVEL: keep the current value in the history before overwriting it
+                    // (only when the program reads history; it clones the old value). Done before the
+                    // pop so no popped value is held across the call.
+                    if self.track_history {
+                        self.record_history(name);
+                    }
                     let value = self.stack.pop().ok_or_else(|| {
                         VmError::runtime_error("STORE requires one value on stack".to_string())
                     })?;
-
-                    // TIME-TRAVEL: push current value to history before overwriting
-                    // (only when the program reads history; it clones the old value)
-                    if self.track_history {
-                        if let Ok(old) = self.load_var(name) {
-                            let hist = self.var_history.entry(name.clone()).or_insert_with(std::collections::VecDeque::new);
-                            if hist.len() >= 10 { hist.pop_front(); }
-                            hist.push_back(old);
-                        }
-                    }
-
                     self.store_var(name, value)?;
-
-                    // REACTIVE: recompute any live vars that depend on this name
-                    let dependents: Vec<(String, usize, usize)> = if self.reactive_graph.is_empty() { Vec::new() } else { self.reactive_graph
-                        .iter()
-                        .filter(|(_, (deps, _, _))| deps.contains(name))
-                        .map(|(k, (_, s, c))| (k.clone(), *s, *c))
-                        .collect() };
-                    for (live_name, instr_start, instr_count) in dependents {
-                        let saved_ip = self.ip;
-                        self.ip = instr_start;
-                        let end = instr_start + instr_count;
-                        while self.ip < end {
-                            let instr = program.instructions[self.ip].clone();
-                            self.ip += 1;
-                            // Execute single instruction inline (simple subset)
-                            match &instr {
-                                Instruction::Load(n) => {
-                                    let v = self.load_var(n).unwrap_or(Value::Null);
-                                    self.stack.push(v);
-                                }
-                                Instruction::ConstNum(n) => self.stack.push(Value::Number(*n)),
-                                Instruction::ConstStr(s) => self.stack.push(Value::Str(s.clone().into())),
-                                Instruction::Add => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) => self.stack.push(Value::Number(x + y)),
-                                            _ => self.stack.push(Value::Null),
-                                        }
-                                    }
-                                }
-                                Instruction::Sub => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) => self.stack.push(Value::Number(x - y)),
-                                            _ => self.stack.push(Value::Null),
-                                        }
-                                    }
-                                }
-                                Instruction::Mul => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) => self.stack.push(Value::Number(x * y)),
-                                            _ => self.stack.push(Value::Null),
-                                        }
-                                    }
-                                }
-                                Instruction::Div => {
-                                    if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
-                                        match (&a, &b) {
-                                            (Value::Number(x), Value::Number(y)) if *y != 0.0 => self.stack.push(Value::Number(x / y)),
-                                            _ => self.stack.push(Value::Null),
-                                        }
-                                    }
-                                }
-                                _ => { /* skip complex instructions in reactive recompute */ }
-                            }
-                        }
-                        // Pop result and store as the live var's new value
-                        if let Some(new_val) = self.stack.pop() {
-                            let _ = self.store_var(&live_name, new_val);
-                        }
-                        self.ip = saved_ip;
+                    if !self.reactive_graph.is_empty() {
+                        self.recompute_live_dependents(name, program);
                     }
                 }
                 Instruction::StoreLocal(name) => {
@@ -1862,7 +1865,7 @@ impl VirtualMachine {
                             if !self.method_names.contains(field.as_str()) && !self.is_special_load_name(name) {
                                 if let Some(Value::Object(o)) = self.lookup(name) {
                                     if let Some(v) = o.get_field(field) {
-                                        self.stack.push(v);
+                                        self.stack.push_fast(v);
                                         self.ip += 3;
                                         continue;
                                     }
@@ -1877,7 +1880,7 @@ impl VirtualMachine {
                                     _ => None,
                                 };
                                 if let Some(v) = found {
-                                    self.stack.push(v);
+                                    self.stack.push_fast(v);
                                     self.ip += 3;
                                     continue;
                                 }
@@ -1896,25 +1899,30 @@ impl VirtualMachine {
                                     fused = self.fused_str_op(program, s);
                                 }
                             }
+                            Some(Value::Number(n)) => direct = Some(Value::Number(*n)),
                             Some(Value::Cell(c)) => direct = Some(c.borrow().clone()),
                             Some(other) => direct = Some(other.clone()),
                             None => {}
                         }
                         if let Some((r, advance)) = fused {
-                            self.stack.push(r);
+                            self.stack.push_fast(r);
                             self.ip += advance;
                             continue;
                         }
                         if let Some(v) = direct {
-                            self.stack.push(v);
+                            self.stack.push_fast(v);
                             self.ip += 1;
                             continue;
                         }
                     }
                     let value = self.load_var(name)?;
-                    self.stack.push(value);
+                    self.stack.push_fast(value);
                 }
                 Instruction::Add => {
+                    if number_binop(&mut self.stack, crate::bigint_ops::add) {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() {
                         if self.object_binop("add", program)? {
                             self.ip += 1;
@@ -1926,23 +1934,23 @@ impl VirtualMachine {
                     let lhs = self.pop_value()?;
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::binary(crate::uncertain::BinOp::Add, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
                     }
                     if let (Value::Number(l), Value::Number(r)) = (&lhs, &rhs) {
-                        self.stack.push(crate::bigint_ops::add(*l, *r));
+                        self.stack.push_fast(crate::bigint_ops::add(*l, *r));
                     } else if let (Value::Integer(l), Value::Integer(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Integer(l.wrapping_add(*r)));
+                        self.stack.push_fast(Value::Integer(l.wrapping_add(*r)));
                     } else if let (Value::Integer(l), Value::Number(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Number(*l as f64 + r));
+                        self.stack.push_fast(Value::Number(*l as f64 + r));
                     } else if let (Value::Number(l), Value::Integer(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Number(l + *r as f64));
+                        self.stack.push_fast(Value::Number(l + *r as f64));
                     } else if let (Value::Pointer(l), Value::Integer(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Pointer(l.wrapping_add(*r as usize)));
+                        self.stack.push_fast(Value::Pointer(l.wrapping_add(*r as usize)));
                     } else if let (Value::Pointer(l), Value::Number(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Pointer(l.wrapping_add(*r as usize)));
+                        self.stack.push_fast(Value::Pointer(l.wrapping_add(*r as usize)));
                     } else {
                         // Standard path: operator overloads, strings, Quality
                         match (&lhs, &rhs) {
@@ -1955,7 +1963,7 @@ impl VirtualMachine {
                                     vec![rhs_val.clone()],
                                     program
                                 )? {
-                                    self.stack.push(result);
+                                    self.stack.push_fast(result);
                                 } else {
                                     return Err(VmError::runtime_error(
                                         format!("Cannot add: {} does not define __add__ method", obj.class_name())
@@ -1965,21 +1973,21 @@ impl VirtualMachine {
                             // Existing operations
                             // (Number, Number) handled above by fast path
                             (Value::Number(l), Value::Number(r)) => {
-                                self.stack.push(Value::Number(l + r));
+                                self.stack.push_fast(Value::Number(l + r));
                             }
                             (Value::Str(l), Value::Str(r)) => {
                                 check_string_size(l.len() + r.len())?;
-                                self.stack.push(Value::Str(format!("{}{}", l, r).into()));
+                                self.stack.push_fast(Value::Str(format!("{}{}", l, r).into()));
                             }
                             (Value::Str(l), r) => {
                                 let r = self.display_value(r, program)?;
                                 check_string_size(l.len() + r.len())?;
-                                self.stack.push(Value::Str(format!("{}{}", l, r).into()));
+                                self.stack.push_fast(Value::Str(format!("{}{}", l, r).into()));
                             }
                             (l, Value::Str(r)) => {
                                 let l = self.display_value(l, program)?;
                                 check_string_size(l.len() + r.len())?;
-                                self.stack.push(Value::Str(format!("{}{}", l, r).into()));
+                                self.stack.push_fast(Value::Str(format!("{}{}", l, r).into()));
                             }
                             // `[1, 2] + [3]` builds a new list (neither operand changes)
                             (Value::Array(l), Value::Array(r)) => {
@@ -1987,7 +1995,7 @@ impl VirtualMachine {
                                     return Err(VmError::runtime_error("list is too large".to_string()));
                                 }
                                 let joined = crate::size_caps::concat_lists("", l, r)?;
-                                self.stack.push(Value::from(joined));
+                                self.stack.push_fast(Value::from(joined));
                             }
                             // Phase 11: Quality operators
                             (Value::QualityWrapped(q1), Value::QualityWrapped(q2)) => {
@@ -1999,25 +2007,29 @@ impl VirtualMachine {
                                 result.accuracy = combined_score;
                                 result.validity = combined_score;
                                 result.quality_score = combined_score;
-                                self.stack.push(Value::QualityWrapped(Box::new(result)));
+                                self.stack.push_fast(Value::QualityWrapped(Box::new(result)));
                             }
                             (Value::QualityWrapped(q), Value::Number(n)) => {
                                 // Quality + Number = Number (auto-unwrap and add score)
-                                self.stack.push(Value::Number(q.quality() + n));
+                                self.stack.push_fast(Value::Number(q.quality() + n));
                             }
                             (Value::Number(n), Value::QualityWrapped(q)) => {
                                 // Number + Quality = Number (auto-unwrap)
-                                self.stack.push(Value::Number(n + q.quality()));
+                                self.stack.push_fast(Value::Number(n + q.quality()));
                             }
                             (a, b) if crate::bigint_ops::involves(a, b) => {
                                 let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Add, a, b).map_err(VmError::runtime_error)?;
-                                self.stack.push(r);
+                                self.stack.push_fast(r);
                             }
                             _ => return Err(VmError::runtime_error("Cannot add these types".to_string())),
                         }
                     }
                 }
                 Instruction::Sub => {
+                    if number_binop(&mut self.stack, crate::bigint_ops::sub) {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() {
                         if self.object_binop("sub", program)? {
                             self.ip += 1;
@@ -2029,7 +2041,7 @@ impl VirtualMachine {
                     let lhs = self.pop_value()?;
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::binary(crate::uncertain::BinOp::Sub, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2037,11 +2049,11 @@ impl VirtualMachine {
                     
                     // Fast path: Integer - Integer
                     if let (Value::Integer(l), Value::Integer(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Integer(l.wrapping_sub(*r)));
+                        self.stack.push_fast(Value::Integer(l.wrapping_sub(*r)));
                     } else if let (Value::Pointer(l), Value::Integer(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Pointer(l.wrapping_sub(*r as usize)));
+                        self.stack.push_fast(Value::Pointer(l.wrapping_sub(*r as usize)));
                     } else if let (Value::Pointer(l), Value::Pointer(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Integer((*l as i64).wrapping_sub(*r as i64)));
+                        self.stack.push_fast(Value::Integer((*l as i64).wrapping_sub(*r as i64)));
                     } else {
                     match &lhs {
                         Value::Object(obj) => {
@@ -2051,7 +2063,7 @@ impl VirtualMachine {
                                 vec![rhs],
                                 program
                             )? {
-                                self.stack.push(result);
+                                self.stack.push_fast(result);
                             } else {
                                 return Err(VmError::runtime_error(
                                     format!("Cannot subtract: {} does not define __sub__ method", obj.class_name())
@@ -2060,11 +2072,11 @@ impl VirtualMachine {
                         }
                         // `a - b` on two sets is their difference
                         Value::Set(_) if matches!(rhs, Value::Set(_)) => {
-                            self.stack.push(BuiltinFunctions::call("set_difference", &[lhs.clone(), rhs])?);
+                            self.stack.push_fast(BuiltinFunctions::call("set_difference", &[lhs.clone(), rhs])?);
                         }
                         _ if crate::bigint_ops::involves(&lhs, &rhs) => {
                             let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Sub, &lhs, &rhs).map_err(VmError::runtime_error)?;
-                            self.stack.push(r);
+                            self.stack.push_fast(r);
                         }
                         _ => {
                             // Fall back to numeric subtraction
@@ -2084,7 +2096,7 @@ impl VirtualMachine {
                                     "Type error in '-': right operand must be a number, got {}", other.type_name()
                                 ))),
                             };
-                            self.stack.push(crate::bigint_ops::sub(lhs_num, rhs_num));
+                            self.stack.push_fast(crate::bigint_ops::sub(lhs_num, rhs_num));
                         }
                     }
                     } // close else block for Integer/Pointer fast path
@@ -2101,7 +2113,7 @@ impl VirtualMachine {
                     let lhs = self.pop_value()?;
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::binary(crate::uncertain::BinOp::Mul, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2115,7 +2127,7 @@ impl VirtualMachine {
                                 vec![rhs],
                                 program
                             )? {
-                                self.stack.push(result);
+                                self.stack.push_fast(result);
                             } else {
                                 return Err(VmError::runtime_error(
                                     format!("Cannot multiply: {} does not define __mul__ method", obj.class_name())
@@ -2125,12 +2137,12 @@ impl VirtualMachine {
                         _ => {
                             // Integer * Integer fast path
                             if let (Value::Integer(l), Value::Integer(r)) = (&lhs, &rhs) {
-                                self.stack.push(Value::Integer(l.wrapping_mul(*r)));
+                                self.stack.push_fast(Value::Integer(l.wrapping_mul(*r)));
                             } else if let Some(repeated) = repeat_sequence(&lhs, &rhs) {
-                                self.stack.push(repeated?);
+                                self.stack.push_fast(repeated?);
                             } else if crate::bigint_ops::involves(&lhs, &rhs) {
                                 let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Mul, &lhs, &rhs).map_err(VmError::runtime_error)?;
-                                self.stack.push(r);
+                                self.stack.push_fast(r);
                             } else {
                             // Fall back to numeric multiplication
                             let lhs_num = match lhs {
@@ -2149,7 +2161,7 @@ impl VirtualMachine {
                                     "Type error in '*': right operand must be a number, got {}", other.type_name()
                                 ))),
                             };
-                            self.stack.push(crate::bigint_ops::mul(lhs_num, rhs_num));
+                            self.stack.push_fast(crate::bigint_ops::mul(lhs_num, rhs_num));
                             }
                         }
                     }
@@ -2166,7 +2178,7 @@ impl VirtualMachine {
                     let lhs = self.pop_value()?;
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::binary(crate::uncertain::BinOp::Div, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2180,7 +2192,7 @@ impl VirtualMachine {
                                 vec![rhs],
                                 program
                             )? {
-                                self.stack.push(result);
+                                self.stack.push_fast(result);
                             } else {
                                 return Err(VmError::runtime_error(
                                     format!("Cannot divide: {} does not define __div__ method", obj.class_name())
@@ -2189,7 +2201,7 @@ impl VirtualMachine {
                         }
                         _ if crate::bigint_ops::involves(&lhs, &rhs) => {
                             match crate::bigint_ops::arith(crate::bigint_ops::Op::Div, &lhs, &rhs) {
-                                Ok(r) => self.stack.push(r),
+                                Ok(r) => self.stack.push_fast(r),
                                 Err(e) if e != "Division by zero" => return Err(VmError::runtime_error(e)),
                                 Err(_) => match self.exception_manager.handle_arithmetic_error("Division by zero") {
                                     Ok(Some(target)) => {
@@ -2230,7 +2242,7 @@ impl VirtualMachine {
                                     Err(e) => return Err(e),
                                 }
                             }
-                            self.stack.push(Value::Number(lhs_num / rhs_num));
+                            self.stack.push_fast(Value::Number(lhs_num / rhs_num));
                         }
                     }
                 }
@@ -2281,7 +2293,7 @@ impl VirtualMachine {
                         let lhs = self.pop_value()?;
                         let Value::Str(fmt) = &lhs else { unreachable!() };
                         let text = crate::lang_builtins::percent_format(fmt, &rhs).map_err(VmError::runtime_error)?;
-                        self.stack.push(Value::Str(text.into()));
+                        self.stack.push_fast(Value::Str(text.into()));
                         self.ip += 1;
                         continue;
                     }
@@ -2291,7 +2303,7 @@ impl VirtualMachine {
                         let rhs = self.pop_value()?;
                         let lhs = self.pop_value()?;
                         match crate::bigint_ops::arith(crate::bigint_ops::Op::Mod, &lhs, &rhs) {
-                            Ok(r) => self.stack.push(r),
+                            Ok(r) => self.stack.push_fast(r),
                             Err(e) if e != "Modulo by zero" => return Err(VmError::runtime_error(e)),
                             Err(_) => match self.exception_manager.handle_arithmetic_error("Modulo by zero") {
                                 Ok(Some(target)) => {
@@ -2317,7 +2329,7 @@ impl VirtualMachine {
                         }
                     }
                     let lhs = self.pop_number()?;
-                    self.stack.push(Value::Number(crate::bigint_ops::floor_mod(lhs, rhs)));
+                    self.stack.push_fast(Value::Number(crate::bigint_ops::floor_mod(lhs, rhs)));
                 }
                 Instruction::And => {
                     let rhs = self.pop_value()?;
@@ -2325,10 +2337,10 @@ impl VirtualMachine {
                     if matches!(lhs, Value::Trit(_)) || matches!(rhs, Value::Trit(_)) {
                         // Kleene logic: AND is the minimum, so "unknown" survives
                         let (a, b) = (self.as_trit(&lhs), self.as_trit(&rhs));
-                        self.stack.push(Value::Trit(a.min(b)));
+                        self.stack.push_fast(Value::Trit(a.min(b)));
                     } else {
                         let r = self.truthy_obj(&lhs, program)? && self.truthy_obj(&rhs, program)?;
-                        self.stack.push(Value::Bool(r));
+                        self.stack.push_fast(Value::Bool(r));
                     }
                 }
                 Instruction::Or => {
@@ -2336,10 +2348,10 @@ impl VirtualMachine {
                     let lhs = self.pop_value()?;
                     if matches!(lhs, Value::Trit(_)) || matches!(rhs, Value::Trit(_)) {
                         let (a, b) = (self.as_trit(&lhs), self.as_trit(&rhs));
-                        self.stack.push(Value::Trit(a.max(b)));
+                        self.stack.push_fast(Value::Trit(a.max(b)));
                     } else {
                         let r = self.truthy_obj(&lhs, program)? || self.truthy_obj(&rhs, program)?;
-                        self.stack.push(Value::Bool(r));
+                        self.stack.push_fast(Value::Bool(r));
                     }
                 }
                 Instruction::AndShort(target) => {
@@ -2369,10 +2381,10 @@ impl VirtualMachine {
                 Instruction::Not => {
                     let val = self.pop_value()?;
                     if let Value::Trit(t) = val {
-                        self.stack.push(Value::Trit(-t.clamp(-1, 1)));
+                        self.stack.push_fast(Value::Trit(-t.clamp(-1, 1)));
                     } else {
                         let t = self.truthy_obj(&val, program)?;
-                        self.stack.push(Value::Bool(!t));
+                        self.stack.push_fast(Value::Bool(!t));
                     }
                 }
                 Instruction::Eq => {
@@ -2381,7 +2393,7 @@ impl VirtualMachine {
                     let lhs = self.pop_value()?;
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::compare(crate::uncertain::CmpOp::Eq, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2401,10 +2413,10 @@ impl VirtualMachine {
                                     Value::Number(n) => n != 0.0,
                                     _ => false,
                                 };
-                                self.stack.push(Value::Bool(bool_result));
+                                self.stack.push_fast(Value::Bool(bool_result));
                             } else {
                                 // Fall back to default equality
-                                self.stack.push(Value::Bool(lhs == rhs));
+                                self.stack.push_fast(Value::Bool(lhs == rhs));
                             }
                         }
                         _ => {
@@ -2415,7 +2427,7 @@ impl VirtualMachine {
                                 (a, b) if crate::bigint_ops::involves(a, b) => crate::bigint_ops::equals(a, b),
                                 _ => lhs == rhs,
                             };
-                            self.stack.push(Value::Bool(eq));
+                            self.stack.push_fast(Value::Bool(eq));
                         }
                     }
                 }
@@ -2425,7 +2437,7 @@ impl VirtualMachine {
                     let lhs = self.pop_value()?;
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::compare(crate::uncertain::CmpOp::Ne, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2445,7 +2457,7 @@ impl VirtualMachine {
                                     Value::Number(n) => n == 0.0,
                                     _ => true,
                                 };
-                                self.stack.push(Value::Bool(bool_result));
+                                self.stack.push_fast(Value::Bool(bool_result));
                             } else {
                                 // Fall back to default inequality
                                 let ne = match (&lhs, &rhs) {
@@ -2453,7 +2465,7 @@ impl VirtualMachine {
                                     (Value::Number(a), Value::Integer(b)) => *a != *b as f64,
                                     _ => lhs != rhs,
                                 };
-                                self.stack.push(Value::Bool(ne));
+                                self.stack.push_fast(Value::Bool(ne));
                             }
                         }
                         _ => {
@@ -2463,7 +2475,7 @@ impl VirtualMachine {
                                 (a, b) if crate::bigint_ops::involves(a, b) => !crate::bigint_ops::equals(a, b),
                                 _ => lhs != rhs,
                             };
-                            self.stack.push(Value::Bool(ne));
+                            self.stack.push_fast(Value::Bool(ne));
                         }
                     }
                 }
@@ -2478,13 +2490,13 @@ impl VirtualMachine {
                     let rhs = self.pop_value()?;
                     let lhs = self.pop_value()?;
                     if let (Value::Str(l), Value::Str(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Bool(l > r));
+                        self.stack.push_fast(Value::Bool(l > r));
                         self.ip += 1;
                         continue;
                     }
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::compare(crate::uncertain::CmpOp::Gt, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2503,7 +2515,7 @@ impl VirtualMachine {
                                     Value::Number(n) => n > 0.0,
                                     _ => false,
                                 };
-                                self.stack.push(Value::Bool(bool_result));
+                                self.stack.push_fast(Value::Bool(bool_result));
                             } else {
                                 return Err(VmError::runtime_error(
                                     format!("Cannot compare: {} does not define __gt__ method", obj.class_name())
@@ -2514,13 +2526,13 @@ impl VirtualMachine {
                             // Fall back to numeric comparison
                             if crate::bigint_ops::involves(&lhs, &rhs) {
                                 let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                self.stack.push(Value::Bool(matches!(ord, Some(o) if o == std::cmp::Ordering::Greater)));
+                                self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o == std::cmp::Ordering::Greater)));
                                 self.ip += 1;
                                 continue;
                             }
                             let lhs_num = self.value_to_number(&lhs)?;
                             let rhs_num = self.value_to_number(&rhs)?;
-                            self.stack.push(Value::Bool(lhs_num > rhs_num));
+                            self.stack.push_fast(Value::Bool(lhs_num > rhs_num));
                         }
                     }
                 }
@@ -2535,13 +2547,13 @@ impl VirtualMachine {
                     let rhs = self.pop_value()?;
                     let lhs = self.pop_value()?;
                     if let (Value::Str(l), Value::Str(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Bool(l >= r));
+                        self.stack.push_fast(Value::Bool(l >= r));
                         self.ip += 1;
                         continue;
                     }
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::compare(crate::uncertain::CmpOp::Ge, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2560,7 +2572,7 @@ impl VirtualMachine {
                                     Value::Number(n) => n >= 0.0,
                                     _ => false,
                                 };
-                                self.stack.push(Value::Bool(bool_result));
+                                self.stack.push_fast(Value::Bool(bool_result));
                             } else {
                                 return Err(VmError::runtime_error(
                                     format!("Cannot compare: {} does not define __ge__ method", obj.class_name())
@@ -2570,17 +2582,21 @@ impl VirtualMachine {
                         _ => {
                             if crate::bigint_ops::involves(&lhs, &rhs) {
                                 let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                self.stack.push(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Less)));
+                                self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Less)));
                                 self.ip += 1;
                                 continue;
                             }
                             let lhs_num = self.value_to_number(&lhs)?;
                             let rhs_num = self.value_to_number(&rhs)?;
-                            self.stack.push(Value::Bool(lhs_num >= rhs_num));
+                            self.stack.push_fast(Value::Bool(lhs_num >= rhs_num));
                         }
                     }
                 }
                 Instruction::Lt => {
+                    if number_binop(&mut self.stack, |l, r| Value::Bool(l < r)) {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() {
                         if self.object_binop("lt", program)? {
                             self.ip += 1;
@@ -2590,20 +2606,20 @@ impl VirtualMachine {
                     let rhs = self.pop_value()?;
                     let lhs = self.pop_value()?;
                     if let (Value::Str(l), Value::Str(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Bool(l < r));
+                        self.stack.push_fast(Value::Bool(l < r));
                         self.ip += 1;
                         continue;
                     }
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::compare(crate::uncertain::CmpOp::Lt, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
                     }
                     // PERF: fast path for number < number (most common case)
                     if let (Value::Number(l), Value::Number(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Bool(l < r));
+                        self.stack.push_fast(Value::Bool(l < r));
                     } else {
                         // Phase 12: Check for __lt__ operator overload
                         match &lhs {
@@ -2619,7 +2635,7 @@ impl VirtualMachine {
                                         Value::Number(n) => n < 0.0,
                                         _ => false,
                                     };
-                                    self.stack.push(Value::Bool(bool_result));
+                                    self.stack.push_fast(Value::Bool(bool_result));
                                 } else {
                                     return Err(VmError::runtime_error(
                                         format!("Cannot compare: {} does not define __lt__ method", obj.class_name())
@@ -2629,13 +2645,13 @@ impl VirtualMachine {
                             _ => {
                                 if crate::bigint_ops::involves(&lhs, &rhs) {
                                     let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                    self.stack.push(Value::Bool(matches!(ord, Some(o) if o == std::cmp::Ordering::Less)));
+                                    self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o == std::cmp::Ordering::Less)));
                                     self.ip += 1;
                                     continue;
                                 }
                                 let lhs_num = self.value_to_number(&lhs)?;
                                 let rhs_num = self.value_to_number(&rhs)?;
-                                self.stack.push(Value::Bool(lhs_num < rhs_num));
+                                self.stack.push_fast(Value::Bool(lhs_num < rhs_num));
                             }
                         }
                     }
@@ -2651,13 +2667,13 @@ impl VirtualMachine {
                     let rhs = self.pop_value()?;
                     let lhs = self.pop_value()?;
                     if let (Value::Str(l), Value::Str(r)) = (&lhs, &rhs) {
-                        self.stack.push(Value::Bool(l <= r));
+                        self.stack.push_fast(Value::Bool(l <= r));
                         self.ip += 1;
                         continue;
                     }
                     if crate::uncertain::is_uncertain(&lhs) || crate::uncertain::is_uncertain(&rhs) {
                         if let Some(r) = crate::uncertain::compare(crate::uncertain::CmpOp::Le, &lhs, &rhs) {
-                            self.stack.push(r.map_err(VmError::runtime_error)?);
+                            self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                             self.ip += 1;
                             continue;
                         }
@@ -2676,7 +2692,7 @@ impl VirtualMachine {
                                     Value::Number(n) => n <= 0.0,
                                     _ => false,
                                 };
-                                self.stack.push(Value::Bool(bool_result));
+                                self.stack.push_fast(Value::Bool(bool_result));
                             } else {
                                 return Err(VmError::runtime_error(
                                     format!("Cannot compare: {} does not define __le__ method", obj.class_name())
@@ -2686,13 +2702,13 @@ impl VirtualMachine {
                         _ => {
                             if crate::bigint_ops::involves(&lhs, &rhs) {
                                 let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                self.stack.push(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Greater)));
+                                self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Greater)));
                                 self.ip += 1;
                                 continue;
                             }
                             let lhs_num = self.value_to_number(&lhs)?;
                             let rhs_num = self.value_to_number(&rhs)?;
-                            self.stack.push(Value::Bool(lhs_num <= rhs_num));
+                            self.stack.push_fast(Value::Bool(lhs_num <= rhs_num));
                         }
                     }
                 }
@@ -2819,6 +2835,13 @@ impl VirtualMachine {
                     continue;
                 }
                 Instruction::JumpIfFalse(target) => {
+                    // a comparison leaves a Bool: test it in place (nothing to drop)
+                    if let Some(Value::Bool(b)) = self.stack.last() {
+                        let jump = !*b;
+                        std::mem::forget(self.stack.pop());
+                        self.ip = if jump { *target } else { self.ip + 1 };
+                        continue;
+                    }
                     let condition = self.pop_value()?;
                     // PERF: fast path for Bool (comparison ops always return Bool)
                     let condition_false = match &condition {
@@ -2867,23 +2890,23 @@ impl VirtualMachine {
                     let a = self.pop_value()?;
                     let ta = match &a { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
                     let tb = match &b { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    self.stack.push(Value::Trit(ta.min(tb)));
+                    self.stack.push_fast(Value::Trit(ta.min(tb)));
                 }
                 Instruction::TritOr => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
                     let ta = match &a { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
                     let tb = match &b { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    self.stack.push(Value::Trit(ta.max(tb)));
+                    self.stack.push_fast(Value::Trit(ta.max(tb)));
                 }
                 Instruction::TritNot => {
                     let a = self.pop_value()?;
                     let ta = match &a { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    self.stack.push(Value::Trit(-ta));
+                    self.stack.push_fast(Value::Trit(-ta));
                 }
                 // Inline trit constants — no CallBuiltin overhead
                 Instruction::ConstTrit(v) => {
-                    self.stack.push(Value::Trit(*v));
+                    self.stack.push_fast(Value::Trit(*v));
                 }
                 // Balanced ternary arithmetic
                 Instruction::TritAdd => {
@@ -2891,14 +2914,14 @@ impl VirtualMachine {
                     let a = self.pop_value()?;
                     let ta = match &a { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
                     let tb = match &b { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    self.stack.push(Value::Trit(ta.wrapping_add(tb).clamp(-1, 1) as i8));
+                    self.stack.push_fast(Value::Trit(ta.wrapping_add(tb).clamp(-1, 1) as i8));
                 }
                 Instruction::TritMul => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
                     let ta = match &a { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
                     let tb = match &b { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    self.stack.push(Value::Trit((ta * tb).clamp(-1, 1) as i8));
+                    self.stack.push_fast(Value::Trit((ta * tb).clamp(-1, 1) as i8));
                 }
                 Instruction::IntToTrit => {
                     let v = self.pop_value()?;
@@ -2908,7 +2931,7 @@ impl VirtualMachine {
                         Value::Bool(b) => if b { 1 } else { -1 },
                         _ => 0i8,
                     };
-                    self.stack.push(Value::Trit(t));
+                    self.stack.push_fast(Value::Trit(t));
                 }
                 Instruction::TritToInt => {
                     let v = self.pop_value()?;
@@ -2918,7 +2941,7 @@ impl VirtualMachine {
                         Value::Bool(b) => if b { 1.0 } else { -1.0 },
                         _ => 0.0,
                     };
-                    self.stack.push(Value::Number(n));
+                    self.stack.push_fast(Value::Number(n));
                 }
                 // PERF: Slotted trit ops — LoadSlot+TritAnd+StoreSlot fused into one
                 // No stack push/pop, direct frame array access — ~4x fewer ops
@@ -3019,22 +3042,22 @@ impl VirtualMachine {
                 Instruction::SignalGetValue => {
                     let val = self.pop_value()?;
                     match val {
-                        Value::Signal { value, .. } => self.stack.push(*value),
-                        other => self.stack.push(other),
+                        Value::Signal { value, .. } => self.stack.push_fast(*value),
+                        other => self.stack.push_fast(other),
                     }
                 }
                 Instruction::SignalGetConfidence => {
                     let val = self.pop_value()?;
                     match val {
-                        Value::Signal { confidence, .. } => self.stack.push(Value::Number(confidence)),
-                        _ => self.stack.push(Value::Number(0.0)),
+                        Value::Signal { confidence, .. } => self.stack.push_fast(Value::Number(confidence)),
+                        _ => self.stack.push_fast(Value::Number(0.0)),
                     }
                 }
                 Instruction::SignalGetReason => {
                     let val = self.pop_value()?;
                     match val {
-                        Value::Signal { reason, .. } => self.stack.push(Value::Str(reason.into())),
-                        _ => self.stack.push(Value::Str("unknown".to_string().into())),
+                        Value::Signal { reason, .. } => self.stack.push_fast(Value::Str(reason.into())),
+                        _ => self.stack.push_fast(Value::Str("unknown".to_string().into())),
                     }
                 }
                 Instruction::JumpIfSignalConfident(target, threshold) => {
@@ -3074,19 +3097,19 @@ impl VirtualMachine {
                     match val {
                         Value::Qubit { alpha, beta } => {
                             let inv_sqrt2 = 1.0_f64 / 2.0_f64.sqrt();
-                            self.stack.push(Value::Qubit {
+                            self.stack.push_fast(Value::Qubit {
                                 alpha: (alpha + beta) * inv_sqrt2,
                                 beta:  (alpha - beta) * inv_sqrt2,
                             });
                         }
-                        other => self.stack.push(other),
+                        other => self.stack.push_fast(other),
                     }
                 }
                 Instruction::QubitPauliX => {
                     let val = self.pop_value()?;
                     match val {
-                        Value::Qubit { alpha, beta } => self.stack.push(Value::Qubit { alpha: beta, beta: alpha }),
-                        other => self.stack.push(other),
+                        Value::Qubit { alpha, beta } => self.stack.push_fast(Value::Qubit { alpha: beta, beta: alpha }),
+                        other => self.stack.push_fast(other),
                     }
                 }
                 Instruction::QubitMeasure => {
@@ -3101,7 +3124,7 @@ impl VirtualMachine {
                         Value::Number(n) => *n,
                         _ => 0.0,
                     };
-                    self.stack.push(Value::Number(result));
+                    self.stack.push_fast(Value::Number(result));
                 }
                 // -- Nova Galaxy Phase D: Fuzzy float native opcodes -----------
                 Instruction::FuzzyAnd => {
@@ -3109,19 +3132,19 @@ impl VirtualMachine {
                     let a = self.pop_value()?;
                     let fa = match &a { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
                     let fb = match &b { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
-                    self.stack.push(Value::Number(fa.min(fb)));
+                    self.stack.push_fast(Value::Number(fa.min(fb)));
                 }
                 Instruction::FuzzyOr => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
                     let fa = match &a { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
                     let fb = match &b { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
-                    self.stack.push(Value::Number(fa.max(fb)));
+                    self.stack.push_fast(Value::Number(fa.max(fb)));
                 }
                 Instruction::FuzzyNot => {
                     let a = self.pop_value()?;
                     let fa = match &a { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
-                    self.stack.push(Value::Number(1.0 - fa));
+                    self.stack.push_fast(Value::Number(1.0 - fa));
                 }
                 Instruction::JumpIfFuzzyHigh(target, threshold) => {
                     let val = self.pop_value()?;
@@ -3141,7 +3164,7 @@ impl VirtualMachine {
                     let tb = match &b { Value::Tryte(t) => *t, _ => [0i8; 6] };
                     let mut ts = [0i8; 6];
                     for i in 0..6 { ts[i] = ta[i].min(tb[i]); }
-                    self.stack.push(Value::Tryte(ts));
+                    self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TryteOr => {
                     let b = self.pop_value()?;
@@ -3150,14 +3173,14 @@ impl VirtualMachine {
                     let tb = match &b { Value::Tryte(t) => *t, _ => [0i8; 6] };
                     let mut ts = [0i8; 6];
                     for i in 0..6 { ts[i] = ta[i].max(tb[i]); }
-                    self.stack.push(Value::Tryte(ts));
+                    self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TryteNot => {
                     let a = self.pop_value()?;
                     let ta = match &a { Value::Tryte(t) => *t, _ => [0i8; 6] };
                     let mut ts = [0i8; 6];
                     for i in 0..6 { ts[i] = -ta[i]; }
-                    self.stack.push(Value::Tryte(ts));
+                    self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TryteAdd => {
                     let b = self.pop_value()?;
@@ -3177,7 +3200,7 @@ impl VirtualMachine {
                         ts[i] = best as i8;
                         rem -= best * w;
                     }
-                    self.stack.push(Value::Tryte(ts));
+                    self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TritTensorMatMul => {
                     let dst_col = match self.pop_value()? { Value::Number(n) => n as usize, _ => return Err(VmError::type_error("expected number for col", "Number", "NonNumber", None)) };
@@ -3186,7 +3209,7 @@ impl VirtualMachine {
                     let _a_tensor = self.pop_value()?;
                     // Try to extract TritTensor refs; for now, just compute a dummy result
                     let result = (dst_row as i32 + dst_col as i32) * 2; // placeholder
-                    self.stack.push(Value::Number(result as f64));
+                    self.stack.push_fast(Value::Number(result as f64));
                 }
                 Instruction::Call { target, arg_count } => {
                     self.ensure_jump_target(program, *target)?;
@@ -3208,7 +3231,7 @@ impl VirtualMachine {
                             },
                         ) {
                             self.stack.truncate(base);
-                            self.stack.push(Value::Number(r));
+                            self.stack.push_fast(Value::Number(r));
                             self.ip += 1;
                             continue;
                         }
@@ -3296,7 +3319,7 @@ impl VirtualMachine {
                             }
                             args.reverse();
                             let r = self.call_method_nested(func_value.clone(), start, args, program)?;
-                            self.stack.push(r);
+                            self.stack.push_fast(r);
                             self.ip += 1;
                             continue;
                         }
@@ -3382,7 +3405,7 @@ impl VirtualMachine {
                     }
                     let at = self.stack.len() - *count;
                     let elements = self.stack.split_off(at);
-                    self.stack.push(Value::from(elements));
+                    self.stack.push_fast(Value::from(elements));
                 }
                 Instruction::BuildDict(count) => {
                     // pairs were pushed in source order; keep that order (a repeated key: last wins)
@@ -3398,13 +3421,13 @@ impl VirtualMachine {
                         pairs.push((key, value));
                     }
                     pairs.reverse();
-                    self.stack.push(Value::Dict(crate::value::SharedDict::from_pairs(pairs)));
+                    self.stack.push_fast(Value::Dict(crate::value::SharedDict::from_pairs(pairs)));
                 }
                 Instruction::NewQuality => {
                     let value = self.pop_value()?;
                     // Create a DataQuality object from the value
                     let quality = crate::data_quality::DataQuality::new(value);
-                    self.stack.push(Value::QualityWrapped(Box::new(quality)));
+                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality)));
                 }
                 Instruction::IndexRead => {
                     let index = self.pop_value()?;
@@ -3418,14 +3441,14 @@ impl VirtualMachine {
                         if let Value::Str(k) = &index {
                             if let Some(start) = self.property_method(&object, "__get_", k, program) {
                                 let r = self.call_method_nested(object.clone(), start, vec![], program)?;
-                                self.stack.push(r);
+                                self.stack.push_fast(r);
                                 self.ip += 1;
                                 continue;
                             }
                         }
                         if let Some(start) = self.dunder(&object, "__getitem__", program) {
                             let r = self.call_method_nested(object.clone(), start, vec![index], program)?;
-                            self.stack.push(r);
+                            self.stack.push_fast(r);
                             self.ip += 1;
                             continue;
                         }
@@ -3437,7 +3460,7 @@ impl VirtualMachine {
                         }
                     }
                     let result = index_value(&object, &index)?;
-                    self.stack.push(result);
+                    self.stack.push_fast(result);
                 }
                 Instruction::IndexWrite(name) => {
                     let value = self.pop_value()?;
@@ -3574,7 +3597,7 @@ impl VirtualMachine {
 
                     if args.iter().any(|a| matches!(a, Value::Object(_))) {
                         if let Some(r) = self.object_dunder_call(name, &args, program)? {
-                            self.stack.push(r);
+                            self.stack.push_fast(r);
                             self.ip += 1;
                             continue;
                         }
@@ -3587,7 +3610,7 @@ impl VirtualMachine {
 
                     // bigint arguments: native int/float/min/max/sum, small bigints as counts
                     if let Some(r) = crate::bigint_ops::prepass(name, &mut args) {
-                        self.stack.push(r.map_err(VmError::runtime_error)?);
+                        self.stack.push_fast(r.map_err(VmError::runtime_error)?);
                         self.ip += 1;
                         continue;
                     }
@@ -3640,7 +3663,7 @@ impl VirtualMachine {
                             }
                         });
                         if should_stop { return Ok(()); }
-                        self.stack.push(Value::Null);
+                        self.stack.push_fast(Value::Null);
                         self.ip += 1;
                         continue;
                     }
@@ -3668,13 +3691,13 @@ impl VirtualMachine {
                             (other, Value::Str(kind)) => other.type_name() == kind.as_str(),
                             _ => false,
                         };
-                        self.stack.push(Value::Bool(answer));
+                        self.stack.push_fast(Value::Bool(answer));
                         self.ip += 1;
                         continue;
                     }
                     if (name == "str" || name == "to_string") && args.len() == 1 && matches!(args[0], Value::Object(_)) {
                         let text = self.display_value(&args[0], program)?;
-                        self.stack.push(Value::Str(text.into()));
+                        self.stack.push_fast(Value::Str(text.into()));
                         self.ip += 1;
                         continue;
                     }
@@ -3692,25 +3715,25 @@ impl VirtualMachine {
                         d.insert("compiled_loops".to_string(), Value::Number(compiled as f64));
                         d.insert("hot_threshold".to_string(), Value::Number(threshold as f64));
                         d.insert("active".to_string(), Value::Bool(compiled > 0));
-                        self.stack.push(Value::Dict(crate::value::SharedDict::new(d)));
+                        self.stack.push_fast(Value::Dict(crate::value::SharedDict::new(d)));
                         self.ip += 1;
                         continue;
                     }
                     if let Some(r) = crate::vm_profile::vm_call(self, name, &args, program) {
                         let v = r?;
-                        self.stack.push(v);
+                        self.stack.push_fast(v);
                         self.ip += 1;
                         continue;
                     }
                     if let Some(r) = crate::llm_stream::vm_call(self, name, &args, program) {
                         let v = r?;
-                        self.stack.push(v);
+                        self.stack.push_fast(v);
                         self.ip += 1;
                         continue;
                     }
                     if let Some(r) = crate::http_serve::vm_call(self, name, &args, program) {
                         let v = r?;
-                        self.stack.push(v);
+                        self.stack.push_fast(v);
                         self.ip += 1;
                         continue;
                     }
@@ -3720,7 +3743,7 @@ impl VirtualMachine {
                         d.insert("tracked_arrays".to_string(), Value::Number(tracked as f64));
                         d.insert("total_allocs".to_string(), Value::Number(allocs as f64));
                         d.insert("interval".to_string(), Value::Number(crate::gc::GC_INTERVAL as f64));
-                        self.stack.push(Value::Dict(crate::value::SharedDict::new(d)));
+                        self.stack.push_fast(Value::Dict(crate::value::SharedDict::new(d)));
                         self.ip += 1;
                         continue;
                     }
@@ -4779,7 +4802,7 @@ impl VirtualMachine {
                             })?
                         }
                     };
-                    self.stack.push(result);
+                    self.stack.push_fast(result);
                 }
                 // Allocation-free paths for the very common 1- and 2-argument builtins.
                 Instruction::CallBuiltinId(id, 1) => {
@@ -4790,7 +4813,7 @@ impl VirtualMachine {
                     // `str(obj)` / `println(obj)` render objects through their toString method
                     if *id == 0 && matches!(a, Value::Object(_)) {
                         if let Some(r) = self.object_dunder_call("len", std::slice::from_ref(&a), program)? {
-                            self.stack.push(r);
+                            self.stack.push_fast(r);
                             self.ip += 1;
                             continue;
                         }
@@ -4802,7 +4825,7 @@ impl VirtualMachine {
                     };
                     let result = BuiltinFunctions::call_by_id(*id, std::slice::from_ref(&a))
                         .map_err(|e| wrap_builtin_error(e, instr_idx))?;
-                    self.stack.push(result);
+                    self.stack.push_fast(result);
                 }
                 // `push(list, value)` on a list (the comprehension / append loop): move the value in,
                 // and when the result is discarded (`Pop` follows) do not build it at all.
@@ -4829,7 +4852,7 @@ impl VirtualMachine {
                     if matches!(*id, 17 | 35) && args.iter().any(|v| matches!(v, Value::Object(_))) {
                         let name = if *id == 17 { "pow" } else { "contains" };
                         if let Some(r) = self.object_dunder_call(name, &args, program)? {
-                            self.stack.push(r);
+                            self.stack.push_fast(r);
                             self.ip += 1;
                             continue;
                         }
@@ -4850,7 +4873,7 @@ impl VirtualMachine {
                         BuiltinFunctions::call_by_id(*id, &args)
                     }
                     .map_err(|e| wrap_builtin_error(e, instr_idx))?;
-                    self.stack.push(result);
+                    self.stack.push_fast(result);
                 }
                 Instruction::CallBuiltinId(id, arg_count) => {
                     let mut args = Vec::with_capacity(*arg_count);
@@ -4874,7 +4897,7 @@ impl VirtualMachine {
                         BuiltinFunctions::call_by_id(*id, &args)
                     }
                     .map_err(|e| wrap_builtin_error(e, instr_idx))?;
-                    self.stack.push(result);
+                    self.stack.push_fast(result);
                 }
                 Instruction::DefineClass { name, parent } => {
                     // Look up class info from registry
@@ -4953,7 +4976,7 @@ impl VirtualMachine {
                             // no constructor anywhere: arguments are ignored, like JavaScript
                             let keep = self.stack.len() - *arg_count;
                             self.stack.truncate(keep);
-                            self.stack.push(object);
+                            self.stack.push_fast(object);
                         }
                     }
                 }
@@ -5052,7 +5075,7 @@ impl VirtualMachine {
                     }
 
                     // Push the object to the stack
-                    self.stack.push(Value::Object(crate::value::SharedObject::new(instance)));
+                    self.stack.push_fast(Value::Object(crate::value::SharedObject::new(instance)));
                 }
                 Instruction::CallMethod { object_name: _, method_name: _, arg_count: _ } => {
                     // TODO: Implement method calling with proper dispatch
@@ -5157,7 +5180,7 @@ impl VirtualMachine {
                                 // Fall back to field/property access for zero-arg calls: obj.field
                                 if args.is_empty() {
                                     if let Some(value) = obj_inst.get_field(method_name) {
-                                        self.stack.push(value.clone());
+                                        self.stack.push_fast(value.clone());
                                     } else if let Some(start) = property_read
                                         .then(|| self.property_method(&object, "__get_", method_name, program))
                                         .flatten()
@@ -5166,7 +5189,7 @@ impl VirtualMachine {
                                         method_bytecode_start = Some(start);
                                         break;
                                     } else {
-                                        self.stack.push(Value::Null);
+                                        self.stack.push_fast(Value::Null);
                                     }
                                     if method_bytecode_start.is_none() {
                                         break;
@@ -5192,7 +5215,7 @@ impl VirtualMachine {
                                 }
                                 let n_args = args.len();
                                 for a in args {
-                                    self.stack.push(a);
+                                    self.stack.push_fast(a);
                                 }
                                 self.bind_call_args(n_args, params.len(), self.uses_args, program.param_slots);
                                 if captured.slot_count() > 0 {
@@ -5228,22 +5251,22 @@ impl VirtualMachine {
                         Value::Dict(dict) => {
                             // For Dict objects, check if this is a property access or a static method
                             if method_name == "length" && args.is_empty() {
-                                self.stack.push(Value::Number(dict.len() as f64));
+                                self.stack.push_fast(Value::Number(dict.len() as f64));
                             } else if method_name == "keys" && args.is_empty() {
                                 let keys: Vec<Value> = dict
                                     .keys()
                                     .into_iter().map(|k| Value::Str(k.clone().into()))
                                     .collect();
-                                self.stack.push(Value::from(keys));
+                                self.stack.push_fast(Value::from(keys));
                             } else if method_name == "values" && args.is_empty() {
                                 let values: Vec<Value> = dict.values().into_iter().collect();
-                                self.stack.push(Value::from(values));
+                                self.stack.push_fast(Value::from(values));
                             } else if method_name == "entries" && args.is_empty() {
                                 let mut entries = Vec::new();
                                 for (k, v) in dict.iter() {
                                     entries.push(Value::from(vec![Value::Str(k.clone().into()), v.clone()]));
                                 }
-                                self.stack.push(Value::from(entries));
+                                self.stack.push_fast(Value::from(entries));
                             } else {
                                 // First check if it's a known static method
                                 let is_known_method = matches!(method_name.as_str(),
@@ -5516,13 +5539,13 @@ impl VirtualMachine {
                                     )));
                                 }
                                 };
-                                self.stack.push(result);
+                                self.stack.push_fast(result);
                                 } else {
                                 // Property access like Math.PI or Math.E
                                 if let Some(value) = dict.get(method_name) {
-                                    self.stack.push(value.clone());
+                                    self.stack.push_fast(value.clone());
                                 } else if let Some(result) = crate::text_methods::call_as_method(&object, method_name, &args) {
-                                    self.stack.push(result?);
+                                    self.stack.push_fast(result?);
                                 } else {
                                     return Err(VmError::runtime_error(format!(
                                         "Property or method {} not found on object",
@@ -5951,20 +5974,20 @@ impl VirtualMachine {
                                     }
                                 }
                             };
-                            self.stack.push(result);
+                            self.stack.push_fast(result);
                         }
                         Value::Array(arr) => {
                             // Support array methods/properties in method form.
                             if method_name == "length" && args.is_empty() {
-                                self.stack.push(Value::Number(arr.len() as f64));
+                                self.stack.push_fast(Value::Number(arr.len() as f64));
                             } else if method_name == "push" {
                                 for arg in args {
                                     arr.push(arg);
                                 }
-                                self.stack.push(Value::Array(arr.clone()));
+                                self.stack.push_fast(Value::Array(arr.clone()));
                             } else if method_name == "pop" {
                                 let popped = arr.pop().unwrap_or(Value::Null);
-                                self.stack.push(popped);
+                                self.stack.push_fast(popped);
                             } else if method_name == "join" {
                                 if args.len() != 1 {
                                     return Err(VmError::runtime_error(
@@ -5979,12 +6002,12 @@ impl VirtualMachine {
                                         ))
                                     }
                                 };
-                                self.stack.push(Value::Str((arr.join_strings(sep.as_str())?).into()));
+                                self.stack.push_fast(Value::Str((arr.join_strings(sep.as_str())?).into()));
                             } else if method_name == "includes" {
                                 if args.len() != 1 {
                                     return Err(VmError::runtime_error("includes() expects 1 argument".to_string()));
                                 }
-                                self.stack.push(Value::Bool(arr.contains(&args[0])));
+                                self.stack.push_fast(Value::Bool(arr.contains(&args[0])));
                             } else if method_name == "concat" {
                                 if args.len() != 1 {
                                     return Err(VmError::runtime_error("concat() expects 1 array argument".to_string()));
@@ -5994,7 +6017,7 @@ impl VirtualMachine {
                                     _ => return Err(VmError::runtime_error("concat() expects array argument".to_string())),
                                 };
                                 let v = crate::size_caps::concat_lists("concat()", arr, rhs)?;
-                                self.stack.push(Value::from(v));
+                                self.stack.push_fast(Value::from(v));
                             } else if method_name == "indexOf" {
                                 if args.len() != 1 {
                                     return Err(VmError::runtime_error("indexOf() expects 1 argument".to_string()));
@@ -6006,7 +6029,7 @@ impl VirtualMachine {
                                         break;
                                     }
                                 }
-                                self.stack.push(Value::Number(idx));
+                                self.stack.push_fast(Value::Number(idx));
                             } else if method_name == "map" {
                                 // arr.map(fn(x) { ... })
                                 if args.len() != 1 {
@@ -6022,7 +6045,7 @@ impl VirtualMachine {
                                     let result = self.call_function_sync(callback, vec![element.clone()], program)?;
                                     results.push(result);
                                 }
-                                self.stack.push(Value::from(results));
+                                self.stack.push_fast(Value::from(results));
                             } else if method_name == "filter" {
                                 // arr.filter(fn(x) { ... })
                                 if args.len() != 1 {
@@ -6040,7 +6063,7 @@ impl VirtualMachine {
                                         results.push(element.clone());
                                     }
                                 }
-                                self.stack.push(Value::from(results));
+                                self.stack.push_fast(Value::from(results));
 
                             } else if method_name == "reduce" {
                                 // arr.reduce(fn(acc, x) { ... }, initialValue?)
@@ -6060,7 +6083,7 @@ impl VirtualMachine {
                                     args[1].clone() 
                                 } else { 
                                     if arr.is_empty() {
-                                        self.stack.push(Value::Null);
+                                        self.stack.push_fast(Value::Null);
                                         continue;
                                     }
                                     arr.get(0).unwrap_or(Value::Null)
@@ -6072,16 +6095,16 @@ impl VirtualMachine {
                                     acc = self.call_function_sync(callback, vec![acc.clone(), element], program)?;
                                 }
                                 
-                                self.stack.push(acc);
+                                self.stack.push_fast(acc);
                             } else if method_name == "sort" {
                                 // in place, with the same ordering as `sorted` (numbers numerically)
                                 if let Value::Array(ordered) = BuiltinFunctions::call("sorted", &[object.clone()])? {
                                     arr.replace_all(ordered.to_vec());
                                 }
-                                self.stack.push(Value::Array(arr.clone()));
+                                self.stack.push_fast(Value::Array(arr.clone()));
                             } else if method_name == "reverse" {
                                 arr.reverse();
-                                self.stack.push(Value::Array(arr.clone()));
+                                self.stack.push_fast(Value::Array(arr.clone()));
                             } else if method_name == "splice" {
                                 if args.len() < 2 {
                                     return Err(VmError::runtime_error("splice() expects at least 2 arguments".to_string()));
@@ -6096,9 +6119,9 @@ impl VirtualMachine {
                                     v.insert(s.saturating_add(offset).min(v.len()), item);
                                 }
                                 arr.replace_all(v);
-                                self.stack.push(Value::Array(arr.clone()));
+                                self.stack.push_fast(Value::Array(arr.clone()));
                             } else if let Some(result) = crate::text_methods::call_as_method(&object, method_name, &args) {
-                                self.stack.push(result?);
+                                self.stack.push_fast(result?);
                             } else {
                                 return Err(VmError::runtime_error(format!(
                                     "Cannot call method {} on array",
@@ -6110,7 +6133,7 @@ impl VirtualMachine {
                             // Property access on null returns null, method call on null is an error
                             if args.is_empty() {
                                 // Property access: null.property => null
-                                self.stack.push(Value::Null);
+                                self.stack.push_fast(Value::Null);
                             } else {
                                 // Method call on null is an error
                                 return Err(VmError::runtime_error(format!(
@@ -6132,35 +6155,35 @@ impl VirtualMachine {
                                         return Err(VmError::runtime_error("validate_email() takes no arguments".to_string()));
                                     }
                                     quality_obj.validate_email();
-                                    self.stack.push(Value::QualityWrapped(Box::new(quality_obj)));
+                                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_phone" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("validate_phone() takes no arguments".to_string()));
                                     }
                                     quality_obj.validate_phone();
-                                    self.stack.push(Value::QualityWrapped(Box::new(quality_obj)));
+                                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_positive" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("validate_positive() takes no arguments".to_string()));
                                     }
                                     quality_obj.validate_positive();
-                                    self.stack.push(Value::QualityWrapped(Box::new(quality_obj)));
+                                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_numeric" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("validate_numeric() takes no arguments".to_string()));
                                     }
                                     quality_obj.validate_numeric();
-                                    self.stack.push(Value::QualityWrapped(Box::new(quality_obj)));
+                                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_not_null" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("validate_not_null() takes no arguments".to_string()));
                                     }
                                     quality_obj.validate_not_null();
-                                    self.stack.push(Value::QualityWrapped(Box::new(quality_obj)));
+                                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_range" => {
                                     if args.len() != 2 {
@@ -6175,7 +6198,7 @@ impl VirtualMachine {
                                         _ => return Err(VmError::runtime_error("validate_range() max must be a number".to_string())),
                                     };
                                     quality_obj.validate_range(min, max);
-                                    self.stack.push(Value::QualityWrapped(Box::new(quality_obj)));
+                                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_length" => {
                                     if args.len() != 2 {
@@ -6190,32 +6213,32 @@ impl VirtualMachine {
                                         _ => return Err(VmError::runtime_error("validate_length() max must be a number".to_string())),
                                     };
                                     quality_obj.validate_length(min, max);
-                                    self.stack.push(Value::QualityWrapped(Box::new(quality_obj)));
+                                    self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 // Information methods (no mutation)
                                 "get_quality_score" | "quality" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error(format!("{}() takes no arguments", method_name)));
                                     }
-                                    self.stack.push(Value::Number(quality_obj.quality()));
+                                    self.stack.push_fast(Value::Number(quality_obj.quality()));
                                 }
                                 "get_level" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("get_level() takes no arguments".to_string()));
                                     }
-                                    self.stack.push(Value::Str(quality_obj.get_level_str().to_string().into()));
+                                    self.stack.push_fast(Value::Str(quality_obj.get_level_str().to_string().into()));
                                 }
                                 "is_valid" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("is_valid() takes no arguments".to_string()));
                                     }
-                                    self.stack.push(Value::Bool(quality_obj.is_valid()));
+                                    self.stack.push_fast(Value::Bool(quality_obj.is_valid()));
                                 }
                                 "get_status" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("get_status() takes no arguments".to_string()));
                                     }
-                                    self.stack.push(Value::Str(quality_obj.get_status_str().to_string().into()));
+                                    self.stack.push_fast(Value::Str(quality_obj.get_status_str().to_string().into()));
                                 }
                                 "get_errors" => {
                                     if !args.is_empty() {
@@ -6224,7 +6247,7 @@ impl VirtualMachine {
                                     let errors: Vec<Value> = quality_obj.get_errors().into_iter()
                                         .map(Value::str)
                                         .collect();
-                                    self.stack.push(Value::from(errors));
+                                    self.stack.push_fast(Value::from(errors));
                                 }
                                 "get_warnings" => {
                                     if !args.is_empty() {
@@ -6233,7 +6256,7 @@ impl VirtualMachine {
                                     let warnings: Vec<Value> = quality_obj.get_warnings().into_iter()
                                         .map(Value::str)
                                         .collect();
-                                    self.stack.push(Value::from(warnings));
+                                    self.stack.push_fast(Value::from(warnings));
                                 }
                                 "get_all_metrics" => {
                                     if !args.is_empty() {
@@ -6243,13 +6266,13 @@ impl VirtualMachine {
                                     for (k, v) in quality_obj.get_all_metrics() {
                                         metrics_dict.insert(k, Value::Number(v));
                                     }
-                                    self.stack.push(Value::Dict(crate::value::SharedDict::new(metrics_dict)));
+                                    self.stack.push_fast(Value::Dict(crate::value::SharedDict::new(metrics_dict)));
                                 }
                                 "get_trim_score" => {
                                     if !args.is_empty() {
                                         return Err(VmError::runtime_error("get_trim_score() takes no arguments".to_string()));
                                     }
-                                    self.stack.push(Value::Number(quality_obj.get_trim_score()));
+                                    self.stack.push_fast(Value::Number(quality_obj.get_trim_score()));
                                 }
                                 "get_trim_metrics" => {
                                     if !args.is_empty() {
@@ -6259,7 +6282,7 @@ impl VirtualMachine {
                                     for (k, v) in quality_obj.get_trim_metrics() {
                                         trim_dict.insert(k, Value::Number(v));
                                     }
-                                    self.stack.push(Value::Dict(crate::value::SharedDict::new(trim_dict)));
+                                    self.stack.push_fast(Value::Dict(crate::value::SharedDict::new(trim_dict)));
                                 }
                                 "get_guarantees" => {
                                     if !args.is_empty() {
@@ -6268,7 +6291,7 @@ impl VirtualMachine {
                                     let guarantees: Vec<Value> = quality_obj.get_guarantees().into_iter()
                                         .map(Value::str)
                                         .collect();
-                                    self.stack.push(Value::from(guarantees));
+                                    self.stack.push_fast(Value::from(guarantees));
                                 }
                                 "get_audit_trail" => {
                                     if !args.is_empty() {
@@ -6277,7 +6300,7 @@ impl VirtualMachine {
                                     let audit: Vec<Value> = quality_obj.get_audit_trail().into_iter()
                                         .map(Value::str)
                                         .collect();
-                                    self.stack.push(Value::from(audit));
+                                    self.stack.push_fast(Value::from(audit));
                                 }
                                 _ => {
                                     return Err(VmError::runtime_error(format!(
@@ -6335,7 +6358,7 @@ impl VirtualMachine {
                                     }
                                 }
                             };
-                            self.stack.push(result);
+                            self.stack.push_fast(result);
                         }
                     }
                 }
@@ -6362,7 +6385,7 @@ impl VirtualMachine {
                             continue;
                         }
                         // a parent without its own constructor: `super.init(...)` has nothing to do
-                        None if method_name == "init" => self.stack.push(this),
+                        None if method_name == "init" => self.stack.push_fast(this),
                         None => {
                             return Err(VmError::runtime_error(format!(
                                 "super.{}() not found in class {} or its parents",
@@ -6445,7 +6468,7 @@ impl VirtualMachine {
                         ip: self.ip + 1,
                     };
                     let id = self.generator_manager.create(frame);
-                    self.stack.push(Value::Generator(self.generator_manager.handle(id)));
+                    self.stack.push_fast(Value::Generator(self.generator_manager.handle(id)));
                     let return_ip = self.call_stack.pop().ok_or_else(|| {
                         VmError::runtime_error("generator created without an active call".to_string())
                     })?;
@@ -6502,7 +6525,7 @@ impl VirtualMachine {
                     let handle = crate::value::FutureHandle(
                         std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(result))))
                     );
-                    self.stack.push(Value::Future(handle));
+                    self.stack.push_fast(Value::Future(handle));
                 }
                 Instruction::SpawnCall { arg_count } => {
                     // TRUE parallel OS-thread spawn \u2014 function VALUE on stack.
@@ -6529,7 +6552,7 @@ impl VirtualMachine {
                             *fut_clone.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(other.detached()));
                         }
                     }
-                    self.stack.push(Value::Future(crate::value::FutureHandle(future)));
+                    self.stack.push_fast(Value::Future(crate::value::FutureHandle(future)));
                 }
                 Instruction::SpawnCallDirect { target, arg_count } => {
                     // TRUE parallel OS-thread spawn \u2014 function bytecode address baked at compile-time.
@@ -6554,7 +6577,7 @@ impl VirtualMachine {
                     };
                     spawn_task_thread(task, func, args, fut_clone);
 
-                    self.stack.push(Value::Future(crate::value::FutureHandle(future)));
+                    self.stack.push_fast(Value::Future(crate::value::FutureHandle(future)));
                 }
                 Instruction::AwaitTask => {
                     let val = self.pop_value()?;
@@ -6572,7 +6595,7 @@ impl VirtualMachine {
                                         self.pending_throw = Some(*thrown);
                                         return Err(VmError::runtime_error(message));
                                     }
-                                    self.stack.push(result);
+                                    self.stack.push_fast(result);
                                     break;
                                 }
                                 std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
@@ -6581,7 +6604,7 @@ impl VirtualMachine {
                         }
                         other => {
                             // await on a non-future is a pass-through (idempotent)
-                            self.stack.push(other);
+                            self.stack.push_fast(other);
                         }
                     }
                 }
@@ -6640,7 +6663,7 @@ impl VirtualMachine {
                         Some(Value::Uncertain { value: v, .. }) => v,
                         _ => 0.0,
                     };
-                    self.stack.push(Value::Uncertain { value, margin });
+                    self.stack.push_fast(Value::Uncertain { value, margin });
                 }
 
                 Instruction::LoadHistory { name, offset } => {
@@ -6652,7 +6675,7 @@ impl VirtualMachine {
                     } else {
                         Value::Null
                     };
-                    self.stack.push(val);
+                    self.stack.push_fast(val);
                 }
 
                 Instruction::RegisterLive { name, deps, instr_start, instr_count } => {
@@ -6707,16 +6730,16 @@ impl VirtualMachine {
                             }
                         }
                     }
-                    self.stack.push(Value::from(result));
+                    self.stack.push_fast(Value::from(result));
                 }
                 Instruction::NullCoalesce => {
                     // Stack: left, right — pop both; if left is null push right, else push left
                     let right = self.stack.pop().unwrap_or(Value::Null);
                     let left = self.stack.pop().unwrap_or(Value::Null);
                     if matches!(left, Value::Null) {
-                        self.stack.push(right);
+                        self.stack.push_fast(right);
                     } else {
-                        self.stack.push(left);
+                        self.stack.push_fast(left);
                     }
                 }
                 Instruction::OptionalChain { method_name, arg_count } => {
@@ -6726,13 +6749,13 @@ impl VirtualMachine {
                     let mut args: Vec<Value> = (0..n).map(|_| self.stack.pop().unwrap_or(Value::Null)).collect::<Vec<_>>().into_iter().rev().collect();
                     let obj = self.stack.pop().unwrap_or(Value::Null);
                     if matches!(obj, Value::Null) {
-                        self.stack.push(Value::Null);
+                        self.stack.push_fast(Value::Null);
                     } else {
                         // Forward to CallMethodDynamic logic
                         args.insert(0, obj);
                         let result = crate::builtin::BuiltinFunctions::call(method_name, &args)
                             .unwrap_or(Value::Null);
-                        self.stack.push(result);
+                        self.stack.push_fast(result);
                     }
                 }
                 Instruction::KalaEval { with_count } => {
@@ -6757,7 +6780,7 @@ impl VirtualMachine {
                         format!("{} [context: {}]", prompt, var_values.join(", ")).into()
                     };
                     let result = crate::builtin::BuiltinFunctions::kala_dispatch("think", &enriched, "standard", "en");
-                    self.stack.push(Value::Str(result.into()));
+                    self.stack.push_fast(Value::Str(result.into()));
                 }
 
                 // ── Debug instrumentation ─────────────────────────────────────
@@ -6792,6 +6815,84 @@ impl VirtualMachine {
         }
 
         Ok(())
+    }
+
+    /// `Store` keeps the last ten values of a variable for `LoadHistory` (kept out of the interpreter loop).
+    #[inline(never)]
+    fn record_history(&mut self, name: &str) {
+        if let Ok(old) = self.load_var(name) {
+            let hist = self.var_history.entry(name.to_string()).or_insert_with(std::collections::VecDeque::new);
+            if hist.len() >= 10 { hist.pop_front(); }
+            hist.push_back(old);
+        }
+    }
+
+    /// After `Store(name)`: recompute the live variables that depend on `name` (kept out of the
+    /// interpreter loop; only called when the program registered live variables).
+    #[inline(never)]
+    fn recompute_live_dependents(&mut self, name: &String, program: &Program) {
+        // REACTIVE: recompute any live vars that depend on this name
+        let dependents: Vec<(String, usize, usize)> = if self.reactive_graph.is_empty() { Vec::new() } else { self.reactive_graph
+            .iter()
+            .filter(|(_, (deps, _, _))| deps.contains(name))
+            .map(|(k, (_, s, c))| (k.clone(), *s, *c))
+            .collect() };
+        for (live_name, instr_start, instr_count) in dependents {
+            let saved_ip = self.ip;
+            self.ip = instr_start;
+            let end = instr_start + instr_count;
+            while self.ip < end {
+                let instr = program.instructions[self.ip].clone();
+                self.ip += 1;
+                // Execute single instruction inline (simple subset)
+                match &instr {
+                    Instruction::Load(n) => {
+                        let v = self.load_var(n).unwrap_or(Value::Null);
+                        self.stack.push_fast(v);
+                    }
+                    Instruction::ConstNum(n) => self.stack.push_fast(Value::Number(*n)),
+                    Instruction::ConstStr(s) => self.stack.push_fast(Value::Str(s.clone().into())),
+                    Instruction::Add => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x + y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    Instruction::Sub => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x - y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    Instruction::Mul => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) => self.stack.push_fast(Value::Number(x * y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    Instruction::Div => {
+                        if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
+                            match (&a, &b) {
+                                (Value::Number(x), Value::Number(y)) if *y != 0.0 => self.stack.push_fast(Value::Number(x / y)),
+                                _ => self.stack.push_fast(Value::Null),
+                            }
+                        }
+                    }
+                    _ => { /* skip complex instructions in reactive recompute */ }
+                }
+            }
+            // Pop result and store as the live var's new value
+            if let Some(new_val) = self.stack.pop() {
+                let _ = self.store_var(&live_name, new_val);
+            }
+            self.ip = saved_ip;
+        }
     }
 
     /// Resume generator `id` until its next `yield`. `Some(value)` for a yielded value, `None`
@@ -7207,10 +7308,12 @@ impl VirtualMachine {
         }
     }
 
+    #[inline(always)]
     fn pop_value(&mut self) -> Result<Value, VmError> {
-        self.stack
-            .pop()
-            .ok_or_else(|| VmError::runtime_error("Stack underflow".to_string()))
+        match self.stack.pop() {
+            Some(v) => Ok(v),
+            None => Err(stack_underflow()),
+        }
     }
 
     /// Truth value as a trit: a Trit stays as is, anything else is certain true/false.
