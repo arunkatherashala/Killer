@@ -7,20 +7,27 @@
 
 #![allow(unsafe_code)]
 
+#[cfg(feature = "kore-engine")]
 use std::collections::HashMap;
-use std::sync::atomic::AtomicI64;
+#[cfg(feature = "kore-engine")]
+use std::sync::atomic::{AtomicI64, Ordering};
+#[cfg(feature = "kore-engine")]
 use std::sync::{Mutex, OnceLock};
 
 // ── ID counters ───────────────────────────────────────────────────────────────
 
+#[cfg(feature = "kore-engine")]
 static SESSION_COUNTER: AtomicI64 = AtomicI64::new(1);
+#[cfg(feature = "kore-engine")]
 static MODEL_COUNTER: AtomicI64 = AtomicI64::new(1);
 
+#[cfg(feature = "kore-engine")]
 fn sessions() -> &'static Mutex<HashMap<i64, usize>> {
     static S: OnceLock<Mutex<HashMap<i64, usize>>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(feature = "kore-engine")]
 fn models() -> &'static Mutex<HashMap<i64, usize>> {
     static M: OnceLock<Mutex<HashMap<i64, usize>>> = OnceLock::new();
     M.get_or_init(|| Mutex::new(HashMap::new()))
@@ -97,7 +104,7 @@ pub fn session_new() -> i64 {
 }
 
 /// Load a CSV file into the session as a named table.
-pub fn session_load_csv(_id: i64, _table: &str, _path: &str) -> Result<(), String> {
+pub fn session_load_csv(id: i64, table: &str, path: &str) -> Result<(), String> {
     #[cfg(feature = "kore-engine")]
     {
         let ptr = *sessions()
@@ -116,12 +123,13 @@ pub fn session_load_csv(_id: i64, _table: &str, _path: &str) -> Result<(), Strin
     }
     #[cfg(not(feature = "kore-engine"))]
     {
+        let _ = (id, table, path);
         Err(kore_not_available())
     }
 }
 
 /// Run a SQL query and return the result as a JSON string.
-pub fn session_query(_id: i64, _sql: &str) -> Result<String, String> {
+pub fn session_query(id: i64, sql: &str) -> Result<String, String> {
     #[cfg(feature = "kore-engine")]
     {
         let ptr = *sessions()
@@ -142,12 +150,13 @@ pub fn session_query(_id: i64, _sql: &str) -> Result<String, String> {
     }
     #[cfg(not(feature = "kore-engine"))]
     {
+        let _ = (id, sql);
         Err(kore_not_available())
     }
 }
 
 /// Return the row count of a registered table, or -1 if not found.
-pub fn session_row_count(_id: i64, _table: &str) -> i64 {
+pub fn session_row_count(id: i64, table: &str) -> i64 {
     #[cfg(feature = "kore-engine")]
     {
         let guard = sessions().lock().unwrap_or_else(|e| e.into_inner());
@@ -163,6 +172,7 @@ pub fn session_row_count(_id: i64, _table: &str) -> i64 {
     }
     #[cfg(not(feature = "kore-engine"))]
     {
+        let _ = (id, table);
         -1
     }
 }
@@ -187,7 +197,7 @@ pub fn session_free(id: i64) {
 
 /// Create a new ML model.
 /// model_type: 0=RF-reg  1=RF-clf  2=GBM  3=LinReg  4=Logistic  5=KNN-reg  6=KNN-clf  7=SVM
-pub fn model_new(_model_type: i32, _param1: i32, _param2: i32) -> i64 {
+pub fn model_new(model_type: i32, param1: i32, param2: i32) -> i64 {
     #[cfg(feature = "kore-engine")]
     {
         let ptr = unsafe { ffi::kore_model_new(model_type as _, param1 as _, param2 as _) };
@@ -203,12 +213,13 @@ pub fn model_new(_model_type: i32, _param1: i32, _param2: i32) -> i64 {
     }
     #[cfg(not(feature = "kore-engine"))]
     {
+        let _ = (model_type, param1, param2);
         -1
     }
 }
 
 /// Fit a model on training data.
-pub fn model_fit(_id: i64, _x: &[Vec<f64>], _y: &[f64]) -> Result<(), String> {
+pub fn model_fit(id: i64, x: &[Vec<f64>], y: &[f64]) -> Result<(), String> {
     #[cfg(feature = "kore-engine")]
     {
         let ptr = *models()
@@ -231,12 +242,13 @@ pub fn model_fit(_id: i64, _x: &[Vec<f64>], _y: &[f64]) -> Result<(), String> {
     }
     #[cfg(not(feature = "kore-engine"))]
     {
+        let _ = (id, x, y);
         Err(kore_not_available())
     }
 }
 
 /// Predict from a fitted model.
-pub fn model_predict(_id: i64, _x: &[Vec<f64>]) -> Result<Vec<f64>, String> {
+pub fn model_predict(id: i64, x: &[Vec<f64>]) -> Result<Vec<f64>, String> {
     #[cfg(feature = "kore-engine")]
     {
         let ptr = *models()
@@ -260,6 +272,7 @@ pub fn model_predict(_id: i64, _x: &[Vec<f64>]) -> Result<Vec<f64>, String> {
     }
     #[cfg(not(feature = "kore-engine"))]
     {
+        let _ = (id, x);
         Err(kore_not_available())
     }
 }
@@ -411,6 +424,7 @@ fn split_json_fields(s: &str) -> Vec<(String, String)> {
 
 // ─── Internal ─────────────────────────────────────────────────────────────────
 
+#[cfg(not(feature = "kore-engine"))]
 #[cold]
 fn kore_not_available() -> String {
     "kore engine not available — build with feature 'kore-engine'".into()
