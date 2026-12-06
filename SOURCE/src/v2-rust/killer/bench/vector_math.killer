@@ -1,0 +1,92 @@
+// Vector math: 400 vectors of dim 256 (~100k floats) scored against 10 queries
+// (~1M multiply-adds per section). Section 1 uses the dot/cosine/norm/top_k builtins,
+// section 2 does the same work with plain interpreted loops.
+// Element values are small whole numbers so f32 and f64 agree exactly.
+// Baseline for A2 (SIMD vector builtins).
+DIM = 256
+N = 400
+Q = 10
+vecs = []
+for i in range(N) {
+  v = []
+  for j in range(DIM) {
+    push(v, ((i * 31 + j * 17) % 21) - 10 + 0.5)
+  }
+  push(vecs, v)
+}
+queries = []
+for q in range(Q) {
+  v = []
+  for j in range(DIM) {
+    push(v, ((q * 13 + j * 7) % 19) - 9 + 0.25)
+  }
+  push(queries, v)
+}
+
+// section 1: builtins
+dsum = 0
+nsum = 0
+hits = 0
+for q in queries {
+  scores = []
+  for v in vecs {
+    dsum = dsum + dot(q, v)
+    push(scores, cosine(q, v))
+  }
+  nsum = nsum + norm(q)
+  best = top_k(scores, 5)
+  for b in best {
+    hits = hits + b
+  }
+}
+println(dsum)
+println(floor(nsum * 1000))
+println(hits)
+
+// section 2: interpreted loops
+fn dot_loop(a, b) {
+  s = 0
+  for i in range(len(a)) {
+    s = s + a[i] * b[i]
+  }
+  return s
+}
+fn cos_loop(a, b) {
+  na = sqrt(dot_loop(a, a))
+  nb = sqrt(dot_loop(b, b))
+  if na < 0.000000000001 or nb < 0.000000000001 {
+    return 0
+  }
+  return dot_loop(a, b) / (na * nb)
+}
+fn top_loop(scores, k) {
+  taken = []
+  for t in range(k) {
+    bi = -1
+    for i in range(len(scores)) {
+      if not (i in taken) {
+        if bi < 0 or scores[i] > scores[bi] {
+          bi = i
+        }
+      }
+    }
+    push(taken, bi)
+  }
+  return taken
+}
+dsum2 = 0
+hits2 = 0
+for q in queries {
+  scores = []
+  for v in vecs {
+    push(scores, cos_loop(q, v))
+  }
+  dsum2 = dsum2 + dot_loop(q, vecs[0])
+  best = top_loop(scores, 5)
+  for b in best {
+    hits2 = hits2 + b
+  }
+}
+println(dsum2)
+println(hits2)
+println(hits == hits2)
