@@ -4,6 +4,25 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### AI cache: repeated embeddings and completions are not paid for twice (speed plan B2)
+- New content-hash disk cache (`src/ai_cache.rs`). Embeddings (`llm_embed(opts, text)`, `llm_embed_batch`, the
+  positional `llm_embed`) are cached per text by default, so a re-run RAG pipeline re-embeds only changed chunks and a
+  batch sends only its misses (each distinct text once). Cached vectors are bit-identical (raw little-endian f64).
+- New `llm_complete(opts, prompt)`: a non-streaming completion with the `llm_stream` options plus `retries` and
+  `cache`. Completions are cached only with `cache: true` or `KILLER_AI_CACHE=all`, keyed by the exact request body
+  (messages, system prompt, temperature, max_tokens, model). Streaming, `provider: "mock"` and errors are not cached.
+- Key: SHA-256 over a length-prefixed encoding of format version, kind, provider, normalized endpoint URL, model and
+  input. API keys are never part of the key or on disk; replies and vectors are stored in plain form.
+- `KILLER_AI_CACHE` (`0` off, `all`), `KILLER_CACHE_DIR` (default `~/.killer/cache/ai/`), `KILLER_CACHE_MAX_MB` (500),
+  `KILLER_CACHE_MAX_AGE_DAYS` (7); per call `cache: false`. Atomic writes, corrupt entries are misses and are removed,
+  oldest-first pruning. New builtins `ai_cache_stats()` and `ai_cache_prune()`; `ai_cache_clear()` (was a no-op
+  returning null) now deletes the disk cache and returns the number of entries removed.
+- `bench/ai_cache_rag.killer` + `bench/mock_embed_server.py --bench` (20 ms per request): 90 chunks + 20 queries,
+  cold 24.6 s, warm 0.15 s, two documents edited 0.57 s on the Windows dev box (debug build; each uncached call also pays
+  about 200 ms of curl process start there). `bench/run.py` skips `.killer` files that have no Python twin.
+- Tests: `tests/ai_cache.rs` (16, fake servers on 127.0.0.1, a temporary cache dir each); `tests/net_ai.rs` keeps its
+  runs out of `~/.killer/cache`.
+
 ### Quality: rustfmt and clippy are blocking CI gates (#11)
 - The whole crate is formatted with `cargo fmt` in one commit that changes no code (`rustfmt.toml`: `max_width = 120`,
   the width the tree was already written to; otherwise rustfmt's defaults). The commit is listed in the new

@@ -5,7 +5,7 @@
 //! `model`, `base_url` (any OpenAI-compatible server: vLLM, TEI, LM Studio, Together, ...),
 //! `key` or `key_env` (the NAME of an environment variable holding the key; provider default
 //! OPENAI_API_KEY), `dim` (mock dimension, or OpenAI `dimensions`), `timeout`, `retries`,
-//! `batch_size` (default 64), `insecure`, `allow_http`.
+//! `batch_size` (default 64), `insecure`, `allow_http`, `cache` (false skips the AI disk cache).
 //!
 //! Remote embeddings go through the AI disk cache (`ai_cache`, see `embed_many_cached`).
 //!

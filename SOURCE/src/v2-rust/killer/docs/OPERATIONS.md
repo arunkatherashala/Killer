@@ -138,9 +138,23 @@ installed there): the argument vectors are unit-tested and an end-to-end test ru
 | `KILLER_KHLM_LLM_PROVIDER` (`ollama`, `groq`, `openai`, `anthropic`), `KILLER_KHLM_LLM_MODEL`, `KILLER_KHLM_LLM_MAX_TOKENS` (512), `KILLER_KHLM_LLM_TEMPERATURE` (0.7) | KhLM router LLM tier |
 | `KILLER_KHLM_RLM`, `KILLER_KHLM_GGUF` | path or name of the local GGUF model |
 | `KILLER_KV_Q8` | quantize the inference KV cache |
+| `KILLER_AI_CACHE` (unset) | AI disk cache: `0`/`off` disables it, `all` also caches every completion (default: embeddings only, completions with `cache: true`) |
+| `KILLER_CACHE_DIR` (`~/.killer/cache/ai/`) | AI disk cache directory; it holds cached replies and embedding vectors in plain form, never API keys |
+| `KILLER_CACHE_MAX_MB` (500) | AI cache size budget; the oldest entries (by mtime) go first |
+| `KILLER_CACHE_MAX_AGE_DAYS` (7) | AI cache entries older than this are pruned or ignored |
 | `KILLER_GUI_HEADLESS` | non-empty and not `0` forces the headless GUI model (default: headless on every platform but Windows) |
 | `KILLER_GUI_HIDDEN` | set to keep native windows hidden (tests) |
 | `KILLER_NATIVE` | path of the `killer-native` binary used by `killer-mcp` |
+
+**AI cache in production.** Remote embeddings (`llm_embed`, `llm_embed_batch`) are cached on disk by default and
+completions only with `cache: true` or `KILLER_AI_CACHE=all`; streaming is never cached and errors are never written.
+API keys are not part of the cache key and never touch the disk, but cached completion replies and embedding vectors are
+stored in plain form (inputs only as SHA-256 hashes), and a reply can quote the prompt: put `KILLER_CACHE_DIR` on a
+volume with the same protection as the data you send to the provider (on Unix it is created mode 0700), or set
+`KILLER_AI_CACHE=0` where nothing may be persisted. Several processes may share one directory (atomic temp-file +
+rename writes; a damaged entry is a miss and is deleted). `ai_cache_stats()`, `ai_cache_prune()` and
+`ai_cache_clear()` inspect and manage it from Killer; deleting the directory is also safe. See `docs/LANGUAGE.md`,
+"One-shot completions and the AI cache".
 
 ### Compiler switches (debugging only, any value sets them)
 
