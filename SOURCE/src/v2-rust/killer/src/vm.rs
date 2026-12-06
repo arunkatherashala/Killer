@@ -684,6 +684,8 @@ fn run_spawned_task(
         child.current_program = Some(std::sync::Arc::clone(&task.program));
         child.classes = task.classes.clone();
         child.method_names = task.method_names.clone();
+        // the function JIT works on task threads too (a pooled VM may have run another program)
+        child.prepare_task_jit(&task.program);
         let mut root = Scope::default();
         root.extend(task.globals.iter().cloned());
         child.scopes.push(root);
@@ -691,7 +693,7 @@ fn run_spawned_task(
             TestPanic::Task,
             |want| matches!(args.first(), Some(Value::Str(s)) if s == want),
         );
-        let result = match child.call_value_nested(&func, args, &task.program) {
+        let result = match child.call_value_fast(&func, args, &task.program) {
             Ok(v) => v.detached(),
             // keep the thrown value itself (`throw {"code": 1}`), else the error text
             Err(e) => Value::TaskError(Box::new(match child.pending_throw.take() {
@@ -878,8 +880,9 @@ impl VirtualMachine {
     }
 
     /// Lean constructor for spawned worker threads.
-    /// Uses pre-sized Vecs and disables JIT (threshold = u32::MAX) — spawned
-    /// functions run <1000 instructions and never go hot enough to compile.
+    /// Uses pre-sized Vecs and disables the loop JIT (threshold = u32::MAX). The function JIT
+    /// (`fn_jit`) stays available: task threads call [`prepare_task_jit`](Self::prepare_task_jit)
+    /// and run their entry function through [`call_value_fast`](Self::call_value_fast).
     pub fn new_for_spawn() -> Self {
         VirtualMachine {
             stack: Vec::with_capacity(32),
@@ -4336,6 +4339,12 @@ impl VirtualMachine {
                         continue;
                     }
                     if let Some(r) = crate::http_serve::vm_call(self, name, &args, program) {
+                        let v = r?;
+                        self.stack.push_fast(v);
+                        self.ip += 1;
+                        continue;
+                    }
+                    if let Some(r) = crate::parallel_map::vm_call(self, name, &args, program) {
                         let v = r?;
                         self.stack.push_fast(v);
                         self.ip += 1;
@@ -7882,6 +7891,72 @@ impl VirtualMachine {
                 Err(e)
             }
         }
+    }
+
+    /// Reset the function JIT for `program` (compiled code is keyed by bytecode address, so a
+    /// pooled VM must never keep code of an earlier program) and match its calling convention.
+    pub(crate) fn prepare_task_jit(&mut self, program: &Program) {
+        self.fn_jit.reset();
+        self.fn_jit.set_param_slots(program.param_slots);
+    }
+
+    /// Like [`call_value_nested`](Self::call_value_nested), but a plain function value (no
+    /// captures) first tries the function JIT, exactly as an `Instruction::Call` of that function
+    /// would. Used for the entry call of task threads and by `parallel_map`, which would otherwise
+    /// always interpret the function they run.
+    pub(crate) fn call_value_fast(
+        &mut self,
+        func: &Value,
+        args: Vec<Value>,
+        program: &Program,
+    ) -> Result<Value, VmError> {
+        if let Value::Function {
+            bytecode_start,
+            captured,
+            ..
+        } = func
+        {
+            if captured.is_empty()
+                && args.len() <= 8
+                && self.execution_budget.is_none()
+                && !self.profiling
+                && crate::security::current_capabilities().allow_native_jit
+            {
+                if let Some(r) = self.fn_jit.try_call(
+                    &program.instructions,
+                    &program.function_arities,
+                    *bytecode_start,
+                    &args,
+                    &|name: &str| {
+                        self.variable_cache.cache.get_index(name).is_some()
+                            || Self::lookup_in(&self.scopes, name).is_some()
+                    },
+                ) {
+                    return Ok(Value::Number(r));
+                }
+            }
+        }
+        self.call_value_nested(func, args, program)
+    }
+
+    /// May this VM hand work to worker threads (`parallel_map`)? Not under an execution budget
+    /// (the workers would escape it) and not without permission to start threads.
+    pub(crate) fn can_start_workers(&self) -> bool {
+        self.execution_budget.is_none() && crate::security::require_process_spawn().is_ok()
+    }
+
+    /// The value a `catch` would see for error `e` raised by the last call on this VM: the thrown
+    /// value itself when there is one (`throw {"code": 1}`), else the error text.
+    pub(crate) fn thrown_value(&mut self, e: &VmError) -> Value {
+        match self.pending_throw.take() {
+            Some(thrown) => thrown,
+            None => Value::Str(error_message_for_catch(e).into()),
+        }
+    }
+
+    /// Make `value` what a surrounding `catch` receives for the error about to be returned.
+    pub(crate) fn set_pending_throw(&mut self, value: Value) {
+        self.pending_throw = Some(value);
     }
 
     /// Call a Killer function value from Rust and return its result, running the *full*

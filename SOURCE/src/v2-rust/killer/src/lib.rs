@@ -269,6 +269,7 @@ pub mod net_sock; // real TCP / UDP / WebSocket sockets
 pub mod net_tls_server; // TLS listener side (openssl s_server per connection)
 pub mod ordered_map; // insertion-ordered map behind dictionaries
 pub mod package_manager; // semver versions/requirements and in-memory registry model
+pub mod parallel_map; // parallel_map(f, list): run a function over a list on all cores
 pub mod pg_client; // pg_connect / pg_query / pg_exec / pg_close (PostgreSQL wire protocol v3)
 pub mod pkg_cli; // killer_pkg subcommands (new, add, install, publish, ...)
 pub mod pkg_files; // package file set, content hash, archive format

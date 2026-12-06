@@ -8622,6 +8622,7 @@ const BUILTINS: &[&str] = &[
     "listDir",
     "map",
     "mkdir",
+    "parallel_map",
     "pathBasename",
     "pathDirname",
     "pathExtension",

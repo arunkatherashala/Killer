@@ -1,0 +1,27 @@
+// The same 8 tasks as parallel_work.killer, run with parallel_map(f, list) on all cores
+// (worker count = available parallelism, KILLER_THREADS overrides). Results come back in input order.
+// Python side: concurrent.futures.ProcessPoolExecutor (processes, because threads are GIL-bound).
+fn task(seed) {
+  x = seed
+  acc = 0
+  for i in range(300000) {
+    x = (x * 75 + 74) % 65537
+    if x % 3 == 0 {
+      acc = acc + x % 101
+    } else {
+      acc = acc - x % 7
+    }
+  }
+  return acc
+}
+seeds = []
+for s in range(8) {
+  push(seeds, s * 1000 + 1)
+}
+results = parallel_map(task, seeds)
+total = 0
+for r in results {
+  total = total + r
+  println(r)
+}
+println(total)
