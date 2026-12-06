@@ -32,6 +32,10 @@ struct CliOpts {
     trace: bool,
     step: bool,
     quiet: bool,
+    checkpoint: Option<String>,
+    wakes: Option<u64>,
+    wake_ms: Option<u64>,
+    fresh: bool,
 }
 
 fn parse_opts(args: &[String]) -> (CliOpts, Vec<String>) {
@@ -112,6 +116,22 @@ fn parse_opts(args: &[String]) -> (CliOpts, Vec<String>) {
                 opts.quiet = true;
                 i += 1;
             }
+            "--checkpoint" if i + 1 < args.len() => {
+                opts.checkpoint = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--wakes" if i + 1 < args.len() => {
+                opts.wakes = args[i + 1].parse().ok();
+                i += 2;
+            }
+            "--wake-ms" if i + 1 < args.len() => {
+                opts.wake_ms = args[i + 1].parse().ok();
+                i += 2;
+            }
+            "--fresh" => {
+                opts.fresh = true;
+                i += 1;
+            }
             "--version" => {
                 println!("Ghost VM v{VERSION} (GHST capsule format v3)");
                 std::process::exit(0);
@@ -165,12 +185,15 @@ fn print_usage() {
            dump <file>                     Disassemble a .ghst capsule\n\
            evolve <in> [out]               Optimize a capsule\n\
            recover <file>                  Resume from .recover checkpoint\n\
+           durable <file>                  Power-loss-safe run: resume from <file>.recover,\n\
+                                           checkpoint after every touch\n\
            live <file>                     Interactive live mode\n\
            help                            Show this help\n\
            --version                       Show version\n\
          \n\
          Flags: --trace --step --quiet --reset --fuel N --ram N\n\
                 --sandbox PATH --allow-http --allow-files --allow-env --timeout SECS\n\
+                durable: --checkpoint PATH --wakes N --wake-ms MS --fresh --require-sig\n\
          \n\
          Assembly: one mnemonic per line; # comments. Labels: `name:` at line start.\n\
          Directives: .ram N  .fuel N  .caps VALUE  .data ADDR \"string\"\n\
@@ -310,7 +333,8 @@ fn save_capsule(path: &str, capsule: &Capsule) -> io::Result<()> {
     let out = capsule
         .encode()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    fs::write(path, out)
+    // Atomic replace: a crash mid-save leaves the old or the new capsule, never a torn one.
+    ghost_vm::checkpoint::write_file_atomic(std::path::Path::new(path), &out)
 }
 
 fn run_live(path: &str, opts: &CliOpts) -> io::Result<()> {
@@ -531,6 +555,7 @@ fn run_world(path: &str, opts: &CliOpts) -> io::Result<()> {
     let _ = ctrlc_flag(&r);
 
     let mut host = WorldHost::new();
+    host.fake_time = fake_time_from_env()?;
     host.allow_files = opts.allow_files;
     host.allow_http = opts.allow_http;
     host.allow_env = opts.allow_env;
@@ -561,6 +586,130 @@ fn run_world(path: &str, opts: &CliOpts) -> io::Result<()> {
             RunStatus::Stopped => {
                 println!("[ghost stopped by host]");
                 save_capsule(path, &capsule)?;
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// `KILLER_GHOST_FAKE_TIME=<unix seconds>`: deterministic clock for tests (`SYS_TIME_NOW` returns this value).
+/// Unset (the normal case) means the real system clock.
+fn fake_time_from_env() -> io::Result<Option<i64>> {
+    match env::var("KILLER_GHOST_FAKE_TIME") {
+        Ok(v) if !v.trim().is_empty() => v.trim().parse::<i64>().map(Some).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "KILLER_GHOST_FAKE_TIME must be an integer (Unix seconds)",
+            )
+        }),
+        _ => Ok(None),
+    }
+}
+
+fn print_durable_result(capsule: &Capsule, seq: u64) {
+    let digest = ghost_vm::sha256_digest(&capsule.ram);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    println!("result: halted seq={seq} stack={:?} ram_sha256={hex}", capsule.stack);
+}
+
+/// `durable <file>`: the capsule file is only read; all progress goes to the checkpoint (`<file>.recover`,
+/// `.recover.prev`). Each process start resumes from the newest good snapshot, so killing the process (or the
+/// power) at any instant loses at most the current touch.
+fn run_durable(path: &str, opts: &CliOpts) -> io::Result<()> {
+    use killer_native::ghost_vm::checkpoint::{run_durable_touch, Checkpointer, DurableHost};
+    use killer_native::ghost_world::WorldHost;
+
+    let bytes = fs::read(path)?;
+    let mut capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let key = if opts.require_sig || opts.key_file.is_some() {
+        Some(load_secret(opts)?)
+    } else {
+        None
+    };
+    if opts.require_sig {
+        let k = key.as_deref().unwrap_or_default();
+        verify_capsule(&capsule, k).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+    }
+    let ckpt_path = opts.checkpoint.clone().unwrap_or_else(|| format!("{path}.recover"));
+    let mut ck = Checkpointer::new(&ckpt_path, &capsule, key);
+    let log = !opts.quiet;
+    if !opts.fresh {
+        match ck.restore(&mut capsule) {
+            Ok(report) => {
+                for (p, e) in &report.rejected {
+                    eprintln!("[durable] skipped {}: {e}", p.display());
+                }
+                match report.restored {
+                    Some(r) => {
+                        if log {
+                            eprintln!(
+                                "[durable] resumed seq={} from {:?} (pc={}, stack_depth={})",
+                                r.seq,
+                                r.source,
+                                capsule.pc,
+                                capsule.stack.len()
+                            );
+                        }
+                        if r.halted {
+                            print_durable_result(&capsule, r.seq);
+                            return Ok(());
+                        }
+                    }
+                    None if log => eprintln!("[durable] no checkpoint at {ckpt_path}, fresh start"),
+                    None => {}
+                }
+            }
+            Err(e) => {
+                eprintln!("[durable] refusing to resume from {ckpt_path}: {e} (pass --fresh to start over)");
+                std::process::exit(3);
+            }
+        }
+    }
+
+    let fuel = opts.fuel.unwrap_or(capsule.fuel_per_touch).max(1);
+    let mut world = WorldHost::new();
+    world.fake_time = fake_time_from_env()?;
+    world.allow_files = opts.allow_files;
+    world.allow_http = opts.allow_http;
+    world.allow_env = opts.allow_env;
+    world.argv = env::args().collect();
+    if let Some(sandbox) = &opts.sandbox {
+        world.sandbox_root = Some(std::path::PathBuf::from(sandbox));
+    }
+    if let Some(timeout) = opts.timeout {
+        world.http_timeout_ms = timeout * 1000;
+    }
+    let mut host = DurableHost::new(world, ck);
+    let mut wakes = 0u64;
+    loop {
+        // InteractiveHost keeps a copy of everything printed; a capsule that runs for days must not grow it.
+        host.inner.inner.output_buffer.clear();
+        let status = run_durable_touch(&mut capsule, &mut host, Some(fuel)).map_err(io::Error::other)?;
+        match status {
+            RunStatus::FuelExhausted => {}
+            RunStatus::Yielded => {
+                wakes += 1;
+                if opts.wakes.is_some_and(|n| wakes >= n) {
+                    if log {
+                        eprintln!(
+                            "[durable] {wakes} wake(s) done, checkpoint seq={}",
+                            host.checkpointer.seq()
+                        );
+                    }
+                    return Ok(());
+                }
+                if let Some(ms) = opts.wake_ms {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+            }
+            RunStatus::Halted => {
+                print_durable_result(&capsule, host.checkpointer.seq());
+                return Ok(());
+            }
+            RunStatus::Stopped => {
+                if log {
+                    eprintln!("[durable] stopped by host, checkpoint seq={}", host.checkpointer.seq());
+                }
                 return Ok(());
             }
         }
@@ -740,6 +889,13 @@ fn main() -> io::Result<()> {
                 io::Error::new(io::ErrorKind::InvalidInput, "missing path")
             })?;
             run_world(path, &opts)?;
+        }
+        "durable" => {
+            let path = rest.first().ok_or_else(|| {
+                eprintln!("durable: missing path");
+                io::Error::new(io::ErrorKind::InvalidInput, "missing path")
+            })?;
+            run_durable(path, &opts)?;
         }
         "recover" => {
             let path = rest.first().ok_or_else(|| {

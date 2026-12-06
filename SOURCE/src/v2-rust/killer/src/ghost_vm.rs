@@ -12,6 +12,11 @@
 #[path = "ghost_vm_sha.rs"]
 mod ghost_vm_sha;
 
+/// Crash-safe checkpoints (`GRC2` recovery files); see `docs/GHOST_CAPSULES.md`.
+#[path = "ghost_checkpoint.rs"]
+pub mod checkpoint;
+pub use checkpoint::{load_recovery, save_recovery};
+
 use std::io::Write as IoWrite;
 
 /// Max signature length accepted on decode (HMAC-SHA256 = 32).
@@ -1802,63 +1807,6 @@ pub fn disassemble_instruction(code: &[u8], pc: usize) -> String {
         OP_HALT => "halt".into(),
         x => format!(".byte 0x{x:02x}"),
     }
-}
-
-/// Save capsule recovery state (PC + stack + RAM) to a .recover file.
-pub fn save_recovery(capsule: &Capsule, path: &str) -> Result<(), std::io::Error> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"GRCV");
-    out.extend_from_slice(&capsule.pc.to_le_bytes());
-    let sl = capsule.stack.len() as u32;
-    out.extend_from_slice(&sl.to_le_bytes());
-    for v in &capsule.stack {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    let rl = capsule.ram.len() as u32;
-    out.extend_from_slice(&rl.to_le_bytes());
-    out.extend_from_slice(&capsule.ram);
-    std::fs::write(path, &out)
-}
-
-/// Load recovery state into a capsule from a .recover file.
-pub fn load_recovery(capsule: &mut Capsule, path: &str) -> Result<(), String> {
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    if data.len() < 12 || &data[0..4] != b"GRCV" {
-        return Err("invalid recovery file".into());
-    }
-    let mut i = 4usize;
-    capsule.pc = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
-    i += 4;
-    let sl = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
-    i += 4;
-    capsule.stack.clear();
-    for _ in 0..sl {
-        if i + 8 > data.len() {
-            return Err("truncated recovery stack".into());
-        }
-        let v = i64::from_le_bytes([
-            data[i],
-            data[i + 1],
-            data[i + 2],
-            data[i + 3],
-            data[i + 4],
-            data[i + 5],
-            data[i + 6],
-            data[i + 7],
-        ]);
-        capsule.stack.push(v);
-        i += 8;
-    }
-    if i + 4 > data.len() {
-        return Err("truncated recovery ram len".into());
-    }
-    let rl = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
-    i += 4;
-    if i + rl > data.len() {
-        return Err("truncated recovery ram".into());
-    }
-    capsule.ram = data[i..i + rl].to_vec();
-    Ok(())
 }
 
 #[cfg(test)]

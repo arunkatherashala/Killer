@@ -33,6 +33,9 @@ pub struct WorldHost {
     pub http_headers: Vec<(String, String)>,
     /// If Some, capture SYS_PRINT output instead of writing to stdout (Part 7)
     pub output_capture: Option<Vec<String>>,
+    /// Test clock: when `Some(secs)`, `SYS_TIME_NOW` returns it instead of the system clock. The `ghost_vm` CLI
+    /// sets it from `KILLER_GHOST_FAKE_TIME` (tests only; see docs/GHOST_CAPSULES.md).
+    pub fake_time: Option<i64>,
 }
 
 impl WorldHost {
@@ -52,6 +55,7 @@ impl WorldHost {
             rng_state: 0,
             http_headers: Vec::new(),
             output_capture: None,
+            fake_time: None,
         }
     }
 
@@ -410,6 +414,10 @@ impl GhostHost for WorldHost {
 
             // --- Time & System ---
             SYS_TIME_NOW => {
+                if let Some(t) = self.fake_time {
+                    Self::push(capsule, t)?;
+                    return Ok(true);
+                }
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
@@ -1545,6 +1553,18 @@ mod tests {
             .unwrap()
             .as_secs() as i64;
         assert!((c.stack[0] - now).abs() <= 2);
+    }
+
+    #[test]
+    fn sys_time_now_fake_clock() {
+        let mut c = Capsule {
+            code: vec![OP_SYSCALL, SYS_TIME_NOW, OP_HALT],
+            ..Default::default()
+        };
+        let mut h = make_world_host();
+        h.fake_time = Some(1_765_000_000);
+        run(&mut c, &mut h, Some(50)).unwrap();
+        assert_eq!(c.stack, vec![1_765_000_000]);
     }
 
     #[test]
