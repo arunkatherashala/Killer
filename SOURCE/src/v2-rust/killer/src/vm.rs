@@ -437,6 +437,18 @@ fn repeat_sequence(lhs: &Value, rhs: &Value) -> Option<Result<Value, VmError>> {
 
 /// Return address used for calls made from Rust (see `call_value_nested`).
 const NESTED_RETURN: usize = usize::MAX;
+/// Marks a call-stack entry of a call that pushed no call scope (`Program::scopeless`): `Ret` then pops
+/// none. Return addresses stay far below this bit; `NESTED_RETURN` is checked first.
+const SCOPELESS_CALL: usize = 1 << 62;
+
+/// The return address of a call-stack entry (without the `SCOPELESS_CALL` mark).
+pub(crate) fn return_address(entry: usize) -> usize {
+    if entry == NESTED_RETURN {
+        entry
+    } else {
+        entry & !SCOPELESS_CALL
+    }
+}
 
 /// Largest string a script may build (matches the `*` repeat limit).
 pub(crate) const MAX_STRING_BYTES: usize = 1 << 28;
@@ -573,13 +585,19 @@ pub struct VirtualMachine {
     /// `new C(...)`: the constructor (`init`) found for each class, including inherited ones.
     /// (Values: the constructor's start and arity.)
     /// The flag: `this` lives in a frame slot (`Program::this_slots`).
-    init_cache: crate::fast_hash::FastMap<String, Option<(usize, Option<usize>, bool)>>,
+    /// The second flag: the constructor needs no call scope (`Program::scopeless`).
+    init_cache: crate::fast_hash::FastMap<String, Option<(usize, Option<usize>, bool, bool)>>,
     /// Inline cache for `CallMethodDynamic`, keyed by instruction index: (class, method start, arity,
     /// `this` in a slot).
-    method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize, bool)>,
+    /// The last flag: no call scope needed (`this` in a slot and a scope-free body).
+    method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize, bool, bool)>,
     /// The object / method / dict fast paths of speed plan A1 are on (`KILLER_NO_IC=1` turns them
     /// off, see [`fast_ic_enabled`]; tests/obj_fast_paths.rs compares both).
     fast_ic: bool,
+    /// `Program::scopeless` as a table by instruction index, for the program identified by the key
+    /// (address and length of its code); rebuilt when a different program calls (`scope_free_call`).
+    scope_free_key: (usize, usize),
+    scope_free_at: Vec<bool>,
     /// Emptied scope tables kept for reuse by `push_scope` (one is created per call).
     scope_pool: Vec<Scope>,
     /// Key strings recycled from popped scope tables (a call binds the same few names each time).
@@ -655,6 +673,8 @@ impl Default for VirtualMachine {
             init_cache: Default::default(),
             method_ic: Default::default(),
             fast_ic: fast_ic_enabled(),
+            scope_free_key: (0, 0),
+            scope_free_at: Vec::new(),
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -1004,6 +1024,8 @@ impl VirtualMachine {
             init_cache: Default::default(),
             method_ic: Default::default(),
             fast_ic: fast_ic_enabled(),
+            scope_free_key: (0, 0),
+            scope_free_at: Vec::new(),
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -1264,6 +1286,7 @@ impl VirtualMachine {
         }
         self.method_ic.clear();
         self.init_cache.clear();
+        self.scope_free_key = (0, 0);
         self.uses_args = self.repl_mode
             || VM_DBG.with(|c| c.borrow().is_some())
             || program.instructions.iter().any(|i| match i {
@@ -3899,9 +3922,8 @@ impl VirtualMachine {
                     }
 
                     self.check_call_depth()?;
-                    self.call_stack.push(self.ip + 1);
-                    self.push_call_scope();
-                    self.push_frame(); // new locals frame for this call
+                    let free = !self.uses_args && self.scope_free_call(program, *target);
+                    self.enter_call(self.ip + 1, free);
                     self.bind_call_args(*arg_count, expected_arity, self.uses_args, program.param_slots);
                     self.ip = *target;
                     continue;
@@ -3950,6 +3972,10 @@ impl VirtualMachine {
                                 && *arg_count + caps < 8
                                 && (caps == 0 || captured.is_readonly())
                                 && captured.len() == caps
+                                && self.stack[self.stack.len() - *arg_count..]
+                                    .iter()
+                                    .all(|v| matches!(v, Value::Number(_) | Value::Array(_)))
+                                && (caps == 0 || captured.slots_numeric())
                                 && self.execution_budget.is_none()
                                 && !self.profiling
                                 && crate::security::current_capabilities().allow_native_jit
@@ -3977,9 +4003,11 @@ impl VirtualMachine {
                             }
 
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame(); // new locals frame
+                            // no scope when nothing is bound by name (no named captures, no `args`)
+                            let free = !self.uses_args
+                                && captured.len() == captured.slot_count()
+                                && self.scope_free_call(program, bytecode_start);
+                            self.enter_call(self.ip + 1, free);
 
                             // Restore captured variables from closure; written back at `Ret`
                             captured.each_named(|var_name, var_value| self.store_local(var_name, var_value.clone()));
@@ -4037,7 +4065,14 @@ impl VirtualMachine {
                         let (_, caps) = self.closure_frames.pop().expect("checked");
                         caps.refresh_with(|name| self.load_var(name).ok());
                     }
-                    self.pop_scope()?;
+                    // a scope-free call (`enter_call`) pushed no scope
+                    let scoped = self
+                        .call_stack
+                        .last()
+                        .is_none_or(|&r| r == NESTED_RETURN || r & SCOPELESS_CALL == 0);
+                    if scoped {
+                        self.pop_scope()?;
+                    }
                     // Pop the locals frame pushed by Call (keep frame 0 for top-level)
                     self.pop_frame();
                     let return_ip = self
@@ -4049,6 +4084,7 @@ impl VirtualMachine {
                         // return value is left on top of the stack for the caller
                         return Ok(());
                     }
+                    let return_ip = return_ip & !SCOPELESS_CALL;
                     self.ensure_jump_target(program, return_ip)?;
                     self.ip = return_ip;
                     continue;
@@ -5566,7 +5602,7 @@ impl VirtualMachine {
                         return Err(VmError::runtime_error("Stack underflow".to_string()));
                     }
 
-                    let found: Option<(usize, Option<usize>, bool)> = match cached {
+                    let found: Option<(usize, Option<usize>, bool, bool)> = match cached {
                         Some(f) => f,
                         None => {
                             let mut found: Option<usize> = None;
@@ -5584,7 +5620,9 @@ impl VirtualMachine {
                                 }
                             }
                             let found = found.map(|start| {
-                                (start, program.function_arities.get(&start).copied(), program.this_in_slot(start))
+                                let this_slot = program.this_in_slot(start);
+                                let free = this_slot && self.scope_free_call(program, start);
+                                (start, program.function_arities.get(&start).copied(), this_slot, free)
                             });
                             self.init_cache.insert(class_name.clone(), found);
                             found
@@ -5597,12 +5635,10 @@ impl VirtualMachine {
                     };
                     let object = Value::Object(crate::value::SharedObject::new(instance));
                     match found {
-                        Some((start, arity, this_slot)) => {
+                        Some((start, arity, this_slot, free)) => {
                             let arity = arity.unwrap_or(*arg_count);
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame();
+                            self.enter_call(self.ip + 1, free);
                             self.bind_call_args(*arg_count, arity, false, program.param_slots);
                             self.bind_this(object, this_slot, arity);
                             self.ip = start;
@@ -5729,12 +5765,12 @@ impl VirtualMachine {
                     if self.stack.len() > *arg_count {
                         let obj_at = self.stack.len() - *arg_count - 1;
                         let hit = match (&self.stack[obj_at], self.method_ic.get(&self.ip)) {
-                            (Value::Object(o), Some((cls, start, arity, this_slot))) if o.class_is(cls) => {
-                                Some((*start, *arity, *this_slot))
+                            (Value::Object(o), Some((cls, start, arity, this_slot, free))) if o.class_is(cls) => {
+                                Some((*start, *arity, *this_slot, *free))
                             }
                             _ => None,
                         };
-                        if let Some((start, arity, this_slot)) = hit {
+                        if let Some((start, arity, this_slot, free)) = hit {
                             // (`obj.m()`: the receiver is on top, no shifting)
                             let object = if *arg_count == 0 {
                                 self.stack.pop().unwrap_or(Value::Null)
@@ -5742,9 +5778,7 @@ impl VirtualMachine {
                                 self.stack.remove(obj_at)
                             };
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame();
+                            self.enter_call(self.ip + 1, free);
                             self.bind_call_args(*arg_count, arity, false, program.param_slots);
                             self.bind_this(object, this_slot, arity);
                             self.ip = start;
@@ -5887,15 +5921,14 @@ impl VirtualMachine {
                                     .copied()
                                     .unwrap_or(0);
                                 let this_slot = program.this_in_slot(method_bytecode_start);
+                                let free = this_slot && self.scope_free_call(program, method_bytecode_start);
                                 self.method_ic.insert(
                                     self.ip,
-                                    (obj_inst.class_name(), method_bytecode_start, arity, this_slot),
+                                    (obj_inst.class_name(), method_bytecode_start, arity, this_slot, free),
                                 );
                                 // Save current state and prepare for method call
                                 self.check_call_depth()?;
-                                self.call_stack.push(self.ip + 1);
-                                self.push_call_scope();
-                                self.push_frame(); // new locals frame for method
+                                self.enter_call(self.ip + 1, free);
 
                                 // parameters, then `this` (named, or the slot after the parameters)
                                 self.bind_args_owned(args, arity, program.param_slots);
@@ -7306,12 +7339,12 @@ impl VirtualMachine {
                     match self.find_method_in_class(class, method_name, program) {
                         Some((start, _)) => {
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame();
+                            let this_slot = program.this_in_slot(start);
+                            let free = this_slot && self.scope_free_call(program, start);
+                            self.enter_call(self.ip + 1, free);
                             let arity = program.function_arities.get(&start).copied().unwrap_or(0);
                             self.bind_args_owned(args, arity, program.param_slots);
-                            self.bind_this(this, program.this_in_slot(start), arity);
+                            self.bind_this(this, this_slot, arity);
                             self.ip = start;
                             continue;
                         }
@@ -8080,6 +8113,7 @@ impl VirtualMachine {
     /// Reset the function JIT for `program` (compiled code is keyed by bytecode address, so a
     /// pooled VM must never keep code of an earlier program) and match its calling convention.
     pub(crate) fn prepare_task_jit(&mut self, program: &Program) {
+        self.scope_free_key = (0, 0);
         self.fn_jit.reset();
         self.fn_jit.set_param_slots(program.param_slots);
     }
@@ -8553,6 +8587,46 @@ impl VirtualMachine {
         for index in n..arity {
             self.store_arg(index, Value::Null);
         }
+    }
+
+    /// Push the call-stack entry, call scope and locals frame of a call returning to `ret`. `free`: the
+    /// callee touches no named variable and the caller binds nothing by name, so no scope is pushed and
+    /// the entry carries `SCOPELESS_CALL` (`Ret` pops no scope for it).
+    #[inline]
+    fn enter_call(&mut self, ret: usize, free: bool) {
+        if free {
+            self.call_stack.push(ret | SCOPELESS_CALL);
+        } else {
+            self.call_stack.push(ret);
+            self.push_call_scope();
+        }
+        self.push_frame();
+    }
+
+    /// The body starting at `start` is scope-free (`Program::scopeless`) and calls may skip their scope
+    /// (A1 fast paths on, not profiling). One table read; the table follows the calling program.
+    #[inline]
+    fn scope_free_call(&mut self, program: &Program, start: usize) -> bool {
+        if !self.fast_ic || self.profiling || program.scopeless.is_empty() {
+            return false;
+        }
+        let key = (program.instructions.as_ptr() as usize, program.instructions.len());
+        if self.scope_free_key != key {
+            self.rebuild_scope_free(program, key);
+        }
+        self.scope_free_at.get(start).copied().unwrap_or(false)
+    }
+
+    #[cold]
+    fn rebuild_scope_free(&mut self, program: &Program, key: (usize, usize)) {
+        self.scope_free_at.clear();
+        self.scope_free_at.resize(program.instructions.len(), false);
+        for &s in &program.scopeless {
+            if let Some(f) = self.scope_free_at.get_mut(s) {
+                *f = true;
+            }
+        }
+        self.scope_free_key = key;
     }
 
     /// Bind the receiver of a method call whose new frame holds exactly its `arity` parameters:

@@ -419,9 +419,20 @@ pub struct Program {
     /// body became a slot instruction (no closures, nested functions, generators or other named
     /// uses); every VM path that binds `this` asks [`Program::this_in_slot`]. See docs/call_frames.md.
     pub this_slots: crate::fast_hash::FastSet<usize>,
+    /// Starts of the function and method bodies that never read or write a named variable (only
+    /// slots, the stack, calls and field access; see `scope_free` in compiler.rs). A call into one
+    /// that binds nothing by name needs no call scope: the VM skips pushing it and marks the call
+    /// stack entry (`SCOPELESS_CALL` in vm.rs) so that `Ret` does not pop one.
+    pub scopeless: crate::fast_hash::FastSet<usize>,
 }
 
 impl Program {
+    /// True when the body starting at `start` touches no named variable (`Program::scopeless`).
+    #[inline]
+    pub fn scope_free(&self, start: usize) -> bool {
+        !self.scopeless.is_empty() && self.scopeless.contains(&start)
+    }
+
     /// True when the method starting at `start` reads `this` from frame slot `arity`.
     #[inline]
     pub fn this_in_slot(&self, start: usize) -> bool {
@@ -768,6 +779,7 @@ impl Program {
             param_slots: false,
             slot_names: Vec::new(),
             this_slots: Default::default(),
+            scopeless: Default::default(),
         })
     }
 }

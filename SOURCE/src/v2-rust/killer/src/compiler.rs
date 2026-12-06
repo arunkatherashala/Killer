@@ -473,6 +473,100 @@ fn this_slot_rewrite(state: &mut CompilerState, start: usize, end: usize, slot: 
     true
 }
 
+/// An instruction that neither reads nor writes a named variable, nor binds or inspects the innermost
+/// scope: slot and stack operations, arithmetic and comparisons, jumps, calls (callees push their own
+/// scope), returns, literals, field reads, slot index writes and builtins called by id. Everything else
+/// (named loads and stores, `for` loop variables, block scopes, closures, generators, `try`, builtins
+/// called by name, imports, debugger checkpoints, tail calls) is not.
+fn scope_free(ins: &Instruction) -> bool {
+    use Instruction as I;
+    matches!(
+        ins,
+        I::ConstStr(_)
+            | I::ConstNum(_)
+            | I::ConstBool(_)
+            | I::ConstNull
+            | I::ConstTrit(_)
+            | I::ConstBigInt(_)
+            | I::LoadSlot(_)
+            | I::StoreSlot(_)
+            | I::AppendSlot(_)
+            | I::LoadSlotField { .. }
+            | I::LoadSlotIndexStr { .. }
+            | I::AddSlotConst(..)
+            | I::SubSlotConst(..)
+            | I::LtSlotConst(..)
+            | I::GtSlotConst(..)
+            | I::GeSlotConst(..)
+            | I::LeSlotConst(..)
+            | I::EqSlotConst(..)
+            | I::PrefixStrSlot { .. }
+            | I::SlotStrSuffix { .. }
+            | I::PrefixSlotSuffix { .. }
+            | I::Add
+            | I::Sub
+            | I::Mul
+            | I::Div
+            | I::IntDiv
+            | I::Mod
+            | I::And
+            | I::Or
+            | I::AndShort(_)
+            | I::OrShort(_)
+            | I::CoalesceShort(_)
+            | I::Not
+            | I::Eq
+            | I::Ne
+            | I::Gt
+            | I::Ge
+            | I::Lt
+            | I::Le
+            | I::Jump(_)
+            | I::JumpIfFalse(_)
+            | I::Call { .. }
+            | I::CallDynamic { .. }
+            | I::Ret
+            | I::Pop
+            | I::BuildArray(_)
+            | I::BuildDict(_)
+            | I::IndexRead
+            | I::IndexWriteSlot(_)
+            | I::CallBuiltinId(..)
+            | I::NewObjectN(..)
+            | I::CallMethodDynamic { .. }
+            | I::GetField(_)
+            | I::CallSuper { .. }
+            | I::Raise
+            | I::Nop
+    )
+}
+
+/// `Program::scopeless`: the recorded function and method bodies (`slot_names` ranges, already in final
+/// instruction numbering) whose every instruction is [`scope_free`]. A nested body lies inside its
+/// parent's range (behind a jump); the parent then also has to be scope-free as a whole, which is
+/// conservative. Off with `KILLER_NO_IC`.
+fn scopeless_bodies(
+    code: &[Instruction],
+    bodies: &[(usize, usize, Vec<String>)],
+    arities: &HashMap<usize, usize>,
+) -> crate::fast_hash::FastSet<usize> {
+    let mut out = crate::fast_hash::FastSet::default();
+    // debugger builds list the call stack's return addresses: keep every call scoped there
+    let debug = code
+        .iter()
+        .any(|i| matches!(i, Instruction::DebugLine(_)) || matches!(i, Instruction::CallBuiltin(n, _) if n == "__dl"));
+    if !crate::vm::fast_ic_enabled() || debug {
+        return out;
+    }
+    for (start, end, _) in bodies {
+        let (start, end) = (*start, (*end).min(code.len()));
+        if start < end && arities.contains_key(&start) && code[start..end].iter().all(scope_free) {
+            out.insert(start);
+        }
+    }
+    out
+}
+
 /// First free frame slot of a function with `nparams` parameters.
 fn first_free_slot(state: &CompilerState, nparams: usize) -> u16 {
     if state.param_slots {
@@ -862,7 +956,7 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         .map(|&old_ip| old_to_new[old_ip.min(n_old)])
         .collect();
     // instruction -> original file/line, for runtime error messages (consulted only on errors)
-    let slot_names = state
+    let slot_names: Vec<(usize, usize, Vec<String>)> = state
         .slot_names
         .iter()
         .map(|(start, end, names)| {
@@ -881,6 +975,7 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         }
     }
 
+    let scopeless = scopeless_bodies(&optimized, &slot_names, &function_arities);
     Ok(Program {
         instructions: optimized,
         function_arities,
@@ -889,6 +984,7 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         classes,
         live_vars: state.live_vars,
         line_table,
+        scopeless,
         param_slots,
         slot_names,
         this_slots,
@@ -1088,6 +1184,7 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
         param_slots: false,
         slot_names: Vec::new(),
         this_slots: Default::default(),
+        scopeless: Default::default(),
     })
 }
 

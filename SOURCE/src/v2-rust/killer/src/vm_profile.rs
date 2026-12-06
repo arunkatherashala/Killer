@@ -736,6 +736,7 @@ mod tests {
             param_slots: false,
             slot_names: Vec::new(),
             this_slots: Default::default(),
+            scopeless: Default::default(),
         };
         p.function_names.insert(10, "alpha".to_string());
         p.function_names.insert(20, "beta".to_string());

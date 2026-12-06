@@ -698,6 +698,12 @@ impl Captures {
     pub fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
     }
+    /// The slot-bound captures are all numbers or lists (what the function JIT accepts as arguments).
+    pub fn slots_numeric(&self) -> bool {
+        let items = self.0.borrow();
+        let n = (self.2 as usize).min(items.len());
+        items[..n].iter().all(|(_, v)| matches!(v, Value::Number(_) | Value::Array(_)))
+    }
     /// Number of captured variables (slot-bound and named).
     pub fn len(&self) -> usize {
         self.0.borrow().len()

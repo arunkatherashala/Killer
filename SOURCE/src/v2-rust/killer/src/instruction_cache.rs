@@ -162,6 +162,7 @@ mod tests {
             param_slots: false,
             slot_names: Vec::new(),
             this_slots: Default::default(),
+            scopeless: Default::default(),
         };
 
         let cache = InstructionCache::new(&program);
@@ -186,6 +187,7 @@ mod tests {
             param_slots: false,
             slot_names: Vec::new(),
             this_slots: Default::default(),
+            scopeless: Default::default(),
         };
 
         let mut cache = InstructionCache::new(&program);

@@ -659,3 +659,92 @@ println(e["x0"])
         "{out}"
     );
 }
+
+#[test]
+fn calls_without_a_call_scope_keep_scoping_and_unwinding_exact() {
+    // `sq`, `pick`, `Pt.len2` and `boom` touch no named variable, so their calls push no call scope;
+    // their callers' named variables, block scopes, try/catch, globals and generators must not notice
+    let src = r#"g = 100
+fn sq(x) {
+  return x * x
+}
+fn pick(a, b) {
+  if a > b {
+    return a
+  }
+  return b
+}
+fn boom(n) {
+  if n > 2 {
+    return n / 0 + undefined_thing
+  }
+  return n
+}
+fn uses_global(x) {
+  return x + g
+}
+fn gen(n) {
+  for i in range(n) {
+    yield sq(i)
+  }
+}
+class Pt {
+  fn init(x, y) {
+    this.x = x
+    this.y = y
+  }
+  fn len2() {
+    return this.x * this.x + this.y * this.y
+  }
+}
+fn outer() {
+  total = 0
+  for i in range(5) {
+    let t = sq(i)
+    total = total + t + pick(i, 2)
+  }
+  try {
+    boom(1)
+    boom(5)
+  } catch e {
+    total = total + 1000
+  }
+  p = new Pt(3, 4)
+  total = total + p.len2() + uses_global(1)
+  return total
+}
+println(outer())
+out = []
+for v in gen(4) {
+  push(out, v + sq(2))
+}
+println(out)
+x = 7
+println(sq(x) + x)
+fn deep(n) {
+  if n == 0 {
+    return 0
+  }
+  return 1 + deep(n - 1)
+}
+println(deep(5000))
+println(boom(9))
+"#;
+    let out = same(src);
+    assert!(out.starts_with("1169\n[4, 5, 8, 13]\n56\n5000\n"), "{out}");
+    assert!(out.contains("Division by zero"), "{out}");
+}
+
+#[test]
+fn programs_that_use_args_still_bind_it() {
+    let src = r#"fn count() {
+  return len(args)
+}
+fn first(a) {
+  return a * 2
+}
+println(count(1, 2, 3))
+println(first(21))
+"#;
+    assert_eq!(same(src), "3\n42");
+}
