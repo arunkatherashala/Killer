@@ -4,6 +4,35 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### CI: killer-integration workflow (#23, #42, #57, #65)
+- New `.github/workflows/killer-integration.yml` (push to feature/assistant-ki and main, pull requests, manual), one
+  ubuntu-latest job per item, each `continue-on-error: true` until it has passed a few times:
+  - `llm-live` (#23): installs Ollama with the official script, pulls `qwen2.5:0.5b` and `all-minilm`, runs
+    `tests/llm_live.rs` with `OLLAMA_TEST_MODEL`, `OLLAMA_EMBED_MODEL` and the new `KILLER_LIVE_REQUIRE=ollama`, which
+    turns a provider's `skipped:` into a failure (comma list: `ollama`, `openai`, `anthropic`). Without Ollama a
+    chat model is no longer picked from embedding-only models (`minilm`, `bge-`).
+  - `quant-ggml` (#42): new `scripts/quant_reference.py` writes reference data with gguf-py (`gguf.quants`, the
+    llama.cpp project's numpy dequantizers): random blocks of all 17 supported types plus blocks gguf-py quantized
+    itself, then the two smallest tensors per type (first 1M elements) of SmolLM2-135M and TinyLlama GGUF files from
+    Hugging Face. New opt-in test `tests/quant_ggml_reference.rs` (`KILLER_QUANT_REF_DIR`, `KILLER_QUANT_REF_EXPECT`)
+    checks type id mapping, block sizes, the GGUF loader and every value (bit-identical or within 1e-6) and prints
+    a PASS / FAIL line per type.
+  - `docker-image` (#57): builds the Dockerfile, runs `killer --version`, a script, a TLS connection from the slim
+    image (rustls roots, no CA package), `/healthz` and the HEALTHCHECK, and `http_get` over HTTPS in the image built
+    with `RUNTIME_PACKAGES="ca-certificates curl"`.
+  - `polyglot-sandbox` (#65): installs bubblewrap, pulls `python:3-slim`, and runs the new opt-in
+    `tests/polyglot_real_sandbox.rs` (`KILLER_TEST_REAL_SANDBOX=1`, `KILLER_TEST_REAL_SANDBOX_ENGINES`) on the host,
+    in bwrap and in docker: a write outside the sandbox fails and does not reach the host, the network is denied, the
+    CPU limit kills a spinning block and the memory limit stops a 2 GB allocation; then the sandbox / limit tests of
+    `tests/polyglot.rs`.
+- Fix (llm): the raw-socket Ollama client decoded the reply as UTF-8 before removing chunked transfer framing, so a
+  chunk boundary inside a multi-byte character (Go's net/http cuts chunks at buffer boundaries) lost the whole body.
+  Chunked bodies are now decoded on bytes; regression test `chunked_reply_with_a_character_split_across_chunks_stays_whole`.
+- Fix (polyglot, Unix): exit code 128 + `SIGXCPU`, which bwrap and shells report when the block's process got the
+  CPU-limit signal, is now `POLYGLOT_E_LIMIT ... CPU time limit` instead of a plain non-zero exit. In docker / podman
+  the block's process is PID 1, which ignores `SIGXCPU`; the hard limit's `SIGKILL` ends it (exit code 137, still
+  reported as a non-zero exit, as is a cgroup out-of-memory kill).
+
 ### CI: checkout v5, fuzz job blocking
 - Every workflow uses `actions/checkout` v5.1.0 (runs on Node 24; v4 ran on the deprecated Node 20), still pinned by
   commit SHA (`fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09`).

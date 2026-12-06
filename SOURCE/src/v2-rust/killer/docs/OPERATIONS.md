@@ -240,8 +240,8 @@ sink, no syslog. Redirect stderr in your supervisor.
   exporter and no push. Old docs mention telemetry and probes in the Rust library; those are library modules, not
   wired into the CLI.
 * **Container image**: none published. A `Dockerfile` is maintained in the crate directory (multi-stage, non-root,
-  HEALTHCHECK on `/healthz`) and its paths are checked by `tests/dockerfile.rs`, but it has **not been built** here
-  (no Docker in CI); see [DEPLOYMENT.md](DEPLOYMENT.md) for the image and Kubernetes probe YAML.
+  HEALTHCHECK on `/healthz`) and its paths are checked by `tests/dockerfile.rs`, and the `docker-image` job of the
+  killer-integration workflow builds and runs it (not yet required to pass); see [DEPLOYMENT.md](DEPLOYMENT.md) for the image and Kubernetes probe YAML.
 * **Signed releases**: none; verify with a pinned SHA-256.
 * **Real release run**: the release workflow has never run on a real tag; `install.ps1` is untested.
 * **Reload**: no in-place reload (no SIGHUP handling); restart the process. Graceful shutdown exists: see

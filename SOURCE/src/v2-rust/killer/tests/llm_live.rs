@@ -56,6 +56,22 @@ macro_rules! skip {
     }};
 }
 
+/// `KILLER_LIVE_REQUIRE` is a comma list of providers (`ollama`, `openai`, `anthropic`) whose live
+/// tests must run: a CI job that sets the provider up fails instead of passing by skipping.
+fn live_required(provider: &str) -> bool {
+    std::env::var("KILLER_LIVE_REQUIRE").map(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case(provider))).unwrap_or(false)
+}
+
+/// Like `skip!`, but a failure when `KILLER_LIVE_REQUIRE` lists the provider.
+macro_rules! skip_live {
+    ($provider:expr, $($arg:tt)*) => {{
+        let why = format!($($arg)*);
+        assert!(!live_required($provider), "KILLER_LIVE_REQUIRE lists {} but this test cannot run: {}", $provider, why);
+        println!("skipped: {}", why);
+        return;
+    }};
+}
+
 // ---------------------------------------------------------------------------------------------
 // offline tests against the fake server
 // ---------------------------------------------------------------------------------------------
@@ -426,7 +442,7 @@ fn openai_live_cfg() -> LlmConfig {
 #[test]
 fn live_openai_completion() {
     if !env_nonempty("OPENAI_API_KEY") {
-        skip!("OPENAI_API_KEY is not set");
+        skip_live!("openai", "OPENAI_API_KEY is not set");
     }
     let resp = llm::complete(&openai_live_cfg(), &[LlmMessage::user(&live_prompt("openai"))]).expect("OpenAI completion failed");
     println!("openai completion ok: model={} tokens={}", resp.model, resp.total_tokens());
@@ -438,7 +454,7 @@ fn live_openai_completion() {
 #[test]
 fn live_openai_streaming() {
     if !env_nonempty("OPENAI_API_KEY") {
-        skip!("OPENAI_API_KEY is not set");
+        skip_live!("openai", "OPENAI_API_KEY is not set");
     }
     let mut pairs = vec![("provider", s("openai")), ("model", s(&env_or("OPENAI_TEST_MODEL", "gpt-4o-mini"))), ("max_tokens", Value::Number(16.0))];
     if env_nonempty("OPENAI_BASE_URL") {
@@ -455,7 +471,7 @@ fn live_openai_streaming() {
 #[test]
 fn live_openai_embeddings() {
     if !env_nonempty("OPENAI_API_KEY") {
-        skip!("OPENAI_API_KEY is not set");
+        skip_live!("openai", "OPENAI_API_KEY is not set");
     }
     let mut cfg = openai_live_cfg();
     cfg.model = env_or("OPENAI_EMBED_MODEL", "text-embedding-3-small");
@@ -471,7 +487,7 @@ fn live_openai_embeddings() {
 fn live_openai_bad_key_is_an_error_not_a_panic() {
     // needs the provider to be configured (so the machine has network access to it), but sends a bogus key
     if !env_nonempty("OPENAI_API_KEY") {
-        skip!("OPENAI_API_KEY is not set");
+        skip_live!("openai", "OPENAI_API_KEY is not set");
     }
     let mut cfg = openai_live_cfg();
     cfg.api_key = Some("sk-invalid-key-for-the-live-error-test".to_string());
@@ -491,7 +507,7 @@ fn anthropic_live_cfg() -> LlmConfig {
 #[test]
 fn live_anthropic_completion() {
     if !env_nonempty("ANTHROPIC_API_KEY") {
-        skip!("ANTHROPIC_API_KEY is not set");
+        skip_live!("anthropic", "ANTHROPIC_API_KEY is not set");
     }
     let msgs = [LlmMessage::system("Answer in one word."), LlmMessage::user(&live_prompt("anthropic"))];
     let resp = llm::complete(&anthropic_live_cfg(), &msgs).expect("Anthropic completion failed");
@@ -504,7 +520,7 @@ fn live_anthropic_completion() {
 #[test]
 fn live_anthropic_streaming() {
     if !env_nonempty("ANTHROPIC_API_KEY") {
-        skip!("ANTHROPIC_API_KEY is not set");
+        skip_live!("anthropic", "ANTHROPIC_API_KEY is not set");
     }
     let o = opts(vec![
         ("provider", s("anthropic")),
@@ -522,7 +538,7 @@ fn live_anthropic_streaming() {
 #[test]
 fn live_anthropic_bad_key_is_an_error_not_a_panic() {
     if !env_nonempty("ANTHROPIC_API_KEY") {
-        skip!("ANTHROPIC_API_KEY is not set");
+        skip_live!("anthropic", "ANTHROPIC_API_KEY is not set");
     }
     let mut cfg = anthropic_live_cfg();
     cfg.api_key = Some("sk-ant-invalid-key-for-the-live-error-test".to_string());
@@ -547,13 +563,14 @@ fn ollama_chat_model(models: &[String]) -> Option<String> {
     if env_nonempty("OLLAMA_TEST_MODEL") {
         return Some(env_or("OLLAMA_TEST_MODEL", ""));
     }
-    models.iter().find(|m| !m.contains("embed")).cloned()
+    // embedding-only models cannot chat
+    models.iter().find(|m| !["embed", "minilm", "bge-"].iter().any(|e| m.contains(e))).cloned()
 }
 
 #[test]
 fn live_ollama_completion_and_streaming() {
-    let Some(models) = ollama_models() else { skip!("no Ollama reachable at OLLAMA_HOST / localhost:11434") };
-    let Some(model) = ollama_chat_model(&models) else { skip!("Ollama is running but has no chat model installed") };
+    let Some(models) = ollama_models() else { skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434") };
+    let Some(model) = ollama_chat_model(&models) else { skip_live!("ollama", "Ollama is running but has no chat model installed") };
     let cfg = LlmConfig::ollama(&model).with_max_tokens(32).with_temperature(0.0);
     let resp = llm::complete(&cfg, &[LlmMessage::user(&live_prompt("ollama"))]).expect("Ollama completion failed");
     println!("ollama completion ok: model={} tokens={}", model, resp.total_tokens());
@@ -574,10 +591,10 @@ fn live_ollama_completion_and_streaming() {
 
 #[test]
 fn live_ollama_embeddings() {
-    let Some(models) = ollama_models() else { skip!("no Ollama reachable at OLLAMA_HOST / localhost:11434") };
+    let Some(models) = ollama_models() else { skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434") };
     let want = env_or("OLLAMA_EMBED_MODEL", "nomic-embed-text");
     if !models.iter().any(|m| m == &want || m.starts_with(&format!("{}:", want))) {
-        skip!("Ollama has no embedding model {} (run `ollama pull {}` or set OLLAMA_EMBED_MODEL)", want, want);
+        skip_live!("ollama", "Ollama has no embedding model {} (run `ollama pull {}` or set OLLAMA_EMBED_MODEL)", want, want);
     }
     let cfg = LlmConfig::ollama(&want);
     let v = llm::embed(&cfg, "the cat sat on the mat").expect("Ollama embedding failed");
@@ -588,7 +605,7 @@ fn live_ollama_embeddings() {
 #[test]
 fn live_ollama_missing_model_is_an_error_not_a_panic() {
     if ollama_models().is_none() {
-        skip!("no Ollama reachable at OLLAMA_HOST / localhost:11434");
+        skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434");
     }
     let cfg = LlmConfig::ollama("killer-no-such-model-xyz");
     let err = llm::complete(&cfg, &[LlmMessage::user(&live_prompt("ollama nomodel"))]).expect_err("a missing model must fail");

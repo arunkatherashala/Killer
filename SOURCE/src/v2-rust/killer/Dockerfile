@@ -6,8 +6,9 @@
 #   docker run --rm -p 8080:8080 killer:dev                      # runs docker/main.killer
 #   docker run --rm -p 8080:8080 -v "$PWD/app.killer:/app/main.killer:ro" killer:dev
 #
-# Not built or run in this repository's CI (no Docker there); tests/dockerfile.rs only checks that every
-# COPY source exists. See docs/DEPLOYMENT.md.
+# Built and run (--version, a script, TLS, /healthz, HEALTHCHECK) by the `docker-image` job of
+# .github/workflows/killer-integration.yml (continue-on-error until it has passed a few times); the default
+# suite only has tests/dockerfile.rs, which checks that every COPY source exists. See docs/DEPLOYMENT.md.
 #
 # Builder and runtime use the same Debian release so the binary's glibc matches.
 ARG DEBIAN=trixie

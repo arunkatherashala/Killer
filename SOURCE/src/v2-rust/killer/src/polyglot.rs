@@ -1266,8 +1266,9 @@ pub fn looks_out_of_memory(stderr: &str) -> bool {
     MARKERS.iter().any(|m| stderr.contains(m))
 }
 
-/// Which limit (if any) ended a step that exited with `status` (Unix: `SIGXCPU` is the CPU limit;
-/// a memory limit is recognised from stderr, see [`looks_out_of_memory`]).
+/// Which limit (if any) ended a step that exited with `status` (Unix: `SIGXCPU` is the CPU limit,
+/// also as exit code 128 + `SIGXCPU`, which is how bwrap and shells report a child the signal
+/// killed; a memory limit is recognised from stderr, see [`looks_out_of_memory`]).
 #[cfg(unix)]
 fn unix_limit_hit(status: Option<std::process::ExitStatus>, stderr: &[u8], limits: Limits) -> Option<Resource> {
     use std::os::unix::process::ExitStatusExt;
@@ -1275,8 +1276,8 @@ fn unix_limit_hit(status: Option<std::process::ExitStatus>, stderr: &[u8], limit
     if st.success() {
         return None;
     }
-    if let (Some(c), Some(sig)) = (limits.cpu, st.signal()) {
-        if sig == libc::SIGXCPU {
+    if let Some(c) = limits.cpu {
+        if st.signal() == Some(libc::SIGXCPU) || st.code() == Some(128 + libc::SIGXCPU) {
             return Some(Resource::Cpu(c.as_secs_f64()));
         }
     }
@@ -2307,6 +2308,10 @@ mod tests {
         let l = Limits { memory_mb: Some(64), cpu: Some(Duration::from_secs(2)) };
         let xcpu = std::process::ExitStatus::from_raw(libc::SIGXCPU);
         assert_eq!(unix_limit_hit(Some(xcpu), b"", l), Some(Resource::Cpu(2.0)));
+        // bwrap (and a shell) exit with 128 + SIGXCPU when the block's process got the signal
+        let wrapped = std::process::ExitStatus::from_raw((128 + libc::SIGXCPU) << 8);
+        assert_eq!(unix_limit_hit(Some(wrapped), b"", l), Some(Resource::Cpu(2.0)));
+        assert_eq!(unix_limit_hit(Some(wrapped), b"", Limits::default()), None);
         let fail = std::process::ExitStatus::from_raw(1 << 8);
         assert_eq!(unix_limit_hit(Some(fail), b"MemoryError", l), Some(Resource::Memory(64)));
         assert_eq!(unix_limit_hit(Some(fail), b"MemoryError", Limits::default()), None);
