@@ -257,14 +257,20 @@ where
     let n = nodes.len();
     let index: PtrMap = nodes.iter().enumerate().map(|(i, nd)| (nd.ptr(), i)).collect();
 
-    // References held inside registered containers.
+    // References held inside registered containers. The edges found are kept (`edges[starts[i]..starts[i + 1]]`
+    // are the nodes `i` holds) so that the liveness pass below neither scans the containers again nor looks
+    // the addresses up a second time; nothing runs in between, so they are exactly what it would find.
     let mut internal = vec![0usize; n];
     let mut live = vec![false; n];
+    let mut starts: Vec<usize> = Vec::with_capacity(n + 1);
+    let mut edges: Vec<u32> = Vec::with_capacity(n);
     for (i, node) in nodes.iter().enumerate() {
+        starts.push(edges.len());
         let readable = node.each_value(&mut |v| {
             each_edge(v, &mut |p| {
                 if let Some(&j) = index.get(&p) {
                     internal[j] += 1;
+                    edges.push(j as u32);
                 }
             })
         });
@@ -272,6 +278,7 @@ where
             live[i] = true; // being mutated right now: leave it alone (its targets stay live by the count)
         }
     }
+    starts.push(edges.len());
 
     // A holder outside the registered containers (`nodes` itself holds exactly one reference) keeps it live.
     let mut work: Vec<usize> = Vec::new();
@@ -283,17 +290,15 @@ where
     }
     // Everything reachable from a live container is live.
     while let Some(i) = work.pop() {
-        let mut found: Vec<usize> = Vec::new();
-        nodes[i].each_value(&mut |v| each_edge(v, &mut |p| found.push(p)));
-        for p in found {
-            if let Some(&j) = index.get(&p) {
-                if !live[j] {
-                    live[j] = true;
-                    work.push(j);
-                }
+        for &j in &edges[starts[i]..starts[i + 1]] {
+            let j = j as usize;
+            if !live[j] {
+                live[j] = true;
+                work.push(j);
             }
         }
     }
+    drop(index);
 
     // The rest are unreachable cycles: take their contents out and drop them with no borrow held.
     let mut garbage: Vec<Vec<Value>> = Vec::new();
