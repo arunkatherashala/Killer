@@ -306,3 +306,201 @@ println(shared.total)
         "[4950, 9900, 14850, 19800, 24750, 29700, 34650, 39600]\n14850\n3\n0"
     );
 }
+
+#[test]
+fn this_in_a_slot_with_params_defaults_and_extra_arguments() {
+    let src = r#"class V {
+  fn init(x, y = 5) {
+    this.x = x
+    this.y = y
+  }
+  fn add(o) {
+    return new V(this.x + o.x, this.y + o.y)
+  }
+  fn scale(k = 2, extra = 0) {
+    this.x = this.x * k + extra
+    return this
+  }
+  fn same(o) {
+    return this == o
+  }
+  fn show() {
+    return "(" + str(this.x) + ", " + str(this.y) + ")"
+  }
+}
+a = new V(1, 2)
+b = new V(10)
+println(a.add(b).show())
+println(a.scale().show())
+println(a.scale(3, 1).show())
+println(a.scale(1, 0, 99).show())
+println(a.same(a))
+println(a.same(b))
+c = a.scale(1)
+println(c == a)
+"#;
+    assert_eq!(same(src), "(11, 7)\n(2, 2)\n(7, 2)\n(7, 2)\ntrue\nfalse\ntrue");
+}
+
+#[test]
+fn this_in_methods_with_closures_nested_functions_and_generators() {
+    // these bodies keep the named `this` (closures capture by name; a closure that names `this`
+    // itself fails, before and after); they must still work next to methods that use the slot
+    let src = r#"class K {
+  fn init(n) {
+    this.n = n
+  }
+  fn adder() {
+    me = this
+    return fn(x) { return x + me.n }
+  }
+  fn helper_user(x) {
+    fn twice(v) {
+      return v * 2
+    }
+    return twice(x) + this.n
+  }
+  fn items() {
+    for i in range(this.n) {
+      yield i * this.n
+    }
+  }
+  fn plain() {
+    return this.n * 100
+  }
+  fn mentions_text() {
+    return "this" + str(this.n)
+  }
+}
+k = new K(3)
+f = k.adder()
+println(f(10))
+println(k.helper_user(4))
+out = []
+for v in k.items() {
+  push(out, v)
+}
+println(out)
+println(k.plain())
+println(k.mentions_text())
+"#;
+    assert_eq!(same(src), "13\n11\n[0, 3, 6]\n300\nthis3");
+}
+
+#[test]
+fn methods_called_from_rust_and_through_super_and_properties() {
+    let src = r#"class Money {
+  fn init(c) {
+    this.c = c
+  }
+  fn __add__(o) {
+    return new Money(this.c + o.c)
+  }
+  fn __lt__(o) {
+    return this.c < o.c
+  }
+  fn toString() {
+    return "$" + str(this.c)
+  }
+  get doubled() {
+    return this.c * 2
+  }
+  set cents(v) {
+    this.c = v
+  }
+}
+class Tip extends Money {
+  fn init(c) {
+    super.init(c + 1)
+  }
+  fn toString() {
+    return "tip " + super.toString()
+  }
+}
+m = new Money(5) + new Money(7)
+println(m)
+println(str(new Tip(4)))
+println(new Money(1) < new Money(2))
+println(m.doubled)
+m.cents = 40
+println(m.c)
+println(sorted([new Money(3), new Money(1), new Money(2)], fn(a) { return a.c })[0].c)
+"#;
+    let out = same(src);
+    assert!(out.starts_with("$12\ntip $5\ntrue\n24\n40"), "{out}");
+}
+
+#[test]
+fn instance_method_called_without_a_receiver_fails_as_before() {
+    let src = r#"class W {
+  fn init() {
+    this.v = 1
+  }
+  fn get() {
+    return this.v
+  }
+  fn put() {
+    this.v = 2
+  }
+  fn noself() {
+    return 42
+  }
+}
+println(W.noself())
+try {
+  println(W.get())
+} catch e {
+  println("caught: " + str(e))
+}
+try {
+  W.put()
+} catch e {
+  println("caught: " + str(e))
+}
+println(new W().get())
+"#;
+    let out = same(src);
+    assert!(out.starts_with("42\ncaught: "), "{out}");
+}
+
+/// Property-style check: a seeded generator writes programs that mix objects, inheritance, field
+/// writes, method calls at many call sites, dicts and closures; the fast paths must not change a
+/// single line of output.
+#[test]
+fn randomized_object_programs_match_without_fast_paths() {
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = |m: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % m
+    };
+    for round in 0..6 {
+        let mut p = String::new();
+        p.push_str("class A {\n  fn init(v) {\n    this.v = v\n    this.w = 0\n  }\n");
+        p.push_str("  fn bump(k) {\n    this.w = this.w + k\n    return this.w\n  }\n");
+        p.push_str("  fn val() {\n    return this.v * 10 + this.w\n  }\n}\n");
+        p.push_str("class B extends A {\n  fn val() {\n    return super.val() + 1000\n  }\n");
+        p.push_str("  fn bump(k) {\n    this.extra = k\n    return super.bump(k * 2)\n  }\n}\n");
+        p.push_str("objs = []\nd = {}\nacc = 0\n");
+        for i in 0..12 {
+            let cls = if next(2) == 0 { "A" } else { "B" };
+            p.push_str(&format!("push(objs, new {}({}))\n", cls, next(50)));
+            p.push_str(&format!("d[\"k{}\"] = {}\n", i, next(9)));
+        }
+        p.push_str("for r in range(4) {\n  for o in objs {\n");
+        for _ in 0..4 {
+            match next(5) {
+                0 => p.push_str(&format!("    acc = acc + o.bump({})\n", next(7))),
+                1 => p.push_str("    acc = acc + o.val()\n"),
+                2 => p.push_str(&format!("    o.v = o.v + {}\n", next(3))),
+                3 => p.push_str(&format!("    acc = acc + d[\"k{}\"]\n", next(12))),
+                _ => p.push_str(&format!("    d[\"k{}\"] = o.w % 17\n", next(12))),
+            }
+        }
+        p.push_str("  }\n}\nprintln(acc)\nt = 0\nfor o in objs {\n  t = t + o.val()\n}\nprintln(t)\n");
+        p.push_str("println(keys(d))\n");
+        let out = same(&p);
+        assert!(!out.contains("rror"), "round {round}: {out}\n{p}");
+    }
+}

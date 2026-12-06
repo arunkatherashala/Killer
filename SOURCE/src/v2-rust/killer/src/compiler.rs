@@ -281,6 +281,8 @@ struct CompilerState {
     param_slots: bool,
     /// Debug info: `(body start, body end, slot names)` per function (see `Program::slot_names`).
     slot_names: Vec<(usize, usize, Vec<String>)>,
+    /// Methods whose `this` is frame slot `arity` (see `Program::this_slots`).
+    this_slots: Vec<usize>,
     function_arities: HashMap<usize, usize>,
     functions: HashMap<String, FunctionMeta>,
     /// Names of the function definitions currently being compiled (outermost first); nested
@@ -435,6 +437,42 @@ fn param_st(slots: bool, idx: usize) -> Instruction {
         Instruction::Store(format!("arg{}", idx))
     }
 }
+/// `this` in a frame slot (speed plan A1): rewrite the body `[start, end)` of an instance method so that
+/// it reads `this` from frame slot `slot` (the binders put the receiver right after the parameters, see
+/// `Program::this_slots`). Only when every mention of `this` is a plain `Load("this")` (also the
+/// implicit `return this` of `init`) or an `obj.f = v` write `IndexWrite("this")`, and nothing in the
+/// body could look `this` up by name later: no closures (`ConstFunc` captures by name), no nested
+/// function bodies, no generators, no debugger checkpoints. Returns false (body unchanged) otherwise.
+fn this_slot_rewrite(state: &mut CompilerState, start: usize, end: usize, slot: u16) -> bool {
+    let end = end.min(state.instructions.len());
+    if state.function_arities.keys().any(|&k| k > start && k < end) {
+        return false;
+    }
+    let mut uses = Vec::new();
+    for (i, ins) in state.instructions[start..end].iter().enumerate() {
+        match ins {
+            Instruction::Load(n) | Instruction::IndexWrite(n) if n == "this" => uses.push(start + i),
+            Instruction::ConstFunc { .. } | Instruction::MakeGenerator | Instruction::Yield | Instruction::DebugLine(_) => {
+                return false
+            }
+            Instruction::CallBuiltin(name, _) if name == "__dl" => return false,
+            other => {
+                if format!("{other:?}").contains("\"this\"") {
+                    return false;
+                }
+            }
+        }
+    }
+    for i in uses {
+        let ins = &mut state.instructions[i];
+        *ins = match ins {
+            Instruction::Load(_) => Instruction::LoadSlot(slot),
+            _ => Instruction::IndexWriteSlot(slot),
+        };
+    }
+    true
+}
+
 /// First free frame slot of a function with `nparams` parameters.
 fn first_free_slot(state: &CompilerState, nparams: usize) -> u16 {
     if state.param_slots {
@@ -818,6 +856,11 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         })
         .collect();
 
+    let this_slots = state
+        .this_slots
+        .iter()
+        .map(|&old_ip| old_to_new[old_ip.min(n_old)])
+        .collect();
     // instruction -> original file/line, for runtime error messages (consulted only on errors)
     let slot_names = state
         .slot_names
@@ -848,6 +891,7 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         line_table,
         param_slots,
         slot_names,
+        this_slots,
     })
 }
 
@@ -1043,6 +1087,7 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
         line_table: Default::default(),
         param_slots: false,
         slot_names: Vec::new(),
+        this_slots: Default::default(),
     })
 }
 
@@ -7167,6 +7212,9 @@ fn compile_class_definition(
                     .insert((class_name.clone(), method_name.clone()), (method_start, params.len()));
             }
 
+            // In slot mode an instance method reserves frame slot `arity` for `this` (used when
+            // `this_slot_rewrite` below can move every use of `this` there; otherwise it stays unbound).
+            let this_reserve: u16 = u16::from(state.param_slots && !is_static && crate::vm::fast_ic_enabled());
             // Compile method body in its own context
             let mut method_context = CompileContext {
                 loop_stack: Vec::new(),
@@ -7174,7 +7222,7 @@ fn compile_class_definition(
                 current_function_name: Some(format!("{}.{}", class_name, method_name)),
                 params: HashMap::new(),
                 slot_map: HashMap::new(),
-                next_slot: first_free_slot(state, params.len()),
+                next_slot: first_free_slot(state, params.len()) + this_reserve,
                 outer_vars: state.known_top_level_vars.iter().cloned().collect(),
                 global_decls: Default::default(),
                 tail_position: false,
@@ -7221,7 +7269,14 @@ fn compile_class_definition(
             }
             state.instructions.push(Instruction::Ret);
             let method_end = state.instructions.len();
-            record_slot_names(state, method_start, method_end, &params, &[], &method_context);
+            let this_slot = this_reserve == 1
+                && this_slot_rewrite(state, method_start, method_end, params.len() as u16);
+            if this_slot {
+                state.this_slots.push(method_start);
+            }
+            let this_name = ["this".to_string()];
+            let slot_caps: &[String] = if this_slot { &this_name } else { &[] };
+            record_slot_names(state, method_start, method_end, &params, slot_caps, &method_context);
 
             method_info.push((method_name, params));
         } else {

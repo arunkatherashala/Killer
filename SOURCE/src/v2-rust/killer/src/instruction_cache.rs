@@ -161,6 +161,7 @@ mod tests {
             line_table: Default::default(),
             param_slots: false,
             slot_names: Vec::new(),
+            this_slots: Default::default(),
         };
 
         let cache = InstructionCache::new(&program);
@@ -184,6 +185,7 @@ mod tests {
             line_table: Default::default(),
             param_slots: false,
             slot_names: Vec::new(),
+            this_slots: Default::default(),
         };
 
         let mut cache = InstructionCache::new(&program);

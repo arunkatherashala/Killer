@@ -414,9 +414,20 @@ pub struct Program {
     /// Bodies nest (a closure is compiled inside its parent); the innermost range wins. Only the
     /// debugger reads it.
     pub slot_names: Vec<(usize, usize, Vec<String>)>,
+    /// Starts of the methods whose `this` lives in frame slot `arity` (right after the parameters)
+    /// instead of the call scope. The compiler only marks a method when every use of `this` in its
+    /// body became a slot instruction (no closures, nested functions, generators or other named
+    /// uses); every VM path that binds `this` asks [`Program::this_in_slot`]. See docs/call_frames.md.
+    pub this_slots: crate::fast_hash::FastSet<usize>,
 }
 
 impl Program {
+    /// True when the method starting at `start` reads `this` from frame slot `arity`.
+    #[inline]
+    pub fn this_in_slot(&self, start: usize) -> bool {
+        !self.this_slots.is_empty() && self.this_slots.contains(&start)
+    }
+
     /// Source names of the frame slots of the function whose body contains instruction `ip`.
     pub fn slot_names_at(&self, ip: usize) -> &[String] {
         self.slot_names
@@ -756,6 +767,7 @@ impl Program {
             line_table: LineTable::default(),
             param_slots: false,
             slot_names: Vec::new(),
+            this_slots: Default::default(),
         })
     }
 }

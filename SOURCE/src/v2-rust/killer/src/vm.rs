@@ -519,9 +519,11 @@ pub struct VirtualMachine {
     frame_pool: Vec<Vec<Value>>,
     /// `new C(...)`: the constructor (`init`) found for each class, including inherited ones.
     /// (Values: the constructor's start and arity.)
-    init_cache: crate::fast_hash::FastMap<String, Option<(usize, Option<usize>)>>,
-    /// Inline cache for `CallMethodDynamic`, keyed by instruction index: (class, method start, arity).
-    method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize)>,
+    /// The flag: `this` lives in a frame slot (`Program::this_slots`).
+    init_cache: crate::fast_hash::FastMap<String, Option<(usize, Option<usize>, bool)>>,
+    /// Inline cache for `CallMethodDynamic`, keyed by instruction index: (class, method start, arity,
+    /// `this` in a slot).
+    method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize, bool)>,
     /// The object / method / dict fast paths of speed plan A1 are on (`KILLER_NO_IC=1` turns them
     /// off, see [`fast_ic_enabled`]; tests/obj_fast_paths.rs compares both).
     fast_ic: bool,
@@ -1874,6 +1876,8 @@ impl VirtualMachine {
                         Some(Value::Number(n)) => Value::Number(*n),
                         Some(Value::Bool(b)) => Value::Bool(*b),
                         Some(Value::Null) => Value::Null,
+                        // a method run without a receiver (`C.method()`): fail (or find a global) exactly as the named lookup did
+                        Some(Value::Unbound) | None if Self::is_this_slot(program, self.ip, idx) => self.load_var("this")?,
                         Some(Value::Unbound) | None => return Err(VmError::runtime_error("a local variable was used before it was assigned (assign it on every path before reading it)".to_string())),
                         Some(Value::Str(s)) => {
                             // `s[i]` / `len(s)` on a string slot: read it in place instead of
@@ -4135,7 +4139,12 @@ impl VirtualMachine {
                             .locals_stack
                             .last()
                             .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        frame.get(si).cloned().unwrap_or(Value::Null)
+                        match frame.get(si) {
+                            Some(Value::Unbound) | None if Self::is_this_slot(program, self.ip, si) => {
+                                self.load_var("this")?
+                            }
+                            other => other.cloned().unwrap_or(Value::Null),
+                        }
                     };
                     if self.object_setitem(&object, &index, &value, program)? {
                         self.ip += 1;
@@ -5413,7 +5422,7 @@ impl VirtualMachine {
                         return Err(VmError::runtime_error("Stack underflow".to_string()));
                     }
 
-                    let found: Option<(usize, Option<usize>)> = match cached {
+                    let found: Option<(usize, Option<usize>, bool)> = match cached {
                         Some(f) => f,
                         None => {
                             let mut found: Option<usize> = None;
@@ -5431,7 +5440,7 @@ impl VirtualMachine {
                                 }
                             }
                             let found = found.map(|start| {
-                                (start, program.function_arities.get(&start).copied())
+                                (start, program.function_arities.get(&start).copied(), program.this_in_slot(start))
                             });
                             self.init_cache.insert(class_name.clone(), found);
                             found
@@ -5444,14 +5453,14 @@ impl VirtualMachine {
                     };
                     let object = Value::Object(crate::value::SharedObject::new(instance));
                     match found {
-                        Some((start, arity)) => {
+                        Some((start, arity, this_slot)) => {
                             let arity = arity.unwrap_or(*arg_count);
                             self.check_call_depth()?;
                             self.call_stack.push(self.ip + 1);
                             self.push_call_scope();
                             self.push_frame();
-                            self.store_local("this", object);
                             self.bind_call_args(*arg_count, arity, false, program.param_slots);
+                            self.bind_this(object, this_slot, arity);
                             self.ip = start;
                             continue; // init's Ret pushes the object
                         }
@@ -5507,11 +5516,13 @@ impl VirtualMachine {
                         self.call_stack.push(self.ip + 1);
                         self.push_call_scope();
                         self.push_frame();
-                        self.store_local("this", Value::Object(crate::value::SharedObject::new(instance)));
+                        let this = Value::Object(crate::value::SharedObject::new(instance));
                         if program.param_slots {
                             let arity = program.function_arities.get(&bytecode_start).copied().unwrap_or(0);
                             self.bind_args_owned(ctor_args, arity, true);
+                            self.bind_this(this, program.this_in_slot(bytecode_start), arity);
                         } else {
+                            self.store_local("this", this);
                             for (idx, arg) in ctor_args.into_iter().enumerate() {
                                 self.store_local(&format!("arg{}", idx), arg);
                             }
@@ -5574,19 +5585,19 @@ impl VirtualMachine {
                     if self.stack.len() > *arg_count {
                         let obj_at = self.stack.len() - *arg_count - 1;
                         let hit = match (&self.stack[obj_at], self.method_ic.get(&self.ip)) {
-                            (Value::Object(o), Some((cls, start, arity))) if o.class_is(cls) => {
-                                Some((*start, *arity))
+                            (Value::Object(o), Some((cls, start, arity, this_slot))) if o.class_is(cls) => {
+                                Some((*start, *arity, *this_slot))
                             }
                             _ => None,
                         };
-                        if let Some((start, arity)) = hit {
+                        if let Some((start, arity, this_slot)) = hit {
                             let object = self.stack.remove(obj_at);
                             self.check_call_depth()?;
                             self.call_stack.push(self.ip + 1);
                             self.push_call_scope();
                             self.push_frame();
-                            self.store_local("this", object);
                             self.bind_call_args(*arg_count, arity, false, program.param_slots);
+                            self.bind_this(object, this_slot, arity);
                             self.ip = start;
                             continue;
                         }
@@ -5726,24 +5737,20 @@ impl VirtualMachine {
                                     .get(&method_bytecode_start)
                                     .copied()
                                     .unwrap_or(0);
-                                self.method_ic
-                                    .insert(self.ip, (obj_inst.class_name(), method_bytecode_start, arity));
+                                let this_slot = program.this_in_slot(method_bytecode_start);
+                                self.method_ic.insert(
+                                    self.ip,
+                                    (obj_inst.class_name(), method_bytecode_start, arity, this_slot),
+                                );
                                 // Save current state and prepare for method call
                                 self.check_call_depth()?;
                                 self.call_stack.push(self.ip + 1);
                                 self.push_call_scope();
                                 self.push_frame(); // new locals frame for method
 
-                                // Store "this" in the scope
-                                self.store_local("this", object);
-
-                                // Store parameters
-                                let arity = program
-                                    .function_arities
-                                    .get(&method_bytecode_start)
-                                    .copied()
-                                    .unwrap_or(0);
+                                // parameters, then `this` (named, or the slot after the parameters)
                                 self.bind_args_owned(args, arity, program.param_slots);
+                                self.bind_this(object, this_slot, arity);
 
                                 // Jump to method
                                 self.ip = method_bytecode_start;
@@ -7153,9 +7160,9 @@ impl VirtualMachine {
                             self.call_stack.push(self.ip + 1);
                             self.push_call_scope();
                             self.push_frame();
-                            self.store_local("this", this);
                             let arity = program.function_arities.get(&start).copied().unwrap_or(0);
                             self.bind_args_owned(args, arity, program.param_slots);
+                            self.bind_this(this, program.this_in_slot(start), arity);
                             self.ip = start;
                             continue;
                         }
@@ -8399,6 +8406,36 @@ impl VirtualMachine {
         }
     }
 
+    /// Bind the receiver of a method call whose new frame holds exactly its `arity` parameters:
+    /// frame slot `arity` when the method was compiled with `this` in a slot (`Program::this_slots`),
+    /// the named `this` of the call scope otherwise.
+    #[inline]
+    fn bind_this(&mut self, this: Value, in_slot: bool, arity: usize) {
+        if in_slot {
+            if let Some(frame) = self.locals_stack.last_mut() {
+                frame.resize(arity, Value::Null);
+                frame.push(this);
+                return;
+            }
+        }
+        self.store_local("this", this);
+    }
+
+    /// The slot `slot` read at `ip` is the `this` slot of the method being run (`Program::this_slots`):
+    /// the largest function start at or before `ip` is a marked method of that arity (marked bodies
+    /// contain no nested functions). Only asked on the error path of an unset slot, so that a method
+    /// run without a receiver (`C.method()`) fails exactly as the named `this` lookup did.
+    #[cold]
+    fn is_this_slot(program: &Program, ip: usize, slot: usize) -> bool {
+        !program.this_slots.is_empty()
+            && program
+                .function_arities
+                .iter()
+                .filter(|(&s, _)| s <= ip)
+                .max_by_key(|(&s, _)| s)
+                .is_some_and(|(s, &a)| a == slot && program.this_in_slot(*s))
+    }
+
     /// A locals frame for a new call, recycled from the pool when possible.
     #[inline]
     fn push_frame(&mut self) {
@@ -9055,9 +9092,9 @@ impl VirtualMachine {
         self.call_stack.push(NESTED_RETURN);
         self.push_call_scope();
         self.push_frame();
-        self.store_local("this", this);
         let arity = program.function_arities.get(&start).copied().unwrap_or(args.len());
         self.bind_args_owned(args, arity, program.param_slots);
+        self.bind_this(this, program.this_in_slot(start), arity);
         self.ip = start;
         let outcome = self.run_loop(program);
         self.ip = saved_ip;
