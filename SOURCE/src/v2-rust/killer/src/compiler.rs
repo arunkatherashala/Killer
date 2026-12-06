@@ -452,9 +452,10 @@ fn this_slot_rewrite(state: &mut CompilerState, start: usize, end: usize, slot: 
     for (i, ins) in state.instructions[start..end].iter().enumerate() {
         match ins {
             Instruction::Load(n) | Instruction::IndexWrite(n) if n == "this" => uses.push(start + i),
-            Instruction::ConstFunc { .. } | Instruction::MakeGenerator | Instruction::Yield | Instruction::DebugLine(_) => {
-                return false
-            }
+            Instruction::ConstFunc { .. }
+            | Instruction::MakeGenerator
+            | Instruction::Yield
+            | Instruction::DebugLine(_) => return false,
             Instruction::CallBuiltin(name, _) if name == "__dl" => return false,
             other => {
                 if format!("{other:?}").contains("\"this\"") {
@@ -7366,8 +7367,8 @@ fn compile_class_definition(
             }
             state.instructions.push(Instruction::Ret);
             let method_end = state.instructions.len();
-            let this_slot = this_reserve == 1
-                && this_slot_rewrite(state, method_start, method_end, params.len() as u16);
+            let this_slot =
+                this_reserve == 1 && this_slot_rewrite(state, method_start, method_end, params.len() as u16);
             if this_slot {
                 state.this_slots.push(method_start);
             }

@@ -139,10 +139,7 @@ impl Node {
         match self {
             Node::Arr(r) => r.try_borrow_mut().ok().map(|mut b| std::mem::take(&mut *b)),
             Node::Dict(r) => r.try_borrow_mut().ok().map(|mut b| b.take_values()),
-            Node::Obj(r) => r
-                .try_borrow_mut()
-                .ok()
-                .map(|mut b| b.fields.take_values()),
+            Node::Obj(r) => r.try_borrow_mut().ok().map(|mut b| b.fields.take_values()),
             Node::Caps(r) => r
                 .try_borrow_mut()
                 .ok()
@@ -249,11 +246,20 @@ where
     // cleared themselves (one held only by a garbage cycle is freed when the cycle's contents are
     // dropped). The result for every other container is the same as with them included; the map and the
     // passes below shrink by the leaves (typically half the containers of record-like data).
-    let nodes: Vec<Node> = heap
-        .iter()
-        .filter_map(|w| w.upgrade())
-        .filter(|n| !n.is_leaf())
-        .collect();
+    // `alive[k]`: registry entry `k` was alive when the collection started (it is kept below unless the
+    // collection clears it); `slot_of[i]`: the registry entry of graph node `i`.
+    let mut alive = vec![false; heap.len()];
+    let mut slot_of: Vec<usize> = Vec::new();
+    let mut nodes: Vec<Node> = Vec::new();
+    for (k, w) in heap.iter().enumerate() {
+        if let Some(node) = w.upgrade() {
+            alive[k] = true;
+            if !node.is_leaf() {
+                nodes.push(node);
+                slot_of.push(k);
+            }
+        }
+    }
     let n = nodes.len();
     let index: PtrMap = nodes.iter().enumerate().map(|(i, nd)| (nd.ptr(), i)).collect();
 
@@ -304,6 +310,7 @@ where
     let mut garbage: Vec<Vec<Value>> = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
         if !live[i] {
+            alive[slot_of[i]] = false;
             if let Some(c) = node.take_contents() {
                 garbage.push(c);
             }
@@ -316,7 +323,14 @@ where
     GC_HEAP.with(|h| {
         let mut h = h.borrow_mut();
         let added = std::mem::take(&mut *h);
-        let mut kept: Vec<WeakNode> = heap.into_iter().filter(|w| w.alive()).collect();
+        // survivors without touching every container again: the entries that were alive and not cleared
+        // (a leaf that only a cleared cycle held is dead now; its entry goes at the next prune)
+        let mut kept: Vec<WeakNode> = heap
+            .into_iter()
+            .zip(alive)
+            .filter(|(_, a)| *a)
+            .map(|(w, _)| w)
+            .collect();
         kept.extend(added);
         PRUNE_AT.with(|p| p.set((kept.len() * 2).max(4096)));
         *h = kept;

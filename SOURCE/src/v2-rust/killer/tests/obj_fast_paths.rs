@@ -186,10 +186,7 @@ for round in range(3) {
 }
 println(out)
 "#;
-    assert_eq!(
-        same(src),
-        "A1 BA2 BA30 A4 BA50 A1 BA2 BA30 A4 BA50 A1 BA2 BA30 A4 BA50"
-    );
+    assert_eq!(same(src), "A1 BA2 BA30 A4 BA50 A1 BA2 BA30 A4 BA50 A1 BA2 BA30 A4 BA50");
 }
 
 #[test]

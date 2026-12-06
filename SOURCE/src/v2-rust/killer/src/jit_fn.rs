@@ -176,7 +176,10 @@ impl FnJit {
             // a closure body is analysed with its captures counted as parameters
             let with_caps: HashMap<usize, usize>;
             let arities = if caps > 0 && !hit {
-                with_caps = arities.iter().map(|(&k, &v)| (k, if k == target { v + caps } else { v })).collect();
+                with_caps = arities
+                    .iter()
+                    .map(|(&k, &v)| (k, if k == target { v + caps } else { v }))
+                    .collect();
                 &with_caps
             } else {
                 arities

@@ -557,17 +557,17 @@ impl SharedObject {
     /// field (sharing or copying the inline key, no `String`).
     #[inline]
     pub fn set_field_k(&self, name: &KStr, value: Value) {
-        let mut inst = self.0.borrow_mut();
-        match inst.fields.get_mut(name.as_str()) {
-            Some(slot) => *slot = value,
-            None => {
-                inst.fields.insert(name.clone(), value);
-            }
-        }
+        // one scan: `insert` replaces in place when the field exists
+        self.0.borrow_mut().fields.insert(name.clone(), value);
     }
     /// Copy of the fields map.
     pub fn fields(&self) -> crate::fast_hash::FastMap<String, Value> {
-        self.0.borrow().fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+        self.0
+            .borrow()
+            .fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
     }
     /// Independent copy of the whole instance.
     pub fn snapshot(&self) -> ObjectInstance {
@@ -702,7 +702,9 @@ impl Captures {
     pub fn slots_numeric(&self) -> bool {
         let items = self.0.borrow();
         let n = (self.2 as usize).min(items.len());
-        items[..n].iter().all(|(_, v)| matches!(v, Value::Number(_) | Value::Array(_)))
+        items[..n]
+            .iter()
+            .all(|(_, v)| matches!(v, Value::Number(_) | Value::Array(_)))
     }
     /// Number of captured variables (slot-bound and named).
     pub fn len(&self) -> usize {
