@@ -1,4 +1,3 @@
-# TODO pin to SHA: third-party actions below are referenced by tag; SHAs could not be looked up offline.
 # Builds release binaries when a tag like v1.0.0 is pushed and attaches them
 # (plus SHA256 sums) to the GitHub release.
 # Manual dry run: Actions > release > Run workflow. It builds, tests and uploads the archives as
