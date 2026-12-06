@@ -353,13 +353,9 @@ impl SharedDict {
     /// [`SharedDict::set`] with a shared key: a new entry keeps the key's text without copying it.
     #[inline]
     pub fn set_k(&self, key: &KStr, value: Value) {
-        let mut m = self.0.borrow_mut();
-        match m.get_mut(key) {
-            Some(slot) => *slot = value,
-            None => {
-                m.insert(key.clone(), value);
-            }
-        }
+        // one probe: `insert` replaces in place when the key exists (the clone is an inline copy or
+        // a reference-count increment)
+        self.0.borrow_mut().insert(key.clone(), value);
     }
     pub fn remove(&self, key: &str) -> Option<Value> {
         self.0.borrow_mut().remove(key)
