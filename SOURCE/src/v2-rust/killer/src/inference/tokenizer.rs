@@ -8,24 +8,24 @@
 //   2. Start with character-level tokens
 //   3. Repeatedly merge the highest-scoring consecutive pair until no merges remain
 
-use std::collections::HashMap;
 use super::gguf::GgufFile;
 use super::pretokenizer::PreTokenizer;
+use std::collections::HashMap;
 
 /// BPE tokenizer — loaded directly from a GGUF file.
 pub struct KillerTokenizer {
-    pub vocab:         Vec<String>,   // token_id → piece string
-    pub token_scores:  Vec<f32>,      // token_id → BPE merge score
-    pub token_types:   Vec<u32>,      // 1=normal 2=unknown 3=control 4=user_defined
-    pub vocab_size:    usize,
-    pub bos_id:        u32,
-    pub eos_id:        u32,
-    pub pad_id:        u32,
-    pub unk_id:        u32,
-    token_to_id:       HashMap<String, u32>,
+    pub vocab: Vec<String>,     // token_id → piece string
+    pub token_scores: Vec<f32>, // token_id → BPE merge score
+    pub token_types: Vec<u32>,  // 1=normal 2=unknown 3=control 4=user_defined
+    pub vocab_size: usize,
+    pub bos_id: u32,
+    pub eos_id: u32,
+    pub pad_id: u32,
+    pub unk_id: u32,
+    token_to_id: HashMap<String, u32>,
     /// BPE merge ranks from `tokenizer.ggml.merges`: (left, right) -> rank (lower merges first).
     /// Empty when the model ships no merge table (SentencePiece models use `token_scores`).
-    merge_ranks:       HashMap<(String, String), u32>,
+    merge_ranks: HashMap<(String, String), u32>,
     /// Whether this tokenizer uses SentencePiece (▁ word markers) or plain BPE (GPT-2/tiktoken style).
     /// SentencePiece: LLaMA 1/2, TinyLlama, Mistral, Gemma.
     /// BPE: Qwen2, GPT-2, LLaMA 3 (uses `<|begin_of_text|>` etc).
@@ -41,19 +41,17 @@ impl KillerTokenizer {
     pub fn from_gguf(gguf: &GgufFile) -> Result<Self, String> {
         let vocab = gguf.meta_array_strings("tokenizer.ggml.tokens");
         if vocab.is_empty() {
-            return Err(
-                "No vocabulary found in model file. \
+            return Err("No vocabulary found in model file. \
                  Ensure the model includes an embedded tokenizer (all recent GGUF models do)."
-                .to_string()
-            );
+                .to_string());
         }
 
-        let scores      = gguf.meta_array_f32("tokenizer.ggml.scores");
+        let scores = gguf.meta_array_f32("tokenizer.ggml.scores");
         let token_types = gguf.meta_array_u32("tokenizer.ggml.token_type");
-        let vocab_size  = vocab.len();
+        let vocab_size = vocab.len();
 
-        let bos_id = gguf.meta_u64("tokenizer.ggml.bos_token_id").unwrap_or(1)  as u32;
-        let eos_id = gguf.meta_u64("tokenizer.ggml.eos_token_id").unwrap_or(2)  as u32;
+        let bos_id = gguf.meta_u64("tokenizer.ggml.bos_token_id").unwrap_or(1) as u32;
+        let eos_id = gguf.meta_u64("tokenizer.ggml.eos_token_id").unwrap_or(2) as u32;
         let pad_id = gguf.meta_u64("tokenizer.ggml.padding_token_id").unwrap_or(0) as u32;
         let unk_id = gguf.meta_u64("tokenizer.ggml.unknown_token_id").unwrap_or(0) as u32;
 
@@ -62,8 +60,16 @@ impl KillerTokenizer {
             token_to_id.insert(piece.clone(), id as u32);
         }
 
-        let token_scores = if scores.len() == vocab_size { scores } else { vec![0.0f32; vocab_size] };
-        let token_types  = if token_types.len() == vocab_size { token_types } else { vec![1u32; vocab_size] };
+        let token_scores = if scores.len() == vocab_size {
+            scores
+        } else {
+            vec![0.0f32; vocab_size]
+        };
+        let token_types = if token_types.len() == vocab_size {
+            token_types
+        } else {
+            vec![1u32; vocab_size]
+        };
 
         // Detect tokenizer type: "llama" and "bpe" with ▁ in vocab → SentencePiece;
         // otherwise ("gpt2", "qwen2") → plain BPE without ▁ word markers.
@@ -85,12 +91,28 @@ impl KillerTokenizer {
         } else {
             PreTokenizer::from_gguf_name(gguf.meta_str("tokenizer.ggml.pre").as_deref())
         };
-        if let Some(w) = &pre_warning { eprintln!("[Killer] warning: {}", w); }
+        if let Some(w) = &pre_warning {
+            eprintln!("[Killer] warning: {}", w);
+        }
 
-        eprintln!("[tok-info] is_spm={} bos={} eos={} vocab_size={}", is_spm, bos_id, eos_id, vocab_size);
+        eprintln!(
+            "[tok-info] is_spm={} bos={} eos={} vocab_size={}",
+            is_spm, bos_id, eos_id, vocab_size
+        );
         Ok(KillerTokenizer {
-            vocab, token_scores, token_types, vocab_size,
-            bos_id, eos_id, pad_id, unk_id, token_to_id, merge_ranks, is_spm, pre, pre_warning,
+            vocab,
+            token_scores,
+            token_types,
+            vocab_size,
+            bos_id,
+            eos_id,
+            pad_id,
+            unk_id,
+            token_to_id,
+            merge_ranks,
+            is_spm,
+            pre,
+            pre_warning,
         })
     }
 
@@ -111,7 +133,9 @@ impl KillerTokenizer {
     pub fn encode_with_special(&self, text: &str, add_bos: bool, parse_special: bool) -> Vec<u32> {
         let mut result = Vec::new();
         // Only add BOS for SentencePiece models; BPE models embed it in the template
-        if add_bos && self.is_spm { result.push(self.bos_id); }
+        if add_bos && self.is_spm {
+            result.push(self.bos_id);
+        }
 
         if self.is_spm {
             // -- SentencePiece path (LLaMA 1/2, TinyLlama, Mistral, Gemma) --
@@ -122,7 +146,7 @@ impl KillerTokenizer {
             for piece in pieces {
                 match self.token_to_id.get(&piece) {
                     Some(&id) => result.push(id),
-                    None      => result.push(self.unk_id),
+                    None => result.push(self.unk_id),
                 }
             }
         } else {
@@ -152,7 +176,9 @@ impl KillerTokenizer {
             let mut found = false;
 
             for end in (1..=limit).rev() {
-                if !remaining.is_char_boundary(end) { continue; }
+                if !remaining.is_char_boundary(end) {
+                    continue;
+                }
                 let candidate = &remaining[..end];
                 let usable = match self.token_to_id.get(candidate) {
                     Some(&id) => allow_special || !self.is_special_id(id),
@@ -191,18 +217,27 @@ impl KillerTokenizer {
     /// Run BPE merges on a pre-tokenized piece list (SentencePiece model).
     fn bpe_merge(&self, pieces: &mut Vec<String>, allow_special: bool) {
         loop {
-            if pieces.len() < 2 { break; }
+            if pieces.len() < 2 {
+                break;
+            }
             let mut best_score = f32::NEG_INFINITY;
             let mut best_i = usize::MAX;
             for i in 0..pieces.len() - 1 {
                 let merged = format!("{}{}", pieces[i], pieces[i + 1]);
                 if let Some(&id) = self.token_to_id.get(&merged) {
-                    if !allow_special && self.is_special_id(id) { continue; }
+                    if !allow_special && self.is_special_id(id) {
+                        continue;
+                    }
                     let s = self.token_scores.get(id as usize).copied().unwrap_or(0.0);
-                    if s > best_score { best_score = s; best_i = i; }
+                    if s > best_score {
+                        best_score = s;
+                        best_i = i;
+                    }
                 }
             }
-            if best_i == usize::MAX { break; }
+            if best_i == usize::MAX {
+                break;
+            }
             let merged = format!("{}{}", pieces[best_i], pieces[best_i + 1]);
             pieces[best_i] = merged;
             pieces.remove(best_i + 1);
@@ -213,11 +248,15 @@ impl KillerTokenizer {
     /// rank in `tokenizer.ggml.merges` until no listed pair remains. Ties go leftmost.
     fn bpe_merge_ranked(&self, pieces: &mut Vec<String>) {
         loop {
-            if pieces.len() < 2 { break; }
+            if pieces.len() < 2 {
+                break;
+            }
             let mut best: Option<(u32, usize)> = None;
             for i in 0..pieces.len() - 1 {
                 if let Some(&r) = self.merge_ranks.get(&(pieces[i].clone(), pieces[i + 1].clone())) {
-                    if best.map_or(true, |(br, _)| r < br) { best = Some((r, i)); }
+                    if best.map_or(true, |(br, _)| r < br) {
+                        best = Some((r, i));
+                    }
                 }
             }
             match best {
@@ -265,7 +304,9 @@ impl KillerTokenizer {
                 }
                 if let Some(c) = text[pos..].chars().next() {
                     pos += c.len_utf8();
-                } else { break; }
+                } else {
+                    break;
+                }
             }
             let seg = &text[seg_start..pos];
             // Pre-tokenize: merges never cross a pre-token boundary (GPT-2 / LLaMA 3 / Qwen2 regex).
@@ -287,7 +328,7 @@ impl KillerTokenizer {
                 for piece in pieces {
                     match self.token_to_id.get(&piece) {
                         Some(&id) => out.push(id),
-                        None      => out.push(self.unk_id),
+                        None => out.push(self.unk_id),
                     }
                 }
             }
@@ -302,8 +343,9 @@ impl KillerTokenizer {
             33..=126 | 161..=172 | 174..=255 => b as char,
             _ => {
                 // Count how many bytes before `b` are in the "special" range
-                let n = (0..b).filter(|&x| !(33..=126).contains(&x)
-                    && !(161..=172).contains(&x) && !(174..=255).contains(&x)).count();
+                let n = (0..b)
+                    .filter(|&x| !(33..=126).contains(&x) && !(161..=172).contains(&x) && !(174..=255).contains(&x))
+                    .count();
                 char::from_u32(256 + n as u32).unwrap_or('\u{FFFD}')
             }
         }
@@ -317,7 +359,9 @@ impl KillerTokenizer {
         // over several byte-level tokens, and each token alone is not valid UTF-8.
         let mut bytes: Vec<u8> = Vec::new();
         for &id in tokens {
-            if id == self.bos_id || id == self.eos_id { continue; }
+            if id == self.bos_id || id == self.eos_id {
+                continue;
+            }
             self.push_token_bytes(id, &mut bytes);
         }
         let out = String::from_utf8_lossy(&bytes).into_owned();
@@ -327,7 +371,10 @@ impl KillerTokenizer {
     /// Append the raw bytes a token stands for (GPT-2 byte-level mapping, SPM `▁` and
     /// `<0xXX>` byte-fallback pieces).
     fn push_token_bytes(&self, id: u32, bytes: &mut Vec<u8>) {
-        let raw = match self.vocab.get(id as usize) { Some(r) => r, None => return };
+        let raw = match self.vocab.get(id as usize) {
+            Some(r) => r,
+            None => return,
+        };
         if self.is_spm {
             if raw.len() == 6 && raw.starts_with("<0x") && raw.ends_with('>') {
                 if let Ok(b) = u8::from_str_radix(&raw[3..5], 16) {
@@ -359,12 +406,14 @@ impl KillerTokenizer {
     /// Handles models with multiple EOS tokens (e.g. Qwen2 uses both
     /// 151643 <|endoftext|> and 151645 <|im_end|>).
     pub fn is_eos(&self, id: u32) -> bool {
-        if id == self.eos_id { return true; }
+        if id == self.eos_id {
+            return true;
+        }
         // Check by token string for models with multiple EOS tokens
         if let Some(piece) = self.vocab.get(id as usize) {
-            matches!(piece.as_str(),
-                "<|im_end|>" | "<|endoftext|>" | "</s>" |
-                "<|eot_id|>" | "<end_of_turn>" | "<|end|>"
+            matches!(
+                piece.as_str(),
+                "<|im_end|>" | "<|endoftext|>" | "</s>" | "<|eot_id|>" | "<end_of_turn>" | "<|end|>"
             )
         } else {
             false
@@ -379,9 +428,7 @@ impl KillerTokenizer {
         } else {
             // GPT-2/tiktoken: reverse byte-level encoding
             // U+0100–U+017F and printable-direct ranges back to bytes, then UTF-8 decode
-            let bytes: Vec<u8> = raw.chars()
-                .filter_map(|c| Self::unicode_to_byte(c as u32))
-                .collect();
+            let bytes: Vec<u8> = raw.chars().filter_map(|c| Self::unicode_to_byte(c as u32)).collect();
             String::from_utf8(bytes).unwrap_or_else(|_| raw)
         }
     }
@@ -394,11 +441,11 @@ impl KillerTokenizer {
                 // Reconstruct the original byte for "special" chars
                 let mut n = (c - 256) as usize;
                 for b in 0u32..=255 {
-                    let is_direct = (33..=126).contains(&b)
-                        || (161..=172).contains(&b)
-                        || (174..=255).contains(&b);
+                    let is_direct = (33..=126).contains(&b) || (161..=172).contains(&b) || (174..=255).contains(&b);
                     if !is_direct {
-                        if n == 0 { return Some(b as u8); }
+                        if n == 0 {
+                            return Some(b as u8);
+                        }
                         n -= 1;
                     }
                 }
@@ -416,25 +463,34 @@ mod tests {
     fn make_tokenizer() -> KillerTokenizer {
         // Minimal synthetic vocab for testing
         let vocab = vec![
-            "<unk>".to_string(),          // 0
-            "<s>".to_string(),            // 1 = BOS
-            "</s>".to_string(),           // 2 = EOS
-            "\u{2581}".to_string(),       // 3 = ▁ (space prefix)
-            "\u{2581}hello".to_string(),  // 4
-            "\u{2581}world".to_string(),  // 5
-            "hello".to_string(),          // 6
-            "world".to_string(),          // 7
+            "<unk>".to_string(),         // 0
+            "<s>".to_string(),           // 1 = BOS
+            "</s>".to_string(),          // 2 = EOS
+            "\u{2581}".to_string(),      // 3 = ▁ (space prefix)
+            "\u{2581}hello".to_string(), // 4
+            "\u{2581}world".to_string(), // 5
+            "hello".to_string(),         // 6
+            "world".to_string(),         // 7
         ];
         let vocab_size = vocab.len();
         let mut token_to_id = HashMap::new();
-        for (i, v) in vocab.iter().enumerate() { token_to_id.insert(v.clone(), i as u32); }
+        for (i, v) in vocab.iter().enumerate() {
+            token_to_id.insert(v.clone(), i as u32);
+        }
         KillerTokenizer {
             token_scores: vec![0.0; vocab_size],
-            token_types:  vec![1u32; vocab_size],
+            token_types: vec![1u32; vocab_size],
             vocab_size,
-            bos_id: 1, eos_id: 2, pad_id: 0, unk_id: 0,
-            vocab, token_to_id, merge_ranks: HashMap::new(),
-            is_spm: true, pre: PreTokenizer::Gpt2, pre_warning: None,
+            bos_id: 1,
+            eos_id: 2,
+            pad_id: 0,
+            unk_id: 0,
+            vocab,
+            token_to_id,
+            merge_ranks: HashMap::new(),
+            is_spm: true,
+            pre: PreTokenizer::Gpt2,
+            pre_warning: None,
         }
     }
 
@@ -447,20 +503,41 @@ mod tests {
     }
 
     fn make_bpe_tokenizer() -> KillerTokenizer {
-        let vocab: Vec<String> = ["<unk>", "<s>", "</s>", "<|im_start|>", "<", "a", "b", "\u{c3}", "\u{a9}"]
-            .iter().map(|s| s.to_string()).collect();
+        let vocab: Vec<String> = [
+            "<unk>",
+            "<s>",
+            "</s>",
+            "<|im_start|>",
+            "<",
+            "a",
+            "b",
+            "\u{c3}",
+            "\u{a9}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let vocab_size = vocab.len();
         let mut token_to_id = HashMap::new();
-        for (i, v) in vocab.iter().enumerate() { token_to_id.insert(v.clone(), i as u32); }
+        for (i, v) in vocab.iter().enumerate() {
+            token_to_id.insert(v.clone(), i as u32);
+        }
         let mut token_types = vec![1u32; vocab_size];
         token_types[3] = 3;
         KillerTokenizer {
             token_scores: vec![0.0; vocab_size],
             token_types,
             vocab_size,
-            bos_id: 1, eos_id: 2, pad_id: 0, unk_id: 0,
-            vocab, token_to_id, merge_ranks: HashMap::new(),
-            is_spm: false, pre: PreTokenizer::Gpt2, pre_warning: None,
+            bos_id: 1,
+            eos_id: 2,
+            pad_id: 0,
+            unk_id: 0,
+            vocab,
+            token_to_id,
+            merge_ranks: HashMap::new(),
+            is_spm: false,
+            pre: PreTokenizer::Gpt2,
+            pre_warning: None,
         }
     }
 
@@ -502,10 +579,14 @@ mod tests {
     // only if "a b" were absent; "abcab" -> [abc, ab].)
     fn make_ranked_tokenizer() -> KillerTokenizer {
         let vocab: Vec<String> = ["<unk>", "<s>", "</s>", "a", "b", "c", "ab", "bc", "abc"]
-            .iter().map(|s| s.to_string()).collect();
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let vocab_size = vocab.len();
         let mut token_to_id = HashMap::new();
-        for (i, v) in vocab.iter().enumerate() { token_to_id.insert(v.clone(), i as u32); }
+        for (i, v) in vocab.iter().enumerate() {
+            token_to_id.insert(v.clone(), i as u32);
+        }
         let mut merge_ranks = HashMap::new();
         merge_ranks.insert(("a".to_string(), "b".to_string()), 0);
         merge_ranks.insert(("ab".to_string(), "c".to_string()), 1);
@@ -513,8 +594,17 @@ mod tests {
         KillerTokenizer {
             token_scores: vec![0.0; vocab_size],
             token_types: vec![1u32; vocab_size],
-            vocab_size, bos_id: 1, eos_id: 2, pad_id: 0, unk_id: 0,
-            vocab, token_to_id, merge_ranks, is_spm: false, pre: PreTokenizer::Gpt2, pre_warning: None,
+            vocab_size,
+            bos_id: 1,
+            eos_id: 2,
+            pad_id: 0,
+            unk_id: 0,
+            vocab,
+            token_to_id,
+            merge_ranks,
+            is_spm: false,
+            pre: PreTokenizer::Gpt2,
+            pre_warning: None,
         }
     }
 
@@ -550,18 +640,31 @@ mod tests {
     #[test]
     fn bpe_merges_do_not_cross_pre_token_boundaries() {
         let vocab: Vec<String> = ["<unk>", "<s>", "</s>", "a", "b", "\u{120}", "a\u{120}", "\u{120}b"]
-            .iter().map(|s| s.to_string()).collect();
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let vocab_size = vocab.len();
         let mut token_to_id = HashMap::new();
-        for (i, v) in vocab.iter().enumerate() { token_to_id.insert(v.clone(), i as u32); }
+        for (i, v) in vocab.iter().enumerate() {
+            token_to_id.insert(v.clone(), i as u32);
+        }
         let mut merge_ranks = HashMap::new();
         merge_ranks.insert(("a".to_string(), "\u{120}".to_string()), 0);
         merge_ranks.insert(("\u{120}".to_string(), "b".to_string()), 1);
         let tok = KillerTokenizer {
             token_scores: vec![0.0; vocab_size],
             token_types: vec![1u32; vocab_size],
-            vocab_size, bos_id: 1, eos_id: 2, pad_id: 0, unk_id: 0,
-            vocab, token_to_id, merge_ranks, is_spm: false, pre: PreTokenizer::Gpt2, pre_warning: None,
+            vocab_size,
+            bos_id: 1,
+            eos_id: 2,
+            pad_id: 0,
+            unk_id: 0,
+            vocab,
+            token_to_id,
+            merge_ranks,
+            is_spm: false,
+            pre: PreTokenizer::Gpt2,
+            pre_warning: None,
         };
         // a=3, Ġb=7 (without pre-tokenization the result is [aĠ=6, b=4])
         assert_eq!(tok.encode("a b", false), vec![3, 7]);
@@ -570,18 +673,33 @@ mod tests {
     // Minimal GGUF (no tensors) with a byte-level BPE vocab ["1","2","12","x"], merge "1 2",
     // and an optional `tokenizer.ggml.pre`.
     fn bpe_gguf(path: &std::path::Path, pre: Option<&str>) {
-        fn gstr(b: &mut Vec<u8>, s: &str) { b.extend((s.len() as u64).to_le_bytes()); b.extend(s.as_bytes()); }
-        fn kv_str(b: &mut Vec<u8>, k: &str, v: &str) { gstr(b, k); b.extend(8u32.to_le_bytes()); gstr(b, v); }
+        fn gstr(b: &mut Vec<u8>, s: &str) {
+            b.extend((s.len() as u64).to_le_bytes());
+            b.extend(s.as_bytes());
+        }
+        fn kv_str(b: &mut Vec<u8>, k: &str, v: &str) {
+            gstr(b, k);
+            b.extend(8u32.to_le_bytes());
+            gstr(b, v);
+        }
         fn kv_strs(b: &mut Vec<u8>, k: &str, v: &[&str]) {
-            gstr(b, k); b.extend(9u32.to_le_bytes()); b.extend(8u32.to_le_bytes());
+            gstr(b, k);
+            b.extend(9u32.to_le_bytes());
+            b.extend(8u32.to_le_bytes());
             b.extend((v.len() as u64).to_le_bytes());
-            for s in v { gstr(b, s); }
+            for s in v {
+                gstr(b, s);
+            }
         }
         let mut b = Vec::new();
-        b.extend(0x46554747u32.to_le_bytes()); b.extend(3u32.to_le_bytes());
-        b.extend(0u64.to_le_bytes()); b.extend((3 + pre.is_some() as u64).to_le_bytes());
+        b.extend(0x46554747u32.to_le_bytes());
+        b.extend(3u32.to_le_bytes());
+        b.extend(0u64.to_le_bytes());
+        b.extend((3 + pre.is_some() as u64).to_le_bytes());
         kv_str(&mut b, "tokenizer.ggml.model", "gpt2");
-        if let Some(p) = pre { kv_str(&mut b, "tokenizer.ggml.pre", p); }
+        if let Some(p) = pre {
+            kv_str(&mut b, "tokenizer.ggml.pre", p);
+        }
         kv_strs(&mut b, "tokenizer.ggml.tokens", &["1", "2", "12", "x"]);
         kv_strs(&mut b, "tokenizer.ggml.merges", &["1 2"]);
         std::fs::write(path, b).unwrap();
@@ -609,7 +727,11 @@ mod tests {
         assert_eq!(l3.encode("x12", false), vec![3, 2]);
         // Unsupported or missing names are reported, not silently accepted.
         let odd = load("odd.gguf", Some("some-new-pre"));
-        assert!(odd.pre_warning.as_deref().unwrap_or("").contains("unsupported pre-tokenizer 'some-new-pre'"));
+        assert!(odd
+            .pre_warning
+            .as_deref()
+            .unwrap_or("")
+            .contains("unsupported pre-tokenizer 'some-new-pre'"));
         let none = load("none.gguf", None);
         assert!(none.pre_warning.as_deref().unwrap_or("").contains("missing"));
         let _ = std::fs::remove_dir_all(&dir);

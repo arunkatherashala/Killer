@@ -1,3 +1,5 @@
+use crate::error_handling::Result;
+use std::collections::VecDeque;
 /// Killer Async/Await System
 /// Non-blocking I/O support, futures, and async functions
 ///
@@ -6,10 +8,7 @@
 /// - Concurrent execution primitives
 /// - Result handling for async operations
 /// - Channels for inter-task communication
-
 use std::sync::{Arc, Mutex};
-use std::collections::VecDeque;
-use crate::error_handling::Result;
 
 /// Async computation result
 pub enum AsyncValue<T> {
@@ -93,12 +92,7 @@ impl<T: Clone> TaskHandle<T> {
     /// Block and wait for result
     pub fn wait(&self) -> Result<T> {
         self.try_get().ok_or_else(|| {
-            crate::error_handling::KillerError::runtime_error(
-                "task not yet complete",
-                "stdlib::async",
-                0,
-                0,
-            )
+            crate::error_handling::KillerError::runtime_error("task not yet complete", "stdlib::async", 0, 0)
         })
     }
 }
@@ -110,16 +104,12 @@ pub fn timeout_ms(ms: u64) -> Result<()> {
 }
 
 /// Join multiple async operations
-pub fn join_all<T: Send + 'static>(
-    _tasks: Vec<TaskHandle<T>>,
-) -> Result<Vec<T>> {
+pub fn join_all<T: Send + 'static>(_tasks: Vec<TaskHandle<T>>) -> Result<Vec<T>> {
     Ok(Vec::new())
 }
 
 /// Select first of multiple async operations
-pub fn select<T: Send + 'static>(
-    _tasks: Vec<TaskHandle<T>>,
-) -> Result<T> {
+pub fn select<T: Send + 'static>(_tasks: Vec<TaskHandle<T>>) -> Result<T> {
     Err(crate::error_handling::KillerError::runtime_error(
         "no tasks ready",
         "stdlib::async",
@@ -182,18 +172,12 @@ pub mod utils {
     }
 
     /// Map result
-    pub fn map_result<T, U, F>(
-        input: Result<T>,
-        f: impl Fn(T) -> U,
-    ) -> Result<U> {
+    pub fn map_result<T, U, F>(input: Result<T>, f: impl Fn(T) -> U) -> Result<U> {
         Ok(f(input?))
     }
 
     /// Retry operation
-    pub fn retry<F, T>(
-        mut f: F,
-        max_attempts: usize,
-    ) -> Result<T>
+    pub fn retry<F, T>(mut f: F, max_attempts: usize) -> Result<T>
     where
         F: FnMut() -> Result<T>,
     {

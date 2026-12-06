@@ -1,5 +1,5 @@
 /// SuperAgent Layer - Extensible Framework for Advanced Agents
-/// 
+///
 /// This layer provides a foundation for your bigger plans:
 /// - Custom agent types (Research, Code, Planning, etc.)
 /// - Agent collaboration and swarms
@@ -13,7 +13,6 @@
 /// 3. Workflow Integration
 /// 4. Knowledge Layer
 /// 5. Collaboration Framework
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -89,11 +88,7 @@ impl ToolRegistry {
     }
 
     /// Call a tool
-    pub fn call_tool(
-        &self,
-        name: &str,
-        params: HashMap<String, String>,
-    ) -> Result<String, String> {
+    pub fn call_tool(&self, name: &str, params: HashMap<String, String>) -> Result<String, String> {
         let tools = self.tools.lock().map_err(|e| e.to_string())?;
 
         match tools.get(name) {
@@ -139,11 +134,7 @@ impl PluginManager {
     }
 
     /// Execute plugin workflow
-    pub fn execute_plugin_workflow(
-        &self,
-        plugin_name: &str,
-        workflow: &str,
-    ) -> Result<String, String> {
+    pub fn execute_plugin_workflow(&self, plugin_name: &str, workflow: &str) -> Result<String, String> {
         let plugins = self.plugins.lock().map_err(|e| e.to_string())?;
 
         for plugin in plugins.iter() {
@@ -214,12 +205,7 @@ impl Workflow {
         }
 
         for step in steps.iter() {
-            if step
-                .dependencies
-                .iter()
-                .all(|d| processed.contains(d))
-                && !processed.contains(&step.step_id)
-            {
+            if step.dependencies.iter().all(|d| processed.contains(d)) && !processed.contains(&step.step_id) {
                 order.push(step.step_id.clone());
                 processed.insert(step.step_id.clone());
             }
@@ -260,12 +246,7 @@ impl KnowledgeGraph {
     }
 
     /// Add entity
-    pub fn add_entity(
-        &self,
-        id: &str,
-        label: &str,
-        type_name: &str,
-    ) -> Result<(), String> {
+    pub fn add_entity(&self, id: &str, label: &str, type_name: &str) -> Result<(), String> {
         let mut entities = self.entities.lock().map_err(|e| e.to_string())?;
 
         entities.insert(
@@ -282,13 +263,7 @@ impl KnowledgeGraph {
     }
 
     /// Add relation
-    pub fn add_relation(
-        &self,
-        from_id: &str,
-        to_id: &str,
-        relation_type: &str,
-        weight: f32,
-    ) -> Result<(), String> {
+    pub fn add_relation(&self, from_id: &str, to_id: &str, relation_type: &str, weight: f32) -> Result<(), String> {
         let mut relations = self.relations.lock().map_err(|e| e.to_string())?;
 
         relations.push(Relation {
@@ -400,12 +375,7 @@ mod tests {
         let workflow = Workflow::new("test_workflow");
 
         workflow
-            .add_step(
-                "step1",
-                SuperAgentType::Researcher,
-                "Research the topic",
-                vec![],
-            )
+            .add_step("step1", SuperAgentType::Researcher, "Research the topic", vec![])
             .unwrap();
 
         workflow
@@ -427,8 +397,7 @@ mod tests {
 
         kg.add_entity("entity1", "Label1", "Type1").unwrap();
         kg.add_entity("entity2", "Label2", "Type2").unwrap();
-        kg.add_relation("entity1", "entity2", "references", 0.8)
-            .unwrap();
+        kg.add_relation("entity1", "entity2", "references", 0.8).unwrap();
 
         assert_eq!(kg.entity_count().unwrap(), 2);
         assert_eq!(kg.relation_count().unwrap(), 1);

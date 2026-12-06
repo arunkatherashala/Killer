@@ -31,7 +31,15 @@ pub fn preprocess_mapped(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool
         // (output line holding the string, lines it swallowed); lines after it shift by that much
         let events: Vec<(usize, usize)> = skips
             .iter()
-            .map(|&(off, k)| (lexed.as_bytes()[..off.min(lexed.len())].iter().filter(|&&b| b == b'\n').count(), k))
+            .map(|&(off, k)| {
+                (
+                    lexed.as_bytes()[..off.min(lexed.len())]
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count(),
+                    k,
+                )
+            })
             .collect();
         let mut shift = 0usize;
         let mut next_event = 0usize;
@@ -184,7 +192,11 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
                 }
             } else {
                 out.push('"');
-                let body: String = if ascii { source[i + 1..j].to_string() } else { chars[i + 1..j].iter().collect() };
+                let body: String = if ascii {
+                    source[i + 1..j].to_string()
+                } else {
+                    chars[i + 1..j].iter().collect()
+                };
                 out.push_str(&single_to_double(&body));
                 out.push('"');
                 i = if closed { j + 1 } else { j };
@@ -204,7 +216,11 @@ fn lex_pass(source: &str, is_polyglot_header: &dyn Fn(&str) -> bool, skips: &mut
             if word.chars().next().map_or(false, |d| d.is_ascii_digit()) {
                 // number: 0xFF 0b101 0o17 1_000 1_000.5
                 let mut text = word.clone();
-                if j + 1 < n && chars[j] == '.' && chars[j + 1].is_ascii_digit() && !text.contains(|ch: char| ch.is_ascii_alphabetic()) {
+                if j + 1 < n
+                    && chars[j] == '.'
+                    && chars[j + 1].is_ascii_digit()
+                    && !text.contains(|ch: char| ch.is_ascii_alphabetic())
+                {
                     text.push('.');
                     j += 1;
                     while j < n && (chars[j].is_ascii_digit() || chars[j] == '_') {
@@ -386,7 +402,16 @@ fn target_len(s: &str) -> Option<usize> {
             i = skip_ident(i + 1);
         } else if at(i) == Some('[') {
             let m = masked.get_or_insert_with(|| {
-                crate::linemask::mask(s, crate::linemask::Opts { fill: '\u{1}', keep_quotes: true, blank_comments: false, per_byte: true }).into_bytes()
+                crate::linemask::mask(
+                    s,
+                    crate::linemask::Opts {
+                        fill: '\u{1}',
+                        keep_quotes: true,
+                        blank_comments: false,
+                        per_byte: true,
+                    },
+                )
+                .into_bytes()
             });
             let mut depth = 0;
             while i < m.len() {
@@ -508,7 +533,11 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
         None => (trimmed, ""),
     };
     let masked_code = &masked[..code.len()];
-    let comment_part = if comment.is_empty() { String::new() } else { format!("  {}", comment) };
+    let comment_part = if comment.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", comment)
+    };
     let code = code.trim_end_matches(';').trim_end();
     let masked_code = &masked_code[..code.len().min(masked_code.len())];
 
@@ -534,8 +563,11 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
                 }
             }
             parts.push(body_o[start..].to_string());
-            let rewritten: Vec<String> =
-                parts.iter().filter(|p| !p.trim().is_empty()).map(|p| rewrite_line(p.trim(), counter)).collect();
+            let rewritten: Vec<String> = parts
+                .iter()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| rewrite_line(p.trim(), counter))
+                .collect();
             out.push_str(&code[last..open + 1]);
             out.push_str(&format!(" {} ", rewritten.join("; ")));
             last = close;
@@ -559,7 +591,10 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
             let rhs = rest_orig[n..].trim();
             if !rhs.is_empty() {
                 let (pre, target) = hoist_index_calls(&code[..tl], &masked_code[..tl], counter);
-                return format!("{}{}{} = {} {} ({}){}", indent, pre, target, target, op, rhs, comment_part);
+                return format!(
+                    "{}{}{} = {} {} ({}){}",
+                    indent, pre, target, target, op, rhs, comment_part
+                );
             }
         }
     }
@@ -570,7 +605,11 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
         let unbracket = |s: &'_ str| -> usize {
             let s = s.trim();
             let wrapped = (s.starts_with('[') && s.ends_with(']')) || (s.starts_with('(') && s.ends_with(')'));
-            if wrapped && s.len() > 2 { 1 } else { 0 }
+            if wrapped && s.len() > 2 {
+                1
+            } else {
+                0
+            }
         };
         let cut = unbracket(&masked_code[..eq]);
         let lhs_m = masked_code[..eq].trim();
@@ -582,7 +621,9 @@ fn rewrite_line(line: &str, counter: &mut usize) -> String {
         if lhs_m.contains(',')
             && lhs_m.split(',').all(|p| {
                 let p = p.trim();
-                !p.is_empty() && p.chars().next().map_or(false, |c| c.is_alphabetic() || c == '_') && p.chars().all(is_ident)
+                !p.is_empty()
+                    && p.chars().next().map_or(false, |c| c.is_alphabetic() || c == '_')
+                    && p.chars().all(is_ident)
             })
             && !rhs_m.starts_with('=')
         {
@@ -638,7 +679,10 @@ fn compound_assign_op(rest: &str) -> Option<&'static str> {
 fn one_line_blocks(code: &str, masked: &str) -> Option<Vec<(usize, usize)>> {
     let head = code.trim_start_matches('}').trim_start();
     let word: String = head.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    if !matches!(word.as_str(), "if" | "while" | "for" | "else" | "elif" | "catch" | "try" | "finally" | "do") {
+    if !matches!(
+        word.as_str(),
+        "if" | "while" | "for" | "else" | "elif" | "catch" | "try" | "finally" | "do"
+    ) {
         return None;
     }
     if !code.ends_with('}') {
@@ -824,7 +868,11 @@ mod tests {
         // comparisons are not compound assignments
         assert_eq!(p("x >= 1"), "x >= 1");
         assert_eq!(p("x <= 1"), "x <= 1");
-        assert!(starts_with_compound_assign("<<= 1") && !starts_with_compound_assign("<= 1") && !starts_with_compound_assign("== 1"));
+        assert!(
+            starts_with_compound_assign("<<= 1")
+                && !starts_with_compound_assign("<= 1")
+                && !starts_with_compound_assign("== 1")
+        );
     }
 
     #[test]
@@ -835,7 +883,10 @@ mod tests {
         assert_eq!(p("[a, b] = pair()"), "__mu0 = pair(); a = __mu0[0]; b = __mu0[1]");
         assert_eq!(p("(a, b) = b, a"), "__mt0_0 = b; __mt0_1 = a; a = __mt0_0; b = __mt0_1");
         assert_eq!(p("a, b = f(1, 2)"), "__mu0 = f(1, 2); a = __mu0[0]; b = __mu0[1]");
-        assert_eq!(p("a, b = [1, 2], \"x, y\""), "__mt0_0 = [1, 2]; __mt0_1 = \"x, y\"; a = __mt0_0; b = __mt0_1");
+        assert_eq!(
+            p("a, b = [1, 2], \"x, y\""),
+            "__mt0_0 = [1, 2]; __mt0_1 = \"x, y\"; a = __mt0_0; b = __mt0_1"
+        );
         // function headers and ordinary lines are untouched
         assert_eq!(p("fn f(a, b = 5) {"), "fn f(a, b = 5) {");
         assert_eq!(p("x = [1, 2]"), "x = [1, 2]");
@@ -866,8 +917,14 @@ mod unicode_tests {
     #[test]
     fn non_ascii_text_in_strings_does_not_break_offsets() {
         assert_eq!(p("x += \"→ café —\""), "x = x + (\"→ café —\")");
-        assert_eq!(p("a, b = \"é,ü\", 'ß'"), "__mt0_0 = \"é,ü\"; __mt0_1 = \"ß\"; a = __mt0_0; b = __mt0_1");
-        assert_eq!(p("println(\"⚠ warning — it's\")  # ünïcode comment"), "println(\"⚠ warning — it's\")  # ünïcode comment");
+        assert_eq!(
+            p("a, b = \"é,ü\", 'ß'"),
+            "__mt0_0 = \"é,ü\"; __mt0_1 = \"ß\"; a = __mt0_0; b = __mt0_1"
+        );
+        assert_eq!(
+            p("println(\"⚠ warning — it's\")  # ünïcode comment"),
+            "println(\"⚠ warning — it's\")  # ünïcode comment"
+        );
         assert_eq!(p("s = '→'\ns += \"é\""), "s = \"→\"\ns = s + (\"é\")");
     }
 
@@ -881,7 +938,17 @@ mod unicode_tests {
     /// The character-vector form of `target_len` used before (kept as the reference).
     fn target_len_reference(s: &str) -> Option<usize> {
         let b: Vec<char> = s.chars().collect();
-        let m: Vec<char> = crate::linemask::mask(s, crate::linemask::Opts { fill: '\u{1}', keep_quotes: true, blank_comments: false, per_byte: false }).chars().collect();
+        let m: Vec<char> = crate::linemask::mask(
+            s,
+            crate::linemask::Opts {
+                fill: '\u{1}',
+                keep_quotes: true,
+                blank_comments: false,
+                per_byte: false,
+            },
+        )
+        .chars()
+        .collect();
         let mut i = 0;
         if i >= b.len() || !(b[i].is_alphabetic() || b[i] == '_') {
             return None;
@@ -921,7 +988,9 @@ mod unicode_tests {
 
     #[test]
     fn target_len_matches_the_reference_on_random_text() {
-        let alphabet = ['a', 'é', '_', '1', '.', '[', ']', '"', '\'', '\\', ' ', '+', '=', '→', '#'];
+        let alphabet = [
+            'a', 'é', '_', '1', '.', '[', ']', '"', '\'', '\\', ' ', '+', '=', '→', '#',
+        ];
         let mut seed: u64 = 0x1234_5678_9abc_def1;
         let mut next = move || {
             seed ^= seed << 13;
@@ -931,10 +1000,21 @@ mod unicode_tests {
         };
         for _ in 0..20000 {
             let len = (next() % 16) as usize;
-            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
             assert_eq!(target_len(&text), target_len_reference(&text), "{text:?}");
         }
-        for text in ["x", "a.b.c += 1", "d[\"a]b\"] = 2", "é[0][1]++", "this.x[i] = 3", "a[", "a.1", "_ = 1"] {
+        for text in [
+            "x",
+            "a.b.c += 1",
+            "d[\"a]b\"] = 2",
+            "é[0][1]++",
+            "this.x[i] = 3",
+            "a[",
+            "a.1",
+            "_ = 1",
+        ] {
             assert_eq!(target_len(text), target_len_reference(text), "{text:?}");
         }
     }

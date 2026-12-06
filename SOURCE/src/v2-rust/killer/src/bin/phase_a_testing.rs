@@ -25,7 +25,7 @@ fn main() {
 
 fn test_database_workloads() {
     println!("🗄️  DATABASE WORKLOAD TESTING:\n");
-    
+
     let configs = vec![
         ("OLTP", "100M transactions", 100_000_000),
         ("OLAP", "1B aggregations", 1_000_000_000),
@@ -35,16 +35,16 @@ fn test_database_workloads() {
 
     for (name, desc, ops) in configs {
         let start = Instant::now();
-        
+
         let mut results = Vec::new();
         for i in 0..(ops as i32) {
             results.push(i.wrapping_mul(31).wrapping_add(7));
         }
         let _check: u64 = results.iter().take(100).map(|&x| x as u64).sum();
-        
+
         let duration = start.elapsed();
         let throughput = ops as f64 / duration.as_secs_f64() / 1_000_000.0;
-        
+
         println!("  ✅ {} ({}): {:.2}M ops/sec", name, desc, throughput);
     }
     println!();
@@ -52,7 +52,7 @@ fn test_database_workloads() {
 
 fn test_financial_workloads() {
     println!("💰 FINANCIAL WORKLOAD TESTING:\n");
-    
+
     let configs = vec![
         ("Option Pricing", "Black-Scholes 100M", 100_000_000),
         ("Risk VaR", "Value at Risk 50M", 50_000_000),
@@ -62,17 +62,17 @@ fn test_financial_workloads() {
 
     for (name, desc, ops) in configs {
         let start = Instant::now();
-        
+
         let mut sum = 0.0f64;
         for i in 0..ops {
             let val = (i as f64).sin();
             sum = sum * val + 0.001;
         }
         let _ = sum;
-        
+
         let duration = start.elapsed();
         let throughput = ops as f64 / duration.as_secs_f64() / 1_000_000.0;
-        
+
         println!("  ✅ {} ({}): {:.2}M ops/sec", name, desc, throughput);
     }
     println!();
@@ -80,7 +80,7 @@ fn test_financial_workloads() {
 
 fn test_ml_workloads() {
     println!("🤖 MACHINE LEARNING WORKLOAD TESTING:\n");
-    
+
     let configs = vec![
         ("Matrix Mult", "1000x1000 @ 100 iters", 100_000_000),
         ("Conv2D", "Convolution 256x256 @ 50x", 50_000_000),
@@ -90,7 +90,7 @@ fn test_ml_workloads() {
 
     for (name, desc, ops) in configs {
         let start = Instant::now();
-        
+
         let mut results = vec![0.0f64; 1000];
         for _ in 0..(ops / 1000) {
             for j in 0..1000 {
@@ -98,10 +98,10 @@ fn test_ml_workloads() {
             }
         }
         let _ = results.iter().sum::<f64>();
-        
+
         let duration = start.elapsed();
         let throughput = ops as f64 / duration.as_secs_f64() / 1_000_000.0;
-        
+
         println!("  ✅ {} ({}): {:.2}M ops/sec", name, desc, throughput);
     }
     println!();
@@ -109,7 +109,7 @@ fn test_ml_workloads() {
 
 fn test_scientific_workloads() {
     println!("🔬 SCIENTIFIC COMPUTING WORKLOAD TESTING:\n");
-    
+
     let configs = vec![
         ("N-Body", "Particle physics 100M", 100_000_000),
         ("Fluid Sim", "CFD 500M ops", 500_000_000),
@@ -119,7 +119,7 @@ fn test_scientific_workloads() {
 
     for (name, desc, ops) in configs {
         let start = Instant::now();
-        
+
         let mut state = 0.0f64;
         for i in 0..ops {
             let x = (i as f64 * 0.0001).sin();
@@ -127,10 +127,10 @@ fn test_scientific_workloads() {
             state = state * x + y;
         }
         let _ = state;
-        
+
         let duration = start.elapsed();
         let throughput = ops as f64 / duration.as_secs_f64() / 1_000_000.0;
-        
+
         println!("  ✅ {} ({}): {:.2}M ops/sec", name, desc, throughput);
     }
     println!();

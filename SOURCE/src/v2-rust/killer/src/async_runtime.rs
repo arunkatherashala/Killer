@@ -1,9 +1,9 @@
 // Phase 9: Async/Await Runtime - Futures, promises, async tasks, concurrency
 // Features: Futures, promises, async/await patterns, task scheduling, timeout handling
 
-use std::collections::VecDeque;
-use std::time::{SystemTime, UNIX_EPOCH, Duration};
 use crate::value::Value;
+use std::collections::VecDeque;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Future state
 #[derive(Clone, Debug, PartialEq)]
@@ -25,10 +25,13 @@ pub struct Future {
 impl Future {
     /// Create new pending future
     pub fn new() -> Self {
-        let id = format!("future_{}", SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos());
+        let id = format!(
+            "future_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
 
         Future {
             state: FutureState::Pending,
@@ -44,20 +47,24 @@ impl Future {
     /// Resolve with value
     pub fn resolve(mut self, value: Value) -> Self {
         self.state = FutureState::Resolved(value);
-        self.resolved_at = Some(SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs());
+        self.resolved_at = Some(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        );
         self
     }
 
     /// Reject with error
     pub fn reject(mut self, error: String) -> Self {
         self.state = FutureState::Rejected(error);
-        self.resolved_at = Some(SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs());
+        self.resolved_at = Some(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        );
         self
     }
 
@@ -169,10 +176,13 @@ pub struct AsyncTask {
 
 impl AsyncTask {
     pub fn new(name: String) -> Self {
-        let id = format!("task_{}", SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos());
+        let id = format!(
+            "task_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
 
         AsyncTask {
             id,
@@ -251,7 +261,10 @@ impl TaskScheduler {
 
     /// Get task by ID
     pub fn get_task(&self, id: &str) -> Option<AsyncTask> {
-        self.tasks.iter().find(|t| t.id == id).cloned()
+        self.tasks
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
             .or_else(|| self.completed_tasks.iter().find(|t| t.id == id).cloned())
             .or_else(|| self.failed_tasks.iter().find(|t| t.id == id).cloned())
     }
@@ -417,13 +430,16 @@ impl AsyncRuntime {
         let all_resolved = futures.iter().all(|f| f.is_resolved());
         if all_resolved {
             combined = combined.resolve(Value::Array(
-                futures.iter().map(|f| {
-                    if let FutureState::Resolved(v) = &f.state {
-                        v.clone()
-                    } else {
-                        Value::Null
-                    }
-                }).collect()
+                futures
+                    .iter()
+                    .map(|f| {
+                        if let FutureState::Resolved(v) = &f.state {
+                            v.clone()
+                        } else {
+                            Value::Null
+                        }
+                    })
+                    .collect(),
             ));
         }
         combined
@@ -452,15 +468,13 @@ mod tests {
 
     #[test]
     fn test_future_resolve() {
-        let future = Future::new()
-            .resolve(Value::Number(42.0));
+        let future = Future::new().resolve(Value::Number(42.0));
         assert!(matches!(future.state, FutureState::Resolved(_)));
     }
 
     #[test]
     fn test_future_reject() {
-        let future = Future::new()
-            .reject("error".to_string());
+        let future = Future::new().reject("error".to_string());
         assert!(matches!(future.state, FutureState::Rejected(_)));
     }
 
@@ -468,7 +482,7 @@ mod tests {
     fn test_future_is_resolved() {
         let pending = Future::new();
         assert!(!pending.is_resolved());
-        
+
         let resolved = Future::new().resolve(Value::Number(1.0));
         assert!(resolved.is_resolved());
     }
@@ -481,22 +495,19 @@ mod tests {
 
     #[test]
     fn test_promise_then() {
-        let promise = Promise::new()
-            .then("handler".to_string());
+        let promise = Promise::new().then("handler".to_string());
         assert_eq!(promise.on_resolve.len(), 1);
     }
 
     #[test]
     fn test_promise_catch() {
-        let promise = Promise::new()
-            .catch("error_handler".to_string());
+        let promise = Promise::new().catch("error_handler".to_string());
         assert_eq!(promise.on_reject.len(), 1);
     }
 
     #[test]
     fn test_promise_finally() {
-        let promise = Promise::new()
-            .finally("cleanup".to_string());
+        let promise = Promise::new().finally("cleanup".to_string());
         assert_eq!(promise.on_resolve.len(), 1);
         assert_eq!(promise.on_reject.len(), 1);
     }
@@ -509,8 +520,7 @@ mod tests {
 
     #[test]
     fn test_async_task_priority() {
-        let task = AsyncTask::new("test".to_string())
-            .with_priority(10);
+        let task = AsyncTask::new("test".to_string()).with_priority(10);
         assert_eq!(task.priority, 10);
     }
 
@@ -574,7 +584,7 @@ mod tests {
         pool.submit(AsyncTask::new("task1".to_string()));
         pool.submit(AsyncTask::new("task2".to_string()));
         pool.submit(AsyncTask::new("task3".to_string()));
-        
+
         assert_eq!(pool.running_tasks_count(), 2);
         assert_eq!(pool.pending_tasks(), 1);
     }
@@ -617,8 +627,8 @@ mod tests {
 // and receive a numeric handle they pass around before calling `await(handle)`.
 
 use std::collections::HashMap as _HashMap;
-use std::sync::{Mutex as _Mutex, OnceLock as _OnceLock};
 use std::sync::atomic::{AtomicI64 as _AtomicI64, Ordering as _Ordering};
+use std::sync::{Mutex as _Mutex, OnceLock as _OnceLock};
 
 pub enum AsyncResult {
     Pending,
@@ -660,9 +670,9 @@ pub fn fail_future(id: i64, error: String) {
 pub fn poll_future(id: i64) -> Option<Result<Value, String>> {
     let map = registry().lock().ok()?;
     match map.get(&id)? {
-        AsyncResult::Pending   => None,
-        AsyncResult::Ready(v)  => Some(Ok(v.clone())),
-        AsyncResult::Error(e)  => Some(Err(e.clone())),
+        AsyncResult::Pending => None,
+        AsyncResult::Ready(v) => Some(Ok(v.clone())),
+        AsyncResult::Error(e) => Some(Err(e.clone())),
     }
 }
 

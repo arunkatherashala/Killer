@@ -1,15 +1,14 @@
 /// AI Code Analyzer - Phase 2 Implementation
-/// 
+///
 /// Analyzes function bodies to detect optimization opportunities and generate
 /// AI hints for developers. Integrates with Phase 1 AI annotations.
-/// 
+///
 /// Architecture:
 /// 1. PatternRecognizer - detects loop inefficiencies, allocations, vectorization
 /// 2. HintGenerator - creates AIHint from detected patterns
 /// 3. CodeAnalyzer - orchestrates pattern recognition and hint generation
 /// 4. SuperAgentIntegration - calls LLM for complex analysis (Phase 3)
-
-use crate::ai_annotations::{AIHint, AIHintSet, AIAnnotation, AIAnnotationType};
+use crate::ai_annotations::{AIAnnotation, AIAnnotationType, AIHint, AIHintSet};
 use crate::ast::Stmt;
 use std::collections::HashMap;
 
@@ -17,30 +16,15 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, PartialEq)]
 pub enum CodePattern {
     /// Nested loop that could be vectorized
-    NestedLoop {
-        depth: usize,
-        operations: Vec<String>,
-    },
+    NestedLoop { depth: usize, operations: Vec<String> },
     /// Unoptimized memory allocation
-    AllocationHotspot {
-        frequency: usize,
-        estimated_waste: String,
-    },
+    AllocationHotspot { frequency: usize, estimated_waste: String },
     /// String concatenation in loop (inefficient)
-    StringConcatenationLoop {
-        iterations: usize,
-        allocations: usize,
-    },
+    StringConcatenationLoop { iterations: usize, allocations: usize },
     /// Sequential computation that could be parallelized
-    SequentialComputation {
-        steps: usize,
-        dependencies: usize,
-    },
+    SequentialComputation { steps: usize, dependencies: usize },
     /// Repeated computation that could be memoized
-    RepeatedComputation {
-        pattern: String,
-        frequency: usize,
-    },
+    RepeatedComputation { pattern: String, frequency: usize },
 }
 
 /// Pattern recognition engine - detects optimization opportunities
@@ -74,10 +58,20 @@ impl PatternRecognizer {
     /// Recursively analyze a statement
     fn analyze_statement(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::For { variable: _, iterable: _, is_for_of: _, body } => {
+            Stmt::For {
+                variable: _,
+                iterable: _,
+                is_for_of: _,
+                body,
+            } => {
                 self.detect_loop_pattern(body);
             }
-            Stmt::ForC { init: _, condition: _, update: _, body } => {
+            Stmt::ForC {
+                init: _,
+                condition: _,
+                update: _,
+                body,
+            } => {
                 self.detect_loop_pattern(body);
             }
             Stmt::While { condition: _, body } => {
@@ -86,7 +80,11 @@ impl PatternRecognizer {
             Stmt::DoWhile { body, condition: _ } => {
                 self.detect_loop_pattern(body);
             }
-            Stmt::If { condition: _, then_branch, else_branch } => {
+            Stmt::If {
+                condition: _,
+                then_branch,
+                else_branch,
+            } => {
                 for s in then_branch {
                     self.analyze_statement(s);
                 }
@@ -94,7 +92,12 @@ impl PatternRecognizer {
                     self.analyze_statement(s);
                 }
             }
-            Stmt::Function { name: _, params: _, body, ai_annotations: _ } => {
+            Stmt::Function {
+                name: _,
+                params: _,
+                body,
+                ai_annotations: _,
+            } => {
                 // Recursively analyze function bodies
                 for s in body {
                     self.analyze_statement(s);
@@ -149,18 +152,26 @@ impl PatternRecognizer {
         let mut max_depth = 0;
         for stmt in body {
             let depth = match stmt {
-                Stmt::For { variable: _, iterable: _, is_for_of: _, body: inner } => {
-                    1 + self.calculate_nesting_depth(inner)
-                }
-                Stmt::ForC { init: _, condition: _, update: _, body: inner } => {
-                    1 + self.calculate_nesting_depth(inner)
-                }
-                Stmt::While { condition: _, body: inner } => {
-                    1 + self.calculate_nesting_depth(inner)
-                }
-                Stmt::DoWhile { body: inner, condition: _ } => {
-                    1 + self.calculate_nesting_depth(inner)
-                }
+                Stmt::For {
+                    variable: _,
+                    iterable: _,
+                    is_for_of: _,
+                    body: inner,
+                } => 1 + self.calculate_nesting_depth(inner),
+                Stmt::ForC {
+                    init: _,
+                    condition: _,
+                    update: _,
+                    body: inner,
+                } => 1 + self.calculate_nesting_depth(inner),
+                Stmt::While {
+                    condition: _,
+                    body: inner,
+                } => 1 + self.calculate_nesting_depth(inner),
+                Stmt::DoWhile {
+                    body: inner,
+                    condition: _,
+                } => 1 + self.calculate_nesting_depth(inner),
                 _ => 0,
             };
             max_depth = max_depth.max(depth);
@@ -261,26 +272,21 @@ impl HintGenerator {
                     );
                     hint_set.add_hint(hint);
                 }
-                CodePattern::SequentialComputation {
-                    steps,
-                    dependencies,
-                } => {
+                CodePattern::SequentialComputation { steps, dependencies } => {
                     let parallelizable_ratio = (*steps as f64 - *dependencies as f64) / *steps as f64;
                     let confidence = (parallelizable_ratio * 0.90).max(0.50);
-                    let hint = AIHint::new(
-                        "parallelization".to_string(),
-                        format!(
+                    let hint =
+                        AIHint::new(
+                            "parallelization".to_string(),
+                            format!(
                             "Sequential computation with {} steps and {} dependencies. {} steps could be parallelized.",
                             steps, dependencies, steps - dependencies
                         ),
-                        confidence,
-                    );
+                            confidence,
+                        );
                     hint_set.add_hint(hint);
                 }
-                CodePattern::RepeatedComputation {
-                    pattern,
-                    frequency,
-                } => {
+                CodePattern::RepeatedComputation { pattern, frequency } => {
                     let confidence = 0.78 + (*frequency as f64).log10() * 0.10;
                     let hint = AIHint::new(
                         "memoization".to_string(),
@@ -425,10 +431,7 @@ mod tests {
     fn test_hint_generator_creation() {
         let generator = HintGenerator::new();
         assert!(generator.confidence_threshold("nested_loop_vectorization").is_some());
-        assert_eq!(
-            generator.confidence_threshold("nested_loop_vectorization"),
-            Some(0.85)
-        );
+        assert_eq!(generator.confidence_threshold("nested_loop_vectorization"), Some(0.85));
     }
 
     #[test]

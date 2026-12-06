@@ -62,13 +62,23 @@ fn main() -> io::Result<()> {
             Incoming::Msg(raw) => raw,
             Incoming::TooLarge(n, drain) => {
                 // answer first (the client may still be sending), then stream the body away to stay in sync
-                write_error(&mut stdout, None, -32600, &format!("request too large ({n} bytes; limit {MAX_BODY})"))?;
+                write_error(
+                    &mut stdout,
+                    None,
+                    -32600,
+                    &format!("request too large ({n} bytes; limit {MAX_BODY})"),
+                )?;
                 io::copy(&mut stdin.by_ref().take(drain), &mut io::sink())?;
                 continue;
             }
             Incoming::BadHeader(e) => {
                 // the body that follows cannot be framed, so reading on would take it for a request: report and close
-                write_error(&mut stdout, None, -32700, &format!("bad header: {e}; closing the connection"))?;
+                write_error(
+                    &mut stdout,
+                    None,
+                    -32700,
+                    &format!("bad header: {e}; closing the connection"),
+                )?;
                 break;
             }
         };
@@ -83,7 +93,12 @@ fn main() -> io::Result<()> {
         if let Some(tok) = &token {
             if !authorized(&v, tok) {
                 if matches!(v.get("id"), Some(id) if !id.is_null()) {
-                    write_error(&mut stdout, v.get("id"), -32001, "unauthorized: missing or invalid token (KILLER_MCP_TOKEN)")?;
+                    write_error(
+                        &mut stdout,
+                        v.get("id"),
+                        -32001,
+                        "unauthorized: missing or invalid token (KILLER_MCP_TOKEN)",
+                    )?;
                 }
                 continue;
             }
@@ -144,12 +159,7 @@ fn main() -> io::Result<()> {
             }
             Some(m) => {
                 if has_id {
-                    write_error(
-                        &mut stdout,
-                        v.get("id"),
-                        -32601,
-                        &format!("Method not found: {m}"),
-                    )?;
+                    write_error(&mut stdout, v.get("id"), -32601, &format!("Method not found: {m}"))?;
                 }
             }
             None => {
@@ -277,7 +287,10 @@ fn read_mcp_message<R: BufRead>(r: &mut R) -> io::Result<Incoming> {
 /// `Name: value` when `t` is an HTTP/LSP-style header line (the name is a token: JSON text never is one).
 fn header_line(t: &str) -> Option<(&str, &str)> {
     let (name, value) = t.split_once(':')?;
-    let token = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let token = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     token.then(|| (name, value.trim()))
 }
 
@@ -462,7 +475,9 @@ const MAX_RUN_TIMEOUT_S: f64 = 3600.0;
 fn run_budget_secs(raw: Option<&str>) -> f64 {
     raw.and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|s| s.is_finite() && *s > 0.0)
-        .map_or(DEFAULT_RUN_TIMEOUT_S as f64, |s| s.clamp(MIN_RUN_TIMEOUT_S, MAX_RUN_TIMEOUT_S))
+        .map_or(DEFAULT_RUN_TIMEOUT_S as f64, |s| {
+            s.clamp(MIN_RUN_TIMEOUT_S, MAX_RUN_TIMEOUT_S)
+        })
 }
 
 /// Run `killer-native` on a script; capture combined output for MCP.
@@ -478,10 +493,7 @@ fn execute_killer_subprocess(source: Option<&str>, path: Option<&str>) -> Result
     let mut temp_guard: Option<TempScript> = None;
     let arg_path: PathBuf = match (source, path) {
         (Some(src), None) => {
-            let tmp = std::env::temp_dir().join(format!(
-                "killer_mcp_{}.killer",
-                std::process::id()
-            ));
+            let tmp = std::env::temp_dir().join(format!("killer_mcp_{}.killer", std::process::id()));
             // the guard removes the file on every exit path, including an early return or a panic
             let guard = TempScript(tmp.clone());
             fs::write(&tmp, src).map_err(|e| format!("temp write: {e}"))?;
@@ -495,10 +507,7 @@ fn execute_killer_subprocess(source: Option<&str>, path: Option<&str>) -> Result
             }
             let ext = pb.extension().and_then(|e| e.to_str()).unwrap_or("");
             if ext != "killer" && ext != "kl" {
-                return Err(format!(
-                    "expected .killer (or .kl) extension, got: {}",
-                    pb.display()
-                ));
+                return Err(format!("expected .killer (or .kl) extension, got: {}", pb.display()));
             }
             pb
         }
@@ -512,7 +521,9 @@ fn execute_killer_subprocess(source: Option<&str>, path: Option<&str>) -> Result
     drop(temp_guard);
     let (status, stdout, stderr, timed_out) = run?;
     if timed_out {
-        return Err(format!("killer_run exceeded its {budget} s budget and was killed (KILLER_MCP_RUN_TIMEOUT_S)"));
+        return Err(format!(
+            "killer_run exceeded its {budget} s budget and was killed (KILLER_MCP_RUN_TIMEOUT_S)"
+        ));
     }
     let mut text = String::new();
     if !stdout.is_empty() {
@@ -530,11 +541,7 @@ fn execute_killer_subprocess(source: Option<&str>, path: Option<&str>) -> Result
         text.push_str("(no output)");
     }
     if !status.success() {
-        return Err(format!(
-            "exit {:?}: {}",
-            status.code(),
-            text.trim_end()
-        ));
+        return Err(format!("exit {:?}: {}", status.code(), text.trim_end()));
     }
     Ok(text)
 }
@@ -597,14 +604,20 @@ fn run_with_budget(
 /// join check stays as a second line for a panic the boundary cannot see (one while the result is dropped).
 fn guarded_tool_call(params: Option<&Json>) -> Json {
     let owned = params.cloned();
-    let worker = std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(move || {
-        killer_native::panic_guard::catch(|| handle_tool_call(owned.as_ref()))
-            .unwrap_or_else(|message| tool_text(format!("{message} (request rejected, server still running)"), true))
-    });
+    let worker = std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(move || {
+            killer_native::panic_guard::catch(|| handle_tool_call(owned.as_ref())).unwrap_or_else(|message| {
+                tool_text(format!("{message} (request rejected, server still running)"), true)
+            })
+        });
     match worker {
         Ok(h) => match h.join() {
             Ok(j) => j,
-            Err(_) => tool_text("internal error: the tool panicked (request rejected, server still running)".into(), true),
+            Err(_) => tool_text(
+                "internal error: the tool panicked (request rejected, server still running)".into(),
+                true,
+            ),
         },
         Err(e) => tool_text(format!("internal error: cannot start worker: {e}"), true),
     }
@@ -714,7 +727,10 @@ mod tests {
     fn headers_are_parsed_case_insensitively_in_any_order() {
         assert_eq!(read(b"content-length: 2\r\n\r\nab"), ["ab"]);
         assert_eq!(read(b"Content-Type: x\r\nCONTENT-LENGTH:3\r\n\r\nabc"), ["abc"]);
-        assert_eq!(read(b"Content-Length: 1\r\nX: y\r\n\r\na\n{\"k\":1}\n"), ["a", "{\"k\":1}"]);
+        assert_eq!(
+            read(b"Content-Length: 1\r\nX: y\r\n\r\na\n{\"k\":1}\n"),
+            ["a", "{\"k\":1}"]
+        );
         assert!(read(b"Content-Length: 1\r\nContent-Length: 2\r\n\r\nab")[0].starts_with("BAD"));
         assert!(read(b"Content-Length: -1\r\n\r\n")[0].starts_with("BAD"));
         assert!(read(b"X: 1\r\n\r\n")[0].starts_with("BAD missing"));

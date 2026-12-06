@@ -2,15 +2,13 @@
 //!
 //! Assembly source can be `-` for stdin. Signing uses `GHOST_VM_SECRET` or `--key-file`.
 
+use killer_native::ghost_vm::{
+    self, load_recovery, run_ex, save_recovery, sign_capsule, verify_capsule, Capsule, DebugMode, GhostError,
+    GhostHost, InteractiveHost, RunStatus, MAX_RAM, SYS_FPRINT, SYS_STR_EQ, SYS_STR_LOWER, VM_REVISION,
+};
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
-use killer_native::ghost_vm::{
-    self, sign_capsule, verify_capsule, Capsule, GhostHost, InteractiveHost, RunStatus, MAX_RAM,
-    VM_REVISION, DebugMode, run_ex, save_recovery, load_recovery,
-    GhostError,
-    SYS_FPRINT, SYS_STR_LOWER, SYS_STR_EQ,
-};
 
 const VERSION: &str = "3.0.0";
 
@@ -90,12 +88,30 @@ fn parse_opts(args: &[String]) -> (CliOpts, Vec<String>) {
                 opts.timeout = args[i + 1].parse().ok();
                 i += 2;
             }
-            "--allow-http" => { opts.allow_http = true; i += 1; }
-            "--allow-files" => { opts.allow_files = true; i += 1; }
-            "--allow-env" => { opts.allow_env = true; i += 1; }
-            "--trace" => { opts.trace = true; i += 1; }
-            "--step" => { opts.step = true; i += 1; }
-            "--quiet" => { opts.quiet = true; i += 1; }
+            "--allow-http" => {
+                opts.allow_http = true;
+                i += 1;
+            }
+            "--allow-files" => {
+                opts.allow_files = true;
+                i += 1;
+            }
+            "--allow-env" => {
+                opts.allow_env = true;
+                i += 1;
+            }
+            "--trace" => {
+                opts.trace = true;
+                i += 1;
+            }
+            "--step" => {
+                opts.step = true;
+                i += 1;
+            }
+            "--quiet" => {
+                opts.quiet = true;
+                i += 1;
+            }
             "--version" => {
                 println!("Ghost VM v{VERSION} (GHST capsule format v3)");
                 std::process::exit(0);
@@ -113,10 +129,7 @@ fn load_secret(opts: &CliOpts) -> io::Result<Vec<u8>> {
     if let Some(path) = &opts.key_file {
         let k = fs::read(path)?;
         if k.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "key file is empty",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "key file is empty"));
         }
         return Ok(k);
     }
@@ -164,7 +177,8 @@ fn print_usage() {
          Opcodes: nop push pop dup swap rot add sub mul div mod eq lt gt\n\
                   fconst fadd fsub fmul fdiv itof ftoi\n\
          Memory: load U16  store U16  Control: jmp jmpif  System: syscall U8  halt",
-        VERSION = VERSION, rev = VM_REVISION
+        VERSION = VERSION,
+        rev = VM_REVISION
     );
 }
 
@@ -179,18 +193,11 @@ impl CliHost {
 }
 
 impl GhostHost for CliHost {
-    fn syscall(
-        &mut self,
-        id: u8,
-        capsule: &mut Capsule,
-    ) -> Result<bool, ghost_vm::GhostError> {
+    fn syscall(&mut self, id: u8, capsule: &mut Capsule) -> Result<bool, ghost_vm::GhostError> {
         match id {
             ghost_vm::SYS_NOP => Ok(true),
             ghost_vm::SYS_HOST_LOG => {
-                let v = capsule
-                    .stack
-                    .pop()
-                    .ok_or(ghost_vm::GhostError::StackUnderflow)?;
+                let v = capsule.stack.pop().ok_or(ghost_vm::GhostError::StackUnderflow)?;
                 if self.log {
                     eprintln!("[ghost] SYS_HOST_LOG: {v}");
                 }
@@ -207,22 +214,13 @@ impl GhostHost for CliHost {
                 Ok(true)
             }
             ghost_vm::SYS_PRINT_NUM => {
-                let v = capsule
-                    .stack
-                    .pop()
-                    .ok_or(ghost_vm::GhostError::StackUnderflow)?;
+                let v = capsule.stack.pop().ok_or(ghost_vm::GhostError::StackUnderflow)?;
                 println!("{v}");
                 Ok(true)
             }
             ghost_vm::SYS_PRINT_STR => {
-                let len = capsule
-                    .stack
-                    .pop()
-                    .ok_or(ghost_vm::GhostError::StackUnderflow)? as usize;
-                let addr = capsule
-                    .stack
-                    .pop()
-                    .ok_or(ghost_vm::GhostError::StackUnderflow)? as usize;
+                let len = capsule.stack.pop().ok_or(ghost_vm::GhostError::StackUnderflow)? as usize;
+                let addr = capsule.stack.pop().ok_or(ghost_vm::GhostError::StackUnderflow)? as usize;
                 if addr + len > capsule.ram.len() {
                     return Err(ghost_vm::GhostError::RamOutOfBounds);
                 }
@@ -231,10 +229,7 @@ impl GhostHost for CliHost {
                 Ok(true)
             }
             ghost_vm::SYS_PRINT_CHAR => {
-                let v = capsule
-                    .stack
-                    .pop()
-                    .ok_or(ghost_vm::GhostError::StackUnderflow)?;
+                let v = capsule.stack.pop().ok_or(ghost_vm::GhostError::StackUnderflow)?;
                 let ch = (v & 0x7F) as u8;
                 let _ = io::stdout().write_all(&[ch]);
                 let _ = io::stdout().flush();
@@ -252,7 +247,9 @@ impl GhostHost for CliHost {
                 if addr.saturating_add(len) > capsule.ram.len() {
                     capsule.stack.push(0);
                 } else {
-                    for i in addr..addr + len { capsule.ram[i] = capsule.ram[i].to_ascii_lowercase(); }
+                    for i in addr..addr + len {
+                        capsule.ram[i] = capsule.ram[i].to_ascii_lowercase();
+                    }
                     capsule.stack.push(len as i64);
                 }
                 Ok(true)
@@ -318,8 +315,7 @@ fn save_capsule(path: &str, capsule: &Capsule) -> io::Result<()> {
 
 fn run_live(path: &str, opts: &CliOpts) -> io::Result<()> {
     let bytes = fs::read(path)?;
-    let mut capsule =
-        Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let mut capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     if capsule.pc as usize >= capsule.code.len() {
         capsule.pc = 0;
@@ -391,8 +387,7 @@ fn run_evolve(path: &str, out_path_opt: Option<&str>, opts: &CliOpts) -> io::Res
     use ghost_vm::NullHost;
 
     let bytes = fs::read(path)?;
-    let seed_capsule =
-        Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let seed_capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let generations = opts.generations.unwrap_or(100);
     let population = opts.population.unwrap_or(32).max(2) as usize;
@@ -414,9 +409,11 @@ fn run_evolve(path: &str, out_path_opt: Option<&str>, opts: &CliOpts) -> io::Res
             let idx = rng() as usize % out.len();
             let kind = rng() % 4;
             match kind {
-                0 => out[idx] = (rng() & 0xFF) as u8,                     // change byte
-                1 => out[idx] = ghost_vm::OP_NOP,                         // insert NOP
-                2 if out.len() > 1 => { out.remove(idx); }                // delete byte
+                0 => out[idx] = (rng() & 0xFF) as u8, // change byte
+                1 => out[idx] = ghost_vm::OP_NOP,     // insert NOP
+                2 if out.len() > 1 => {
+                    out.remove(idx);
+                } // delete byte
                 _ => out[idx] = ((out[idx] as u32).wrapping_add(rng())) as u8, // tweak
             }
         }
@@ -477,7 +474,10 @@ fn run_evolve(path: &str, out_path_opt: Option<&str>, opts: &CliOpts) -> io::Res
 
         println!(
             "gen {}: best={}, avg={}, code_len={}",
-            gen, gen_best, gen_avg, scored[0].1.len()
+            gen,
+            gen_best,
+            gen_avg,
+            scored[0].1.len()
         );
 
         let keep = (population / 4).max(1);
@@ -495,7 +495,8 @@ fn run_evolve(path: &str, out_path_opt: Option<&str>, opts: &CliOpts) -> io::Res
         }
     }
 
-    let out_path = out_path_opt.map(|s| s.to_string())
+    let out_path = out_path_opt
+        .map(|s| s.to_string())
         .unwrap_or_else(|| path.replace(".ghst", "_evolved.ghst"));
     let mut result = seed_capsule.clone();
     result.code = best_code;
@@ -506,9 +507,7 @@ fn run_evolve(path: &str, out_path_opt: Option<&str>, opts: &CliOpts) -> io::Res
         .encode()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     fs::write(&out_path, out_bytes)?;
-    println!(
-        "\nEvolution complete! Best score: {best_score}, saved to {out_path}"
-    );
+    println!("\nEvolution complete! Best score: {best_score}, saved to {out_path}");
     Ok(())
 }
 
@@ -516,8 +515,7 @@ fn run_world(path: &str, opts: &CliOpts) -> io::Result<()> {
     use killer_native::ghost_world::WorldHost;
 
     let bytes = fs::read(path)?;
-    let mut capsule =
-        Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let mut capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     if capsule.pc as usize >= capsule.code.len() {
         capsule.pc = 0;
@@ -601,9 +599,7 @@ fn main() -> io::Result<()> {
             let ram = opts.ram.unwrap_or(MAX_RAM).min(MAX_RAM);
             let fuel = opts.fuel.unwrap_or(10_000);
             let c = Capsule::with_ram_and_fuel(ram, fuel);
-            let bytes = c
-                .encode()
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let bytes = c.encode().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             fs::write(path, bytes)?;
             println!("wrote {} (ram={ram} fuel={fuel})", path);
         }
@@ -613,8 +609,8 @@ fn main() -> io::Result<()> {
                 std::process::exit(1);
             }
             let src_text = read_assembly_input(&rest[0])?;
-            let capsule = ghost_vm::assemble_capsule(&src_text)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let capsule =
+                ghost_vm::assemble_capsule(&src_text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let bytes = capsule
                 .encode()
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -633,10 +629,8 @@ fn main() -> io::Result<()> {
             })?;
             let key = load_secret(&opts)?;
             let bytes = fs::read(path)?;
-            let mut capsule = Capsule::decode(&bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            sign_capsule(&mut capsule, &key)
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            let mut capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            sign_capsule(&mut capsule, &key).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
             let out = capsule
                 .encode()
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -650,10 +644,8 @@ fn main() -> io::Result<()> {
             })?;
             let key = load_secret(&opts)?;
             let bytes = fs::read(path)?;
-            let capsule = Capsule::decode(&bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            verify_capsule(&capsule, &key)
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+            let capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            verify_capsule(&capsule, &key).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
             println!("OK: signature valid for {path}");
         }
         "dump" => {
@@ -671,8 +663,7 @@ fn main() -> io::Result<()> {
             })?;
             let fuel = opts.fuel;
             let bytes = fs::read(path)?;
-            let mut capsule = Capsule::decode(&bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let mut capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
             // FIX: re-run bug — if PC is at or past end of code, reset to 0
             if opts.reset || capsule.pc as usize >= capsule.code.len() {
@@ -681,12 +672,15 @@ fn main() -> io::Result<()> {
 
             if opts.require_sig {
                 let key = load_secret(&opts)?;
-                verify_capsule(&capsule, &key)
-                    .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+                verify_capsule(&capsule, &key).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
             }
-            let debug_mode = if opts.step { DebugMode::Step }
-                else if opts.trace { DebugMode::Trace }
-                else { DebugMode::None };
+            let debug_mode = if opts.step {
+                DebugMode::Step
+            } else if opts.trace {
+                DebugMode::Trace
+            } else {
+                DebugMode::None
+            };
 
             let ctrlc_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             setup_ctrlc_handler(&ctrlc_flag);
@@ -712,10 +706,21 @@ fn main() -> io::Result<()> {
             }
             if !opts.quiet {
                 match status {
-                    RunStatus::Halted => println!("status: halted{}", if opts.dry_run {" (dry-run)"} else {" (saved)"}),
-                    RunStatus::Stopped => println!("status: stopped{}", if opts.dry_run {" (dry-run)"} else {" (saved)"}),
-                    RunStatus::FuelExhausted => println!("status: fuel exhausted{}", if opts.dry_run {" (dry-run)"} else {" (saved)"}),
-                    RunStatus::Yielded => println!("status: yielded{}", if opts.dry_run {" (dry-run)"} else {" (saved)"}),
+                    RunStatus::Halted => {
+                        println!("status: halted{}", if opts.dry_run { " (dry-run)" } else { " (saved)" })
+                    }
+                    RunStatus::Stopped => println!(
+                        "status: stopped{}",
+                        if opts.dry_run { " (dry-run)" } else { " (saved)" }
+                    ),
+                    RunStatus::FuelExhausted => println!(
+                        "status: fuel exhausted{}",
+                        if opts.dry_run { " (dry-run)" } else { " (saved)" }
+                    ),
+                    RunStatus::Yielded => println!(
+                        "status: yielded{}",
+                        if opts.dry_run { " (dry-run)" } else { " (saved)" }
+                    ),
                 }
             }
         }
@@ -747,12 +752,14 @@ fn main() -> io::Result<()> {
                 io::Error::new(io::ErrorKind::InvalidInput, "missing path")
             })?;
             let bytes = fs::read(path)?;
-            let mut capsule = Capsule::decode(&bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let mut capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let recover_path = format!("{path}.recover");
-            load_recovery(&mut capsule, &recover_path)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            println!("recovered from {recover_path}: pc={}, stack_depth={}", capsule.pc, capsule.stack.len());
+            load_recovery(&mut capsule, &recover_path).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            println!(
+                "recovered from {recover_path}: pc={}, stack_depth={}",
+                capsule.pc,
+                capsule.stack.len()
+            );
             let mut host = CliHost::new(ghost_vm_log_enabled());
             let status = ghost_vm::run(&mut capsule, &mut host, opts.fuel)
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
@@ -779,14 +786,18 @@ fn main() -> io::Result<()> {
             let src = fs::read_to_string(path)?;
             let asm = killer_native::ghost_lang::compile_ghost_lang(&src)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            let mut capsule = ghost_vm::assemble_capsule(&asm)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let mut capsule =
+                ghost_vm::assemble_capsule(&asm).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             let mut host = InteractiveHost::new();
             let status = ghost_vm::run(&mut capsule, &mut host, opts.fuel)
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-            if !opts.quiet { eprintln!("status: {status:?}"); }
+            if !opts.quiet {
+                eprintln!("status: {status:?}");
+            }
         }
-        "help" => { print_usage(); }
+        "help" => {
+            print_usage();
+        }
         _ => {
             eprintln!("unknown command: {cmd}");
             print_usage();

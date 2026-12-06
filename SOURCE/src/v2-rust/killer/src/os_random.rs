@@ -24,9 +24,19 @@ fn fill_os(buf: &mut [u8]) -> Result<(), String> {
     for chunk in buf.chunks_mut(1 << 20) {
         // SAFETY: `chunk` is a valid, writable buffer of `chunk.len()` bytes for the whole call, and a
         // null algorithm handle is what BCRYPT_USE_SYSTEM_PREFERRED_RNG requires.
-        let status = unsafe { BCryptGenRandom(core::ptr::null_mut(), chunk.as_mut_ptr(), chunk.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                chunk.as_mut_ptr(),
+                chunk.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
         if status != 0 {
-            return Err(format!("the operating system random generator failed (BCryptGenRandom status {:#x})", status));
+            return Err(format!(
+                "the operating system random generator failed (BCryptGenRandom status {:#x})",
+                status
+            ));
         }
     }
     Ok(())
@@ -36,7 +46,8 @@ fn fill_os(buf: &mut [u8]) -> Result<(), String> {
 fn fill_os(buf: &mut [u8]) -> Result<(), String> {
     use std::io::Read;
     let mut f = std::fs::File::open("/dev/urandom").map_err(|e| format!("cannot open /dev/urandom: {}", e))?;
-    f.read_exact(buf).map_err(|e| format!("cannot read /dev/urandom: {}", e))
+    f.read_exact(buf)
+        .map_err(|e| format!("cannot read /dev/urandom: {}", e))
 }
 
 #[cfg(test)]

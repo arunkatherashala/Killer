@@ -41,11 +41,15 @@ impl I18n {
     /// Resolve a key. Tries active locale, then fallback, then returns the key itself.
     pub fn t(&mut self, key: &str) -> String {
         if let Some(bundle) = self.bundles.get(&self.locale) {
-            if let Some(val) = bundle.get(key) { return val.clone(); }
+            if let Some(val) = bundle.get(key) {
+                return val.clone();
+            }
         }
         if self.locale != self.fallback {
             if let Some(bundle) = self.bundles.get(&self.fallback) {
-                if let Some(val) = bundle.get(key) { return val.clone(); }
+                if let Some(val) = bundle.get(key) {
+                    return val.clone();
+                }
             }
         }
         self.missing_keys.push((self.locale.clone(), key.to_string()));
@@ -85,7 +89,9 @@ impl I18n {
 }
 
 impl Default for I18n {
-    fn default() -> Self { Self::new("en", "en") }
+    fn default() -> Self {
+        Self::new("en", "en")
+    }
 }
 
 #[cfg(test)]

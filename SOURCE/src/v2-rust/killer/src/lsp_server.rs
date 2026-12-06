@@ -1,6 +1,5 @@
 /// Language Server Protocol (LSP) Server for Killer
 /// Provides IDE integration: autocomplete, diagnostics, hover, go-to-definition
-
 use std::collections::HashMap;
 
 pub struct LspServer {
@@ -52,7 +51,7 @@ impl LspServer {
             },
         }
     }
-    
+
     /// Handle document open
     pub fn did_open(&mut self, uri: String, content: String) {
         self.document_store.insert(
@@ -64,7 +63,7 @@ impl LspServer {
             },
         );
     }
-    
+
     /// Handle document change
     pub fn did_change(&mut self, uri: String, new_content: String) {
         if let Some(doc) = self.document_store.get_mut(&uri) {
@@ -72,14 +71,9 @@ impl LspServer {
             doc.version += 1;
         }
     }
-    
+
     /// Handle completion request
-    pub fn completion(
-        &self,
-        uri: &str,
-        line: u32,
-        character: u32,
-    ) -> Vec<CompletionItem> {
+    pub fn completion(&self, uri: &str, line: u32, character: u32) -> Vec<CompletionItem> {
         // Extract word at cursor position
         if let Some(doc) = self.document_store.get(uri) {
             self.get_completions(&doc.content, line, character)
@@ -87,14 +81,9 @@ impl LspServer {
             vec![]
         }
     }
-    
+
     /// Get completions for current word
-    fn get_completions(
-        &self,
-        _content: &str,
-        _line: u32,
-        _character: u32,
-    ) -> Vec<CompletionItem> {
+    fn get_completions(&self, _content: &str, _line: u32, _character: u32) -> Vec<CompletionItem> {
         vec![
             CompletionItem {
                 label: "if".to_string(),
@@ -116,7 +105,7 @@ impl LspServer {
             },
         ]
     }
-    
+
     /// Handle hover request
     pub fn hover(&self, uri: &str, line: u32, character: u32) -> Option<String> {
         if let Some(doc) = self.document_store.get(uri) {
@@ -125,13 +114,13 @@ impl LspServer {
             None
         }
     }
-    
+
     /// Get hover information
     fn get_hover_info(&self, _content: &str, _line: u32, _character: u32) -> Option<String> {
         // TODO: Parse content at position and return type/documentation
         None
     }
-    
+
     /// Handle diagnostics request
     pub fn get_diagnostics(&self, uri: &str) -> Vec<Diagnostic> {
         if let Some(doc) = self.document_store.get(uri) {
@@ -140,7 +129,7 @@ impl LspServer {
             vec![]
         }
     }
-    
+
     /// Check document for errors
     fn check_document(&self, _content: &str) -> Vec<Diagnostic> {
         // TODO: Compile and collect errors/warnings
@@ -171,13 +160,13 @@ impl Default for LspServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn test_lsp_server_creation() {
         let _server = LspServer::new();
         // Server created successfully
     }
-    
+
     #[test]
     fn test_document_management() {
         let mut server = LspServer::new();

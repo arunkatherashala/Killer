@@ -75,7 +75,10 @@ fn runtime_self_import_is_an_error_not_a_stack_overflow() {
     std::fs::write(dir.join("b.killer"), "import 'a.killer'\n").unwrap();
     for f in ["x.killer", "a.killer"] {
         let (code, text) = run_bin(&dir, f);
-        assert!(!text.contains("overflowed") && !text.contains("panicked"), "{f}: {text}");
+        assert!(
+            !text.contains("overflowed") && !text.contains("panicked"),
+            "{f}: {text}"
+        );
         assert!(text.to_lowercase().contains("circular import"), "{f}: {text}");
         assert_ne!(code, Some(0));
     }
@@ -102,7 +105,18 @@ fn msgpack_decode_deep_nesting_is_error() {
 #[test]
 fn toml_parse_truncated_values_do_not_panic() {
     use killer_native::killer_serialization::toml_parse;
-    for src in ["title = \"", "a = [", "a = '", "a = ]", "a = \"\"", "a = []", "a = [\"", "[", "[a", "= 1"] {
+    for src in [
+        "title = \"",
+        "a = [",
+        "a = '",
+        "a = ]",
+        "a = \"\"",
+        "a = []",
+        "a = [\"",
+        "[",
+        "[a",
+        "= 1",
+    ] {
         let _ = toml_parse(src);
     }
     let deep = format!("a = {}1{}", "[".repeat(100_000), "]".repeat(100_000));

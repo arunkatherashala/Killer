@@ -10,7 +10,11 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new() -> Tmp {
-        let d = std::env::temp_dir().join(format!("killer_drv_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+        let d = std::env::temp_dir().join(format!(
+            "killer_drv_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Tmp(d)
@@ -27,8 +31,17 @@ impl Drop for Tmp {
 }
 
 fn killer(cwd: &Path, args: &[&str]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).args(args).current_dir(cwd).output().unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n");
     (out.status.success(), text.trim().to_string())
 }
 
@@ -39,14 +52,25 @@ fn ok(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn file_url(p: &Path) -> String {
-    format!("file:///{}", p.to_string_lossy().replace('\\', "/").trim_start_matches('/'))
+    format!(
+        "file:///{}",
+        p.to_string_lossy().replace('\\', "/").trim_start_matches('/')
+    )
 }
 
 fn setup(ws: &Tmp) -> String {
     let reg = file_url(&ws.p("registry"));
     ok(&ws.0, &["new", "greet", "--lib"]);
-    std::fs::write(ws.p("greet/killer.toml"), "[package]\nname = \"greet\"\nversion = \"1.0.0\"\nentry = \"src/lib.killer\"\n\n[dependencies]\n").unwrap();
-    std::fs::write(ws.p("greet/src/lib.killer"), "fn greet_hello(n) {\n  return \"hello \" + n\n}\n").unwrap();
+    std::fs::write(
+        ws.p("greet/killer.toml"),
+        "[package]\nname = \"greet\"\nversion = \"1.0.0\"\nentry = \"src/lib.killer\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws.p("greet/src/lib.killer"),
+        "fn greet_hello(n) {\n  return \"hello \" + n\n}\n",
+    )
+    .unwrap();
     ok(&ws.p("greet"), &["publish", "--registry", &reg]);
     ok(&ws.0, &["new", "app"]);
     ok(&ws.p("app"), &["add", "greet@^1", "--registry", &reg]);
@@ -77,7 +101,11 @@ fn driver_new_add_install_then_import_by_name_and_missing_import_is_an_error() {
     let sha = std::fs::read_to_string(ws.p("registry/greet/1.0.0/sha256")).unwrap();
     assert!(lock.contains(sha.trim()), "lockfile must record the checksum: {lock}");
 
-    std::fs::write(ws.p("app/src/main.killer"), "import greet\nprintln(greet_hello(\"world\"))\n").unwrap();
+    std::fs::write(
+        ws.p("app/src/main.killer"),
+        "import greet\nprintln(greet_hello(\"world\"))\n",
+    )
+    .unwrap();
     assert_eq!(ok(&ws.p("app"), &["run", "src/main.killer"]), "hello world");
 
     std::fs::write(ws.p("app/src/bad.killer"), "import nosuchpkg\nprintln(1)\n").unwrap();
@@ -98,8 +126,14 @@ fn install_verifies_against_the_lockfile_even_if_registry_and_its_checksum_are_b
     // a fresh checkout: lockfile present, no installed packages
     std::fs::remove_dir_all(ws.p("app/.killer")).unwrap();
     let (good, out) = killer(&ws.p("app"), &["install", "--registry", &reg]);
-    assert!(!good, "install must refuse a release that differs from the lockfile: {out}");
-    assert!(out.contains("checksum mismatch") && out.contains("killer.lock records"), "it must be the lockfile that catches it: {out}");
+    assert!(
+        !good,
+        "install must refuse a release that differs from the lockfile: {out}"
+    );
+    assert!(
+        out.contains("checksum mismatch") && out.contains("killer.lock records"),
+        "it must be the lockfile that catches it: {out}"
+    );
     assert!(!ws.p("app/.killer/packages/greet").exists());
 }
 
@@ -112,7 +146,10 @@ fn pinned_checksums_in_the_manifest_protect_a_first_install_that_has_no_lockfile
     let out = ok(&ws.p("app"), &["pin"]);
     assert!(out.contains("Pinned 1"), "{out}");
     let manifest = std::fs::read_to_string(ws.p("app/killer.toml")).unwrap();
-    assert!(manifest.contains("[checksums]") && manifest.contains(&format!("\"greet@1.0.0\" = \"{}\"", good.trim())), "{manifest}");
+    assert!(
+        manifest.contains("[checksums]") && manifest.contains(&format!("\"greet@1.0.0\" = \"{}\"", good.trim())),
+        "{manifest}"
+    );
     // pinning is idempotent and the manifest still parses
     ok(&ws.p("app"), &["pin"]);
     ok(&ws.p("app"), &["check"]);
@@ -124,8 +161,14 @@ fn pinned_checksums_in_the_manifest_protect_a_first_install_that_has_no_lockfile
     std::fs::remove_dir_all(ws.p("app/.killer")).unwrap();
     let (good_exit, out) = killer(&ws.p("app"), &["install", "--registry", &reg]);
     assert!(!good_exit, "a release that differs from the pin must be refused: {out}");
-    assert!(out.contains("checksum mismatch") && out.contains("[checksums]"), "{out}");
-    assert!(!ws.p("app/.killer/packages/greet").exists(), "nothing may be installed from a mismatching release");
+    assert!(
+        out.contains("checksum mismatch") && out.contains("[checksums]"),
+        "{out}"
+    );
+    assert!(
+        !ws.p("app/.killer/packages/greet").exists(),
+        "nothing may be installed from a mismatching release"
+    );
     assert!(!ws.p("app/killer.lock").exists());
 }
 

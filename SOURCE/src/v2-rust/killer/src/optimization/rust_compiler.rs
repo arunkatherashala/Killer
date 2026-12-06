@@ -1,8 +1,7 @@
 /// RustCompiler: Real compilation integration for measuring true optimization effects
-/// 
+///
 /// This module replaces simulated optimization measurement with actual Rust compilation
 /// using rustc and LLVM optimization levels. Enables production-grade performance analysis.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -96,10 +95,9 @@ impl RustCompiler {
     pub fn new(cleanup: bool) -> Result<Self, String> {
         // Use system temp directory for compilation artifacts
         let work_dir = std::env::temp_dir().join("killer_rust_compiler");
-        
+
         // Create work directory
-        fs::create_dir_all(&work_dir)
-            .map_err(|e| format!("Failed to create work directory: {}", e))?;
+        fs::create_dir_all(&work_dir).map_err(|e| format!("Failed to create work directory: {}", e))?;
 
         Ok(RustCompiler {
             work_dir,
@@ -121,23 +119,14 @@ impl RustCompiler {
                 return Ok(line.strip_prefix("host: ").unwrap().to_string());
             }
         }
-        
+
         Err("Could not detect target triple".to_string())
     }
 
     /// Compile a code snippet with specified optimization level
-    pub fn compile(
-        &self,
-        loop_def: &GeneratedLoop,
-        opt_level: OptLevel,
-    ) -> Result<CompiledBinary, String> {
-        let output_name = format!(
-            "{}_{}_{}",
-            loop_def.name,
-            opt_level.as_str(),
-            std::process::id()
-        );
-        
+    pub fn compile(&self, loop_def: &GeneratedLoop, opt_level: OptLevel) -> Result<CompiledBinary, String> {
+        let output_name = format!("{}_{}_{}", loop_def.name, opt_level.as_str(), std::process::id());
+
         let rs_file = self.work_dir.join(format!("{}.rs", output_name));
         let bin_file = self.work_dir.join(&output_name);
 
@@ -200,17 +189,11 @@ fn {name}_loop(iterations: u64) -> u64 {{
             code = loop_def.code
         );
 
-        fs::write(path, wrapper)
-            .map_err(|e| format!("Failed to write loop wrapper: {}", e))
+        fs::write(path, wrapper).map_err(|e| format!("Failed to write loop wrapper: {}", e))
     }
 
     /// Invoke rustc compiler with specified optimization level
-    fn invoke_rustc(
-        &self,
-        rs_file: &Path,
-        bin_file: &Path,
-        opt_level: OptLevel,
-    ) -> Result<(), String> {
+    fn invoke_rustc(&self, rs_file: &Path, bin_file: &Path, opt_level: OptLevel) -> Result<(), String> {
         let output = Command::new("rustc")
             .args(&[
                 rs_file.to_string_lossy().as_ref(),
@@ -243,7 +226,7 @@ fn {name}_loop(iterations: u64) -> u64 {{
             .map_err(|e| format!("Failed to execute binary: {}", e))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        
+
         // Parse output: "avg_ms:X,min_ms:Y,max_ms:Z"
         let (avg_ms, min_ms, max_ms) = Self::parse_timing_output(&stdout)?;
 
@@ -261,7 +244,7 @@ fn {name}_loop(iterations: u64) -> u64 {{
     fn parse_timing_output(output: &str) -> Result<(f64, f64, f64), String> {
         // Expected format: "avg_ms:X,min_ms:Y,max_ms:Z"
         let trimmed = output.trim();
-        
+
         let avg = Self::extract_value(trimmed, "avg_ms:")?;
         let min = Self::extract_value(trimmed, "min_ms:")?;
         let max = Self::extract_value(trimmed, "max_ms:")?;
@@ -295,7 +278,7 @@ fn {name}_loop(iterations: u64) -> u64 {{
     ) -> Result<CompilationResult, String> {
         let binary = self.compile(loop_def, opt_level)?;
         let result = self.run_binary(&binary)?;
-        
+
         // Clean up binary if requested
         if self.cleanup_after {
             let _ = fs::remove_file(&binary.path);
@@ -305,10 +288,7 @@ fn {name}_loop(iterations: u64) -> u64 {{
     }
 
     /// Compile with all standard optimization levels and return comparative results
-    pub fn compile_all_levels(
-        &self,
-        loop_def: &GeneratedLoop,
-    ) -> Result<Vec<CompilationResult>, String> {
+    pub fn compile_all_levels(&self, loop_def: &GeneratedLoop) -> Result<Vec<CompilationResult>, String> {
         let levels = [OptLevel::O0, OptLevel::O1, OptLevel::O2, OptLevel::O3, OptLevel::Oz];
         let mut results = vec![];
 
@@ -322,8 +302,7 @@ fn {name}_loop(iterations: u64) -> u64 {{
 
     /// Clean up all temporary compilation artifacts
     pub fn cleanup_all(&self) -> Result<(), String> {
-        fs::remove_dir_all(&self.work_dir)
-            .map_err(|e| format!("Failed to cleanup work directory: {}", e))
+        fs::remove_dir_all(&self.work_dir).map_err(|e| format!("Failed to cleanup work directory: {}", e))
     }
 }
 
@@ -348,7 +327,7 @@ mod tests {
     fn test_parse_timing_output() {
         let output = "avg_ms:5.23,min_ms:5.10,max_ms:5.45";
         let (avg, min, max) = RustCompiler::parse_timing_output(output).unwrap();
-        
+
         assert!((avg - 5.23).abs() < 0.01);
         assert!((min - 5.10).abs() < 0.01);
         assert!((max - 5.45).abs() < 0.01);

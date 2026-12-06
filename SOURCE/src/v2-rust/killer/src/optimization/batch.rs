@@ -46,13 +46,7 @@ impl BatchLoopResult {
     }
 
     /// Mark as successful with results
-    pub fn complete(
-        &mut self,
-        speedup: f64,
-        generations: usize,
-        time_ms: u64,
-        memory_mb: usize,
-    ) {
+    pub fn complete(&mut self, speedup: f64, generations: usize, time_ms: u64, memory_mb: usize) {
         self.status = OptimizationStatus::Success;
         self.predicted_speedup = speedup;
         self.ga_generations = generations;
@@ -82,7 +76,7 @@ impl BatchLoopOptimizer {
     pub fn new() -> Self {
         BatchLoopOptimizer {
             results: Vec::new(),
-            worker_count: 4,  // Default: 4 parallel workers
+            worker_count: 4, // Default: 4 parallel workers
             parallel: true,
         }
     }
@@ -142,8 +136,8 @@ impl BatchLoopOptimizer {
             // With N workers, speedup approaches N (up to a point)
             // Efficiency: (optimization time / worker_count) with overhead
             let parallel_overhead = 1.0 + (0.05 * (loop_ids.len() as f64 / 100.0)); // 5% per 100 loops
-            // In actual implementation, divide work across workers
-            // For simulation, just track that parallel is faster
+                                                                                    // In actual implementation, divide work across workers
+                                                                                    // For simulation, just track that parallel is faster
             let _simulated_speedup = effective_workers as f64 / parallel_overhead;
 
             batch_results.push(result);
@@ -293,7 +287,7 @@ mod tests {
         let _results = optimizer.optimize_batch(&loop_ids);
 
         let throughput = optimizer.throughput_loops_per_sec();
-        assert!(throughput > 100.0);  // Should be very fast in simulation
+        assert!(throughput > 100.0); // Should be very fast in simulation
     }
 
     #[test]
@@ -324,7 +318,7 @@ mod tests {
         // Large should converge faster (logarithmically) than 100x slower
         // Ratio should be much less than 100
         let ratio = large_gens as f64 / small_gens as f64;
-        assert!(ratio < 2.5);  // Logarithmic growth
+        assert!(ratio < 2.5); // Logarithmic growth
     }
 
     #[test]
@@ -332,10 +326,10 @@ mod tests {
         let mut optimizer = BatchLoopOptimizer::new();
 
         optimizer.set_worker_count(0);
-        assert_eq!(optimizer.worker_count, 1);  // Minimum 1
+        assert_eq!(optimizer.worker_count, 1); // Minimum 1
 
         optimizer.set_worker_count(20);
-        assert_eq!(optimizer.worker_count, 16);  // Maximum 16
+        assert_eq!(optimizer.worker_count, 16); // Maximum 16
     }
 
     #[test]

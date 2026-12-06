@@ -14,7 +14,10 @@ fn run(bin: &str, code: &str) -> (String, String) {
         c.arg("run").arg(&f);
     }
     let o = c.output().unwrap();
-    (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
 }
 
 // Many small allocations: no single site is pre-checked, so only the periodic live-bytes check can stop this.
@@ -33,9 +36,15 @@ const HUGE_REPEAT: &str = r#"try {
 
 fn check(bin: &str) {
     let (o, e) = run(bin, SMALL_ALLOCS);
-    assert!(format!("{o}{e}").contains("memory limit exceeded (8 MB)"), "{bin}: {o} {e}");
+    assert!(
+        format!("{o}{e}").contains("memory limit exceeded (8 MB)"),
+        "{bin}: {o} {e}"
+    );
     let (o, e) = run(bin, HUGE_REPEAT);
-    assert!(format!("{o}{e}").contains("too large") || format!("{o}{e}").contains("limit"), "{bin}: {o} {e}");
+    assert!(
+        format!("{o}{e}").contains("too large") || format!("{o}{e}").contains("limit"),
+        "{bin}: {o} {e}"
+    );
 }
 
 #[test]

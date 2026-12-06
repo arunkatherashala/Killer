@@ -10,7 +10,7 @@ fn main() {
         eprintln!("Usage: kore_bench <csv_path> <kore_path>");
         std::process::exit(1);
     }
-    let csv_path  = &args[1];
+    let csv_path = &args[1];
     let kore_path = &args[2];
 
     println!("KORE v2 Benchmark");
@@ -21,7 +21,11 @@ fn main() {
     // Get CSV size
     let csv_meta = std::fs::metadata(csv_path).expect("Cannot stat CSV file");
     let csv_size = csv_meta.len();
-    println!("CSV size: {} bytes ({:.1} MB)", csv_size, csv_size as f64 / (1024.0*1024.0));
+    println!(
+        "CSV size: {} bytes ({:.1} MB)",
+        csv_size,
+        csv_size as f64 / (1024.0 * 1024.0)
+    );
 
     // ── WRITE: CSV → KORE v2 ─────────────────────────────────────────────
     println!("\n--- WRITE: CSV -> KORE v2 ---");
@@ -34,15 +38,18 @@ fn main() {
             let speed_mb = csv_size as f64 / (1024.0 * 1024.0) / write_elapsed.as_secs_f64();
             println!("  {}", msg);
             println!("  Write time: {:.2}s", write_elapsed.as_secs_f64());
-            println!("  KORE size:  {} bytes ({:.1} MB)", kore_size, kore_size as f64 / (1024.0*1024.0));
+            println!(
+                "  KORE size:  {} bytes ({:.1} MB)",
+                kore_size,
+                kore_size as f64 / (1024.0 * 1024.0)
+            );
             println!("  Ratio:      {:.1}% of CSV", ratio);
             println!("  Speed:      {:.1} MB/s", speed_mb);
 
             // ── READ: Full decode ────────────────────────────────────────
             println!("\n--- READ: KORE v2 full decode ---");
             let t1 = Instant::now();
-            let reader = killer_native::kore_v2::KoreReader::open(kore_path)
-                .expect("Cannot open KORE file");
+            let reader = killer_native::kore_v2::KoreReader::open(kore_path).expect("Cannot open KORE file");
             let open_elapsed = t1.elapsed();
             println!("  Open+parse header: {:.3}s", open_elapsed.as_secs_f64());
             println!("  {}", reader.info());
@@ -51,8 +58,12 @@ fn main() {
             let cols = reader.read_all_columns();
             let read_elapsed = t2.elapsed();
             let decoded_rows = if cols.is_empty() { 0 } else { cols[0].len() };
-            println!("  Full read:  {:.2}s  ({} rows × {} cols decoded, column-major)",
-                     read_elapsed.as_secs_f64(), decoded_rows, cols.len());
+            println!(
+                "  Full read:  {:.2}s  ({} rows × {} cols decoded, column-major)",
+                read_elapsed.as_secs_f64(),
+                decoded_rows,
+                cols.len()
+            );
             let read_speed = kore_size as f64 / (1024.0 * 1024.0) / read_elapsed.as_secs_f64();
             println!("  Read speed: {:.1} MB/s (compressed)", read_speed);
 
@@ -101,7 +112,9 @@ fn main() {
                                         worst_row = ri;
                                     }
                                     err < 0.02
-                                } else { false }
+                                } else {
+                                    false
+                                }
                             }
                             killer_native::kore_v2::KVal::Bool(b) => {
                                 let csv_b = csv_str == "1" || csv_str.eq_ignore_ascii_case("true");
@@ -123,11 +136,15 @@ fn main() {
                 }
                 let total_cells = check_rows * headers.len().min(cols.len());
                 if mismatches == 0 {
-                    println!("  PASS: {}/{} cells match (max float err: {:.6} in col '{}' row {})",
-                             total_cells, total_cells, max_err, worst_col, worst_row);
+                    println!(
+                        "  PASS: {}/{} cells match (max float err: {:.6} in col '{}' row {})",
+                        total_cells, total_cells, max_err, worst_col, worst_row
+                    );
                 } else {
-                    println!("  FAIL: {} mismatches out of {} cells (max float err: {:.6} in col '{}' row {})",
-                             mismatches, total_cells, max_err, worst_col, worst_row);
+                    println!(
+                        "  FAIL: {} mismatches out of {} cells (max float err: {:.6} in col '{}' row {})",
+                        mismatches, total_cells, max_err, worst_col, worst_row
+                    );
                     for m in &first_mismatches {
                         println!("{}", m);
                     }
@@ -137,33 +154,40 @@ fn main() {
             // ── COLUMN PRUNING ───────────────────────────────────────────
             println!("\n--- COLUMN PRUNING (read 'total' column only) ---");
             // Re-open to be fair
-            let reader2 = killer_native::kore_v2::KoreReader::open(kore_path)
-                .expect("Cannot re-open KORE file");
+            let reader2 = killer_native::kore_v2::KoreReader::open(kore_path).expect("Cannot re-open KORE file");
             let t3 = Instant::now();
             let col = reader2.read_column("total");
             let prune_elapsed = t3.elapsed();
             let col_len = col.as_ref().map(|c| c.len()).unwrap_or(0);
-            println!("  Column prune: {:.3}s  ({} values)", prune_elapsed.as_secs_f64(), col_len);
+            println!(
+                "  Column prune: {:.3}s  ({} values)",
+                prune_elapsed.as_secs_f64(),
+                col_len
+            );
 
             // ── PREDICATE PUSHDOWN ───────────────────────────────────────
             println!("\n--- PREDICATE PUSHDOWN (quantity > 900) ---");
-            let reader3 = killer_native::kore_v2::KoreReader::open(kore_path)
-                .expect("Cannot re-open KORE file");
+            let reader3 = killer_native::kore_v2::KoreReader::open(kore_path).expect("Cannot re-open KORE file");
             let t4 = Instant::now();
             let filtered = reader3.filter_pushdown("quantity", ">", &killer_native::kore_v2::KVal::Int(900));
             let push_elapsed = t4.elapsed();
-            println!("  Pushdown filter: {:.3}s  ({} matching rows)", push_elapsed.as_secs_f64(), filtered.len());
+            println!(
+                "  Pushdown filter: {:.3}s  ({} matching rows)",
+                push_elapsed.as_secs_f64(),
+                filtered.len()
+            );
 
             // ── STATS ────────────────────────────────────────────────────
             println!("\n--- COLUMN STATS (no data decode needed) ---");
-            let reader4 = killer_native::kore_v2::KoreReader::open(kore_path)
-                .expect("Cannot re-open KORE file");
+            let reader4 = killer_native::kore_v2::KoreReader::open(kore_path).expect("Cannot re-open KORE file");
             let t5 = Instant::now();
             if let Some(stats) = reader4.column_stats("quantity") {
                 let stats_elapsed = t5.elapsed();
                 println!("  Stats time: {:.3}s", stats_elapsed.as_secs_f64());
-                println!("  quantity: min={}, max={}, nulls={}",
-                         stats.min_i64, stats.max_i64, stats.null_count);
+                println!(
+                    "  quantity: min={}, max={}, nulls={}",
+                    stats.min_i64, stats.max_i64, stats.null_count
+                );
             }
 
             // ── SUMMARY ─────────────────────────────────────────────────
@@ -173,9 +197,15 @@ fn main() {
             println!("SIZE_MB={:.1}", kore_size as f64 / (1024.0 * 1024.0));
             println!("RATIO_PCT={:.1}", ratio);
             println!("COL_PRUNE_SEC={:.3}", prune_elapsed.as_secs_f64());
-            println!("COL_PRUNE_SPEEDUP={:.1}x", read_elapsed.as_secs_f64() / prune_elapsed.as_secs_f64().max(0.001));
+            println!(
+                "COL_PRUNE_SPEEDUP={:.1}x",
+                read_elapsed.as_secs_f64() / prune_elapsed.as_secs_f64().max(0.001)
+            );
             println!("PUSHDOWN_SEC={:.3}", push_elapsed.as_secs_f64());
-            println!("PUSHDOWN_SPEEDUP={:.1}x", read_elapsed.as_secs_f64() / push_elapsed.as_secs_f64().max(0.001));
+            println!(
+                "PUSHDOWN_SPEEDUP={:.1}x",
+                read_elapsed.as_secs_f64() / push_elapsed.as_secs_f64().max(0.001)
+            );
             println!("ROWS={}", decoded_rows);
         }
         Err(e) => {

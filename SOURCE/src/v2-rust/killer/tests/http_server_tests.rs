@@ -14,7 +14,7 @@ mod http_server_tests {
     fn test_parse_simple_get_request() {
         let raw = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let req = parse_http_request(raw).expect("Failed to parse GET request");
-        
+
         assert_eq!(req.method, HttpMethod::GET);
         assert_eq!(req.path, "/");
         assert_eq!(req.get_header("Host"), Some("localhost".to_string()));
@@ -29,7 +29,7 @@ mod http_server_tests {
             body
         );
         let req = parse_http_request(&raw).expect("Failed to parse POST request");
-        
+
         assert_eq!(req.method, HttpMethod::POST);
         assert_eq!(req.path, "/api/users");
         assert_eq!(req.get_header("Content-Type"), Some("application/json".to_string()));
@@ -40,7 +40,7 @@ mod http_server_tests {
     fn test_parse_put_request() {
         let raw = "PUT /api/users/123 HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let req = parse_http_request(raw).expect("Failed to parse PUT request");
-        
+
         assert_eq!(req.method, HttpMethod::PUT);
         assert_eq!(req.path, "/api/users/123");
     }
@@ -49,7 +49,7 @@ mod http_server_tests {
     fn test_parse_delete_request() {
         let raw = "DELETE /api/users/456 HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let req = parse_http_request(raw).expect("Failed to parse DELETE request");
-        
+
         assert_eq!(req.method, HttpMethod::DELETE);
         assert_eq!(req.path, "/api/users/456");
     }
@@ -58,7 +58,7 @@ mod http_server_tests {
     fn test_parse_request_with_query_params() {
         let raw = "GET /api/users?id=123&name=alice&role=admin HTTP/1.1\r\n\r\n";
         let req = parse_http_request(raw).expect("Failed to parse query params");
-        
+
         assert_eq!(req.path, "/api/users");
         assert_eq!(req.get_query_param("id"), Some("123".to_string()));
         assert_eq!(req.get_query_param("name"), Some("alice".to_string()));
@@ -73,7 +73,7 @@ mod http_server_tests {
                    Accept: application/json\r\n\
                    Authorization: Bearer token123\r\n\r\n";
         let req = parse_http_request(raw).expect("Failed to parse headers");
-        
+
         assert_eq!(req.get_header("Host"), Some("localhost".to_string()));
         assert_eq!(req.get_header("User-Agent"), Some("Killer-Test/1.0".to_string()));
         assert_eq!(req.get_header("Accept"), Some("application/json".to_string()));
@@ -84,7 +84,7 @@ mod http_server_tests {
     fn test_parse_patch_request() {
         let raw = "PATCH /api/users/789 HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let req = parse_http_request(raw).expect("Failed to parse PATCH request");
-        
+
         assert_eq!(req.method, HttpMethod::PATCH);
         assert_eq!(req.path, "/api/users/789");
     }
@@ -93,7 +93,7 @@ mod http_server_tests {
     fn test_parse_options_request() {
         let raw = "OPTIONS / HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let req = parse_http_request(raw).expect("Failed to parse OPTIONS request");
-        
+
         assert_eq!(req.method, HttpMethod::OPTIONS);
     }
 
@@ -115,7 +115,7 @@ mod http_server_tests {
     fn test_parse_request_with_empty_body() {
         let raw = "POST /api/data HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n".to_string();
         let req = parse_http_request(&raw).expect("Failed to parse POST with empty body");
-        
+
         assert_eq!(req.method, HttpMethod::POST);
         assert_eq!(req.body, "");
     }
@@ -127,12 +127,14 @@ mod http_server_tests {
     #[test]
     fn test_exact_route_matching() {
         let mut server = HttpServer::new("127.0.0.1", 8080);
-        
+
         // Register exact route
-        server.on_route("GET", "/api/users", |_| {
-            killer_native::web_framework::HttpResponse::new(StatusCode::OK)
-        }).expect("Failed to register route");
-        
+        server
+            .on_route("GET", "/api/users", |_| {
+                killer_native::web_framework::HttpResponse::new(StatusCode::OK)
+            })
+            .expect("Failed to register route");
+
         // Should succeed
         assert!(true, "Route registered successfully");
     }
@@ -140,25 +142,22 @@ mod http_server_tests {
     #[test]
     fn test_parameterized_route_matching() {
         let router = killer_native::web_framework::Router::new();
-        
+
         // Test path pattern matching
-        let params = killer_native::web_framework::Router::extract_params(
-            "/api/users/:id",
-            "/api/users/123"
-        );
-        
+        let params = killer_native::web_framework::Router::extract_params("/api/users/:id", "/api/users/123");
+
         assert_eq!(params.get("id"), Some(&"123".to_string()));
     }
 
     #[test]
     fn test_multiple_path_parameters() {
         let router = killer_native::web_framework::Router::new();
-        
+
         let params = killer_native::web_framework::Router::extract_params(
             "/api/users/:userId/posts/:postId",
-            "/api/users/123/posts/456"
+            "/api/users/123/posts/456",
         );
-        
+
         assert_eq!(params.get("userId"), Some(&"123".to_string()));
         assert_eq!(params.get("postId"), Some(&"456".to_string()));
     }
@@ -169,11 +168,11 @@ mod http_server_tests {
 
     #[test]
     fn test_response_formatting_200_ok() {
-        let response = killer_native::web_framework::HttpResponse::new(StatusCode::OK)
-            .set_body("Hello, World!".to_string());
-        
+        let response =
+            killer_native::web_framework::HttpResponse::new(StatusCode::OK).set_body("Hello, World!".to_string());
+
         let formatted = response.format();
-        
+
         assert!(formatted.contains("HTTP/1.1 200 OK"));
         assert!(formatted.contains("Hello, World!"));
         assert!(formatted.contains("Content-Length: 13"));
@@ -181,11 +180,11 @@ mod http_server_tests {
 
     #[test]
     fn test_response_formatting_404_not_found() {
-        let response = killer_native::web_framework::HttpResponse::new(StatusCode::NotFound)
-            .set_body("Not Found".to_string());
-        
+        let response =
+            killer_native::web_framework::HttpResponse::new(StatusCode::NotFound).set_body("Not Found".to_string());
+
         let formatted = response.format();
-        
+
         assert!(formatted.contains("HTTP/1.1 404 Not Found"));
         assert!(formatted.contains("Not Found"));
     }
@@ -194,7 +193,7 @@ mod http_server_tests {
     fn test_response_json_content_type() {
         let response = killer_native::web_framework::HttpResponse::new(StatusCode::OK)
             .json(r#"{"status":"ok","data":[]}"#.to_string());
-        
+
         assert_eq!(
             response.get_header("Content-Type"),
             Some("application/json".to_string())
@@ -203,9 +202,8 @@ mod http_server_tests {
 
     #[test]
     fn test_response_with_cors_headers() {
-        let response = killer_native::web_framework::HttpResponse::new(StatusCode::OK)
-            .enable_cors();
-        
+        let response = killer_native::web_framework::HttpResponse::new(StatusCode::OK).enable_cors();
+
         assert_eq!(
             response.get_header("Access-Control-Allow-Origin"),
             Some("*".to_string())
@@ -217,11 +215,8 @@ mod http_server_tests {
     fn test_response_with_custom_headers() {
         let response = killer_native::web_framework::HttpResponse::new(StatusCode::OK)
             .set_header("X-Custom-Header".to_string(), "CustomValue".to_string());
-        
-        assert_eq!(
-            response.get_header("X-Custom-Header"),
-            Some("CustomValue".to_string())
-        );
+
+        assert_eq!(response.get_header("X-Custom-Header"), Some("CustomValue".to_string()));
     }
 
     #[test]
@@ -279,19 +274,19 @@ mod http_server_tests {
     #[test]
     fn test_server_register_multiple_routes() {
         let server = HttpServer::new("127.0.0.1", 8080);
-        
+
         let result1 = server.on_route("GET", "/", |_| {
             killer_native::web_framework::HttpResponse::new(StatusCode::OK)
         });
-        
+
         let result2 = server.on_route("POST", "/api/users", |_| {
             killer_native::web_framework::HttpResponse::new(StatusCode::Created)
         });
-        
+
         let result3 = server.on_route("GET", "/api/users/:id", |_| {
             killer_native::web_framework::HttpResponse::new(StatusCode::OK)
         });
-        
+
         assert!(result1.is_ok());
         assert!(result2.is_ok());
         assert!(result3.is_ok());
@@ -348,12 +343,18 @@ mod http_server_tests {
         }
         let elapsed = *rounds.iter().min().unwrap();
 
-        println!("Parsed 1000 requests in {:?} ({:.2} µs per request)",
-                 elapsed,
-                 elapsed.as_micros() as f64 / 1000.0);
+        println!(
+            "Parsed 1000 requests in {:?} ({:.2} µs per request)",
+            elapsed,
+            elapsed.as_micros() as f64 / 1000.0
+        );
 
         // Should parse 1000 requests in < 100ms (Rust debug build is slower)
         // Release build achieves ~5-10ms
-        assert!(elapsed.as_millis() < 100, "HTTP parsing too slow in every round: {:?}", rounds);
+        assert!(
+            elapsed.as_millis() < 100,
+            "HTTP parsing too slow in every round: {:?}",
+            rounds
+        );
     }
 }

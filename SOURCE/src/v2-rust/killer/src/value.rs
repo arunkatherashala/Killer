@@ -257,14 +257,14 @@ impl From<Vec<Value>> for Value {
 pub struct Method {
     pub name: String,
     pub params: Vec<String>,
-    pub bytecode_start: usize,  // Index in VM's method bytecode array
+    pub bytecode_start: usize, // Index in VM's method bytecode array
 }
 
 #[derive(Debug, Clone)]
 pub struct ClassDef {
     pub name: String,
     pub parent: Option<String>,
-    pub methods: HashMap<String, Method>,  // method_name -> Method descriptor
+    pub methods: HashMap<String, Method>, // method_name -> Method descriptor
 }
 
 #[derive(Debug, Clone)]
@@ -290,7 +290,6 @@ impl PartialEq for ObjectInstance {
         self.class_name == other.class_name && self.fields == other.fields
     }
 }
-
 
 /// Reference-counted, interior-mutable dictionary. Cloning a `Value::Dict` shares storage, so a
 /// dict passed to a function or stored in two variables is the same dict (like arrays, Python and
@@ -387,15 +386,29 @@ impl SharedDict {
     }
     /// Snapshot of the entries (safe to hold while the dict is modified).
     pub fn iter(&self) -> std::vec::IntoIter<(String, Value)> {
-        self.0.borrow().iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<Vec<_>>().into_iter()
+        self.0
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter()
     }
     /// Like [`SharedDict::iter`], with the keys as shared strings (no copy of the text).
     pub fn iter_k(&self) -> std::vec::IntoIter<(KStr, Value)> {
-        self.0.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>().into_iter()
+        self.0
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter()
     }
     /// Copy of the underlying map (values themselves are shared handles where they are arrays/dicts).
     pub fn to_map(&self) -> HashMap<String, Value> {
-        self.0.borrow().iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+        self.0
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
     }
     /// New, independent dict with the same entries in the same order.
     pub fn copy(&self) -> SharedDict {
@@ -574,7 +587,11 @@ impl PartialEq for SharedObject {
 /// Newtype wrapper so Value can still derive PartialEq (futures are never equal)
 #[derive(Debug, Clone)]
 pub struct FutureHandle(pub std::sync::Arc<std::sync::Mutex<Option<Box<Value>>>>);
-impl PartialEq for FutureHandle { fn eq(&self, _: &Self) -> bool { false } }
+impl PartialEq for FutureHandle {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
 impl FutureHandle {
     /// The task's outcome if it has finished (`None` while it still runs). A future can be awaited
     /// any number of times: the result stays in the slot and every caller gets its own copy; only
@@ -734,11 +751,11 @@ pub enum Value {
     Class(Box<ClassDef>),
     Function {
         params: std::rc::Rc<[String]>,
-        bytecode_start: usize,  // Index in VM's function bytecode
-        captured: Captures,  // Variables captured from the enclosing function (closures); shared, persists across calls
+        bytecode_start: usize, // Index in VM's function bytecode
+        captured: Captures, // Variables captured from the enclosing function (closures); shared, persists across calls
     },
-    Generator(crate::generator::GenId),  // Generator handle: the id of the state kept in the VM; dropping the last copy frees it
-    QualityWrapped(Box<crate::data_quality::DataQuality>),  // Wrapped data quality object
+    Generator(crate::generator::GenId), // Generator handle: the id of the state kept in the VM; dropping the last copy frees it
+    QualityWrapped(Box<crate::data_quality::DataQuality>), // Wrapped data quality object
     // -- Phase 1: Ternary (Trit) -----------------------------------------------
     // Balanced ternary: -1 = T_NEG (no/false), 0 = T_ZERO (unknown), +1 = T_POS (yes/true)
     Trit(i8),
@@ -751,7 +768,10 @@ pub enum Value {
     },
     // -- Phase 4: Qubit (quantum simulation) ----------------------------------
     // |ψ⟩ = alpha|0⟩ + beta|1⟩  where |alpha|²+|beta|²=1
-    Qubit { alpha: f64, beta: f64 },
+    Qubit {
+        alpha: f64,
+        beta: f64,
+    },
     // -- Phase 5: Tryte (6-trit balanced ternary word) ------------------------
     // 6 trits, each -1/0/+1 — 729 states — range -364..+364 — 9.51 bits
     Tryte([i8; 6]),
@@ -765,9 +785,15 @@ pub enum Value {
     /// Raw memory pointer (usize) — for hardware MMIO, page tables, DMA
     Pointer(usize),
     /// `believe x = 72 ± 3` — value with known uncertainty margin
-    Uncertain { value: f64, margin: f64 },
+    Uncertain {
+        value: f64,
+        margin: f64,
+    },
     /// Statistical uncertainty: independent normally distributed error (`gauss(mean, sigma)`)
-    Gauss { mean: f64, sigma: f64 },
+    Gauss {
+        mean: f64,
+        sigma: f64,
+    },
     /// Unordered unique-value collection (set semantics)
     Set(SharedSet),
     /// Result slot of a spawned task that failed; `await` turns it back into an error in the
@@ -812,7 +838,12 @@ impl PartialEq for Value {
 fn is_deep(v: &Value) -> bool {
     matches!(
         v,
-        Value::Array(_) | Value::Dict(_) | Value::Object(_) | Value::Signal { .. } | Value::TaskError(_) | Value::Cell(_)
+        Value::Array(_)
+            | Value::Dict(_)
+            | Value::Object(_)
+            | Value::Signal { .. }
+            | Value::TaskError(_)
+            | Value::Cell(_)
     )
 }
 
@@ -889,7 +920,18 @@ fn deep_eq(a: &Value, b: &Value) -> bool {
                     }
                 }
             }
-            (Value::Signal { value: v1, confidence: c1, reason: r1 }, Value::Signal { value: v2, confidence: c2, reason: r2 }) => {
+            (
+                Value::Signal {
+                    value: v1,
+                    confidence: c1,
+                    reason: r1,
+                },
+                Value::Signal {
+                    value: v2,
+                    confidence: c2,
+                    reason: r2,
+                },
+            ) => {
                 if c1 != c2 || r1 != r2 {
                     return false;
                 }
@@ -925,8 +967,16 @@ fn leaf_eq(a: &Value, b: &Value) -> bool {
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Class(x), Value::Class(y)) => x == y,
         (
-            Value::Function { params: p1, bytecode_start: s1, captured: c1 },
-            Value::Function { params: p2, bytecode_start: s2, captured: c2 },
+            Value::Function {
+                params: p1,
+                bytecode_start: s1,
+                captured: c1,
+            },
+            Value::Function {
+                params: p2,
+                bytecode_start: s2,
+                captured: c2,
+            },
         ) => p1 == p2 && s1 == s2 && c1 == c2,
         (Value::Generator(x), Value::Generator(y)) => x == y,
         (Value::QualityWrapped(x), Value::QualityWrapped(y)) => x == y,
@@ -937,7 +987,9 @@ fn leaf_eq(a: &Value, b: &Value) -> bool {
         (Value::Integer(x), Value::Integer(y)) => x == y,
         (Value::Bytes(x), Value::Bytes(y)) => x == y,
         (Value::Pointer(x), Value::Pointer(y)) => x == y,
-        (Value::Uncertain { value: v1, margin: m1 }, Value::Uncertain { value: v2, margin: m2 }) => v1 == v2 && m1 == m2,
+        (Value::Uncertain { value: v1, margin: m1 }, Value::Uncertain { value: v2, margin: m2 }) => {
+            v1 == v2 && m1 == m2
+        }
         (Value::Gauss { mean: m1, sigma: s1 }, Value::Gauss { mean: m2, sigma: s2 }) => m1 == m2 && s1 == s2,
         (Value::Set(x), Value::Set(y)) => x == y,
         (Value::BigInt(x), Value::BigInt(y)) => x == y,
@@ -949,7 +1001,7 @@ fn leaf_eq(a: &Value, b: &Value) -> bool {
 /// Ordered key for Set — numbers stored as bits (NaN excluded), then strings, then bools
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SetKey {
-    Num(u64),   // f64::to_bits() — NaN not allowed as set member
+    Num(u64), // f64::to_bits() — NaN not allowed as set member
     Str(KStr),
     Bool(bool),
 }
@@ -1041,9 +1093,24 @@ struct Walked {
     work: usize,
 }
 
-const LEAF: Walked = Walked { containers: 0, height: 0, whole: true, work: 1 };
-const CUT: Walked = Walked { containers: 0, height: 0, whole: false, work: 1 };
-const OPENED: Walked = Walked { containers: 1, height: 1, whole: true, work: 1 };
+const LEAF: Walked = Walked {
+    containers: 0,
+    height: 0,
+    whole: true,
+    work: 1,
+};
+const CUT: Walked = Walked {
+    containers: 0,
+    height: 0,
+    whole: false,
+    work: 1,
+};
+const OPENED: Walked = Walked {
+    containers: 1,
+    height: 1,
+    whole: true,
+    work: 1,
+};
 
 /// Measured containers that took less work than this are not remembered (cheap to measure again).
 const MEMO_MIN_WORK: usize = 32;
@@ -1081,7 +1148,13 @@ fn number_len(n: f64) -> usize {
 
 impl DisplayLen {
     pub(crate) fn new(stop_at: usize) -> Self {
-        DisplayLen { memo: None, budget: 0, total: 0, stop_at, stopped: false }
+        DisplayLen {
+            memo: None,
+            budget: 0,
+            total: 0,
+            stop_at,
+            stopped: false,
+        }
     }
 
     /// Bytes counted so far (a lower bound of the text; more than `stop_at` means "too large").
@@ -1123,7 +1196,12 @@ impl DisplayLen {
         }
         self.budget -= containers;
         self.add_bytes(bytes);
-        Some(Walked { containers, height, whole: true, work: 1 })
+        Some(Walked {
+            containers,
+            height,
+            whole: true,
+            work: 1,
+        })
     }
 
     /// False when `Display` shows this container as `[...]` / `{...}`; otherwise it takes one unit of budget.
@@ -1139,7 +1217,9 @@ impl DisplayLen {
     fn remember(&mut self, key: usize, start: usize, w: &Walked) {
         if w.whole && !self.halted() && w.work >= MEMO_MIN_WORK {
             let bytes = self.total - start;
-            self.memo.get_or_insert_with(HashMap::new).insert(key, (bytes, w.containers, w.height));
+            self.memo
+                .get_or_insert_with(HashMap::new)
+                .insert(key, (bytes, w.containers, w.height));
         }
     }
 
@@ -1236,7 +1316,13 @@ impl DisplayLen {
                     self.add_bytes(match m {
                         SetKey::Num(bits) => number_len(f64::from_bits(*bits)),
                         SetKey::Str(s) => s.len(),
-                        SetKey::Bool(b) => if *b { 4 } else { 5 },
+                        SetKey::Bool(b) => {
+                            if *b {
+                                4
+                            } else {
+                                5
+                            }
+                        }
                     });
                     w.work += 1;
                 }
@@ -1304,11 +1390,15 @@ impl Display for Value {
             Value::QualityWrapped(quality) => write!(f, "<quality score={:.2}>", quality.get_trim_score()),
             Value::Trit(t) => match t {
                 -1 => write!(f, "T_NEG"),
-                0  => write!(f, "T_ZERO"),
-                1  => write!(f, "T_POS"),
-                _  => write!(f, "T_UNKNOWN({})", t),
+                0 => write!(f, "T_ZERO"),
+                1 => write!(f, "T_POS"),
+                _ => write!(f, "T_UNKNOWN({})", t),
             },
-            Value::Signal { value, confidence, reason } => {
+            Value::Signal {
+                value,
+                confidence,
+                reason,
+            } => {
                 let Some(_guard) = DisplayGuard::enter() else {
                     return write!(f, "Signal(...)");
                 };
@@ -1318,12 +1408,15 @@ impl Display for Value {
                 write!(f, "Qubit({:.4}|0⟩ + {:.4}|1⟩)", alpha, beta)
             }
             Value::Tryte(ts) => {
-                let parts: Vec<String> = ts.iter().map(|t| match t {
-                    -1 => "-".to_string(),
-                     0 => "0".to_string(),
-                     1 => "+".to_string(),
-                     _ => "?".to_string(),
-                }).collect();
+                let parts: Vec<String> = ts
+                    .iter()
+                    .map(|t| match t {
+                        -1 => "-".to_string(),
+                        0 => "0".to_string(),
+                        1 => "+".to_string(),
+                        _ => "?".to_string(),
+                    })
+                    .collect();
                 write!(f, "Tryte[{}]", parts.join(""))
             }
             Value::Future(_) => write!(f, "<future>"),
@@ -1386,16 +1479,16 @@ impl Value {
             Value::Str(v) => !v.is_empty(),
             Value::Array(a) => !a.is_empty(),
             Value::Dict(d) => !d.is_empty(),
-            Value::Object(_) => true,  // Objects are always truthy
-            Value::Class(_) => true,   // Classes are always truthy
-            Value::Function { .. } => true,  // Functions are always truthy
-            Value::Generator(_) => true,  // Generators are always truthy
-            Value::QualityWrapped(_) => true,  // Quality objects are always truthy
-            Value::Trit(t) => *t > 0,  // T_POS is truthy
-            Value::Signal { value, .. } => value.truthy(),  // Delegate to inner value
-            Value::Qubit { alpha, .. } => alpha * alpha >= 0.5,  // P(|0⟩) >= 50%
-            Value::Tryte(ts) => ts.iter().any(|&t| t > 0),  // truthy if any T_POS
-            Value::Future(_) => true,  // a future handle is truthy
+            Value::Object(_) => true,                           // Objects are always truthy
+            Value::Class(_) => true,                            // Classes are always truthy
+            Value::Function { .. } => true,                     // Functions are always truthy
+            Value::Generator(_) => true,                        // Generators are always truthy
+            Value::QualityWrapped(_) => true,                   // Quality objects are always truthy
+            Value::Trit(t) => *t > 0,                           // T_POS is truthy
+            Value::Signal { value, .. } => value.truthy(),      // Delegate to inner value
+            Value::Qubit { alpha, .. } => alpha * alpha >= 0.5, // P(|0⟩) >= 50%
+            Value::Tryte(ts) => ts.iter().any(|&t| t > 0),      // truthy if any T_POS
+            Value::Future(_) => true,                           // a future handle is truthy
             Value::Integer(n) => *n != 0,
             Value::Bytes(b) => !b.is_empty(),
             Value::Pointer(p) => *p != 0,
@@ -1425,7 +1518,11 @@ impl Value {
         while let Some(job) = work.pop() {
             match job {
                 DetachJob::Array(src, dst) => {
-                    let items: Vec<Value> = src.to_vec().iter().map(|v| v.detach_shell(&mut memo, &mut work, 0)).collect();
+                    let items: Vec<Value> = src
+                        .to_vec()
+                        .iter()
+                        .map(|v| v.detach_shell(&mut memo, &mut work, 0))
+                        .collect();
                     dst.replace_all(items);
                 }
                 DetachJob::Dict(src, dst) => {
@@ -1435,8 +1532,13 @@ impl Value {
                     }
                 }
                 DetachJob::Object(src, dst) => {
-                    let fields: Vec<(String, Value)> =
-                        src.0.borrow().fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                    let fields: Vec<(String, Value)> = src
+                        .0
+                        .borrow()
+                        .fields
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
                     let fields: crate::fast_hash::FastMap<String, Value> = fields
                         .into_iter()
                         .map(|(k, v)| (k, v.detach_shell(&mut memo, &mut work, 0)))
@@ -1490,12 +1592,19 @@ impl Value {
                     return done.clone();
                 }
                 let class_name = o.0.borrow().class_name.clone();
-                let copy = SharedObject::new(ObjectInstance { class_name, fields: Default::default() });
+                let copy = SharedObject::new(ObjectInstance {
+                    class_name,
+                    fields: Default::default(),
+                });
                 memo.insert(key, Value::Object(copy.clone()));
                 work.push(DetachJob::Object(o.clone(), copy.clone()));
                 Value::Object(copy)
             }
-            Value::Function { params, bytecode_start, captured } => {
+            Value::Function {
+                params,
+                bytecode_start,
+                captured,
+            } => {
                 let key = Rc::as_ptr(&captured.0) as *const u8 as usize;
                 let copy = if let Some(Value::Function { captured: done, .. }) = memo.get(&key) {
                     done.clone()
@@ -1503,16 +1612,28 @@ impl Value {
                     let copy = captured.new_like();
                     memo.insert(
                         key,
-                        Value::Function { params: std::rc::Rc::from(Vec::<String>::new()), bytecode_start: 0, captured: copy.clone() },
+                        Value::Function {
+                            params: std::rc::Rc::from(Vec::<String>::new()),
+                            bytecode_start: 0,
+                            captured: copy.clone(),
+                        },
                     );
                     work.push(DetachJob::Captures(captured.clone(), copy.clone()));
                     copy
                 };
                 // a fresh parameter list: sharing the `Rc` would share a non-atomic reference count with the
                 // thread the value came from
-                Value::Function { params: std::rc::Rc::from(params.to_vec()), bytecode_start: *bytecode_start, captured: copy }
+                Value::Function {
+                    params: std::rc::Rc::from(params.to_vec()),
+                    bytecode_start: *bytecode_start,
+                    captured: copy,
+                }
             }
-            Value::Signal { value, confidence, reason } => {
+            Value::Signal {
+                value,
+                confidence,
+                reason,
+            } => {
                 if depth >= 1000 {
                     return Value::Null;
                 }

@@ -1,5 +1,6 @@
+use crate::ai_analyzer::OptimizationPattern;
 /// Phase 3: AI Workflow Engine with Integrated Security
-/// 
+///
 /// This module orchestrates AI-driven optimizations with:
 /// 1. Secure execution sandboxing
 /// 2. Dependency-aware scheduling
@@ -18,9 +19,7 @@
 ///   - Audit logging (all operations)
 ///   - Threat intelligence (anomaly detection)
 ///   - Rate limiting (resource throttling)
-
 use crate::ai_annotations::AIHint;
-use crate::ai_analyzer::OptimizationPattern;
 use std::collections::{HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -143,7 +142,7 @@ impl AIWorkflowEngine {
 
         // Topological sort for dependency resolution
         let sorted_steps = self.topological_sort()?;
-        
+
         // Security: Check for circular dependencies or suspicious patterns
         self.threat_detector.check_workflow(&sorted_steps)?;
 
@@ -165,37 +164,41 @@ impl AIWorkflowEngine {
         }
 
         let step_id = self.execution_order.pop_front().unwrap();
-        let step = self.steps.get(&step_id)
+        let step = self
+            .steps
+            .get(&step_id)
             .ok_or_else(|| format!("Step {} not found", step_id))?;
 
         // Security: Rate limit check
         if !self.rate_limiter.allow_operation(&step.hint.category) {
             let msg = format!("Rate limit exceeded for {}", step.hint.category);
-            self.step_statuses.insert(step_id.clone(), StepStatus::SecurityBlocked(msg.clone()));
+            self.step_statuses
+                .insert(step_id.clone(), StepStatus::SecurityBlocked(msg.clone()));
             self.audit_log("rate_limit_blocked", "blocked", &format!("Rate limit: {}", step_id));
             return Err(msg);
         }
 
         // Security: Validate execution in sandbox
         self.step_statuses.insert(step_id.clone(), StepStatus::ValidatingSecure);
-        
+
         match self.validate_secure_execution(&step) {
             Ok(_) => {
                 self.step_statuses.insert(step_id.clone(), StepStatus::Running);
-                
+
                 // In real implementation, would execute in sandbox here
                 self.audit_log("step_executing", "running", &format!("Executing: {}", step_id));
-                
+
                 // Mark complete
                 self.step_statuses.insert(step_id.clone(), StepStatus::Completed);
                 self.completed_count += 1;
                 self.audit_log("step_completed", "success", &format!("Completed: {}", step_id));
-                
+
                 Ok(Some(step_id))
             }
             Err(e) => {
                 let msg = format!("Security validation failed: {}", e);
-                self.step_statuses.insert(step_id.clone(), StepStatus::SecurityBlocked(msg.clone()));
+                self.step_statuses
+                    .insert(step_id.clone(), StepStatus::SecurityBlocked(msg.clone()));
                 self.audit_log("security_blocked", "blocked", &format!("Security block: {}", step_id));
                 Err(msg)
             }
@@ -204,9 +207,7 @@ impl AIWorkflowEngine {
 
     /// Get execution summary
     pub fn execution_summary(&self) -> WorkflowSummary {
-        let total_improvement: f64 = self.steps.values()
-            .map(|s| s.estimated_improvement)
-            .sum();
+        let total_improvement: f64 = self.steps.values().map(|s| s.estimated_improvement).sum();
 
         WorkflowSummary {
             total_steps: self.steps.len(),
@@ -494,13 +495,13 @@ mod tests {
     #[test]
     fn test_audit_logging() {
         let mut engine = AIWorkflowEngine::new(SecurityLevel::Standard);
-        
+
         // Audit log should be empty initially
         assert_eq!(engine.get_audit_log().len(), 0);
-        
+
         // Attempt schedule (adds log entries)
         let _ = engine.schedule_execution();
-        
+
         // Log should now have entries (usize is always >= 0; just assert it compiled)
         let log_count = engine.get_audit_log().len();
         let _ = log_count; // count is valid
@@ -529,12 +530,12 @@ mod tests {
     #[test]
     fn test_rate_limiter() {
         let mut limiter = RateLimiter::new(SecurityLevel::Standard);
-        
+
         // Should allow operations up to limit
         for _ in 0..10 {
             assert!(limiter.allow_operation("vectorization"));
         }
-        
+
         // Should block after limit
         let mut blocked = false;
         for _ in 0..10 {
@@ -543,7 +544,7 @@ mod tests {
                 break;
             }
         }
-        
+
         // Note: With Standard level, limit is 20, so this might not block immediately
         println!("✓ Rate limiter working (blocked: {})", blocked);
     }

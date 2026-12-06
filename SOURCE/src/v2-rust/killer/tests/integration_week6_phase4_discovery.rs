@@ -1,13 +1,11 @@
 #![cfg(feature = "legacy-killer-rcore-tests")]
 /// Week 6 Phase 4: Loop Classification and Parameter Discovery Tests
-/// 
+///
 /// Integration tests for discovering optimal parameters per loop type
 
 #[cfg(test)]
 mod tests {
-    use killer_rcore::optimization::{
-        LoopType, LoopFeatures, ParameterRecommender,
-    };
+    use killer_rcore::optimization::{LoopFeatures, LoopType, ParameterRecommender};
 
     #[test]
     fn test_loop_type_detection() {
@@ -59,10 +57,7 @@ mod tests {
         println!("CPU-Bound Parameters: {}", cpu_params);
 
         // Should favor certain characteristics
-        assert!(
-            cpu_params.gene.vectorization,
-            "CPU-bound should prefer vectorization"
-        );
+        assert!(cpu_params.gene.vectorization, "CPU-bound should prefer vectorization");
         assert!(cpu_params.fitness > 50.0, "CPU-bound should have high fitness");
 
         println!("✅ CPU-bound discovery: fitness={:.2}", cpu_params.fitness);
@@ -83,11 +78,8 @@ mod tests {
         println!("Memory-Bound Parameters: {}", mem_params);
 
         // Should favor prefetch for memory-bound
-        assert!(
-            mem_params.gene.prefetch,
-            "Memory-bound should prefer prefetch"
-        );
-        
+        assert!(mem_params.gene.prefetch, "Memory-bound should prefer prefetch");
+
         // Should avoid aggressive unrolling
         assert!(
             mem_params.gene.unroll_factor <= 8,
@@ -187,7 +179,7 @@ mod tests {
         // Step 4: Get recommended parameters
         let params = recommender.recommend(&loop_features);
         assert!(params.is_some());
-        
+
         let recommended = params.unwrap();
         println!("Recommended parameters: {}", recommended);
 
@@ -215,7 +207,7 @@ mod tests {
                     "Run {}: CPU-bound fitness={:.2}, opt_level={}",
                     run, cpu_params.fitness, cpu_params.gene.opt_level
                 );
-                
+
                 // All runs should discover opt_level >= 2 for CPU-bound
                 if cpu_params.gene.opt_level >= 2 {
                     stability_count += 1;
@@ -223,17 +215,14 @@ mod tests {
             }
         }
 
-        assert!(
-            stability_count >= 2,
-            "Parameter discovery should be fairly stable"
-        );
+        assert!(stability_count >= 2, "Parameter discovery should be fairly stable");
         println!("✅ Parameter stability: {}/3 runs consistent", stability_count);
     }
 
     #[test]
     fn test_loop_type_coverage() {
         // Test identifying all three loop types from diverse features
-        
+
         let test_cases = vec![
             (
                 LoopType::CpuBound,
@@ -269,11 +258,7 @@ mod tests {
 
         for (expected_type, features) in test_cases {
             let detected = features.classify();
-            assert_eq!(
-                detected, expected_type,
-                "Failed to classify {:?}",
-                expected_type
-            );
+            assert_eq!(detected, expected_type, "Failed to classify {:?}", expected_type);
         }
 
         println!("✅ Loop type coverage: all types detected correctly");
@@ -289,11 +274,7 @@ mod tests {
             if let Some(params) = recommender.get_parameters(*loop_type) {
                 assert!(params.confidence > 0.0, "{} should have > 0 confidence", loop_type);
                 assert!(params.confidence <= 1.0, "{} should have <= 1.0 confidence", loop_type);
-                println!(
-                    "{}: confidence={:.1}%",
-                    loop_type,
-                    params.confidence * 100.0
-                );
+                println!("{}: confidence={:.1}%", loop_type, params.confidence * 100.0);
             }
         }
 

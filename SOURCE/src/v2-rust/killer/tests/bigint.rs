@@ -7,11 +7,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_big_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_big_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
@@ -23,13 +38,21 @@ fn random_cases_match_python() {
     for (i, (a, b)) in g.iter().zip(e.iter()).enumerate() {
         assert_eq!(a, b, "output line {} differs", i + 1);
     }
-    assert_eq!(g.len(), e.len(), "line count (first lines of output: {:?})", &g[..g.len().min(3)]);
+    assert_eq!(
+        g.len(),
+        e.len(),
+        "line count (first lines of output: {:?})",
+        &g[..g.len().min(3)]
+    );
 }
 
 #[test]
 fn literals_and_basic_arithmetic() {
     let src = "println(123n)\nprintln(0xFFn)\nprintln(123456789012345678901234567890n + 1n)\nprintln(2n ** 128)\nprintln(2n ** 10)\nprintln(10n - 11n)\nprintln(12n * 12n)\n";
-    assert_eq!(run(src), "123\n255\n123456789012345678901234567891\n340282366920938463463374607431768211456\n1024\n-1\n144");
+    assert_eq!(
+        run(src),
+        "123\n255\n123456789012345678901234567891\n340282366920938463463374607431768211456\n1024\n-1\n144"
+    );
 }
 
 #[test]
@@ -78,11 +101,14 @@ println(type(2n ** 70))
 println(2 ** 70 == 2n ** 70)
 println(type(0.5 * 4), type(-9007199254740993), type(2 ** 40))
 ";
-    assert_eq!(run(src), "9007199254740992
+    assert_eq!(
+        run(src),
+        "9007199254740992
 bigint
 bigint
 true
-number number number");
+number number number"
+    );
 }
 
 #[test]
@@ -100,7 +126,10 @@ fn rsa_toy_with_powmod() {
 #[test]
 fn truthiness_big_conversions_and_helpers() {
     let src = "if 0n {\n  println(\"zero true\")\n} else {\n  println(\"zero false\")\n}\nif 3n {\n  println(\"three true\")\n}\nprintln(big(\"-42\"))\nprintln(big(7.0))\nprintln(abs(0n - 5n))\nprintln(isqrt(10n ** 30))\nprintln(gcd(12n, 18n))\nprintln(bit_length(2n ** 100))\nprintln(str(2n ** 70) + \"!\")\n";
-    assert_eq!(run(src), "zero false\nthree true\n-42\n7\n5\n1000000000000000\n6\n101\n1180591620717411303424!");
+    assert_eq!(
+        run(src),
+        "zero false\nthree true\n-42\n7\n5\n1000000000000000\n6\n101\n1180591620717411303424!"
+    );
 }
 
 #[test]
@@ -148,7 +177,10 @@ while i < 3n {
 println(i)
 println(len([1n, 2n]))
 "#;
-    assert_eq!(run(src), "13394131858832552133\n[1, 2, 3, 1180591620717411303424]\ntrue\n3\n2");
+    assert_eq!(
+        run(src),
+        "13394131858832552133\n[1, 2, 3, 1180591620717411303424]\ntrue\n3\n2"
+    );
 }
 
 #[test]

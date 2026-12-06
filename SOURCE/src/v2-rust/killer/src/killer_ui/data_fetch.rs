@@ -15,14 +15,25 @@ use std::time::{Duration, Instant};
 // ══════════════════════════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Method { GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS }
+pub enum Method {
+    GET,
+    POST,
+    PUT,
+    DELETE,
+    PATCH,
+    HEAD,
+    OPTIONS,
+}
 
 impl Method {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Method::GET => "GET", Method::POST => "POST",
-            Method::PUT => "PUT", Method::DELETE => "DELETE",
-            Method::PATCH => "PATCH", Method::HEAD => "HEAD",
+            Method::GET => "GET",
+            Method::POST => "POST",
+            Method::PUT => "PUT",
+            Method::DELETE => "DELETE",
+            Method::PATCH => "PATCH",
+            Method::HEAD => "HEAD",
             Method::OPTIONS => "OPTIONS",
         }
     }
@@ -46,8 +57,12 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    pub fn ok(&self) -> bool { self.status >= 200 && self.status < 300 }
-    pub fn json_body(&self) -> &str { &self.body }
+    pub fn ok(&self) -> bool {
+        self.status >= 200 && self.status < 300
+    }
+    pub fn json_body(&self) -> &str {
+        &self.body
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -199,21 +214,26 @@ impl HttpClient {
             None => (without_scheme, "/"),
         };
         let host = host_port.split(':').next().unwrap_or(host_port);
-        let port: u16 = host_port.split(':').nth(1)
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(80);
+        let port: u16 = host_port.split(':').nth(1).and_then(|p| p.parse().ok()).unwrap_or(80);
 
         let timeout = Duration::from_millis(request.timeout_ms);
         let mut stream = TcpStream::connect_timeout(
-            &format!("{}:{}", host, port).parse().map_err(|e| format!("addr: {}", e))?,
+            &format!("{}:{}", host, port)
+                .parse()
+                .map_err(|e| format!("addr: {}", e))?,
             timeout,
-        ).map_err(|e| format!("connect: {}", e))?;
+        )
+        .map_err(|e| format!("connect: {}", e))?;
         stream.set_read_timeout(Some(timeout)).ok();
         stream.set_write_timeout(Some(timeout)).ok();
 
         // Build HTTP/1.1 request
-        let mut req_str = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-            request.method.as_str(), path, host);
+        let mut req_str = format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            request.method.as_str(),
+            path,
+            host
+        );
         for (k, v) in &request.headers {
             req_str.push_str(&format!("{}: {}\r\n", k, v));
         }
@@ -225,28 +245,35 @@ impl HttpClient {
             req_str.push_str(body);
         }
 
-        stream.write_all(req_str.as_bytes()).map_err(|e| format!("write: {}", e))?;
+        stream
+            .write_all(req_str.as_bytes())
+            .map_err(|e| format!("write: {}", e))?;
 
         let mut response_buf = Vec::new();
-        stream.read_to_end(&mut response_buf).map_err(|e| format!("read: {}", e))?;
+        stream
+            .read_to_end(&mut response_buf)
+            .map_err(|e| format!("read: {}", e))?;
         let response_str = String::from_utf8_lossy(&response_buf);
 
         // Parse response
         let (header_section, body) = match response_str.find("\r\n\r\n") {
-            Some(i) => (&response_str[..i], response_str[i+4..].to_string()),
+            Some(i) => (&response_str[..i], response_str[i + 4..].to_string()),
             None => (response_str.as_ref(), String::new()),
         };
 
         let mut lines = header_section.lines();
         let status_line = lines.next().unwrap_or("HTTP/1.1 0");
-        let status: u16 = status_line.split_whitespace().nth(1)
-            .and_then(|s| s.parse().ok()).unwrap_or(0);
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
 
         let mut headers = HashMap::new();
         for line in lines {
             if let Some(colon) = line.find(':') {
                 let key = line[..colon].trim().to_lowercase();
-                let value = line[colon+1..].trim().to_string();
+                let value = line[colon + 1..].trim().to_string();
                 headers.insert(key, value);
             }
         }
@@ -261,7 +288,9 @@ impl HttpClient {
 }
 
 impl Default for HttpClient {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Fluent request builder.
@@ -282,7 +311,9 @@ impl<'a> RequestBuilder<'a> {
     }
 
     pub fn json(mut self, json: &str) -> Self {
-        self.request.headers.insert("Content-Type".into(), "application/json".into());
+        self.request
+            .headers
+            .insert("Content-Type".into(), "application/json".into());
         self.request.body = Some(json.to_string());
         self
     }
@@ -345,11 +376,14 @@ impl QueryClient {
     /// Store data in cache.
     pub fn set(&self, key: &str, data: String) {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.insert(key.to_string(), CacheEntry {
-            data,
-            fetched_at: Instant::now(),
-            stale_ms: self.default_stale_ms,
-        });
+        cache.insert(
+            key.to_string(),
+            CacheEntry {
+                data,
+                fetched_at: Instant::now(),
+                stale_ms: self.default_stale_ms,
+            },
+        );
     }
 
     /// Invalidate (remove) a key.
@@ -370,13 +404,21 @@ impl QueryClient {
 
     /// Check if a fetch is in progress for a key (dedup).
     pub fn is_fetching(&self, key: &str) -> bool {
-        self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).get(key).copied().unwrap_or(false)
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .copied()
+            .unwrap_or(false)
     }
 
     pub fn mark_fetching(&self, key: &str, active: bool) {
         let mut inf = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        if active { inf.insert(key.to_string(), true); }
-        else { inf.remove(key); }
+        if active {
+            inf.insert(key.to_string(), true);
+        } else {
+            inf.remove(key);
+        }
     }
 
     pub fn cache_size(&self) -> usize {
@@ -385,7 +427,9 @@ impl QueryClient {
 }
 
 impl Default for QueryClient {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -419,19 +463,35 @@ impl Resource {
         }
     }
 
-    pub fn is_loading(&self) -> bool { matches!(self.state, ResourceState::Loading) }
-    pub fn is_success(&self) -> bool { matches!(self.state, ResourceState::Success(_)) }
-    pub fn is_error(&self) -> bool { matches!(self.state, ResourceState::Error(_)) }
+    pub fn is_loading(&self) -> bool {
+        matches!(self.state, ResourceState::Loading)
+    }
+    pub fn is_success(&self) -> bool {
+        matches!(self.state, ResourceState::Success(_))
+    }
+    pub fn is_error(&self) -> bool {
+        matches!(self.state, ResourceState::Error(_))
+    }
 
     pub fn data(&self) -> Option<&str> {
-        if let ResourceState::Success(ref d) = self.state { Some(d) } else { None }
+        if let ResourceState::Success(ref d) = self.state {
+            Some(d)
+        } else {
+            None
+        }
     }
 
     pub fn error(&self) -> Option<&str> {
-        if let ResourceState::Error(ref e) = self.state { Some(e) } else { None }
+        if let ResourceState::Error(ref e) = self.state {
+            Some(e)
+        } else {
+            None
+        }
     }
 
-    pub fn set_loading(&mut self) { self.state = ResourceState::Loading; }
+    pub fn set_loading(&mut self) {
+        self.state = ResourceState::Loading;
+    }
     pub fn set_success(&mut self, data: String) {
         self.state = ResourceState::Success(data);
         self.last_fetched = Some(Instant::now());
@@ -467,7 +527,10 @@ mod tests {
     #[test]
     fn request_builder_fluent() {
         let client = HttpClient::new().base_url("http://api.example.com");
-        let rb = client.post("/users").header("X-Custom", "yes").json(r#"{"name":"test"}"#);
+        let rb = client
+            .post("/users")
+            .header("X-Custom", "yes")
+            .json(r#"{"name":"test"}"#);
         assert_eq!(rb.request.method, Method::POST);
         assert_eq!(rb.request.url, "http://api.example.com/users");
         assert_eq!(rb.request.headers.get("Content-Type").unwrap(), "application/json");
@@ -528,15 +591,13 @@ mod tests {
 
     #[test]
     fn interceptor_modifies_request() {
-        let client = HttpClient::new()
-            .base_url("http://localhost")
-            .interceptor(Interceptor {
-                name: "auth".into(),
-                on_request: Some(Box::new(|req| {
-                    req.headers.insert("Authorization".into(), "Bearer abc".into());
-                })),
-                on_response: None,
-            });
+        let client = HttpClient::new().base_url("http://localhost").interceptor(Interceptor {
+            name: "auth".into(),
+            on_request: Some(Box::new(|req| {
+                req.headers.insert("Authorization".into(), "Bearer abc".into());
+            })),
+            on_response: None,
+        });
         let rb = client.get("/test");
         // Interceptor is applied during execute, but we can verify the builder
         assert!(!rb.request.headers.contains_key("Authorization")); // not yet applied

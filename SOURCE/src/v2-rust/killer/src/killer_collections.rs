@@ -3,8 +3,8 @@
 //! These fill the critical collections gap vs Python/Rust/Go.
 //! All structures use Killer's `Value` system for dynamic typing.
 
-use std::collections::{BTreeMap, BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, LinkedList, VecDeque};
 use std::fmt;
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -18,9 +18,15 @@ pub struct KillerSet {
 }
 
 impl KillerSet {
-    pub fn new() -> Self { Self { inner: HashMap::new() } }
+    pub fn new() -> Self {
+        Self { inner: HashMap::new() }
+    }
 
-    pub fn with_capacity(cap: usize) -> Self { Self { inner: HashMap::with_capacity(cap) } }
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            inner: HashMap::with_capacity(cap),
+        }
+    }
 
     pub fn insert(&mut self, value: String) -> bool {
         self.inner.insert(value, ()).is_none()
@@ -30,13 +36,21 @@ impl KillerSet {
         self.inner.remove(value).is_some()
     }
 
-    pub fn contains(&self, value: &str) -> bool { self.inner.contains_key(value) }
+    pub fn contains(&self, value: &str) -> bool {
+        self.inner.contains_key(value)
+    }
 
-    pub fn len(&self) -> usize { self.inner.len() }
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
 
-    pub fn is_empty(&self) -> bool { self.inner.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
 
-    pub fn clear(&mut self) { self.inner.clear(); }
+    pub fn clear(&mut self) {
+        self.inner.clear();
+    }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.inner.keys().map(|s| s.as_str())
@@ -81,10 +95,14 @@ impl KillerSet {
     pub fn symmetric_difference(&self, other: &KillerSet) -> KillerSet {
         let mut result = KillerSet::new();
         for key in self.inner.keys() {
-            if !other.contains(key) { result.insert(key.clone()); }
+            if !other.contains(key) {
+                result.insert(key.clone());
+            }
         }
         for key in other.inner.keys() {
-            if !self.contains(key) { result.insert(key.clone()); }
+            if !self.contains(key) {
+                result.insert(key.clone());
+            }
         }
         result
     }
@@ -101,7 +119,9 @@ impl KillerSet {
 }
 
 impl Default for KillerSet {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl fmt::Display for KillerSet {
@@ -114,7 +134,9 @@ impl fmt::Display for KillerSet {
 impl FromIterator<String> for KillerSet {
     fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> Self {
         let mut set = KillerSet::new();
-        for item in iter { set.insert(item); }
+        for item in iter {
+            set.insert(item);
+        }
         set
     }
 }
@@ -130,34 +152,53 @@ pub struct OrderedMap {
 }
 
 impl OrderedMap {
-    pub fn new() -> Self { Self { inner: BTreeMap::new() } }
+    pub fn new() -> Self {
+        Self { inner: BTreeMap::new() }
+    }
 
     pub fn insert(&mut self, key: String, value: f64) -> Option<f64> {
         self.inner.insert(key, value)
     }
 
-    pub fn get(&self, key: &str) -> Option<f64> { self.inner.get(key).copied() }
+    pub fn get(&self, key: &str) -> Option<f64> {
+        self.inner.get(key).copied()
+    }
 
-    pub fn remove(&mut self, key: &str) -> Option<f64> { self.inner.remove(key) }
+    pub fn remove(&mut self, key: &str) -> Option<f64> {
+        self.inner.remove(key)
+    }
 
-    pub fn contains_key(&self, key: &str) -> bool { self.inner.contains_key(key) }
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.inner.contains_key(key)
+    }
 
-    pub fn len(&self) -> usize { self.inner.len() }
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
 
-    pub fn is_empty(&self) -> bool { self.inner.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
 
-    pub fn clear(&mut self) { self.inner.clear(); }
+    pub fn clear(&mut self) {
+        self.inner.clear();
+    }
 
     /// First (smallest) key.
-    pub fn first_key(&self) -> Option<&str> { self.inner.keys().next().map(|s| s.as_str()) }
+    pub fn first_key(&self) -> Option<&str> {
+        self.inner.keys().next().map(|s| s.as_str())
+    }
 
     /// Last (largest) key.
-    pub fn last_key(&self) -> Option<&str> { self.inner.keys().next_back().map(|s| s.as_str()) }
+    pub fn last_key(&self) -> Option<&str> {
+        self.inner.keys().next_back().map(|s| s.as_str())
+    }
 
     /// Range query: all entries with keys in [start, end].
     pub fn range(&self, start: &str, end: &str) -> Vec<(String, f64)> {
         use std::ops::RangeInclusive;
-        self.inner.range::<String, RangeInclusive<&String>>(&start.to_string()..=&end.to_string())
+        self.inner
+            .range::<String, RangeInclusive<&String>>(&start.to_string()..=&end.to_string())
             .map(|(k, v)| (k.clone(), *v))
             .collect()
     }
@@ -167,12 +208,18 @@ impl OrderedMap {
         self.inner.iter().map(|(k, v)| (k.as_str(), v))
     }
 
-    pub fn keys(&self) -> Vec<String> { self.inner.keys().cloned().collect() }
-    pub fn values(&self) -> Vec<f64> { self.inner.values().cloned().collect() }
+    pub fn keys(&self) -> Vec<String> {
+        self.inner.keys().cloned().collect()
+    }
+    pub fn values(&self) -> Vec<f64> {
+        self.inner.values().cloned().collect()
+    }
 }
 
 impl Default for OrderedMap {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -189,18 +236,23 @@ struct PqItem {
 }
 
 impl PartialEq for PqItem {
-    fn eq(&self, other: &Self) -> bool { self.priority == other.priority && self.seq == other.seq }
+    fn eq(&self, other: &Self) -> bool {
+        self.priority == other.priority && self.seq == other.seq
+    }
 }
 
 impl Eq for PqItem {}
 
 impl PartialOrd for PqItem {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Ord for PqItem {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.priority.partial_cmp(&other.priority)
+        self.priority
+            .partial_cmp(&other.priority)
             .unwrap_or(Ordering::Equal)
             .then_with(|| other.seq.cmp(&self.seq)) // earlier items first on tie
     }
@@ -215,16 +267,28 @@ pub struct PriorityQueue {
 }
 
 impl PriorityQueue {
-    pub fn new() -> Self { Self { heap: BinaryHeap::new(), seq: 0 } }
+    pub fn new() -> Self {
+        Self {
+            heap: BinaryHeap::new(),
+            seq: 0,
+        }
+    }
 
     pub fn with_capacity(cap: usize) -> Self {
-        Self { heap: BinaryHeap::with_capacity(cap), seq: 0 }
+        Self {
+            heap: BinaryHeap::with_capacity(cap),
+            seq: 0,
+        }
     }
 
     /// Push a value with a given priority.
     pub fn push(&mut self, value: String, priority: f64) {
         self.seq += 1;
-        self.heap.push(PqItem { priority, value, seq: self.seq });
+        self.heap.push(PqItem {
+            priority,
+            value,
+            seq: self.seq,
+        });
     }
 
     /// Pop the highest-priority item. Returns (value, priority).
@@ -237,13 +301,21 @@ impl PriorityQueue {
         self.heap.peek().map(|item| (item.value.as_str(), item.priority))
     }
 
-    pub fn len(&self) -> usize { self.heap.len() }
-    pub fn is_empty(&self) -> bool { self.heap.is_empty() }
-    pub fn clear(&mut self) { self.heap.clear(); }
+    pub fn len(&self) -> usize {
+        self.heap.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.heap.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.heap.clear();
+    }
 }
 
 impl Default for PriorityQueue {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -257,20 +329,46 @@ pub struct KillerDeque {
 }
 
 impl KillerDeque {
-    pub fn new() -> Self { Self { inner: VecDeque::new() } }
+    pub fn new() -> Self {
+        Self { inner: VecDeque::new() }
+    }
 
-    pub fn with_capacity(cap: usize) -> Self { Self { inner: VecDeque::with_capacity(cap) } }
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            inner: VecDeque::with_capacity(cap),
+        }
+    }
 
-    pub fn push_front(&mut self, value: String) { self.inner.push_front(value); }
-    pub fn push_back(&mut self, value: String) { self.inner.push_back(value); }
-    pub fn pop_front(&mut self) -> Option<String> { self.inner.pop_front() }
-    pub fn pop_back(&mut self) -> Option<String> { self.inner.pop_back() }
-    pub fn front(&self) -> Option<&str> { self.inner.front().map(|s| s.as_str()) }
-    pub fn back(&self) -> Option<&str> { self.inner.back().map(|s| s.as_str()) }
-    pub fn get(&self, index: usize) -> Option<&str> { self.inner.get(index).map(|s| s.as_str()) }
-    pub fn len(&self) -> usize { self.inner.len() }
-    pub fn is_empty(&self) -> bool { self.inner.is_empty() }
-    pub fn clear(&mut self) { self.inner.clear(); }
+    pub fn push_front(&mut self, value: String) {
+        self.inner.push_front(value);
+    }
+    pub fn push_back(&mut self, value: String) {
+        self.inner.push_back(value);
+    }
+    pub fn pop_front(&mut self) -> Option<String> {
+        self.inner.pop_front()
+    }
+    pub fn pop_back(&mut self) -> Option<String> {
+        self.inner.pop_back()
+    }
+    pub fn front(&self) -> Option<&str> {
+        self.inner.front().map(|s| s.as_str())
+    }
+    pub fn back(&self) -> Option<&str> {
+        self.inner.back().map(|s| s.as_str())
+    }
+    pub fn get(&self, index: usize) -> Option<&str> {
+        self.inner.get(index).map(|s| s.as_str())
+    }
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.inner.clear();
+    }
 
     pub fn contains(&self, value: &str) -> bool {
         self.inner.iter().any(|s| s == value)
@@ -286,7 +384,9 @@ impl KillerDeque {
         self.inner.rotate_right(n.min(self.inner.len()));
     }
 
-    pub fn to_vec(&self) -> Vec<String> { self.inner.iter().cloned().collect() }
+    pub fn to_vec(&self) -> Vec<String> {
+        self.inner.iter().cloned().collect()
+    }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.inner.iter().map(|s| s.as_str())
@@ -294,7 +394,9 @@ impl KillerDeque {
 }
 
 impl Default for KillerDeque {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -308,23 +410,47 @@ pub struct KillerLinkedList {
 }
 
 impl KillerLinkedList {
-    pub fn new() -> Self { Self { inner: LinkedList::new() } }
+    pub fn new() -> Self {
+        Self {
+            inner: LinkedList::new(),
+        }
+    }
 
-    pub fn push_front(&mut self, value: String) { self.inner.push_front(value); }
-    pub fn push_back(&mut self, value: String) { self.inner.push_back(value); }
-    pub fn pop_front(&mut self) -> Option<String> { self.inner.pop_front() }
-    pub fn pop_back(&mut self) -> Option<String> { self.inner.pop_back() }
-    pub fn front(&self) -> Option<&str> { self.inner.front().map(|s| s.as_str()) }
-    pub fn back(&self) -> Option<&str> { self.inner.back().map(|s| s.as_str()) }
-    pub fn len(&self) -> usize { self.inner.len() }
-    pub fn is_empty(&self) -> bool { self.inner.is_empty() }
-    pub fn clear(&mut self) { self.inner.clear(); }
+    pub fn push_front(&mut self, value: String) {
+        self.inner.push_front(value);
+    }
+    pub fn push_back(&mut self, value: String) {
+        self.inner.push_back(value);
+    }
+    pub fn pop_front(&mut self) -> Option<String> {
+        self.inner.pop_front()
+    }
+    pub fn pop_back(&mut self) -> Option<String> {
+        self.inner.pop_back()
+    }
+    pub fn front(&self) -> Option<&str> {
+        self.inner.front().map(|s| s.as_str())
+    }
+    pub fn back(&self) -> Option<&str> {
+        self.inner.back().map(|s| s.as_str())
+    }
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.inner.clear();
+    }
 
     pub fn contains(&self, value: &str) -> bool {
         self.inner.iter().any(|s| s == value)
     }
 
-    pub fn to_vec(&self) -> Vec<String> { self.inner.iter().cloned().collect() }
+    pub fn to_vec(&self) -> Vec<String> {
+        self.inner.iter().cloned().collect()
+    }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.inner.iter().map(|s| s.as_str())
@@ -332,7 +458,9 @@ impl KillerLinkedList {
 }
 
 impl Default for KillerLinkedList {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -348,14 +476,22 @@ pub struct KillerIter {
 }
 
 impl KillerIter {
-    pub fn from_vec(v: Vec<String>) -> Self { Self { items: v, pos: 0 } }
+    pub fn from_vec(v: Vec<String>) -> Self {
+        Self { items: v, pos: 0 }
+    }
 
-    pub fn from_set(s: &KillerSet) -> Self { Self::from_vec(s.to_vec()) }
+    pub fn from_set(s: &KillerSet) -> Self {
+        Self::from_vec(s.to_vec())
+    }
 
-    pub fn from_deque(d: &KillerDeque) -> Self { Self::from_vec(d.to_vec()) }
+    pub fn from_deque(d: &KillerDeque) -> Self {
+        Self::from_vec(d.to_vec())
+    }
 
     /// Collect remaining items into a Vec.
-    pub fn collect_vec(self) -> Vec<String> { self.items[self.pos..].to_vec() }
+    pub fn collect_vec(self) -> Vec<String> {
+        self.items[self.pos..].to_vec()
+    }
 
     /// Take up to n items.
     pub fn take(mut self, n: usize) -> Self {
@@ -378,7 +514,10 @@ impl KillerIter {
             .filter(|s| s.contains(substr))
             .cloned()
             .collect();
-        Self { items: remaining, pos: 0 }
+        Self {
+            items: remaining,
+            pos: 0,
+        }
     }
 
     /// Map: prefix each item with a string.
@@ -387,7 +526,10 @@ impl KillerIter {
             .iter()
             .map(|s| format!("{}{}", prefix, s))
             .collect();
-        Self { items: remaining, pos: 0 }
+        Self {
+            items: remaining,
+            pos: 0,
+        }
     }
 
     /// Map: suffix each item.
@@ -396,16 +538,19 @@ impl KillerIter {
             .iter()
             .map(|s| format!("{}{}", s, suffix))
             .collect();
-        Self { items: remaining, pos: 0 }
+        Self {
+            items: remaining,
+            pos: 0,
+        }
     }
 
     /// Map: uppercase all items.
     pub fn map_upper(self) -> Self {
-        let remaining: Vec<String> = self.items[self.pos..]
-            .iter()
-            .map(|s| s.to_uppercase())
-            .collect();
-        Self { items: remaining, pos: 0 }
+        let remaining: Vec<String> = self.items[self.pos..].iter().map(|s| s.to_uppercase()).collect();
+        Self {
+            items: remaining,
+            pos: 0,
+        }
     }
 
     /// Reduce: join all items with a separator.
@@ -414,7 +559,9 @@ impl KillerIter {
     }
 
     /// Count remaining items.
-    pub fn count(self) -> usize { self.items.len() - self.pos }
+    pub fn count(self) -> usize {
+        self.items.len() - self.pos
+    }
 
     /// First remaining item.
     pub fn first(self) -> Option<String> {
@@ -462,7 +609,10 @@ impl KillerIter {
             .iter()
             .flat_map(|s| s.split(sep).map(String::from))
             .collect();
-        Self { items: remaining, pos: 0 }
+        Self {
+            items: remaining,
+            pos: 0,
+        }
     }
 
     /// Enumerate: "0:item", "1:item", ...
@@ -472,7 +622,10 @@ impl KillerIter {
             .enumerate()
             .map(|(i, s)| format!("{}:{}", i, s))
             .collect();
-        Self { items: remaining, pos: 0 }
+        Self {
+            items: remaining,
+            pos: 0,
+        }
     }
 
     /// Zip with another iterator: "a,b" pairs.
@@ -480,9 +633,7 @@ impl KillerIter {
         let a = &self.items[self.pos..];
         let b = &other.items[other.pos..];
         let len = a.len().min(b.len());
-        let pairs: Vec<String> = (0..len)
-            .map(|i| format!("{},{}", a[i], b[i]))
-            .collect();
+        let pairs: Vec<String> = (0..len).map(|i| format!("{},{}", a[i], b[i])).collect();
         Self { items: pairs, pos: 0 }
     }
 
@@ -498,14 +649,18 @@ impl KillerIter {
     /// Window: sliding window of size n.
     pub fn windows(self, n: usize) -> Vec<Vec<String>> {
         let items = &self.items[self.pos..];
-        if n == 0 || n > items.len() { return vec![]; }
+        if n == 0 || n > items.len() {
+            return vec![];
+        }
         items.windows(n).map(|w| w.to_vec()).collect()
     }
 
     /// Chunk: split into fixed-size chunks.
     pub fn chunks(self, n: usize) -> Vec<Vec<String>> {
         let items = &self.items[self.pos..];
-        if n == 0 { return vec![]; }
+        if n == 0 {
+            return vec![];
+        }
         items.chunks(n).map(|c| c.to_vec()).collect()
     }
 }
@@ -641,7 +796,9 @@ mod tests {
     #[test]
     fn deque_rotate() {
         let mut d = KillerDeque::new();
-        for c in ["a", "b", "c", "d"] { d.push_back(c.into()); }
+        for c in ["a", "b", "c", "d"] {
+            d.push_back(c.into());
+        }
         d.rotate_left(1);
         assert_eq!(d.to_vec(), vec!["b", "c", "d", "a"]);
         d.rotate_right(1);

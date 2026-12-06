@@ -270,11 +270,13 @@ mod tests {
 
     #[test]
     fn round_trip_non_multiple_of_four_len() {
-        let v: Vec<i8> = (0..19).map(|i| match i % 3 {
-            0 => -1,
-            1 => 0,
-            _ => 1,
-        }).collect();
+        let v: Vec<i8> = (0..19)
+            .map(|i| match i % 3 {
+                0 => -1,
+                1 => 0,
+                _ => 1,
+            })
+            .collect();
         let b = pack_trits_novt(&v).unwrap();
         assert_eq!(unpack_novt_trits(&b).unwrap(), v);
     }

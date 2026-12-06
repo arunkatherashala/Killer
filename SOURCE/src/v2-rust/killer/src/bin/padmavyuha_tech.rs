@@ -48,10 +48,7 @@ impl PadmavyuhaDefense {
                 ws
             },
             rate_limiter: HashMap::new(),
-            blocked_patterns: vec![
-                "' OR '1'='1".to_string(),
-                "<script>".to_string(),
-            ],
+            blocked_patterns: vec!["' OR '1'='1".to_string(), "<script>".to_string()],
             quarantine_zone: Vec::new(),
             total_attacks_blocked: Arc::new(AtomicUsize::new(0)),
         }
@@ -64,7 +61,7 @@ impl PadmavyuhaDefense {
         has_session: bool,
     ) -> (bool, String, Option<AttackType>) {
         let payload_str = String::from_utf8_lossy(payload);
-        
+
         println!("\n🔍 Processing request from: {}", source_ip);
 
         // CHAKRA 1: PADMAVYUHA ENTRY TRAP
@@ -108,18 +105,18 @@ impl PadmavyuhaDefense {
                 } else {
                     AttackType::XssAttack
                 };
-                
+
                 self.total_attacks_blocked.fetch_add(1, Ordering::SeqCst);
-                
+
                 let event = AttackEvent {
                     source_ip: source_ip.to_string(),
                     attack_type: attack_type.clone(),
                     attempts: 1,
                 };
-                
+
                 self.rudra_astra_activate(&event);
                 self.brahma_astra_activate(&event);
-                
+
                 return (false, "Malicious pattern blocked".to_string(), Some(attack_type));
             }
         }
@@ -154,7 +151,7 @@ impl PadmavyuhaDefense {
 
     fn brahma_astra_activate(&mut self, event: &AttackEvent) {
         println!("🌟 BRAHMA ASTRA ACTIVATED - Total Obliteration!\n");
-        
+
         println!("  Phase 1: Source Identification");
         println!("    • Tracing origin: {}", event.source_ip);
         println!("    • Mapping infrastructure");
@@ -178,14 +175,14 @@ impl PadmavyuhaDefense {
         println!("    ✅ Attacker has no proof of action\n");
 
         println!("🔥 BRAHMA ASTRA COMPLETE - ATTACKER OBLITERATED\n");
-        
+
         self.quarantine_zone.push(event.clone());
     }
 
     fn sudarshana_chakra_activate(&mut self, event: &AttackEvent) {
         println!("\n🔴 SUDARSHANA CHAKRA ACTIVATED - DIVINE DISCUS ENGAGED! 🔴\n");
         println!("The invincible weapon of Vishnu cuts through ALL threats...!\n");
-        
+
         println!("  Phase 1: Multi-Dimensional Tracking");
         println!("    • Breaking through VPN encryption");
         println!("    • Tracing through Tor network exit nodes");
@@ -224,7 +221,7 @@ impl PadmavyuhaDefense {
 
         println!("🔴 SUDARSHANA CHAKRA COMPLETE - COMPLETE ANNIHILATION 🔴\n");
         println!("Divine justice served. No trace remains.\n");
-        
+
         self.quarantine_zone.push(event.clone());
     }
 }
@@ -240,40 +237,29 @@ fn main() {
     println!("\n===============================================================");
     println!("SCENARIO 1: LEGITIMATE USER");
     println!("===============================================================");
-    
-    let (allowed, reason, _) = defense.process_request(
-        "203.0.113.1",
-        b"GET /api/data HTTP/1.1",
-        true,
-    );
+
+    let (allowed, reason, _) = defense.process_request("203.0.113.1", b"GET /api/data HTTP/1.1", true);
     println!("  Allowed: {}, Reason: {}", allowed, reason);
 
     println!("\n===============================================================");
     println!("SCENARIO 2: SQL INJECTION ATTACK");
     println!("===============================================================");
-    
-    let (allowed, _reason, attack) = defense.process_request(
-        "192.0.2.1",
-        b"SELECT * FROM users WHERE id=' OR '1'='1",
-        false,
-    );
+
+    let (allowed, _reason, attack) =
+        defense.process_request("192.0.2.1", b"SELECT * FROM users WHERE id=' OR '1'='1", false);
     println!("  Allowed: {}, Attack: {:?}", allowed, attack);
 
     println!("\n===============================================================");
     println!("SCENARIO 3: XSS ATTACK");
     println!("===============================================================");
-    
-    let (_allowed, _, attack) = defense.process_request(
-        "192.0.2.2",
-        b"<script>alert('hacked')</script>",
-        false,
-    );
+
+    let (_allowed, _, attack) = defense.process_request("192.0.2.2", b"<script>alert('hacked')</script>", false);
     println!("  Attack type: {:?}", attack);
 
     println!("\n===============================================================");
     println!("SCENARIO 4: DDOS ATTACK");
     println!("===============================================================");
-    
+
     for _ in 0..150 {
         defense.process_request("192.0.2.3", b"FLOOD", true);
     }
@@ -282,7 +268,10 @@ fn main() {
     println!("===============================================================");
     println!("FINAL STATUS");
     println!("===============================================================");
-    println!("Total attacks blocked: {}", defense.total_attacks_blocked.load(Ordering::SeqCst));
+    println!(
+        "Total attacks blocked: {}",
+        defense.total_attacks_blocked.load(Ordering::SeqCst)
+    );
     println!("Threats in quarantine: {}", defense.quarantine_zone.len());
     println!("\n✅ PADMAVYUHA DEFENSE SYSTEM ACTIVE");
     println!("   All 7 Chakra layers operational");

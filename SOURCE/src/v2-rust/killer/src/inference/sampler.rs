@@ -16,13 +16,23 @@ pub enum SamplingStrategy {
 impl SamplingStrategy {
     /// Good defaults for chat / instruction following.
     pub fn chat() -> Self {
-        SamplingStrategy::Sample { temperature: 0.7, top_k: 40, top_p: 0.9 }
+        SamplingStrategy::Sample {
+            temperature: 0.7,
+            top_k: 40,
+            top_p: 0.9,
+        }
     }
     /// Deterministic greedy decoding.
-    pub fn greedy() -> Self { SamplingStrategy::Greedy }
+    pub fn greedy() -> Self {
+        SamplingStrategy::Greedy
+    }
     /// Creative mode (higher temperature).
     pub fn creative() -> Self {
-        SamplingStrategy::Sample { temperature: 1.0, top_k: 50, top_p: 0.95 }
+        SamplingStrategy::Sample {
+            temperature: 1.0,
+            top_k: 50,
+            top_p: 0.95,
+        }
     }
 }
 
@@ -31,8 +41,8 @@ impl SamplingStrategy {
 #[derive(Clone, Debug)]
 pub struct GenerateConfig {
     pub max_new_tokens: usize,
-    pub sampling:       SamplingStrategy,
-    pub stop_tokens:    Vec<u32>,
+    pub sampling: SamplingStrategy,
+    pub stop_tokens: Vec<u32>,
     /// Store self-attention K/V cache as int8 with one f32 scale per token position per layer
     /// (~4× smaller KV RAM vs f32). Same *goal* as Google TurboQuant-style KV compression; this is a
     /// simpler training-free quant path (not bit-identical to Google's algorithm).
@@ -46,10 +56,10 @@ impl GenerateConfig {
     pub fn new(max_tokens: usize) -> Self {
         GenerateConfig {
             max_new_tokens: max_tokens,
-            sampling:       SamplingStrategy::chat(),
-            stop_tokens:    Vec::new(),
-            kv_q8:          false,
-            seed:           None,
+            sampling: SamplingStrategy::chat(),
+            stop_tokens: Vec::new(),
+            kv_q8: false,
+            seed: None,
         }
     }
 
@@ -57,10 +67,10 @@ impl GenerateConfig {
     pub fn greedy(max_tokens: usize) -> Self {
         GenerateConfig {
             max_new_tokens: max_tokens,
-            sampling:       SamplingStrategy::Greedy,
-            stop_tokens:    Vec::new(),
-            kv_q8:          false,
-            seed:           None,
+            sampling: SamplingStrategy::Greedy,
+            stop_tokens: Vec::new(),
+            kv_q8: false,
+            seed: None,
         }
     }
 
@@ -71,7 +81,11 @@ impl GenerateConfig {
     }
 
     pub fn with_temperature(mut self, t: f32) -> Self {
-        self.sampling = SamplingStrategy::Sample { temperature: t, top_k: 40, top_p: 0.9 };
+        self.sampling = SamplingStrategy::Sample {
+            temperature: t,
+            top_k: 40,
+            top_p: 0.9,
+        };
         self
     }
 
@@ -113,7 +127,11 @@ pub fn sample_seeded(logits: &[f32], strategy: &SamplingStrategy, step: usize, r
             let penalized = apply_rep_penalty(logits, recent, 1.2);
             argmax(&penalized)
         }
-        SamplingStrategy::Sample { temperature, top_k, top_p } => {
+        SamplingStrategy::Sample {
+            temperature,
+            top_k,
+            top_p,
+        } => {
             let penalized = apply_rep_penalty(logits, recent, 1.3);
             // Mix last token into LCG seed for better variety across the sequence
             let seed = step ^ (recent.last().copied().unwrap_or(0) as usize).wrapping_mul(2654435761);
@@ -126,13 +144,19 @@ pub fn sample_seeded(logits: &[f32], strategy: &SamplingStrategy, step: usize, r
 /// Apply repetition penalty: divide logits of recently-seen tokens by `penalty`.
 /// penalty > 1.0 discourages repetition (1.2–1.4 is a common range).
 fn apply_rep_penalty(logits: &[f32], recent: &[u32], penalty: f32) -> Vec<f32> {
-    if recent.is_empty() || penalty <= 1.0 { return logits.to_vec(); }
+    if recent.is_empty() || penalty <= 1.0 {
+        return logits.to_vec();
+    }
     let mut out = logits.to_vec();
     for &tok in recent {
         let idx = tok as usize;
         if idx < out.len() {
             // Positive logit → divide (reduce probability); negative → multiply (further reduce)
-            if out[idx] > 0.0 { out[idx] /= penalty; } else { out[idx] *= penalty; }
+            if out[idx] > 0.0 {
+                out[idx] /= penalty;
+            } else {
+                out[idx] *= penalty;
+            }
         }
     }
     out
@@ -140,7 +164,8 @@ fn apply_rep_penalty(logits: &[f32], recent: &[u32], penalty: f32) -> Vec<f32> {
 
 /// argmax — token with highest logit (greedy decoding).
 pub fn argmax(logits: &[f32]) -> u32 {
-    logits.iter()
+    logits
+        .iter()
         .enumerate()
         .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(i, _)| i as u32)
@@ -153,7 +178,9 @@ fn sample_nucleus(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, st
     let max_l = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
     let exp: Vec<f32> = logits.iter().map(|&l| ((l - max_l) / temp).exp()).collect();
     let sum: f32 = exp.iter().sum();
-    if sum == 0.0 { return argmax(logits); }
+    if sum == 0.0 {
+        return argmax(logits);
+    }
     let probs: Vec<f32> = exp.iter().map(|&e| e / sum).collect();
 
     // 2. Sort descending by probability (keep original indices)
@@ -170,20 +197,26 @@ fn sample_nucleus(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, st
     for (i, (_, p)) in candidates.iter().enumerate() {
         cumsum += p;
         nucleus_end = i + 1;
-        if cumsum >= top_p { break; }
+        if cumsum >= top_p {
+            break;
+        }
     }
     let nucleus = &candidates[..nucleus_end];
 
     // 5. Renormalize nucleus
     let nucleus_total: f32 = nucleus.iter().map(|(_, p)| p).sum();
-    if nucleus_total == 0.0 { return nucleus[0].0 as u32; }
+    if nucleus_total == 0.0 {
+        return nucleus[0].0 as u32;
+    }
 
     // 6. Sample: pseudo-random via LCG seeded by `step`
     let r = lcg_f32(step) * nucleus_total;
     let mut acc = 0.0f32;
     for (idx, prob) in nucleus {
         acc += prob;
-        if acc >= r { return *idx as u32; }
+        if acc >= r {
+            return *idx as u32;
+        }
     }
     nucleus.last().map(|(i, _)| *i as u32).unwrap_or(0)
 }
@@ -238,7 +271,9 @@ mod tests {
         for seed in 0..10_000 {
             let r = lcg_f32(seed);
             assert!(r >= 0.0 && r < 1.0);
-            if r > max { max = r; }
+            if r > max {
+                max = r;
+            }
         }
         assert!(max > 0.95, "uniform sample never exceeded {}", max);
     }
@@ -246,10 +281,12 @@ mod tests {
     #[test]
     fn seed_is_deterministic_and_varies() {
         let logits = vec![1.0f32; 50];
-        let strat = SamplingStrategy::Sample { temperature: 1.0, top_k: 50, top_p: 1.0 };
-        let run = |seed: u64| -> Vec<u32> {
-            (0..30).map(|s| sample_seeded(&logits, &strat, s, &[], seed)).collect()
+        let strat = SamplingStrategy::Sample {
+            temperature: 1.0,
+            top_k: 50,
+            top_p: 1.0,
         };
+        let run = |seed: u64| -> Vec<u32> { (0..30).map(|s| sample_seeded(&logits, &strat, s, &[], seed)).collect() };
         assert_eq!(run(7), run(7));
         assert_ne!(run(7), run(8));
         let cfg = GenerateConfig::new(8).with_seed(5);

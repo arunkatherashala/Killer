@@ -154,8 +154,14 @@ pub fn parse_openai_embeddings(body: &str, expected: usize) -> Result<Vec<Vec<f6
     };
     let mut rows: Vec<(usize, Vec<f64>)> = Vec::new();
     for (pos, it) in items.iter().enumerate() {
-        let Value::Dict(id) = it else { return Err("bad item in data".to_string()) };
-        let emb = id.get("embedding").as_ref().and_then(numbers_of).ok_or("item has no numeric embedding")?;
+        let Value::Dict(id) = it else {
+            return Err("bad item in data".to_string());
+        };
+        let emb = id
+            .get("embedding")
+            .as_ref()
+            .and_then(numbers_of)
+            .ok_or("item has no numeric embedding")?;
         let idx = match id.get("index") {
             Some(Value::Number(n)) => n as usize,
             _ => pos,
@@ -172,11 +178,15 @@ pub fn parse_openai_embeddings(body: &str, expected: usize) -> Result<Vec<Vec<f6
 /// Parse Ollama's `{"embeddings":[[...],...]}` response.
 pub fn parse_ollama_embeddings(body: &str, expected: usize) -> Result<Vec<Vec<f64>>, String> {
     let v = crate::json_lang::parse(body).map_err(|e| format!("invalid JSON response: {}", e))?;
-    let Value::Dict(d) = &v else { return Err("unexpected response shape".to_string()) };
+    let Value::Dict(d) = &v else {
+        return Err("unexpected response shape".to_string());
+    };
     if let Some(Value::Str(e)) = d.get("error") {
         return Err(format!("provider error: {}", e));
     }
-    let Some(Value::Array(a)) = d.get("embeddings") else { return Err("response has no \"embeddings\" array".to_string()) };
+    let Some(Value::Array(a)) = d.get("embeddings") else {
+        return Err("response has no \"embeddings\" array".to_string());
+    };
     let rows: Vec<Vec<f64>> = a.clone_elements().iter().filter_map(numbers_of).collect();
     if rows.len() != expected {
         return Err(format!("expected {} embeddings, got {}", expected, rows.len()));
@@ -200,24 +210,43 @@ fn embed_remote(opts: &SharedDict, provider: &str, texts: &[String]) -> Result<V
     if key.is_none() && !ollama && !compat && opt_str(opts, "base_url").is_none() {
         return Err("no API key: pass key, key_env, or set OPENAI_API_KEY".to_string());
     }
-    let model = opt_str(opts, "model").unwrap_or_else(|| if ollama { "nomic-embed-text".to_string() } else { "text-embedding-3-small".to_string() });
+    let model = opt_str(opts, "model").unwrap_or_else(|| {
+        if ollama {
+            "nomic-embed-text".to_string()
+        } else {
+            "text-embedding-3-small".to_string()
+        }
+    });
     let batch = opt_num(opts, "batch_size").unwrap_or(64.0).max(1.0) as usize;
     let mut all: Vec<Vec<f64>> = Vec::with_capacity(texts.len());
     for group in texts.chunks(batch) {
         let input: Vec<String> = group.iter().map(|t| json_str(t)).collect();
         let (url, body) = if ollama {
-            (format!("{}/api/embed", base), format!("{{\"model\":{},\"input\":[{}]}}", json_str(&model), input.join(",")))
+            (
+                format!("{}/api/embed", base),
+                format!("{{\"model\":{},\"input\":[{}]}}", json_str(&model), input.join(",")),
+            )
         } else {
             let dims = match opt_num(opts, "dim") {
                 Some(d) if d >= 1.0 && !compat => format!(",\"dimensions\":{}", d as u64),
                 _ => String::new(),
             };
-            (format!("{}/embeddings", base), format!("{{\"model\":{},\"input\":[{}]{}}}", json_str(&model), input.join(","), dims))
+            (
+                format!("{}/embeddings", base),
+                format!(
+                    "{{\"model\":{},\"input\":[{}]{}}}",
+                    json_str(&model),
+                    input.join(","),
+                    dims
+                ),
+            )
         };
         let mut spec = ReqSpec::new("POST", &url);
-        spec.headers.push(("Content-Type".to_string(), "application/json".to_string()));
+        spec.headers
+            .push(("Content-Type".to_string(), "application/json".to_string()));
         if let Some(k) = &key {
-            spec.headers.push(("Authorization".to_string(), format!("Bearer {}", k)));
+            spec.headers
+                .push(("Authorization".to_string(), format!("Bearer {}", k)));
         }
         spec.body = Some(body);
         spec.timeout_s = timeout;
@@ -230,7 +259,11 @@ fn embed_remote(opts: &SharedDict, provider: &str, texts: &[String]) -> Result<V
             let snippet: String = resp.body.chars().take(200).collect();
             return Err(format!("HTTP {} from {}: {}", resp.status, base, snippet));
         }
-        let rows = if ollama { parse_ollama_embeddings(&resp.body, group.len())? } else { parse_openai_embeddings(&resp.body, group.len())? };
+        let rows = if ollama {
+            parse_ollama_embeddings(&resp.body, group.len())?
+        } else {
+            parse_openai_embeddings(&resp.body, group.len())?
+        };
         all.extend(rows);
     }
     Ok(all)
@@ -238,7 +271,9 @@ fn embed_remote(opts: &SharedDict, provider: &str, texts: &[String]) -> Result<V
 
 /// Embed `texts` according to `opts`.
 pub fn embed_many(opts: &SharedDict, texts: &[String]) -> Result<Vec<Vec<f64>>, String> {
-    let provider = opt_str(opts, "provider").unwrap_or_else(|| "openai".to_string()).to_lowercase();
+    let provider = opt_str(opts, "provider")
+        .unwrap_or_else(|| "openai".to_string())
+        .to_lowercase();
     match provider.as_str() {
         "mock" => {
             let dim = opt_num(opts, "dim").unwrap_or(128.0) as usize;
@@ -248,7 +283,10 @@ pub fn embed_many(opts: &SharedDict, texts: &[String]) -> Result<Vec<Vec<f64>>, 
             Ok(texts.iter().map(|t| mock_embed(t, dim)).collect())
         }
         "openai" | "openai_compatible" | "compat" | "ollama" => embed_remote(opts, &provider, texts),
-        other => Err(format!("provider {} is not supported (openai, ollama, openai_compatible, mock)", other)),
+        other => Err(format!(
+            "provider {} is not supported (openai, ollama, openai_compatible, mock)",
+            other
+        )),
     }
 }
 
@@ -257,7 +295,8 @@ pub fn llm_embed_opts(args: &[Value]) -> Option<Result<Value, VmError>> {
     match args {
         [Value::Dict(opts), Value::Str(text)] => Some((|| {
             crate::security::require_llm()?;
-            let mut rows = embed_many(opts, std::slice::from_ref(&text.to_string())).map_err(|e| VmError::runtime_error(format!("llm_embed: {}", e)))?;
+            let mut rows = embed_many(opts, std::slice::from_ref(&text.to_string()))
+                .map_err(|e| VmError::runtime_error(format!("llm_embed: {}", e)))?;
             Ok(vec_value(&rows.remove(0)))
         })()),
         _ => None,
@@ -268,7 +307,9 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     Some(match name {
         "mock_embed" => (|| match args {
             [Value::Str(t), dim] => match dim {
-                Value::Number(n) if *n >= 1.0 && *n <= 65_536.0 && n.fract() == 0.0 => Ok(vec_value(&mock_embed(t, *n as usize))),
+                Value::Number(n) if *n >= 1.0 && *n <= 65_536.0 && n.fract() == 0.0 => {
+                    Ok(vec_value(&mock_embed(t, *n as usize)))
+                }
                 Value::Integer(n) if (1..=65_536).contains(n) => Ok(vec_value(&mock_embed(t, *n as usize))),
                 _ => err("mock_embed(text, dim): dim must be a whole number from 1 to 65536"),
             },
@@ -281,11 +322,19 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 for t in texts.clone_elements() {
                     match t {
                         Value::Str(s) => list.push(s.into_string()),
-                        other => return err(format!("llm_embed_batch(): texts must be strings, got {}", other.type_name())),
+                        other => {
+                            return err(format!(
+                                "llm_embed_batch(): texts must be strings, got {}",
+                                other.type_name()
+                            ))
+                        }
                     }
                 }
-                let rows = embed_many(opts, &list).map_err(|e| VmError::runtime_error(format!("llm_embed_batch: {}", e)))?;
-                Ok(Value::Array(SharedArray::new(rows.iter().map(|r| vec_value(r)).collect())))
+                let rows =
+                    embed_many(opts, &list).map_err(|e| VmError::runtime_error(format!("llm_embed_batch: {}", e)))?;
+                Ok(Value::Array(SharedArray::new(
+                    rows.iter().map(|r| vec_value(r)).collect(),
+                )))
             }
             _ => err("llm_embed_batch(opts, texts) expects an options dict and an array of strings"),
         })(),
@@ -320,28 +369,48 @@ mod tests {
         let q = mock_embed("how do I reset my password", 256);
         let near = mock_embed("To reset your password open the settings page", 256);
         let far = mock_embed("The cafeteria serves lunch from noon", 256);
-        assert!(cos(&q, &near) > cos(&q, &far) + 0.1, "{} vs {}", cos(&q, &near), cos(&q, &far));
+        assert!(
+            cos(&q, &near) > cos(&q, &far) + 0.1,
+            "{} vs {}",
+            cos(&q, &near),
+            cos(&q, &far)
+        );
     }
 
     #[test]
     fn parses_openai_responses_in_index_order_and_errors() {
         let body = r#"{"data":[{"index":1,"embedding":[3,4]},{"index":0,"embedding":[1,2]}]}"#;
-        assert_eq!(parse_openai_embeddings(body, 2).unwrap(), vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
+        assert_eq!(
+            parse_openai_embeddings(body, 2).unwrap(),
+            vec![vec![1.0, 2.0], vec![3.0, 4.0]]
+        );
         assert!(parse_openai_embeddings(body, 3).is_err());
         let e = parse_openai_embeddings(r#"{"error":{"message":"bad key"}}"#, 1).unwrap_err();
         assert!(e.contains("bad key"));
         assert!(parse_openai_embeddings("not json", 1).is_err());
-        assert_eq!(parse_ollama_embeddings(r#"{"embeddings":[[1,2]]}"#, 1).unwrap(), vec![vec![1.0, 2.0]]);
+        assert_eq!(
+            parse_ollama_embeddings(r#"{"embeddings":[[1,2]]}"#, 1).unwrap(),
+            vec![vec![1.0, 2.0]]
+        );
     }
 
     #[test]
     fn key_resolution_prefers_explicit_key_then_named_env_var() {
         let d = SharedDict::from_pairs(vec![("key".to_string(), Value::Str("direct".to_string().into()))]);
-        assert_eq!(resolve_key(&d, Some("KILLER_TEST_NOPE")).unwrap().as_deref(), Some("direct"));
+        assert_eq!(
+            resolve_key(&d, Some("KILLER_TEST_NOPE")).unwrap().as_deref(),
+            Some("direct")
+        );
         std::env::set_var("KILLER_EMBED_TEST_KEY", "from-env");
-        let d = SharedDict::from_pairs(vec![("key_env".to_string(), Value::Str("KILLER_EMBED_TEST_KEY".to_string().into()))]);
+        let d = SharedDict::from_pairs(vec![(
+            "key_env".to_string(),
+            Value::Str("KILLER_EMBED_TEST_KEY".to_string().into()),
+        )]);
         assert_eq!(resolve_key(&d, None).unwrap().as_deref(), Some("from-env"));
-        let d = SharedDict::from_pairs(vec![("key_env".to_string(), Value::Str("KILLER_EMBED_UNSET_VAR".to_string().into()))]);
+        let d = SharedDict::from_pairs(vec![(
+            "key_env".to_string(),
+            Value::Str("KILLER_EMBED_UNSET_VAR".to_string().into()),
+        )]);
         let e = resolve_key(&d, None).unwrap_err();
         assert!(e.contains("KILLER_EMBED_UNSET_VAR") && !e.contains("from-env"));
     }

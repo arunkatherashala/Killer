@@ -186,7 +186,11 @@ pub fn enter(mb: u64) -> CapGuard {
         (prev_limit, prev_mb, LIVE.with(|v| v.get()))
     } else {
         let sh = shared_ref(shared);
-        (sh.limit.load(Ordering::Relaxed), sh.mb.load(Ordering::Relaxed), sh.live.load(Ordering::Relaxed))
+        (
+            sh.limit.load(Ordering::Relaxed),
+            sh.mb.load(Ordering::Relaxed),
+            sh.live.load(Ordering::Relaxed),
+        )
     };
     let mine = live.saturating_add((mb as i64) * 1024 * 1024);
     let (limit, shown) = if prev_limit != 0 && prev_limit < mine {
@@ -208,7 +212,11 @@ pub fn enter(mb: u64) -> CapGuard {
 #[cold]
 fn exceeded_error() -> VmError {
     let shared = SHARED.with(|p| p.get());
-    let mb = if shared.is_null() { MB.with(|m| m.get()) } else { shared_ref(shared).mb.load(Ordering::Relaxed) };
+    let mb = if shared.is_null() {
+        MB.with(|m| m.get())
+    } else {
+        shared_ref(shared).mb.load(Ordering::Relaxed)
+    };
     VmError::SecurityError {
         message: format!("memory limit exceeded ({} MB)", mb),
         location: None,
@@ -274,7 +282,9 @@ pub fn inherit() -> Option<Inherited> {
     let shared = SHARED.with(|p| p.get());
     if !shared.is_null() {
         // already shared (this thread is the owner or a task thread): hand out another reference
-        let arc = OWNER.with(|o| o.borrow().clone()).or_else(|| ADOPTED.with(|a| a.borrow().clone()));
+        let arc = OWNER
+            .with(|o| o.borrow().clone())
+            .or_else(|| ADOPTED.with(|a| a.borrow().clone()));
         return arc.map(Inherited);
     }
     let sh = Arc::new(Shared {
@@ -324,12 +334,20 @@ pub fn resolve_mb(requested: Option<f64>) -> Result<u64, String> {
     let raw = match requested {
         Some(n) => n,
         None => match std::env::var("KILLER_EVAL_MAX_MEMORY") {
-            Ok(s) if !s.trim().is_empty() => s.trim().parse::<f64>().map_err(|_| format!("KILLER_EVAL_MAX_MEMORY must be a number of megabytes, got \"{}\"", s.trim()))?,
+            Ok(s) if !s.trim().is_empty() => s.trim().parse::<f64>().map_err(|_| {
+                format!(
+                    "KILLER_EVAL_MAX_MEMORY must be a number of megabytes, got \"{}\"",
+                    s.trim()
+                )
+            })?,
             _ => return Ok(DEFAULT_MAX_MB),
         },
     };
     if !raw.is_finite() || raw.fract() != 0.0 || raw < MIN_MB as f64 || raw > HARD_MAX_MB as f64 {
-        return Err(format!("the memory cap must be a whole number of megabytes from {} to {}, got {}", MIN_MB, HARD_MAX_MB, raw));
+        return Err(format!(
+            "the memory cap must be a whole number of megabytes from {} to {}, got {}",
+            MIN_MB, HARD_MAX_MB, raw
+        ));
     }
     Ok(raw as u64)
 }

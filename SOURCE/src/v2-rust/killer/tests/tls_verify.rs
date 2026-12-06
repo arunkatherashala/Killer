@@ -12,7 +12,13 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn have_openssl() -> bool {
-    Command::new("openssl").arg("version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    Command::new("openssl")
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 fn slash(p: &Path) -> String {
@@ -27,8 +33,19 @@ impl Drop for Dir {
 }
 
 fn openssl(dir: &Path, args: &[&str]) {
-    let o = Command::new("openssl").env("MSYS_NO_PATHCONV", "1").env("OPENSSL_CONF", dir.join("ca.cnf")).current_dir(dir).args(args).output().unwrap();
-    assert!(o.status.success(), "openssl {:?} failed: {}", args, String::from_utf8_lossy(&o.stderr));
+    let o = Command::new("openssl")
+        .env("MSYS_NO_PATHCONV", "1")
+        .env("OPENSSL_CONF", dir.join("ca.cnf"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "openssl {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 /// A test CA (ca.pem) and leaf certificates it signed: `good` (localhost, valid now), `other` (other.example, valid
@@ -39,7 +56,11 @@ struct Pki {
 
 impl Pki {
     fn new() -> Pki {
-        let dir = std::env::temp_dir().join(format!("killer_tlsv_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+        let dir = std::env::temp_dir().join(format!(
+            "killer_tlsv_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let d = slash(&dir);
         let cnf = format!(
@@ -51,20 +72,71 @@ impl Pki {
         std::fs::write(dir.join("ca.cnf"), cnf).unwrap();
         std::fs::write(dir.join("index.txt"), "").unwrap();
         std::fs::write(dir.join("serial"), "1000\n").unwrap();
-        openssl(&dir, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=Killer Test CA", "-extensions", "v3_ca", "-keyout", "ca.key", "-out", "ca.pem"]);
-        for (name, host, dates) in [("good", "localhost", None), ("other", "other.example", None), ("expired", "localhost", Some(("20200101000000Z", "20200102000000Z")))] {
+        openssl(
+            &dir,
+            &[
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "2",
+                "-subj",
+                "/CN=Killer Test CA",
+                "-extensions",
+                "v3_ca",
+                "-keyout",
+                "ca.key",
+                "-out",
+                "ca.pem",
+            ],
+        );
+        for (name, host, dates) in [
+            ("good", "localhost", None),
+            ("other", "other.example", None),
+            ("expired", "localhost", Some(("20200101000000Z", "20200102000000Z"))),
+        ] {
             let (key, csr, pem) = (format!("{name}.key"), format!("{name}.csr"), format!("{name}.pem"));
             let san = format!("subjectAltName=DNS:{host}");
             let subj = format!("/CN={host}");
-            openssl(&dir, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", &subj, "-addext", &san, "-keyout", &key, "-out", &csr]);
-            let mut args = vec!["ca", "-batch", "-notext", "-config", "ca.cnf", "-cert", "ca.pem", "-keyfile", "ca.key", "-in", &csr, "-out", &pem];
+            openssl(
+                &dir,
+                &[
+                    "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", &subj, "-addext", &san, "-keyout", &key,
+                    "-out", &csr,
+                ],
+            );
+            let mut args = vec![
+                "ca", "-batch", "-notext", "-config", "ca.cnf", "-cert", "ca.pem", "-keyfile", "ca.key", "-in", &csr,
+                "-out", &pem,
+            ];
             match dates {
                 Some((a, b)) => args.extend(["-startdate", a, "-enddate", b]),
                 None => args.extend(["-days", "2"]),
             }
             openssl(&dir, &args);
         }
-        openssl(&dir, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", "self.key", "-out", "self.pem"]);
+        openssl(
+            &dir,
+            &[
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "2",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "subjectAltName=DNS:localhost",
+                "-keyout",
+                "self.key",
+                "-out",
+                "self.pem",
+            ],
+        );
         Pki { dir: Dir(dir) }
     }
     fn file(&self, f: &str) -> String {
@@ -121,14 +193,26 @@ fn server(pki: &Pki, name: &str) -> Server {
 }
 
 fn run(src: &str) -> (bool, String, String) {
-    let dir = std::env::temp_dir().join(format!("killer_tlsv_s_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_tlsv_s_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let s = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
-    (out.status.success(), s(&out.stdout).trim_end().to_string(), s(&out.stderr))
+    (
+        out.status.success(),
+        s(&out.stdout).trim_end().to_string(),
+        s(&out.stderr),
+    )
 }
 
 /// Connect with `opts` (a Killer dict literal), send a request and print what came back plus `tls_error`.
@@ -167,7 +251,10 @@ fn a_host_name_mismatch_is_rejected() {
     assert!(ok, "{err}");
     let (first, why) = out.split_once('\n').unwrap_or((&out, ""));
     assert_eq!(first, "[]", "{out}");
-    assert!(why.contains("verif") && why.contains("hostname mismatch"), "tls_error: {why}");
+    assert!(
+        why.contains("verif") && why.contains("hostname mismatch"),
+        "tls_error: {why}"
+    );
 }
 
 #[test]
@@ -201,7 +288,10 @@ fn a_self_signed_certificate_is_rejected_without_its_ca_and_accepted_with_it() {
     }
     let (ok, _, err) = run(&format!("ws_connect(\"wss://localhost:{}/\")\n", s.port));
     assert!(!ok);
-    assert!(err.contains("closed during the handshake") && err.contains("TLS"), "{err}");
+    assert!(
+        err.contains("closed during the handshake") && err.contains("TLS"),
+        "{err}"
+    );
     // the certificate itself as the trusted file: accepted
     let (ok, out, err) = fetch_get(s.port, &format!("{{\"ca_file\": \"{}\"}}", pki.file("self.pem")));
     assert!(ok, "{err}");
@@ -217,8 +307,14 @@ println(lower(tls_error(c)))
         pki.file("self.pem")
     ));
     assert!(ok, "{err}");
-    assert!(out.starts_with("true
-") && out.contains("verif") && (out.contains("mismatch") || out.contains("ip address")), "{out}");
+    assert!(
+        out.starts_with(
+            "true
+"
+        ) && out.contains("verif")
+            && (out.contains("mismatch") || out.contains("ip address")),
+        "{out}"
+    );
 }
 
 #[test]
@@ -254,7 +350,11 @@ fn rustls_client_needs_no_openssl_tool() {
     }
     let pki = Pki::new();
     let s = server(&pki, "good");
-    let dir = std::env::temp_dir().join(format!("killer_tlsv_s_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_tlsv_s_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     let src = format!(
@@ -263,8 +363,17 @@ fn rustls_client_needs_no_openssl_tool() {
         pki.file("ca.pem")
     );
     std::fs::write(&file, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", "").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .env("PATH", "")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("HTTP/1.0 200"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).starts_with("HTTP/1.0 200"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }

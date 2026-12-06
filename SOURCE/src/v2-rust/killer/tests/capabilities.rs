@@ -55,9 +55,28 @@ fn dispatcher_names() -> Vec<String> {
 /// Builtins that block by design, terminate the process, or wait on the outside world.
 fn skip_in_sweep(name: &str) -> bool {
     const SKIP: &[&str] = &[
-        "exit", "sleep", "serve", "listen", "accept", "recv", "readline", "input", "wait", "await", "join_thread",
-        "async_timeout", "async_all", "async_race", "mic_", "phone_", "lsp_start", "kala_serve", "chan_", "wfi",
-        "interrupts", "websocket_server",
+        "exit",
+        "sleep",
+        "serve",
+        "listen",
+        "accept",
+        "recv",
+        "readline",
+        "input",
+        "wait",
+        "await",
+        "join_thread",
+        "async_timeout",
+        "async_all",
+        "async_race",
+        "mic_",
+        "phone_",
+        "lsp_start",
+        "kala_serve",
+        "chan_",
+        "wfi",
+        "interrupts",
+        "websocket_server",
     ];
     SKIP.iter().any(|k| name.contains(k))
 }
@@ -95,7 +114,12 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
-                .map(|e| (e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap_or_default()))
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().to_string(),
+                        std::fs::read(e.path()).unwrap_or_default(),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -163,7 +187,11 @@ fn restricted_sweep_has_no_side_effects() {
             let after = snapshot(&sc.dir);
             let accepted = sc.listener.accept().is_ok();
             if after != before || accepted {
-                let what = if accepted { "opened a network connection" } else { "changed the file system" };
+                let what = if accepted {
+                    "opened a network connection"
+                } else {
+                    "changed the file system"
+                };
                 leaks.push(format!("{name}({args:?}) {what}"));
                 // restore the scratch dir for the next probes
                 let _ = std::fs::remove_dir_all(&sc.dir);
@@ -174,7 +202,11 @@ fn restricted_sweep_has_no_side_effects() {
         }
     }
     let _ = std::fs::remove_dir_all(&sc.dir);
-    assert!(leaks.is_empty(), "builtins that ignored the restricted capability set:\n{}", leaks.join("\n"));
+    assert!(
+        leaks.is_empty(),
+        "builtins that ignored the restricted capability set:\n{}",
+        leaks.join("\n")
+    );
 }
 
 #[test]
@@ -193,7 +225,10 @@ fn restricted_builtins_do_not_return_file_contents() {
                     Ok(v) => format!("{v:?}"),
                     Err(e) => e,
                 };
-                assert!(!text.contains("TOP-SECRET-CANARY"), "{name} leaked file contents under restricted capabilities");
+                assert!(
+                    !text.contains("TOP-SECRET-CANARY"),
+                    "{name} leaked file contents under restricted capabilities"
+                );
             }
         }
     }
@@ -202,7 +237,10 @@ fn restricted_builtins_do_not_return_file_contents() {
 
 fn assert_denied(name: &str, args: Vec<Value>) {
     let r = call_restricted(name, &args);
-    assert!(denied(&r), "{name} should be refused under restricted capabilities, got {r:?}");
+    assert!(
+        denied(&r),
+        "{name} should be refused under restricted capabilities, got {r:?}"
+    );
 }
 
 #[test]
@@ -220,7 +258,10 @@ fn file_builtins_require_file_capabilities() {
     assert_denied("fileCopy", vec![s(&p), s(&format!("{p}.copy"))]);
     assert_denied("renameFile", vec![s(&p), s(&format!("{p}.moved"))]);
     assert_denied("disk_read_block", vec![s(&p), Value::Number(0.0), Value::Number(16.0)]);
-    assert_denied("disk_write_block", vec![s(&p), Value::Number(0.0), Value::Bytes(vec![1, 2, 3])]);
+    assert_denied(
+        "disk_write_block",
+        vec![s(&p), Value::Number(0.0), Value::Bytes(vec![1, 2, 3])],
+    );
     assert!(!Path::new(&p).exists());
 }
 
@@ -246,8 +287,12 @@ fn process_and_native_builtins_require_their_capabilities() {
     assert_denied("env", vec![s("PATH")]);
     assert_denied("args", vec![]);
     let envf = std::env::temp_dir().join("killer_caps_loadenv.env");
-    std::fs::write(&envf, "KILLER_CAPS_LOADENV_X=1
-").unwrap();
+    std::fs::write(
+        &envf,
+        "KILLER_CAPS_LOADENV_X=1
+",
+    )
+    .unwrap();
     assert_denied("load_env", vec![s(&fwd(&envf))]);
     assert!(std::env::var_os("KILLER_CAPS_LOADENV_X").is_none());
     let _ = std::fs::remove_file(&envf);
@@ -281,7 +326,10 @@ fn trusted_local_still_allows_everything() {
     let p = std::env::temp_dir().join(format!("killer_caps_trusted_{}.txt", std::process::id()));
     let ps = fwd(&p);
     BuiltinFunctions::call("writeFile", &[s(&ps), s("ok")]).unwrap();
-    assert_eq!(format!("{}", BuiltinFunctions::call("readFile", &[s(&ps)]).unwrap()), "ok");
+    assert_eq!(
+        format!("{}", BuiltinFunctions::call("readFile", &[s(&ps)]).unwrap()),
+        "ok"
+    );
     BuiltinFunctions::call("deleteFile", &[s(&ps)]).unwrap();
     assert!(BuiltinFunctions::call("env_get", &[s("PATH")]).is_ok());
 }
@@ -297,7 +345,10 @@ fn imports_need_the_file_read_capability() {
         let _g = CapabilityScopeGuard::install(restricted());
         let r = compile_killer_subset("import \"lib_mod\"\nprintln(helper())\n");
         let msg = r.err().map(|e| format!("{e}")).unwrap_or_default();
-        assert!(msg.contains("apability"), "import under restricted caps must be refused, got {msg:?}");
+        assert!(
+            msg.contains("apability"),
+            "import under restricted caps must be refused, got {msg:?}"
+        );
     }
     {
         let _g = CapabilityScopeGuard::install(CapabilitySet::trusted_local());

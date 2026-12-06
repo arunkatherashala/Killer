@@ -135,10 +135,10 @@ impl IncrementalInjectionFramework {
         }
 
         let index = event_index.unwrap();
-        
+
         // Store length before mutable borrow
         let events_len = self.events.len();
-        
+
         let event = &mut self.events[index];
 
         // Simulate injection
@@ -186,7 +186,10 @@ impl IncrementalInjectionFramework {
                 Err("Can only rollback completed injections".to_string())
             }
         } else {
-            Err(format!("Injection not found for loop {} parameter {}", loop_id, param_name))
+            Err(format!(
+                "Injection not found for loop {} parameter {}",
+                loop_id, param_name
+            ))
         }
     }
 
@@ -200,7 +203,11 @@ impl IncrementalInjectionFramework {
 
     /// Get average speedup from successful injections
     pub fn average_speedup(&self) -> f64 {
-        let successful: Vec<_> = self.events.iter().filter(|e| e.state == InjectionState::Complete).collect();
+        let successful: Vec<_> = self
+            .events
+            .iter()
+            .filter(|e| e.state == InjectionState::Complete)
+            .collect();
 
         if successful.is_empty() {
             return 1.0;
@@ -217,9 +224,10 @@ impl IncrementalInjectionFramework {
         }
 
         // All injections must be complete or rolled back
-        let all_done = self.events.iter().all(|e| {
-            e.state == InjectionState::Complete || e.state == InjectionState::RolledBack
-        });
+        let all_done = self
+            .events
+            .iter()
+            .all(|e| e.state == InjectionState::Complete || e.state == InjectionState::RolledBack);
 
         // No failures
         let no_failures = self.failed_count == 0;
@@ -296,13 +304,7 @@ mod tests {
     fn test_framework_schedule_injection() {
         let mut framework = IncrementalInjectionFramework::new();
 
-        let event = framework.schedule_injection(
-            "loop_1",
-            "unroll",
-            4.0,
-            8.0,
-            InjectionSchedule::Immediate,
-        );
+        let event = framework.schedule_injection("loop_1", "unroll", 4.0, 8.0, InjectionSchedule::Immediate);
 
         assert_eq!(framework.pending_count, 1);
         assert_eq!(event.state, InjectionState::Pending);
@@ -367,13 +369,7 @@ mod tests {
         let mut framework = IncrementalInjectionFramework::new();
 
         for i in 0..10 {
-            framework.schedule_injection(
-                &format!("loop_{}", i),
-                "param",
-                1.0,
-                2.0,
-                InjectionSchedule::Immediate,
-            );
+            framework.schedule_injection(&format!("loop_{}", i), "param", 1.0, 2.0, InjectionSchedule::Immediate);
         }
 
         let speedup = framework.parallel_injection_speedup();

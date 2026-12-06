@@ -20,19 +20,32 @@ pub(crate) struct Nested {
 }
 
 fn is_fn_header(line: &str) -> bool {
-    line.starts_with("fn ") || line.starts_with("kfn ") || line.starts_with("async fn ") || line.starts_with("async kfn ")
+    line.starts_with("fn ")
+        || line.starts_with("kfn ")
+        || line.starts_with("async fn ")
+        || line.starts_with("async kfn ")
 }
 
 fn header_params(header: &str) -> Vec<String> {
-    let (Some(open), Some(close)) = (header.find('('), header.rfind(')')) else { return Vec::new() };
+    let (Some(open), Some(close)) = (header.find('('), header.rfind(')')) else {
+        return Vec::new();
+    };
     if close <= open {
         return Vec::new();
     }
     header[open + 1..close]
         .split(',')
         .filter_map(|p| {
-            let name: String = p.trim().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            if name.is_empty() { None } else { Some(name) }
+            let name: String = p
+                .trim()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if name.is_empty() {
+                None
+            } else {
+                Some(name)
+            }
         })
         .collect()
 }
@@ -49,7 +62,17 @@ pub(crate) fn nested_fns(body: &[(usize, String)]) -> Vec<Nested> {
                 j += 1;
             }
             let end = crate::compiler::skip_braced_block(body, j.min(body.len().saturating_sub(1))).max(i + 1);
-            out.push(Nested { start: i, end, params: header_params(&body[i..=j.min(body.len() - 1)].iter().map(|l| l.1.trim()).collect::<Vec<_>>().join(" ")) });
+            out.push(Nested {
+                start: i,
+                end,
+                params: header_params(
+                    &body[i..=j.min(body.len() - 1)]
+                        .iter()
+                        .map(|l| l.1.trim())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+            });
             i = end;
         } else {
             i += 1;
@@ -60,7 +83,15 @@ pub(crate) fn nested_fns(body: &[(usize, String)]) -> Vec<Nested> {
 
 /// A line with the contents of string literals blanked out.
 fn masked(line: &str) -> String {
-    crate::linemask::mask(line, crate::linemask::Opts { fill: '_', keep_quotes: true, blank_comments: true, per_byte: false })
+    crate::linemask::mask(
+        line,
+        crate::linemask::Opts {
+            fill: '_',
+            keep_quotes: true,
+            blank_comments: true,
+            per_byte: false,
+        },
+    )
 }
 
 /// Names a single statement line assigns (`x = ..`, `x += ..`, `x++`, `for x in ..`). With
@@ -70,7 +101,11 @@ fn assigned_in_line(line: &str, with_decls: bool) -> Vec<String> {
     let mut t = m.trim();
     let mut out = Vec::new();
     if let Some(rest) = t.strip_prefix("for ") {
-        let name: String = rest.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
         if !name.is_empty() {
             out.push(name);
         }
@@ -95,7 +130,7 @@ fn assigned_in_line(line: &str, with_decls: bool) -> Vec<String> {
     let b = rest.as_bytes();
     let is_assign = match b {
         [b'=', next, ..] => *next != b'=' && *next != b'>',
-        [b'=']  => true,
+        [b'='] => true,
         [b'+', b'+', ..] | [b'-', b'-', ..] => true,
         [b':', ..] if decl => true, // `let x: type = ..`
         [op, b'=', next, ..] if b"+-*/%".contains(op) => *next != b'=',
@@ -111,7 +146,10 @@ fn assigned_in_line(line: &str, with_decls: bool) -> Vec<String> {
 /// Every name assigned anywhere in `lines` (nested bodies included), with `let` declarations only
 /// counted when `with_decls`.
 pub(crate) fn assigned_names(lines: &[(usize, String)], with_decls: bool) -> HashSet<String> {
-    lines.iter().flat_map(|(_, l)| assigned_in_line(l, with_decls)).collect()
+    lines
+        .iter()
+        .flat_map(|(_, l)| assigned_in_line(l, with_decls))
+        .collect()
 }
 
 /// The shared-cell variables of one function: name -> source line of the first assignment that
@@ -238,7 +276,9 @@ pub(crate) fn captures_readonly(body: &[(usize, String)], names: &[String]) -> b
     }
     for (_, line) in body {
         let m = masked(line);
-        for danger in ["eval", "exec", "debugger", "debug", "locals", "globals", "vars", "yield", "setvar", "nonlocal"] {
+        for danger in [
+            "eval", "exec", "debugger", "debug", "locals", "globals", "vars", "yield", "setvar", "nonlocal",
+        ] {
             if has_word(&m, danger) {
                 return false;
             }
@@ -246,7 +286,8 @@ pub(crate) fn captures_readonly(body: &[(usize, String)], names: &[String]) -> b
         // `for TARGET in ..`: the target is bound by the loop
         let mut rest = m.as_str();
         while let Some(i) = rest.find("for ") {
-            let before_ok = i == 0 || !(rest.as_bytes()[i - 1].is_ascii_alphanumeric() || rest.as_bytes()[i - 1] == b'_');
+            let before_ok =
+                i == 0 || !(rest.as_bytes()[i - 1].is_ascii_alphanumeric() || rest.as_bytes()[i - 1] == b'_');
             let tail = &rest[i + 4..];
             let target = match tail.find(" in ") {
                 Some(j) => &tail[..j],
@@ -270,7 +311,22 @@ pub(crate) fn captures_readonly(body: &[(usize, String)], names: &[String]) -> b
             let first: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             let binds = matches!(
                 first.as_str(),
-                "let" | "const" | "var" | "del" | "import" | "from" | "global" | "catch" | "with" | "fn" | "kfn" | "class" | "async" | "use" | "except" | "as"
+                "let"
+                    | "const"
+                    | "var"
+                    | "del"
+                    | "import"
+                    | "from"
+                    | "global"
+                    | "catch"
+                    | "with"
+                    | "fn"
+                    | "kfn"
+                    | "class"
+                    | "async"
+                    | "use"
+                    | "except"
+                    | "as"
             );
             if binds && names.iter().any(|n| has_word(t, n)) {
                 return false;

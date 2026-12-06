@@ -13,7 +13,21 @@ pub const NAMES: &[&str] = &["list"];
 
 /// Builtins whose generator arguments are replaced by the list of everything they yield.
 pub const MATERIALIZE: &[&str] = &[
-    "list", "sum", "sorted", "min", "max", "join", "reverse", "reversed", "zip", "enumerate", "any", "all", "set", "map", "filter",
+    "list",
+    "sum",
+    "sorted",
+    "min",
+    "max",
+    "join",
+    "reverse",
+    "reversed",
+    "zip",
+    "enumerate",
+    "any",
+    "all",
+    "set",
+    "map",
+    "filter",
     "reduce",
 ];
 
@@ -27,10 +41,19 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     Some(match args {
         [Value::Array(a)] => Ok(Value::from(a.to_vec())),
         [Value::Str(s)] => crate::size_caps::chars_list("list()", s).map(Value::from),
-        [Value::Dict(d)] => Ok(Value::from(d.iter().map(|(k, _)| Value::Str(k.into())).collect::<Vec<_>>())),
+        [Value::Dict(d)] => Ok(Value::from(
+            d.iter().map(|(k, _)| Value::Str(k.into())).collect::<Vec<_>>(),
+        )),
         [set @ Value::Set(_)] => crate::builtin::BuiltinFunctions::call("set_to_array", std::slice::from_ref(set)),
-        [Value::Generator(_)] => Err(VmError::runtime_error("list(): generator was not materialised".to_string())),
-        [other] => Err(VmError::runtime_error(format!("list() cannot make a list from a {}", other.type_name()))),
-        _ => Err(VmError::runtime_error("list(x) expects exactly one argument".to_string())),
+        [Value::Generator(_)] => Err(VmError::runtime_error(
+            "list(): generator was not materialised".to_string(),
+        )),
+        [other] => Err(VmError::runtime_error(format!(
+            "list() cannot make a list from a {}",
+            other.type_name()
+        ))),
+        _ => Err(VmError::runtime_error(
+            "list(x) expects exactly one argument".to_string(),
+        )),
     })
 }

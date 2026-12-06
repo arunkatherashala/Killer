@@ -37,7 +37,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let round_kore_path = tmp.join(format!("{stem}.kore.round"));
     let kpar_round_kore = tmp.join(format!("{stem}.from_kpar.kore"));
 
-    eprintln!("Building ~{} MiB CSV → {}", TARGET_CSV_BYTES / (1024 * 1024), csv_path.display());
+    eprintln!(
+        "Building ~{} MiB CSV → {}",
+        TARGET_CSV_BYTES / (1024 * 1024),
+        csv_path.display()
+    );
 
     let t0 = Instant::now();
     let written = write_big_csv(&csv_path)? as u64;
@@ -81,10 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let kore_from_kpar = std::fs::read(&kpar_round_kore)?;
     let kore_disk = std::fs::read(&kore_path)?;
-    assert_eq!(
-        kore_from_kpar, kore_disk,
-        "KPAR round-trip must reconstruct KORE bytes"
-    );
+    assert_eq!(kore_from_kpar, kore_disk, "KPAR round-trip must reconstruct KORE bytes");
 
     let t0 = Instant::now();
     let _ = nova_read_all(&[Value::Str(kpar_round_kore.to_string_lossy().into_owned().into())])
@@ -136,20 +137,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let kpar_vs_novz_pct = (kpar_size as f64 / novz_csv_size as f64) * 100.0;
 
     println!();
-    println!(
-        "KORE / Nova benchmark — synthetic ~10 MiB CSV (same generator as `csv_format_compare`)"
-    );
+    println!("KORE / Nova benchmark — synthetic ~10 MiB CSV (same generator as `csv_format_compare`)");
     const W: usize = 116;
     println!("{}", "=".repeat(W));
     println!(
         "{:<40} {:>12} {:>18} {:>8} {:>11} {:>11}  {}",
-        "Conversion → output",
-        "Size",
-        "Bytes",
-        "% CSV",
-        "encode ms",
-        "decode ms",
-        "notes"
+        "Conversion → output", "Size", "Bytes", "% CSV", "encode ms", "decode ms", "notes"
     );
     println!("{}", "-".repeat(W));
 

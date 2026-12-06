@@ -16,7 +16,9 @@ fn looks_like_operand(rest: &str) -> bool {
     }
     let chars: Vec<char> = r.chars().collect();
     // two words in a row ("first arg") means prose
-    !chars.windows(3).any(|w| w[0].is_alphanumeric() && w[1] == ' ' && w[2].is_alphanumeric())
+    !chars
+        .windows(3)
+        .any(|w| w[0].is_alphanumeric() && w[1] == ' ' && w[2].is_alphanumeric())
 }
 
 /// If `line` looks like it used `//` as integer division (the comment swallowed an operand and
@@ -45,7 +47,9 @@ pub fn floor_division_hint(line: &str) -> Option<&'static str> {
             },
         }
     }
-    let dangling = before.trim_end().ends_with(['+', '-', '*', '/', '%', '=', ',', '<', '>', '&', '|']);
+    let dangling = before
+        .trim_end()
+        .ends_with(['+', '-', '*', '/', '%', '=', ',', '<', '>', '&', '|']);
     if depth > 0 || dangling {
         Some("// starts a comment in Killer; use floor(a / b) for integer division")
     } else {
@@ -65,7 +69,9 @@ fn operand_like(rest: &str) -> bool {
     if !(c.is_alphanumeric() || c == '_' || c == '(') {
         return false;
     }
-    !words.get(1).map_or(false, |w| w.chars().next().map_or(false, |c| c.is_alphabetic()))
+    !words
+        .get(1)
+        .map_or(false, |w| w.chars().next().map_or(false, |c| c.is_alphabetic()))
 }
 
 /// Keywords after which a `//` can only be a comment (they do not end an expression).
@@ -110,7 +116,9 @@ pub fn silent_floor_division(source: &str) -> Option<usize> {
             let c = b[i];
             match quote {
                 Some(q) if c != q && !(c == b'\\' && q != b'`') => {
-                    i = run.get_or_insert_with(|| crate::linemask::StringRun::new(q, q != b'`')).next_stop(line, i);
+                    i = run
+                        .get_or_insert_with(|| crate::linemask::StringRun::new(q, q != b'`'))
+                        .next_stop(line, i);
                     continue;
                 }
                 Some(q) => {
@@ -141,10 +149,15 @@ pub fn silent_floor_division(source: &str) -> Option<usize> {
             let after = &line[at + 2..];
             let before_trim = before.trim_end();
             let last = before_trim.chars().last();
-            let ends_expression =
-                last.map_or(false, |c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '"' | '\''));
+            let ends_expression = last.map_or(false, |c| {
+                c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '"' | '\'')
+            });
             let last_word: String = {
-                let mut w: Vec<char> = before_trim.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                let mut w: Vec<char> = before_trim
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
                 w.reverse();
                 w.into_iter().collect()
             };
@@ -293,7 +306,10 @@ mod tests {
     fn unterminated_strings_are_found_on_their_starting_line() {
         assert_eq!(unterminated_string("x = 1\ns = \"abc\ndef\"\n"), Some((2, '"')));
         assert_eq!(unterminated_string("s = 'it\n"), Some((1, '\'')));
-        assert_eq!(unterminated_string("s = \"a\\\"b\"\n# don't\nt = \"\"\"x\ny\"\"\"\n// it's\nu = `p\nq`\n"), None);
+        assert_eq!(
+            unterminated_string("s = \"a\\\"b\"\n# don't\nt = \"\"\"x\ny\"\"\"\n// it's\nu = `p\nq`\n"),
+            None
+        );
         assert_eq!(unterminated_string("@python {\nprint('x)\n}\n"), None);
         assert_eq!(unterminated_string("x = 1 -- it's\n"), None);
     }
@@ -377,7 +393,9 @@ pub fn silent_decrement(source: &str) -> Option<usize> {
             let c = b[i];
             match quote {
                 Some(q) if c != q && !(c == 92 && q != b'`') => {
-                    i = run.get_or_insert_with(|| crate::linemask::StringRun::new(q, q != b'`')).next_stop(line, i);
+                    i = run
+                        .get_or_insert_with(|| crate::linemask::StringRun::new(q, q != b'`'))
+                        .next_stop(line, i);
                     continue;
                 }
                 Some(q) => {
@@ -396,7 +414,8 @@ pub fn silent_decrement(source: &str) -> Option<usize> {
                     } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
                         break;
                     } else if c == b'-' && b.get(i + 1) == Some(&b'-') {
-                        let glued = i > 0 && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b')' | b']'));
+                        let glued =
+                            i > 0 && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b')' | b']'));
                         let rest = line[i + 2..].trim();
                         if glued && (rest.is_empty() || rest == ";") {
                             return Some(index + 1);

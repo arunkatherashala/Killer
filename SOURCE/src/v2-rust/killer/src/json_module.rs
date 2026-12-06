@@ -41,7 +41,7 @@ pub type JsonResult<T> = Result<T, JsonError>;
 
 impl JsonModule {
     // ==================== Parsing ====================
-    
+
     /// Parse JSON string to JsonValue
     /// parse("{\"name\": \"John\", \"age\": 30}") => Ok(Object(...))
     pub fn parse(json: &str) -> JsonResult<JsonValue> {
@@ -49,17 +49,19 @@ impl JsonModule {
         let v = parser.parse_value()?;
         parser.skip_whitespace();
         if parser.pos < parser.chars.len() {
-            return Err(JsonError::ParseError("Trailing characters after JSON value".to_string()));
+            return Err(JsonError::ParseError(
+                "Trailing characters after JSON value".to_string(),
+            ));
         }
         Ok(v)
     }
-    
+
     /// Parse JSON string to Killer Value
     pub fn parse_to_value(json: &str) -> JsonResult<Value> {
         let json_val = Self::parse(json)?;
         Ok(Self::json_to_value(&json_val))
     }
-    
+
     /// Convert JSON value to Killer Value
     fn json_to_value(json: &JsonValue) -> Value {
         match json {
@@ -67,33 +69,35 @@ impl JsonModule {
             JsonValue::Boolean(b) => Value::Bool(*b),
             JsonValue::Number(n) => Value::Number(*n),
             JsonValue::String(s) => Value::Str(s.clone().into()),
-            JsonValue::Array(arr) => {
-                Value::Array(arr.iter().map(Self::json_to_value).collect::<crate::value::SharedArray>())
-            },
+            JsonValue::Array(arr) => Value::Array(
+                arr.iter()
+                    .map(Self::json_to_value)
+                    .collect::<crate::value::SharedArray>(),
+            ),
             JsonValue::Object(obj) => {
                 let mut dict = HashMap::new();
                 for (k, v) in obj {
                     dict.insert(k.clone(), Self::json_to_value(v));
                 }
                 Value::Dict(crate::value::SharedDict::new(dict))
-            },
+            }
         }
     }
-    
+
     // ==================== Serialization ====================
-    
+
     /// Stringify JsonValue to JSON string
     /// stringify(JsonValue::Number(42.0)) => "42"
     pub fn stringify(value: &JsonValue) -> String {
         Self::stringify_internal(value, false)
     }
-    
+
     /// Stringify with pretty printing (indentation)
     /// stringify_pretty(...) => formatted JSON
     pub fn stringify_pretty(value: &JsonValue) -> String {
         Self::stringify_pretty_internal(value, 0)
     }
-    
+
     fn stringify_internal(value: &JsonValue, _pretty: bool) -> String {
         match value {
             JsonValue::Null => "null".to_string(),
@@ -104,27 +108,26 @@ impl JsonModule {
                 } else {
                     n.to_string()
                 }
-            },
+            }
             JsonValue::String(s) => format!("\"{}\"", Self::escape_string(s)),
             JsonValue::Array(arr) => {
-                let items: Vec<String> = arr.iter()
-                    .map(|v| Self::stringify_internal(v, false))
-                    .collect();
+                let items: Vec<String> = arr.iter().map(|v| Self::stringify_internal(v, false)).collect();
                 format!("[{}]", items.join(","))
-            },
+            }
             JsonValue::Object(obj) => {
-                let items: Vec<String> = obj.iter()
+                let items: Vec<String> = obj
+                    .iter()
                     .map(|(k, v)| format!("\"{}\":{}", Self::escape_string(k), Self::stringify_internal(v, false)))
                     .collect();
                 format!("{{{}}}", items.join(","))
-            },
+            }
         }
     }
-    
+
     fn stringify_pretty_internal(value: &JsonValue, depth: usize) -> String {
         let indent = "  ".repeat(depth);
         let next_indent = "  ".repeat(depth + 1);
-        
+
         match value {
             JsonValue::Null => "null".to_string(),
             JsonValue::Boolean(b) => b.to_string(),
@@ -134,31 +137,40 @@ impl JsonModule {
                 } else {
                     n.to_string()
                 }
-            },
+            }
             JsonValue::String(s) => format!("\"{}\"", Self::escape_string(s)),
             JsonValue::Array(arr) => {
                 if arr.is_empty() {
                     "[]".to_string()
                 } else {
-                    let items: Vec<String> = arr.iter()
+                    let items: Vec<String> = arr
+                        .iter()
                         .map(|v| format!("{}{}", next_indent, Self::stringify_pretty_internal(v, depth + 1)))
                         .collect();
                     format!("[\n{}\n{}]", items.join(",\n"), indent)
                 }
-            },
+            }
             JsonValue::Object(obj) => {
                 if obj.is_empty() {
                     "{}".to_string()
                 } else {
-                    let items: Vec<String> = obj.iter()
-                        .map(|(k, v)| format!("{}\"{}\": {}", next_indent, Self::escape_string(k), Self::stringify_pretty_internal(v, depth + 1)))
+                    let items: Vec<String> = obj
+                        .iter()
+                        .map(|(k, v)| {
+                            format!(
+                                "{}\"{}\": {}",
+                                next_indent,
+                                Self::escape_string(k),
+                                Self::stringify_pretty_internal(v, depth + 1)
+                            )
+                        })
                         .collect();
                     format!("{{\n{}\n{}}}", items.join(",\n"), indent)
                 }
-            },
+            }
         }
     }
-    
+
     fn escape_string(s: &str) -> String {
         let mut result = String::new();
         for ch in s.chars() {
@@ -176,12 +188,12 @@ impl JsonModule {
         }
         result
     }
-    
+
     #[allow(dead_code)]
     fn unescape_string(s: &str) -> String {
         let mut result = String::new();
         let mut chars = s.chars().peekable();
-        
+
         while let Some(ch) = chars.next() {
             if ch == '\\' {
                 if let Some(&next) = chars.peek() {
@@ -207,15 +219,15 @@ impl JsonModule {
         }
         result
     }
-    
+
     // ==================== Validation ====================
-    
+
     /// Check if string is valid JSON
     /// is_valid("{\"name\": \"John\"}") => true
     pub fn is_valid(json: &str) -> bool {
         Self::parse(json).is_ok()
     }
-    
+
     /// Get JSON type of a value (as string)
     /// type_of(JsonValue::Null) => "null"
     pub fn type_of(value: &JsonValue) -> &'static str {
@@ -228,9 +240,9 @@ impl JsonModule {
             JsonValue::Object(_) => "object",
         }
     }
-    
+
     // ==================== Access & Manipulation ====================
-    
+
     /// Get value from object by key
     /// get(obj, "name") => Some(JsonValue::String(...))
     pub fn get(obj: &JsonValue, key: &str) -> Option<JsonValue> {
@@ -240,7 +252,7 @@ impl JsonModule {
             None
         }
     }
-    
+
     /// Get array element by index
     /// get_at(arr, 0) => Some(JsonValue)
     pub fn get_at(arr: &JsonValue, index: usize) -> Option<JsonValue> {
@@ -250,13 +262,13 @@ impl JsonModule {
             None
         }
     }
-    
+
     /// Get nested value using path (e.g., "person.name")
     /// get_path(obj, "person.name") => Some(JsonValue::String(...))
     pub fn get_path(obj: &JsonValue, path: &str) -> Option<JsonValue> {
         let parts: Vec<&str> = path.split('.').collect();
         let mut current = obj.clone();
-        
+
         for part in parts {
             if let JsonValue::Object(map) = current {
                 current = map.get(part)?.clone();
@@ -264,10 +276,10 @@ impl JsonModule {
                 return None;
             }
         }
-        
+
         Some(current)
     }
-    
+
     /// Get array length
     /// length(arr) => Some(3)
     pub fn length(value: &JsonValue) -> Option<usize> {
@@ -278,7 +290,7 @@ impl JsonModule {
             _ => None,
         }
     }
-    
+
     /// Check if object has key
     /// has_key(obj, "name") => true
     pub fn has_key(obj: &JsonValue, key: &str) -> bool {
@@ -288,7 +300,7 @@ impl JsonModule {
             false
         }
     }
-    
+
     /// Get all keys from object
     /// keys(obj) => ["name", "age", ...]
     pub fn keys(obj: &JsonValue) -> Vec<String> {
@@ -319,14 +331,14 @@ impl JsonParser {
             depth: 0,
         }
     }
-    
+
     fn parse_value(&mut self) -> JsonResult<JsonValue> {
         self.skip_whitespace();
-        
+
         if self.pos >= self.chars.len() {
             return Err(JsonError::UnexpectedEof);
         }
-        
+
         match self.chars[self.pos] {
             'n' => self.parse_null(),
             't' | 'f' => self.parse_bool(),
@@ -336,7 +348,11 @@ impl JsonParser {
                     return Err(JsonError::ParseError("Maximum nesting depth exceeded".to_string()));
                 }
                 self.depth += 1;
-                let r = if self.chars[self.pos] == '[' { self.parse_array() } else { self.parse_object() };
+                let r = if self.chars[self.pos] == '[' {
+                    self.parse_array()
+                } else {
+                    self.parse_object()
+                };
                 self.depth -= 1;
                 r
             }
@@ -344,7 +360,7 @@ impl JsonParser {
             _ => Err(JsonError::ParseError("Unexpected character".to_string())),
         }
     }
-    
+
     fn parse_null(&mut self) -> JsonResult<JsonValue> {
         if self.consume_literal("null") {
             Ok(JsonValue::Null)
@@ -352,7 +368,7 @@ impl JsonParser {
             Err(JsonError::ParseError("Expected 'null'".to_string()))
         }
     }
-    
+
     fn parse_bool(&mut self) -> JsonResult<JsonValue> {
         if self.consume_literal("true") {
             Ok(JsonValue::Boolean(true))
@@ -362,15 +378,15 @@ impl JsonParser {
             Err(JsonError::ParseError("Expected boolean".to_string()))
         }
     }
-    
+
     fn parse_string(&mut self) -> JsonResult<String> {
         if self.chars[self.pos] != '"' {
             return Err(JsonError::ParseError("Expected '\"'".to_string()));
         }
-        
+
         self.pos += 1;
         let mut result = String::new();
-        
+
         while self.pos < self.chars.len() && self.chars[self.pos] != '"' {
             if self.chars[self.pos] == '\\' {
                 self.pos += 1;
@@ -390,7 +406,8 @@ impl JsonParser {
                         let hi = self.read_hex4()?;
                         let cp = if (0xD800..0xDC00).contains(&hi) {
                             // high surrogate: needs a following \uDC00..DFFF
-                            if self.chars.get(self.pos + 1) == Some(&'\\') && self.chars.get(self.pos + 2) == Some(&'u') {
+                            if self.chars.get(self.pos + 1) == Some(&'\\') && self.chars.get(self.pos + 2) == Some(&'u')
+                            {
                                 let save = self.pos;
                                 self.pos += 2;
                                 let lo = self.read_hex4()?;
@@ -417,15 +434,15 @@ impl JsonParser {
             }
             self.pos += 1;
         }
-        
+
         if self.pos >= self.chars.len() {
             return Err(JsonError::UnexpectedEof);
         }
-        
+
         self.pos += 1;
         Ok(result)
     }
-    
+
     /// Reads 4 hex digits following the current `u` (pos on the `u`); leaves pos on the last digit.
     fn read_hex4(&mut self) -> JsonResult<u32> {
         let mut v = 0u32;
@@ -444,22 +461,22 @@ impl JsonParser {
 
     fn parse_number(&mut self) -> JsonResult<JsonValue> {
         let start = self.pos;
-        
+
         if self.pos < self.chars.len() && self.chars[self.pos] == '-' {
             self.pos += 1;
         }
-        
+
         while self.pos < self.chars.len() && self.chars[self.pos].is_numeric() {
             self.pos += 1;
         }
-        
+
         if self.pos < self.chars.len() && self.chars[self.pos] == '.' {
             self.pos += 1;
             while self.pos < self.chars.len() && self.chars[self.pos].is_numeric() {
                 self.pos += 1;
             }
         }
-        
+
         if self.pos < self.chars.len() && (self.chars[self.pos] == 'e' || self.chars[self.pos] == 'E') {
             self.pos += 1;
             if self.pos < self.chars.len() && (self.chars[self.pos] == '+' || self.chars[self.pos] == '-') {
@@ -469,100 +486,101 @@ impl JsonParser {
                 self.pos += 1;
             }
         }
-        
+
         let num_str: String = self.chars[start..self.pos].iter().collect();
-        num_str.parse::<f64>()
+        num_str
+            .parse::<f64>()
             .map(JsonValue::Number)
             .map_err(|_| JsonError::InvalidNumber)
     }
-    
+
     fn parse_array(&mut self) -> JsonResult<JsonValue> {
         self.pos += 1;
         self.skip_whitespace();
-        
+
         let mut arr = Vec::new();
-        
+
         if self.pos < self.chars.len() && self.chars[self.pos] == ']' {
             self.pos += 1;
             return Ok(JsonValue::Array(arr));
         }
-        
+
         loop {
             arr.push(self.parse_value()?);
             self.skip_whitespace();
-            
+
             if self.pos >= self.chars.len() {
                 return Err(JsonError::UnexpectedEof);
             }
-            
+
             match self.chars[self.pos] {
                 ',' => {
                     self.pos += 1;
                     self.skip_whitespace();
-                },
+                }
                 ']' => {
                     self.pos += 1;
                     break;
-                },
+                }
                 _ => return Err(JsonError::ParseError("Expected ',' or ']'".to_string())),
             }
         }
-        
+
         Ok(JsonValue::Array(arr))
     }
-    
+
     fn parse_object(&mut self) -> JsonResult<JsonValue> {
         self.pos += 1;
         self.skip_whitespace();
-        
+
         let mut obj = HashMap::new();
-        
+
         if self.pos < self.chars.len() && self.chars[self.pos] == '}' {
             self.pos += 1;
             return Ok(JsonValue::Object(obj));
         }
-        
+
         loop {
             self.skip_whitespace();
             let key = self.parse_string()?;
             self.skip_whitespace();
-            
+
             if self.pos >= self.chars.len() || self.chars[self.pos] != ':' {
                 return Err(JsonError::ParseError("Expected ':'".to_string()));
             }
-            
+
             self.pos += 1;
             let value = self.parse_value()?;
             obj.insert(key, value);
-            
+
             self.skip_whitespace();
-            
+
             if self.pos >= self.chars.len() {
                 return Err(JsonError::UnexpectedEof);
             }
-            
+
             match self.chars[self.pos] {
                 ',' => {
                     self.pos += 1;
                     self.skip_whitespace();
-                },
+                }
                 '}' => {
                     self.pos += 1;
                     break;
-                },
+                }
                 _ => return Err(JsonError::ParseError("Expected ',' or '}'".to_string())),
             }
         }
-        
+
         Ok(JsonValue::Object(obj))
     }
-    
+
     fn skip_whitespace(&mut self) {
         while self.pos < self.chars.len() && self.chars[self.pos].is_whitespace() {
             self.pos += 1;
         }
     }
-    
+
     fn consume_literal(&mut self, literal: &str) -> bool {
         let remaining: String = self.chars[self.pos..].iter().collect();
         if remaining.starts_with(literal) {
@@ -577,18 +595,18 @@ impl JsonParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn test_parse_null() {
         assert!(matches!(JsonModule::parse("null"), Ok(JsonValue::Null)));
     }
-    
+
     #[test]
     fn test_parse_bool() {
         assert!(matches!(JsonModule::parse("true"), Ok(JsonValue::Boolean(true))));
         assert!(matches!(JsonModule::parse("false"), Ok(JsonValue::Boolean(false))));
     }
-    
+
     #[test]
     fn test_parse_number() {
         if let Ok(JsonValue::Number(n)) = JsonModule::parse("42") {
@@ -597,7 +615,7 @@ mod tests {
             panic!("Failed to parse number");
         }
     }
-    
+
     #[test]
     fn test_parse_string() {
         if let Ok(JsonValue::String(s)) = JsonModule::parse("\"hello\"") {
@@ -606,33 +624,36 @@ mod tests {
             panic!("Failed to parse string");
         }
     }
-    
+
     #[test]
     fn test_parse_array() {
         assert!(JsonModule::parse("[1, 2, 3]").is_ok());
     }
-    
+
     #[test]
     fn test_parse_object() {
         assert!(JsonModule::parse("{\"name\": \"John\"}").is_ok());
     }
-    
+
     #[test]
     fn test_stringify() {
         let json = JsonValue::Number(42.0);
         assert_eq!(JsonModule::stringify(&json), "42");
     }
-    
+
     #[test]
     fn test_is_valid() {
         assert!(JsonModule::is_valid("{\"name\": \"John\"}"));
         assert!(!JsonModule::is_valid("{invalid}"));
     }
-    
+
     #[test]
     fn unicode_escapes_and_controls() {
         let v = JsonModule::parse(r#""aA\b\f😀""#).unwrap();
-        match v { JsonValue::String(s) => assert_eq!(s, "aA\u{8}\u{c}\u{1F600}"), _ => panic!() }
+        match v {
+            JsonValue::String(s) => assert_eq!(s, "aA\u{8}\u{c}\u{1F600}"),
+            _ => panic!(),
+        }
         assert_eq!(JsonModule::escape_string("a\u{1}\u{8}\u{c}"), "a\\u0001\\b\\f");
     }
 

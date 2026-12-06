@@ -22,7 +22,14 @@ fn whole(v: &Value, who: &str, what: &str) -> Result<usize, VmError> {
     let n = match v {
         Value::Number(n) => *n,
         Value::Integer(i) => *i as f64,
-        other => return err(format!("{}(): {} must be a number, got {}", who, what, other.type_name())),
+        other => {
+            return err(format!(
+                "{}(): {} must be a number, got {}",
+                who,
+                what,
+                other.type_name()
+            ))
+        }
     };
     if n < 0.0 || n.fract() != 0.0 || !n.is_finite() {
         return err(format!("{}(): {} must be a non-negative whole number", who, what));
@@ -304,7 +311,10 @@ mod tests {
     #[test]
     fn sentence_chunking() {
         let t = "First one. Second one! Is this third? Yes it is. Done";
-        assert_eq!(sentences(t), vec!["First one.", "Second one!", "Is this third?", "Yes it is.", "Done"]);
+        assert_eq!(
+            sentences(t),
+            vec!["First one.", "Second one!", "Is this third?", "Yes it is.", "Done"]
+        );
         let c = chunk_by_sentence(t, 25).unwrap();
         assert_eq!(c, vec!["First one. Second one!", "Is this third? Yes it is.", "Done"]);
         // an over-long sentence is hard split

@@ -1,7 +1,7 @@
 // Phase 10: Package Manager - Registry, dependencies, versioning, distribution
 // Features: Package metadata, dependency resolution, version management, registry operations
 
-use std::collections::{HashMap, BTreeMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// Semantic version
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,18 +21,24 @@ impl Version {
         let version_str = version_str.trim();
         let version_str = version_str.split('+').next().unwrap_or(version_str); // build metadata is ignored
         if version_str.contains('-') {
-            return Err(format!("Invalid version '{}': pre-release versions are not supported", version_str));
+            return Err(format!(
+                "Invalid version '{}': pre-release versions are not supported",
+                version_str
+            ));
         }
         let parts: Vec<&str> = version_str.split('.').collect();
         if parts.len() != 3 {
             return Err(format!("Invalid version '{}': expected MAJOR.MINOR.PATCH", version_str));
         }
 
-        let major = parts[0].parse::<u32>()
+        let major = parts[0]
+            .parse::<u32>()
             .map_err(|_| "Invalid major version".to_string())?;
-        let minor = parts[1].parse::<u32>()
+        let minor = parts[1]
+            .parse::<u32>()
             .map_err(|_| "Invalid minor version".to_string())?;
-        let patch = parts[2].parse::<u32>()
+        let patch = parts[2]
+            .parse::<u32>()
             .map_err(|_| "Invalid patch version".to_string())?;
 
         Ok(Version { major, minor, patch })
@@ -107,7 +113,10 @@ pub struct VersionReq {
 
 impl VersionReq {
     pub fn any() -> Self {
-        VersionReq { comps: Vec::new(), text: "*".to_string() }
+        VersionReq {
+            comps: Vec::new(),
+            text: "*".to_string(),
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -158,9 +167,17 @@ impl VersionReq {
                 nums[i] = Some(p.parse::<u32>().map_err(|_| bad())?);
             }
             let Some(major) = nums[0] else { return Err(bad()) };
-            comps.push(Comparator { op, major, minor: nums[1], patch: nums[2] });
+            comps.push(Comparator {
+                op,
+                major,
+                minor: nums[1],
+                patch: nums[2],
+            });
         }
-        Ok(VersionReq { comps, text: t.to_string() })
+        Ok(VersionReq {
+            comps,
+            text: t.to_string(),
+        })
     }
 
     pub fn matches(&self, v: &Version) -> bool {
@@ -334,24 +351,27 @@ impl PackageRegistry {
     /// Publish package
     pub fn publish(&mut self, package: Package) -> Result<(), String> {
         let name = package.name.clone();
-        
+
         // Check duplicate version
         if let Some(versions) = self.packages.get(&name) {
             if versions.iter().any(|p| p.version == package.version) {
-                return Err(format!("Package {}@{} already exists", name, package.version.to_string()));
+                return Err(format!(
+                    "Package {}@{} already exists",
+                    name,
+                    package.version.to_string()
+                ));
             }
         }
 
         // Index keywords
         for keyword in &package.keywords {
-            self.index.entry(keyword.clone())
+            self.index
+                .entry(keyword.clone())
                 .or_insert_with(Vec::new)
                 .push(name.clone());
         }
 
-        self.packages.entry(name.clone())
-            .or_insert_with(Vec::new)
-            .push(package);
+        self.packages.entry(name.clone()).or_insert_with(Vec::new).push(package);
 
         Ok(())
     }
@@ -371,24 +391,30 @@ impl PackageRegistry {
 
     /// Get latest version of package
     pub fn get_latest(&self, name: &str) -> Option<Package> {
-        self.packages.get(name)
+        self.packages
+            .get(name)
             .and_then(|versions| versions.iter().max_by(|a, b| a.version.cmp(&b.version)))
             .cloned()
     }
 
     /// Get specific version
     pub fn get_version(&self, name: &str, version: &Version) -> Option<Package> {
-        self.packages.get(name)
+        self.packages
+            .get(name)
             .and_then(|versions| versions.iter().find(|p| p.version == *version))
             .cloned()
     }
 
     /// Find compatible version
     pub fn find_compatible(&self, name: &str, constraint: &str) -> Option<Package> {
-        self.packages.get(name)
+        self.packages
+            .get(name)
             .and_then(|versions| {
                 let dep = Dependency::new(name.to_string(), constraint.to_string());
-                versions.iter().filter(|p| dep.satisfies(&p.version)).max_by(|a, b| a.version.cmp(&b.version))
+                versions
+                    .iter()
+                    .filter(|p| dep.satisfies(&p.version))
+                    .max_by(|a, b| a.version.cmp(&b.version))
             })
             .cloned()
     }
@@ -396,9 +422,7 @@ impl PackageRegistry {
     /// Search packages by keyword
     pub fn search(&self, keyword: &str) -> Vec<Package> {
         if let Some(package_names) = self.index.get(keyword) {
-            package_names.iter()
-                .filter_map(|name| self.get_latest(name))
-                .collect()
+            package_names.iter().filter_map(|name| self.get_latest(name)).collect()
         } else {
             Vec::new()
         }
@@ -416,7 +440,8 @@ impl PackageRegistry {
 
     /// List all packages
     pub fn list_all(&self) -> Vec<Package> {
-        self.packages.values()
+        self.packages
+            .values()
             .flat_map(|versions| versions.iter().cloned())
             .collect()
     }
@@ -463,7 +488,9 @@ impl DependencyResolver {
             if !dep.satisfies(existing_version) {
                 let msg = format!(
                     "Conflict: {} requires {}, but {} is already resolved",
-                    dep.name, dep.version_constraint, existing_version.to_string()
+                    dep.name,
+                    dep.version_constraint,
+                    existing_version.to_string()
                 );
                 self.conflicts.push(msg.clone());
                 return Err(msg);
@@ -471,7 +498,9 @@ impl DependencyResolver {
             return Ok(());
         }
 
-        let compatible = self.registry.find_compatible(&dep.name, &dep.version_constraint)
+        let compatible = self
+            .registry
+            .find_compatible(&dep.name, &dep.version_constraint)
             .ok_or_else(|| format!("No version of {} matching {}", dep.name, dep.version_constraint))?;
 
         self.resolved.insert(dep.name.clone(), compatible.version.clone());
@@ -485,7 +514,8 @@ impl DependencyResolver {
 
     /// Get resolution map
     pub fn get_resolution(&self) -> HashMap<String, String> {
-        self.resolved.iter()
+        self.resolved
+            .iter()
             .map(|(name, version)| (name.clone(), version.to_string()))
             .collect()
     }
@@ -512,7 +542,9 @@ impl PackageInstaller {
 
     /// Install package
     pub fn install(&mut self, name: &str, version_constraint: &str) -> Result<Package, String> {
-        let package = self.registry.find_compatible(name, version_constraint)
+        let package = self
+            .registry
+            .find_compatible(name, version_constraint)
             .ok_or_else(|| format!("Package {} not found", name))?;
 
         self.installed.insert(name.to_string(), package.version.clone());
@@ -540,7 +572,8 @@ impl PackageInstaller {
 
     /// List installed packages
     pub fn list_installed(&self) -> Vec<(String, Version)> {
-        self.installed.iter()
+        self.installed
+            .iter()
             .map(|(name, version)| (name.clone(), version.clone()))
             .collect()
     }
@@ -686,7 +719,7 @@ mod tests {
         let mut registry = PackageRegistry::new();
         let pkg = Package::new("test".to_string(), Version::new(1, 0, 0));
         registry.publish(pkg).unwrap();
-        
+
         let latest = registry.get_latest("test");
         assert!(latest.is_some());
     }
@@ -694,10 +727,9 @@ mod tests {
     #[test]
     fn test_registry_search() {
         let mut registry = PackageRegistry::new();
-        let pkg = Package::new("test".to_string(), Version::new(1, 0, 0))
-            .add_keyword("awesome".to_string());
+        let pkg = Package::new("test".to_string(), Version::new(1, 0, 0)).add_keyword("awesome".to_string());
         registry.publish(pkg).unwrap();
-        
+
         let results = registry.search("awesome");
         assert_eq!(results.len(), 1);
     }
@@ -707,11 +739,11 @@ mod tests {
         let mut registry = PackageRegistry::new();
         let pkg = Package::new("test".to_string(), Version::new(1, 0, 0));
         registry.publish(pkg).unwrap();
-        
+
         let mut resolver = DependencyResolver::new(registry);
         let root = Package::new("root".to_string(), Version::new(1, 0, 0))
             .add_dependency(Dependency::new("test".to_string(), "^1.0.0".to_string()));
-        
+
         assert!(resolver.resolve(&root).is_ok());
         assert!(resolver.resolved.contains_key("test"));
     }
@@ -721,7 +753,7 @@ mod tests {
         let mut registry = PackageRegistry::new();
         let pkg = Package::new("test".to_string(), Version::new(1, 0, 0));
         registry.publish(pkg).unwrap();
-        
+
         let mut installer = PackageInstaller::new(registry);
         assert!(installer.install("test", "^1.0.0").is_ok());
         assert!(installer.is_installed("test"));
@@ -732,7 +764,7 @@ mod tests {
         let mut registry = PackageRegistry::new();
         let pkg = Package::new("test".to_string(), Version::new(1, 0, 0));
         registry.publish(pkg).unwrap();
-        
+
         let mut installer = PackageInstaller::new(registry);
         installer.install("test", "^1.0.0").unwrap();
         assert!(installer.uninstall("test").is_ok());
@@ -746,7 +778,7 @@ mod tests {
         let pkg2 = Package::new("pkg2".to_string(), Version::new(1, 0, 0));
         registry.publish(pkg1).unwrap();
         registry.publish(pkg2).unwrap();
-        
+
         assert_eq!(registry.package_count(), 2);
     }
 

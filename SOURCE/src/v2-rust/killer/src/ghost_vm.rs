@@ -151,14 +151,20 @@ pub const CAPABILITY_SELF_MODIFY: u32 = 1 << 13;
 pub const MAX_CHILDREN: usize = 16;
 pub const PAGE_SIZE: usize = 4096;
 pub const MAX_PAGES: usize = 256;
-pub const MAX_FILE_READ: usize = 65_536;  // 64KB per file/HTTP read into base RAM
+pub const MAX_FILE_READ: usize = 65_536; // 64KB per file/HTTP read into base RAM
 const GPAG_MAGIC: &[u8; 4] = b"GPAG";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DebugMode { None, Trace, Step }
+pub enum DebugMode {
+    None,
+    Trace,
+    Step,
+}
 
 impl Default for DebugMode {
-    fn default() -> Self { DebugMode::None }
+    fn default() -> Self {
+        DebugMode::None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,7 +327,10 @@ impl Capsule {
             return Err(GhostError::CapsuleCorrupt("bad magic"));
         }
         let format_version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if format_version != FORMAT_VERSION_V1 && format_version != FORMAT_VERSION_V2 && format_version != FORMAT_VERSION_V3 {
+        if format_version != FORMAT_VERSION_V1
+            && format_version != FORMAT_VERSION_V2
+            && format_version != FORMAT_VERSION_V3
+        {
             return Err(GhostError::CapsuleCorrupt("unsupported format version"));
         }
         let mut i = 6;
@@ -410,12 +419,7 @@ impl Capsule {
             if &bytes[i..i + 4] != SIG_MAGIC {
                 return Err(GhostError::CapsuleCorrupt("trailing garbage after code"));
             }
-            let sig_len = u32::from_le_bytes([
-                bytes[i + 4],
-                bytes[i + 5],
-                bytes[i + 6],
-                bytes[i + 7],
-            ]) as usize;
+            let sig_len = u32::from_le_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]) as usize;
             if sig_len > MAX_SIGNATURE_LEN {
                 return Err(GhostError::CapsuleCorrupt("signature too large"));
             }
@@ -445,12 +449,7 @@ fn read_u32(bytes: &[u8], i: &mut usize) -> Result<u32, GhostError> {
     if *i + 4 > bytes.len() {
         return Err(GhostError::CapsuleCorrupt("read u32"));
     }
-    let v = u32::from_le_bytes([
-        bytes[*i],
-        bytes[*i + 1],
-        bytes[*i + 2],
-        bytes[*i + 3],
-    ]);
+    let v = u32::from_le_bytes([bytes[*i], bytes[*i + 1], bytes[*i + 2], bytes[*i + 3]]);
     *i += 4;
     Ok(v)
 }
@@ -460,8 +459,14 @@ fn read_i64(bytes: &[u8], i: &mut usize) -> Result<i64, GhostError> {
         return Err(GhostError::CapsuleCorrupt("read i64"));
     }
     let v = i64::from_le_bytes([
-        bytes[*i], bytes[*i + 1], bytes[*i + 2], bytes[*i + 3],
-        bytes[*i + 4], bytes[*i + 5], bytes[*i + 6], bytes[*i + 7],
+        bytes[*i],
+        bytes[*i + 1],
+        bytes[*i + 2],
+        bytes[*i + 3],
+        bytes[*i + 4],
+        bytes[*i + 5],
+        bytes[*i + 6],
+        bytes[*i + 7],
     ]);
     *i += 8;
     Ok(v)
@@ -618,9 +623,7 @@ impl InteractiveHost {
             std::io::stdin()
                 .read_line(&mut buf)
                 .map_err(|_| GhostError::CapsuleCorrupt("stdin read failed"))?;
-            buf.trim_end_matches('\n')
-                .trim_end_matches('\r')
-                .to_string()
+            buf.trim_end_matches('\n').trim_end_matches('\r').to_string()
         };
         let bytes = line.as_bytes();
         let len = bytes.len().min(4096);
@@ -737,7 +740,9 @@ impl GhostHost for InteractiveHost {
             SYS_SPAWN_RUN => {
                 let fuel = capsule.stack.pop().ok_or(GhostError::StackUnderflow)? as u32;
                 let ci = capsule.stack.pop().ok_or(GhostError::StackUnderflow)? as usize;
-                let child = self.children.get_mut(ci)
+                let child = self
+                    .children
+                    .get_mut(ci)
                     .and_then(|s| s.as_mut())
                     .ok_or(GhostError::CapsuleCorrupt("bad child index"))?;
                 let mut null = NullHost;
@@ -757,15 +762,23 @@ impl GhostHost for InteractiveHost {
             SYS_SPAWN_READ => {
                 let off = capsule.stack.pop().ok_or(GhostError::StackUnderflow)? as usize;
                 let ci = capsule.stack.pop().ok_or(GhostError::StackUnderflow)? as usize;
-                let child = self.children.get(ci)
+                let child = self
+                    .children
+                    .get(ci)
                     .and_then(|s| s.as_ref())
                     .ok_or(GhostError::CapsuleCorrupt("bad child index"))?;
                 if off + 8 > child.ram.len() {
                     capsule.stack.push(0);
                 } else {
                     let v = i64::from_le_bytes([
-                        child.ram[off], child.ram[off+1], child.ram[off+2], child.ram[off+3],
-                        child.ram[off+4], child.ram[off+5], child.ram[off+6], child.ram[off+7],
+                        child.ram[off],
+                        child.ram[off + 1],
+                        child.ram[off + 2],
+                        child.ram[off + 3],
+                        child.ram[off + 4],
+                        child.ram[off + 5],
+                        child.ram[off + 6],
+                        child.ram[off + 7],
                     ]);
                     capsule.stack.push(v);
                 }
@@ -775,11 +788,13 @@ impl GhostHost for InteractiveHost {
                 let val = capsule.stack.pop().ok_or(GhostError::StackUnderflow)?;
                 let off = capsule.stack.pop().ok_or(GhostError::StackUnderflow)? as usize;
                 let ci = capsule.stack.pop().ok_or(GhostError::StackUnderflow)? as usize;
-                let child = self.children.get_mut(ci)
+                let child = self
+                    .children
+                    .get_mut(ci)
                     .and_then(|s| s.as_mut())
                     .ok_or(GhostError::CapsuleCorrupt("bad child index"))?;
                 if off + 8 <= child.ram.len() {
-                    child.ram[off..off+8].copy_from_slice(&val.to_le_bytes());
+                    child.ram[off..off + 8].copy_from_slice(&val.to_le_bytes());
                 }
                 Ok(true)
             }
@@ -815,11 +830,7 @@ impl GhostHost for InteractiveHost {
 /// Run up to `fuel` instructions or until HALT / host stop / error.
 /// `ctrlc_flag`: if provided, checked every 1024 instructions to allow graceful interruption.
 /// `debug_mode`: Trace prints each instruction; Step also waits for Enter.
-pub fn run<H: GhostHost>(
-    capsule: &mut Capsule,
-    host: &mut H,
-    fuel: Option<u32>,
-) -> Result<RunStatus, GhostError> {
+pub fn run<H: GhostHost>(capsule: &mut Capsule, host: &mut H, fuel: Option<u32>) -> Result<RunStatus, GhostError> {
     run_ex(capsule, host, fuel, None, DebugMode::None)
 }
 
@@ -860,15 +871,24 @@ pub fn run_ex<H: GhostHost>(
         if matches!(debug_mode, DebugMode::Trace | DebugMode::Step) {
             let instr = disassemble_instruction(&capsule.code, pci);
             let slen = capsule.stack.len().min(8);
-            let stail: Vec<String> = capsule.stack[capsule.stack.len()-slen..].iter().map(|v| v.to_string()).collect();
+            let stail: Vec<String> = capsule.stack[capsule.stack.len() - slen..]
+                .iter()
+                .map(|v| v.to_string())
+                .collect();
             let rlen = capsule.ram.len().min(8);
-            eprintln!("[PC:{pci:04}] {:<20} stack: [{}]  ram[0..{rlen}]: {:?}",
-                instr, stail.join(", "), &capsule.ram[..rlen]);
+            eprintln!(
+                "[PC:{pci:04}] {:<20} stack: [{}]  ram[0..{rlen}]: {:?}",
+                instr,
+                stail.join(", "),
+                &capsule.ram[..rlen]
+            );
             if debug_mode == DebugMode::Step {
                 let mut input = String::new();
                 let _ = std::io::stdin().read_line(&mut input);
                 let cmd = input.trim();
-                if cmd == "q" { return Ok(RunStatus::Stopped); }
+                if cmd == "q" {
+                    return Ok(RunStatus::Stopped);
+                }
             }
         }
 
@@ -897,10 +917,7 @@ pub fn run_ex<H: GhostHost>(
                 capsule.stack.pop().ok_or(GhostError::StackUnderflow)?;
             }
             OP_DUP => {
-                let v = *capsule
-                    .stack
-                    .last()
-                    .ok_or(GhostError::StackUnderflow)?;
+                let v = *capsule.stack.last().ok_or(GhostError::StackUnderflow)?;
                 if capsule.stack.len() >= MAX_STACK {
                     return Err(GhostError::StackOverflow);
                 }
@@ -969,17 +986,20 @@ pub fn run_ex<H: GhostHost>(
                 if start + 2 > capsule.code.len() {
                     return Err(GhostError::PcOutOfBounds);
                 }
-                let off =
-                    u16::from_le_bytes([capsule.code[start], capsule.code[start + 1]]) as usize;
+                let off = u16::from_le_bytes([capsule.code[start], capsule.code[start + 1]]) as usize;
                 capsule.pc += 2;
                 if off + 8 > capsule.ram.len() {
                     return Err(GhostError::RamOutOfBounds);
                 }
                 let v = i64::from_le_bytes([
-                    capsule.ram[off], capsule.ram[off + 1],
-                    capsule.ram[off + 2], capsule.ram[off + 3],
-                    capsule.ram[off + 4], capsule.ram[off + 5],
-                    capsule.ram[off + 6], capsule.ram[off + 7],
+                    capsule.ram[off],
+                    capsule.ram[off + 1],
+                    capsule.ram[off + 2],
+                    capsule.ram[off + 3],
+                    capsule.ram[off + 4],
+                    capsule.ram[off + 5],
+                    capsule.ram[off + 6],
+                    capsule.ram[off + 7],
                 ]);
                 if capsule.stack.len() >= MAX_STACK {
                     return Err(GhostError::StackOverflow);
@@ -991,8 +1011,7 @@ pub fn run_ex<H: GhostHost>(
                 if start + 2 > capsule.code.len() {
                     return Err(GhostError::PcOutOfBounds);
                 }
-                let off =
-                    u16::from_le_bytes([capsule.code[start], capsule.code[start + 1]]) as usize;
+                let off = u16::from_le_bytes([capsule.code[start], capsule.code[start + 1]]) as usize;
                 capsule.pc += 2;
                 let v = capsule.stack.pop().ok_or(GhostError::StackUnderflow)?;
                 if off + 8 > capsule.ram.len() {
@@ -1122,12 +1141,16 @@ pub fn run_ex<H: GhostHost>(
                     return Err(GhostError::PcOutOfBounds);
                 }
                 let lo = u32::from_le_bytes([
-                    capsule.code[start], capsule.code[start+1],
-                    capsule.code[start+2], capsule.code[start+3],
+                    capsule.code[start],
+                    capsule.code[start + 1],
+                    capsule.code[start + 2],
+                    capsule.code[start + 3],
                 ]);
                 let hi = u32::from_le_bytes([
-                    capsule.code[start+4], capsule.code[start+5],
-                    capsule.code[start+6], capsule.code[start+7],
+                    capsule.code[start + 4],
+                    capsule.code[start + 5],
+                    capsule.code[start + 6],
+                    capsule.code[start + 7],
                 ]);
                 capsule.pc += 8;
                 let bits = ((hi as u64) << 32) | (lo as u64);
@@ -1308,10 +1331,7 @@ pub fn assemble_capsule(source: &str) -> Result<Capsule, GhostError> {
 
         let line = if let Some((name, rest)) = split_leading_label(line) {
             if labels.insert(name.to_string(), code.len() as u32).is_some() {
-                return Err(asm_err(
-                    line_no,
-                    format!("duplicate label {name:?}"),
-                ));
+                return Err(asm_err(line_no, format!("duplicate label {name:?}")));
             }
             if rest.is_empty() {
                 continue;
@@ -1351,8 +1371,7 @@ pub fn assemble_capsule(source: &str) -> Result<Capsule, GhostError> {
                 if parts.len() != 2 {
                     return Err(asm_err(line_no, ".caps takes one operand"));
                 }
-                capabilities =
-                    parse_caps_operand(v).map_err(|e| asm_err(line_no, e))?;
+                capabilities = parse_caps_operand(v).map_err(|e| asm_err(line_no, e))?;
             }
             ".data" => {
                 // Re-parse from raw line to preserve strings containing #
@@ -1499,21 +1518,36 @@ pub fn assemble_capsule(source: &str) -> Result<Capsule, GhostError> {
                 code.extend_from_slice(&lo.to_le_bytes());
                 code.extend_from_slice(&hi.to_le_bytes());
             }
-            "fadd" => { no_operands(&parts, line_no)?; code.push(OP_FADD); }
-            "fsub" => { no_operands(&parts, line_no)?; code.push(OP_FSUB); }
-            "fmul" => { no_operands(&parts, line_no)?; code.push(OP_FMUL); }
-            "fdiv" => { no_operands(&parts, line_no)?; code.push(OP_FDIV); }
-            "itof" => { no_operands(&parts, line_no)?; code.push(OP_ITOF); }
-            "ftoi" => { no_operands(&parts, line_no)?; code.push(OP_FTOI); }
+            "fadd" => {
+                no_operands(&parts, line_no)?;
+                code.push(OP_FADD);
+            }
+            "fsub" => {
+                no_operands(&parts, line_no)?;
+                code.push(OP_FSUB);
+            }
+            "fmul" => {
+                no_operands(&parts, line_no)?;
+                code.push(OP_FMUL);
+            }
+            "fdiv" => {
+                no_operands(&parts, line_no)?;
+                code.push(OP_FDIV);
+            }
+            "itof" => {
+                no_operands(&parts, line_no)?;
+                code.push(OP_ITOF);
+            }
+            "ftoi" => {
+                no_operands(&parts, line_no)?;
+                code.push(OP_FTOI);
+            }
             "halt" => {
                 no_operands(&parts, line_no)?;
                 code.push(OP_HALT);
             }
             _ => {
-                return Err(asm_err(
-                    line_no,
-                    format!("unknown mnemonic {:?}", parts[0]),
-                ));
+                return Err(asm_err(line_no, format!("unknown mnemonic {:?}", parts[0])));
             }
         }
         if code.len() > MAX_CODE {
@@ -1526,12 +1560,8 @@ pub fn assemble_capsule(source: &str) -> Result<Capsule, GhostError> {
             .get(&f.label)
             .ok_or(GhostError::UndefinedLabel(f.label.clone()))?;
         let rel_i32 = (target as i32) - (f.rel_offset as i32);
-        let rel = i16::try_from(rel_i32).map_err(|_| {
-            GhostError::AssembleError(format!(
-                "jump to {} out of i16 range",
-                f.label
-            ))
-        })?;
+        let rel = i16::try_from(rel_i32)
+            .map_err(|_| GhostError::AssembleError(format!("jump to {} out of i16 range", f.label)))?;
         code[f.rel_offset..f.rel_offset + 2].copy_from_slice(&rel.to_le_bytes());
     }
 
@@ -1578,18 +1608,14 @@ fn one_i32(parts: &[&str], line_no: usize) -> Result<i32, GhostError> {
     if parts.len() != 2 {
         return Err(asm_err(line_no, "expected one i32 operand"));
     }
-    parts[1]
-        .parse()
-        .map_err(|_| asm_err(line_no, "bad i32"))
+    parts[1].parse().map_err(|_| asm_err(line_no, "bad i32"))
 }
 
 fn one_u16(parts: &[&str], line_no: usize) -> Result<u16, GhostError> {
     if parts.len() != 2 {
         return Err(asm_err(line_no, "expected one u16 operand"));
     }
-    parts[1]
-        .parse()
-        .map_err(|_| asm_err(line_no, "bad u16"))
+    parts[1].parse().map_err(|_| asm_err(line_no, "bad u16"))
 }
 
 /// Pretty-print bytecode with offsets (for `dump` / debugging).
@@ -1672,8 +1698,8 @@ pub fn disassemble_code(code: &[u8]) -> String {
                 if i + 8 > code.len() {
                     format!("fconst <truncated@{start}>")
                 } else {
-                    let lo = u32::from_le_bytes([code[i], code[i+1], code[i+2], code[i+3]]);
-                    let hi = u32::from_le_bytes([code[i+4], code[i+5], code[i+6], code[i+7]]);
+                    let lo = u32::from_le_bytes([code[i], code[i + 1], code[i + 2], code[i + 3]]);
+                    let hi = u32::from_le_bytes([code[i + 4], code[i + 5], code[i + 6], code[i + 7]]);
                     i += 8;
                     let bits = ((hi as u64) << 32) | (lo as u64);
                     let f = f64::from_bits(bits);
@@ -1696,56 +1722,88 @@ pub fn disassemble_code(code: &[u8]) -> String {
 
 /// Disassemble a single instruction at `pc` and return human-readable string.
 pub fn disassemble_instruction(code: &[u8], pc: usize) -> String {
-    if pc >= code.len() { return "<past end>".to_string(); }
+    if pc >= code.len() {
+        return "<past end>".to_string();
+    }
     let op = code[pc];
     let i = pc + 1;
     match op {
         OP_NOP => "nop".into(),
         OP_PUSH => {
-            if i + 4 > code.len() { "push <trunc>".into() }
-            else {
-                let v = i32::from_le_bytes([code[i], code[i+1], code[i+2], code[i+3]]);
+            if i + 4 > code.len() {
+                "push <trunc>".into()
+            } else {
+                let v = i32::from_le_bytes([code[i], code[i + 1], code[i + 2], code[i + 3]]);
                 format!("push {v}")
             }
         }
-        OP_POP => "pop".into(), OP_DUP => "dup".into(),
-        OP_SWAP => "swap".into(), OP_ROT => "rot".into(),
-        OP_ADD => "add".into(), OP_SUB => "sub".into(),
-        OP_MUL => "mul".into(), OP_DIV => "div".into(),
-        OP_MOD => "mod".into(), OP_EQ => "eq".into(),
-        OP_LT => "lt".into(), OP_GT => "gt".into(),
+        OP_POP => "pop".into(),
+        OP_DUP => "dup".into(),
+        OP_SWAP => "swap".into(),
+        OP_ROT => "rot".into(),
+        OP_ADD => "add".into(),
+        OP_SUB => "sub".into(),
+        OP_MUL => "mul".into(),
+        OP_DIV => "div".into(),
+        OP_MOD => "mod".into(),
+        OP_EQ => "eq".into(),
+        OP_LT => "lt".into(),
+        OP_GT => "gt".into(),
         OP_LOAD => {
-            if i + 2 > code.len() { "load <trunc>".into() }
-            else { let u = u16::from_le_bytes([code[i], code[i+1]]); format!("load {u}") }
+            if i + 2 > code.len() {
+                "load <trunc>".into()
+            } else {
+                let u = u16::from_le_bytes([code[i], code[i + 1]]);
+                format!("load {u}")
+            }
         }
         OP_STORE => {
-            if i + 2 > code.len() { "store <trunc>".into() }
-            else { let u = u16::from_le_bytes([code[i], code[i+1]]); format!("store {u}") }
+            if i + 2 > code.len() {
+                "store <trunc>".into()
+            } else {
+                let u = u16::from_le_bytes([code[i], code[i + 1]]);
+                format!("store {u}")
+            }
         }
         OP_JMP => {
-            if i + 2 > code.len() { "jmp <trunc>".into() }
-            else { let r = i16::from_le_bytes([code[i], code[i+1]]); format!("jmp {r}") }
+            if i + 2 > code.len() {
+                "jmp <trunc>".into()
+            } else {
+                let r = i16::from_le_bytes([code[i], code[i + 1]]);
+                format!("jmp {r}")
+            }
         }
         OP_JMPIF => {
-            if i + 2 > code.len() { "jmpif <trunc>".into() }
-            else { let r = i16::from_le_bytes([code[i], code[i+1]]); format!("jmpif {r}") }
+            if i + 2 > code.len() {
+                "jmpif <trunc>".into()
+            } else {
+                let r = i16::from_le_bytes([code[i], code[i + 1]]);
+                format!("jmpif {r}")
+            }
         }
         OP_SYSCALL => {
-            if i >= code.len() { "syscall <trunc>".into() }
-            else { format!("syscall {}", code[i]) }
+            if i >= code.len() {
+                "syscall <trunc>".into()
+            } else {
+                format!("syscall {}", code[i])
+            }
         }
         OP_FCONST => {
-            if i + 8 > code.len() { "fconst <trunc>".into() }
-            else {
-                let lo = u32::from_le_bytes([code[i], code[i+1], code[i+2], code[i+3]]);
-                let hi = u32::from_le_bytes([code[i+4], code[i+5], code[i+6], code[i+7]]);
+            if i + 8 > code.len() {
+                "fconst <trunc>".into()
+            } else {
+                let lo = u32::from_le_bytes([code[i], code[i + 1], code[i + 2], code[i + 3]]);
+                let hi = u32::from_le_bytes([code[i + 4], code[i + 5], code[i + 6], code[i + 7]]);
                 let f = f64::from_bits(((hi as u64) << 32) | lo as u64);
                 format!("fconst {f}")
             }
         }
-        OP_FADD => "fadd".into(), OP_FSUB => "fsub".into(),
-        OP_FMUL => "fmul".into(), OP_FDIV => "fdiv".into(),
-        OP_ITOF => "itof".into(), OP_FTOI => "ftoi".into(),
+        OP_FADD => "fadd".into(),
+        OP_FSUB => "fsub".into(),
+        OP_FMUL => "fmul".into(),
+        OP_FDIV => "fdiv".into(),
+        OP_ITOF => "itof".into(),
+        OP_FTOI => "ftoi".into(),
         OP_HALT => "halt".into(),
         x => format!(".byte 0x{x:02x}"),
     }
@@ -1774,25 +1832,37 @@ pub fn load_recovery(capsule: &mut Capsule, path: &str) -> Result<(), String> {
         return Err("invalid recovery file".into());
     }
     let mut i = 4usize;
-    capsule.pc = u32::from_le_bytes([data[i], data[i+1], data[i+2], data[i+3]]);
+    capsule.pc = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
     i += 4;
-    let sl = u32::from_le_bytes([data[i], data[i+1], data[i+2], data[i+3]]) as usize;
+    let sl = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
     i += 4;
     capsule.stack.clear();
     for _ in 0..sl {
-        if i + 8 > data.len() { return Err("truncated recovery stack".into()); }
+        if i + 8 > data.len() {
+            return Err("truncated recovery stack".into());
+        }
         let v = i64::from_le_bytes([
-            data[i], data[i+1], data[i+2], data[i+3],
-            data[i+4], data[i+5], data[i+6], data[i+7],
+            data[i],
+            data[i + 1],
+            data[i + 2],
+            data[i + 3],
+            data[i + 4],
+            data[i + 5],
+            data[i + 6],
+            data[i + 7],
         ]);
         capsule.stack.push(v);
         i += 8;
     }
-    if i + 4 > data.len() { return Err("truncated recovery ram len".into()); }
-    let rl = u32::from_le_bytes([data[i], data[i+1], data[i+2], data[i+3]]) as usize;
+    if i + 4 > data.len() {
+        return Err("truncated recovery ram len".into());
+    }
+    let rl = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
     i += 4;
-    if i + rl > data.len() { return Err("truncated recovery ram".into()); }
-    capsule.ram = data[i..i+rl].to_vec();
+    if i + rl > data.len() {
+        return Err("truncated recovery ram".into());
+    }
+    capsule.ram = data[i..i + rl].to_vec();
     Ok(())
 }
 
@@ -1817,9 +1887,7 @@ mod tests {
     #[test]
     fn run_push_add_halt() {
         let mut c = Capsule {
-            code: vec![
-                OP_PUSH, 10, 0, 0, 0, OP_PUSH, 32, 0, 0, 0, OP_ADD, OP_HALT,
-            ],
+            code: vec![OP_PUSH, 10, 0, 0, 0, OP_PUSH, 32, 0, 0, 0, OP_ADD, OP_HALT],
             ram: vec![0u8; 16],
             ..Default::default()
         };
@@ -1832,12 +1900,7 @@ mod tests {
     #[test]
     fn syscall_log() {
         let mut c = Capsule {
-            code: vec![
-                OP_PUSH, 7, 0, 0, 0,
-                OP_SYSCALL,
-                SYS_HOST_LOG,
-                OP_HALT,
-            ],
+            code: vec![OP_PUSH, 7, 0, 0, 0, OP_SYSCALL, SYS_HOST_LOG, OP_HALT],
             ..Default::default()
         };
         let mut h = LogHost { logged: Vec::new() };
@@ -1973,8 +2036,7 @@ mod tests {
     fn run_eq() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 5, 0, 0, 0, OP_PUSH, 5, 0, 0, 0, OP_EQ,
-                OP_PUSH, 5, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_EQ,
+                OP_PUSH, 5, 0, 0, 0, OP_PUSH, 5, 0, 0, 0, OP_EQ, OP_PUSH, 5, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_EQ,
                 OP_HALT,
             ],
             ..Default::default()
@@ -1988,8 +2050,7 @@ mod tests {
     fn run_lt() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 3, 0, 0, 0, OP_PUSH, 5, 0, 0, 0, OP_LT,
-                OP_PUSH, 5, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_LT,
+                OP_PUSH, 3, 0, 0, 0, OP_PUSH, 5, 0, 0, 0, OP_LT, OP_PUSH, 5, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_LT,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2003,8 +2064,7 @@ mod tests {
     fn run_gt() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 5, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_GT,
-                OP_PUSH, 3, 0, 0, 0, OP_PUSH, 5, 0, 0, 0, OP_GT,
+                OP_PUSH, 5, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_GT, OP_PUSH, 3, 0, 0, 0, OP_PUSH, 5, 0, 0, 0, OP_GT,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2029,10 +2089,7 @@ mod tests {
     fn run_rot() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 1, 0, 0, 0,
-                OP_PUSH, 2, 0, 0, 0,
-                OP_PUSH, 3, 0, 0, 0,
-                OP_ROT, OP_HALT,
+                OP_PUSH, 1, 0, 0, 0, OP_PUSH, 2, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_ROT, OP_HALT,
             ],
             ..Default::default()
         };
@@ -2087,9 +2144,18 @@ mod tests {
     fn syscall_stack_depth() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 10, 0, 0, 0,
-                OP_PUSH, 20, 0, 0, 0,
-                OP_SYSCALL, SYS_STACK_DEPTH,
+                OP_PUSH,
+                10,
+                0,
+                0,
+                0,
+                OP_PUSH,
+                20,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_STACK_DEPTH,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2117,9 +2183,19 @@ mod tests {
         let msg = b"hello";
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 0, 0, 0, 0,   // addr = 0
-                OP_PUSH, 5, 0, 0, 0,   // len = 5
-                OP_SYSCALL, SYS_PRINT_STR, OP_HALT,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // addr = 0
+                OP_PUSH,
+                5,
+                0,
+                0,
+                0, // len = 5
+                OP_SYSCALL,
+                SYS_PRINT_STR,
+                OP_HALT,
             ],
             ..Default::default()
         };
@@ -2146,8 +2222,13 @@ mod tests {
     fn syscall_read_line_from_buffer() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 0, 1, 0, 0,   // addr = 256
-                OP_SYSCALL, SYS_READ_LINE,
+                OP_PUSH,
+                0,
+                1,
+                0,
+                0, // addr = 256
+                OP_SYSCALL,
+                SYS_READ_LINE,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2164,9 +2245,8 @@ mod tests {
     fn syscall_prompt_from_buffer() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 0, 2, 0, 0,   // addr = 512
-                OP_SYSCALL, SYS_PROMPT,
-                OP_HALT,
+                OP_PUSH, 0, 2, 0, 0, // addr = 512
+                OP_SYSCALL, SYS_PROMPT, OP_HALT,
             ],
             ..Default::default()
         };
@@ -2326,12 +2406,12 @@ mod tests {
 
     #[test]
     fn syscall_code_len() {
-        let code = vec![
-            OP_SYSCALL, SYS_CODE_LEN,
-            OP_HALT,
-        ];
+        let code = vec![OP_SYSCALL, SYS_CODE_LEN, OP_HALT];
         let code_len = code.len() as i64;
-        let mut c = Capsule { code, ..Default::default() };
+        let mut c = Capsule {
+            code,
+            ..Default::default()
+        };
         let mut h = InteractiveHost::new();
         let st = run(&mut c, &mut h, Some(50)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -2342,8 +2422,13 @@ mod tests {
     fn syscall_code_read() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 0, 0, 0, 0,       // push offset 0
-                OP_SYSCALL, SYS_CODE_READ,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // push offset 0
+                OP_SYSCALL,
+                SYS_CODE_READ,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2358,8 +2443,13 @@ mod tests {
     fn syscall_code_read_out_of_bounds() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 0xFF, 0xFF, 0, 0, // push 65535
-                OP_SYSCALL, SYS_CODE_READ,
+                OP_PUSH,
+                0xFF,
+                0xFF,
+                0,
+                0, // push 65535
+                OP_SYSCALL,
+                SYS_CODE_READ,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2378,11 +2468,24 @@ mod tests {
         // After the write, execution continues and pushes 42.
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 42, 0, 0, 0,      // value to write (42)
-                OP_PUSH, 13, 0, 0, 0,      // offset to write (byte 13 = the first imm byte of the next push)
-                OP_SYSCALL, SYS_CODE_WRITE, // writes 42 to code[13]
-                OP_PUSH, 0, 0, 0, 0,       // offset 12: push 0 — but byte 13 gets overwritten to 42
-                OP_HALT,                    // offset 17
+                OP_PUSH,
+                42,
+                0,
+                0,
+                0, // value to write (42)
+                OP_PUSH,
+                13,
+                0,
+                0,
+                0, // offset to write (byte 13 = the first imm byte of the next push)
+                OP_SYSCALL,
+                SYS_CODE_WRITE, // writes 42 to code[13]
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,       // offset 12: push 0 — but byte 13 gets overwritten to 42
+                OP_HALT, // offset 17
             ],
             ..Default::default()
         };
@@ -2398,9 +2501,18 @@ mod tests {
         let mut c = Capsule {
             capabilities: CAPABILITIES_ALL & !CAPABILITY_SELF_MODIFY,
             code: vec![
-                OP_PUSH, 0, 0, 0, 0,
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_CODE_WRITE,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_CODE_WRITE,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2427,9 +2539,9 @@ mod tests {
     fn syscall_pc() {
         let mut c = Capsule {
             code: vec![
-                OP_NOP,                    // offset 0, pc becomes 1
-                OP_SYSCALL, SYS_PC,        // offset 1, after reading id pc=3
-                OP_HALT,                   // offset 3
+                OP_NOP, // offset 0, pc becomes 1
+                OP_SYSCALL, SYS_PC,  // offset 1, after reading id pc=3
+                OP_HALT, // offset 3
             ],
             ..Default::default()
         };
@@ -2449,13 +2561,27 @@ mod tests {
         let mut c = Capsule {
             code: vec![
                 // push code_len (6)
-                OP_PUSH, code_len as u8, 0, 0, 0,
+                OP_PUSH,
+                code_len as u8,
+                0,
+                0,
+                0,
                 // push ram_addr (0)
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_SPAWN_INIT,    // → child_index on stack
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_SPAWN_INIT, // → child_index on stack
                 // push fuel (100) — SPAWN_RUN pops fuel first, then child_index
-                OP_PUSH, 100, 0, 0, 0,
-                OP_SYSCALL, SYS_SPAWN_RUN,     // → child's TOS (42)
+                OP_PUSH,
+                100,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_SPAWN_RUN, // → child's TOS (42)
                 OP_HALT,
             ],
             ..Default::default()
@@ -2472,20 +2598,43 @@ mod tests {
         let mut c = Capsule {
             code: vec![
                 // push code_len (1), push ram_addr (0) → spawn
-                OP_PUSH, 1, 0, 0, 0,
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_SPAWN_INIT,     // child_index=0
+                OP_PUSH,
+                1,
+                0,
+                0,
+                0,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_SPAWN_INIT, // child_index=0
                 // dup child_index for later reads
                 OP_DUP,
                 OP_DUP,
                 // SYS_SPAWN_WRITE: pop val, pop offset, pop child_index
                 // push child_index (already on stack from dup)
-                OP_PUSH, 0, 0, 0, 0,       // offset = 0
-                OP_PUSH, 99, 0, 0, 0,      // value = 99
-                OP_SYSCALL, SYS_SPAWN_WRITE,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // offset = 0
+                OP_PUSH,
+                99,
+                0,
+                0,
+                0, // value = 99
+                OP_SYSCALL,
+                SYS_SPAWN_WRITE,
                 // SYS_SPAWN_READ: pop offset, pop child_index
-                OP_PUSH, 0, 0, 0, 0,       // offset = 0
-                OP_SYSCALL, SYS_SPAWN_READ,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0, // offset = 0
+                OP_SYSCALL,
+                SYS_SPAWN_READ,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2501,11 +2650,22 @@ mod tests {
     fn spawn_kill() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 1, 0, 0, 0,
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_SPAWN_INIT,
-                OP_SYSCALL, SYS_SPAWN_KILL,     // kill child 0
-                OP_SYSCALL, SYS_SPAWN_COUNT,
+                OP_PUSH,
+                1,
+                0,
+                0,
+                0,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_SPAWN_INIT,
+                OP_SYSCALL,
+                SYS_SPAWN_KILL, // kill child 0
+                OP_SYSCALL,
+                SYS_SPAWN_COUNT,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2523,16 +2683,35 @@ mod tests {
         let mut c = Capsule {
             code: vec![
                 // Spawn child 1
-                OP_PUSH, 1, 0, 0, 0,
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_SPAWN_INIT,
+                OP_PUSH,
+                1,
+                0,
+                0,
+                0,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_SPAWN_INIT,
                 OP_POP,
                 // Spawn child 2
-                OP_PUSH, 1, 0, 0, 0,
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_SPAWN_INIT,
+                OP_PUSH,
+                1,
+                0,
+                0,
+                0,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_SPAWN_INIT,
                 OP_POP,
-                OP_SYSCALL, SYS_SPAWN_COUNT,
+                OP_SYSCALL,
+                SYS_SPAWN_COUNT,
                 OP_HALT,
             ],
             ..Default::default()
@@ -2550,10 +2729,7 @@ mod tests {
     fn syscall_random_produces_different_values() {
         let mut c = Capsule {
             code: vec![
-                OP_SYSCALL, SYS_RANDOM,
-                OP_SYSCALL, SYS_RANDOM,
-                OP_SYSCALL, SYS_RANDOM,
-                OP_HALT,
+                OP_SYSCALL, SYS_RANDOM, OP_SYSCALL, SYS_RANDOM, OP_SYSCALL, SYS_RANDOM, OP_HALT,
             ],
             ..Default::default()
         };
@@ -2562,21 +2738,40 @@ mod tests {
         assert_eq!(st, RunStatus::Halted);
         assert_eq!(c.stack.len(), 3);
         // At least two of the three values should differ
-        assert!(c.stack[0] != c.stack[1] || c.stack[1] != c.stack[2],
-            "RNG produced identical values: {:?}", c.stack);
+        assert!(
+            c.stack[0] != c.stack[1] || c.stack[1] != c.stack[2],
+            "RNG produced identical values: {:?}",
+            c.stack
+        );
     }
 
     #[test]
     fn syscall_copy_code() {
         let code = vec![
-            OP_PUSH, 5, 0, 0, 0,       // length = 5
-            OP_PUSH, 0, 0, 0, 0,       // src_offset = 0
-            OP_PUSH, 0, 1, 0, 0,       // dest_ram = 256
-            OP_SYSCALL, SYS_COPY_CODE,
+            OP_PUSH,
+            5,
+            0,
+            0,
+            0, // length = 5
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // src_offset = 0
+            OP_PUSH,
+            0,
+            1,
+            0,
+            0, // dest_ram = 256
+            OP_SYSCALL,
+            SYS_COPY_CODE,
             OP_HALT,
         ];
         let expected_first5 = code[0..5].to_vec();
-        let mut c = Capsule { code, ..Default::default() };
+        let mut c = Capsule {
+            code,
+            ..Default::default()
+        };
         let mut h = InteractiveHost::new();
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -2588,13 +2783,9 @@ mod tests {
     fn syscall_hash_consistent() {
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 5, 0, 0, 0,       // length = 5
-                OP_PUSH, 0, 0, 0, 0,       // addr = 0
-                OP_SYSCALL, SYS_HASH,
-                OP_PUSH, 5, 0, 0, 0,
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_HASH,
-                OP_HALT,
+                OP_PUSH, 5, 0, 0, 0, // length = 5
+                OP_PUSH, 0, 0, 0, 0, // addr = 0
+                OP_SYSCALL, SYS_HASH, OP_PUSH, 5, 0, 0, 0, OP_PUSH, 0, 0, 0, 0, OP_SYSCALL, SYS_HASH, OP_HALT,
             ],
             ..Default::default()
         };
@@ -2625,12 +2816,25 @@ mod tests {
         // We overwrite code[14] (the first imm byte of the second push) from 0 to 42.
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, 42, 0, 0, 0,      // 0-4: value=42
-                OP_PUSH, 14, 0, 0, 0,      // 5-9: offset=14 (first imm byte of target push)
-                OP_SYSCALL, SYS_CODE_WRITE, // 10-11: write code[14]=42
-                OP_POP,                     // 12: discard success flag
-                OP_PUSH, 0, 0, 0, 0,       // 13-17: initially pushes 0 (byte 14 will be 42 after write)
-                OP_HALT,                    // 18
+                OP_PUSH,
+                42,
+                0,
+                0,
+                0, // 0-4: value=42
+                OP_PUSH,
+                14,
+                0,
+                0,
+                0, // 5-9: offset=14 (first imm byte of target push)
+                OP_SYSCALL,
+                SYS_CODE_WRITE, // 10-11: write code[14]=42
+                OP_POP,         // 12: discard success flag
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,       // 13-17: initially pushes 0 (byte 14 will be 42 after write)
+                OP_HALT, // 18
             ],
             ..Default::default()
         };
@@ -2643,20 +2847,29 @@ mod tests {
     #[test]
     fn spawn_run_child_computes() {
         // Parent creates child that computes 3+4=7, gets result back
-        let child_code: Vec<u8> = vec![
-            OP_PUSH, 3, 0, 0, 0,
-            OP_PUSH, 4, 0, 0, 0,
-            OP_ADD,
-            OP_HALT,
-        ];
+        let child_code: Vec<u8> = vec![OP_PUSH, 3, 0, 0, 0, OP_PUSH, 4, 0, 0, 0, OP_ADD, OP_HALT];
         let cl = child_code.len();
         let mut c = Capsule {
             code: vec![
-                OP_PUSH, cl as u8, 0, 0, 0,
-                OP_PUSH, 0, 0, 0, 0,
-                OP_SYSCALL, SYS_SPAWN_INIT,
-                OP_PUSH, 200, 0, 0, 0,     // fuel=200
-                OP_SYSCALL, SYS_SPAWN_RUN,
+                OP_PUSH,
+                cl as u8,
+                0,
+                0,
+                0,
+                OP_PUSH,
+                0,
+                0,
+                0,
+                0,
+                OP_SYSCALL,
+                SYS_SPAWN_INIT,
+                OP_PUSH,
+                200,
+                0,
+                0,
+                0, // fuel=200
+                OP_SYSCALL,
+                SYS_SPAWN_RUN,
                 OP_HALT,
             ],
             ..Default::default()

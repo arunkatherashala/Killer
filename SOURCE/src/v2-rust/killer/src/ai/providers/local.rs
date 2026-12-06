@@ -5,11 +5,11 @@
 // No external API calls, full privacy preservation
 
 use super::Provider;
+use crate::ai::ClassifyResult;
 use crate::value::Value;
 use std::collections::HashMap;
-use crate::ai::ClassifyResult;
-use std::net::TcpStream;
 use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::time::Duration;
 
 /// Local ONNX Provider
@@ -21,9 +21,7 @@ pub struct LocalProvider {
 impl LocalProvider {
     /// Create new local provider
     pub fn new() -> Self {
-        LocalProvider {
-            cache: HashMap::new(),
-        }
+        LocalProvider { cache: HashMap::new() }
     }
 
     /// ONNX loading is not implemented (no ONNX runtime is linked).
@@ -54,10 +52,7 @@ impl LocalProvider {
         let addr = format!("{}:{}", host, port);
         let timeout = Duration::from_secs(2);
 
-        let mut stream = TcpStream::connect_timeout(
-            &addr.parse().ok()?,
-            timeout,
-        ).ok()?;
+        let mut stream = TcpStream::connect_timeout(&addr.parse().ok()?, timeout).ok()?;
 
         stream.set_read_timeout(Some(Duration::from_secs(60))).ok();
         stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
@@ -69,9 +64,7 @@ impl LocalProvider {
             .replace('\r', "\\r")
             .replace('\t', "\\t");
 
-        let escaped_model = model_name
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"");
+        let escaped_model = model_name.replace('\\', "\\\\").replace('"', "\\\"");
 
         let body = format!(
             r#"{{"model":"{}","prompt":"{}","stream":false}}"#,
@@ -104,7 +97,11 @@ impl LocalProvider {
         let key = "\"response\"";
         let idx = body_str.find(key)?;
         let after_key = &body_str[idx + key.len()..];
-        let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let after_colon = after_key
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start()
+            .strip_prefix('"')?;
 
         let mut result = String::new();
         let mut chars = after_colon.chars();
@@ -118,14 +115,21 @@ impl LocalProvider {
                     Some('n') => result.push('\n'),
                     Some('r') => result.push('\r'),
                     Some('t') => result.push('\t'),
-                    Some(c) => { result.push('\\'); result.push(c); }
+                    Some(c) => {
+                        result.push('\\');
+                        result.push(c);
+                    }
                     None => return None,
                 },
                 Some(c) => result.push(c),
             }
         }
 
-        if result.is_empty() { None } else { Some(result) }
+        if result.is_empty() {
+            None
+        } else {
+            Some(result)
+        }
     }
 
     /// ONNX inference is not implemented.
@@ -142,9 +146,7 @@ impl Default for LocalProvider {
 }
 
 impl Provider for LocalProvider {
-    fn generate(&self, prompt: &str, model: &str, _temperature: f64, _max_tokens: usize) 
-        -> Result<String, String> {
-        
+    fn generate(&self, prompt: &str, model: &str, _temperature: f64, _max_tokens: usize) -> Result<String, String> {
         if prompt.is_empty() {
             return Err("Prompt cannot be empty".to_string());
         }
@@ -153,7 +155,10 @@ impl Provider for LocalProvider {
             return Ok(response);
         }
 
-        Err("local provider: Ollama is not reachable at 127.0.0.1:11434 (no other local backend is implemented)".to_string())
+        Err(
+            "local provider: Ollama is not reachable at 127.0.0.1:11434 (no other local backend is implemented)"
+                .to_string(),
+        )
     }
 
     fn embed(&self, text: &str, _model: &str) -> Result<Vec<f32>, String> {
@@ -163,8 +168,7 @@ impl Provider for LocalProvider {
         Err("local provider: embeddings are not implemented".to_string())
     }
 
-    fn classify(&self, text: &str, categories: Vec<String>, _model: &str)
-        -> Result<ClassifyResult, String> {
+    fn classify(&self, text: &str, categories: Vec<String>, _model: &str) -> Result<ClassifyResult, String> {
         if text.is_empty() {
             return Err("Text cannot be empty".to_string());
         }
@@ -174,17 +178,19 @@ impl Provider for LocalProvider {
         Err("local provider: classification is not implemented".to_string())
     }
 
-    fn extract(&self, text: &str, _schema: HashMap<String, String>, _model: &str)
-        -> Result<HashMap<String, Value>, String> {
+    fn extract(
+        &self,
+        text: &str,
+        _schema: HashMap<String, String>,
+        _model: &str,
+    ) -> Result<HashMap<String, Value>, String> {
         if text.is_empty() {
             return Err("Text cannot be empty".to_string());
         }
         Err("local provider: extraction is not implemented".to_string())
     }
 
-    fn local_infer(&self, model_path: &str, input: HashMap<String, Value>)
-        -> Result<HashMap<String, Value>, String> {
-        
+    fn local_infer(&self, model_path: &str, input: HashMap<String, Value>) -> Result<HashMap<String, Value>, String> {
         // Load model
         self.load_model(model_path)?;
 

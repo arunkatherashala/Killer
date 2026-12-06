@@ -17,8 +17,8 @@ use std::time::SystemTime;
 /// Encryption algorithm. Only `ChaCha20Poly1305` is implemented; the AES variants return an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncryptionAlgorithm {
-    AES256GCM,  // not implemented
-    AES256CBC,  // not implemented
+    AES256GCM, // not implemented
+    AES256CBC, // not implemented
     ChaCha20Poly1305,
 }
 
@@ -56,9 +56,9 @@ impl std::fmt::Display for HashingAlgorithm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyDerivationFunction {
     PBKDF2,
-    Argon2id,    // not implemented
-    HKDF,        // not implemented
-    Scrypt,      // not implemented
+    Argon2id, // not implemented
+    HKDF,     // not implemented
+    Scrypt,   // not implemented
 }
 
 impl std::fmt::Display for KeyDerivationFunction {
@@ -76,11 +76,11 @@ impl std::fmt::Display for KeyDerivationFunction {
 #[derive(Debug, Clone)]
 pub struct EncryptedData {
     pub ciphertext: Vec<u8>,
-    pub nonce: Vec<u8>,        // 12 random bytes, new for every message
-    pub tag: Vec<u8>,          // 16-byte Poly1305 authentication tag
-    pub salt: Vec<u8>,         // for key derivation (empty when the caller supplies a raw key)
+    pub nonce: Vec<u8>, // 12 random bytes, new for every message
+    pub tag: Vec<u8>,   // 16-byte Poly1305 authentication tag
+    pub salt: Vec<u8>,  // for key derivation (empty when the caller supplies a raw key)
     pub algorithm: EncryptionAlgorithm,
-    pub iteration_count: u32,  // for KDF
+    pub iteration_count: u32, // for KDF
     /// Container version. 1 = legacy (no associated data); 2 = the header (version, algorithm, key version,
     /// KDF iterations, salt) is authenticated as associated data. New data is always written as version 2.
     pub version: u8,
@@ -151,7 +151,7 @@ pub struct PasswordHash {
     pub salt: Vec<u8>,
     pub algorithm: KeyDerivationFunction,
     pub iterations: u32,
-    pub memory: u32,  // for Argon2 (unused)
+    pub memory: u32, // for Argon2 (unused)
     /// 1 = legacy (100,000 rounds; text form `$pbkdf2$<iterations>$<salt>$<hash>`),
     /// 2 = current (`$pbkdf2-sha256$v=2$i=<iterations>$<salt>$<hash>`, at least 600,000 rounds).
     pub version: u8,
@@ -179,14 +179,23 @@ impl PasswordHash {
                 hex_encode(&self.salt),
                 hex_encode(&self.hash)
             ),
-            v => format!("$pbkdf2-sha256$v={}$i={}${}${}", v, self.iterations, hex_encode(&self.salt), hex_encode(&self.hash)),
+            v => format!(
+                "$pbkdf2-sha256$v={}$i={}${}${}",
+                v,
+                self.iterations,
+                hex_encode(&self.salt),
+                hex_encode(&self.hash)
+            ),
         }
     }
 
     /// Parse either text form. Does not check the iteration bounds (`verify_password` does).
     pub fn parse(text: &str) -> Result<PasswordHash, String> {
         let parts: Vec<&str> = text.split('$').collect();
-        let num = |s: &str| s.parse::<u32>().map_err(|_| format!("bad number in password hash: {}", s));
+        let num = |s: &str| {
+            s.parse::<u32>()
+                .map_err(|_| format!("bad number in password hash: {}", s))
+        };
         let (version, iterations, salt, hash) = match parts.as_slice() {
             ["", "pbkdf2", i, salt, hash] => (1u8, num(i)?, *salt, *hash),
             ["", "pbkdf2-sha256", v, i, salt, hash] => {
@@ -275,10 +284,18 @@ impl EncryptionEngine {
     /// Verify the tag, then decrypt. Any change to the ciphertext, nonce, tag or key is an error.
     pub fn decrypt(&self, encrypted: &EncryptedData, key: &[u8]) -> Result<Vec<u8>, String> {
         if self.algorithm != EncryptionAlgorithm::ChaCha20Poly1305 || encrypted.algorithm != self.algorithm {
-            return Err(not_implemented_cipher(if encrypted.algorithm != self.algorithm { encrypted.algorithm } else { self.algorithm }));
+            return Err(not_implemented_cipher(if encrypted.algorithm != self.algorithm {
+                encrypted.algorithm
+            } else {
+                self.algorithm
+            }));
         }
         let mut key: [u8; 32] = key.try_into().map_err(|_| "Key must be exactly 32 bytes".to_string())?;
-        let nonce: [u8; 12] = encrypted.nonce.as_slice().try_into().map_err(|_| "Nonce must be 12 bytes".to_string())?;
+        let nonce: [u8; 12] = encrypted
+            .nonce
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Nonce must be 12 bytes".to_string())?;
         if encrypted.tag.len() != 16 {
             return Err("Tag must be 16 bytes".to_string());
         }
@@ -342,7 +359,14 @@ impl PasswordHasher {
                 let mut salt = vec![0u8; 16];
                 crate::os_random::fill(&mut salt)?;
                 let hash = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PBKDF2_ITERATIONS, 32);
-                Ok(PasswordHash { hash, salt, algorithm: KeyDerivationFunction::PBKDF2, iterations: PBKDF2_ITERATIONS, memory: 0, version: 2 })
+                Ok(PasswordHash {
+                    hash,
+                    salt,
+                    algorithm: KeyDerivationFunction::PBKDF2,
+                    iterations: PBKDF2_ITERATIONS,
+                    memory: 0,
+                    version: 2,
+                })
             }
             other => Err(format!("{} is not implemented; use PBKDF2", other)),
         }
@@ -356,7 +380,11 @@ impl PasswordHasher {
         if hash.version > 2 {
             return Err(format!("unsupported password hash version {}", hash.version));
         }
-        let floor = if hash.version >= 2 { PBKDF2_ITERATIONS } else { PBKDF2_MIN_LEGACY_ITERATIONS };
+        let floor = if hash.version >= 2 {
+            PBKDF2_ITERATIONS
+        } else {
+            PBKDF2_MIN_LEGACY_ITERATIONS
+        };
         if hash.iterations > PBKDF2_MAX_ITERATIONS || hash.iterations < floor {
             return Err(format!(
                 "password hash iteration count {} is outside the accepted range {}..={}",
@@ -375,7 +403,11 @@ impl PasswordHasher {
 
     /// Verify, and when the password is right but the hash is older than the current format, also return a fresh
     /// current-version hash for the caller to store in its place (`None` when nothing needs to change).
-    pub fn verify_and_upgrade(&self, password: &str, hash: &PasswordHash) -> Result<(bool, Option<PasswordHash>), String> {
+    pub fn verify_and_upgrade(
+        &self,
+        password: &str,
+        hash: &PasswordHash,
+    ) -> Result<(bool, Option<PasswordHash>), String> {
         let ok = self.verify_password(password, hash)?;
         if ok && hash.needs_rehash() {
             return Ok((true, Some(self.hash_password(password)?)));
@@ -481,7 +513,9 @@ impl KeyManager {
 
         {
             let mut keys = self.keys.lock().map_err(|_| "Failed to acquire lock".to_string())?;
-            keys.get_mut(key_id).ok_or_else(|| format!("Key not found: {}", key_id))?.push(new_key);
+            keys.get_mut(key_id)
+                .ok_or_else(|| format!("Key not found: {}", key_id))?
+                .push(new_key);
         }
 
         if let Ok(mut metadata) = self.key_metadata.lock() {
@@ -507,7 +541,10 @@ impl KeyManager {
             .map(|m| (m.status, m.algorithm));
         let (status, algorithm) = status.ok_or_else(|| format!("Key not found: {}", key_id))?;
         if status == KeyStatus::Compromised {
-            return Err(format!("Key {} is marked compromised and is not used for new data", key_id));
+            return Err(format!(
+                "Key {} is marked compromised and is not used for new data",
+                key_id
+            ));
         }
         let version = self.current_key_version(key_id)?;
         let mut key = self.get_key_version(key_id, version)?;
@@ -553,10 +590,7 @@ fn generate_random_bytes(len: usize) -> Result<Vec<u8>, String> {
 }
 
 fn hex_encode(data: &[u8]) -> String {
-    data.iter()
-        .map(|b| format!("{:02x}", b))
-        .collect::<Vec<_>>()
-        .join("")
+    data.iter().map(|b| format!("{:02x}", b)).collect::<Vec<_>>().join("")
 }
 
 /// SHA-256 (FIPS 180-4), via the RustCrypto `sha2` crate.
@@ -628,10 +662,16 @@ mod tests {
 
     #[test]
     fn unimplemented_algorithms_fail_loudly() {
-        assert!(EncryptionEngine::new(EncryptionAlgorithm::AES256GCM).encrypt(b"x", &[0u8; 32]).is_err());
-        assert!(EncryptionEngine::new(EncryptionAlgorithm::AES256CBC).encrypt(b"x", &[0u8; 32]).is_err());
+        assert!(EncryptionEngine::new(EncryptionAlgorithm::AES256GCM)
+            .encrypt(b"x", &[0u8; 32])
+            .is_err());
+        assert!(EncryptionEngine::new(EncryptionAlgorithm::AES256CBC)
+            .encrypt(b"x", &[0u8; 32])
+            .is_err());
         assert!(HashingEngine::new(HashingAlgorithm::SHA3_256).hash(b"x").is_err());
-        assert!(PasswordHasher::new(KeyDerivationFunction::Argon2id).hash_password("x").is_err());
+        assert!(PasswordHasher::new(KeyDerivationFunction::Argon2id)
+            .hash_password("x")
+            .is_err());
     }
 
     #[test]
@@ -726,7 +766,10 @@ mod tests {
         assert!(hasher.verify_password("hunter2", &up).unwrap());
         // the current text form round-trips and a current hash is not rewritten again
         let again = PasswordHash::parse(&up.to_string()).unwrap();
-        assert_eq!((again.version, again.iterations, &again.salt, &again.hash), (2, PBKDF2_ITERATIONS, &up.salt, &up.hash));
+        assert_eq!(
+            (again.version, again.iterations, &again.salt, &again.hash),
+            (2, PBKDF2_ITERATIONS, &up.salt, &up.hash)
+        );
         let (ok, none) = hasher.verify_and_upgrade("hunter2", &again).unwrap();
         assert!(ok && none.is_none());
     }
@@ -739,7 +782,12 @@ mod tests {
         let h = hasher.hash_password("timing").unwrap();
         let took = t.elapsed();
         // run with --nocapture to see it; the profile (debug or release) changes this a lot
-        println!("one PBKDF2-HMAC-SHA256 hash at {} rounds took {:?} ({} build)", h.iterations, took, if cfg!(debug_assertions) { "debug" } else { "release" });
+        println!(
+            "one PBKDF2-HMAC-SHA256 hash at {} rounds took {:?} ({} build)",
+            h.iterations,
+            took,
+            if cfg!(debug_assertions) { "debug" } else { "release" }
+        );
         assert!(h.iterations >= 600_000 && h.version == 2);
         assert!(h.to_string().starts_with("$pbkdf2-sha256$v=2$i=600000$"));
     }
@@ -751,9 +799,15 @@ mod tests {
         for bad in [u32::MAX, PBKDF2_MAX_ITERATIONS + 1, 0] {
             let mut h = PasswordHash::parse(LEGACY_HASH).unwrap();
             h.iterations = bad;
-            assert!(hasher.verify_password("hunter2", &h).is_err(), "{} rounds must be refused", bad);
+            assert!(
+                hasher.verify_password("hunter2", &h).is_err(),
+                "{} rounds must be refused",
+                bad
+            );
             let text = format!("$pbkdf2${}$000102030405060708090a0b0c0d0e0f$844d6e092def956a3d2773e41d721bf2d95a1d8f524d970ca76cd20528a03679", bad);
-            assert!(hasher.verify_password("hunter2", &PasswordHash::parse(&text).unwrap()).is_err());
+            assert!(hasher
+                .verify_password("hunter2", &PasswordHash::parse(&text).unwrap())
+                .is_err());
         }
         // a version 2 hash may not claim fewer rounds than the current count (downgrade), a legacy one not below the floor
         let mut h = PasswordHash::parse(LEGACY_HASH).unwrap();
@@ -772,7 +826,11 @@ mod tests {
         assert!(PasswordHash::parse("$pbkdf2-sha256$v=3$i=600000$00$00").is_err());
         assert!(PasswordHash::parse("garbage").is_err());
         assert!(PasswordHash::parse("$pbkdf2$12$zz$00").is_err());
-        assert!(t.elapsed().as_secs() < 5, "rejection must not run the key derivation (took {:?})", t.elapsed());
+        assert!(
+            t.elapsed().as_secs() < 5,
+            "rejection must not run the key derivation (took {:?})",
+            t.elapsed()
+        );
     }
 
     #[test]
@@ -816,13 +874,17 @@ mod tests {
             version: 1,
             key_version: 0,
         };
-        assert_eq!(EncryptionEngine::default().decrypt(&old, &key).unwrap(), b"old data".to_vec());
+        assert_eq!(
+            EncryptionEngine::default().decrypt(&old, &key).unwrap(),
+            b"old data".to_vec()
+        );
     }
 
     #[test]
     fn rotate_key_keeps_old_versions_so_old_data_still_decrypts() {
         let m = KeyManager::new();
-        m.generate_key("k".to_string(), EncryptionAlgorithm::ChaCha20Poly1305).unwrap();
+        m.generate_key("k".to_string(), EncryptionAlgorithm::ChaCha20Poly1305)
+            .unwrap();
         let old = m.encrypt("k", b"before rotation").unwrap();
         assert_eq!(old.key_version, 1);
         let k1 = m.get_key("k").unwrap();
@@ -838,7 +900,11 @@ mod tests {
         let mut lie = old.clone();
         lie.key_version = 2;
         assert!(m.decrypt("k", &lie).is_err());
-        assert!(m.decrypt("k", &EncryptionEngine::default().encrypt(b"x", &k1).unwrap()).is_err(), "raw-key data is not managed data");
+        assert!(
+            m.decrypt("k", &EncryptionEngine::default().encrypt(b"x", &k1).unwrap())
+                .is_err(),
+            "raw-key data is not managed data"
+        );
         assert!(m.get_key_version("k", 0).is_err() && m.get_key_version("k", 3).is_err());
         assert!(m.rotate_key("missing").is_err());
         // a compromised key still opens old data (so it can be migrated) but is never used for new data

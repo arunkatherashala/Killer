@@ -7,7 +7,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("killer_rw_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_rw_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -19,10 +23,14 @@ fn run_file(path: &std::path::Path, cwd: &std::path::Path) -> String {
         .current_dir(cwd)
         .output()
         .unwrap();
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-        .replace("\r\n", "\n")
-        .trim()
-        .to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 fn run(src: &str) -> String {
@@ -36,7 +44,9 @@ fn run(src: &str) -> String {
 
 /// Run parity/realworld/<name>.killer in a scratch directory and compare with <name>.expected.
 fn program(name: &str) {
-    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("parity").join("realworld");
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("parity")
+        .join("realworld");
     let dir = scratch_dir();
     let actual = run_file(&base.join(format!("{name}.killer")), &dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -187,7 +197,10 @@ fn numeric_programs() {
 fn assigning_through_a_field_and_an_index() {
     // `this.cells[i] = x` was rejected as an invalid assignment target
     let src = "class B {\n  fn init() {\n    this.cells = [0, 0, 0]\n    this.pos = {\"x\": 1}\n  }\n  fn set(i, v) {\n    this.cells[i] = v\n    this.pos.x = v\n  }\n}\nb = new B()\nb.set(1, 7)\nprintln(b.cells)\nprintln(b.pos)\nb.cells[2] = 9\nb.pos.y = 5\nprintln(b.cells)\nprintln(b.pos)\nm = {\"rows\": [[1, 2], [3, 4]]}\nm.rows[1][0] = 30\nprintln(m)\n";
-    assert_eq!(run(src), "[0, 7, 0]\n{x: 7}\n[0, 7, 9]\n{x: 7, y: 5}\n{rows: [[1, 2], [30, 4]]}");
+    assert_eq!(
+        run(src),
+        "[0, 7, 0]\n{x: 7}\n[0, 7, 9]\n{x: 7, y: 5}\n{rows: [[1, 2], [30, 4]]}"
+    );
 }
 
 #[test]
@@ -211,7 +224,8 @@ fn null_coalescing_only_evaluates_the_fallback_when_needed() {
 
 #[test]
 fn short_circuit_keeps_three_valued_logic() {
-    let src = "u = T_ZERO\nprintln(u && true)\nprintln(u || false)\nprintln(T_POS && T_NEG)\nprintln(T_NEG || T_ZERO)\n";
+    let src =
+        "u = T_ZERO\nprintln(u && true)\nprintln(u || false)\nprintln(T_POS && T_NEG)\nprintln(T_NEG || T_ZERO)\n";
     assert_eq!(run(src), "T_ZERO\nT_ZERO\nT_NEG\nT_ZERO");
 }
 
@@ -265,7 +279,10 @@ fn builtin_fallback_works_for_arrays_and_dicts() {
 #[test]
 fn sorting_and_extremes_over_numbers_arrays_and_rows() {
     let src = "n = [10, 9, 2, 33]\nprintln(n.sort())\nprintln(n)\nprintln(max(n))\nprintln(min(n))\nprintln(max(\"b\", \"a\"))\nprintln(sorted([[2, \"b\"], [1, \"z\"], [1, \"a\"]]))\nprintln(sorted([\"b\", \"a\"], true))\n";
-    assert_eq!(run(src), "[2, 9, 10, 33]\n[2, 9, 10, 33]\n33\n2\nb\n[[1, a], [1, z], [2, b]]\n[b, a]");
+    assert_eq!(
+        run(src),
+        "[2, 9, 10, 33]\n[2, 9, 10, 33]\n33\n2\nb\n[[1, a], [1, z], [2, b]]\n[b, a]"
+    );
 }
 
 #[test]
@@ -298,7 +315,10 @@ fn spawned_tasks_get_their_own_copy_of_arguments() {
 #[test]
 fn dictionary_literals_can_span_lines() {
     let src = "b = {\n  \"x\": 1,\n  \"y\": {\"k\": [1, 2]}\n}\nprintln(b)\nfn make() {\n  return {\n    \"a\": 1,\n    // a comment inside\n    \"b\": 2\n  }\n}\nprintln(make())\nprintln(max(1, 5,\n  3))\nrows = []\npush(rows, {\n  \"n\": 1\n})\nprintln(rows)\nif true {\n  println(\"block still works\")\n}\n";
-    assert_eq!(run(src), "{x: 1, y: {k: [1, 2]}}\n{a: 1, b: 2}\n5\n[{n: 1}]\nblock still works");
+    assert_eq!(
+        run(src),
+        "{x: 1, y: {k: [1, 2]}}\n{a: 1, b: 2}\n5\n[{n: 1}]\nblock still works"
+    );
 }
 
 #[test]
@@ -316,7 +336,10 @@ fn bracketed_destructuring_assignment() {
 #[test]
 fn sets_are_shared_and_mutated_in_place() {
     let src = "s = set([1])\nset_add(s, 2)\ns.add(3)\nprintln(s)\nfn addto(x) {\n  set_add(x, 99)\n}\naddto(s)\nprintln(s)\nprintln(3 in s)\ns.remove(1)\nprintln(len(s))\nt = set([2, 3, 4])\nprintln(s | t)\nprintln(s & t)\nprintln(t - s)\nprintln(s.contains(99))\nfor v in t {\n  println(v)\n}\n";
-    assert_eq!(run(src), "{1, 2, 3}\n{1, 2, 3, 99}\ntrue\n3\n{2, 3, 4, 99}\n{2, 3}\n{4}\ntrue\n2\n3\n4");
+    assert_eq!(
+        run(src),
+        "{1, 2, 3}\n{1, 2, 3, 99}\ntrue\n3\n{2, 3, 4, 99}\n{2, 3}\n{4}\ntrue\n2\n3\n4"
+    );
 }
 
 #[test]
@@ -365,13 +388,16 @@ println(k.newest_first())
 println(k.newest_first())
 println(k.items)
 ";
-    assert_eq!(run(src), "[1, 2, 3]
+    assert_eq!(
+        run(src),
+        "[1, 2, 3]
 [3, 2, 1]
 [3, 2, 1]
 cba
 [2, 1]
 [2, 1]
-[1, 2]");
+[1, 2]"
+    );
 }
 
 #[test]
@@ -403,10 +429,13 @@ f = h.on_done
 println(f())
 println(h.on_done())
 ";
-    assert_eq!(run(src), "done
+    assert_eq!(
+        run(src),
+        "done
 [7]
 done
-done");
+done"
+    );
 }
 
 #[test]
@@ -422,8 +451,11 @@ println(len(d))
 delete(d, \"k\")
 println(d)
 ";
-    assert_eq!(run(src), "five
+    assert_eq!(
+        run(src),
+        "five
 false
 2
-{6: six}");
+{6: six}"
+    );
 }

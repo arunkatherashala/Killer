@@ -1,6 +1,7 @@
+use std::error::Error;
 /// Killer Language Error Handling System
 /// Comprehensive error types, propagation, and recovery
-/// 
+///
 /// Features:
 /// - Rich error types (Parse, Runtime, Type, IO, etc.)
 /// - Error context (file, line, column, message)
@@ -17,15 +18,13 @@
 ///             "file.killer", 10, 5
 ///         ))
 /// }
-/// 
+///
 /// match parse_number("abc") {
 ///     Ok(n) => println!("Got: {}", n),
 ///     Err(e) => eprintln!("{}", e),  // Pretty printed with context
 /// }
 /// ```
-
 use std::fmt;
-use std::error::Error;
 use std::io;
 
 /// Error severity level
@@ -64,10 +63,7 @@ pub enum ErrorKind {
         message: String,
     },
     /// Runtime error (division by zero, null deref, etc.)
-    RuntimeError {
-        message: String,
-        operation: Option<String>,
-    },
+    RuntimeError { message: String, operation: Option<String> },
     /// File I/O error
     IoError {
         message: String,
@@ -94,15 +90,9 @@ pub enum ErrorKind {
         max: Option<String>,
     },
     /// Assertion failure
-    AssertionError {
-        condition: String,
-        message: Option<String>,
-    },
+    AssertionError { condition: String, message: Option<String> },
     /// Timeout error
-    TimeoutError {
-        operation: String,
-        duration_ms: u64,
-    },
+    TimeoutError { operation: String, duration_ms: u64 },
     /// Memory error
     MemoryError {
         message: String,
@@ -115,9 +105,7 @@ pub enum ErrorKind {
         path: Option<String>,
     },
     /// Generic/unknown error
-    Other {
-        message: String,
-    },
+    Other { message: String },
 }
 
 impl fmt::Display for ErrorKind {
@@ -130,9 +118,16 @@ impl fmt::Display for ErrorKind {
                 }
                 Ok(())
             }
-            ErrorKind::TypeError { expected, found, message } => {
-                write!(f, "type mismatch: {}\n  expected: {}\n  found: {}",
-                       message, expected, found)
+            ErrorKind::TypeError {
+                expected,
+                found,
+                message,
+            } => {
+                write!(
+                    f,
+                    "type mismatch: {}\n  expected: {}\n  found: {}",
+                    message, expected, found
+                )
             }
             ErrorKind::RuntimeError { message, operation } => {
                 write!(f, "{}", message)?;
@@ -148,16 +143,28 @@ impl fmt::Display for ErrorKind {
                 }
                 Ok(())
             }
-            ErrorKind::NameError { name, scope, suggestions } => {
+            ErrorKind::NameError {
+                name,
+                scope,
+                suggestions,
+            } => {
                 write!(f, "undefined '{}' in {}", name, scope)?;
                 if !suggestions.is_empty() {
                     write!(f, "\n  did you mean: {}", suggestions.join(", "))?;
                 }
                 Ok(())
             }
-            ErrorKind::CallError { name, expected_args, found_args, message } => {
-                write!(f, "call mismatch: expected {} args, found {}",
-                       expected_args, found_args)?;
+            ErrorKind::CallError {
+                name,
+                expected_args,
+                found_args,
+                message,
+            } => {
+                write!(
+                    f,
+                    "call mismatch: expected {} args, found {}",
+                    expected_args, found_args
+                )?;
                 if let Some(msg) = message {
                     write!(f, " ({})", msg)?;
                 }
@@ -183,7 +190,10 @@ impl fmt::Display for ErrorKind {
             ErrorKind::TimeoutError { operation, duration_ms } => {
                 write!(f, "timeout: {} exceeded {}ms", operation, duration_ms)
             }
-            ErrorKind::MemoryError { message, requested_bytes } => {
+            ErrorKind::MemoryError {
+                message,
+                requested_bytes,
+            } => {
                 write!(f, "memory error: {}", message)?;
                 if let Some(bytes) = requested_bytes {
                     write!(f, " (requested {} bytes)", bytes)?;
@@ -242,9 +252,14 @@ impl KillerError {
     }
 
     /// Create type error
-    pub fn type_error(expected: impl Into<String>, found: impl Into<String>, 
-                      message: impl Into<String>, file: impl Into<String>, 
-                      line: usize, col: usize) -> Self {
+    pub fn type_error(
+        expected: impl Into<String>,
+        found: impl Into<String>,
+        message: impl Into<String>,
+        file: impl Into<String>,
+        line: usize,
+        col: usize,
+    ) -> Self {
         KillerError {
             kind: ErrorKind::TypeError {
                 expected: expected.into(),
@@ -262,8 +277,7 @@ impl KillerError {
     }
 
     /// Create runtime error
-    pub fn runtime_error(message: impl Into<String>, file: impl Into<String>, 
-                        line: usize, col: usize) -> Self {
+    pub fn runtime_error(message: impl Into<String>, file: impl Into<String>, line: usize, col: usize) -> Self {
         KillerError {
             kind: ErrorKind::RuntimeError {
                 message: message.into(),
@@ -280,9 +294,14 @@ impl KillerError {
     }
 
     /// Create I/O error
-    pub fn io_error(message: impl Into<String>, path: Option<String>, 
-                    kind: io::ErrorKind, file: impl Into<String>, 
-                    line: usize, col: usize) -> Self {
+    pub fn io_error(
+        message: impl Into<String>,
+        path: Option<String>,
+        kind: io::ErrorKind,
+        file: impl Into<String>,
+        line: usize,
+        col: usize,
+    ) -> Self {
         KillerError {
             kind: ErrorKind::IoError {
                 message: message.into(),
@@ -300,9 +319,14 @@ impl KillerError {
     }
 
     /// Create name error with suggestions
-    pub fn name_error(name: impl Into<String>, scope: impl Into<String>, 
-                     suggestions: Vec<String>, file: impl Into<String>, 
-                     line: usize, col: usize) -> Self {
+    pub fn name_error(
+        name: impl Into<String>,
+        scope: impl Into<String>,
+        suggestions: Vec<String>,
+        file: impl Into<String>,
+        line: usize,
+        col: usize,
+    ) -> Self {
         KillerError {
             kind: ErrorKind::NameError {
                 name: name.into(),
@@ -320,9 +344,14 @@ impl KillerError {
     }
 
     /// Create call error
-    pub fn call_error(name: impl Into<String>, expected_args: usize, 
-                     found_args: usize, file: impl Into<String>, 
-                     line: usize, col: usize) -> Self {
+    pub fn call_error(
+        name: impl Into<String>,
+        expected_args: usize,
+        found_args: usize,
+        file: impl Into<String>,
+        line: usize,
+        col: usize,
+    ) -> Self {
         KillerError {
             kind: ErrorKind::CallError {
                 name: name.into(),
@@ -402,33 +431,36 @@ impl KillerError {
 impl fmt::Display for KillerError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         // Pretty error format with colors (if terminal supports it)
-        writeln!(f, "[{}] {} at {}:{}:{}",
-                 self.code(),
-                 self.severity,
-                 self.file,
-                 self.line,
-                 self.column)?;
-        
+        writeln!(
+            f,
+            "[{}] {} at {}:{}:{}",
+            self.code(),
+            self.severity,
+            self.file,
+            self.line,
+            self.column
+        )?;
+
         // Main error message
         writeln!(f, "  {}", self.kind)?;
-        
+
         // Context (source line)
         if let Some(ctx) = &self.context {
             writeln!(f, "  | {}", ctx)?;
             writeln!(f, "  | {}{}", " ".repeat(self.column.saturating_sub(1)), "^")?;
         }
-        
+
         // Suggestion
         if let Some(sugg) = &self.suggestion {
             writeln!(f, "  → try: {}", sugg)?;
         }
-        
+
         // Error chain
         if let Some(source) = &self.source_error {
             writeln!(f, "\ncaused by:")?;
             writeln!(f, "  {}", source)?;
         }
-        
+
         Ok(())
     }
 }
@@ -446,7 +478,7 @@ pub type Result<T> = std::result::Result<T, KillerError>;
 pub trait ErrorRecovery {
     /// Try to recover from error, return true if successful
     fn recover_from(&mut self, error: &KillerError) -> bool;
-    
+
     /// Validate state, return Ok if valid
     fn validate(&self) -> Result<()>;
 }
@@ -459,12 +491,13 @@ pub fn suggest_similar(invalid: &str, valid_options: &[&str]) -> Vec<String> {
             let dist = levenshtein_distance(invalid, opt);
             (opt, dist)
         })
-        .filter(|(_, dist)| *dist <= 2)  // Max 2 character edits
+        .filter(|(_, dist)| *dist <= 2) // Max 2 character edits
         .collect();
-    
+
     suggestions.sort_by_key(|(_, dist)| *dist);
-    suggestions.into_iter()
-        .take(3)  // Top 3 suggestions
+    suggestions
+        .into_iter()
+        .take(3) // Top 3 suggestions
         .map(|(opt, _)| opt.to_string())
         .collect()
 }
@@ -474,27 +507,27 @@ fn levenshtein_distance(s1: &str, s2: &str) -> usize {
     let len1 = s1.len();
     let len2 = s2.len();
     let mut matrix = vec![vec![0; len2 + 1]; len1 + 1];
-    
+
     for i in 0..=len1 {
         matrix[i][0] = i;
     }
     for j in 0..=len2 {
         matrix[0][j] = j;
     }
-    
+
     for (i, c1) in s1.chars().enumerate() {
         for (j, c2) in s2.chars().enumerate() {
             let cost = if c1 == c2 { 0 } else { 1 };
             matrix[i + 1][j + 1] = std::cmp::min(
                 std::cmp::min(
-                    matrix[i][j + 1] + 1,    // deletion
-                    matrix[i + 1][j] + 1     // insertion
+                    matrix[i][j + 1] + 1, // deletion
+                    matrix[i + 1][j] + 1, // insertion
                 ),
-                matrix[i][j] + cost          // substitution
+                matrix[i][j] + cost, // substitution
             );
         }
     }
-    
+
     matrix[len1][len2]
 }
 
@@ -513,8 +546,7 @@ mod tests {
 
     #[test]
     fn test_type_error() {
-        let err = KillerError::type_error("i64", "String", "incompatible types", 
-                                         "test.killer", 3, 8);
+        let err = KillerError::type_error("i64", "String", "incompatible types", "test.killer", 3, 8);
         assert_eq!(err.code(), "E002");
         assert!(err.to_string().contains("type mismatch"));
     }
@@ -522,8 +554,8 @@ mod tests {
     #[test]
     fn test_name_error_suggestions() {
         let sugg = vec!["count".to_string(), "counter".to_string()];
-        let err = KillerError::name_error("cnt", "global", sugg, "test.killer", 1, 1)
-            .with_suggestion("use 'count' instead");
+        let err =
+            KillerError::name_error("cnt", "global", sugg, "test.killer", 1, 1).with_suggestion("use 'count' instead");
         assert!(err.to_string().contains("undefined"));
         assert!(err.to_string().contains("did you mean"));
     }
@@ -531,8 +563,7 @@ mod tests {
     #[test]
     fn test_error_chain() {
         let e1 = KillerError::runtime_error("inner error", "test.killer", 1, 1);
-        let e2 = KillerError::runtime_error("outer error", "test.killer", 2, 1)
-            .with_source(e1);
+        let e2 = KillerError::runtime_error("outer error", "test.killer", 2, 1).with_source(e1);
         assert_eq!(e2.chain().len(), 2);
     }
 
@@ -553,8 +584,7 @@ mod tests {
 
     #[test]
     fn test_error_severity() {
-        let err = KillerError::parse_error("error", "f", 1, 1)
-            .with_severity(ErrorSeverity::Critical);
+        let err = KillerError::parse_error("error", "f", 1, 1).with_severity(ErrorSeverity::Critical);
         assert_eq!(err.severity, ErrorSeverity::Critical);
         assert!(!err.is_recoverable());
     }

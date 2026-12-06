@@ -1,5 +1,5 @@
 /// Benchmark: How many ghost capsule runs per second can we achieve in-process?
-use killer_native::ghost_vm::{self, Capsule, NullHost, RunStatus, OP_PUSH, OP_ADD, OP_DUP, OP_MUL, OP_HALT, OP_LOAD};
+use killer_native::ghost_vm::{self, Capsule, NullHost, RunStatus, OP_ADD, OP_DUP, OP_HALT, OP_LOAD, OP_MUL, OP_PUSH};
 use std::time::Instant;
 
 fn main() {
@@ -83,7 +83,10 @@ fn main() {
     let total_evals = pop * gens;
     println!("  [EVOLUTION SIM: {} gens × {} pop = {} evals]", gens, pop, total_evals);
     println!("  Time:          {:.2}s", elapsed3.as_secs_f64());
-    println!("  Throughput:    {:.0} evals/sec", total_evals as f64 / elapsed3.as_secs_f64());
+    println!(
+        "  Throughput:    {:.0} evals/sec",
+        total_evals as f64 / elapsed3.as_secs_f64()
+    );
     println!("  Best:          input={}, score={}", best_input, best_score);
     println!();
 
@@ -97,6 +100,9 @@ fn main() {
     println!("  Per hour:      {:.0} evals", rate * 3600.0);
     println!("  Per day:       {:.2}B evals", evals_per_day / 1e9);
     println!("  Per year:      {:.1}T evals", evals_per_year / 1e12);
-    println!("  1M agents × 1 eval/min = {:.1} evals/sec (need {:.1}x cores)", 
-        agents_1m / 60.0, (agents_1m / 60.0) / rate);
+    println!(
+        "  1M agents × 1 eval/min = {:.1} evals/sec (need {:.1}x cores)",
+        agents_1m / 60.0,
+        (agents_1m / 60.0) / rate
+    );
 }

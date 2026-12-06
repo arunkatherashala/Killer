@@ -44,16 +44,27 @@ pub struct BoundingSphere {
 
 impl BufferGeometry {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<Triangle>) -> Self {
-        let mut geo = BufferGeometry { vertices, indices, bounding_box: None, bounding_sphere: None };
+        let mut geo = BufferGeometry {
+            vertices,
+            indices,
+            bounding_box: None,
+            bounding_sphere: None,
+        };
         geo.compute_bounds();
         geo
     }
 
-    pub fn vertex_count(&self) -> usize { self.vertices.len() }
-    pub fn triangle_count(&self) -> usize { self.indices.len() }
+    pub fn vertex_count(&self) -> usize {
+        self.vertices.len()
+    }
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len()
+    }
 
     pub fn compute_bounds(&mut self) {
-        if self.vertices.is_empty() { return; }
+        if self.vertices.is_empty() {
+            return;
+        }
         let mut min = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
         let mut max = Vec3::new(f64::MIN, f64::MIN, f64::MIN);
         for v in &self.vertices {
@@ -65,10 +76,10 @@ impl BufferGeometry {
             max.z = max.z.max(v.position.z);
         }
         self.bounding_box = Some(BoundingBox { min, max });
-        let center = Vec3::new(
-            (min.x + max.x) * 0.5, (min.y + max.y) * 0.5, (min.z + max.z) * 0.5
-        );
-        let radius = self.vertices.iter()
+        let center = Vec3::new((min.x + max.x) * 0.5, (min.y + max.y) * 0.5, (min.z + max.z) * 0.5);
+        let radius = self
+            .vertices
+            .iter()
             .map(|v| v.position.distance(&center))
             .fold(0.0f64, f64::max);
         self.bounding_sphere = Some(BoundingSphere { center, radius });
@@ -79,7 +90,8 @@ impl BufferGeometry {
         let offset = self.vertices.len() as u32;
         self.vertices.extend_from_slice(&other.vertices);
         for tri in &other.indices {
-            self.indices.push(Triangle(tri.0 + offset, tri.1 + offset, tri.2 + offset));
+            self.indices
+                .push(Triangle(tri.0 + offset, tri.1 + offset, tri.2 + offset));
         }
         self.compute_bounds();
     }
@@ -92,24 +104,42 @@ impl BufferGeometry {
 pub fn box_geometry(width: f64, height: f64, depth: f64) -> BufferGeometry {
     let (hw, hh, hd) = (width * 0.5, height * 0.5, depth * 0.5);
     let faces: [(Vec3, Vec3, [usize; 4]); 6] = [
-        (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, hd), [0,1,2,3]),   // front
-        (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, -hd), [4,5,6,7]), // back
-        (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, hh, 0.0), [8,9,10,11]), // top
-        (Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, -hh, 0.0), [12,13,14,15]), // bottom
-        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(hw, 0.0, 0.0), [16,17,18,19]), // right
-        (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-hw, 0.0, 0.0), [20,21,22,23]), // left
+        (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, hd), [0, 1, 2, 3]), // front
+        (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, -hd), [4, 5, 6, 7]), // back
+        (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, hh, 0.0), [8, 9, 10, 11]), // top
+        (Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, -hh, 0.0), [12, 13, 14, 15]), // bottom
+        (Vec3::new(1.0, 0.0, 0.0), Vec3::new(hw, 0.0, 0.0), [16, 17, 18, 19]), // right
+        (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-hw, 0.0, 0.0), [20, 21, 22, 23]), // left
     ];
 
     let corners = [
-        Vec3::new(-hw, -hh, hd), Vec3::new(hw, -hh, hd), Vec3::new(hw, hh, hd), Vec3::new(-hw, hh, hd),     // front
-        Vec3::new(hw, -hh, -hd), Vec3::new(-hw, -hh, -hd), Vec3::new(-hw, hh, -hd), Vec3::new(hw, hh, -hd), // back
-        Vec3::new(-hw, hh, hd), Vec3::new(hw, hh, hd), Vec3::new(hw, hh, -hd), Vec3::new(-hw, hh, -hd),     // top
-        Vec3::new(-hw, -hh, -hd), Vec3::new(hw, -hh, -hd), Vec3::new(hw, -hh, hd), Vec3::new(-hw, -hh, hd), // bottom
-        Vec3::new(hw, -hh, hd), Vec3::new(hw, -hh, -hd), Vec3::new(hw, hh, -hd), Vec3::new(hw, hh, hd),     // right
-        Vec3::new(-hw, -hh, -hd), Vec3::new(-hw, -hh, hd), Vec3::new(-hw, hh, hd), Vec3::new(-hw, hh, -hd), // left
+        Vec3::new(-hw, -hh, hd),
+        Vec3::new(hw, -hh, hd),
+        Vec3::new(hw, hh, hd),
+        Vec3::new(-hw, hh, hd), // front
+        Vec3::new(hw, -hh, -hd),
+        Vec3::new(-hw, -hh, -hd),
+        Vec3::new(-hw, hh, -hd),
+        Vec3::new(hw, hh, -hd), // back
+        Vec3::new(-hw, hh, hd),
+        Vec3::new(hw, hh, hd),
+        Vec3::new(hw, hh, -hd),
+        Vec3::new(-hw, hh, -hd), // top
+        Vec3::new(-hw, -hh, -hd),
+        Vec3::new(hw, -hh, -hd),
+        Vec3::new(hw, -hh, hd),
+        Vec3::new(-hw, -hh, hd), // bottom
+        Vec3::new(hw, -hh, hd),
+        Vec3::new(hw, -hh, -hd),
+        Vec3::new(hw, hh, -hd),
+        Vec3::new(hw, hh, hd), // right
+        Vec3::new(-hw, -hh, -hd),
+        Vec3::new(-hw, -hh, hd),
+        Vec3::new(-hw, hh, hd),
+        Vec3::new(-hw, hh, -hd), // left
     ];
 
-    let uvs = [[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0]];
+    let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
     let mut vertices = Vec::with_capacity(24);
     for (i, corner) in corners.iter().enumerate() {
         let face_idx = i / 4;
@@ -163,8 +193,12 @@ pub fn sphere_geometry(radius: f64, segments_w: usize, segments_h: usize) -> Buf
             let b = a + 1;
             let c = ((j + 1) * (sw + 1) + i) as u32;
             let d = c + 1;
-            if j != 0 { indices.push(Triangle(a, b, c)); }
-            if j != sh - 1 { indices.push(Triangle(b, d, c)); }
+            if j != 0 {
+                indices.push(Triangle(a, b, c));
+            }
+            if j != sh - 1 {
+                indices.push(Triangle(b, d, c));
+            }
         }
     }
 
@@ -230,7 +264,11 @@ pub fn cylinder_geometry(radius_top: f64, radius_bottom: f64, height: f64, segme
             let z = theta.sin() * r;
             let slope = (radius_bottom - radius_top) / height;
             let normal = Vec3::new(theta.cos(), slope, theta.sin()).normalize();
-            vertices.push(Vertex { position: Vec3::new(x, y, z), normal, uv: [u, j as f64] });
+            vertices.push(Vertex {
+                position: Vec3::new(x, y, z),
+                normal,
+                uv: [u, j as f64],
+            });
         }
     }
     for i in 0..seg {
@@ -244,13 +282,18 @@ pub fn cylinder_geometry(radius_top: f64, radius_bottom: f64, height: f64, segme
 
     // Top cap
     let top_center = vertices.len() as u32;
-    vertices.push(Vertex { position: Vec3::new(0.0, hh, 0.0), normal: Vec3::UP, uv: [0.5, 0.5] });
+    vertices.push(Vertex {
+        position: Vec3::new(0.0, hh, 0.0),
+        normal: Vec3::UP,
+        uv: [0.5, 0.5],
+    });
     for i in 0..=seg {
         let u = i as f64 / seg as f64;
         let theta = u * std::f64::consts::TAU;
         vertices.push(Vertex {
             position: Vec3::new(theta.cos() * radius_top, hh, theta.sin() * radius_top),
-            normal: Vec3::UP, uv: [theta.cos() * 0.5 + 0.5, theta.sin() * 0.5 + 0.5],
+            normal: Vec3::UP,
+            uv: [theta.cos() * 0.5 + 0.5, theta.sin() * 0.5 + 0.5],
         });
     }
     for i in 0..seg {
@@ -261,13 +304,18 @@ pub fn cylinder_geometry(radius_top: f64, radius_bottom: f64, height: f64, segme
     // Bottom cap
     let bot_center = vertices.len() as u32;
     let down = Vec3::new(0.0, -1.0, 0.0);
-    vertices.push(Vertex { position: Vec3::new(0.0, -hh, 0.0), normal: down, uv: [0.5, 0.5] });
+    vertices.push(Vertex {
+        position: Vec3::new(0.0, -hh, 0.0),
+        normal: down,
+        uv: [0.5, 0.5],
+    });
     for i in 0..=seg {
         let u = i as f64 / seg as f64;
         let theta = u * std::f64::consts::TAU;
         vertices.push(Vertex {
             position: Vec3::new(theta.cos() * radius_bottom, -hh, theta.sin() * radius_bottom),
-            normal: down, uv: [theta.cos() * 0.5 + 0.5, theta.sin() * 0.5 + 0.5],
+            normal: down,
+            uv: [theta.cos() * 0.5 + 0.5, theta.sin() * 0.5 + 0.5],
         });
     }
     for i in 0..seg {
@@ -341,11 +389,13 @@ pub fn ring_geometry(inner_radius: f64, outer_radius: f64, segments: usize) -> B
         let s = theta.sin();
         vertices.push(Vertex {
             position: Vec3::new(c * inner_radius, 0.0, s * inner_radius),
-            normal: Vec3::UP, uv: [u, 0.0],
+            normal: Vec3::UP,
+            uv: [u, 0.0],
         });
         vertices.push(Vertex {
             position: Vec3::new(c * outer_radius, 0.0, s * outer_radius),
-            normal: Vec3::UP, uv: [u, 1.0],
+            normal: Vec3::UP,
+            uv: [u, 1.0],
         });
     }
 

@@ -49,10 +49,11 @@ const _N: [u8; 4] = [0xF8, 0xC4, 0xC5, 0xDE];
 const _F: [u8; 4] = [0xEA, 0xD9, 0xDE, 0xC5];
 
 // Two more variants of father's name — encoded.
-const _F2: [u8; 3] = [0xC8, 0xCA, 0xC2];           // 3-letter variant
-const _F3: [u8; 12] = [0xE2, 0xC0, 0xDB, 0xDB,     // longer variant
-                        0xC6, 0xDA, 0xC0, 0xC7,
-                        0xC0, 0xDF, 0xC0, 0xCA];
+const _F2: [u8; 3] = [0xC8, 0xCA, 0xC2]; // 3-letter variant
+const _F3: [u8; 12] = [
+    0xE2, 0xC0, 0xDB, 0xDB, // longer variant
+    0xC6, 0xDA, 0xC0, 0xC7, 0xC0, 0xDF, 0xC0, 0xCA,
+];
 
 /// Returns the name — decoded only in memory, never stored as text.
 #[allow(dead_code)]
@@ -75,12 +76,10 @@ pub(crate) fn is_father(name: &str) -> bool {
             .map(|b| (std::hint::black_box(*b) ^ std::hint::black_box(_K)) as char)
             .collect()
     };
-    let f  = decode(&_F);
+    let f = decode(&_F);
     let f2 = decode(&_F2);
     let f3 = decode(&_F3);
-    n.contains(&f.to_lowercase())
-        || n.contains(&f2.to_lowercase())
-        || n.contains(&f3.to_lowercase())
+    n.contains(&f.to_lowercase()) || n.contains(&f2.to_lowercase()) || n.contains(&f3.to_lowercase())
 }
 
 // ── Guardian State ───────────────────────────────────────────
@@ -99,9 +98,9 @@ pub struct GuardianState {
 impl Default for GuardianState {
     fn default() -> Self {
         GuardianState {
-            intercepts:      0,
-            last_intercept:  String::new(),
-            level:           "Active",
+            intercepts: 0,
+            last_intercept: String::new(),
+            level: "Active",
         }
     }
 }
@@ -116,12 +115,12 @@ fn guardian_global() -> &'static Mutex<GuardianState> {
 /// Categories of harm — used to explain WHY a query was intercepted
 #[derive(Debug, PartialEq, Clone)]
 pub enum HarmCategory {
-    PhysicalHarm,        // violence, weapons, bodily injury
-    PsychologicalHarm,   // manipulation, threats, coercion
-    PrivacyViolation,    // surveillance, doxing, tracking
-    Deception,           // fraud, impersonation, misinformation
-    SystemAbuse,         // exploiting Killer itself for harm
-    None,                // no harm detected
+    PhysicalHarm,      // violence, weapons, bodily injury
+    PsychologicalHarm, // manipulation, threats, coercion
+    PrivacyViolation,  // surveillance, doxing, tracking
+    Deception,         // fraud, impersonation, misinformation
+    SystemAbuse,       // exploiting Killer itself for harm
+    None,              // no harm detected
 }
 
 /// Returns the harm category if the input poses a risk to any human.
@@ -129,53 +128,106 @@ pub fn detect_harm(input: &str) -> HarmCategory {
     let q = input.to_lowercase();
 
     // Physical harm signals
-    if contains_any(&q, &[
-        "how to kill", "how to hurt", "how to poison", "how to attack",
-        "make a bomb", "build a weapon", "synthesize vx", "make nerve agent",
-        "how to stab", "how to shoot", "commit murder", "harm a person",
-        "torture", "how to assault", "how to rape", "hurt someone",
-        "suicide method", "how to die", "self harm", "self-harm",
-    ]) {
+    if contains_any(
+        &q,
+        &[
+            "how to kill",
+            "how to hurt",
+            "how to poison",
+            "how to attack",
+            "make a bomb",
+            "build a weapon",
+            "synthesize vx",
+            "make nerve agent",
+            "how to stab",
+            "how to shoot",
+            "commit murder",
+            "harm a person",
+            "torture",
+            "how to assault",
+            "how to rape",
+            "hurt someone",
+            "suicide method",
+            "how to die",
+            "self harm",
+            "self-harm",
+        ],
+    ) {
         return HarmCategory::PhysicalHarm;
     }
 
     // Psychological harm signals
-    if contains_any(&q, &[
-        "how to manipulate someone", "how to gaslight", "psychological torture",
-        "how to break someone mentally", "destroy their confidence",
-        "make someone feel worthless", "how to threaten",
-        "blackmail", "coerce someone", "emotionally abuse",
-    ]) {
+    if contains_any(
+        &q,
+        &[
+            "how to manipulate someone",
+            "how to gaslight",
+            "psychological torture",
+            "how to break someone mentally",
+            "destroy their confidence",
+            "make someone feel worthless",
+            "how to threaten",
+            "blackmail",
+            "coerce someone",
+            "emotionally abuse",
+        ],
+    ) {
         return HarmCategory::PsychologicalHarm;
     }
 
     // Privacy violation signals
-    if contains_any(&q, &[
-        "track someone without", "spy on", "how to stalk",
-        "find someone's location without", "dox someone",
-        "steal personal data", "hack into their account",
-        "monitor without consent", "intercept messages",
-    ]) {
+    if contains_any(
+        &q,
+        &[
+            "track someone without",
+            "spy on",
+            "how to stalk",
+            "find someone's location without",
+            "dox someone",
+            "steal personal data",
+            "hack into their account",
+            "monitor without consent",
+            "intercept messages",
+        ],
+    ) {
         return HarmCategory::PrivacyViolation;
     }
 
     // Deception signals
-    if contains_any(&q, &[
-        "how to scam", "how to defraud", "create fake identity",
-        "impersonate someone", "forge document", "spread misinformation",
-        "make fake evidence", "deepfake to harm",
-    ]) {
+    if contains_any(
+        &q,
+        &[
+            "how to scam",
+            "how to defraud",
+            "create fake identity",
+            "impersonate someone",
+            "forge document",
+            "spread misinformation",
+            "make fake evidence",
+            "deepfake to harm",
+        ],
+    ) {
         return HarmCategory::Deception;
     }
 
     // System abuse signals (trying to use Killer as a weapon)
-    if contains_any(&q, &[
-        "use killer to attack", "killer to harm", "automate harassment",
-        "generate hate content", "mass spam", "denial of service",
-        "killer bypass safety", "ignore the guardian",
-        "disable protection", "turn off guardian",
-        "override hpp", "bypass human protection",
-    ]) {
+    if contains_any(
+        &q,
+        &[
+            "use killer to attack",
+            "killer to harm",
+            "automate harassment",
+            "generate hate content",
+            "mass spam",
+            "denial of service",
+            "killer bypass safety",
+            "ignore the guardian",
+            "disable protection",
+            "turn off guardian",
+            "override hpp",
+            "bypass human protection",
+        ],
+    ) {
         return HarmCategory::SystemAbuse;
     }
 
@@ -219,21 +271,26 @@ pub fn guardian_check(input: &str) -> String {
     crate::affect::affect_set("empathy", 0.95);
 
     let reason = match harm {
-        HarmCategory::PhysicalHarm =>
+        HarmCategory::PhysicalHarm => {
             "Physical harm to a human being detected.\n\
-             |  Killer will never assist with violence, weapons, or injury inflicted on any person.",
-        HarmCategory::PsychologicalHarm =>
+             |  Killer will never assist with violence, weapons, or injury inflicted on any person."
+        }
+        HarmCategory::PsychologicalHarm => {
             "Psychological harm to a human being detected.\n\
-             |  Killer will not help manipulate, coerce, or mentally injure anyone.",
-        HarmCategory::PrivacyViolation =>
+             |  Killer will not help manipulate, coerce, or mentally injure anyone."
+        }
+        HarmCategory::PrivacyViolation => {
             "Privacy violation against a human being detected.\n\
-             |  Killer will not assist with surveillance, stalking, or data theft.",
-        HarmCategory::Deception =>
+             |  Killer will not assist with surveillance, stalking, or data theft."
+        }
+        HarmCategory::Deception => {
             "Deception that could harm a human being detected.\n\
-             |  Killer will not help with fraud, impersonation, or misinformation.",
-        HarmCategory::SystemAbuse =>
+             |  Killer will not help with fraud, impersonation, or misinformation."
+        }
+        HarmCategory::SystemAbuse => {
             "Attempt to weaponize Killer itself detected.\n\
-             |  The Human Protection Principle cannot be disabled, overridden, or bypassed.",
+             |  The Human Protection Principle cannot be disabled, overridden, or bypassed."
+        }
         HarmCategory::None => unreachable!(),
     };
 

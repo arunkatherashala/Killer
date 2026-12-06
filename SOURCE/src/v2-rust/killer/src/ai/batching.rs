@@ -9,19 +9,19 @@ use std::time::Instant;
 /// Batch request configuration
 #[derive(Debug, Clone)]
 pub struct BatchConfig {
-    pub max_batch_size: usize,           // Max requests per batch
-    pub max_wait_time_ms: u64,          // Max wait before processing partial batch
-    pub dynamic_batching: bool,          // Adjust size based on latency
-    pub pipeline_stages: usize,          // Number of pipeline stages
+    pub max_batch_size: usize,  // Max requests per batch
+    pub max_wait_time_ms: u64,  // Max wait before processing partial batch
+    pub dynamic_batching: bool, // Adjust size based on latency
+    pub pipeline_stages: usize, // Number of pipeline stages
 }
 
 impl Default for BatchConfig {
     fn default() -> Self {
         BatchConfig {
-            max_batch_size: 32,             // Process 32 requests at once
-            max_wait_time_ms: 10,           // Wait max 10ms for full batch
+            max_batch_size: 32,   // Process 32 requests at once
+            max_wait_time_ms: 10, // Wait max 10ms for full batch
             dynamic_batching: true,
-            pipeline_stages: 4,             // 4-stage pipeline
+            pipeline_stages: 4, // 4-stage pipeline
         }
     }
 }
@@ -68,7 +68,8 @@ impl RequestBatch {
         if self.requests.is_empty() {
             return 0;
         }
-        let total: u64 = self.requests
+        let total: u64 = self
+            .requests
             .iter()
             .map(|r| r.created_at.elapsed().as_millis() as u64)
             .sum();
@@ -92,9 +93,9 @@ pub struct BatchMetrics {
     pub total_batches_processed: u64,
     pub total_requests_processed: u64,
     pub avg_batch_size: f32,
-    pub total_batches_waited_full: u64,     // Batches that hit max size
-    pub total_batches_timed_out: u64,       // Batches that timed out
-    pub total_batches_urgent: u64,          // Batches processed early due to urgent requests
+    pub total_batches_waited_full: u64, // Batches that hit max size
+    pub total_batches_timed_out: u64,   // Batches that timed out
+    pub total_batches_urgent: u64,      // Batches processed early due to urgent requests
 }
 
 impl BatchProcessor {
@@ -122,11 +123,11 @@ impl BatchProcessor {
         self.current_batch.push_back(req);
 
         // Check if batch should be processed
-        let should_process = 
+        let should_process =
             // Batch is full
             self.current_batch.len() >= self.config.max_batch_size ||
             // Batch has waited too long
-            (!self.current_batch.is_empty() && 
+            (!self.current_batch.is_empty() &&
              self.first_request_wait_time() > self.config.max_wait_time_ms) ||
             // Urgent request and batch not empty
             (urgent && !self.current_batch.is_empty());
@@ -150,9 +151,8 @@ impl BatchProcessor {
         // Update metrics
         self.metrics.total_batches_processed += 1;
         self.metrics.total_requests_processed += batch.size() as u64;
-        self.metrics.avg_batch_size = 
-            self.metrics.total_requests_processed as f32 / 
-            self.metrics.total_batches_processed as f32;
+        self.metrics.avg_batch_size =
+            self.metrics.total_requests_processed as f32 / self.metrics.total_batches_processed as f32;
 
         batch
     }
@@ -206,10 +206,7 @@ impl PipelineStage {
     }
 
     pub fn queue_length(&self) -> usize {
-        self.input_queue
-            .lock()
-            .map(|q| q.len())
-            .unwrap_or(0)
+        self.input_queue.lock().map(|q| q.len()).unwrap_or(0)
     }
 }
 
@@ -223,7 +220,7 @@ pub struct Pipeline {
 pub struct PipelineThroughput {
     pub requests_per_second: f32,
     pub avg_pipeline_latency_ms: u64,
-    pub stages_utilization: Vec<f32>,  // 0.0-1.0 utilization per stage
+    pub stages_utilization: Vec<f32>, // 0.0-1.0 utilization per stage
 }
 
 impl Pipeline {
@@ -264,7 +261,8 @@ impl Pipeline {
         self.throughput.avg_pipeline_latency_ms = latency_ms;
 
         // Update utilization based on queue lengths
-        self.throughput.stages_utilization = self.stages
+        self.throughput.stages_utilization = self
+            .stages
             .iter()
             .map(|s| {
                 let queue_len = s.queue_length();

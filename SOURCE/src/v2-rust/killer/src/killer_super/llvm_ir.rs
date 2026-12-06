@@ -13,46 +13,144 @@ pub struct LLVMFunction {
 #[derive(Debug, Clone)]
 pub enum LLVMInstruction {
     // Memory operations
-    Alloca { var: String, ty: String },
-    Load { dest: String, src: String, ty: String },
-    Store { value: String, dest: String, ty: String },
-    
+    Alloca {
+        var: String,
+        ty: String,
+    },
+    Load {
+        dest: String,
+        src: String,
+        ty: String,
+    },
+    Store {
+        value: String,
+        dest: String,
+        ty: String,
+    },
+
     // Arithmetic
-    Add { dest: String, left: String, right: String, ty: String },
-    Sub { dest: String, left: String, right: String, ty: String },
-    Mul { dest: String, left: String, right: String, ty: String },
-    Div { dest: String, left: String, right: String, ty: String },
-    Rem { dest: String, left: String, right: String, ty: String },
-    
+    Add {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    Sub {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    Mul {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    Div {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    Rem {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+
     // Bitwise
-    And { dest: String, left: String, right: String, ty: String },
-    Or { dest: String, left: String, right: String, ty: String },
-    Xor { dest: String, left: String, right: String, ty: String },
-    Shl { dest: String, left: String, right: String, ty: String },
-    LShr { dest: String, left: String, right: String, ty: String },
-    
+    And {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    Or {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    Xor {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    Shl {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+    LShr {
+        dest: String,
+        left: String,
+        right: String,
+        ty: String,
+    },
+
     // Comparison
-    ICmp { dest: String, pred: String, left: String, right: String },
-    FCmp { dest: String, pred: String, left: String, right: String },
-    
+    ICmp {
+        dest: String,
+        pred: String,
+        left: String,
+        right: String,
+    },
+    FCmp {
+        dest: String,
+        pred: String,
+        left: String,
+        right: String,
+    },
+
     // Control flow
-    Branch { target: String },
-    ConditionalBranch { cond: String, true_target: String, false_target: String },
-    Switch { value: String, cases: Vec<(String, String)>, default: String },
-    Return { value: Option<String> },
+    Branch {
+        target: String,
+    },
+    ConditionalBranch {
+        cond: String,
+        true_target: String,
+        false_target: String,
+    },
+    Switch {
+        value: String,
+        cases: Vec<(String, String)>,
+        default: String,
+    },
+    Return {
+        value: Option<String>,
+    },
     Unreachable,
-    
+
     // Function calls
-    Call { dest: Option<String>, func: String, args: Vec<String>, ty: String },
-    
+    Call {
+        dest: Option<String>,
+        func: String,
+        args: Vec<String>,
+        ty: String,
+    },
+
     // Labels
-    Label { name: String },
-    
+    Label {
+        name: String,
+    },
+
     // Optimization hints
-    MayAlias { ptrs: Vec<String> },
-    NoAlias { ptrs: Vec<String> },
-    Readonly { func: String },
-    Writeonly { func: String },
+    MayAlias {
+        ptrs: Vec<String>,
+    },
+    NoAlias {
+        ptrs: Vec<String>,
+    },
+    Readonly {
+        func: String,
+    },
+    Writeonly {
+        func: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -162,10 +260,7 @@ impl LLVMFunction {
             .collect::<Vec<_>>()
             .join(", ");
 
-        ir.push_str(&format!(
-            "define {} @{}({}) {{\n",
-            self.return_type, self.name, params
-        ));
+        ir.push_str(&format!("define {} @{}({}) {{\n", self.return_type, self.name, params));
         ir.push_str("entry:\n");
 
         // Instructions
@@ -215,7 +310,11 @@ impl LLVMInstruction {
             LLVMInstruction::Branch { target } => {
                 format!("br label %{}", target)
             }
-            LLVMInstruction::ConditionalBranch { cond, true_target, false_target } => {
+            LLVMInstruction::ConditionalBranch {
+                cond,
+                true_target,
+                false_target,
+            } => {
                 format!("br i1 %{}, label %{}, label %{}", cond, true_target, false_target)
             }
             LLVMInstruction::Call { dest, func, args, ty } => {
@@ -229,7 +328,12 @@ impl LLVMInstruction {
             LLVMInstruction::Readonly { func } => {
                 format!("declare dereferenceable(4) i8* @{}(...) readonly", func)
             }
-            LLVMInstruction::ICmp { dest, pred, left, right } => {
+            LLVMInstruction::ICmp {
+                dest,
+                pred,
+                left,
+                right,
+            } => {
                 format!("%{} = icmp {} i64 %{}, %{}", dest, pred, left, right)
             }
             _ => "/* unsupported instruction */".to_string(),

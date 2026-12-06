@@ -82,5 +82,9 @@ fn hostile_scripts_never_crash_the_binary() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(failures.is_empty(), "scripts crashed the binary:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "scripts crashed the binary:\n{}",
+        failures.join("\n")
+    );
 }

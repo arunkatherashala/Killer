@@ -1,12 +1,12 @@
 #![cfg(feature = "legacy-killer-rcore-tests")]
 /// Week 6 Phase 2: Real-World Loop Testing
-/// 
+///
 /// Tests 9 production-grade loop patterns across CPU-bound, memory-bound, and mixed workloads
 /// Validates optimization effectiveness on realistic code scenarios
 
 #[cfg(test)]
 mod week6_phase2_realworld {
-    use killer_rcore::optimization::{RustCompiler, OptLevel, GeneratedLoop};
+    use killer_rcore::optimization::{GeneratedLoop, OptLevel, RustCompiler};
 
     // ============================================================================
     // SCENARIO 1: CPU-BOUND KERNELS (Mathematical computation)
@@ -31,7 +31,8 @@ mod week6_phase2_realworld {
         }
     }
     (c[0][0] as u64)
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -44,7 +45,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         // Matrix mult should show strong optimization benefit (nested loops + math)
         eprintln!("Matrix Multiplication (16×16): {:.2}x speedup", speedup);
         assert!(
@@ -73,7 +74,8 @@ mod week6_phase2_realworld {
         result += a[i] * b[i];
     }
     (result as u64)
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -86,7 +88,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Dot Product (1M elements): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.3,
@@ -119,7 +121,8 @@ mod week6_phase2_realworld {
         result += real_part * real_part + imag_part * imag_part;
     }
     (result as u64)
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -132,7 +135,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Complex Arithmetic (1M iterations): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.3,
@@ -170,7 +173,8 @@ mod week6_phase2_realworld {
         }
     }
     result[1][1]
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -183,7 +187,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Image Convolution (32×32): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.2,
@@ -216,7 +220,8 @@ mod week6_phase2_realworld {
         result = result.wrapping_add(matrix[idx] * 2);
     }
     result
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -229,7 +234,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Sparse Matrix (10K elements): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.1,
@@ -266,7 +271,8 @@ mod week6_phase2_realworld {
         sum = sum.wrapping_add(p.x + p.y + p.z);
     }
     sum
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -279,7 +285,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Struct Iteration (1K instances): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.1,
@@ -315,7 +321,8 @@ mod week6_phase2_realworld {
         }
     }
     sum ^ count_pos ^ max_val
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -328,7 +335,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Streaming Aggregation (1M items): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.2,
@@ -358,7 +365,8 @@ mod week6_phase2_realworld {
         }
     }
     result
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -371,7 +379,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Filter & Transform (1M items): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.1,
@@ -400,7 +408,8 @@ mod week6_phase2_realworld {
         result = result.wrapping_add(classification);
     }
     result
-"#.to_string(),
+"#
+            .to_string(),
             iterations: 1,
         };
 
@@ -413,7 +422,7 @@ mod week6_phase2_realworld {
         let optimized = results.iter().find(|r| r.opt_level == OptLevel::O3).unwrap();
 
         let speedup = baseline.avg_execution_time_ms / optimized.avg_execution_time_ms;
-        
+
         eprintln!("Branching-Intensive (1M iterations): {:.2}x speedup", speedup);
         assert!(
             speedup >= 1.05,
@@ -430,9 +439,11 @@ mod week6_phase2_realworld {
     #[test]
     fn test_scenario_comparative_speedup_analysis() {
         let patterns = vec![
-            ("CPU: Matrix Mult", GeneratedLoop {
-                name: "matrix_mult_16x16".to_string(),
-                code: r#"
+            (
+                "CPU: Matrix Mult",
+                GeneratedLoop {
+                    name: "matrix_mult_16x16".to_string(),
+                    code: r#"
     let mut a = vec![vec![1.0; 16]; 16];
     let mut b = vec![vec![2.0; 16]; 16];
     let mut c = vec![vec![0.0; 16]; 16];
@@ -445,23 +456,31 @@ mod week6_phase2_realworld {
         }
     }
     (c[0][0] as u64)
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("CPU: Dot Product", GeneratedLoop {
-                name: "dot_product_1m".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "CPU: Dot Product",
+                GeneratedLoop {
+                    name: "dot_product_1m".to_string(),
+                    code: r#"
     let mut result = 0.0;
     for i in 0..1_000_000u64 {
         result += i as f64 * (i * 2) as f64;
     }
     (result as u64)
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("CPU: Complex Ops", GeneratedLoop {
-                name: "complex_ops_1m".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "CPU: Complex Ops",
+                GeneratedLoop {
+                    name: "complex_ops_1m".to_string(),
+                    code: r#"
     let mut result = 0.0;
     for i in 0..1_000_000u64 {
         let a = i as f64;
@@ -469,36 +488,48 @@ mod week6_phase2_realworld {
         result += (a * a) + (b * b);
     }
     (result as u64)
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("MEM: Simple Array Sum", GeneratedLoop {
-                name: "array_sum_1k".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "MEM: Simple Array Sum",
+                GeneratedLoop {
+                    name: "array_sum_1k".to_string(),
+                    code: r#"
     let arr = vec![1u64; 1000];
     let mut sum = 0u64;
     for &val in &arr {
         sum = sum.wrapping_add(val);
     }
     sum
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("MEM: Vector Iter", GeneratedLoop {
-                name: "vec_iter_100k".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "MEM: Vector Iter",
+                GeneratedLoop {
+                    name: "vec_iter_100k".to_string(),
+                    code: r#"
     let vec = (0..100_000u64).collect::<Vec<_>>();
     let mut result = 0u64;
     for &v in &vec {
         result = result.wrapping_add(v % 100);
     }
     result
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("MIX: Conditional Sum", GeneratedLoop {
-                name: "cond_sum_1m".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "MIX: Conditional Sum",
+                GeneratedLoop {
+                    name: "cond_sum_1m".to_string(),
+                    code: r#"
     let mut result = 0u64;
     for i in 0..1_000_000u64 {
         if i % 2 == 0 {
@@ -506,23 +537,31 @@ mod week6_phase2_realworld {
         }
     }
     result
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("MIX: Mod Operation", GeneratedLoop {
-                name: "mod_op_1m".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "MIX: Mod Operation",
+                GeneratedLoop {
+                    name: "mod_op_1m".to_string(),
+                    code: r#"
     let mut result = 0u64;
     for i in 1..1_000_001u64 {
         result = result.wrapping_add(i % 7);
     }
     result
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("MIX: Multi-Op", GeneratedLoop {
-                name: "multiop_1m".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "MIX: Multi-Op",
+                GeneratedLoop {
+                    name: "multiop_1m".to_string(),
+                    code: r#"
     let mut sum = 0u64;
     let mut product = 1u64;
     for i in 0..1_000_000u64 {
@@ -530,12 +569,16 @@ mod week6_phase2_realworld {
         product = product.wrapping_mul((i % 100) + 1);
     }
     sum ^ product
-"#.to_string(),
-                iterations: 1,
-            }),
-            ("BRANCH: Match Stmt", GeneratedLoop {
-                name: "match_1m".to_string(),
-                code: r#"
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
+            (
+                "BRANCH: Match Stmt",
+                GeneratedLoop {
+                    name: "match_1m".to_string(),
+                    code: r#"
     let mut result = 0u64;
     for i in 0..1_000_000u64 {
         result = result.wrapping_add(match i % 3 {
@@ -545,9 +588,11 @@ mod week6_phase2_realworld {
         });
     }
     result
-"#.to_string(),
-                iterations: 1,
-            }),
+"#
+                    .to_string(),
+                    iterations: 1,
+                },
+            ),
         ];
 
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
@@ -555,7 +600,10 @@ mod week6_phase2_realworld {
         eprintln!("\n+===============================================================+");
         eprintln!("|         WEEK 6 PHASE 2: REAL-WORLD LOOP PERFORMANCE         |");
         eprintln!("+===============================================================+\n");
-        eprintln!("{:<30} | {:>10} | {:>10} | {:>10}", "Pattern", "O0 (ms)", "O3 (ms)", "Speedup");
+        eprintln!(
+            "{:<30} | {:>10} | {:>10} | {:>10}",
+            "Pattern", "O0 (ms)", "O3 (ms)", "Speedup"
+        );
         eprintln!("{:-<30}-+-{:-<10}-+-{:-<10}-+-{:-<10}", "", "", "", "");
 
         let mut speedups = vec![];
@@ -573,16 +621,16 @@ mod week6_phase2_realworld {
 
             eprintln!(
                 "{:<30} | {:>10.3} | {:>10.3} | {:>10.2}x",
-                name,
-                baseline.avg_execution_time_ms,
-                optimized.avg_execution_time_ms,
-                speedup
+                name, baseline.avg_execution_time_ms, optimized.avg_execution_time_ms, speedup
             );
         }
 
         let avg_speedup = speedups.iter().sum::<f64>() / speedups.len() as f64;
         eprintln!("{:-<30}-+-{:-<10}-+-{:-<10}-+-{:-<10}", "", "", "", "");
-        eprintln!("{:<30} | {:>10} | {:>10} | {:>10.2}x", "AVERAGE SPEEDUP", "", "", avg_speedup);
+        eprintln!(
+            "{:<30} | {:>10} | {:>10} | {:>10.2}x",
+            "AVERAGE SPEEDUP", "", "", avg_speedup
+        );
         eprintln!("\n");
 
         // All patterns should show at least 1.05x speedup (5% improvement minimum)

@@ -107,7 +107,10 @@ pub fn mark_process_start() {
 }
 
 fn now_secs() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 /// When the OS created this process (unix seconds), where that is cheap to ask.
@@ -125,7 +128,9 @@ pub fn os_process_start() -> Option<f64> {
     // u64s (a FILETIME is two u32 words, 8 bytes, and u64 is at least as aligned).
     let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) } != 0;
     // FILETIME: 100 ns intervals since 1601-01-01; 11644473600 s separate that from the unix epoch
-    (ok && c > 0).then(|| c as f64 / 1e7 - 11_644_473_600.0).filter(|t| *t > 0.0)
+    (ok && c > 0)
+        .then(|| c as f64 / 1e7 - 11_644_473_600.0)
+        .filter(|t| *t > 0.0)
 }
 
 /// When the OS created this process (unix seconds): `/proc/self/stat` field 22 (clock ticks after
@@ -137,7 +142,11 @@ pub fn os_process_start() -> Option<f64> {
     // the command name (field 2) is in parentheses and may contain spaces: count from the last ')'
     let after = &stat[stat.rfind(')')? + 1..];
     let ticks: f64 = after.split_whitespace().nth(19)?.parse().ok()?;
-    let boot: f64 = std::fs::read_to_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok())?;
+    let boot: f64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))
+        .and_then(|v| v.trim().parse().ok())?;
     // SAFETY: sysconf only reads a system constant.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     (hz > 0).then(|| boot + ticks / hz as f64)
@@ -167,7 +176,8 @@ impl ServerMetrics {
             let s = d.as_secs_f64();
             let b = BUCKETS.iter().position(|le| s <= *le).unwrap_or(BUCKETS.len());
             self.buckets[b].fetch_add(1, Ordering::Relaxed);
-            self.sum_ns.fetch_add(d.as_nanos().min(u64::MAX as u128) as u64, Ordering::Relaxed);
+            self.sum_ns
+                .fetch_add(d.as_nanos().min(u64::MAX as u128) as u64, Ordering::Relaxed);
             self.count.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -279,11 +289,17 @@ fn parse_labels(who: &str, v: Option<&Value>) -> Result<Vec<(String, String)>, V
     let mut out = Vec::with_capacity(d.len());
     for (k, v) in d.iter() {
         if !valid_label_name(&k) {
-            return bad(format!("{}(): invalid label name {:?} (use [a-zA-Z_][a-zA-Z0-9_]*, not starting with __)", who, k));
+            return bad(format!(
+                "{}(): invalid label name {:?} (use [a-zA-Z_][a-zA-Z0-9_]*, not starting with __)",
+                who, k
+            ));
         }
         let s = label_value(&v);
         if s.len() > MAX_LABEL_VALUE {
-            return bad(format!("{}(): label {} is longer than {} bytes", who, k, MAX_LABEL_VALUE));
+            return bad(format!(
+                "{}(): label {} is longer than {} bytes",
+                who, k, MAX_LABEL_VALUE
+            ));
         }
         out.push((k, s));
     }
@@ -295,7 +311,14 @@ fn number(who: &str, what: &str, v: &Value) -> Result<f64, VmError> {
     let n = match v {
         Value::Number(n) => *n,
         Value::Integer(i) => *i as f64,
-        other => return bad(format!("{}(): {} must be a number, got {}", who, what, other.type_name())),
+        other => {
+            return bad(format!(
+                "{}(): {} must be a number, got {}",
+                who,
+                what,
+                other.type_name()
+            ))
+        }
     };
     if !n.is_finite() {
         return bad(format!("{}(): {} must be finite", who, what));
@@ -309,9 +332,18 @@ fn check_name(who: &str, v: Option<&Value>) -> Result<String, VmError> {
         _ => return bad(format!("{}(): the first argument must be a metric name", who)),
     };
     if !valid_metric_name(&name) {
-        return bad(format!("{}(): invalid metric name {:?} (use [a-zA-Z_:][a-zA-Z0-9_:]*)", who, name));
+        return bad(format!(
+            "{}(): invalid metric name {:?} (use [a-zA-Z_:][a-zA-Z0-9_:]*)",
+            who, name
+        ));
     }
-    if RESERVED.iter().any(|r| if r.ends_with('_') { name.starts_with(r) } else { name == *r }) {
+    if RESERVED.iter().any(|r| {
+        if r.ends_with('_') {
+            name.starts_with(r)
+        } else {
+            name == *r
+        }
+    }) {
         return bad(format!("{}(): {} is reserved for the server's own metrics", who, name));
     }
     Ok(name.into_string())
@@ -319,8 +351,18 @@ fn check_name(who: &str, v: Option<&Value>) -> Result<String, VmError> {
 
 /// The series cell for `name`/`labels`, created (as `kind`) when missing. `allowed` checks the kind
 /// of the metric before anything is created, so a refused call leaves no empty series behind.
-fn cell(who: &str, name: &str, kind: Kind, labels: Vec<(String, String)>, allowed: impl Fn(Kind) -> Result<(), VmError>) -> Result<Arc<AtomicU64>, VmError> {
-    let existing = families().read().unwrap_or_else(|p| p.into_inner()).get(name).map(|f| f.kind);
+fn cell(
+    who: &str,
+    name: &str,
+    kind: Kind,
+    labels: Vec<(String, String)>,
+    allowed: impl Fn(Kind) -> Result<(), VmError>,
+) -> Result<Arc<AtomicU64>, VmError> {
+    let existing = families()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(name)
+        .map(|f| f.kind);
     allowed(existing.unwrap_or(kind))?;
     let fam = {
         let found = families().read().unwrap_or_else(|p| p.into_inner()).get(name).cloned();
@@ -331,11 +373,21 @@ fn cell(who: &str, name: &str, kind: Kind, labels: Vec<(String, String)>, allowe
                 if !all.contains_key(name) && all.len() >= MAX_FAMILIES {
                     return bad(format!("{}(): too many metrics (at most {})", who, MAX_FAMILIES));
                 }
-                Arc::clone(all.entry(name.to_string()).or_insert_with(|| Arc::new(Family { kind, series: RwLock::new(HashMap::new()) })))
+                Arc::clone(all.entry(name.to_string()).or_insert_with(|| {
+                    Arc::new(Family {
+                        kind,
+                        series: RwLock::new(HashMap::new()),
+                    })
+                }))
             }
         }
     };
-    let found = fam.series.read().unwrap_or_else(|p| p.into_inner()).get(&labels).cloned();
+    let found = fam
+        .series
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&labels)
+        .cloned();
     let c = match found {
         Some(c) => c,
         None => {
@@ -343,7 +395,11 @@ fn cell(who: &str, name: &str, kind: Kind, labels: Vec<(String, String)>, allowe
             if !series.contains_key(&labels) && series.len() >= MAX_LABEL_SETS {
                 return bad(format!("{}(): metric {} already has {} label sets (the cap; do not put unbounded values such as ids or paths in labels)", who, name, MAX_LABEL_SETS));
             }
-            Arc::clone(series.entry(labels).or_insert_with(|| Arc::new(AtomicU64::new(0f64.to_bits()))))
+            Arc::clone(
+                series
+                    .entry(labels)
+                    .or_insert_with(|| Arc::new(AtomicU64::new(0f64.to_bits()))),
+            )
         }
     };
     Ok(c)
@@ -412,7 +468,11 @@ fn fmt_num(v: f64) -> String {
     if v.is_nan() {
         "NaN".to_string()
     } else if v.is_infinite() {
-        if v > 0.0 { "+Inf".to_string() } else { "-Inf".to_string() }
+        if v > 0.0 {
+            "+Inf".to_string()
+        } else {
+            "-Inf".to_string()
+        }
     } else if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
     } else {
@@ -436,7 +496,10 @@ fn labels_text(labels: &[(String, String)]) -> String {
     if labels.is_empty() {
         return String::new();
     }
-    let parts: Vec<String> = labels.iter().map(|(k, v)| format!("{}=\"{}\"", k, escape_label(v))).collect();
+    let parts: Vec<String> = labels
+        .iter()
+        .map(|(k, v)| format!("{}=\"{}\"", k, escape_label(v)))
+        .collect();
     format!("{{{}}}", parts.join(","))
 }
 
@@ -449,47 +512,114 @@ pub fn render() -> String {
         v.sort_by(|a, b| a.label.cmp(&b.label));
         v
     };
-    let srv_labels: Vec<String> = all.iter().map(|m| format!("server=\"{}\"", escape_label(&m.label))).collect();
-    head(&mut out, "killer_http_requests_total", "counter", "HTTP requests answered, by server, method and status code.");
+    let srv_labels: Vec<String> = all
+        .iter()
+        .map(|m| format!("server=\"{}\"", escape_label(&m.label)))
+        .collect();
+    head(
+        &mut out,
+        "killer_http_requests_total",
+        "counter",
+        "HTTP requests answered, by server, method and status code.",
+    );
     for (m, srv) in all.iter().zip(&srv_labels) {
         for (mi, method) in METHODS.iter().enumerate() {
             for (ci, c) in m.requests[mi].iter().enumerate() {
                 let n = c.load(Ordering::Relaxed);
                 if n > 0 {
-                    out.push_str(&format!("killer_http_requests_total{{{},method=\"{}\",status=\"{}\"}} {}\n", srv, method, ci + 100, n));
+                    out.push_str(&format!(
+                        "killer_http_requests_total{{{},method=\"{}\",status=\"{}\"}} {}\n",
+                        srv,
+                        method,
+                        ci + 100,
+                        n
+                    ));
                 }
             }
         }
     }
-    head(&mut out, "killer_http_request_duration_seconds", "histogram", "Time from a worker taking a request to the reply being written.");
+    head(
+        &mut out,
+        "killer_http_request_duration_seconds",
+        "histogram",
+        "Time from a worker taking a request to the reply being written.",
+    );
     for (m, srv) in all.iter().zip(&srv_labels) {
         // the count is the sum of the buckets, so `+Inf` and `_count` always agree within one scrape
         let mut cum = 0u64;
         for (i, le) in BUCKETS.iter().enumerate() {
             cum += m.buckets[i].load(Ordering::Relaxed);
-            out.push_str(&format!("killer_http_request_duration_seconds_bucket{{{},le=\"{}\"}} {}\n", srv, le, cum));
+            out.push_str(&format!(
+                "killer_http_request_duration_seconds_bucket{{{},le=\"{}\"}} {}\n",
+                srv, le, cum
+            ));
         }
         cum += m.buckets[BUCKETS.len()].load(Ordering::Relaxed);
-        out.push_str(&format!("killer_http_request_duration_seconds_bucket{{{},le=\"+Inf\"}} {}\n", srv, cum));
-        out.push_str(&format!("killer_http_request_duration_seconds_sum{{{}}} {}\n", srv, fmt_num(m.sum_ns.load(Ordering::Relaxed) as f64 / 1e9)));
-        out.push_str(&format!("killer_http_request_duration_seconds_count{{{}}} {}\n", srv, cum));
+        out.push_str(&format!(
+            "killer_http_request_duration_seconds_bucket{{{},le=\"+Inf\"}} {}\n",
+            srv, cum
+        ));
+        out.push_str(&format!(
+            "killer_http_request_duration_seconds_sum{{{}}} {}\n",
+            srv,
+            fmt_num(m.sum_ns.load(Ordering::Relaxed) as f64 / 1e9)
+        ));
+        out.push_str(&format!(
+            "killer_http_request_duration_seconds_count{{{}}} {}\n",
+            srv, cum
+        ));
     }
-    head(&mut out, "killer_http_in_flight", "gauge", "Requests being handled by a worker now.");
+    head(
+        &mut out,
+        "killer_http_in_flight",
+        "gauge",
+        "Requests being handled by a worker now.",
+    );
     for (m, srv) in all.iter().zip(&srv_labels) {
         out.push_str(&format!("killer_http_in_flight{{{}}} {}\n", srv, m.in_flight().max(0)));
     }
-    head(&mut out, "killer_http_queue_depth", "gauge", "Requests read in full and waiting for a free worker.");
+    head(
+        &mut out,
+        "killer_http_queue_depth",
+        "gauge",
+        "Requests read in full and waiting for a free worker.",
+    );
     for (m, srv) in all.iter().zip(&srv_labels) {
         out.push_str(&format!("killer_http_queue_depth{{{}}} {}\n", srv, m.queued().max(0)));
     }
-    head(&mut out, "killer_http_rejected_total", "counter", "Connections answered 503 (or closed) because the request queue was full.");
+    head(
+        &mut out,
+        "killer_http_rejected_total",
+        "counter",
+        "Connections answered 503 (or closed) because the request queue was full.",
+    );
     for (m, srv) in all.iter().zip(&srv_labels) {
-        out.push_str(&format!("killer_http_rejected_total{{{}}} {}\n", srv, m.rejected.load(Ordering::Relaxed)));
+        out.push_str(&format!(
+            "killer_http_rejected_total{{{}}} {}\n",
+            srv,
+            m.rejected.load(Ordering::Relaxed)
+        ));
     }
-    head(&mut out, "process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.");
-    out.push_str(&format!("process_start_time_seconds {}\n", fmt_num((START.get().copied().unwrap_or(0.0) * 1000.0).round() / 1000.0)));
-    head(&mut out, "killer_build_info", "gauge", "Killer build information; the value is always 1.");
-    out.push_str(&format!("killer_build_info{{version=\"{}\"}} 1\n", escape_label(env!("CARGO_PKG_VERSION"))));
+    head(
+        &mut out,
+        "process_start_time_seconds",
+        "gauge",
+        "Start time of the process since unix epoch in seconds.",
+    );
+    out.push_str(&format!(
+        "process_start_time_seconds {}\n",
+        fmt_num((START.get().copied().unwrap_or(0.0) * 1000.0).round() / 1000.0)
+    ));
+    head(
+        &mut out,
+        "killer_build_info",
+        "gauge",
+        "Killer build information; the value is always 1.",
+    );
+    out.push_str(&format!(
+        "killer_build_info{{version=\"{}\"}} 1\n",
+        escape_label(env!("CARGO_PKG_VERSION"))
+    ));
     // script metrics, sorted by name and label set so the output is stable
     let fams: Vec<(String, Arc<Family>)> = {
         let all = families().read().unwrap_or_else(|p| p.into_inner());
@@ -500,8 +630,13 @@ pub fn render() -> String {
     for (name, fam) in fams {
         let kind = if fam.kind == Kind::Counter { "counter" } else { "gauge" };
         head(&mut out, &name, kind, "Defined by the script.");
-        let mut series: Vec<(Vec<(String, String)>, f64)> =
-            fam.series.read().unwrap_or_else(|p| p.into_inner()).iter().map(|(k, c)| (k.clone(), f64::from_bits(c.load(Ordering::Relaxed)))).collect();
+        let mut series: Vec<(Vec<(String, String)>, f64)> = fam
+            .series
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(k, c)| (k.clone(), f64::from_bits(c.load(Ordering::Relaxed))))
+            .collect();
         series.sort_by(|a, b| a.0.cmp(&b.0));
         for (labels, v) in series {
             out.push_str(&name);
@@ -566,13 +701,19 @@ mod tests {
         assert!(t.contains("killer_http_in_flight{server=\"unit-b\"} 0\n"), "{}", t);
         assert!(t.contains("killer_http_queue_depth{server=\"unit-a\"} 3\n"), "{}", t);
         assert!(t.contains("killer_http_queue_depth{server=\"unit-b\"} 0\n"), "{}", t);
-        assert!(t.contains("killer_http_requests_total{server=\"unit-b\",method=\"GET\",status=\"200\"} 1\n"), "{}", t);
+        assert!(
+            t.contains("killer_http_requests_total{server=\"unit-b\",method=\"GET\",status=\"200\"} 1\n"),
+            "{}",
+            t
+        );
         assert!(!t.contains("killer_http_requests_total{server=\"unit-a\""), "{}", t);
         a.queue_add(-3);
         // the same label is the same entry
         assert!(Arc::ptr_eq(&a, &server("unit-a")));
         // past the cap every new label shares `other`
-        let many: Vec<Arc<ServerMetrics>> = (0..MAX_SERVERS + 5).map(|i| server(&format!("unit-cap-{}", i))).collect();
+        let many: Vec<Arc<ServerMetrics>> = (0..MAX_SERVERS + 5)
+            .map(|i| server(&format!("unit-cap-{}", i)))
+            .collect();
         assert!(servers().len() <= MAX_SERVERS + 1);
         assert_eq!(many.last().map(|m| m.label().to_string()).as_deref(), Some("other"));
     }
@@ -585,7 +726,10 @@ mod tests {
                 // this test process started before now, and not days ago
                 assert!(t <= now + 1.0 && t > now - 86400.0, "start {} now {}", t, now);
             }
-            None => assert!(!cfg!(any(windows, target_os = "linux")), "the OS start time must be available here"),
+            None => assert!(
+                !cfg!(any(windows, target_os = "linux")),
+                "the OS start time must be available here"
+            ),
         }
     }
 }

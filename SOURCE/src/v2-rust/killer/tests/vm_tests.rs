@@ -1,9 +1,8 @@
-﻿/// Virtual Machine Execution Tests
-/// Tests for bytecode execution, control flow, and runtime behavior
-
-use killer_native::vm::VirtualMachine;
 use killer_native::compiler::compile_killer_default;
 use killer_native::value::Value;
+/// Virtual Machine Execution Tests
+/// Tests for bytecode execution, control flow, and runtime behavior
+use killer_native::vm::VirtualMachine;
 
 #[cfg(test)]
 mod vm_execution_tests {
@@ -57,8 +56,11 @@ mod vm_execution_tests {
     #[test]
     fn test_vm_store_and_load_variable() {
         let mut vm = VirtualMachine::new();
-        let program = compile_killer_default("let x = 42;
-x").unwrap();
+        let program = compile_killer_default(
+            "let x = 42;
+x",
+        )
+        .unwrap();
         vm.run(&program).unwrap();
         match vm.stack.last().expect("Stack should not be empty") {
             Value::Number(n) => assert_eq!(*n, 42.0),
@@ -208,8 +210,11 @@ x").unwrap();
     #[test]
     fn test_vm_array_indexing() {
         let mut vm = VirtualMachine::new();
-        let program = compile_killer_default("let arr = [10, 20, 30]
-arr[1]").unwrap();
+        let program = compile_killer_default(
+            "let arr = [10, 20, 30]
+arr[1]",
+        )
+        .unwrap();
         vm.run(&program).unwrap();
         match vm.stack.last().expect("Stack should not be empty") {
             Value::Number(n) => assert_eq!(*n, 20.0),

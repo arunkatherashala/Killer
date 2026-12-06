@@ -26,7 +26,12 @@ impl Client {
     }
 
     fn spawn(mut cmd: Command) -> Client {
-        Client { child: Proc::spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()), "killer_lsp") }
+        Client {
+            child: Proc::spawn(
+                cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
+                "killer_lsp",
+            ),
+        }
     }
 
     fn send(&mut self, body: &str) {
@@ -70,7 +75,10 @@ fn initialize_diagnostics_completion_definition_shutdown() {
     ));
     let diag = c.read();
     assert!(diag.contains("textDocument/publishDiagnostics"), "{diag}");
-    assert!(diag.contains("\"line\":2"), "diagnostic should be on line index 2: {diag}");
+    assert!(
+        diag.contains("\"line\":2"),
+        "diagnostic should be on line index 2: {diag}"
+    );
     assert!(diag.contains("unsupported expression"), "{diag}");
 
     // fix the file with a full-text change: diagnostics clear
@@ -136,7 +144,10 @@ fn killer_lsp_subcommand_hover_builtins_and_definitions_of_classes_and_variables
         r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"killer","version":1,"text":"{text}"}}}}}}"#
     ));
     let diag = c.read();
-    assert!(diag.contains("\"diagnostics\":[]"), "valid file must have no diagnostics: {diag}");
+    assert!(
+        diag.contains("\"diagnostics\":[]"),
+        "valid file must have no diagnostics: {diag}"
+    );
 
     // class: `Animal` in `pet = new Animal()` -> line 0
     c.send(&req(2, "textDocument/definition", uri, 6, 12));

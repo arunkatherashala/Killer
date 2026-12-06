@@ -2489,14 +2489,13 @@ pub fn builtin_kala_serve(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_process_spawn()?;
     let port: u16 = match args.first() {
         Some(Value::Number(n)) => *n as u16,
-        Some(Value::Str(s))    => s.trim().parse().unwrap_or(8080),
-        _                      => 8080,
+        Some(Value::Str(s)) => s.trim().parse().unwrap_or(8080),
+        _ => 8080,
     };
 
     let addr = format!("127.0.0.1:{}", port);
-    let listener = TcpListener::bind(&addr).map_err(|e| {
-        VmError::runtime_error(format!("kala_serve: cannot bind to {}: {}", addr, e))
-    })?;
+    let listener = TcpListener::bind(&addr)
+        .map_err(|e| VmError::runtime_error(format!("kala_serve: cannot bind to {}: {}", addr, e)))?;
 
     println!();
     println!("╔══════════════════════════════════════════════════════════╗");
@@ -2563,7 +2562,8 @@ fn request_origin_ok(host: Option<&str>, origin: Option<&str>) -> bool {
         None => true,
         Some(o) => {
             let o = o.trim().to_ascii_lowercase();
-            o.strip_prefix("http://").map_or(false, |a| a.trim_end_matches('/') == host)
+            o.strip_prefix("http://")
+                .map_or(false, |a| a.trim_end_matches('/') == host)
         }
     }
 }
@@ -2576,7 +2576,9 @@ fn handle_conn(stream: TcpStream) {
 
     // Read request line
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line).is_err() { return; }
+    if reader.read_line(&mut req_line).is_err() {
+        return;
+    }
     let req_line = req_line.trim().to_string();
 
     // Read headers — extract Content-Length
@@ -2585,11 +2587,17 @@ fn handle_conn(stream: TcpStream) {
     let mut hdr_count = 0;
     loop {
         let mut hdr = String::new();
-        if reader.by_ref().take(16 * 1024).read_line(&mut hdr).is_err() { break; }
+        if reader.by_ref().take(16 * 1024).read_line(&mut hdr).is_err() {
+            break;
+        }
         let h = hdr.trim();
-        if h.is_empty() { break; }
+        if h.is_empty() {
+            break;
+        }
         hdr_count += 1;
-        if hdr_count > 100 { return; }
+        if hdr_count > 100 {
+            return;
+        }
         if let Some((k, v)) = h.split_once(':') {
             match k.trim().to_ascii_lowercase().as_str() {
                 "host" => host_hdr = Some(v.trim().to_string()),
@@ -2621,7 +2629,10 @@ fn handle_conn(stream: TcpStream) {
     }
 
     // Capture peer IP for logging
-    let peer_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_else(|_| "-".into());
+    let peer_ip = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "-".into());
 
     // Route
     if req_line.starts_with("GET / ") || req_line.starts_with("GET / HTTP") || req_line == "GET /" {
@@ -2737,14 +2748,14 @@ fn serve_html(stream: &mut TcpStream) {
 }
 
 fn handle_api(stream: &mut TcpStream, body: &str, peer_ip: &str) {
-    let mode     = extract_json_str(body, "mode")    .unwrap_or_else(|| "ask".into());
+    let mode = extract_json_str(body, "mode").unwrap_or_else(|| "ask".into());
     let question = extract_json_str(body, "question").unwrap_or_default();
-    let style    = extract_json_str(body, "style")   .unwrap_or_else(|| "essay".into());
-    let lang     = extract_json_str(body, "lang")    .unwrap_or_else(|| "killer".into());
-    let uname    = extract_json_str(body, "uname")   .unwrap_or_default();
+    let style = extract_json_str(body, "style").unwrap_or_else(|| "essay".into());
+    let lang = extract_json_str(body, "lang").unwrap_or_else(|| "killer".into());
+    let uname = extract_json_str(body, "uname").unwrap_or_default();
 
     // Parse conversation history array: [{r:"user",c:"..."},{r:"assistant",c:"..."},...]
-    let history  = extract_json_history(body);
+    let history = extract_json_history(body);
     let history_turns = history.len() / 2;
 
     let t0 = std::time::Instant::now();
@@ -2752,9 +2763,7 @@ fn handle_api(stream: &mut TcpStream, body: &str, peer_ip: &str) {
     let response = if mode == "code" && is_ghost_assembly(&question) {
         run_ghost_assembly_for_chat(&question)
     } else {
-        crate::builtin::BuiltinFunctions::kala_dispatch_with_memory(
-            &mode, &question, &style, &lang, &history, &uname
-        )
+        crate::builtin::BuiltinFunctions::kala_dispatch_with_memory(&mode, &question, &style, &lang, &history, &uname)
     };
     let elapsed_ms = t0.elapsed().as_millis();
 
@@ -2777,7 +2786,7 @@ fn handle_api(stream: &mut TcpStream, body: &str, peer_ip: &str) {
         elapsed_ms,
     );
 
-    let escaped   = json_escape(&response);
+    let escaped = json_escape(&response);
     let json_body = format!(
         "{{\"response\":\"{}\",\"mode\":\"{}\",\"thinking\":{},\"suggestions\":{},\"confidence\":{},\"intent\":\"{}\",\"topic\":\"{}\"}}",
         escaped, mode, ai_meta.thinking_json, ai_meta.suggestions_json,
@@ -2796,11 +2805,14 @@ fn handle_api(stream: &mut TcpStream, body: &str, peer_ip: &str) {
 
 fn handle_llm_config(stream: &mut TcpStream, body: &str) {
     let provider = extract_json_str(body, "provider").unwrap_or_default();
-    let api_key  = extract_json_str(body, "api_key").unwrap_or_default();
-    let model    = extract_json_str(body, "model").unwrap_or_default();
+    let api_key = extract_json_str(body, "api_key").unwrap_or_default();
+    let model = extract_json_str(body, "model").unwrap_or_default();
 
     let valid = provider.is_empty()
-        || matches!(provider.to_lowercase().as_str(), "ollama" | "groq" | "openai" | "anthropic");
+        || matches!(
+            provider.to_lowercase().as_str(),
+            "ollama" | "groq" | "openai" | "anthropic"
+        );
     if !valid {
         let err = r#"{"ok":false,"error":"Invalid provider"}"#;
         let h = format!(
@@ -2815,14 +2827,14 @@ fn handle_llm_config(stream: &mut TcpStream, body: &str) {
     {
         let mut cfg = crate::khlm_polyglot::config().lock().unwrap_or_else(|e| e.into_inner());
         cfg.llm_provider = provider.clone();
-        cfg.llm_api_key  = api_key;
+        cfg.llm_api_key = api_key;
         if model.is_empty() {
             cfg.llm_model = match provider.as_str() {
-                "ollama"    => "llama3".into(),
-                "groq"      => "llama3-70b-8192".into(),
-                "openai"    => "gpt-4o-mini".into(),
+                "ollama" => "llama3".into(),
+                "groq" => "llama3-70b-8192".into(),
+                "openai" => "gpt-4o-mini".into(),
                 "anthropic" => "claude-opus-4-5".into(),
-                _           => String::new(),
+                _ => String::new(),
             };
         } else {
             cfg.llm_model = model;
@@ -2843,25 +2855,25 @@ fn handle_llm_config(stream: &mut TcpStream, body: &str) {
 
 fn handle_llm_test(stream: &mut TcpStream, body: &str) {
     let provider = extract_json_str(body, "provider").unwrap_or_default();
-    let api_key  = extract_json_str(body, "api_key").unwrap_or_default();
-    let model    = extract_json_str(body, "model").unwrap_or_default();
+    let api_key = extract_json_str(body, "api_key").unwrap_or_default();
+    let model = extract_json_str(body, "model").unwrap_or_default();
 
     let model_resolved = if model.is_empty() {
         match provider.as_str() {
-            "ollama"    => "llama3".to_string(),
-            "groq"      => "llama3-70b-8192".to_string(),
-            "openai"    => "gpt-4o-mini".to_string(),
+            "ollama" => "llama3".to_string(),
+            "groq" => "llama3-70b-8192".to_string(),
+            "openai" => "gpt-4o-mini".to_string(),
             "anthropic" => "claude-opus-4-5".to_string(),
-            _           => "unknown".to_string(),
+            _ => "unknown".to_string(),
         }
     } else {
         model
     };
 
     let llm_cfg = match provider.to_lowercase().as_str() {
-        "ollama"    => crate::llm::LlmConfig::ollama(&model_resolved),
-        "groq"      => crate::llm::LlmConfig::groq(&api_key, &model_resolved),
-        "openai"    => crate::llm::LlmConfig::openai(&api_key, &model_resolved),
+        "ollama" => crate::llm::LlmConfig::ollama(&model_resolved),
+        "groq" => crate::llm::LlmConfig::groq(&api_key, &model_resolved),
+        "openai" => crate::llm::LlmConfig::openai(&api_key, &model_resolved),
         "anthropic" => crate::llm::LlmConfig::anthropic(&api_key, &model_resolved),
         _ => {
             let err = r#"{"ok":false,"error":"Invalid provider"}"#;
@@ -2881,16 +2893,10 @@ fn handle_llm_test(stream: &mut TcpStream, body: &str) {
     let json_body = match result {
         Ok(resp) => {
             let preview = resp.content.chars().take(120).collect::<String>();
-            format!(
-                "{{\"ok\":true,\"preview\":\"{}\"}}",
-                json_escape(&preview)
-            )
+            format!("{{\"ok\":true,\"preview\":\"{}\"}}", json_escape(&preview))
         }
         Err(e) => {
-            format!(
-                "{{\"ok\":false,\"error\":\"{}\"}}",
-                json_escape(&e)
-            )
+            format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e))
         }
     };
 
@@ -2929,21 +2935,51 @@ fn generate_ai_metadata(question: &str, response: &str, mode: &str, history: &[(
     // ── Smart Suggestions ─────────────────────────────
     let suggestions = generate_smart_suggestions(&q, response, &intent, &topic, mode);
 
-    let thinking_json = format!("[{}]",
-        thinking.iter().map(|s| format!("\"{}\"", json_escape(s))).collect::<Vec<_>>().join(","));
-    let suggestions_json = format!("[{}]",
-        suggestions.iter().map(|s| format!("\"{}\"", json_escape(s))).collect::<Vec<_>>().join(","));
+    let thinking_json = format!(
+        "[{}]",
+        thinking
+            .iter()
+            .map(|s| format!("\"{}\"", json_escape(s)))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let suggestions_json = format!(
+        "[{}]",
+        suggestions
+            .iter()
+            .map(|s| format!("\"{}\"", json_escape(s)))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
 
-    AiMeta { thinking_json, suggestions_json, confidence, intent, topic }
+    AiMeta {
+        thinking_json,
+        suggestions_json,
+        confidence,
+        intent,
+        topic,
+    }
 }
 
 fn detect_intent(q: &str, mode: &str) -> String {
-    if mode == "code" { return "code_generation".into(); }
-    if mode == "think" { return "deep_reasoning".into(); }
-    if mode == "write" { return "creative_writing".into(); }
-    if mode == "imagine" { return "creative_imagination".into(); }
-    if mode == "debug" { return "debugging".into(); }
-    if mode == "lab" { return "ai_lab_demo".into(); }
+    if mode == "code" {
+        return "code_generation".into();
+    }
+    if mode == "think" {
+        return "deep_reasoning".into();
+    }
+    if mode == "write" {
+        return "creative_writing".into();
+    }
+    if mode == "imagine" {
+        return "creative_imagination".into();
+    }
+    if mode == "debug" {
+        return "debugging".into();
+    }
+    if mode == "lab" {
+        return "ai_lab_demo".into();
+    }
 
     if q.contains("how does") && q.contains("work") {
         "explanation".into()
@@ -2955,7 +2991,12 @@ fn detect_intent(q: &str, mode: &str) -> String {
         "explanation".into()
     } else if q.contains("compare") || q.contains("difference") || q.contains("vs") {
         "comparison".into()
-    } else if q.contains("write") || q.contains("create") || q.contains("generate") || q.contains("build") || q.contains("make") {
+    } else if q.contains("write")
+        || q.contains("create")
+        || q.contains("generate")
+        || q.contains("build")
+        || q.contains("make")
+    {
         "creation".into()
     } else if q.contains("fix") || q.contains("error") || q.contains("bug") || q.contains("wrong") {
         "troubleshooting".into()
@@ -2975,20 +3016,37 @@ fn detect_intent(q: &str, mode: &str) -> String {
 fn extract_topic(q: &str, _mode: &str) -> String {
     let tech_topics = [
         ("artificial intelligence", "Artificial Intelligence"),
-        ("machine learning", "Machine Learning"), ("deep learning", "Deep Learning"),
+        ("machine learning", "Machine Learning"),
+        ("deep learning", "Deep Learning"),
         ("neural", "Neural Networks"),
-        ("rust", "Rust Programming"), ("python", "Python"), ("javascript", "JavaScript"),
-        ("java ", "Java"), ("react", "React"), ("node", "Node.js"),
-        ("typescript", "TypeScript"), ("go ", "Go/Golang"), ("c++", "C++"),
-        ("html", "Web Development"), ("css", "Web Design"), ("sql", "Databases"),
-        ("api", "API Development"), ("docker", "DevOps"), ("kubernetes", "Cloud/K8s"),
-        ("blockchain", "Blockchain"), ("crypto", "Cryptocurrency"),
-        ("algorithm", "Algorithms"), ("data structure", "Data Structures"),
-        ("linux", "Linux"), ("git ", "Version Control"),
-        ("gravity", "Physics"), ("quantum", "Physics"),
+        ("rust", "Rust Programming"),
+        ("python", "Python"),
+        ("javascript", "JavaScript"),
+        ("java ", "Java"),
+        ("react", "React"),
+        ("node", "Node.js"),
+        ("typescript", "TypeScript"),
+        ("go ", "Go/Golang"),
+        ("c++", "C++"),
+        ("html", "Web Development"),
+        ("css", "Web Design"),
+        ("sql", "Databases"),
+        ("api", "API Development"),
+        ("docker", "DevOps"),
+        ("kubernetes", "Cloud/K8s"),
+        ("blockchain", "Blockchain"),
+        ("crypto", "Cryptocurrency"),
+        ("algorithm", "Algorithms"),
+        ("data structure", "Data Structures"),
+        ("linux", "Linux"),
+        ("git ", "Version Control"),
+        ("gravity", "Physics"),
+        ("quantum", "Physics"),
     ];
     for (kw, topic) in &tech_topics {
-        if q.contains(kw) { return topic.to_string(); }
+        if q.contains(kw) {
+            return topic.to_string();
+        }
     }
     let q_words: Vec<&str> = q.split_whitespace().collect();
     if q_words.iter().any(|w| *w == "ai") {
@@ -2996,17 +3054,31 @@ fn extract_topic(q: &str, _mode: &str) -> String {
     }
 
     let general_topics = [
-        ("math", "Mathematics"), ("physics", "Physics"), ("chemistry", "Chemistry"),
-        ("biology", "Biology"), ("history", "History"), ("philosophy", "Philosophy"),
-        ("psychology", "Psychology"), ("economics", "Economics"),
-        ("music", "Music"), ("movie", "Entertainment"),
-        ("health", "Health"), ("fitness", "Fitness"), ("food", "Food/Cooking"),
-        ("travel", "Travel"), ("space", "Space/Astronomy"),
-        ("climate", "Climate/Environment"), ("business", "Business"),
-        ("painting", "Art"), ("sculpture", "Art"), ("drawing", "Art"),
+        ("math", "Mathematics"),
+        ("physics", "Physics"),
+        ("chemistry", "Chemistry"),
+        ("biology", "Biology"),
+        ("history", "History"),
+        ("philosophy", "Philosophy"),
+        ("psychology", "Psychology"),
+        ("economics", "Economics"),
+        ("music", "Music"),
+        ("movie", "Entertainment"),
+        ("health", "Health"),
+        ("fitness", "Fitness"),
+        ("food", "Food/Cooking"),
+        ("travel", "Travel"),
+        ("space", "Space/Astronomy"),
+        ("climate", "Climate/Environment"),
+        ("business", "Business"),
+        ("painting", "Art"),
+        ("sculpture", "Art"),
+        ("drawing", "Art"),
     ];
     for (kw, topic) in &general_topics {
-        if q.contains(kw) { return topic.to_string(); }
+        if q.contains(kw) {
+            return topic.to_string();
+        }
     }
 
     "General".into()
@@ -3018,17 +3090,39 @@ fn compute_confidence(question: &str, response: &str, mode: &str, history_len: u
     let q_len = question.len();
     let r_len = response.len();
 
-    if r_len > 200 { score += 0.05; }
-    if r_len > 500 { score += 0.05; }
-    if r_len > 1000 { score += 0.03; }
-    if response.contains("```") { score += 0.05; }
-    if response.contains("**") { score += 0.02; }
-    if q_len < 10 { score -= 0.05; }
-    if history_len > 4 { score += 0.03; }
-    if mode == "code" && response.contains("```") { score += 0.05; }
-    if mode == "think" && r_len > 300 { score += 0.05; }
-    if response.contains("I'm not sure") || response.contains("I don't know") { score -= 0.15; }
-    if response.contains("might") || response.contains("perhaps") { score -= 0.05; }
+    if r_len > 200 {
+        score += 0.05;
+    }
+    if r_len > 500 {
+        score += 0.05;
+    }
+    if r_len > 1000 {
+        score += 0.03;
+    }
+    if response.contains("```") {
+        score += 0.05;
+    }
+    if response.contains("**") {
+        score += 0.02;
+    }
+    if q_len < 10 {
+        score -= 0.05;
+    }
+    if history_len > 4 {
+        score += 0.03;
+    }
+    if mode == "code" && response.contains("```") {
+        score += 0.05;
+    }
+    if mode == "think" && r_len > 300 {
+        score += 0.05;
+    }
+    if response.contains("I'm not sure") || response.contains("I don't know") {
+        score -= 0.15;
+    }
+    if response.contains("might") || response.contains("perhaps") {
+        score -= 0.05;
+    }
 
     score.clamp(0.3, 0.98)
 }
@@ -3157,7 +3251,9 @@ fn csv_sanitize(s: &str, max: usize) -> String {
     let clean = s.replace('"', "'").replace('\n', " ").replace('\r', "");
     if clean.len() > max {
         let mut end = max;
-        while !clean.is_char_boundary(end) { end -= 1; }
+        while !clean.is_char_boundary(end) {
+            end -= 1;
+        }
         format!("{}...", &clean[..end])
     } else {
         clean
@@ -3270,11 +3366,7 @@ fn unix_secs_to_date_iso(secs: u64) -> String {
     let year = y400 * 400 + y100 * 100 + y4 * 4 + y1 + 1970;
     let doy = rem - y1 * 365;
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let mdays: [u64; 12] = [
-        31,
-        if leap { 29 } else { 28 },
-        31, 30, 31, 30, 31, 31, 30, 31, 30, 31,
-    ];
+    let mdays: [u64; 12] = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let (mut month, mut day) = (1u64, doy);
     for m in 0..12 {
         if day >= mdays[m] {
@@ -3341,10 +3433,25 @@ fn append_csv_log(
                 "timestamp,mode,style,lang,user,ip,history_turns,history_msgs,q_chars,question,resp_chars,resp_preview,latency_ms,q_fp16,r_fp16,flags"
             );
         }
-        let _ = writeln!(f,
+        let _ = writeln!(
+            f,
             "{},{},{},{},{},{},{},{},{},\"{}\",{},\"{}\",{},\"{}\",\"{}\",\"{}\"",
-            now, mode, style, lang, uname, ip,
-            history_turns, history_msgs, q_chars, q, resp_len, preview, ms, q_fp, r_fp, flags
+            now,
+            mode,
+            style,
+            lang,
+            uname,
+            ip,
+            history_turns,
+            history_msgs,
+            q_chars,
+            q,
+            resp_len,
+            preview,
+            ms,
+            q_fp,
+            r_fp,
+            flags
         );
     }
 
@@ -3352,21 +3459,31 @@ fn append_csv_log(
     let master_path = "../../_TOOLS/KILLER_MASTER_TRACKER.csv";
     // Count existing rows to get next ID
     let next_id = std::fs::read_to_string(master_path)
-        .map(|s| s.lines().count())   // header + data rows
-        .unwrap_or(271);              // fallback: 270 existing + 1 header
+        .map(|s| s.lines().count()) // header + data rows
+        .unwrap_or(271); // fallback: 270 existing + 1 header
     let date = unix_secs_to_date_iso(now);
-    let desc = csv_sanitize(&format!("Kala chat [{}] mode={} user={} q={} resp={}c lat={}ms",
-        &date, mode, uname, &q, resp_len, ms), 150);
-    let notes = csv_sanitize(&format!("ip={} style={} lang={} history_turns={} preview: {}",
-        ip, style, lang, history_turns, &preview), 200);
+    let desc = csv_sanitize(
+        &format!(
+            "Kala chat [{}] mode={} user={} q={} resp={}c lat={}ms",
+            &date, mode, uname, &q, resp_len, ms
+        ),
+        150,
+    );
+    let notes = csv_sanitize(
+        &format!(
+            "ip={} style={} lang={} history_turns={} preview: {}",
+            ip, style, lang, history_turns, &preview
+        ),
+        200,
+    );
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(master_path) {
-        let _ = writeln!(f,
+        let _ = writeln!(
+            f,
             "{},KalaChat,Kala,src/kala_ui.rs,\"{}\",Live,{},1,1,0,Pass,{}ms,Hardened,Yes,\"{}\"",
             next_id, desc, date, ms, notes
         );
     }
 }
-
 
 // ─── JSON helpers — no serde needed ──────────────────────────────────────────
 
@@ -3390,16 +3507,18 @@ fn extract_json_str(json: &str, key: &str) -> Option<String> {
             '\\' if i + 1 < chars.len() => {
                 i += 1;
                 match chars[i] {
-                    'n'  => result.push('\n'),
-                    'r'  => result.push('\r'),
-                    't'  => result.push('\t'),
-                    '"'  => result.push('"'),
+                    'n' => result.push('\n'),
+                    'r' => result.push('\r'),
+                    't' => result.push('\t'),
+                    '"' => result.push('"'),
                     '\\' => result.push('\\'),
-                    '/'  => result.push('/'),
+                    '/' => result.push('/'),
                     'u' if i + 4 < chars.len() => {
                         let hex: String = chars[i + 1..i + 5].iter().collect();
                         if let Ok(n) = u32::from_str_radix(&hex, 16) {
-                            if let Some(c) = char::from_u32(n) { result.push(c); }
+                            if let Some(c) = char::from_u32(n) {
+                                result.push(c);
+                            }
                         }
                         i += 4;
                     }
@@ -3419,19 +3538,26 @@ fn extract_json_str(json: &str, key: &str) -> Option<String> {
 fn extract_json_history(json: &str) -> Vec<(String, String)> {
     let mut result = Vec::new();
     let needle = "\"history\":";
-    let pos = match json.find(needle) { Some(p) => p, None => return result };
+    let pos = match json.find(needle) {
+        Some(p) => p,
+        None => return result,
+    };
     let after = json[pos + needle.len()..].trim_start();
-    if !after.starts_with('[') { return result; }
+    if !after.starts_with('[') {
+        return result;
+    }
     // Walk through array entries
     let mut s = &after[1..]; // skip '['
     loop {
         s = s.trim_start();
-        if s.starts_with(']') || s.is_empty() { break; }
+        if s.starts_with(']') || s.is_empty() {
+            break;
+        }
         if s.starts_with('{') {
             // Find closing brace
             let end = find_obj_end(s);
             let entry = &s[..end];
-            let role    = extract_json_str(entry, "r").unwrap_or_default();
+            let role = extract_json_str(entry, "r").unwrap_or_default();
             let content = extract_json_str(entry, "c").unwrap_or_default();
             if !role.is_empty() && !content.is_empty() {
                 result.push((role, content));
@@ -3450,16 +3576,27 @@ fn find_obj_end(s: &str) -> usize {
     let mut in_str = false;
     let mut escape = false;
     for (i, c) in s.char_indices() {
-        if escape { escape = false; continue; }
+        if escape {
+            escape = false;
+            continue;
+        }
         if in_str {
-            if c == '\\' { escape = true; }
-            else if c == '"' { in_str = false; }
+            if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_str = false;
+            }
             continue;
         }
         match c {
             '"' => in_str = true,
             '{' => depth += 1,
-            '}' => { depth -= 1; if depth == 0 { return i + 1; } }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
             _ => {}
         }
     }
@@ -3471,20 +3608,22 @@ fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 16);
     for c in s.chars() {
         match c {
-            '"'  => out.push_str("\\\""),
+            '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c    => out.push(c),
+            c => out.push(c),
         }
     }
     out
 }
 
 fn is_ghost_assembly(text: &str) -> bool {
-    let kw = ["push ", "pop", "add", "sub", "mul", "halt", "syscall ", "load ", "store ", "dup", "jmp ", "jmpif "];
+    let kw = [
+        "push ", "pop", "add", "sub", "mul", "halt", "syscall ", "load ", "store ", "dup", "jmp ", "jmpif ",
+    ];
     let lower = text.to_lowercase();
     kw.iter().filter(|k| lower.contains(*k)).count() >= 2
 }
@@ -3523,7 +3662,8 @@ fn run_ghost_assembly_for_chat(source: &str) -> String {
         }
         Err(e) => format!(
             "\u{1f527} Ghost program error:\n```\n{}\n```\nOutput before error:\n```\n{}\n```",
-            e, if output.is_empty() { "(none)" } else { output.trim_end() }
+            e,
+            if output.is_empty() { "(none)" } else { output.trim_end() }
         ),
     }
 }
@@ -3539,10 +3679,16 @@ mod origin_guard_tests {
         assert!(request_origin_ok(Some("[::1]:8080"), Some("http://[::1]:8080")));
         // DNS rebinding: attacker name resolves to 127.0.0.1
         assert!(!request_origin_ok(Some("evil.example:8080"), None));
-        assert!(!request_origin_ok(Some("evil.example:8080"), Some("http://evil.example:8080")));
+        assert!(!request_origin_ok(
+            Some("evil.example:8080"),
+            Some("http://evil.example:8080")
+        ));
         // cross-site browser request
         assert!(!request_origin_ok(Some("127.0.0.1:8080"), Some("https://evil.example")));
-        assert!(!request_origin_ok(Some("127.0.0.1:8080"), Some("http://127.0.0.1:9999")));
+        assert!(!request_origin_ok(
+            Some("127.0.0.1:8080"),
+            Some("http://127.0.0.1:9999")
+        ));
         assert!(!request_origin_ok(Some("127.0.0.1:8080"), Some("null")));
         assert!(!request_origin_ok(None, None));
     }
@@ -3551,7 +3697,10 @@ mod origin_guard_tests {
     fn no_wildcard_cors_on_state_changing_endpoints() {
         let src = include_str!("kala_ui.rs");
         let needle = ["Access-Control-Allow-Origin", ": *"].concat();
-        let hits = src.lines().filter(|l| l.contains(&needle) && !l.contains("needle")).count();
+        let hits = src
+            .lines()
+            .filter(|l| l.contains(&needle) && !l.contains("needle"))
+            .count();
         assert_eq!(hits, 0);
     }
 }

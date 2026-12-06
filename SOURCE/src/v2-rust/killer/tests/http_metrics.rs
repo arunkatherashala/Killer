@@ -39,7 +39,12 @@ struct Started(std::path::PathBuf);
 impl Started {
     fn new() -> Started {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("killer_started_{}_{}_{}.txt", module_path!(), std::process::id(), n));
+        let p = std::env::temp_dir().join(format!(
+            "killer_started_{}_{}_{}.txt",
+            module_path!(),
+            std::process::id(),
+            n
+        ));
         let _ = std::fs::remove_file(&p);
         Started(p)
     }
@@ -52,7 +57,11 @@ impl Started {
     fn wait(&self) {
         let started = Instant::now();
         while !self.0.exists() {
-            assert!(started.elapsed() < Duration::from_secs(60), "the handler never started ({})", self.0.display());
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the handler never started ({})",
+                self.0.display()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -70,7 +79,8 @@ fn send_get(port: u16, path: &str, timeout_s: u64) -> std::thread::JoinHandle<(u
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let nl = crlf();
-    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes()).expect("send");
+    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes())
+        .expect("send");
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = s.read_to_end(&mut buf);
@@ -98,23 +108,48 @@ impl Drop for Server {
 }
 
 fn script_path() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("killer_metrics_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)))
+    std::env::temp_dir().join(format!(
+        "killer_metrics_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ))
 }
 
 fn start(src: &str) -> Server {
     let path = script_path();
     std::fs::write(&path, src).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&path).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    Server { child: Some(child), path }
+    let child = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    Server {
+        child: Some(child),
+        path,
+    }
 }
 
 /// Run a script to the end; returns (success, stdout+stderr).
 fn run(src: &str) -> (bool, String) {
     let path = script_path();
     std::fs::write(&path, src).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&path).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(&crlf(), "\n"))
+    (
+        o.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+        .replace(&crlf(), "\n"),
+    )
 }
 
 fn crlf() -> String {
@@ -129,7 +164,9 @@ fn get_full(port: u16, path: &str, timeout_s: u64) -> (u16, Vec<(String, String)
     };
     let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let nl = crlf();
-    if s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes()).is_err() {
+    if s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes())
+        .is_err()
+    {
         return (0, vec![], String::new());
     }
     let mut buf = Vec::new();
@@ -144,7 +181,10 @@ fn get_full(port: u16, path: &str, timeout_s: u64) -> (u16, Vec<(String, String)
     let headers = head
         .split(&nl)
         .skip(1)
-        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())))
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        })
         .collect();
     (status, headers, body)
 }
@@ -160,7 +200,11 @@ fn wait_ready(port: u16) {
         if get(port, "/ping", 30).0 == 200 {
             return;
         }
-        assert!(started.elapsed() < Duration::from_secs(120), "server never came up on port {}", port);
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "server never came up on port {}",
+            port
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -182,7 +226,8 @@ struct Scrape {
 
 fn valid_name(n: &str) -> bool {
     let mut cs = n.chars();
-    matches!(cs.next(), Some(c) if c.is_ascii_alphabetic() || c == '_' || c == ':') && cs.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+    matches!(cs.next(), Some(c) if c.is_ascii_alphabetic() || c == '_' || c == ':')
+        && cs.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
 }
 
 fn parse_value(v: &str) -> Result<f64, String> {
@@ -274,7 +319,10 @@ fn parse(text: &str) -> Result<Scrape, String> {
                 }
                 let eq = rest[i..].find('=').ok_or("label without =")? + i;
                 let lname = &rest[i..eq];
-                if lname.is_empty() || !lname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || lname.starts_with(|c: char| c.is_ascii_digit()) {
+                if lname.is_empty()
+                    || !lname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || lname.starts_with(|c: char| c.is_ascii_digit())
+                {
                     return Err(format!("bad label name {:?}", lname));
                 }
                 if b.get(eq + 1) != Some(&b'"') {
@@ -321,14 +369,19 @@ fn parse(text: &str) -> Result<Scrape, String> {
         if !out.types.contains_key(&fam) {
             return Err(format!("sample {:?} before its TYPE", name));
         }
-        out.samples.push(Sample { name: name.to_string(), labels, value });
+        out.samples.push(Sample {
+            name: name.to_string(),
+            labels,
+            value,
+        });
     }
     // histograms, per label set (the labels apart from `le`): cumulative buckets, +Inf equals _count
     for (fam, ty) in &out.types {
         if ty != "histogram" {
             continue;
         }
-        let series_of = |s: &Sample| -> Vec<(String, String)> { s.labels.iter().filter(|(k, _)| k != "le").cloned().collect() };
+        let series_of =
+            |s: &Sample| -> Vec<(String, String)> { s.labels.iter().filter(|(k, _)| k != "le").cloned().collect() };
         let mut sets: Vec<Vec<(String, String)>> = Vec::new();
         for s in out.samples.iter().filter(|s| s.name == format!("{}_bucket", fam)) {
             if !sets.contains(&series_of(s)) {
@@ -336,7 +389,11 @@ fn parse(text: &str) -> Result<Scrape, String> {
             }
         }
         for set in sets {
-            let buckets: Vec<&Sample> = out.samples.iter().filter(|s| s.name == format!("{}_bucket", fam) && series_of(s) == set).collect();
+            let buckets: Vec<&Sample> = out
+                .samples
+                .iter()
+                .filter(|s| s.name == format!("{}_bucket", fam) && series_of(s) == set)
+                .collect();
             let mut last = 0.0;
             for b in &buckets {
                 if b.value < last {
@@ -344,8 +401,15 @@ fn parse(text: &str) -> Result<Scrape, String> {
                 }
                 last = b.value;
             }
-            let inf = buckets.iter().find(|b| b.labels.iter().any(|(k, v)| k == "le" && v == "+Inf")).ok_or("no +Inf bucket")?;
-            let count = out.samples.iter().find(|s| s.name == format!("{}_count", fam) && s.labels == set).ok_or("no _count")?;
+            let inf = buckets
+                .iter()
+                .find(|b| b.labels.iter().any(|(k, v)| k == "le" && v == "+Inf"))
+                .ok_or("no +Inf bucket")?;
+            let count = out
+                .samples
+                .iter()
+                .find(|s| s.name == format!("{}_count", fam) && s.labels == set)
+                .ok_or("no _count")?;
             if inf.value != count.value {
                 return Err(format!("{}: +Inf bucket {} != count {}", fam, inf.value, count.value));
             }
@@ -362,8 +426,11 @@ impl Scrape {
         self.samples
             .iter()
             .find(|s| {
-                let own: Vec<&(String, String)> = s.labels.iter().filter(|(k, _)| with_server || k != "server").collect();
-                s.name == name && own.len() == labels.len() && labels.iter().all(|(k, v)| own.iter().any(|(a, b)| a == k && b == v))
+                let own: Vec<&(String, String)> =
+                    s.labels.iter().filter(|(k, _)| with_server || k != "server").collect();
+                s.name == name
+                    && own.len() == labels.len()
+                    && labels.iter().all(|(k, v)| own.iter().any(|(a, b)| a == k && b == v))
             })
             .map(|s| s.value)
     }
@@ -375,7 +442,11 @@ impl Scrape {
 fn scrape(port: u16, path: &str) -> Scrape {
     let (status, headers, body) = get_full(port, path, 60);
     assert_eq!(status, 200, "scrape failed: {}", body);
-    let ct = headers.iter().find(|(k, _)| k == "content-type").map(|(_, v)| v.clone()).unwrap_or_default();
+    let ct = headers
+        .iter()
+        .find(|(k, _)| k == "content-type")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
     assert!(ct.starts_with("text/plain; version=0.0.4"), "content type {:?}", ct);
     parse(&body).unwrap_or_else(|e| panic!("exposition does not parse: {}\n{}", e, body))
 }
@@ -383,10 +454,19 @@ fn scrape(port: u16, path: &str) -> Scrape {
 #[test]
 fn the_parser_rejects_broken_expositions() {
     assert!(parse("# HELP a x\n# TYPE a counter\na 1\n").is_ok());
-    assert!(parse("# HELP a x\n# TYPE a counter\na 1").is_err(), "no final line feed");
+    assert!(
+        parse("# HELP a x\n# TYPE a counter\na 1").is_err(),
+        "no final line feed"
+    );
     assert!(parse("a 1\n").is_err(), "sample without TYPE");
-    assert!(parse("# HELP a x\n# TYPE a counter\na{l=\"x\ny\"} 1\n").is_err(), "raw line feed");
-    assert!(parse("# HELP a x\n# TYPE a counter\na{l=\"x\\q\"} 1\n").is_err(), "bad escape");
+    assert!(
+        parse("# HELP a x\n# TYPE a counter\na{l=\"x\ny\"} 1\n").is_err(),
+        "raw line feed"
+    );
+    assert!(
+        parse("# HELP a x\n# TYPE a counter\na{l=\"x\\q\"} 1\n").is_err(),
+        "bad escape"
+    );
     assert!(parse("# HELP a x\n# TYPE a counter\na one\n").is_err(), "bad value");
 }
 
@@ -459,16 +539,33 @@ serve({port}, h, {{"workers": 2, "metrics": "/internal/metrics"}})
     }
     // /ping (wait_ready, maybe more than once) and /metrics answered 200; the scrapes are not counted
     assert!(s.or0("killer_http_requests_total", &[("method", "GET"), ("status", "200")]) >= 2.0);
-    assert_eq!(s.or0("killer_http_requests_total", &[("method", "GET"), ("status", "404")]), 1.0);
-    assert_eq!(s.or0("killer_http_requests_total", &[("method", "GET"), ("status", "500")]), 1.0);
-    let total: f64 = s.samples.iter().filter(|x| x.name == "killer_http_requests_total").map(|x| x.value).sum();
+    assert_eq!(
+        s.or0("killer_http_requests_total", &[("method", "GET"), ("status", "404")]),
+        1.0
+    );
+    assert_eq!(
+        s.or0("killer_http_requests_total", &[("method", "GET"), ("status", "500")]),
+        1.0
+    );
+    let total: f64 = s
+        .samples
+        .iter()
+        .filter(|x| x.name == "killer_http_requests_total")
+        .map(|x| x.value)
+        .sum();
     assert_eq!(s.value("killer_http_request_duration_seconds_count", &[]), Some(total));
     assert_eq!(s.value("killer_http_in_flight", &[]), Some(0.0));
     assert_eq!(s.value("killer_http_queue_depth", &[]), Some(0.0));
     assert_eq!(s.value("killer_http_rejected_total", &[]), Some(0.0));
-    assert_eq!(s.value("killer_build_info", &[("version", env!("CARGO_PKG_VERSION"))]), Some(1.0));
+    assert_eq!(
+        s.value("killer_build_info", &[("version", env!("CARGO_PKG_VERSION"))]),
+        Some(1.0)
+    );
     let started = s.value("process_start_time_seconds", &[]).unwrap();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
     assert!(started > now - 3600.0 && started <= now + 5.0, "start time {}", started);
     assert_eq!(s.value("jobs_done_total", &[("queue", "mail")]), Some(3.0));
     assert_eq!(s.value("workers_busy_ratio", &[]), Some(0.25));
@@ -477,7 +574,8 @@ serve({port}, h, {{"workers": 2, "metrics": "/internal/metrics"}})
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let nl = crlf();
-        c.write_all(format!("{method} /x HTTP/1.1{nl}Host: x{nl}Content-Length: 0{nl}{nl}").as_bytes()).unwrap();
+        c.write_all(format!("{method} /x HTTP/1.1{nl}Host: x{nl}Content-Length: 0{nl}{nl}").as_bytes())
+            .unwrap();
         let mut out = String::new();
         let _ = c.read_to_string(&mut out);
     };
@@ -485,9 +583,20 @@ serve({port}, h, {{"workers": 2, "metrics": "/internal/metrics"}})
     post("BREW");
     post("FROB");
     let s = scrape(port, "/internal/metrics");
-    assert_eq!(s.or0("killer_http_requests_total", &[("method", "POST"), ("status", "200")]), 1.0);
-    assert_eq!(s.or0("killer_http_requests_total", &[("method", "OTHER"), ("status", "200")]), 2.0);
-    assert!(!s.samples.iter().any(|x| x.labels.iter().any(|(_, v)| v == "BREW" || v == "/x")), "method or path leaked into a label");
+    assert_eq!(
+        s.or0("killer_http_requests_total", &[("method", "POST"), ("status", "200")]),
+        1.0
+    );
+    assert_eq!(
+        s.or0("killer_http_requests_total", &[("method", "OTHER"), ("status", "200")]),
+        2.0
+    );
+    assert!(
+        !s.samples
+            .iter()
+            .any(|x| x.labels.iter().any(|(_, v)| v == "BREW" || v == "/x")),
+        "method or path leaked into a label"
+    );
 }
 
 #[test]
@@ -522,10 +631,24 @@ serve({port}, h, {{"workers": 4, "metrics": true}})
             })
             .collect();
         let codes: Vec<u16> = clients.into_iter().map(|c| c.join().unwrap()).collect();
-        assert_eq!(codes.iter().filter(|c| **c == 404).count(), 4, "round {}: {:?}", round, codes);
-        assert_eq!(codes.iter().filter(|c| **c == 200).count(), 8, "round {}: {:?}", round, codes);
+        assert_eq!(
+            codes.iter().filter(|c| **c == 404).count(),
+            4,
+            "round {}: {:?}",
+            round,
+            codes
+        );
+        assert_eq!(
+            codes.iter().filter(|c| **c == 200).count(),
+            8,
+            "round {}: {:?}",
+            round,
+            codes
+        );
         let after = scrape(port, "/metrics");
-        let d = |labels: &[(&str, &str)]| after.or0("killer_http_requests_total", labels) - before.or0("killer_http_requests_total", labels);
+        let d = |labels: &[(&str, &str)]| {
+            after.or0("killer_http_requests_total", labels) - before.or0("killer_http_requests_total", labels)
+        };
         assert_eq!(d(&[("method", "GET"), ("status", "200")]), 8.0, "round {}", round);
         assert_eq!(d(&[("method", "GET"), ("status", "404")]), 4.0, "round {}", round);
         let count = |s: &Scrape| s.or0("killer_http_request_duration_seconds_count", &[]);
@@ -533,9 +656,17 @@ serve({port}, h, {{"workers": 4, "metrics": true}})
         // the 30 ms requests are in the 0.025 s bucket or above, never below
         let le = |s: &Scrape, b: &str| s.or0("killer_http_request_duration_seconds_bucket", &[("le", b)]);
         assert!(le(&after, "0.025") - le(&before, "0.025") <= 8.0, "round {}", round);
-        assert!(after.or0("killer_http_request_duration_seconds_sum", &[]) >= before.or0("killer_http_request_duration_seconds_sum", &[]) + 4.0 * 0.03);
+        assert!(
+            after.or0("killer_http_request_duration_seconds_sum", &[])
+                >= before.or0("killer_http_request_duration_seconds_sum", &[]) + 4.0 * 0.03
+        );
         assert_eq!(after.value("killer_http_in_flight", &[]), Some(0.0), "round {}", round);
-        assert_eq!(after.value("killer_http_queue_depth", &[]), Some(0.0), "round {}", round);
+        assert_eq!(
+            after.value("killer_http_queue_depth", &[]),
+            Some(0.0),
+            "round {}",
+            round
+        );
         before = after;
     }
 }
@@ -573,7 +704,10 @@ println("served", n)
     assert_eq!(s.value("killer_http_rejected_total", &[]), Some(2.0));
     assert_eq!(s.value("killer_http_queue_depth", &[]), Some(0.0));
     // the rejected ones are not in the request counter (they never reached a worker)
-    assert_eq!(s.or0("killer_http_requests_total", &[("method", "GET"), ("status", "503")]), 0.0);
+    assert_eq!(
+        s.or0("killer_http_requests_total", &[("method", "GET"), ("status", "503")]),
+        0.0
+    );
     assert_eq!(get(port, "/last", 60), (200, "ok".to_string()));
     assert_eq!(srv.finish(60), "served 4");
 }
@@ -590,27 +724,36 @@ impl Server {
             std::thread::sleep(Duration::from_millis(20));
         }
         let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
-        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(&crlf(), "\n").trim().to_string()
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+        .replace(&crlf(), "\n")
+        .trim()
+        .to_string()
     }
 }
 
 #[test]
 fn label_values_are_escaped_and_round_trip() {
-    let (ok, out) = run(
-        r#"q = chr(34)
+    let (ok, out) = run(r#"q = chr(34)
 bs = chr(92)
 nl = chr(10)
 metric_inc("odd_total", {"v": "a" + q + "b" + bs + "c" + nl + "d", "w": "plain"})
 metric_inc("odd_total", {"v": "x"}, 0.5)
 metric_set("odd_gauge", -2, {"z": "ü"})
 print(metrics_text())
-"#,
-    );
+"#);
     assert!(ok, "{}", out);
     // print adds a line feed of its own
     let out = format!("{}\n", out.trim_end());
     let s = parse(&out).unwrap_or_else(|e| panic!("{}\n{}", e, out));
-    assert!(out.contains("odd_total{v=\"a\\\"b\\\\c\\nd\",w=\"plain\"} 1\n"), "{}", out);
+    assert!(
+        out.contains("odd_total{v=\"a\\\"b\\\\c\\nd\",w=\"plain\"} 1\n"),
+        "{}",
+        out
+    );
     assert_eq!(s.value("odd_total", &[("v", "a\"b\\c\nd"), ("w", "plain")]), Some(1.0));
     assert_eq!(s.value("odd_total", &[("v", "x")]), Some(0.5));
     assert_eq!(s.value("odd_gauge", &[("z", "ü")]), Some(-2.0));
@@ -619,8 +762,7 @@ print(metrics_text())
 
 #[test]
 fn script_metrics_validate_names_and_values() {
-    let (ok, out) = run(
-        r#"fn check(f) {
+    let (ok, out) = run(r#"fn check(f) {
   try {
     f()
     println("accepted")
@@ -646,15 +788,14 @@ check(fn() { metric_set("g", 1) })
 check(fn() { metric_inc("g", null, -5) })
 check(fn() { metric_set("g", "x") })
 println(metric_inc("c_total", {"a": 1}, 2), metric_inc("c_total", {"a": 1}))
-"#,
-    );
+"#);
     assert!(ok, "{}", out);
     let got: Vec<&str> = out.lines().collect();
     assert_eq!(
         got,
         vec![
-            "rejected", "rejected", "rejected", "accepted", "rejected", "rejected", "rejected", "rejected", "rejected", "rejected", "rejected", "false", "accepted", "rejected", "accepted", "accepted", "rejected",
-            "2 3"
+            "rejected", "rejected", "rejected", "accepted", "rejected", "rejected", "rejected", "rejected", "rejected",
+            "rejected", "rejected", "false", "accepted", "rejected", "accepted", "accepted", "rejected", "2 3"
         ],
         "{}",
         out
@@ -663,8 +804,7 @@ println(metric_inc("c_total", {"a": 1}, 2), metric_inc("c_total", {"a": 1}))
 
 #[test]
 fn label_sets_are_capped_per_metric() {
-    let (ok, out) = run(
-        r#"i = 0
+    let (ok, out) = run(r#"i = 0
 while i < 1000 {
   metric_inc("by_user_total", {"user": str(i)})
   i = i + 1
@@ -679,8 +819,7 @@ metric_inc("by_user_total", {"user": "7"})
 metric_inc("other_total", {"user": "one-too-many"})
 t = metrics_text()
 println(len(split(trim(t), chr(10))))
-"#,
-    );
+"#);
     assert!(ok, "{}", out);
     assert!(out.contains("capped:") && out.contains("label sets"), "{}", out);
     // existing series still update, other metrics are not affected, and the exposition stays bounded
@@ -725,25 +864,43 @@ serve({pa}, ha, {{"workers": 2, "metrics": true}})
         if s.value("killer_http_in_flight", &[("server", &a)]) == Some(1.0) {
             break s;
         }
-        assert!(started.elapsed() < Duration::from_secs(60), "server A never showed the request in flight");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "server A never showed the request in flight"
+        );
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(s.value("killer_http_in_flight", &[("server", "beta")]), Some(0.0));
     assert_eq!(s.value("killer_http_queue_depth", &[("server", &a)]), Some(0.0));
     assert_eq!(s.value("killer_http_queue_depth", &[("server", "beta")]), Some(0.0));
     // wait_ready's /ping and the three /x went to B; only wait_ready's /ping to A so far
-    assert!(s.or0("killer_http_requests_total", &[("server", "beta"), ("method", "GET"), ("status", "200")]) >= 4.0);
-    let on_a = s.or0("killer_http_requests_total", &[("server", &a), ("method", "GET"), ("status", "200")]);
+    assert!(
+        s.or0(
+            "killer_http_requests_total",
+            &[("server", "beta"), ("method", "GET"), ("status", "200")]
+        ) >= 4.0
+    );
+    let on_a = s.or0(
+        "killer_http_requests_total",
+        &[("server", &a), ("method", "GET"), ("status", "200")],
+    );
     assert!((1.0..4.0).contains(&on_a), "server A counted {} requests", on_a);
     assert_eq!(slow.join().unwrap(), (200, "a slow".to_string()));
     let s = scrape(pa, "/metrics");
     assert_eq!(s.value("killer_http_in_flight", &[("server", &a)]), Some(0.0));
-    assert_eq!(s.or0("killer_http_requests_total", &[("server", &a), ("method", "GET"), ("status", "200")]), on_a + 1.0);
+    assert_eq!(
+        s.or0(
+            "killer_http_requests_total",
+            &[("server", &a), ("method", "GET"), ("status", "200")]
+        ),
+        on_a + 1.0
+    );
 }
 
 #[test]
 fn a_bad_name_option_is_an_error() {
-    let (ok, out) = run("fn h(req) { return \"x\" }\ntry {\n  serve(0, h, {\"name\": 3})\n} catch e {\n  println(e)\n}\n");
+    let (ok, out) =
+        run("fn h(req) { return \"x\" }\ntry {\n  serve(0, h, {\"name\": 3})\n} catch e {\n  println(e)\n}\n");
     assert!(ok, "{}", out);
     assert!(out.contains("name must be a string of 1 to 128 bytes"), "{}", out);
 }

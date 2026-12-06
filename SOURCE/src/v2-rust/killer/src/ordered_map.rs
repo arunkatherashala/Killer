@@ -23,7 +23,11 @@ pub struct OrderedMap<V> {
 
 impl<V> Default for OrderedMap<V> {
     fn default() -> Self {
-        OrderedMap { entries: Vec::new(), index: Default::default(), indexed: false }
+        OrderedMap {
+            entries: Vec::new(),
+            index: Default::default(),
+            indexed: false,
+        }
     }
 }
 
@@ -43,7 +47,11 @@ impl<V> OrderedMap<V> {
 
     #[inline]
     pub fn len(&self) -> usize {
-        if self.indexed { self.index.len() } else { self.entries.len() }
+        if self.indexed {
+            self.index.len()
+        } else {
+            self.entries.len()
+        }
     }
 
     #[inline]
@@ -121,7 +129,11 @@ impl<V> OrderedMap<V> {
     pub fn take_values(&mut self) -> Vec<V> {
         self.index.clear();
         self.indexed = false;
-        std::mem::take(&mut self.entries).into_iter().flatten().map(|(_, v)| v).collect()
+        std::mem::take(&mut self.entries)
+            .into_iter()
+            .flatten()
+            .map(|(_, v)| v)
+            .collect()
     }
 
     pub fn clear(&mut self) {

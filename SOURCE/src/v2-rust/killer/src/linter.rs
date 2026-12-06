@@ -83,10 +83,7 @@ impl LintViolation {
             _ => "unknown".to_string(),
         };
 
-        let mut output = format!(
-            "[{}] {} ({}): {}",
-            self.severity, self.rule, location, self.message
-        );
+        let mut output = format!("[{}] {} ({}): {}", self.severity, self.rule, location, self.message);
 
         if let Some(ref suggestion) = self.suggestion {
             output.push_str(&format!("\n  Suggestion: {}", suggestion));
@@ -146,78 +143,144 @@ impl Linter {
         // Add all rule names (100+ comprehensive rules)
         let all_rules = vec![
             // Naming conventions (15+ rules)
-            "snake-case-functions", "camel-case-variables", "CONST_ALL_CAPS",
-            "no-single-letter-vars", "meaningful-variable-names",
-            "descriptive-parameter-names", "avoid-abbreviations",
-            "consistent-naming-style", "no-confusing-names",
-            "boolean-naming-prefix", "class-naming-convention",
-            "interface-naming-convention", "enum-naming-convention",
-            "avoid-reserved-keywords", "naming-shadows-builtin",
-            
+            "snake-case-functions",
+            "camel-case-variables",
+            "CONST_ALL_CAPS",
+            "no-single-letter-vars",
+            "meaningful-variable-names",
+            "descriptive-parameter-names",
+            "avoid-abbreviations",
+            "consistent-naming-style",
+            "no-confusing-names",
+            "boolean-naming-prefix",
+            "class-naming-convention",
+            "interface-naming-convention",
+            "enum-naming-convention",
+            "avoid-reserved-keywords",
+            "naming-shadows-builtin",
             // Code style (12+ rules)
-            "no-trailing-whitespace", "max-line-length", "indentation-consistency",
-            "consistent-quotes", "semicolon-style", "space-after-comma",
-            "space-around-operators", "no-multiple-declarations-per-line",
-            "line-length-consistency", "brace-consistency",
-            "consistent-blank-lines", "no-mixed-spaces-tabs",
-            
+            "no-trailing-whitespace",
+            "max-line-length",
+            "indentation-consistency",
+            "consistent-quotes",
+            "semicolon-style",
+            "space-after-comma",
+            "space-around-operators",
+            "no-multiple-declarations-per-line",
+            "line-length-consistency",
+            "brace-consistency",
+            "consistent-blank-lines",
+            "no-mixed-spaces-tabs",
             // Unused code (8+ rules)
-            "unused-variables", "unused-imports", "unused-functions",
-            "dead-code", "unreachable-code", "unused-parameters",
-            "unused-return-values", "unused-assignments",
-            
+            "unused-variables",
+            "unused-imports",
+            "unused-functions",
+            "dead-code",
+            "unreachable-code",
+            "unused-parameters",
+            "unused-return-values",
+            "unused-assignments",
             // Best practices (15+ rules)
-            "no-empty-blocks", "no-duplicated-branches", "consistent-return",
-            "explicit-return-type", "use-const-where-possible",
-            "avoid-global-state", "simplify-boolean-expression",
-            "no-nested-ternary", "avoid-magic-numbers", "use-early-return",
-            "no-yoda-conditions", "consistent-equality-checks",
-            "avoid-side-effects", "single-responsibility", "avoid-temporal-coupling",
-            
+            "no-empty-blocks",
+            "no-duplicated-branches",
+            "consistent-return",
+            "explicit-return-type",
+            "use-const-where-possible",
+            "avoid-global-state",
+            "simplify-boolean-expression",
+            "no-nested-ternary",
+            "avoid-magic-numbers",
+            "use-early-return",
+            "no-yoda-conditions",
+            "consistent-equality-checks",
+            "avoid-side-effects",
+            "single-responsibility",
+            "avoid-temporal-coupling",
             // Security (12+ rules)
-            "sql-injection-risk", "command-injection-risk", "eval-usage",
-            "unsafe-type-conversion", "integer-overflow-risk",
-            "null-pointer-dereference", "unvalidated-input",
-            "hardcoded-credentials", "hardcoded-paths", "weak-cryptography",
-            "insecure-deserialization", "exposed-sensitive-data",
-            
+            "sql-injection-risk",
+            "command-injection-risk",
+            "eval-usage",
+            "unsafe-type-conversion",
+            "integer-overflow-risk",
+            "null-pointer-dereference",
+            "unvalidated-input",
+            "hardcoded-credentials",
+            "hardcoded-paths",
+            "weak-cryptography",
+            "insecure-deserialization",
+            "exposed-sensitive-data",
             // Performance (15+ rules)
-            "unnecessary-loops", "inefficient-string-concat", "avoid-nested-loops",
-            "cache-miss-prevention", "lazy-initialization", "avoid-repeated-calls",
-            "collection-size-check", "premature-optimization", "string-interning",
-            "avoid-unnecessary-copies", "use-range-queries", "batch-operations",
-            "connection-pooling", "memory-leak-risk", "algorithm-optimization",
-            
+            "unnecessary-loops",
+            "inefficient-string-concat",
+            "avoid-nested-loops",
+            "cache-miss-prevention",
+            "lazy-initialization",
+            "avoid-repeated-calls",
+            "collection-size-check",
+            "premature-optimization",
+            "string-interning",
+            "avoid-unnecessary-copies",
+            "use-range-queries",
+            "batch-operations",
+            "connection-pooling",
+            "memory-leak-risk",
+            "algorithm-optimization",
             // Complexity (10+ rules)
-            "cyclomatic-complexity", "too-many-parameters", "too-many-locals",
-            "function-too-long", "high-cognitive-complexity", "deeply-nested-code",
-            "too-many-branches", "too-many-returns", "high-fan-out",
+            "cyclomatic-complexity",
+            "too-many-parameters",
+            "too-many-locals",
+            "function-too-long",
+            "high-cognitive-complexity",
+            "deeply-nested-code",
+            "too-many-branches",
+            "too-many-returns",
+            "high-fan-out",
             "god-function-detection",
-            
             // Documentation (8+ rules)
-            "missing-function-docs", "missing-class-docs", "outdated-comments",
-            "incomplete-documentation", "contradictory-documentation",
-            "missing-edge-case-docs", "missing-example-docs", "typo-in-comments",
-            
+            "missing-function-docs",
+            "missing-class-docs",
+            "outdated-comments",
+            "incomplete-documentation",
+            "contradictory-documentation",
+            "missing-edge-case-docs",
+            "missing-example-docs",
+            "typo-in-comments",
             // Testing (8+ rules)
-            "no-hardcoded-test-data", "test-coverage-gaps", "missing-test-class",
-            "untestable-code", "test-naming-convention", "inadequate-assertions",
-            "flaky-test-detection", "slow-test-detection",
-            
+            "no-hardcoded-test-data",
+            "test-coverage-gaps",
+            "missing-test-class",
+            "untestable-code",
+            "test-naming-convention",
+            "inadequate-assertions",
+            "flaky-test-detection",
+            "slow-test-detection",
             // Type Safety (8+ rules) - NEW
-            "implicit-type-conversion", "type-mismatch-potential", "unsafe-cast",
-            "null-safety-violation", "optional-type-misuse", "generic-constraint-violation",
-            "type-inference-ambiguity", "missing-type-annotation",
-            
+            "implicit-type-conversion",
+            "type-mismatch-potential",
+            "unsafe-cast",
+            "null-safety-violation",
+            "optional-type-misuse",
+            "generic-constraint-violation",
+            "type-inference-ambiguity",
+            "missing-type-annotation",
             // Resource Management (6+ rules) - NEW
-            "resource-not-closed", "file-handle-leak", "memory-leak-risk",
-            "database-connection-leak", "unclosed-stream", "missing-finally-block",
-            
+            "resource-not-closed",
+            "file-handle-leak",
+            "memory-leak-risk",
+            "database-connection-leak",
+            "unclosed-stream",
+            "missing-finally-block",
             // Consistency & Modularity (10+ rules) - NEW
-            "inconsistent-exception-handling", "inconsistent-logging",
-            "inconsistent-validation", "inconsistent-error-messages",
-            "violation-of-dry-principle", "high-coupling", "low-cohesion",
-            "cyclic-dependency", "tight-coupling", "feature-envy",
+            "inconsistent-exception-handling",
+            "inconsistent-logging",
+            "inconsistent-validation",
+            "inconsistent-error-messages",
+            "violation-of-dry-principle",
+            "high-coupling",
+            "low-cohesion",
+            "cyclic-dependency",
+            "tight-coupling",
+            "feature-envy",
         ];
 
         for rule in all_rules {
@@ -234,8 +297,7 @@ impl Linter {
     /// Lint source code string
     pub fn lint_source(&mut self, source: &str) -> Result<(), String> {
         // Tokenize
-        let tokens = crate::lexer::lex(source)
-            .map_err(|e| format!("Lexer error: {}", e))?;
+        let tokens = crate::lexer::lex(source).map_err(|e| format!("Lexer error: {}", e))?;
 
         // Check each token for issues
         self.check_tokens(&tokens, source);
@@ -275,9 +337,7 @@ impl Linter {
                                 LintSeverity::Warning,
                                 format!("Function '{}' may be vulnerable to injection attacks", name),
                             )
-                            .with_suggestion(
-                                "Validate and sanitize all inputs before use".to_string(),
-                            ),
+                            .with_suggestion("Validate and sanitize all inputs before use".to_string()),
                         );
                     }
                 }
@@ -291,9 +351,7 @@ impl Linter {
             let line_number = line_num + 1;
 
             // Rule: max-line-length
-            if self.enabled_rules.contains("max-line-length")
-                && line.len() > self.config.max_line_length
-            {
+            if self.enabled_rules.contains("max-line-length") && line.len() > self.config.max_line_length {
                 self.violations.push(
                     LintViolation::new(
                         "max-line-length".to_string(),
@@ -309,10 +367,7 @@ impl Linter {
             }
 
             // Rule: no-trailing-whitespace
-            if self.enabled_rules.contains("no-trailing-whitespace")
-                && line.ends_with(' ')
-                || line.ends_with('\t')
-            {
+            if self.enabled_rules.contains("no-trailing-whitespace") && line.ends_with(' ') || line.ends_with('\t') {
                 self.violations.push(
                     LintViolation::new(
                         "no-trailing-whitespace".to_string(),
@@ -325,9 +380,7 @@ impl Linter {
             }
 
             // Rule: no-empty-blocks (check for empty function/class bodies)
-            if self.enabled_rules.contains("no-empty-blocks")
-                && (line.contains("{}") || line.contains("{ }"))
-            {
+            if self.enabled_rules.contains("no-empty-blocks") && (line.contains("{}") || line.contains("{ }")) {
                 self.violations.push(
                     LintViolation::new(
                         "no-empty-blocks".to_string(),
@@ -342,10 +395,7 @@ impl Linter {
             // Rule: consistent-quotes
             let single_quotes = line.matches('\'').count();
             let double_quotes = line.matches('"').count();
-            if self.enabled_rules.contains("consistent-quotes")
-                && single_quotes > 0
-                && double_quotes > 0
-            {
+            if self.enabled_rules.contains("consistent-quotes") && single_quotes > 0 && double_quotes > 0 {
                 self.violations.push(
                     LintViolation::new(
                         "consistent-quotes".to_string(),
@@ -372,7 +422,7 @@ impl Linter {
             }
 
             // NEW RULES: Check for style patterns (additional 20+ rules)
-            
+
             // Rule: avoid-magic-numbers
             if self.enabled_rules.contains("avoid-magic-numbers") {
                 if let Some(pos) = line.find('=') {
@@ -513,7 +563,8 @@ impl Linter {
 
             // Rule: too-many-branches (heuristic)
             if self.enabled_rules.contains("too-many-branches") {
-                let branch_count = line.matches("if ").count() + line.matches("else").count() + line.matches("switch").count();
+                let branch_count =
+                    line.matches("if ").count() + line.matches("else").count() + line.matches("switch").count();
                 if branch_count > 3 {
                     self.violations.push(
                         LintViolation::new(
@@ -528,7 +579,9 @@ impl Linter {
 
             // Rule: description-parameter-names
             if self.enabled_rules.contains("descriptive-parameter-names") {
-                if (line.contains("fn ") || line.contains("def ")) && (line.contains("x,") || line.contains("y,") || line.contains("z,")) {
+                if (line.contains("fn ") || line.contains("def "))
+                    && (line.contains("x,") || line.contains("y,") || line.contains("z,"))
+                {
                     self.violations.push(
                         LintViolation::new(
                             "descriptive-parameter-names".to_string(),
@@ -583,10 +636,7 @@ impl Linter {
 
     /// Get violations by severity
     pub fn violations_by_severity(&self, severity: LintSeverity) -> Vec<&LintViolation> {
-        self.violations
-            .iter()
-            .filter(|v| v.severity == severity)
-            .collect()
+        self.violations.iter().filter(|v| v.severity == severity).collect()
     }
 
     /// Count violations by severity
@@ -675,10 +725,7 @@ mod tests {
         linter.lint_source(source).unwrap();
 
         assert!(linter.violations.len() > 0);
-        assert!(linter
-            .violations
-            .iter()
-            .any(|v| v.rule == "max-line-length"));
+        assert!(linter.violations.iter().any(|v| v.rule == "max-line-length"));
     }
 
     #[test]
@@ -688,10 +735,7 @@ mod tests {
 
         linter.lint_source(source).unwrap();
 
-        assert!(linter
-            .violations
-            .iter()
-            .any(|v| v.rule == "no-trailing-whitespace"));
+        assert!(linter.violations.iter().any(|v| v.rule == "no-trailing-whitespace"));
     }
 
     #[test]
@@ -701,10 +745,7 @@ mod tests {
 
         linter.lint_source(source).unwrap();
 
-        assert!(linter
-            .violations
-            .iter()
-            .any(|v| v.rule == "no-empty-blocks"));
+        assert!(linter.violations.iter().any(|v| v.rule == "no-empty-blocks"));
     }
 
     #[test]
@@ -714,10 +755,7 @@ mod tests {
 
         linter.lint_source(source).unwrap();
 
-        assert!(linter
-            .violations
-            .iter()
-            .any(|v| v.rule == "eval-usage"));
+        assert!(linter.violations.iter().any(|v| v.rule == "eval-usage"));
     }
 
     #[test]
@@ -799,10 +837,7 @@ mod tests {
 
         linter.lint_source(source).unwrap();
 
-        assert!(linter
-            .violations
-            .iter()
-            .any(|v| v.rule == "no-hardcoded-test-data"));
+        assert!(linter.violations.iter().any(|v| v.rule == "no-hardcoded-test-data"));
     }
 }
 
@@ -824,11 +859,31 @@ mod tests {
 // every rule; `lint:ignore-file RULE` anywhere ignores the rule for the whole file.
 
 pub const LINT_RULES: &[(&str, LintSeverity, &str)] = &[
-    ("undefined-function", LintSeverity::Error, "call of an undefined function"),
-    ("unused-variable", LintSeverity::Warning, "variable assigned but never read"),
-    ("unreachable-code", LintSeverity::Warning, "code after return/throw/break/continue"),
-    ("shadowed-builtin", LintSeverity::Warning, "name shadows a builtin function"),
-    ("floor-division-comment", LintSeverity::Warning, "`//` starts a comment, it is not integer division"),
+    (
+        "undefined-function",
+        LintSeverity::Error,
+        "call of an undefined function",
+    ),
+    (
+        "unused-variable",
+        LintSeverity::Warning,
+        "variable assigned but never read",
+    ),
+    (
+        "unreachable-code",
+        LintSeverity::Warning,
+        "code after return/throw/break/continue",
+    ),
+    (
+        "shadowed-builtin",
+        LintSeverity::Warning,
+        "name shadows a builtin function",
+    ),
+    (
+        "floor-division-comment",
+        LintSeverity::Warning,
+        "`//` starts a comment, it is not integer division",
+    ),
 ];
 
 struct SrcLine<'a> {
@@ -877,7 +932,10 @@ fn assignment_target(masked: &str) -> Option<(usize, String)> {
         i
     };
     let word = |i: usize| -> Option<String> {
-        let w: String = chars[i.min(chars.len())..].iter().take_while(|c| c.is_alphanumeric() || **c == '_').collect();
+        let w: String = chars[i.min(chars.len())..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric() || **c == '_')
+            .collect();
         if w.is_empty() || w.chars().next().map_or(true, |c| c.is_ascii_digit()) {
             None
         } else {
@@ -978,7 +1036,10 @@ fn split_params(masked: &str) -> Vec<String> {
         }
     }
     parts.push(part);
-    parts.iter().filter_map(|p| words_with_pos(p).first().map(|(_, w)| w.clone())).collect()
+    parts
+        .iter()
+        .filter_map(|p| words_with_pos(p).first().map(|(_, w)| w.clone()))
+        .collect()
 }
 
 /// Lint Killer source with the rules above. Violations are sorted by line.
@@ -996,7 +1057,13 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
                 _ => {}
             }
         }
-        lines.push(SrcLine { raw, masked, code, depth_before: before, depth_after: depth });
+        lines.push(SrcLine {
+            raw,
+            masked,
+            code,
+            depth_before: before,
+            depth_after: depth,
+        });
     }
     if lines.is_empty() {
         return Vec::new();
@@ -1005,8 +1072,16 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
     let builtins = crate::lsp_core::builtin_names();
     let mut out: Vec<LintViolation> = Vec::new();
     let mut add = |rule: &str, ln: usize, col: usize, msg: String| {
-        let sev = LINT_RULES.iter().find(|r| r.0 == rule).map(|r| r.1).unwrap_or(LintSeverity::Warning);
-        out.push(LintViolation::new(rule.to_string(), sev, msg).with_line(ln + 1).with_column(col + 1));
+        let sev = LINT_RULES
+            .iter()
+            .find(|r| r.0 == rule)
+            .map(|r| r.1)
+            .unwrap_or(LintSeverity::Warning);
+        out.push(
+            LintViolation::new(rule.to_string(), sev, msg)
+                .with_line(ln + 1)
+                .with_column(col + 1),
+        );
     };
 
     // ---- structure: functions, classes, parameters ---------------------------------------
@@ -1040,10 +1115,20 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
             has_import = true;
         }
         let name_idx = if first == "async" { 2 } else { 1 };
-        let kind = if first == "async" { ws.get(1).map(|(_, w)| w.as_str()).unwrap_or("") } else { first };
+        let kind = if first == "async" {
+            ws.get(1).map(|(_, w)| w.as_str()).unwrap_or("")
+        } else {
+            first
+        };
         if matches!(kind, "fn" | "kfn" | "akfn") {
             if let Some((_, name)) = ws.get(name_idx) {
-                fns.push(FnInfo { name: name.clone(), start: i, end: find_end(i), params: split_params(&l.masked), is_method: false });
+                fns.push(FnInfo {
+                    name: name.clone(),
+                    start: i,
+                    end: find_end(i),
+                    params: split_params(&l.masked),
+                    is_method: false,
+                });
             }
         } else if first == "class" {
             if let Some((_, name)) = ws.get(1) {
@@ -1052,7 +1137,9 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
         }
     }
     for f in fns.iter_mut() {
-        f.is_method = class_names.iter().any(|(_, s, e)| f.start > *s && f.start <= *e && lines[f.start].depth_before == lines[*s].depth_before + 1);
+        f.is_method = class_names.iter().any(|(_, s, e)| {
+            f.start > *s && f.start <= *e && lines[f.start].depth_before == lines[*s].depth_before + 1
+        });
     }
 
     // ---- names defined anywhere --------------------------------------------------------------
@@ -1119,25 +1206,45 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
     for f in &fns {
         if !f.is_method && is_builtin(&f.name) {
             let col = lines[f.start].masked.find(f.name.as_str()).unwrap_or(0);
-            add("shadowed-builtin", f.start, col, format!("function `{}` shadows the builtin of the same name", f.name));
+            add(
+                "shadowed-builtin",
+                f.start,
+                col,
+                format!("function `{}` shadows the builtin of the same name", f.name),
+            );
         }
         for p in &f.params {
             if is_builtin(p) {
                 let col = lines[f.start].masked.find(p.as_str()).unwrap_or(0);
-                add("shadowed-builtin", f.start, col, format!("parameter `{p}` shadows the builtin of the same name"));
+                add(
+                    "shadowed-builtin",
+                    f.start,
+                    col,
+                    format!("parameter `{p}` shadows the builtin of the same name"),
+                );
             }
         }
     }
     for (c, s, _) in &class_names {
         if is_builtin(c) {
-            add("shadowed-builtin", *s, lines[*s].masked.find(c.as_str()).unwrap_or(0), format!("class `{c}` shadows the builtin of the same name"));
+            add(
+                "shadowed-builtin",
+                *s,
+                lines[*s].masked.find(c.as_str()).unwrap_or(0),
+                format!("class `{c}` shadows the builtin of the same name"),
+            );
         }
     }
     let mut shadow_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (i, l) in lines.iter().enumerate() {
         if let Some((col, name)) = assignment_target(&l.masked) {
             if is_builtin(&name) && shadow_seen.insert(name.clone()) {
-                add("shadowed-builtin", i, col, format!("variable `{name}` shadows the builtin of the same name"));
+                add(
+                    "shadowed-builtin",
+                    i,
+                    col,
+                    format!("variable `{name}` shadows the builtin of the same name"),
+                );
             }
         }
     }
@@ -1168,7 +1275,10 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
         }
         (occurrences, targets, first_target)
     };
-    let mut check_unused = |range: std::ops::RangeInclusive<usize>, top_level_only: bool, params: &[String], add: &mut dyn FnMut(&str, usize, usize, String)| {
+    let mut check_unused = |range: std::ops::RangeInclusive<usize>,
+                            top_level_only: bool,
+                            params: &[String],
+                            add: &mut dyn FnMut(&str, usize, usize, String)| {
         let mut names: Vec<String> = Vec::new();
         for i in range.clone() {
             if top_level_only && lines[i].depth_before != 0 {
@@ -1195,7 +1305,12 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
                     ws.first().map_or(false, |(_, w)| w == "global") && ws.iter().skip(1).any(|(_, w)| *w == n)
                 });
                 if !declared_global {
-                    add("unused-variable", i, col, format!("variable `{n}` is assigned but never used"));
+                    add(
+                        "unused-variable",
+                        i,
+                        col,
+                        format!("variable `{n}` is assigned but never used"),
+                    );
                 }
             }
         }
@@ -1225,10 +1340,18 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
             let nfirst: String = nt.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
             if lines[j].depth_before == lines[i].depth_before
                 && !nt.starts_with(|c| matches!(c, '}' | ')' | ']' | ':'))
-                && !matches!(nfirst.as_str(), "case" | "default" | "else" | "elif" | "catch" | "finally")
+                && !matches!(
+                    nfirst.as_str(),
+                    "case" | "default" | "else" | "elif" | "catch" | "finally"
+                )
             {
                 let col = lines[j].masked.chars().count() - lines[j].masked.trim_start().chars().count();
-                add("unreachable-code", j, col, format!("code after `{first}` is never executed"));
+                add(
+                    "unreachable-code",
+                    j,
+                    col,
+                    format!("code after `{first}` is never executed"),
+                );
             }
         }
     }
@@ -1242,12 +1365,23 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
         }
         let before: String = rc[..cs].iter().collect::<String>().trim_end().to_string();
         let after: String = rc[cs + 2..].iter().collect::<String>().trim().to_string();
-        let ends_operand = before.chars().last().map_or(false, |c| c.is_alphanumeric() || c == '_' || c == ')' || c == ']');
+        let ends_operand = before
+            .chars()
+            .last()
+            .map_or(false, |c| c.is_alphanumeric() || c == '_' || c == ')' || c == ']');
         let in_expr = before.contains('=') || before.trim_start().starts_with("return");
         let numeric_after = after.chars().next().map_or(false, |c| c.is_ascii_digit())
-            && after.trim_end_matches(|c| matches!(c, ')' | ']' | ' ')).chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_');
+            && after
+                .trim_end_matches(|c| matches!(c, ')' | ']' | ' '))
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '_');
         if ends_operand && (crate::hints::floor_division_hint(l.raw).is_some() || (in_expr && numeric_after)) {
-            add("floor-division-comment", i, cs, "`//` starts a comment in Killer; use floor(a / b) for integer division".to_string());
+            add(
+                "floor-division-comment",
+                i,
+                cs,
+                "`//` starts a comment in Killer; use floor(a / b) for integer division".to_string(),
+            );
         }
     }
 
@@ -1293,7 +1427,10 @@ mod killer_rule_tests {
     use super::*;
 
     fn rules(src: &str) -> Vec<(String, usize)> {
-        lint_killer(src).into_iter().map(|v| (v.rule, v.line.unwrap())).collect()
+        lint_killer(src)
+            .into_iter()
+            .map(|v| (v.rule, v.line.unwrap()))
+            .collect()
     }
 
     #[test]

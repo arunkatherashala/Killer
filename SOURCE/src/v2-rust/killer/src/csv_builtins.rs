@@ -38,7 +38,11 @@ fn records(text: &str, delim: char) -> Result<Vec<Vec<String>>, String> {
     let mut quote_line = 1usize;
     let mut chars = text.chars().peekable();
     fn finish(field: &mut String, quoted: &mut bool, row: &mut Vec<String>) {
-        let v = if *quoted { std::mem::take(field) } else { std::mem::take(field).trim().to_string() };
+        let v = if *quoted {
+            std::mem::take(field)
+        } else {
+            std::mem::take(field).trim().to_string()
+        };
         *quoted = false;
         row.push(v);
     }
@@ -142,7 +146,14 @@ pub fn csv_columns(args: &[Value]) -> Result<Value, VmError> {
     };
     let delim = delimiter_arg(args, "csv_columns")?;
     let recs = records(text, delim).map_err(|e| VmError::runtime_error(format!("csv_columns(): {}", e)))?;
-    Ok(Value::from(recs.into_iter().next().unwrap_or_default().into_iter().map(Value::str).collect::<Vec<_>>()))
+    Ok(Value::from(
+        recs.into_iter()
+            .next()
+            .unwrap_or_default()
+            .into_iter()
+            .map(Value::str)
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn cell(v: &Value) -> String {
@@ -208,7 +219,12 @@ pub fn to_csv(args: &[Value]) -> Result<Value, VmError> {
                     }
                 }
             }
-            other => return err(format!("to_csv(): every row must be a dict (or every row a list), got {}", other.type_name())),
+            other => {
+                return err(format!(
+                    "to_csv(): every row must be a dict (or every row a list), got {}",
+                    other.type_name()
+                ))
+            }
         }
     }
     if headers.is_empty() {
@@ -218,7 +234,10 @@ pub fn to_csv(args: &[Value]) -> Result<Value, VmError> {
     out.push('\n');
     for r in &rows {
         if let Value::Dict(d) = r {
-            let line: Vec<String> = headers.iter().map(|h| quote(&d.get(h).map(|v| cell(&v)).unwrap_or_default(), delim)).collect();
+            let line: Vec<String> = headers
+                .iter()
+                .map(|h| quote(&d.get(h).map(|v| cell(&v)).unwrap_or_default(), delim))
+                .collect();
             out.push_str(&join_line(line, &sep));
             out.push('\n');
         }
@@ -257,16 +276,31 @@ mod tests {
     fn round_trip_whitespace_and_empty() {
         let rows = Value::from(vec![
             Value::Dict(SharedDict::from_pairs(vec![("a".to_string(), Value::Str("".into()))])),
-            Value::Dict(SharedDict::from_pairs(vec![("a".to_string(), Value::Str("\tx".into()))])),
-            Value::Dict(SharedDict::from_pairs(vec![("a".to_string(), Value::Str("y\t".into()))])),
+            Value::Dict(SharedDict::from_pairs(vec![(
+                "a".to_string(),
+                Value::Str("\tx".into()),
+            )])),
+            Value::Dict(SharedDict::from_pairs(vec![(
+                "a".to_string(),
+                Value::Str("y\t".into()),
+            )])),
         ]);
-        let text = match to_csv(&[rows]).unwrap() { Value::Str(s) => s, _ => panic!() };
-        let back = parse_csv(&[Value::Str(text)]).unwrap();
-        let arr = match back { Value::Array(a) => a.to_vec(), _ => panic!() };
-        let vals: Vec<String> = arr.iter().map(|d| match d {
-            Value::Dict(d) => format!("{}", d.get("a").unwrap()),
+        let text = match to_csv(&[rows]).unwrap() {
+            Value::Str(s) => s,
             _ => panic!(),
-        }).collect();
+        };
+        let back = parse_csv(&[Value::Str(text)]).unwrap();
+        let arr = match back {
+            Value::Array(a) => a.to_vec(),
+            _ => panic!(),
+        };
+        let vals: Vec<String> = arr
+            .iter()
+            .map(|d| match d {
+                Value::Dict(d) => format!("{}", d.get("a").unwrap()),
+                _ => panic!(),
+            })
+            .collect();
         assert_eq!(vals, vec!["", "\tx", "y\t"]);
     }
 

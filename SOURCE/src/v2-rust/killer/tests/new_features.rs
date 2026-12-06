@@ -9,7 +9,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn script(src: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("killer_nf_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_nf_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, src).unwrap();
@@ -20,7 +24,8 @@ fn lf(b: &[u8]) -> String {
     String::from_utf8_lossy(b).replace("\r\n", "\n")
 }
 
-const PROGRAM: &str = "fn add(a, b) {\n  c = a + b\n  return c\n}\nx = 1\ny = add(x, 2)\nprintln(y)\nprintln(\"done\")\n";
+const PROGRAM: &str =
+    "fn add(a, b) {\n  c = a + b\n  return c\n}\nx = 1\ny = add(x, 2)\nprintln(y)\nprintln(\"done\")\n";
 
 fn debug(input: &str, extra: &[&str]) -> (bool, String, String) {
     let file = script(PROGRAM);
@@ -45,7 +50,10 @@ fn debugger_steps_into_a_call_and_shows_the_call_stack_and_locals() {
     assert!(ok, "{err}");
     assert!(out.contains("c = a + b"), "stopped inside add: {out}");
     assert!(out.contains("called from") && out.contains(":6"), "call stack: {out}");
-    assert!(out.contains("a = 1") && out.contains("b = 2"), "locals by source name: {out}");
+    assert!(
+        out.contains("a = 1") && out.contains("b = 2"),
+        "locals by source name: {out}"
+    );
     assert!(out.contains("3\n") && out.contains("done"), "program output: {out}");
 }
 
@@ -82,13 +90,24 @@ fn debugger_names_captured_variables_and_lambda_parameters() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"c\nlocals\nc\nlocals\nc\n").unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"c\nlocals\nc\nlocals\nc\n")
+        .unwrap();
     let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     let (text, err) = (lf(&out.stdout), lf(&out.stderr));
     assert!(out.status.success(), "{err}");
     let shown = |part: &str, want: &str| part.lines().any(|l| l.trim_start_matches("(kdb) ") == want);
-    let inner = text.split(":3:").nth(1).unwrap_or("").split(":10:").next().unwrap_or("");
+    let inner = text
+        .split(":3:")
+        .nth(1)
+        .unwrap_or("")
+        .split(":10:")
+        .next()
+        .unwrap_or("");
     for want in ["x = 5", "base = 10", "step = 2"] {
         assert!(shown(inner, want), "closure locals must show {want}: {text}");
     }
@@ -96,7 +115,10 @@ fn debugger_names_captured_variables_and_lambda_parameters() {
     for want in ["v = 3"] {
         assert!(shown(lambda, want), "lambda locals must show {want}: {text}");
     }
-    assert!(!text.contains("slot ") && !text.contains("arg0"), "no unnamed slots: {text}");
+    assert!(
+        !text.contains("slot ") && !text.contains("arg0"),
+        "no unnamed slots: {text}"
+    );
     assert!(text.contains("30\n") && text.contains("[9]"), "program output: {text}");
 }
 
@@ -118,7 +140,12 @@ println(r[0], r[1], r[2], r[3], n)
 "#;
     let file = script(src);
     // the page is served on 127.0.0.1: the SSRF guard blocks loopback unless it is allowed explicitly
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("KILLER_ALLOW_PRIVATE_NET", "1").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .env("KILLER_ALLOW_PRIVATE_NET", "1")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     assert!(out.status.success(), "{}", lf(&out.stderr));
     assert_eq!(lf(&out.stdout).trim(), "true {\"result\":10} 404 200 4");
@@ -127,10 +154,18 @@ println(r[0], r[1], r[2], r[3], n)
 #[test]
 fn gui_open_refuses_bad_targets() {
     let file = script("gui_open(\"ftp://example.com/x\")\n");
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     assert!(!out.status.success());
-    assert!(lf(&out.stderr).contains("not an http(s) address"), "{}", lf(&out.stderr));
+    assert!(
+        lf(&out.stderr).contains("not an http(s) address"),
+        "{}",
+        lf(&out.stderr)
+    );
 }
 
 /// Breakpoints and stepping in closures and in callbacks run by builtins (OPEN_ITEMS #60).

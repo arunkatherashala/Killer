@@ -3,7 +3,7 @@
 //! Also includes InstancedMesh for efficient rendering of many copies,
 //! and Fog (linear + exponential) for scene atmosphere.
 
-use super::scene3d::{Vec3, Color3, Mat4};
+use super::scene3d::{Color3, Mat4, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Sprite
@@ -17,24 +17,34 @@ pub struct Sprite {
     pub color: Color3,
     pub opacity: f64,
     pub texture_id: Option<u64>,
-    pub center: [f64; 2],  // anchor point (0.5, 0.5) = center
+    pub center: [f64; 2], // anchor point (0.5, 0.5) = center
 }
 
 impl Sprite {
     pub fn new(position: Vec3) -> Self {
         Sprite {
-            position, scale: Vec3::new(1.0, 1.0, 1.0),
-            color: Color3::WHITE, opacity: 1.0,
-            texture_id: None, center: [0.5, 0.5],
+            position,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            color: Color3::WHITE,
+            opacity: 1.0,
+            texture_id: None,
+            center: [0.5, 0.5],
         }
     }
 
     pub fn with_scale(mut self, w: f64, h: f64) -> Self {
-        self.scale = Vec3::new(w, h, 1.0); self
+        self.scale = Vec3::new(w, h, 1.0);
+        self
     }
 
-    pub fn with_color(mut self, c: Color3) -> Self { self.color = c; self }
-    pub fn with_texture(mut self, id: u64) -> Self { self.texture_id = Some(id); self }
+    pub fn with_color(mut self, c: Color3) -> Self {
+        self.color = c;
+        self
+    }
+    pub fn with_texture(mut self, id: u64) -> Self {
+        self.texture_id = Some(id);
+        self
+    }
 
     /// Compute billboard model matrix (always faces camera).
     pub fn billboard_matrix(&self, camera_right: &Vec3, camera_up: &Vec3) -> Mat4 {
@@ -45,12 +55,26 @@ impl Sprite {
         let sx = self.scale.x;
         let sy = self.scale.y;
         // column-major flat [f64;16]
-        Mat4 { m: [
-            r.x * sx, r.y * sx, r.z * sx, 0.0,
-            u.x * sy, u.y * sy, u.z * sy, 0.0,
-            f.x,      f.y,      f.z,      0.0,
-            p.x,      p.y,      p.z,      1.0,
-        ]}
+        Mat4 {
+            m: [
+                r.x * sx,
+                r.y * sx,
+                r.z * sx,
+                0.0,
+                u.x * sy,
+                u.y * sy,
+                u.z * sy,
+                0.0,
+                f.x,
+                f.y,
+                f.z,
+                0.0,
+                p.x,
+                p.y,
+                p.z,
+                1.0,
+            ],
+        }
     }
 }
 
@@ -78,30 +102,42 @@ pub struct InstancedMesh {
 impl InstancedMesh {
     pub fn new(geometry_id: u64, material_id: u64, max: usize) -> Self {
         InstancedMesh {
-            geometry_id, material_id,
+            geometry_id,
+            material_id,
             instances: Vec::with_capacity(max),
-            max_count: max, frustum_culled: true,
+            max_count: max,
+            frustum_culled: true,
         }
     }
 
     pub fn add_instance(&mut self, transform: Mat4, color: Option<Color3>) -> Option<usize> {
-        if self.instances.len() >= self.max_count { return None; }
+        if self.instances.len() >= self.max_count {
+            return None;
+        }
         let idx = self.instances.len();
         self.instances.push(InstanceData { transform, color });
         Some(idx)
     }
 
     pub fn set_transform(&mut self, idx: usize, transform: Mat4) {
-        if let Some(inst) = self.instances.get_mut(idx) { inst.transform = transform; }
+        if let Some(inst) = self.instances.get_mut(idx) {
+            inst.transform = transform;
+        }
     }
 
     pub fn set_color(&mut self, idx: usize, color: Color3) {
-        if let Some(inst) = self.instances.get_mut(idx) { inst.color = Some(color); }
+        if let Some(inst) = self.instances.get_mut(idx) {
+            inst.color = Some(color);
+        }
     }
 
-    pub fn count(&self) -> usize { self.instances.len() }
+    pub fn count(&self) -> usize {
+        self.instances.len()
+    }
 
-    pub fn clear(&mut self) { self.instances.clear(); }
+    pub fn clear(&mut self) {
+        self.instances.clear();
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -135,12 +171,8 @@ impl Fog {
     /// Compute fog factor (0 = no fog, 1 = fully fogged) for a given distance.
     pub fn factor(&self, distance: f64) -> f64 {
         match self {
-            Fog::Linear { near, far, .. } => {
-                ((far - distance) / (far - near)).clamp(0.0, 1.0)
-            }
-            Fog::Exponential { density, .. } => {
-                (-density * distance).exp().clamp(0.0, 1.0)
-            }
+            Fog::Linear { near, far, .. } => ((far - distance) / (far - near)).clamp(0.0, 1.0),
+            Fog::Exponential { density, .. } => (-density * distance).exp().clamp(0.0, 1.0),
             Fog::ExponentialSquared { density, .. } => {
                 let d = density * distance;
                 (-d * d).exp().clamp(0.0, 1.0)

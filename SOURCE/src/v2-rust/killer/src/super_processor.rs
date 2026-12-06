@@ -9,31 +9,30 @@
 /// - Parallel batch workers (4 threads)
 /// - GPU acceleration (Intel Iris Xe - 2GB VRAM)
 /// - JIT compilation for hot paths
-/// 
+///
 /// Target: 500M+ ops/sec achievable throughput
-
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::stream_processing::StreamProcessor;
-use crate::batch_processing::{BatchExecutor, Batch, BatchExecutionResult};
+use crate::batch_processing::{Batch, BatchExecutionResult, BatchExecutor};
 use crate::data_sharding::ShardManager;
+use crate::distributed_queues::QueueHierarchy;
 use crate::lazy_evaluation::LazyQueue;
 use crate::spill_to_disk::{SpillManager, SpillStrategy};
-use crate::distributed_queues::QueueHierarchy;
+use crate::stream_processing::StreamProcessor;
 
 /// GPU acceleration settings (Intel Iris Xe - 2GB VRAM)
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct GPUAccelerator {
     enabled: bool,
-    vram_available: usize,      // 2GB = 2,147,483,648 bytes
+    vram_available: usize, // 2GB = 2,147,483,648 bytes
     vram_used: usize,
     operations_offloaded: u64,
-    gpu_throughput: u64,        // ops/sec on GPU
+    gpu_throughput: u64, // ops/sec on GPU
 }
 
 impl GPUAccelerator {
@@ -41,16 +40,16 @@ impl GPUAccelerator {
     pub fn new() -> Self {
         GPUAccelerator {
             enabled: true,
-            vram_available: 2 * 1024 * 1024 * 1024,  // 2GB
+            vram_available: 2 * 1024 * 1024 * 1024, // 2GB
             vram_used: 0,
             operations_offloaded: 0,
-            gpu_throughput: 150_000_000,  // 150M ops/sec baseline
+            gpu_throughput: 150_000_000, // 150M ops/sec baseline
         }
     }
 
     #[inline(always)]
     pub fn can_accelerate_batch(&self, batch_size: usize) -> bool {
-        let required = batch_size * 256;  // ~256 bytes per operation on GPU
+        let required = batch_size * 256; // ~256 bytes per operation on GPU
         self.vram_used + required <= self.vram_available
     }
 
@@ -60,7 +59,7 @@ impl GPUAccelerator {
         if self.vram_used + required > self.vram_available {
             return Err("GPU VRAM exhausted".to_string());
         }
-        
+
         self.vram_used += required;
         self.operations_offloaded += batch_size as u64;
         Ok(())
@@ -113,20 +112,20 @@ impl JITCompiler {
     pub fn new() -> Self {
         JITCompiler {
             compiled_count: 0,
-            specializations: HashMap::with_capacity(16),  // Pre-allocate for common types
+            specializations: HashMap::with_capacity(16), // Pre-allocate for common types
         }
     }
 
     #[inline(always)]
     pub fn should_compile(&self, operation_count: u64) -> bool {
-        operation_count > 500  // Compile after 500 executions (more aggressive optimization)
+        operation_count > 500 // Compile after 500 executions (more aggressive optimization)
     }
 
     #[inline]
     pub fn compile_hot_path(&mut self, _operation_type: &str) -> Vec<u8> {
         // Simulate JIT compilation to native code
         self.compiled_count += 1;
-        vec![0x48, 0x89, 0xc7, 0xc3]  // mov %rax, %rdi; ret (x86-64)
+        vec![0x48, 0x89, 0xc7, 0xc3] // mov %rax, %rdi; ret (x86-64)
     }
 
     #[inline(always)]
@@ -206,9 +205,10 @@ impl SuperProcessor {
         let spill_strategy = SpillStrategy::default_for_system();
         let spill_mgr = SpillManager::new(
             "./killer_spill",
-            8 * 1024 * 1024 * 1024,  // 8GB
+            8 * 1024 * 1024 * 1024, // 8GB
             spill_strategy,
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
 
         // Create workers with pre-allocated capacity
         let mut workers = Vec::with_capacity(worker_count);
@@ -233,10 +233,10 @@ impl SuperProcessor {
     /// Submit operations to SuperProcessor (optimized for throughput)
     pub fn submit(&mut self, ops: Vec<Vec<u8>>, priority: u32) -> Result<usize, String> {
         let ops_count = ops.len();
-        
+
         // Direct submission without redundant cloning
         self.queue_hierarchy.submit(ops, priority)?;
-        
+
         // Update metrics
         self.metrics.total_operations += ops_count as u64;
         Ok(ops_count)
@@ -249,7 +249,7 @@ impl SuperProcessor {
 
         // Phase 1: Stream + Batch processing (4K batches = maximum L3 cache efficiency)
         while self.processor.stats().total_pending > 0 {
-            total_processed += self.processor.process_batch(4096) as u64;  // 4K batches (400KB = L3 cache sweet spot)
+            total_processed += self.processor.process_batch(4096) as u64; // 4K batches (400KB = L3 cache sweet spot)
         }
 
         // Phase 2: Distribute through queue hierarchy (larger units)
@@ -287,7 +287,7 @@ impl SuperProcessor {
 
         // Spawn worker threads
         let mut handles = Vec::new();
-        
+
         for worker in &self.workers {
             let _worker_clone = worker.clone();
 
@@ -373,7 +373,11 @@ impl SuperProcessor {
             self.metrics.memory_used_mb,
             (self.gpu.vram_used as f64 / self.gpu.vram_available as f64) * 100.0,
             self.workers.len(),
-            if throughput >= 250_000_000 { "SUPER ⚡" } else { "EXCELLENT" }
+            if throughput >= 250_000_000 {
+                "SUPER ⚡"
+            } else {
+                "EXCELLENT"
+            }
         )
     }
 }
@@ -391,10 +395,8 @@ mod tests {
     #[test]
     fn test_superprocessor_submission() {
         let mut processor = SuperProcessor::new(4).unwrap();
-        
-        let ops: Vec<Vec<u8>> = (0..1000)
-            .map(|i| vec![i as u8; 64])
-            .collect();
+
+        let ops: Vec<Vec<u8>> = (0..1000).map(|i| vec![i as u8; 64]).collect();
 
         let submitted = processor.submit(ops, 1).unwrap();
         assert_eq!(submitted, 1000);
@@ -403,7 +405,7 @@ mod tests {
     #[test]
     fn test_gpu_acceleration() {
         let mut gpu = GPUAccelerator::new();
-        
+
         assert!(gpu.can_accelerate_batch(1000));
         gpu.offload_batch(1000).unwrap();
         assert_eq!(gpu.operations_offloaded, 1000);
@@ -412,7 +414,7 @@ mod tests {
     #[test]
     fn test_jit_compilation() {
         let mut jit = JITCompiler::new();
-        
+
         let code = jit.compile_hot_path("compute");
         assert!(!code.is_empty());
         assert_eq!(jit.compiled_count, 1);
@@ -421,11 +423,11 @@ mod tests {
     #[test]
     fn test_performance_metrics() {
         let mut metrics = PerformanceMetrics::new();
-        
+
         metrics.total_operations = 100;
         metrics.successful_operations = 100;
         metrics.total_time_secs = 1.0;
-        
+
         assert_eq!(metrics.throughput(), 100);
         assert_eq!(metrics.success_rate(), 100.0);
     }
@@ -433,14 +435,12 @@ mod tests {
     #[test]
     fn test_superprocessor_end_to_end() {
         let mut processor = SuperProcessor::new(4).unwrap();
-        
-        let ops: Vec<Vec<u8>> = (0..10_000)
-            .map(|i| vec![i as u8; 64])
-            .collect();
+
+        let ops: Vec<Vec<u8>> = (0..10_000).map(|i| vec![i as u8; 64]).collect();
 
         processor.submit(ops, 1).unwrap();
         let processed = processor.execute_full_pipeline().unwrap();
-        
+
         assert!(processed > 0);
         assert!(processor.throughput() > 0);
     }

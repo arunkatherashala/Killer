@@ -12,7 +12,10 @@ fn s(x: &str) -> Value {
 }
 
 fn opts(mb: i64) -> Value {
-    Value::Dict(SharedDict::new(HashMap::from([("max_memory_mb".to_string(), Value::Integer(mb))])))
+    Value::Dict(SharedDict::new(HashMap::from([(
+        "max_memory_mb".to_string(),
+        Value::Integer(mb),
+    )])))
 }
 
 fn ev(name: &str, code: &str, mb: Option<i64>) -> Result<Value, String> {
@@ -25,7 +28,12 @@ fn ev(name: &str, code: &str, mb: Option<i64>) -> Result<Value, String> {
 
 /// Run on a thread with a large stack, like the interpreter's own main thread does (nested VMs are deep).
 fn big<F: FnOnce() + Send + 'static>(f: F) {
-    std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(f).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 fn is_mem(r: &Result<Value, String>, mb: u64) -> bool {
@@ -97,7 +105,12 @@ fn a_moderate_allocation_still_works() {
     big(|| {
         let r = ev("eval", "len('a' * 10000000)", None);
         assert_eq!(r.map(|v| format!("{v}")), Ok("10000000".to_string()));
-        let r = ev("exec", "l = []\nfor i in range(200000) {\n  l.push(i)\n}\nn = len(l)\n", None).unwrap();
+        let r = ev(
+            "exec",
+            "l = []\nfor i in range(200000) {\n  l.push(i)\n}\nn = len(l)\n",
+            None,
+        )
+        .unwrap();
         assert!(format!("{r}").contains("200000"), "{r}");
     });
 }
@@ -106,7 +119,10 @@ fn a_moderate_allocation_still_works() {
 fn the_configured_cap_is_respected() {
     big(|| {
         let code = "len('a' * 40000000)";
-        assert_eq!(ev("eval", code, Some(128)).map(|v| format!("{v}")), Ok("40000000".to_string()));
+        assert_eq!(
+            ev("eval", code, Some(128)).map(|v| format!("{v}")),
+            Ok("40000000".to_string())
+        );
         assert!(is_mem(&ev("eval", code, Some(16)), 16));
         assert!(is_mem(&ev("eval", code, Some(1)), 1));
     });
@@ -119,10 +135,16 @@ fn the_hard_maximum_and_bad_values_are_rejected() {
         assert!(matches!(&r, Err(m) if m.contains("from 1 to 2048")), "{bad}: {r:?}");
     }
     assert_eq!(ev("eval", "1", Some(2048)).map(|v| format!("{v}")), Ok("1".to_string()));
-    let bad = Value::Dict(SharedDict::new(HashMap::from([("max_memory".to_string(), Value::Integer(5))])));
+    let bad = Value::Dict(SharedDict::new(HashMap::from([(
+        "max_memory".to_string(),
+        Value::Integer(5),
+    )])));
     assert!(BuiltinFunctions::call("eval", &[s("1"), Value::Null, bad]).is_err());
     assert!(BuiltinFunctions::call("eval", &[s("1"), Value::Null, Value::Integer(5)]).is_err());
-    let fl = Value::Dict(SharedDict::new(HashMap::from([("max_memory_mb".to_string(), Value::Number(1.5))])));
+    let fl = Value::Dict(SharedDict::new(HashMap::from([(
+        "max_memory_mb".to_string(),
+        Value::Number(1.5),
+    )])));
     assert!(BuiltinFunctions::call("eval", &[s("1"), Value::Null, fl]).is_err());
 }
 
@@ -131,7 +153,10 @@ fn nested_evals_have_their_own_cap_and_a_shared_overall_bound() {
     big(|| {
         // the inner cap (2 MB) is smaller than the outer one (64 MB): the inner call fails, the outer one continues
         let inner = "len('a' * 5000000)";
-        let code = format!("r = ''\ntry {{\n  eval(\"{}\", null, {{\"max_memory_mb\": 2}})\n}} catch e {{\n  r = e\n}}\nr\n", inner);
+        let code = format!(
+            "r = ''\ntry {{\n  eval(\"{}\", null, {{\"max_memory_mb\": 2}})\n}} catch e {{\n  r = e\n}}\nr\n",
+            inner
+        );
         let r = ev("exec", &code, Some(64)).unwrap();
         assert!(format!("{r}").contains("memory limit exceeded (2 MB)"), "{r}");
         // the inner call asks for much more than the outer cap: the outer bound still applies

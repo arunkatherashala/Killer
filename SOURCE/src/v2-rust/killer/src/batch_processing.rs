@@ -1,11 +1,10 @@
 /// Batch Processing Engine for Killer V2.1
 /// Groups operations into optimal batch sizes for cache efficiency
-/// 
+///
 /// Formula: optimal_batch_size = (L3_cache / operation_cost) × core_count
 /// For i5-1145G7: (12MB / 100B) × 4 = ~490K ops (conservative: 1,024)
-/// 
+///
 /// Benefit: Reduce context switches from 4K to ~100, improve cache locality
-
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -66,7 +65,7 @@ impl BatchSizer {
     pub fn calculate_optimal_size(&self) -> usize {
         // Formula: (L3 cache / avg operation size) * core_count / 2 (conservative)
         let theoretical = (self.l3_cache_bytes / self.avg_operation_bytes) * self.core_count / 2;
-        
+
         // Common batch sizes: 256, 512, 1024, 2048
         match theoretical {
             0..=256 => 256,
@@ -164,7 +163,7 @@ impl BatchExecutor {
         for op in &mut batch.operations {
             // Simulate operation execution
             let result = self.execute_operation(&op.data);
-            
+
             if result {
                 successful += 1;
             } else {
@@ -235,7 +234,7 @@ impl BatchQueue {
         if self.pending.len() >= self.max_queue_size {
             return Err("Batch queue full".to_string());
         }
-        
+
         let batch_id = batch.batch_id;
         self.pending.push_back(batch);
         Ok(batch_id)
@@ -265,7 +264,7 @@ impl BatchQueue {
     pub fn stats(&self) -> BatchStats {
         let total_batches = self.pending.len() as u64 + self.completed.len() as u64;
         let completed = self.completed.len() as u64;
-        
+
         let avg_batch_size = if !self.pending.is_empty() {
             let total_ops: usize = self.pending.iter().map(|b| b.operations.len()).sum();
             total_ops as f64 / self.pending.len() as f64
@@ -357,7 +356,7 @@ mod tests {
     #[test]
     fn test_batch_builder() {
         let mut builder = BatchBuilder::new(10);
-        
+
         // Add less than batch size
         for i in 0..5 {
             let op = BatchOperation {
@@ -391,7 +390,7 @@ mod tests {
     #[test]
     fn test_batch_executor() {
         let mut executor = BatchExecutor::new();
-        
+
         let batch = Batch {
             batch_id: 0,
             operations: (0..100)
@@ -413,15 +412,18 @@ mod tests {
     #[test]
     fn test_batch_queue() {
         let mut queue = BatchQueue::new(1024, 100);
-        
+
         for batch_id in 0..10 {
             let batch = Batch {
                 batch_id,
-                operations: vec![BatchOperation {
-                    id: 0,
-                    data: vec![42; 32],
-                    priority: 1,
-                }; 10],
+                operations: vec![
+                    BatchOperation {
+                        id: 0,
+                        data: vec![42; 32],
+                        priority: 1,
+                    };
+                    10
+                ],
                 created_at: Instant::now(),
                 executed: false,
             };
@@ -438,7 +440,7 @@ mod tests {
     #[test]
     fn test_result_aggregator() {
         let mut agg = ResultAggregator::new();
-        
+
         for i in 0..5 {
             let result = BatchExecutionResult {
                 batch_id: i as u64,

@@ -169,11 +169,7 @@ impl ScalingStudyOrchestrator {
     }
 
     /// Run a scaling study test
-    pub fn run_study(
-        &mut self,
-        binary_size: BinarySize,
-        loop_category: LoopCategory,
-    ) -> ScalingStudyResult {
+    pub fn run_study(&mut self, binary_size: BinarySize, loop_category: LoopCategory) -> ScalingStudyResult {
         let loop_count = loop_category.loop_count();
         let binary_size_mb = match binary_size {
             BinarySize::Small => 45,
@@ -239,8 +235,8 @@ impl ScalingStudyOrchestrator {
         // Compare time growth to loop growth
         let loop_growth: f64 = self.results.last().unwrap().actual_loop_count as f64
             / self.results.first().unwrap().actual_loop_count as f64;
-        let time_growth: f64 = self.results.last().unwrap().optimization_time_sec
-            / self.results.first().unwrap().optimization_time_sec;
+        let time_growth: f64 =
+            self.results.last().unwrap().optimization_time_sec / self.results.first().unwrap().optimization_time_sec;
 
         // Logarithmic scaling: time_growth = O(log N)
         // Linear scaling: time_growth = O(N)

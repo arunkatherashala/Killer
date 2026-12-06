@@ -25,7 +25,7 @@ use super::sampler::GenerateConfig;
 // 151643 = <|endoftext|>  (EOS from the tokenizer's perspective)
 // 151644 = <|im_start|>   (start-of-turn marker)
 // 151645 = <|im_end|>     (end-of-turn marker — model outputs this after each turn)
-const QWEN2_IM_END:   u32 = 151645;
+const QWEN2_IM_END: u32 = 151645;
 const QWEN2_IM_START: u32 = 151644;
 
 /// DeepSeek-R1 / QwQ-style reasoning delimiter tags (must stay in sync with prompts below).
@@ -71,7 +71,9 @@ impl RlmResponse {
     }
 
     /// Character count of the thinking trace.
-    pub fn thinking_len(&self) -> usize { self.thinking.len() }
+    pub fn thinking_len(&self) -> usize {
+        self.thinking.len()
+    }
 }
 
 // --- Thinking-block parser ----------------------------------------------------
@@ -92,15 +94,15 @@ pub fn split_thinking(raw: &str) -> RlmResponse {
         if let Some(end) = body.find(RLM_THINK_CLOSE) {
             return RlmResponse {
                 thinking: body[..end].trim().to_string(),
-                answer:   body[end + RLM_THINK_CLOSE.len()..].trim().to_string(),
-                raw:      raw.to_string(),
+                answer: body[end + RLM_THINK_CLOSE.len()..].trim().to_string(),
+                raw: raw.to_string(),
             };
         }
         // Model is still mid-reasoning (no closing tag generated yet)
         return RlmResponse {
             thinking: body.trim().to_string(),
-            answer:   String::new(),
-            raw:      raw.to_string(),
+            answer: String::new(),
+            raw: raw.to_string(),
         };
     }
 
@@ -110,8 +112,8 @@ pub fn split_thinking(raw: &str) -> RlmResponse {
         if let Some(end) = body.find(ALT_CLOSE) {
             return RlmResponse {
                 thinking: body[..end].trim().to_string(),
-                answer:   body[end + ALT_CLOSE.len()..].trim().to_string(),
-                raw:      raw.to_string(),
+                answer: body[end + ALT_CLOSE.len()..].trim().to_string(),
+                raw: raw.to_string(),
             };
         }
     }
@@ -119,8 +121,8 @@ pub fn split_thinking(raw: &str) -> RlmResponse {
     // Standard model — no thinking tags
     RlmResponse {
         thinking: String::new(),
-        answer:   raw.trim().to_string(),
-        raw:      raw.to_string(),
+        answer: raw.trim().to_string(),
+        raw: raw.to_string(),
     }
 }
 
@@ -158,7 +160,7 @@ pub fn deepseek_r1_template(user_msg: &str, system: Option<&str>) -> String {
 pub fn qwq_template(user_msg: &str, system: Option<&str>) -> String {
     let sys = system.unwrap_or(
         "You are a helpful and harmless assistant that thinks carefully \
-         before answering."
+         before answering.",
     );
     format!(
         "<|im_start|>system\n{sys}<|im_end|>\n\
@@ -168,9 +170,7 @@ pub fn qwq_template(user_msg: &str, system: Option<&str>) -> String {
 }
 
 /// Auto-select the right RLM template based on the model's architecture string.
-pub fn rlm_template_auto(model_path: &str, user_msg: &str, system: Option<&str>)
-    -> Result<String, String>
-{
+pub fn rlm_template_auto(model_path: &str, user_msg: &str, system: Option<&str>) -> Result<String, String> {
     let gguf = GgufFile::open(model_path)?;
     let name = gguf.meta_str("general.name").unwrap_or_default().to_lowercase();
     let arch = gguf.meta_str("general.architecture").unwrap_or_default().to_lowercase();
@@ -202,29 +202,27 @@ pub fn rlm_template_auto(model_path: &str, user_msg: &str, system: Option<&str>)
 /// println!("Thinking:\n{}", resp.thinking);
 /// println!("Answer: {}", resp.answer);
 /// ```
-pub fn killer_think(model_path: &str, question: &str, max_tokens: usize)
-    -> Result<RlmResponse, String>
-{
+pub fn killer_think(model_path: &str, question: &str, max_tokens: usize) -> Result<RlmResponse, String> {
     let prompt = rlm_template_auto(model_path, question, None)?;
     let mut engine = KillerInference::load(model_path)?;
     // Stop at <|im_end|> and <|im_start|> — ChatML control tokens that mark the
     // end of the assistant's turn.  Without these, the model generates garbage
     // after closing </think> (it tries to start a new conversation turn).
-    let cfg = GenerateConfig::new(max_tokens)
-        .with_stop_tokens(vec![QWEN2_IM_END, QWEN2_IM_START]);
+    let cfg = GenerateConfig::new(max_tokens).with_stop_tokens(vec![QWEN2_IM_END, QWEN2_IM_START]);
     let raw = engine.generate(&prompt, &cfg)?;
     Ok(split_thinking(&raw))
 }
 
 /// Run a reasoning model with a custom system prompt.
-pub fn killer_think_with_system(model_path: &str, question: &str,
-                                 system: &str, max_tokens: usize)
-    -> Result<RlmResponse, String>
-{
+pub fn killer_think_with_system(
+    model_path: &str,
+    question: &str,
+    system: &str,
+    max_tokens: usize,
+) -> Result<RlmResponse, String> {
     let prompt = rlm_template_auto(model_path, question, Some(system))?;
     let mut engine = KillerInference::load(model_path)?;
-    let cfg = GenerateConfig::new(max_tokens)
-        .with_stop_tokens(vec![QWEN2_IM_END, QWEN2_IM_START]);
+    let cfg = GenerateConfig::new(max_tokens).with_stop_tokens(vec![QWEN2_IM_END, QWEN2_IM_START]);
     let raw = engine.generate(&prompt, &cfg)?;
     Ok(split_thinking(&raw))
 }
@@ -247,9 +245,7 @@ pub fn killer_think_with_system(model_path: &str, question: &str,
 /// println!("Thinking:\n{}", resp.thinking);
 /// println!("Answer: {}", resp.answer);
 /// ```
-pub fn killer_llm_as_rlm(model_path: &str, question: &str, max_tokens: usize)
-    -> Result<RlmResponse, String>
-{
+pub fn killer_llm_as_rlm(model_path: &str, question: &str, max_tokens: usize) -> Result<RlmResponse, String> {
     let system = "You are a careful reasoning assistant. \
         Before giving your final answer, think through the problem step by step. \
         Write your entire reasoning process inside <think> and </think> tags. \
@@ -268,11 +264,7 @@ mod tests {
 
     #[test]
     fn split_redacted_thinking_parses_answer() {
-        let raw = format!(
-            "preamble {}step1{}final reply",
-            RLM_THINK_OPEN,
-            RLM_THINK_CLOSE
-        );
+        let raw = format!("preamble {}step1{}final reply", RLM_THINK_OPEN, RLM_THINK_CLOSE);
         let r = split_thinking(&raw);
         assert_eq!(r.thinking, "step1");
         assert_eq!(r.answer, "final reply");

@@ -1,25 +1,23 @@
 #![allow(unsafe_code)]
 
+use crate::builtin::BuiltinFunctions;
 use crate::bytecode::{Instruction, Program};
 use crate::error::VmError;
-use crate::value::{Value, ClassDef, ObjectInstance, Method};
 use crate::exception::ExceptionManager;
 use crate::generator::GeneratorManager;
-use crate::builtin::BuiltinFunctions;
 use crate::instruction_cache::InstructionCache;
 use crate::jit_compiler::JitCompiler;
-use crate::native_codegen::NativeCodeGenerator;
-use crate::variable_caching::LoopOptimization;
-use crate::runtime_optimization::{HotCodeDetector, BasecodeJITCompiler, ArithmeticLoopFastPath};
-use crate::security::{
-    CapabilityScopeGuard, CapabilitySet, ExecutionBudget, RecursionGuard,
-};
 use crate::jit_x86::JitEngine;
+use crate::native_codegen::NativeCodeGenerator;
+use crate::runtime_optimization::{ArithmeticLoopFastPath, BasecodeJITCompiler, HotCodeDetector};
+use crate::security::{CapabilityScopeGuard, CapabilitySet, ExecutionBudget, RecursionGuard};
+use crate::value::{ClassDef, Method, ObjectInstance, Value};
+use crate::variable_caching::LoopOptimization;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::LazyLock;
-use std::cell::RefCell;
-use std::sync::mpsc::{Sender, Receiver};
 
 // ── Debug channel (thread-local) ─────────────────────────────────────────────
 // When a DAP session is active, the VM sends (line, var_snapshot) to the
@@ -63,9 +61,7 @@ static PHYSICS_SINGLETON: LazyLock<Value> = LazyLock::new(|| {
     Value::Dict(crate::value::SharedDict::new(m))
 });
 
-static ARRAY_SINGLETON: LazyLock<Value> = LazyLock::new(|| {
-    Value::Dict(crate::value::SharedDict::new(HashMap::new()))
-});
+static ARRAY_SINGLETON: LazyLock<Value> = LazyLock::new(|| Value::Dict(crate::value::SharedDict::new(HashMap::new())));
 
 /// Resolve an array index: negative values count from the end (`a[-1]` is the last element).
 /// Out-of-range, fractional-negative or NaN indices map to `usize::MAX` so they read as missing.
@@ -136,7 +132,9 @@ fn compare_sort_keys(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
         (Value::Number(x), Value::Number(y)) => Some(x.partial_cmp(y).unwrap_or(Ordering::Equal)),
         (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
-        (Value::BigInt(_), Value::BigInt(_) | Value::Number(_)) | (Value::Number(_), Value::BigInt(_)) => crate::bigint_ops::compare(a, b),
+        (Value::BigInt(_), Value::BigInt(_) | Value::Number(_)) | (Value::Number(_), Value::BigInt(_)) => {
+            crate::bigint_ops::compare(a, b)
+        }
         (Value::Array(x), Value::Array(y)) => {
             let (x, y) = (x.to_vec(), y.to_vec());
             for (p, q) in x.iter().zip(y.iter()) {
@@ -329,23 +327,41 @@ fn repeat_sequence(lhs: &Value, rhs: &Value) -> Option<Result<Value, VmError>> {
     let (seq, count) = match (lhs, rhs) {
         (Value::Str(_) | Value::Array(_), Value::Number(n)) => (lhs, *n),
         (Value::Number(n), Value::Str(_) | Value::Array(_)) => (rhs, *n),
-        (Value::Str(_) | Value::Array(_), Value::BigInt(_)) => (lhs, crate::bigint_ops::small_number(rhs).unwrap_or(f64::INFINITY)),
-        (Value::BigInt(_), Value::Str(_) | Value::Array(_)) => (rhs, crate::bigint_ops::small_number(lhs).unwrap_or(f64::INFINITY)),
+        (Value::Str(_) | Value::Array(_), Value::BigInt(_)) => {
+            (lhs, crate::bigint_ops::small_number(rhs).unwrap_or(f64::INFINITY))
+        }
+        (Value::BigInt(_), Value::Str(_) | Value::Array(_)) => {
+            (rhs, crate::bigint_ops::small_number(lhs).unwrap_or(f64::INFINITY))
+        }
         _ => return None,
     };
     if !count.is_finite() || count.fract() != 0.0 || count < 0.0 {
-        return Some(Err(VmError::runtime_error(format!("cannot repeat a {} {} times", seq.type_name(), count))));
+        return Some(Err(VmError::runtime_error(format!(
+            "cannot repeat a {} {} times",
+            seq.type_name(),
+            count
+        ))));
     }
     let n = count as usize;
     Some(match seq {
-        Value::Str(s) if (s.len() as u128) * (n as u128) > 1 << 28 => Err(VmError::runtime_error("repeated string is too large".to_string())),
+        Value::Str(s) if (s.len() as u128) * (n as u128) > 1 << 28 => {
+            Err(VmError::runtime_error("repeated string is too large".to_string()))
+        }
         Value::Str(s) => crate::memcap::reserve(s.len() * n).map(|_| Value::Str(s.repeat(n).into())),
-        Value::Array(a) if (a.len() as u128) * (n as u128) > 1 << 24 => Err(VmError::runtime_error("repeated list is too large".to_string())),
+        Value::Array(a) if (a.len() as u128) * (n as u128) > 1 << 24 => {
+            Err(VmError::runtime_error("repeated list is too large".to_string()))
+        }
         Value::Array(a) => {
             // every copy of a string element is a new string: count that text too, not only the slots
-            let text: usize = a.borrow().iter().map(|v| if let Value::Str(s) = v { s.len() } else { 0 }).sum();
+            let text: usize = a
+                .borrow()
+                .iter()
+                .map(|v| if let Value::Str(s) = v { s.len() } else { 0 })
+                .sum();
             let items = a.to_vec();
-            let bytes = (a.len() * std::mem::size_of::<Value>()).saturating_add(text).saturating_mul(n);
+            let bytes = (a.len() * std::mem::size_of::<Value>())
+                .saturating_add(text)
+                .saturating_mul(n);
             if let Err(e) = crate::memcap::reserve(bytes) {
                 return Some(Err(e));
             }
@@ -402,8 +418,8 @@ fn wrap_builtin_error(e: VmError, instr_idx: usize) -> VmError {
 }
 
 const ARG_NAMES: [&str; 16] = [
-    "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "arg6", "arg7",
-    "arg8", "arg9", "arg10", "arg11", "arg12", "arg13", "arg14", "arg15",
+    "arg0", "arg1", "arg2", "arg3", "arg4", "arg5", "arg6", "arg7", "arg8", "arg9", "arg10", "arg11", "arg12", "arg13",
+    "arg14", "arg15",
 ];
 
 #[derive(Debug, Clone)]
@@ -424,16 +440,16 @@ pub struct VirtualMachine {
     // Each function call pushes a new frame; top frame is the current locals.
     // Global (top-level) code uses frame 0.
     locals_stack: Vec<Vec<Value>>,
-    classes: HashMap<String, ClassInfo>,  // Global class registry
-    current_object: Option<ObjectInstance>,  // The "this" object
-    exception_manager: ExceptionManager,  // Manages try/catch/finally and exceptions
+    classes: HashMap<String, ClassInfo>,    // Global class registry
+    current_object: Option<ObjectInstance>, // The "this" object
+    exception_manager: ExceptionManager,    // Manages try/catch/finally and exceptions
     /// Active `try` regions of the line compiler (`TryBegin`/`TryEnd`), innermost last.
     handlers: Vec<TryHandler>,
     /// Value of the `throw` currently unwinding (so `catch e` receives the original value).
     pending_throw: Option<Value>,
     /// Calls in progress to closures with captured variables: (call depth, captures to write back).
     closure_frames: Vec<(usize, crate::value::Captures)>,
-    generator_manager: GeneratorManager,  // Manages generator state
+    generator_manager: GeneratorManager, // Manages generator state
     /// Profiling on/off: the only cost when off is one branch per instruction (see `vm_profile`).
     pub(crate) profiling: bool,
     pub(crate) profiler: Option<Box<crate::vm_profile::Profiler>>,
@@ -443,27 +459,27 @@ pub struct VirtualMachine {
     gen_ctx: Vec<GenCtx>,
     /// Set by `Yield` for the `gen_resume` that is waiting for it: (value, saved frame).
     gen_yielded: Option<(Value, crate::generator::GenFrame)>,
-    yielded_values: Vec<Value>,  // Collected yielded values for generators
-    collecting_yields: bool,  // Flag to track if we're inside a generator function
-    instruction_cache: Option<InstructionCache>,  // Cache for instruction execution
-    jit_compiler: JitCompiler,  // JIT compiler for hot paths
-    hot_detector: HotCodeDetector,  // Detects hot loops for JIT compilation
-    baseline_jit: BasecodeJITCompiler,  // Baseline JIT compiler
-    fast_path: ArithmeticLoopFastPath,  // Fast-path executor for hot loops (Week 3)
-    native_codegen: NativeCodeGenerator,  // Native x86-64 code generation (Week 5)
-    variable_cache: LoopOptimization,  // Variable caching for loop variables (Week 6)
-    numeric_fast_mode: bool,  // Skip type checking for arithmetic-only loops (Week 6)
-    
+    yielded_values: Vec<Value>,                  // Collected yielded values for generators
+    collecting_yields: bool,                     // Flag to track if we're inside a generator function
+    instruction_cache: Option<InstructionCache>, // Cache for instruction execution
+    jit_compiler: JitCompiler,                   // JIT compiler for hot paths
+    hot_detector: HotCodeDetector,               // Detects hot loops for JIT compilation
+    baseline_jit: BasecodeJITCompiler,           // Baseline JIT compiler
+    fast_path: ArithmeticLoopFastPath,           // Fast-path executor for hot loops (Week 3)
+    native_codegen: NativeCodeGenerator,         // Native x86-64 code generation (Week 5)
+    variable_cache: LoopOptimization,            // Variable caching for loop variables (Week 6)
+    numeric_fast_mode: bool,                     // Skip type checking for arithmetic-only loops (Week 6)
+
     // Performance Optimization Modules (March 2026)
-    call_site_cache: crate::call_site_cache::CallSiteCache,  // Method/function call caching (3-5%)
-    value_buffer_pool: crate::allocation_pool::ValueBufferPool,  // Buffer reuse (2-3%)
-    scope_var_cache: crate::allocation_pool::ScopeVariableCache,  // Variable lookup cache (2%)
-    loop_pattern_detector: crate::loop_pattern_detection::LoopPatternDetector,  // Loop optimization hints (5-10%)
-    
+    call_site_cache: crate::call_site_cache::CallSiteCache, // Method/function call caching (3-5%)
+    value_buffer_pool: crate::allocation_pool::ValueBufferPool, // Buffer reuse (2-3%)
+    scope_var_cache: crate::allocation_pool::ScopeVariableCache, // Variable lookup cache (2%)
+    loop_pattern_detector: crate::loop_pattern_detection::LoopPatternDetector, // Loop optimization hints (5-10%)
+
     // SECURITY: Recursion depth limiting (March 2026)
     /// Nesting depth of Rust-level re-entries into the interpreter (callbacks, operator methods, generators).
     native_depth: u32,
-    recursion_guard: RecursionGuard,  // Prevents stack overflow from infinite recursion
+    recursion_guard: RecursionGuard, // Prevents stack overflow from infinite recursion
 
     /// Optional per-`run` instruction / wall-clock budget (hosts: call [`set_execution_budget`](VirtualMachine::set_execution_budget)).
     execution_budget: Option<ExecutionBudget>,
@@ -471,9 +487,9 @@ pub struct VirtualMachine {
     exec_start: Option<std::time::Instant>,
 
     // NATIVE JIT: x86-64 machine code for hot loops (March 27, 2026)
-    jit_engine: JitEngine,  // Detects hot loops + compiles to native x86-64
-    fn_jit: crate::jit_fn::FnJit,  // pure numeric functions -> native x86-64
-    method_names: crate::fast_hash::FastSet<String>,  // every method name any class defines
+    jit_engine: JitEngine,        // Detects hot loops + compiles to native x86-64
+    fn_jit: crate::jit_fn::FnJit, // pure numeric functions -> native x86-64
+    method_names: crate::fast_hash::FastSet<String>, // every method name any class defines
 
     // v2.2: Shared program reference for spawned threads
     current_program: Option<std::sync::Arc<Program>>,
@@ -528,7 +544,7 @@ impl Default for VirtualMachine {
             key_pool: Vec::new(),
             call_stack: Vec::new(),
             ip: 0,
-            locals_stack: vec![Vec::new()],  // start with one frame for top-level code
+            locals_stack: vec![Vec::new()], // start with one frame for top-level code
             classes: HashMap::new(),
             current_object: None,
             exception_manager: ExceptionManager::default(),
@@ -647,9 +663,9 @@ fn spawn_task_thread(
         });
     drop(uncounted);
     if spawned.is_err() {
-        *failed_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(Value::TaskError(Box::new(Value::Str(
-            "could not start a thread for this task".to_string().into(),
-        )))));
+        *failed_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(Value::TaskError(Box::new(
+            Value::Str("could not start a thread for this task".to_string().into()),
+        ))));
     }
 }
 
@@ -672,7 +688,10 @@ fn run_spawned_task(
         let mut root = Scope::default();
         root.extend(task.globals.iter().cloned());
         child.scopes.push(root);
-        test_panic_point(TestPanic::Task, |want| matches!(args.first(), Some(Value::Str(s)) if s == want));
+        test_panic_point(
+            TestPanic::Task,
+            |want| matches!(args.first(), Some(Value::Str(s)) if s == want),
+        );
         let result = match child.call_value_nested(&func, args, &task.program) {
             Ok(v) => v.detached(),
             // keep the thrown value itself (`throw {"code": 1}`), else the error text
@@ -709,7 +728,8 @@ impl ImportGuard {
             }
             if s.len() >= MAX_IMPORT_DEPTH {
                 return Err(VmError::runtime_error(format!(
-                    "imports nested deeper than {} levels at '{}'", MAX_IMPORT_DEPTH, display
+                    "imports nested deeper than {} levels at '{}'",
+                    MAX_IMPORT_DEPTH, display
                 )));
             }
             s.push(key.to_string());
@@ -720,7 +740,9 @@ impl ImportGuard {
 
 impl Drop for ImportGuard {
     fn drop(&mut self) {
-        IMPORT_STACK.with(|s| { s.borrow_mut().pop(); });
+        IMPORT_STACK.with(|s| {
+            s.borrow_mut().pop();
+        });
     }
 }
 
@@ -739,21 +761,24 @@ impl WorkerSeed {
     where
         F: FnOnce(&mut VirtualMachine, &Program) + Send + 'static,
     {
-        std::thread::Builder::new().name(name).stack_size(SPAWN_STACK_BYTES).spawn(move || {
-            let WorkerSeed { task, cap } = self;
-            let _cap = crate::memcap::adopt(cap);
-            let _cap_guard = CapabilityScopeGuard::install(task.capabilities.clone());
-            let mut child = VirtualMachine::new_for_spawn();
-            child.capabilities = task.capabilities.clone();
-            child.current_program = Some(std::sync::Arc::clone(&task.program));
-            child.classes = task.classes;
-            child.method_names = task.method_names;
-            let mut root = Scope::default();
-            root.extend(task.globals.into_iter());
-            child.scopes.push(root);
-            let program = std::sync::Arc::clone(&task.program);
-            body(&mut child, &program);
-        })
+        std::thread::Builder::new()
+            .name(name)
+            .stack_size(SPAWN_STACK_BYTES)
+            .spawn(move || {
+                let WorkerSeed { task, cap } = self;
+                let _cap = crate::memcap::adopt(cap);
+                let _cap_guard = CapabilityScopeGuard::install(task.capabilities.clone());
+                let mut child = VirtualMachine::new_for_spawn();
+                child.capabilities = task.capabilities.clone();
+                child.current_program = Some(std::sync::Arc::clone(&task.program));
+                child.classes = task.classes;
+                child.method_names = task.method_names;
+                let mut root = Scope::default();
+                root.extend(task.globals.into_iter());
+                child.scopes.push(root);
+                let program = std::sync::Arc::clone(&task.program);
+                body(&mut child, &program);
+            })
     }
 }
 
@@ -815,7 +840,11 @@ impl VirtualMachine {
         let names: Vec<String>;
         let mut values: Vec<Value> = extra.to_vec();
         {
-            let root: Vec<(String, Value)> = self.scopes.first().map(|r| r.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+            let root: Vec<(String, Value)> = self
+                .scopes
+                .first()
+                .map(|r| r.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default();
             names = root.iter().map(|(k, _)| k.clone()).collect();
             values.extend(root.into_iter().map(|(_, v)| v));
         }
@@ -831,7 +860,13 @@ impl VirtualMachine {
             classes: self.classes.clone(),
             method_names: self.method_names.clone(),
         };
-        (WorkerSeed { task, cap: crate::memcap::inherit() }, extra_copies.to_vec())
+        (
+            WorkerSeed {
+                task,
+                cap: crate::memcap::inherit(),
+            },
+            extra_copies.to_vec(),
+        )
     }
 
     pub fn new() -> Self {
@@ -869,7 +904,7 @@ impl VirtualMachine {
             gen_yielded: None,
             yielded_values: Vec::new(),
             collecting_yields: false,
-            instruction_cache: None,          // never needed; call_function_sync skips it
+            instruction_cache: None, // never needed; call_function_sync skips it
             jit_compiler: JitCompiler::new(),
             hot_detector: HotCodeDetector::new(u32::MAX), // threshold=MAX → never triggers
             baseline_jit: BasecodeJITCompiler::new(),
@@ -955,8 +990,7 @@ impl VirtualMachine {
     /// try_lock() never blocks — if contested, fall back to new_for_spawn().
     pub fn acquire_spawn_vm() -> VirtualMachine {
         const POOL_CAP: usize = 16;
-        static POOL: std::sync::OnceLock<std::sync::Mutex<Vec<VirtualMachine>>> =
-            std::sync::OnceLock::new();
+        static POOL: std::sync::OnceLock<std::sync::Mutex<Vec<VirtualMachine>>> = std::sync::OnceLock::new();
         let pool = POOL.get_or_init(|| {
             let mut v = Vec::with_capacity(POOL_CAP);
             for _ in 0..8 {
@@ -977,11 +1011,8 @@ impl VirtualMachine {
     /// If pool is full or locked, the VM is simply dropped — no blocking.
     pub fn release_spawn_vm(mut vm: VirtualMachine) {
         const POOL_CAP: usize = 16;
-        static POOL: std::sync::OnceLock<std::sync::Mutex<Vec<VirtualMachine>>> =
-            std::sync::OnceLock::new();
-        let pool = POOL.get_or_init(|| {
-            std::sync::Mutex::new(Vec::with_capacity(POOL_CAP))
-        });
+        static POOL: std::sync::OnceLock<std::sync::Mutex<Vec<VirtualMachine>>> = std::sync::OnceLock::new();
+        let pool = POOL.get_or_init(|| std::sync::Mutex::new(Vec::with_capacity(POOL_CAP)));
         vm.reset_for_reuse();
         if let Ok(mut guard) = pool.try_lock() {
             if guard.len() < POOL_CAP {
@@ -992,7 +1023,7 @@ impl VirtualMachine {
     }
 
     // ========== Performance Optimization Module Accessors ==========
-    
+
     /// Get mutable reference to call site cache for profiling/statistics
     pub fn call_site_cache_mut(&mut self) -> &mut crate::call_site_cache::CallSiteCache {
         &mut self.call_site_cache
@@ -1037,7 +1068,10 @@ impl VirtualMachine {
 
     /// Return a clone of all global-scope variables (used by ImportPkg to merge exports)
     pub fn get_globals(&self) -> HashMap<String, Value> {
-        self.scopes.first().map(|s| s.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
+        self.scopes
+            .first()
+            .map(|s| s.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default()
     }
 
     /// When set, [`run`](Self::run) enforces [`ExecutionBudget`] (steps every opcode; wall clock on backward branches).
@@ -1089,8 +1123,7 @@ impl VirtualMachine {
                         ),
                         location: None,
                         suggestion: Some(
-                            "Raise ExecutionBudget::max_instruction_steps or simplify the program."
-                                .into(),
+                            "Raise ExecutionBudget::max_instruction_steps or simplify the program.".into(),
                         ),
                     });
                 }
@@ -1111,9 +1144,7 @@ impl VirtualMachine {
                                 b.max_wall_ms, ms
                             ),
                             location: None,
-                            suggestion: Some(
-                                "Raise ExecutionBudget::max_wall_ms or optimize hot loops.".into(),
-                            ),
+                            suggestion: Some("Raise ExecutionBudget::max_wall_ms or optimize hot loops.".into()),
                         });
                     }
                 }
@@ -1152,7 +1183,12 @@ impl VirtualMachine {
     pub fn run(&mut self, program: &Program) -> Result<(), VmError> {
         // Filled on first SpawnCall* if needed (see `program_arc_for_spawn`).
         self.current_program = None;
-        if self.repl_mode || program.instructions.iter().any(|i| matches!(i, Instruction::LoadHistory { .. })) {
+        if self.repl_mode
+            || program
+                .instructions
+                .iter()
+                .any(|i| matches!(i, Instruction::LoadHistory { .. }))
+        {
             self.track_history = true;
         }
         self.method_ic.clear();
@@ -1183,7 +1219,9 @@ impl VirtualMachine {
             // REPL mode: preserve variables and class defs across calls.
             // Only reset the call/local frames, not the scope chain.
             self.locals_stack.truncate(1);
-            if self.locals_stack.is_empty() { self.locals_stack.push(Vec::new()); }
+            if self.locals_stack.is_empty() {
+                self.locals_stack.push(Vec::new());
+            }
         } else {
             self.scopes.clear();
             self.classes.clear();
@@ -1209,17 +1247,17 @@ impl VirtualMachine {
 
         // Initialize JIT compiler for hot path detection
         self.jit_compiler = JitCompiler::new();
-        
+
         // Initialize hot code detector for baseline JIT (1000 iteration threshold)
         self.hot_detector = HotCodeDetector::new(1000);
         self.baseline_jit = BasecodeJITCompiler::new();
-        
+
         // Initialize fast-path executor for hot loops (Week 3 optimization)
         self.fast_path = ArithmeticLoopFastPath::new();
-        
+
         // Initialize native code generator for x86-64 compilation (Week 5)
         self.native_codegen = NativeCodeGenerator::new();
-        
+
         // Initialize variable cache for loop variable O(1) access (Week 6)
         self.variable_cache = LoopOptimization::new();
 
@@ -1234,9 +1272,10 @@ impl VirtualMachine {
             let class_info = ClassInfo {
                 name: class_name.clone(),
                 parent: parent.clone(),
-                methods: methods.iter().map(|(name, params, body)| {
-                    (name.clone(), (params.clone(), body.clone()))
-                }).collect(),
+                methods: methods
+                    .iter()
+                    .map(|(name, params, body)| (name.clone(), (params.clone(), body.clone())))
+                    .collect(),
             };
             self.classes.insert(class_name.clone(), class_info);
         }
@@ -1248,7 +1287,11 @@ impl VirtualMachine {
             let params: Vec<String> = (0..arity).map(|i| format!("arg{i}")).collect();
             let _ = self.store_var(
                 name,
-                Value::Function { params: params.into(), bytecode_start: *start, captured: Default::default() },
+                Value::Function {
+                    params: params.into(),
+                    bytecode_start: *start,
+                    captured: Default::default(),
+                },
             );
         }
 
@@ -1299,11 +1342,11 @@ impl VirtualMachine {
                         let mut e = e;
                         if !program.line_table.entries.is_empty() {
                             let ip = self.ip;
-                            e.set_location_if_missing(|| {
-                                match program.line_table.lookup(ip) {
-                                    Some((file, line)) => crate::source_location::SourceLocation::new(file.to_string(), line as usize, 0),
-                                    None => crate::source_location::SourceLocation::new("<unknown>".to_string(), 0, 0),
+                            e.set_location_if_missing(|| match program.line_table.lookup(ip) {
+                                Some((file, line)) => {
+                                    crate::source_location::SourceLocation::new(file.to_string(), line as usize, 0)
                                 }
+                                None => crate::source_location::SourceLocation::new("<unknown>".to_string(), 0, 0),
                             });
                         }
                         return Err(e);
@@ -1396,8 +1439,15 @@ impl VirtualMachine {
                                 // __getitem__ when the class has it
                                 match o.get_field(value) {
                                     Some(v) => Some(v),
-                                    None if self.find_method_in_class(&o.class_name().clone(), "__getitem__", program).is_some()
-                                        || self.property_method(&Value::Object(o.clone()), "__get_", value, program).is_some() => None,
+                                    None if self
+                                        .find_method_in_class(&o.class_name().clone(), "__getitem__", program)
+                                        .is_some()
+                                        || self
+                                            .property_method(&Value::Object(o.clone()), "__get_", value, program)
+                                            .is_some() =>
+                                    {
+                                        None
+                                    }
                                     None => Some(Value::Null),
                                 }
                             }
@@ -1415,35 +1465,49 @@ impl VirtualMachine {
                 }
                 // Fused K-string: K"prefix{slot}" — 1 alloc instead of 3
                 Instruction::PrefixStrSlot { slot, pre } => {
-                    let frame = self.locals_stack.last()
+                    let frame = self
+                        .locals_stack
+                        .last()
                         .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     let val = frame.get(*slot as usize).unwrap_or(&Value::Null);
                     let mut s = String::with_capacity(pre.len() + 24);
                     s.push_str(pre);
                     match val {
                         Value::Number(n) => {
-                            if n.fract() == 0.0 { let _ = write!(s, "{}", *n as i64); }
-                            else { let _ = write!(s, "{n}"); }
+                            if n.fract() == 0.0 {
+                                let _ = write!(s, "{}", *n as i64);
+                            } else {
+                                let _ = write!(s, "{n}");
+                            }
                         }
                         Value::Str(v) => s.push_str(v),
-                        Value::Bool(b) => { let _ = write!(s, "{b}"); }
+                        Value::Bool(b) => {
+                            let _ = write!(s, "{b}");
+                        }
                         other => s.push_str(&other.to_string()),
                     }
                     self.stack.push_fast(Value::Str(s.into()));
                 }
                 // Fused K-string: K"{slot}suffix" — 1 alloc instead of 3
                 Instruction::SlotStrSuffix { slot, suf } => {
-                    let frame = self.locals_stack.last()
+                    let frame = self
+                        .locals_stack
+                        .last()
                         .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     let val = frame.get(*slot as usize).unwrap_or(&Value::Null);
                     let mut s = String::with_capacity(suf.len() + 24);
                     match val {
                         Value::Number(n) => {
-                            if n.fract() == 0.0 { let _ = write!(s, "{}", *n as i64); }
-                            else { let _ = write!(s, "{n}"); }
+                            if n.fract() == 0.0 {
+                                let _ = write!(s, "{}", *n as i64);
+                            } else {
+                                let _ = write!(s, "{n}");
+                            }
                         }
                         Value::Str(v) => s.push_str(v),
-                        Value::Bool(b) => { let _ = write!(s, "{b}"); }
+                        Value::Bool(b) => {
+                            let _ = write!(s, "{b}");
+                        }
                         other => s.push_str(&other.to_string()),
                     }
                     s.push_str(suf);
@@ -1451,18 +1515,25 @@ impl VirtualMachine {
                 }
                 // Fused K-string: K"prefix{slot}suffix" — 1 alloc instead of 4+
                 Instruction::PrefixSlotSuffix { slot, pre, suf } => {
-                    let frame = self.locals_stack.last()
+                    let frame = self
+                        .locals_stack
+                        .last()
                         .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     let val = frame.get(*slot as usize).unwrap_or(&Value::Null);
                     let mut s = String::with_capacity(pre.len() + suf.len() + 24);
                     s.push_str(pre);
                     match val {
                         Value::Number(n) => {
-                            if n.fract() == 0.0 { let _ = write!(s, "{}", *n as i64); }
-                            else { let _ = write!(s, "{n}"); }
+                            if n.fract() == 0.0 {
+                                let _ = write!(s, "{}", *n as i64);
+                            } else {
+                                let _ = write!(s, "{n}");
+                            }
                         }
                         Value::Str(v) => s.push_str(v),
-                        Value::Bool(b) => { let _ = write!(s, "{b}"); }
+                        Value::Bool(b) => {
+                            let _ = write!(s, "{b}");
+                        }
                         other => s.push_str(&other.to_string()),
                     }
                     s.push_str(suf);
@@ -1471,7 +1542,11 @@ impl VirtualMachine {
                 Instruction::ConstNum(value) => self.stack.push_fast(Value::Number(*value)),
                 Instruction::ConstBool(value) => self.stack.push_fast(Value::Bool(*value)),
                 Instruction::ConstNull => self.stack.push_fast(Value::Null),
-                Instruction::ConstFunc { params, bytecode_start, captured_names } => {
+                Instruction::ConstFunc {
+                    params,
+                    bytecode_start,
+                    captured_names,
+                } => {
                     // Capture variables from current scope
                     let mut captured: Vec<(String, Value)> = Vec::with_capacity(captured_names.len());
                     let mut self_name: Option<&str> = None;
@@ -1558,7 +1633,8 @@ impl VirtualMachine {
                             if integral(s)
                                 && integral(e)
                                 && len <= crate::builtin::MAX_RANGE_LEN as f64
-                                && crate::memcap::reserve((len as usize).saturating_mul(std::mem::size_of::<Value>())).is_ok()
+                                && crate::memcap::reserve((len as usize).saturating_mul(std::mem::size_of::<Value>()))
+                                    .is_ok()
                             {
                                 self.stack.truncate(base);
                                 let (iter_i, idx_i) = (*iter as usize, *idx as usize);
@@ -1577,19 +1653,27 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::StoreSlot(slot) => {
-                    let value = self.stack.pop().ok_or_else(|| {
-                        VmError::runtime_error("STORE_SLOT requires one value on stack".to_string())
-                    })?;
+                    let value = self
+                        .stack
+                        .pop()
+                        .ok_or_else(|| VmError::runtime_error("STORE_SLOT requires one value on stack".to_string()))?;
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| {
-                        VmError::runtime_error("No locals frame".to_string())
-                    })?;
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     if idx >= frame.len() {
                         frame.resize(idx + 1, Value::Unbound);
                     }
                     frame[idx] = value;
                 }
-                Instruction::ForNext { iter, idx, var, body, exit } => {
+                Instruction::ForNext {
+                    iter,
+                    idx,
+                    var,
+                    body,
+                    exit,
+                } => {
                     let (iter_i, idx_i) = (*iter as usize, *idx as usize);
                     // 0 = element ready, 1 = finished, 2 = not an array (generic path)
                     let mut outcome = 2u8;
@@ -1597,7 +1681,9 @@ impl VirtualMachine {
                     let mut next_int: Option<i64> = None;
                     let mut elem = Value::Null;
                     if let Some(frame) = self.locals_stack.last() {
-                        if let (Some(Value::Integer(n)), Some(Value::Integer(e))) = (frame.get(idx_i), frame.get(iter_i)) {
+                        if let (Some(Value::Integer(n)), Some(Value::Integer(e))) =
+                            (frame.get(idx_i), frame.get(iter_i))
+                        {
                             // a `RangeInit` loop: count from `n` up to `e`
                             if n < e {
                                 elem = Value::Number(*n as f64);
@@ -1606,7 +1692,9 @@ impl VirtualMachine {
                             } else {
                                 outcome = 1;
                             }
-                        } else if let (Some(Value::Number(n)), Some(Value::Array(a))) = (frame.get(idx_i), frame.get(iter_i)) {
+                        } else if let (Some(Value::Number(n)), Some(Value::Array(a))) =
+                            (frame.get(idx_i), frame.get(iter_i))
+                        {
                             let k = *n as usize;
                             if k < a.len() {
                                 elem = a.get(k).unwrap_or(Value::Null);
@@ -1650,10 +1738,14 @@ impl VirtualMachine {
                             }
                             // `for k in dict` walks the keys and `for x in set` the members (as Python does)
                             let as_list = match self.locals_stack.last().and_then(|f| f.get(iter_i)) {
-                                Some(Value::Dict(d)) => Some(d.keys_k().into_iter().map(Value::Str).collect::<Vec<_>>()),
+                                Some(Value::Dict(d)) => {
+                                    Some(d.keys_k().into_iter().map(Value::Str).collect::<Vec<_>>())
+                                }
                                 Some(Value::Set(s)) => Some(s.iter().map(|k| k.to_value()).collect::<Vec<_>>()),
                                 // `for ch in text`: split into characters once (not an O(n) scan per step)
-                                Some(Value::Str(t)) => Some(t.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>()),
+                                Some(Value::Str(t)) => {
+                                    Some(t.chars().map(|c| Value::Str(c.into())).collect::<Vec<_>>())
+                                }
                                 _ => None,
                             };
                             if let Some(items) = as_list {
@@ -1718,15 +1810,23 @@ impl VirtualMachine {
                     }
                     // Slow path: stack becomes [slot value, term] so the generic Add runs next.
                     let rhs = self.pop_value()?;
-                    let lhs = self.locals_stack.last().and_then(|f| f.get(idx)).cloned().unwrap_or(Value::Null);
+                    let lhs = self
+                        .locals_stack
+                        .last()
+                        .and_then(|f| f.get(idx))
+                        .cloned()
+                        .unwrap_or(Value::Null);
                     self.stack.push_fast(lhs);
                     self.stack.push_fast(rhs);
                 }
-                Instruction::LoadSlot(slot) | Instruction::LoadSlotField { slot, .. } | Instruction::LoadSlotIndexStr { slot, .. } => {
+                Instruction::LoadSlot(slot)
+                | Instruction::LoadSlotField { slot, .. }
+                | Instruction::LoadSlotIndexStr { slot, .. } => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last().ok_or_else(|| {
-                        VmError::runtime_error("No locals frame".to_string())
-                    })?;
+                    let frame = self
+                        .locals_stack
+                        .last()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     // look-ahead shortcuts (see `Instruction::LoadField`)
                     match instruction {
                         Instruction::LoadSlotField { field, .. } => {
@@ -1779,9 +1879,10 @@ impl VirtualMachine {
                 // Fused: LoadSlot(s) + ConstNum(n) + Add + StoreSlot(s) — one instruction
                 Instruction::AddSlotConst(slot, n) => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| {
-                        VmError::runtime_error("No locals frame".to_string())
-                    })?;
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     if idx >= frame.len() {
                         frame.resize(idx + 1, Value::Unbound);
                     }
@@ -1794,9 +1895,10 @@ impl VirtualMachine {
                 // Fused: LoadSlot(s) + ConstNum(n) + Lt -- one instruction -> pushes Bool
                 Instruction::LtSlotConst(slot, n) => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last().ok_or_else(|| {
-                        VmError::runtime_error("No locals frame".to_string())
-                    })?;
+                    let frame = self
+                        .locals_stack
+                        .last()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     let val = frame.get(idx).unwrap_or(&Value::Null);
                     if let Value::Number(v) = val {
                         self.stack.push_fast(Value::Bool(v < n));
@@ -1807,35 +1909,67 @@ impl VirtualMachine {
                 // Fused Sub: LoadSlot(s) + ConstNum(n) + Sub + StoreSlot(s)
                 Instruction::SubSlotConst(slot, n) => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if idx >= frame.len() { frame.resize(idx + 1, Value::Unbound); }
-                    if let Value::Number(v) = &frame[idx] { frame[idx] = crate::bigint_ops::sub(*v, *n); }
-                    else { self.slot_const_arith_fallback(idx, *n, crate::uncertain::BinOp::Sub, "SubSlotConst")?; }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if idx >= frame.len() {
+                        frame.resize(idx + 1, Value::Unbound);
+                    }
+                    if let Value::Number(v) = &frame[idx] {
+                        frame[idx] = crate::bigint_ops::sub(*v, *n);
+                    } else {
+                        self.slot_const_arith_fallback(idx, *n, crate::uncertain::BinOp::Sub, "SubSlotConst")?;
+                    }
                 }
                 // Fused comparisons: LoadSlot(s) + ConstNum(n) + CMP
                 Instruction::GtSlotConst(slot, n) => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool(v > n)); }
-                    else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Gt, "GtSlotConst")?; }
+                    let frame = self
+                        .locals_stack
+                        .last()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) {
+                        self.stack.push_fast(Value::Bool(v > n));
+                    } else {
+                        self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Gt, "GtSlotConst")?;
+                    }
                 }
                 Instruction::GeSlotConst(slot, n) => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool(v >= n)); }
-                    else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Ge, "GeSlotConst")?; }
+                    let frame = self
+                        .locals_stack
+                        .last()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) {
+                        self.stack.push_fast(Value::Bool(v >= n));
+                    } else {
+                        self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Ge, "GeSlotConst")?;
+                    }
                 }
                 Instruction::LeSlotConst(slot, n) => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool(v <= n)); }
-                    else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Le, "LeSlotConst")?; }
+                    let frame = self
+                        .locals_stack
+                        .last()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) {
+                        self.stack.push_fast(Value::Bool(v <= n));
+                    } else {
+                        self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Le, "LeSlotConst")?;
+                    }
                 }
                 Instruction::EqSlotConst(slot, n) => {
                     let idx = *slot as usize;
-                    let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) { self.stack.push_fast(Value::Bool((v - n).abs() < f64::EPSILON)); }
-                    else { self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Eq, "EqSlotConst")?; }
+                    let frame = self
+                        .locals_stack
+                        .last()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if let Value::Number(v) = frame.get(idx).unwrap_or(&Value::Null) {
+                        self.stack.push_fast(Value::Bool((v - n).abs() < f64::EPSILON));
+                    } else {
+                        self.slot_const_cmp_fallback(idx, *n, crate::uncertain::CmpOp::Eq, "EqSlotConst")?;
+                    }
                 }
                 Instruction::Store(name) => {
                     // TIME-TRAVEL: keep the current value in the history before overwriting it
@@ -1844,21 +1978,25 @@ impl VirtualMachine {
                     if self.track_history {
                         self.record_history(name);
                     }
-                    let value = self.stack.pop().ok_or_else(|| {
-                        VmError::runtime_error("STORE requires one value on stack".to_string())
-                    })?;
+                    let value = self
+                        .stack
+                        .pop()
+                        .ok_or_else(|| VmError::runtime_error("STORE requires one value on stack".to_string()))?;
                     self.store_var(name, value)?;
                     if !self.reactive_graph.is_empty() {
                         self.recompute_live_dependents(name, program);
                     }
                 }
                 Instruction::StoreLocal(name) => {
-                    let value = self.stack.pop().ok_or_else(|| {
-                        VmError::runtime_error("STORE_LOCAL requires one value on stack".to_string())
-                    })?;
+                    let value = self
+                        .stack
+                        .pop()
+                        .ok_or_else(|| VmError::runtime_error("STORE_LOCAL requires one value on stack".to_string()))?;
                     self.store_local(name, value);
                 }
-                Instruction::Load(name) | Instruction::LoadField { name, .. } | Instruction::LoadIndexStr { name, .. } => {
+                Instruction::Load(name)
+                | Instruction::LoadField { name, .. }
+                | Instruction::LoadIndexStr { name, .. } => {
                     // look-ahead shortcuts (see `Instruction::LoadField`): `x.f` / `x["k"]` read in place
                     match instruction {
                         Instruction::LoadField { field, .. } => {
@@ -1959,15 +2097,16 @@ impl VirtualMachine {
                                 // Try to find __add__ method
                                 if let Some(result) = self.try_call_operator_method(
                                     Value::Object(obj.clone()),
-                                    "__add__", 
+                                    "__add__",
                                     vec![rhs_val.clone()],
-                                    program
+                                    program,
                                 )? {
                                     self.stack.push_fast(result);
                                 } else {
-                                    return Err(VmError::runtime_error(
-                                        format!("Cannot add: {} does not define __add__ method", obj.class_name())
-                                    ));
+                                    return Err(VmError::runtime_error(format!(
+                                        "Cannot add: {} does not define __add__ method",
+                                        obj.class_name()
+                                    )));
                                 }
                             }
                             // Existing operations
@@ -2018,7 +2157,8 @@ impl VirtualMachine {
                                 self.stack.push_fast(Value::Number(n + q.quality()));
                             }
                             (a, b) if crate::bigint_ops::involves(a, b) => {
-                                let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Add, a, b).map_err(VmError::runtime_error)?;
+                                let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Add, a, b)
+                                    .map_err(VmError::runtime_error)?;
                                 self.stack.push_fast(r);
                             }
                             _ => return Err(VmError::runtime_error("Cannot add these types".to_string())),
@@ -2046,59 +2186,69 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     // Fast path: Integer - Integer
                     if let (Value::Integer(l), Value::Integer(r)) = (&lhs, &rhs) {
                         self.stack.push_fast(Value::Integer(l.wrapping_sub(*r)));
                     } else if let (Value::Pointer(l), Value::Integer(r)) = (&lhs, &rhs) {
                         self.stack.push_fast(Value::Pointer(l.wrapping_sub(*r as usize)));
                     } else if let (Value::Pointer(l), Value::Pointer(r)) = (&lhs, &rhs) {
-                        self.stack.push_fast(Value::Integer((*l as i64).wrapping_sub(*r as i64)));
+                        self.stack
+                            .push_fast(Value::Integer((*l as i64).wrapping_sub(*r as i64)));
                     } else {
-                    match &lhs {
-                        Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__sub__", 
-                                vec![rhs],
-                                program
-                            )? {
-                                self.stack.push_fast(result);
-                            } else {
-                                return Err(VmError::runtime_error(
-                                    format!("Cannot subtract: {} does not define __sub__ method", obj.class_name())
-                                ));
+                        match &lhs {
+                            Value::Object(obj) => {
+                                if let Some(result) = self.try_call_operator_method(
+                                    Value::Object(obj.clone()),
+                                    "__sub__",
+                                    vec![rhs],
+                                    program,
+                                )? {
+                                    self.stack.push_fast(result);
+                                } else {
+                                    return Err(VmError::runtime_error(format!(
+                                        "Cannot subtract: {} does not define __sub__ method",
+                                        obj.class_name()
+                                    )));
+                                }
+                            }
+                            // `a - b` on two sets is their difference
+                            Value::Set(_) if matches!(rhs, Value::Set(_)) => {
+                                self.stack
+                                    .push_fast(BuiltinFunctions::call("set_difference", &[lhs.clone(), rhs])?);
+                            }
+                            _ if crate::bigint_ops::involves(&lhs, &rhs) => {
+                                let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Sub, &lhs, &rhs)
+                                    .map_err(VmError::runtime_error)?;
+                                self.stack.push_fast(r);
+                            }
+                            _ => {
+                                // Fall back to numeric subtraction
+                                let lhs_num = match lhs {
+                                    Value::Number(n) => n,
+                                    Value::Integer(n) => n as f64,
+                                    Value::QualityWrapped(ref q) => q.quality(),
+                                    ref other => {
+                                        return Err(VmError::runtime_error(format!(
+                                            "Type error in '-': left operand must be a number, got {}",
+                                            other.type_name()
+                                        )))
+                                    }
+                                };
+                                let rhs_num = match rhs {
+                                    Value::Number(n) => n,
+                                    Value::Integer(n) => n as f64,
+                                    Value::QualityWrapped(ref q) => q.quality(),
+                                    ref other => {
+                                        return Err(VmError::runtime_error(format!(
+                                            "Type error in '-': right operand must be a number, got {}",
+                                            other.type_name()
+                                        )))
+                                    }
+                                };
+                                self.stack.push_fast(crate::bigint_ops::sub(lhs_num, rhs_num));
                             }
                         }
-                        // `a - b` on two sets is their difference
-                        Value::Set(_) if matches!(rhs, Value::Set(_)) => {
-                            self.stack.push_fast(BuiltinFunctions::call("set_difference", &[lhs.clone(), rhs])?);
-                        }
-                        _ if crate::bigint_ops::involves(&lhs, &rhs) => {
-                            let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Sub, &lhs, &rhs).map_err(VmError::runtime_error)?;
-                            self.stack.push_fast(r);
-                        }
-                        _ => {
-                            // Fall back to numeric subtraction
-                            let lhs_num = match lhs {
-                                Value::Number(n) => n,
-                                Value::Integer(n) => n as f64,
-                                Value::QualityWrapped(ref q) => q.quality(),
-                                ref other => return Err(VmError::runtime_error(format!(
-                                    "Type error in '-': left operand must be a number, got {}", other.type_name()
-                                ))),
-                            };
-                            let rhs_num = match rhs {
-                                Value::Number(n) => n,
-                                Value::Integer(n) => n as f64,
-                                Value::QualityWrapped(ref q) => q.quality(),
-                                ref other => return Err(VmError::runtime_error(format!(
-                                    "Type error in '-': right operand must be a number, got {}", other.type_name()
-                                ))),
-                            };
-                            self.stack.push_fast(crate::bigint_ops::sub(lhs_num, rhs_num));
-                        }
-                    }
                     } // close else block for Integer/Pointer fast path
                 }
                 Instruction::Mul => {
@@ -2118,20 +2268,21 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     match &lhs {
                         Value::Object(obj) => {
                             if let Some(result) = self.try_call_operator_method(
                                 Value::Object(obj.clone()),
-                                "__mul__", 
+                                "__mul__",
                                 vec![rhs],
-                                program
+                                program,
                             )? {
                                 self.stack.push_fast(result);
                             } else {
-                                return Err(VmError::runtime_error(
-                                    format!("Cannot multiply: {} does not define __mul__ method", obj.class_name())
-                                ));
+                                return Err(VmError::runtime_error(format!(
+                                    "Cannot multiply: {} does not define __mul__ method",
+                                    obj.class_name()
+                                )));
                             }
                         }
                         _ => {
@@ -2141,27 +2292,34 @@ impl VirtualMachine {
                             } else if let Some(repeated) = repeat_sequence(&lhs, &rhs) {
                                 self.stack.push_fast(repeated?);
                             } else if crate::bigint_ops::involves(&lhs, &rhs) {
-                                let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Mul, &lhs, &rhs).map_err(VmError::runtime_error)?;
+                                let r = crate::bigint_ops::arith(crate::bigint_ops::Op::Mul, &lhs, &rhs)
+                                    .map_err(VmError::runtime_error)?;
                                 self.stack.push_fast(r);
                             } else {
-                            // Fall back to numeric multiplication
-                            let lhs_num = match lhs {
-                                Value::Number(n) => n,
-                                Value::Integer(n) => n as f64,
-                                Value::QualityWrapped(ref q) => q.quality(),
-                                ref other => return Err(VmError::runtime_error(format!(
-                                    "Type error in '*': left operand must be a number, got {}", other.type_name()
-                                ))),
-                            };
-                            let rhs_num = match rhs {
-                                Value::Number(n) => n,
-                                Value::Integer(n) => n as f64,
-                                Value::QualityWrapped(ref q) => q.quality(),
-                                ref other => return Err(VmError::runtime_error(format!(
-                                    "Type error in '*': right operand must be a number, got {}", other.type_name()
-                                ))),
-                            };
-                            self.stack.push_fast(crate::bigint_ops::mul(lhs_num, rhs_num));
+                                // Fall back to numeric multiplication
+                                let lhs_num = match lhs {
+                                    Value::Number(n) => n,
+                                    Value::Integer(n) => n as f64,
+                                    Value::QualityWrapped(ref q) => q.quality(),
+                                    ref other => {
+                                        return Err(VmError::runtime_error(format!(
+                                            "Type error in '*': left operand must be a number, got {}",
+                                            other.type_name()
+                                        )))
+                                    }
+                                };
+                                let rhs_num = match rhs {
+                                    Value::Number(n) => n,
+                                    Value::Integer(n) => n as f64,
+                                    Value::QualityWrapped(ref q) => q.quality(),
+                                    ref other => {
+                                        return Err(VmError::runtime_error(format!(
+                                            "Type error in '*': right operand must be a number, got {}",
+                                            other.type_name()
+                                        )))
+                                    }
+                                };
+                                self.stack.push_fast(crate::bigint_ops::mul(lhs_num, rhs_num));
                             }
                         }
                     }
@@ -2183,20 +2341,21 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     match &lhs {
                         Value::Object(obj) => {
                             if let Some(result) = self.try_call_operator_method(
                                 Value::Object(obj.clone()),
-                                "__div__", 
+                                "__div__",
                                 vec![rhs],
-                                program
+                                program,
                             )? {
                                 self.stack.push_fast(result);
                             } else {
-                                return Err(VmError::runtime_error(
-                                    format!("Cannot divide: {} does not define __div__ method", obj.class_name())
-                                ));
+                                return Err(VmError::runtime_error(format!(
+                                    "Cannot divide: {} does not define __div__ method",
+                                    obj.class_name()
+                                )));
                             }
                         }
                         _ if crate::bigint_ops::involves(&lhs, &rhs) => {
@@ -2219,19 +2378,25 @@ impl VirtualMachine {
                                 Value::Number(n) => n,
                                 Value::Integer(n) => n as f64,
                                 Value::QualityWrapped(ref q) => q.quality(),
-                                ref other => return Err(VmError::runtime_error(format!(
-                                    "Type error in '/': left operand must be a number, got {}", other.type_name()
-                                ))),
+                                ref other => {
+                                    return Err(VmError::runtime_error(format!(
+                                        "Type error in '/': left operand must be a number, got {}",
+                                        other.type_name()
+                                    )))
+                                }
                             };
                             let rhs_num = match rhs {
                                 Value::Number(n) => n,
                                 Value::Integer(n) => n as f64,
                                 Value::QualityWrapped(ref q) => q.quality(),
-                                ref other => return Err(VmError::runtime_error(format!(
-                                    "Type error in '/': right operand must be a number, got {}", other.type_name()
-                                ))),
+                                ref other => {
+                                    return Err(VmError::runtime_error(format!(
+                                        "Type error in '/': right operand must be a number, got {}",
+                                        other.type_name()
+                                    )))
+                                }
                             };
-                            
+
                             if rhs_num == 0.0 {
                                 match self.exception_manager.handle_arithmetic_error("Division by zero") {
                                     Ok(Some(target)) => {
@@ -2253,17 +2418,13 @@ impl VirtualMachine {
                         Value::Number(n) => n,
                         Value::Integer(n) => n as f64,
                         Value::QualityWrapped(ref q) => q.quality(),
-                        _ => return Err(VmError::runtime_error(
-                            "Expected number for floor division".to_string(),
-                        )),
+                        _ => return Err(VmError::runtime_error("Expected number for floor division".to_string())),
                     };
                     let rhs_num = match rhs {
                         Value::Number(n) => n,
                         Value::Integer(n) => n as f64,
                         Value::QualityWrapped(ref q) => q.quality(),
-                        _ => return Err(VmError::runtime_error(
-                            "Expected number for floor division".to_string(),
-                        )),
+                        _ => return Err(VmError::runtime_error("Expected number for floor division".to_string())),
                     };
                     if rhs_num == 0.0 {
                         match self.exception_manager.handle_arithmetic_error("Division by zero") {
@@ -2271,14 +2432,11 @@ impl VirtualMachine {
                                 self.ip = target;
                                 continue;
                             }
-                            Ok(None) => {
-                                return Err(VmError::runtime_error("Floor division by zero".to_string()))
-                            }
+                            Ok(None) => return Err(VmError::runtime_error("Floor division by zero".to_string())),
                             Err(e) => return Err(e),
                         }
                     }
-                    self.stack
-                        .push(Value::Number((lhs_num / rhs_num).floor()));
+                    self.stack.push(Value::Number((lhs_num / rhs_num).floor()));
                 }
                 Instruction::Mod => {
                     if self.objects_on_stack_top() {
@@ -2329,7 +2487,8 @@ impl VirtualMachine {
                         }
                     }
                     let lhs = self.pop_number()?;
-                    self.stack.push_fast(Value::Number(crate::bigint_ops::floor_mod(lhs, rhs)));
+                    self.stack
+                        .push_fast(Value::Number(crate::bigint_ops::floor_mod(lhs, rhs)));
                 }
                 Instruction::And => {
                     let rhs = self.pop_value()?;
@@ -2398,14 +2557,14 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     match &lhs {
                         Value::Object(obj) => {
                             if let Some(result) = self.try_call_operator_method(
                                 Value::Object(obj.clone()),
-                                "__eq__", 
+                                "__eq__",
                                 vec![rhs.clone()],
-                                program
+                                program,
                             )? {
                                 // Convert result to bool
                                 let bool_result = match result {
@@ -2442,14 +2601,14 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     match &lhs {
                         Value::Object(obj) => {
                             if let Some(result) = self.try_call_operator_method(
                                 Value::Object(obj.clone()),
-                                "__ne__", 
+                                "__ne__",
                                 vec![rhs.clone()],
-                                program
+                                program,
                             )? {
                                 // Convert result to bool and negate
                                 let bool_result = match result {
@@ -2501,15 +2660,12 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     match &lhs {
                         Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__gt__", 
-                                vec![rhs],
-                                program
-                            )? {
+                            if let Some(result) =
+                                self.try_call_operator_method(Value::Object(obj.clone()), "__gt__", vec![rhs], program)?
+                            {
                                 let bool_result = match result {
                                     Value::Bool(b) => b,
                                     Value::Number(n) => n > 0.0,
@@ -2517,16 +2673,18 @@ impl VirtualMachine {
                                 };
                                 self.stack.push_fast(Value::Bool(bool_result));
                             } else {
-                                return Err(VmError::runtime_error(
-                                    format!("Cannot compare: {} does not define __gt__ method", obj.class_name())
-                                ));
+                                return Err(VmError::runtime_error(format!(
+                                    "Cannot compare: {} does not define __gt__ method",
+                                    obj.class_name()
+                                )));
                             }
                         }
                         _ => {
                             // Fall back to numeric comparison
                             if crate::bigint_ops::involves(&lhs, &rhs) {
                                 let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o == std::cmp::Ordering::Greater)));
+                                self.stack
+                                    .push_fast(Value::Bool(matches!(ord, Some(o) if o == std::cmp::Ordering::Greater)));
                                 self.ip += 1;
                                 continue;
                             }
@@ -2558,15 +2716,12 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     match &lhs {
                         Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__ge__", 
-                                vec![rhs],
-                                program
-                            )? {
+                            if let Some(result) =
+                                self.try_call_operator_method(Value::Object(obj.clone()), "__ge__", vec![rhs], program)?
+                            {
                                 let bool_result = match result {
                                     Value::Bool(b) => b,
                                     Value::Number(n) => n >= 0.0,
@@ -2574,15 +2729,17 @@ impl VirtualMachine {
                                 };
                                 self.stack.push_fast(Value::Bool(bool_result));
                             } else {
-                                return Err(VmError::runtime_error(
-                                    format!("Cannot compare: {} does not define __ge__ method", obj.class_name())
-                                ));
+                                return Err(VmError::runtime_error(format!(
+                                    "Cannot compare: {} does not define __ge__ method",
+                                    obj.class_name()
+                                )));
                             }
                         }
                         _ => {
                             if crate::bigint_ops::involves(&lhs, &rhs) {
                                 let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Less)));
+                                self.stack
+                                    .push_fast(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Less)));
                                 self.ip += 1;
                                 continue;
                             }
@@ -2628,7 +2785,7 @@ impl VirtualMachine {
                                     Value::Object(obj.clone()),
                                     "__lt__",
                                     vec![rhs],
-                                    program
+                                    program,
                                 )? {
                                     let bool_result = match result {
                                         Value::Bool(b) => b,
@@ -2637,15 +2794,18 @@ impl VirtualMachine {
                                     };
                                     self.stack.push_fast(Value::Bool(bool_result));
                                 } else {
-                                    return Err(VmError::runtime_error(
-                                        format!("Cannot compare: {} does not define __lt__ method", obj.class_name())
-                                    ));
+                                    return Err(VmError::runtime_error(format!(
+                                        "Cannot compare: {} does not define __lt__ method",
+                                        obj.class_name()
+                                    )));
                                 }
                             }
                             _ => {
                                 if crate::bigint_ops::involves(&lhs, &rhs) {
                                     let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                    self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o == std::cmp::Ordering::Less)));
+                                    self.stack.push_fast(Value::Bool(
+                                        matches!(ord, Some(o) if o == std::cmp::Ordering::Less),
+                                    ));
                                     self.ip += 1;
                                     continue;
                                 }
@@ -2678,15 +2838,12 @@ impl VirtualMachine {
                             continue;
                         }
                     }
-                    
+
                     match &lhs {
                         Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__le__", 
-                                vec![rhs],
-                                program
-                            )? {
+                            if let Some(result) =
+                                self.try_call_operator_method(Value::Object(obj.clone()), "__le__", vec![rhs], program)?
+                            {
                                 let bool_result = match result {
                                     Value::Bool(b) => b,
                                     Value::Number(n) => n <= 0.0,
@@ -2694,15 +2851,17 @@ impl VirtualMachine {
                                 };
                                 self.stack.push_fast(Value::Bool(bool_result));
                             } else {
-                                return Err(VmError::runtime_error(
-                                    format!("Cannot compare: {} does not define __le__ method", obj.class_name())
-                                ));
+                                return Err(VmError::runtime_error(format!(
+                                    "Cannot compare: {} does not define __le__ method",
+                                    obj.class_name()
+                                )));
                             }
                         }
                         _ => {
                             if crate::bigint_ops::involves(&lhs, &rhs) {
                                 let ord = crate::bigint_ops::order(&lhs, &rhs).map_err(VmError::runtime_error)?;
-                                self.stack.push_fast(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Greater)));
+                                self.stack
+                                    .push_fast(Value::Bool(matches!(ord, Some(o) if o != std::cmp::Ordering::Greater)));
                                 self.ip += 1;
                                 continue;
                             }
@@ -2719,8 +2878,8 @@ impl VirtualMachine {
                     // (avoids HashMap overhead for non-JIT-eligible loops).
                     if dest < self.ip {
                         self.enforce_wall_budget_on_back_edge()?;
-                        use crate::jit_x86::HotPatternKind;
                         use crate::bytecode::Instruction as I;
+                        use crate::jit_x86::HotPatternKind;
                         let header_is_jit_eligible = matches!(
                             program.instructions.get(dest),
                             Some(I::LtSlotConst(..)) | Some(I::GtSlotConst(..))
@@ -2728,11 +2887,12 @@ impl VirtualMachine {
                         if header_is_jit_eligible {
                             // on_loop_back returns Copy (JitLoopFn, HotPatternKind) — borrow ends here
                             let jit_info = self.jit_engine.on_loop_back(dest, &program.instructions);
-                            let jit_info = if crate::security::current_capabilities().allow_native_jit && !self.profiling {
-                                jit_info
-                            } else {
-                                None
-                            };
+                            let jit_info =
+                                if crate::security::current_capabilities().allow_native_jit && !self.profiling {
+                                    jit_info
+                                } else {
+                                    None
+                                };
                             if let Some((jit_fn, kind)) = jit_info {
                                 match (kind, &program.instructions[dest]) {
                                     (HotPatternKind::Counter, I::LtSlotConst(slot, limit)) => {
@@ -2744,15 +2904,32 @@ impl VirtualMachine {
                                         };
                                         let exit_ip = match &program.instructions[dest + 1] {
                                             I::JumpIfFalse(e) => *e,
-                                            _ => { self.ip = dest; continue; }
+                                            _ => {
+                                                self.ip = dest;
+                                                continue;
+                                            }
                                         };
                                         let start = {
-                                            let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
-                                            match frame.get(slot) { Some(Value::Number(n)) => *n, _ => { self.ip = dest; continue; } }
+                                            let frame = self
+                                                .locals_stack
+                                                .last()
+                                                .ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
+                                            match frame.get(slot) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    self.ip = dest;
+                                                    continue;
+                                                }
+                                            }
                                         };
                                         let final_val = unsafe { jit_fn(start, limit, step) };
-                                        let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
-                                        if slot >= frame.len() { frame.resize(slot + 1, Value::Unbound); }
+                                        let frame = self
+                                            .locals_stack
+                                            .last_mut()
+                                            .ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
+                                        if slot >= frame.len() {
+                                            frame.resize(slot + 1, Value::Unbound);
+                                        }
                                         frame[slot] = Value::Number(final_val);
                                         self.ip = exit_ip;
                                         continue;
@@ -2762,25 +2939,54 @@ impl VirtualMachine {
                                         let limit = *limit;
                                         let exit_ip = match &program.instructions[dest + 1] {
                                             I::JumpIfFalse(e) => *e,
-                                            _ => { self.ip = dest; continue; }
+                                            _ => {
+                                                self.ip = dest;
+                                                continue;
+                                            }
                                         };
                                         let acc_slot = {
                                             let mut aslot = None;
-                                            for k in dest+2..dest+20 {
-                                                if k >= program.instructions.len() { break; }
+                                            for k in dest + 2..dest + 20 {
+                                                if k >= program.instructions.len() {
+                                                    break;
+                                                }
                                                 if let I::AddSlotConst(s, _) = &program.instructions[k] {
-                                                    if *s as usize != i_slot { aslot = Some(*s as usize); break; }
+                                                    if *s as usize != i_slot {
+                                                        aslot = Some(*s as usize);
+                                                        break;
+                                                    }
                                                 }
                                             }
-                                            match aslot { Some(a) => a, None => { self.ip = dest; continue; } }
+                                            match aslot {
+                                                Some(a) => a,
+                                                None => {
+                                                    self.ip = dest;
+                                                    continue;
+                                                }
+                                            }
                                         };
                                         let start = {
-                                            let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
-                                            match frame.get(i_slot) { Some(Value::Number(n)) => *n, _ => { self.ip = dest; continue; } }
+                                            let frame = self
+                                                .locals_stack
+                                                .last()
+                                                .ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
+                                            match frame.get(i_slot) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    self.ip = dest;
+                                                    continue;
+                                                }
+                                            }
                                         };
                                         let acc_result = unsafe { jit_fn(start, limit, 1.0) };
-                                        let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
-                                        let existing_acc = match frame.get(acc_slot) { Some(Value::Number(n)) => *n, _ => 0.0 };
+                                        let frame = self
+                                            .locals_stack
+                                            .last_mut()
+                                            .ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
+                                        let existing_acc = match frame.get(acc_slot) {
+                                            Some(Value::Number(n)) => *n,
+                                            _ => 0.0,
+                                        };
                                         // a total at or beyond 2^53 is no longer exact as a float: nothing has been
                                         // written yet, so drop native code for this loop and let the interpreter run
                                         // it, promoting to an exact big integer where needed
@@ -2789,9 +2995,13 @@ impl VirtualMachine {
                                             self.ip = dest;
                                             continue;
                                         }
-                                        if acc_slot >= frame.len() { frame.resize(acc_slot + 1, Value::Unbound); }
+                                        if acc_slot >= frame.len() {
+                                            frame.resize(acc_slot + 1, Value::Unbound);
+                                        }
                                         frame[acc_slot] = Value::Number(existing_acc + acc_result);
-                                        if i_slot >= frame.len() { frame.resize(i_slot + 1, Value::Unbound); }
+                                        if i_slot >= frame.len() {
+                                            frame.resize(i_slot + 1, Value::Unbound);
+                                        }
                                         frame[i_slot] = Value::Number(limit);
                                         self.ip = exit_ip;
                                         continue;
@@ -2802,26 +3012,48 @@ impl VirtualMachine {
                                         let bound = *bound;
                                         let exit_ip = match &program.instructions[dest + 1] {
                                             I::JumpIfFalse(e) => *e,
-                                            _ => { self.ip = dest; continue; }
+                                            _ => {
+                                                self.ip = dest;
+                                                continue;
+                                            }
                                         };
                                         let step = {
                                             let mut found_step = 1.0f64;
-                                            for k in dest+2..dest+20 {
-                                                if k >= program.instructions.len() { break; }
+                                            for k in dest + 2..dest + 20 {
+                                                if k >= program.instructions.len() {
+                                                    break;
+                                                }
                                                 if let I::SubSlotConst(s, st) = &program.instructions[k] {
-                                                    if *s as usize == slot { found_step = *st; break; }
+                                                    if *s as usize == slot {
+                                                        found_step = *st;
+                                                        break;
+                                                    }
                                                 }
                                             }
                                             found_step
                                         };
                                         let start = {
-                                            let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
-                                            match frame.get(slot) { Some(Value::Number(n)) => *n, _ => { self.ip = dest; continue; } }
+                                            let frame = self
+                                                .locals_stack
+                                                .last()
+                                                .ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
+                                            match frame.get(slot) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    self.ip = dest;
+                                                    continue;
+                                                }
+                                            }
                                         };
                                         // JIT countdown: xmm0=start(counter), xmm1=bound, xmm2=step
                                         let final_val = unsafe { jit_fn(start, bound, step) };
-                                        let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
-                                        if slot >= frame.len() { frame.resize(slot + 1, Value::Unbound); }
+                                        let frame = self
+                                            .locals_stack
+                                            .last_mut()
+                                            .ok_or_else(|| VmError::runtime_error("No frame".to_string()))?;
+                                        if slot >= frame.len() {
+                                            frame.resize(slot + 1, Value::Unbound);
+                                        }
                                         frame[slot] = Value::Number(final_val);
                                         self.ip = exit_ip;
                                         continue;
@@ -2859,49 +3091,150 @@ impl VirtualMachine {
                     let val = self.pop_value()?;
                     let t = match &val {
                         Value::Trit(t) => *t,
-                        Value::Number(n) => if *n < 0.0 { -1 } else if *n > 0.0 { 1 } else { 0 },
-                        Value::Bool(b) => if *b { 1 } else { -1 },
+                        Value::Number(n) => {
+                            if *n < 0.0 {
+                                -1
+                            } else if *n > 0.0 {
+                                1
+                            } else {
+                                0
+                            }
+                        }
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
                         _ => 0,
                     };
-                    if t < 0 { self.ip = *target; continue; }
+                    if t < 0 {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 Instruction::JumpIfTZero(target) => {
                     let val = self.pop_value()?;
                     let t = match &val {
                         Value::Trit(t) => *t,
-                        Value::Number(n) => if *n == 0.0 { 0 } else if *n > 0.0 { 1 } else { -1 },
-                        Value::Bool(b) => if *b { 1 } else { -1 },
+                        Value::Number(n) => {
+                            if *n == 0.0 {
+                                0
+                            } else if *n > 0.0 {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
                         _ => 0,
                     };
-                    if t == 0 { self.ip = *target; continue; }
+                    if t == 0 {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 Instruction::JumpIfTPos(target) => {
                     let val = self.pop_value()?;
                     let t = match &val {
                         Value::Trit(t) => *t,
-                        Value::Number(n) => if *n > 0.0 { 1 } else if *n < 0.0 { -1 } else { 0 },
-                        Value::Bool(b) => if *b { 1 } else { -1 },
+                        Value::Number(n) => {
+                            if *n > 0.0 {
+                                1
+                            } else if *n < 0.0 {
+                                -1
+                            } else {
+                                0
+                            }
+                        }
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
                         _ => 0,
                     };
-                    if t > 0 { self.ip = *target; continue; }
+                    if t > 0 {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 Instruction::TritAnd => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    let tb = match &b { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
+                    let ta = match &a {
+                        Value::Trit(t) => *t,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
+                    let tb = match &b {
+                        Value::Trit(t) => *t,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
                     self.stack.push_fast(Value::Trit(ta.min(tb)));
                 }
                 Instruction::TritOr => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    let tb = match &b { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
+                    let ta = match &a {
+                        Value::Trit(t) => *t,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
+                    let tb = match &b {
+                        Value::Trit(t) => *t,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
                     self.stack.push_fast(Value::Trit(ta.max(tb)));
                 }
                 Instruction::TritNot => {
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
+                    let ta = match &a {
+                        Value::Trit(t) => *t,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
                     self.stack.push_fast(Value::Trit(-ta));
                 }
                 // Inline trit constants — no CallBuiltin overhead
@@ -2912,15 +3245,56 @@ impl VirtualMachine {
                 Instruction::TritAdd => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    let tb = match &b { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    self.stack.push_fast(Value::Trit(ta.wrapping_add(tb).clamp(-1, 1) as i8));
+                    let ta = match &a {
+                        Value::Trit(t) => *t as i32,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
+                    let tb = match &b {
+                        Value::Trit(t) => *t as i32,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
+                    self.stack
+                        .push_fast(Value::Trit(ta.wrapping_add(tb).clamp(-1, 1) as i8));
                 }
                 Instruction::TritMul => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                    let tb = match &b { Value::Trit(t) => *t as i32, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
+                    let ta = match &a {
+                        Value::Trit(t) => *t as i32,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
+                    let tb = match &b {
+                        Value::Trit(t) => *t as i32,
+                        Value::Bool(b) => {
+                            if *b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
+                        _ => 0,
+                    };
                     self.stack.push_fast(Value::Trit((ta * tb).clamp(-1, 1) as i8));
                 }
                 Instruction::IntToTrit => {
@@ -2928,7 +3302,13 @@ impl VirtualMachine {
                     let t = match v {
                         Value::Number(n) => (n as i64).clamp(-1, 1) as i8,
                         Value::Trit(t) => t,
-                        Value::Bool(b) => if b { 1 } else { -1 },
+                        Value::Bool(b) => {
+                            if b {
+                                1
+                            } else {
+                                -1
+                            }
+                        }
                         _ => 0i8,
                     };
                     self.stack.push_fast(Value::Trit(t));
@@ -2938,7 +3318,13 @@ impl VirtualMachine {
                     let n = match v {
                         Value::Trit(t) => t as f64,
                         Value::Number(n) => n,
-                        Value::Bool(b) => if b { 1.0 } else { -1.0 },
+                        Value::Bool(b) => {
+                            if b {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        }
                         _ => 0.0,
                     };
                     self.stack.push_fast(Value::Number(n));
@@ -2947,95 +3333,201 @@ impl VirtualMachine {
                 // No stack push/pop, direct frame array access — ~4x fewer ops
                 Instruction::TritAndSlots { dst, s1, s2 } => {
                     let (ta, tb) = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        let ta = match frame.get(*s1 as usize) { Some(Value::Trit(t)) => *t, _ => 0i8 };
-                        let tb = match frame.get(*s2 as usize) { Some(Value::Trit(t)) => *t, _ => 0i8 };
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        let ta = match frame.get(*s1 as usize) {
+                            Some(Value::Trit(t)) => *t,
+                            _ => 0i8,
+                        };
+                        let tb = match frame.get(*s2 as usize) {
+                            Some(Value::Trit(t)) => *t,
+                            _ => 0i8,
+                        };
                         (ta, tb)
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Trit(ta.min(tb));
                 }
                 Instruction::TritOrSlots { dst, s1, s2 } => {
                     let (ta, tb) = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        let ta = match frame.get(*s1 as usize) { Some(Value::Trit(t)) => *t, _ => 0i8 };
-                        let tb = match frame.get(*s2 as usize) { Some(Value::Trit(t)) => *t, _ => 0i8 };
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        let ta = match frame.get(*s1 as usize) {
+                            Some(Value::Trit(t)) => *t,
+                            _ => 0i8,
+                        };
+                        let tb = match frame.get(*s2 as usize) {
+                            Some(Value::Trit(t)) => *t,
+                            _ => 0i8,
+                        };
                         (ta, tb)
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Trit(ta.max(tb));
                 }
                 Instruction::TritNotSlot { dst, src } => {
                     let ta = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        match frame.get(*src as usize) { Some(Value::Trit(t)) => *t, _ => 0i8 }
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        match frame.get(*src as usize) {
+                            Some(Value::Trit(t)) => *t,
+                            _ => 0i8,
+                        }
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Trit(-ta);
                 }
                 Instruction::TritAddSlots { dst, s1, s2 } => {
                     let (ta, tb) = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        let ta = match frame.get(*s1 as usize) { Some(Value::Trit(t)) => *t as i32, _ => 0i32 };
-                        let tb = match frame.get(*s2 as usize) { Some(Value::Trit(t)) => *t as i32, _ => 0i32 };
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        let ta = match frame.get(*s1 as usize) {
+                            Some(Value::Trit(t)) => *t as i32,
+                            _ => 0i32,
+                        };
+                        let tb = match frame.get(*s2 as usize) {
+                            Some(Value::Trit(t)) => *t as i32,
+                            _ => 0i32,
+                        };
                         (ta, tb)
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Trit(ta.wrapping_add(tb).clamp(-1, 1) as i8);
                 }
                 Instruction::TritMulSlots { dst, s1, s2 } => {
                     let (ta, tb) = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        let ta = match frame.get(*s1 as usize) { Some(Value::Trit(t)) => *t as i32, _ => 0i32 };
-                        let tb = match frame.get(*s2 as usize) { Some(Value::Trit(t)) => *t as i32, _ => 0i32 };
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        let ta = match frame.get(*s1 as usize) {
+                            Some(Value::Trit(t)) => *t as i32,
+                            _ => 0i32,
+                        };
+                        let tb = match frame.get(*s2 as usize) {
+                            Some(Value::Trit(t)) => *t as i32,
+                            _ => 0i32,
+                        };
                         (ta, tb)
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Trit((ta * tb).clamp(-1, 1) as i8);
                 }
                 // PERF: Slotted fuzzy ops — LoadSlot+FuzzyAnd+StoreSlot fused
                 Instruction::FuzzyAndSlots { dst, s1, s2 } => {
                     let (fa, fb) = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        let fa = match frame.get(*s1 as usize) { Some(Value::Number(n)) => n.clamp(0.0, 1.0), _ => 0.0f64 };
-                        let fb = match frame.get(*s2 as usize) { Some(Value::Number(n)) => n.clamp(0.0, 1.0), _ => 0.0f64 };
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        let fa = match frame.get(*s1 as usize) {
+                            Some(Value::Number(n)) => n.clamp(0.0, 1.0),
+                            _ => 0.0f64,
+                        };
+                        let fb = match frame.get(*s2 as usize) {
+                            Some(Value::Number(n)) => n.clamp(0.0, 1.0),
+                            _ => 0.0f64,
+                        };
                         (fa, fb)
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Number(fa.min(fb));
                 }
                 Instruction::FuzzyOrSlots { dst, s1, s2 } => {
                     let (fa, fb) = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        let fa = match frame.get(*s1 as usize) { Some(Value::Number(n)) => n.clamp(0.0, 1.0), _ => 0.0f64 };
-                        let fb = match frame.get(*s2 as usize) { Some(Value::Number(n)) => n.clamp(0.0, 1.0), _ => 0.0f64 };
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        let fa = match frame.get(*s1 as usize) {
+                            Some(Value::Number(n)) => n.clamp(0.0, 1.0),
+                            _ => 0.0f64,
+                        };
+                        let fb = match frame.get(*s2 as usize) {
+                            Some(Value::Number(n)) => n.clamp(0.0, 1.0),
+                            _ => 0.0f64,
+                        };
                         (fa, fb)
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Number(fa.max(fb));
                 }
                 Instruction::FuzzyNotSlot { dst, src } => {
                     let fa = {
-                        let frame = self.locals_stack.last().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        match frame.get(*src as usize) { Some(Value::Number(n)) => n.clamp(0.0, 1.0), _ => 0.0f64 }
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                        match frame.get(*src as usize) {
+                            Some(Value::Number(n)) => n.clamp(0.0, 1.0),
+                            _ => 0.0f64,
+                        }
                     };
                     let d = *dst as usize;
-                    let frame = self.locals_stack.last_mut().ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    if d >= frame.len() { frame.resize(d + 1, Value::Unbound); }
+                    let frame = self
+                        .locals_stack
+                        .last_mut()
+                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
+                    if d >= frame.len() {
+                        frame.resize(d + 1, Value::Unbound);
+                    }
                     frame[d] = Value::Number(1.0 - fa);
                 }
                 // -- Nova Galaxy Phase B: Signal fast-path opcodes -----------------
@@ -3066,7 +3558,10 @@ impl VirtualMachine {
                         Value::Signal { confidence, .. } => *confidence,
                         _ => 0.0,
                     };
-                    if conf >= *threshold { self.ip = *target; continue; }
+                    if conf >= *threshold {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 Instruction::JumpIfSignalUncertain(target, threshold) => {
                     let val = self.pop_value()?;
@@ -3074,7 +3569,10 @@ impl VirtualMachine {
                         Value::Signal { confidence, .. } => *confidence,
                         _ => 0.0,
                     };
-                    if conf < *threshold { self.ip = *target; continue; }
+                    if conf < *threshold {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 // -- Nova Galaxy Phase C: Qubit probabilistic branching ------------
                 Instruction::JumpIfQubitMeasure(target) => {
@@ -3083,14 +3581,19 @@ impl VirtualMachine {
                         Value::Qubit { alpha: _, beta } => {
                             // LCG pseudo-random measurement: P(1) = beta²
                             let p1 = beta * beta;
-                            let seed = (self.ip as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                            let seed = (self.ip as u64)
+                                .wrapping_mul(6364136223846793005)
+                                .wrapping_add(1442695040888963407);
                             let rand_f = (seed >> 33) as f64 / (u32::MAX as f64);
                             rand_f < p1
                         }
                         Value::Bool(b) => *b,
                         _ => false,
                     };
-                    if measured { self.ip = *target; continue; }
+                    if measured {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 Instruction::QubitHadamard => {
                     let val = self.pop_value()?;
@@ -3099,7 +3602,7 @@ impl VirtualMachine {
                             let inv_sqrt2 = 1.0_f64 / 2.0_f64.sqrt();
                             self.stack.push_fast(Value::Qubit {
                                 alpha: (alpha + beta) * inv_sqrt2,
-                                beta:  (alpha - beta) * inv_sqrt2,
+                                beta: (alpha - beta) * inv_sqrt2,
                             });
                         }
                         other => self.stack.push_fast(other),
@@ -3108,7 +3611,10 @@ impl VirtualMachine {
                 Instruction::QubitPauliX => {
                     let val = self.pop_value()?;
                     match val {
-                        Value::Qubit { alpha, beta } => self.stack.push_fast(Value::Qubit { alpha: beta, beta: alpha }),
+                        Value::Qubit { alpha, beta } => self.stack.push_fast(Value::Qubit {
+                            alpha: beta,
+                            beta: alpha,
+                        }),
                         other => self.stack.push_fast(other),
                     }
                 }
@@ -3117,9 +3623,15 @@ impl VirtualMachine {
                     let result = match &val {
                         Value::Qubit { alpha: _, beta } => {
                             let p1 = beta * beta;
-                            let seed = (self.ip as u64).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                            let seed = (self.ip as u64)
+                                .wrapping_mul(6364136223846793005)
+                                .wrapping_add(1442695040888963407);
                             let rand_f = (seed >> 33) as f64 / (u32::MAX as f64);
-                            if rand_f < p1 { 1.0 } else { 0.0 }
+                            if rand_f < p1 {
+                                1.0
+                            } else {
+                                0.0
+                            }
                         }
                         Value::Number(n) => *n,
                         _ => 0.0,
@@ -3130,63 +3642,117 @@ impl VirtualMachine {
                 Instruction::FuzzyAnd => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let fa = match &a { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
-                    let fb = match &b { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
+                    let fa = match &a {
+                        Value::Number(n) => n.clamp(0.0, 1.0),
+                        _ => 0.0,
+                    };
+                    let fb = match &b {
+                        Value::Number(n) => n.clamp(0.0, 1.0),
+                        _ => 0.0,
+                    };
                     self.stack.push_fast(Value::Number(fa.min(fb)));
                 }
                 Instruction::FuzzyOr => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let fa = match &a { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
-                    let fb = match &b { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
+                    let fa = match &a {
+                        Value::Number(n) => n.clamp(0.0, 1.0),
+                        _ => 0.0,
+                    };
+                    let fb = match &b {
+                        Value::Number(n) => n.clamp(0.0, 1.0),
+                        _ => 0.0,
+                    };
                     self.stack.push_fast(Value::Number(fa.max(fb)));
                 }
                 Instruction::FuzzyNot => {
                     let a = self.pop_value()?;
-                    let fa = match &a { Value::Number(n) => n.clamp(0.0, 1.0), _ => 0.0 };
+                    let fa = match &a {
+                        Value::Number(n) => n.clamp(0.0, 1.0),
+                        _ => 0.0,
+                    };
                     self.stack.push_fast(Value::Number(1.0 - fa));
                 }
                 Instruction::JumpIfFuzzyHigh(target, threshold) => {
                     let val = self.pop_value()?;
-                    let fv = match &val { Value::Number(n) => *n, _ => 0.0 };
-                    if fv >= *threshold { self.ip = *target; continue; }
+                    let fv = match &val {
+                        Value::Number(n) => *n,
+                        _ => 0.0,
+                    };
+                    if fv >= *threshold {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 Instruction::JumpIfFuzzyLow(target, threshold) => {
                     let val = self.pop_value()?;
-                    let fv = match &val { Value::Number(n) => *n, _ => 0.0 };
-                    if fv < *threshold { self.ip = *target; continue; }
+                    let fv = match &val {
+                        Value::Number(n) => *n,
+                        _ => 0.0,
+                    };
+                    if fv < *threshold {
+                        self.ip = *target;
+                        continue;
+                    }
                 }
                 // -- Nova Galaxy Phase E: Tryte (6-trit word) native ALU opcodes -
                 Instruction::TryteAnd => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Tryte(t) => *t, _ => [0i8; 6] };
-                    let tb = match &b { Value::Tryte(t) => *t, _ => [0i8; 6] };
+                    let ta = match &a {
+                        Value::Tryte(t) => *t,
+                        _ => [0i8; 6],
+                    };
+                    let tb = match &b {
+                        Value::Tryte(t) => *t,
+                        _ => [0i8; 6],
+                    };
                     let mut ts = [0i8; 6];
-                    for i in 0..6 { ts[i] = ta[i].min(tb[i]); }
+                    for i in 0..6 {
+                        ts[i] = ta[i].min(tb[i]);
+                    }
                     self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TryteOr => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Tryte(t) => *t, _ => [0i8; 6] };
-                    let tb = match &b { Value::Tryte(t) => *t, _ => [0i8; 6] };
+                    let ta = match &a {
+                        Value::Tryte(t) => *t,
+                        _ => [0i8; 6],
+                    };
+                    let tb = match &b {
+                        Value::Tryte(t) => *t,
+                        _ => [0i8; 6],
+                    };
                     let mut ts = [0i8; 6];
-                    for i in 0..6 { ts[i] = ta[i].max(tb[i]); }
+                    for i in 0..6 {
+                        ts[i] = ta[i].max(tb[i]);
+                    }
                     self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TryteNot => {
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Tryte(t) => *t, _ => [0i8; 6] };
+                    let ta = match &a {
+                        Value::Tryte(t) => *t,
+                        _ => [0i8; 6],
+                    };
                     let mut ts = [0i8; 6];
-                    for i in 0..6 { ts[i] = -ta[i]; }
+                    for i in 0..6 {
+                        ts[i] = -ta[i];
+                    }
                     self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TryteAdd => {
                     let b = self.pop_value()?;
                     let a = self.pop_value()?;
-                    let ta = match &a { Value::Tryte(t) => *t, _ => [0i8; 6] };
-                    let tb = match &b { Value::Tryte(t) => *t, _ => [0i8; 6] };
+                    let ta = match &a {
+                        Value::Tryte(t) => *t,
+                        _ => [0i8; 6],
+                    };
+                    let tb = match &b {
+                        Value::Tryte(t) => *t,
+                        _ => [0i8; 6],
+                    };
                     let weights = [243i64, 81, 27, 9, 3, 1];
                     let va: i64 = ta.iter().zip(weights.iter()).map(|(&t, &w)| t as i64 * w).sum();
                     let vb: i64 = tb.iter().zip(weights.iter()).map(|(&t, &w)| t as i64 * w).sum();
@@ -3194,7 +3760,9 @@ impl VirtualMachine {
                     let mut ts = [0i8; 6];
                     let mut rem = sum;
                     for (i, &w) in weights.iter().enumerate() {
-                        let best = [-1i64, 0, 1].iter().copied()
+                        let best = [-1i64, 0, 1]
+                            .iter()
+                            .copied()
                             .min_by_key(|&d| (rem - d * w).abs())
                             .unwrap_or(0);
                         ts[i] = best as i8;
@@ -3203,8 +3771,28 @@ impl VirtualMachine {
                     self.stack.push_fast(Value::Tryte(ts));
                 }
                 Instruction::TritTensorMatMul => {
-                    let dst_col = match self.pop_value()? { Value::Number(n) => n as usize, _ => return Err(VmError::type_error("expected number for col", "Number", "NonNumber", None)) };
-                    let dst_row = match self.pop_value()? { Value::Number(n) => n as usize, _ => return Err(VmError::type_error("expected number for row", "Number", "NonNumber", None)) };
+                    let dst_col = match self.pop_value()? {
+                        Value::Number(n) => n as usize,
+                        _ => {
+                            return Err(VmError::type_error(
+                                "expected number for col",
+                                "Number",
+                                "NonNumber",
+                                None,
+                            ))
+                        }
+                    };
+                    let dst_row = match self.pop_value()? {
+                        Value::Number(n) => n as usize,
+                        _ => {
+                            return Err(VmError::type_error(
+                                "expected number for row",
+                                "Number",
+                                "NonNumber",
+                                None,
+                            ))
+                        }
+                    };
                     let _b_tensor = self.pop_value()?;
                     let _a_tensor = self.pop_value()?;
                     // Try to extract TritTensor refs; for now, just compute a dummy result
@@ -3214,7 +3802,8 @@ impl VirtualMachine {
                 Instruction::Call { target, arg_count } => {
                     self.ensure_jump_target(program, *target)?;
 
-                    if *arg_count <= 8 && self.stack.len() >= *arg_count
+                    if *arg_count <= 8
+                        && self.stack.len() >= *arg_count
                         && self.execution_budget.is_none()
                         && crate::security::current_capabilities().allow_native_jit
                         && !self.profiling
@@ -3245,18 +3834,14 @@ impl VirtualMachine {
                     self.check_call_depth()?;
                     self.call_stack.push(self.ip + 1);
                     self.push_call_scope();
-                    self.push_frame();  // new locals frame for this call
+                    self.push_frame(); // new locals frame for this call
                     self.bind_call_args(*arg_count, expected_arity, self.uses_args, program.param_slots);
                     self.ip = *target;
                     continue;
                 }
                 Instruction::TailCall { target, arg_count } => {
                     self.ensure_jump_target(program, *target)?;
-                    let expected_arity = program
-                        .function_arities
-                        .get(target)
-                        .copied()
-                        .unwrap_or(*arg_count);
+                    let expected_arity = program.function_arities.get(target).copied().unwrap_or(*arg_count);
                     if self.stack.len() < *arg_count {
                         return Err(VmError::runtime_error("Stack underflow".to_string()));
                     }
@@ -3279,7 +3864,11 @@ impl VirtualMachine {
                     let func_value = self.stack.remove(func_at);
 
                     match func_value {
-                        Value::Function { params, bytecode_start, captured } => {
+                        Value::Function {
+                            params,
+                            bytecode_start,
+                            captured,
+                        } => {
                             let expected_arity = params.len();
 
                             // Validate bytecode address
@@ -3288,7 +3877,7 @@ impl VirtualMachine {
                             self.check_call_depth()?;
                             self.call_stack.push(self.ip + 1);
                             self.push_call_scope();
-                            self.push_frame();  // new locals frame
+                            self.push_frame(); // new locals frame
 
                             // Restore captured variables from closure; written back at `Ret`
                             captured.each_named(|var_name, var_value| self.store_local(var_name, var_value.clone()));
@@ -3324,9 +3913,10 @@ impl VirtualMachine {
                             continue;
                         }
                         _ => {
-                            return Err(VmError::runtime_error(
-                                format!("attempted to call non-function value: {}", func_value)
-                            ));
+                            return Err(VmError::runtime_error(format!(
+                                "attempted to call non-function value: {}",
+                                func_value
+                            )));
                         }
                     }
                 }
@@ -3337,16 +3927,21 @@ impl VirtualMachine {
                     while self.handlers.last().map_or(false, |h| h.call_len >= depth) {
                         self.handlers.pop();
                     }
-                    if self.closure_frames.last().map_or(false, |(d, _)| *d == self.call_stack.len()) {
+                    if self
+                        .closure_frames
+                        .last()
+                        .map_or(false, |(d, _)| *d == self.call_stack.len())
+                    {
                         let (_, caps) = self.closure_frames.pop().expect("checked");
                         caps.refresh_with(|name| self.load_var(name).ok());
                     }
                     self.pop_scope()?;
                     // Pop the locals frame pushed by Call (keep frame 0 for top-level)
                     self.pop_frame();
-                    let return_ip = self.call_stack.pop().ok_or_else(|| {
-                        VmError::runtime_error("RET used without active CALL".to_string())
-                    })?;
+                    let return_ip = self
+                        .call_stack
+                        .pop()
+                        .ok_or_else(|| VmError::runtime_error("RET used without active CALL".to_string()))?;
                     if return_ip == NESTED_RETURN {
                         // finished a call made from Rust (map/filter/sorted callbacks); the
                         // return value is left on top of the stack for the caller
@@ -3357,20 +3952,24 @@ impl VirtualMachine {
                     continue;
                 }
                 Instruction::Pop => {
-                    self.stack.pop().ok_or_else(|| {
-                        VmError::runtime_error("POP requires one value on stack".to_string())
-                    })?;
+                    self.stack
+                        .pop()
+                        .ok_or_else(|| VmError::runtime_error("POP requires one value on stack".to_string()))?;
                 }
                 Instruction::Print => {
-                    let value = self.stack.pop().ok_or_else(|| {
-                        VmError::runtime_error("PRINT requires one value on stack".to_string())
-                    })?;
+                    let value = self
+                        .stack
+                        .pop()
+                        .ok_or_else(|| VmError::runtime_error("PRINT requires one value on stack".to_string()))?;
                     if matches!(value, Value::Object(_)) {
                         let text = self.display_value(&value, program)?;
                         println!("{text}");
                     } else {
                         // written out piece by piece, so only checked (a text over the string limit is refused)
-                        if !matches!(value, Value::Str(_) | Value::Number(_) | Value::Integer(_) | Value::Bool(_) | Value::Null) {
+                        if !matches!(
+                            value,
+                            Value::Str(_) | Value::Number(_) | Value::Integer(_) | Value::Bool(_) | Value::Null
+                        ) {
                             crate::size_caps::check_display("println()", &value)?;
                         }
                         println!("{value}");
@@ -3421,7 +4020,8 @@ impl VirtualMachine {
                         pairs.push((key, value));
                     }
                     pairs.reverse();
-                    self.stack.push_fast(Value::Dict(crate::value::SharedDict::from_pairs(pairs)));
+                    self.stack
+                        .push_fast(Value::Dict(crate::value::SharedDict::from_pairs(pairs)));
                 }
                 Instruction::NewQuality => {
                     let value = self.pop_value()?;
@@ -3479,40 +4079,49 @@ impl VirtualMachine {
                             let i = array_index(*idx, arr.len());
                             if i < arr.len() {
                                 arr.set(i, value);
-                                if write_back { self.store_var(name, Value::Array(arr))?; }
+                                if write_back {
+                                    self.store_var(name, Value::Array(arr))?;
+                                }
                             }
                         }
                         (Value::Dict(dict), Value::Str(key)) => {
                             dict.set_k(key, value);
-                            if write_back { self.store_var(name, Value::Dict(dict))?; }
+                            if write_back {
+                                self.store_var(name, Value::Dict(dict))?;
+                            }
                         }
                         (Value::Dict(dict), idx) => {
                             let mut buf = [0u8; 24];
                             match idx {
                                 Value::Number(n) => match int_key(*n, &mut buf) {
                                     Some(key) => dict.set(key, value),
-                                    None => { dict.insert(n.to_string(), value); }
+                                    None => {
+                                        dict.insert(n.to_string(), value);
+                                    }
                                 },
-                                _ => { dict.insert(format!("{idx}"), value); }
+                                _ => {
+                                    dict.insert(format!("{idx}"), value);
+                                }
                             }
-                            if write_back { self.store_var(name, Value::Dict(dict))?; }
+                            if write_back {
+                                self.store_var(name, Value::Dict(dict))?;
+                            }
                         }
                         (Value::Object(obj), Value::Str(key)) => {
                             {
                                 let mut inst = obj.borrow_mut();
                                 match inst.fields.get_mut(key.as_str()) {
                                     Some(slot) => *slot = value,
-                                    None => { inst.fields.insert(key.clone().into_string(), value); }
+                                    None => {
+                                        inst.fields.insert(key.clone().into_string(), value);
+                                    }
                                 }
                             }
-                            if write_back { self.store_var(name, Value::Object(obj))?; }
+                            if write_back {
+                                self.store_var(name, Value::Object(obj))?;
+                            }
                         }
-                        _ => {
-                            return Err(VmError::runtime_error(format!(
-                                "Cannot write index on {}",
-                                name
-                            )))
-                        }
+                        _ => return Err(VmError::runtime_error(format!("Cannot write index on {}", name))),
                     }
                 }
                 Instruction::IndexWriteSlot(slot) => {
@@ -3520,9 +4129,10 @@ impl VirtualMachine {
                     let index = crate::bigint_ops::demote_index(self.pop_value()?);
                     let si = *slot as usize;
                     let object = {
-                        let frame = self.locals_stack.last().ok_or_else(|| {
-                            VmError::runtime_error("No locals frame".to_string())
-                        })?;
+                        let frame = self
+                            .locals_stack
+                            .last()
+                            .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                         frame.get(si).cloned().unwrap_or(Value::Null)
                     };
                     if self.object_setitem(&object, &index, &value, program)? {
@@ -3534,9 +4144,10 @@ impl VirtualMachine {
                             let i = array_index(*idx, arr.len());
                             if i < arr.len() {
                                 arr.set(i, value);
-                                let frame = self.locals_stack.last_mut().ok_or_else(|| {
-                                    VmError::runtime_error("No locals frame".to_string())
-                                })?;
+                                let frame = self
+                                    .locals_stack
+                                    .last_mut()
+                                    .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                                 if si >= frame.len() {
                                     frame.resize(si + 1, Value::Unbound);
                                 }
@@ -3545,9 +4156,10 @@ impl VirtualMachine {
                         }
                         (Value::Dict(mut dict), Value::Str(key)) => {
                             dict.set_k(key, value);
-                            let frame = self.locals_stack.last_mut().ok_or_else(|| {
-                                VmError::runtime_error("No locals frame".to_string())
-                            })?;
+                            let frame = self
+                                .locals_stack
+                                .last_mut()
+                                .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                             if si >= frame.len() {
                                 frame.resize(si + 1, Value::Unbound);
                             }
@@ -3558,13 +4170,18 @@ impl VirtualMachine {
                             match idx {
                                 Value::Number(n) => match int_key(*n, &mut buf) {
                                     Some(key) => dict.set(key, value),
-                                    None => { dict.insert(n.to_string(), value); }
+                                    None => {
+                                        dict.insert(n.to_string(), value);
+                                    }
                                 },
-                                _ => { dict.insert(format!("{idx}"), value); }
+                                _ => {
+                                    dict.insert(format!("{idx}"), value);
+                                }
                             }
-                            let frame = self.locals_stack.last_mut().ok_or_else(|| {
-                                VmError::runtime_error("No locals frame".to_string())
-                            })?;
+                            let frame = self
+                                .locals_stack
+                                .last_mut()
+                                .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                             if si >= frame.len() {
                                 frame.resize(si + 1, Value::Unbound);
                             }
@@ -3572,9 +4189,10 @@ impl VirtualMachine {
                         }
                         (Value::Object(mut obj), Value::Str(key)) => {
                             obj.set_field(key.clone().into_string(), value);
-                            let frame = self.locals_stack.last_mut().ok_or_else(|| {
-                                VmError::runtime_error("No locals frame".to_string())
-                            })?;
+                            let frame = self
+                                .locals_stack
+                                .last_mut()
+                                .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                             if si >= frame.len() {
                                 frame.resize(si + 1, Value::Unbound);
                             }
@@ -3604,7 +4222,9 @@ impl VirtualMachine {
                     }
 
                     // generators given to list/sum/sorted/...: drain them into lists first
-                    if args.iter().any(|a| matches!(a, Value::Generator(_))) && crate::iter_builtins::MATERIALIZE.contains(&name.as_str()) {
+                    if args.iter().any(|a| matches!(a, Value::Generator(_)))
+                        && crate::iter_builtins::MATERIALIZE.contains(&name.as_str())
+                    {
                         self.drain_generators(&mut args, name, program)?;
                     }
 
@@ -3624,7 +4244,8 @@ impl VirtualMachine {
                         let should_stop = VM_DBG.with(|cell| {
                             let guard = cell.borrow();
                             if let Some((tx, rx)) = guard.as_ref() {
-                                let vars: Vec<(String, String)> = self.scopes
+                                let vars: Vec<(String, String)> = self
+                                    .scopes
                                     .last()
                                     .iter()
                                     .flat_map(|s| s.iter())
@@ -3662,7 +4283,9 @@ impl VirtualMachine {
                                 false
                             }
                         });
-                        if should_stop { return Ok(()); }
+                        if should_stop {
+                            return Ok(());
+                        }
                         self.stack.push_fast(Value::Null);
                         self.ip += 1;
                         continue;
@@ -3695,13 +4318,16 @@ impl VirtualMachine {
                         self.ip += 1;
                         continue;
                     }
-                    if (name == "str" || name == "to_string") && args.len() == 1 && matches!(args[0], Value::Object(_)) {
+                    if (name == "str" || name == "to_string") && args.len() == 1 && matches!(args[0], Value::Object(_))
+                    {
                         let text = self.display_value(&args[0], program)?;
                         self.stack.push_fast(Value::Str(text.into()));
                         self.ip += 1;
                         continue;
                     }
-                    if (name == "println" || name == "print" || name == "eprintln" || name == "eprint") && args.iter().any(|a| matches!(a, Value::Object(_))) {
+                    if (name == "println" || name == "print" || name == "eprintln" || name == "eprint")
+                        && args.iter().any(|a| matches!(a, Value::Object(_)))
+                    {
                         // objects with a toString method print as their text
                         for a in args.iter_mut() {
                             if matches!(a, Value::Object(_)) {
@@ -3751,72 +4377,65 @@ impl VirtualMachine {
                     let result = match name.as_str() {
                         "len" | "length" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "length expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("length expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Array(arr) => Value::Number(arr.len() as f64),
                                 Value::Dict(dict) => Value::Number(dict.len() as f64),
                                 Value::Str(s) => Value::Number(s.len() as f64),
-                                _ => return Err(VmError::runtime_error(
-                                    format!("length expects array, dict, or string, got {}", args[0]),
-                                )),
+                                _ => {
+                                    return Err(VmError::runtime_error(format!(
+                                        "length expects array, dict, or string, got {}",
+                                        args[0]
+                                    )))
+                                }
                             }
                         }
                         "range" => {
                             if args.is_empty() || args.len() > 3 {
-                                return Err(VmError::runtime_error(
-                                    "range() expects 1 to 3 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("range() expects 1 to 3 arguments".to_string()));
                             }
-                            
+
                             let start = match &args[0] {
                                 Value::Number(n) => *n as i64,
-                                _ => return Err(VmError::runtime_error(
-                                    "range() start must be a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("range() start must be a number".to_string())),
                             };
-                            
+
                             let (end, step) = if args.len() == 1 {
                                 (start, 1i64)
                             } else if args.len() == 2 {
                                 let end = match &args[1] {
                                     Value::Number(n) => *n as i64,
-                                    _ => return Err(VmError::runtime_error(
-                                        "range() end must be a number".to_string(),
-                                    )),
+                                    _ => {
+                                        return Err(VmError::runtime_error("range() end must be a number".to_string()))
+                                    }
                                 };
                                 (end, 1i64)
                             } else {
                                 let end = match &args[1] {
                                     Value::Number(n) => *n as i64,
-                                    _ => return Err(VmError::runtime_error(
-                                        "range() end must be a number".to_string(),
-                                    )),
+                                    _ => {
+                                        return Err(VmError::runtime_error("range() end must be a number".to_string()))
+                                    }
                                 };
                                 let step = match &args[2] {
                                     Value::Number(n) => *n as i64,
-                                    _ => return Err(VmError::runtime_error(
-                                        "range() step must be a number".to_string(),
-                                    )),
+                                    _ => {
+                                        return Err(VmError::runtime_error("range() step must be a number".to_string()))
+                                    }
                                 };
                                 (end, step)
                             };
-                            
+
                             if step == 0 {
-                                return Err(VmError::runtime_error(
-                                    "range() step cannot be zero".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("range() step cannot be zero".to_string()));
                             }
-                            
+
                             BuiltinFunctions::range_values(start, end, step)?
                         }
                         "type" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "type() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("type() expects 1 argument".to_string()));
                             }
                             let type_name = match &args[0] {
                                 Value::Unbound => "unassigned",
@@ -3850,17 +4469,13 @@ impl VirtualMachine {
                         }
                         "str" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "str() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("str() expects 1 argument".to_string()));
                             }
                             Value::Str((crate::size_caps::display("str()", &args[0])?).into())
                         }
                         "int" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "int() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("int() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.trunc()),
@@ -3870,66 +4485,53 @@ impl VirtualMachine {
                                     if let Some(big) = crate::bigint_ops::big_from_digits(s) {
                                         big
                                     } else {
-                                    match s.parse::<f64>() {
-                                        Ok(n) => Value::Number(n.trunc()),
-                                        Err(_) => return Err(VmError::runtime_error(
-                                            format!("int() cannot convert '{}' to number", s),
-                                        )),
-                                    }
+                                        match s.parse::<f64>() {
+                                            Ok(n) => Value::Number(n.trunc()),
+                                            Err(_) => {
+                                                return Err(VmError::runtime_error(format!(
+                                                    "int() cannot convert '{}' to number",
+                                                    s
+                                                )))
+                                            }
+                                        }
                                     }
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "int() expects number or string".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("int() expects number or string".to_string())),
                             }
                         }
                         "keys" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "keys() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("keys() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Dict(dict) => {
-                                    let keys: Vec<Value> = dict
-                                        .keys()
-                                        .into_iter().map(|k| Value::Str(k.clone().into()))
-                                        .collect();
+                                    let keys: Vec<Value> =
+                                        dict.keys().into_iter().map(|k| Value::Str(k.clone().into())).collect();
                                     Value::from(keys)
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "keys() expects a dictionary".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("keys() expects a dictionary".to_string())),
                             }
                         }
                         "values" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "values() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("values() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Dict(dict) => {
                                     let values: Vec<Value> = dict.values().into_iter().collect();
                                     Value::from(values)
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "values() expects a dictionary".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("values() expects a dictionary".to_string())),
                             }
                         }
                         "iterKeys" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "iterKeys() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("iterKeys() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Dict(dict) => {
-                                    let keys: Vec<Value> = dict
-                                        .keys()
-                                        .into_iter().map(|k| Value::Str(k.clone().into()))
-                                        .collect();
+                                    let keys: Vec<Value> =
+                                        dict.keys().into_iter().map(|k| Value::Str(k.clone().into())).collect();
                                     Value::from(keys)
                                 }
                                 Value::Array(arr) => {
@@ -3941,9 +4543,7 @@ impl VirtualMachine {
                         }
                         "entries" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "entries() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("entries() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Dict(dict) => {
@@ -3954,113 +4554,79 @@ impl VirtualMachine {
                                     }
                                     Value::from(entries)
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "entries() expects a dictionary".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("entries() expects a dictionary".to_string())),
                             }
                         }
                         // String methods
                         "upper" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "upper() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("upper() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Str(s) => Value::Str(s.to_uppercase().into()),
-                                _ => return Err(VmError::runtime_error(
-                                    "upper() expects a string".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("upper() expects a string".to_string())),
                             }
                         }
                         "lower" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "lower() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("lower() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Str(s) => Value::Str(s.to_lowercase().into()),
-                                _ => return Err(VmError::runtime_error(
-                                    "lower() expects a string".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("lower() expects a string".to_string())),
                             }
                         }
                         "trim" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "trim() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("trim() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Str(s) => Value::Str(s.trim().to_string().into()),
-                                _ => return Err(VmError::runtime_error(
-                                    "trim() expects a string".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("trim() expects a string".to_string())),
                             }
                         }
                         "split" => BuiltinFunctions::call("split", &args)?,
                         "starts_with" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "starts_with() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("starts_with() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
-                                (Value::Str(s), Value::Str(prefix)) => {
-                                    Value::Bool(s.starts_with(prefix.as_str()))
-                                }
-                                _ => return Err(VmError::runtime_error(
-                                    "starts_with() expects strings".to_string(),
-                                )),
+                                (Value::Str(s), Value::Str(prefix)) => Value::Bool(s.starts_with(prefix.as_str())),
+                                _ => return Err(VmError::runtime_error("starts_with() expects strings".to_string())),
                             }
                         }
                         "ends_with" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "ends_with() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("ends_with() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
-                                (Value::Str(s), Value::Str(suffix)) => {
-                                    Value::Bool(s.ends_with(suffix.as_str()))
-                                }
-                                _ => return Err(VmError::runtime_error(
-                                    "ends_with() expects strings".to_string(),
-                                )),
+                                (Value::Str(s), Value::Str(suffix)) => Value::Bool(s.ends_with(suffix.as_str())),
+                                _ => return Err(VmError::runtime_error("ends_with() expects strings".to_string())),
                             }
                         }
                         "contains" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "contains() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("contains() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
-                                (Value::Str(s), Value::Str(substring)) => {
-                                    Value::Bool(s.contains(substring.as_str()))
+                                (Value::Str(s), Value::Str(substring)) => Value::Bool(s.contains(substring.as_str())),
+                                (Value::Array(arr), val) => Value::Bool(arr.contains(val)),
+                                _ => {
+                                    return Err(VmError::runtime_error(
+                                        "contains() expects string or array".to_string(),
+                                    ))
                                 }
-                                (Value::Array(arr), val) => {
-                                    Value::Bool(arr.contains(val))
-                                }
-                                _ => return Err(VmError::runtime_error(
-                                    "contains() expects string or array".to_string(),
-                                )),
                             }
                         }
                         "replace" => {
                             if args.len() != 3 {
-                                return Err(VmError::runtime_error(
-                                    "replace() expects 3 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("replace() expects 3 arguments".to_string()));
                             }
                             match (&args[0], &args[1], &args[2]) {
                                 (Value::Str(s), Value::Str(old), Value::Str(new)) => {
                                     Value::Str((crate::size_caps::replace("replace()", s, old, new)?).into())
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "replace() expects strings".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("replace() expects strings".to_string())),
                             }
                         }
                         // Array methods
@@ -4077,16 +4643,12 @@ impl VirtualMachine {
                                     }
                                     Value::Array(arr.clone())
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "push() expects an array".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("push() expects an array".to_string())),
                             }
                         }
                         "pop" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "pop() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("pop() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Array(arr) => {
@@ -4096,47 +4658,39 @@ impl VirtualMachine {
                                         arr.pop().unwrap_or(Value::Null)
                                     }
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "pop() expects an array".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("pop() expects an array".to_string())),
                             }
                         }
                         "reverse" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "reverse() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("reverse() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Array(arr) => {
                                     arr.reverse();
                                     Value::Array(arr.clone())
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "reverse() expects an array".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("reverse() expects an array".to_string())),
                             }
                         }
                         "join" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "join() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("join() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Array(arr), Value::Str(sep)) => {
                                     Value::Str((arr.join_strings(sep.as_str())?).into())
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "join() expects array and separator".to_string(),
-                                )),
+                                _ => {
+                                    return Err(VmError::runtime_error(
+                                        "join() expects array and separator".to_string(),
+                                    ))
+                                }
                             }
                         }
                         "slice" => {
                             if args.len() != 3 {
-                                return Err(VmError::runtime_error(
-                                    "slice() expects 3 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("slice() expects 3 arguments".to_string()));
                             }
                             match (&args[0], &args[1], &args[2]) {
                                 (Value::Array(arr), Value::Number(start), Value::Number(end)) => {
@@ -4148,31 +4702,25 @@ impl VirtualMachine {
                                         Value::from(Vec::new())
                                     }
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "slice() expects array and numbers".to_string(),
-                                )),
+                                _ => {
+                                    return Err(VmError::runtime_error("slice() expects array and numbers".to_string()))
+                                }
                             }
                         }
                         "concat" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "concat() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("concat() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Array(arr1), Value::Array(arr2)) => {
                                     Value::from(crate::size_caps::concat_lists("concat()", arr1, arr2)?)
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "concat() expects two arrays".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("concat() expects two arrays".to_string())),
                             }
                         }
                         "index_of" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "index_of() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("index_of() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Array(arr), val) => {
@@ -4185,23 +4733,21 @@ impl VirtualMachine {
                                     }
                                     Value::Number(found_idx)
                                 }
-                                (Value::Str(s), Value::Str(substring)) => {
-                                    match s.find(substring.as_str()) {
-                                        Some(idx) => Value::Number(idx as f64),
-                                        None => Value::Number(-1.0),
-                                    }
+                                (Value::Str(s), Value::Str(substring)) => match s.find(substring.as_str()) {
+                                    Some(idx) => Value::Number(idx as f64),
+                                    None => Value::Number(-1.0),
+                                },
+                                _ => {
+                                    return Err(VmError::runtime_error(
+                                        "index_of() expects array or string".to_string(),
+                                    ))
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "index_of() expects array or string".to_string(),
-                                )),
                             }
                         }
                         // Advanced String Methods
                         "charAt" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "charAt() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("charAt() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(idx)) => {
@@ -4213,23 +4759,25 @@ impl VirtualMachine {
                                         String::new().into()
                                     })
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "charAt() expects string and number".to_string(),
-                                )),
+                                _ => {
+                                    return Err(VmError::runtime_error(
+                                        "charAt() expects string and number".to_string(),
+                                    ))
+                                }
                             }
                         }
                         "charCodeAt" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "charCodeAt() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("charCodeAt() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(idx)) => {
                                     let char_count = s.char_len();
                                     let i = array_index(*idx, char_count);
                                     if i < char_count {
-                                        if let Some(ch) = crate::lang_builtins::char_at(s, i).and_then(|c| c.chars().next()) {
+                                        if let Some(ch) =
+                                            crate::lang_builtins::char_at(s, i).and_then(|c| c.chars().next())
+                                        {
                                             let code = ch as u32 as f64;
                                             Value::Number(code)
                                         } else {
@@ -4239,16 +4787,16 @@ impl VirtualMachine {
                                         Value::Number(f64::NAN)
                                     }
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "charCodeAt() expects string and number".to_string(),
-                                )),
+                                _ => {
+                                    return Err(VmError::runtime_error(
+                                        "charCodeAt() expects string and number".to_string(),
+                                    ))
+                                }
                             }
                         }
                         "substring" => {
                             if args.len() < 2 || args.len() > 3 {
-                                return Err(VmError::runtime_error(
-                                    "substring() expects 2-3 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("substring() expects 2-3 arguments".to_string()));
                             }
                             match &args[0] {
                                 Value::Str(s) => {
@@ -4264,43 +4812,29 @@ impl VirtualMachine {
                                     } else {
                                         s.len()
                                     };
-                                    
-                                    let (begin, finish) = if start > end {
-                                        (end, start)
-                                    } else {
-                                        (start, end)
-                                    };
-                                    
+
+                                    let (begin, finish) = if start > end { (end, start) } else { (start, end) };
+
                                     Value::Str(s.chars().skip(begin).take(finish - begin).collect())
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "substring() expects string".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("substring() expects string".to_string())),
                             }
                         }
                         "indexOf" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "indexOf() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("indexOf() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
-                                (Value::Str(s), Value::Str(search)) => {
-                                    match s.find(search.as_str()) {
-                                        Some(idx) => Value::Number(idx as f64),
-                                        None => Value::Number(-1.0),
-                                    }
-                                }
-                                _ => return Err(VmError::runtime_error(
-                                    "indexOf() expects strings".to_string(),
-                                )),
+                                (Value::Str(s), Value::Str(search)) => match s.find(search.as_str()) {
+                                    Some(idx) => Value::Number(idx as f64),
+                                    None => Value::Number(-1.0),
+                                },
+                                _ => return Err(VmError::runtime_error("indexOf() expects strings".to_string())),
                             }
                         }
                         "repeat" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "repeat() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("repeat() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
                                 (Value::Str(s), Value::Number(count)) => {
@@ -4308,50 +4842,45 @@ impl VirtualMachine {
                                     check_string_size(s.len().saturating_mul(times))?;
                                     Value::Str(s.repeat(times).into())
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "repeat() expects string and number".to_string(),
-                                )),
+                                _ => {
+                                    return Err(VmError::runtime_error(
+                                        "repeat() expects string and number".to_string(),
+                                    ))
+                                }
                             }
                         }
                         // Array Methods
                         "includes" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "includes() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("includes() expects 2 arguments".to_string()));
                             }
                             match &args[0] {
-                                Value::Array(arr) => {
-                                    Value::Bool(arr.contains(&args[1]))
-                                }
-                                _ => return Err(VmError::runtime_error(
-                                    "includes() expects array".to_string(),
-                                )),
+                                Value::Array(arr) => Value::Bool(arr.contains(&args[1])),
+                                _ => return Err(VmError::runtime_error("includes() expects array".to_string())),
                             }
                         }
                         "map" => {
                             if args.len() < 2 {
-                                return Err(VmError::runtime_error(
-                                    "map() expects array and callback".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("map() expects array and callback".to_string()));
                             }
                             match &args[0] {
                                 Value::Array(arr) => {
                                     let callback = &args[1];
                                     if !matches!(callback, Value::Function { .. }) {
-                                        return Err(VmError::runtime_error("map() callback must be a function".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "map() callback must be a function".to_string(),
+                                        ));
                                     }
-                                    
+
                                     let mut results = Vec::new();
                                     for element in arr {
-                                        let result = self.call_function_sync(callback, vec![element.clone()], program)?;
+                                        let result =
+                                            self.call_function_sync(callback, vec![element.clone()], program)?;
                                         results.push(result);
                                     }
                                     Value::from(results)
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "map() expects an array".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("map() expects an array".to_string())),
                             }
                         }
                         "filter" => {
@@ -4364,21 +4893,22 @@ impl VirtualMachine {
                                 Value::Array(arr) => {
                                     let callback = &args[1];
                                     if !matches!(callback, Value::Function { .. }) {
-                                        return Err(VmError::runtime_error("filter() callback must be a function".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "filter() callback must be a function".to_string(),
+                                        ));
                                     }
-                                    
+
                                     let mut results = Vec::new();
                                     for element in arr {
-                                        let result = self.call_function_sync(callback, vec![element.clone()], program)?;
+                                        let result =
+                                            self.call_function_sync(callback, vec![element.clone()], program)?;
                                         if self.is_truthy(&result) {
                                             results.push(element.clone());
                                         }
                                     }
                                     Value::from(results)
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "filter() expects an array".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("filter() expects an array".to_string())),
                             }
                         }
                         "forEach" => {
@@ -4392,16 +4922,12 @@ impl VirtualMachine {
                                     // forEach has no return value
                                     Value::Null
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "forEach() expects an array".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("forEach() expects an array".to_string())),
                             }
                         }
                         "find" => {
                             if args.len() < 1 {
-                                return Err(VmError::runtime_error(
-                                    "find() expects at least an array".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("find() expects at least an array".to_string()));
                             }
                             match &args[0] {
                                 Value::Array(arr) => {
@@ -4412,90 +4938,62 @@ impl VirtualMachine {
                                         arr.get(0).unwrap_or(Value::Null)
                                     }
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "find() expects an array".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("find() expects an array".to_string())),
                             }
                         }
                         // Math methods
                         "sqrt" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.sqrt() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.sqrt() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.sqrt()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.sqrt() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.sqrt() expects a number".to_string())),
                             }
                         }
                         "pow" => {
                             if args.len() != 2 {
-                                return Err(VmError::runtime_error(
-                                    "Math.pow() expects 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.pow() expects 2 arguments".to_string()));
                             }
                             match (&args[0], &args[1]) {
-                                (Value::Number(base), Value::Number(exp)) => {
-                                    crate::bigint_ops::pow(*base, *exp)
-                                }
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.pow() expects numbers".to_string(),
-                                )),
+                                (Value::Number(base), Value::Number(exp)) => crate::bigint_ops::pow(*base, *exp),
+                                _ => return Err(VmError::runtime_error("Math.pow() expects numbers".to_string())),
                             }
                         }
                         "abs" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.abs() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.abs() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.abs()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.abs() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.abs() expects a number".to_string())),
                             }
                         }
                         "floor" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.floor() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.floor() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.floor()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.floor() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.floor() expects a number".to_string())),
                             }
                         }
                         "ceil" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.ceil() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.ceil() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.ceil()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.ceil() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.ceil() expects a number".to_string())),
                             }
                         }
                         "round" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.round() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.round() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.round()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.round() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.round() expects a number".to_string())),
                             }
                         }
                         "min" => {
@@ -4512,9 +5010,7 @@ impl VirtualMachine {
                                             min_val = n;
                                         }
                                     }
-                                    _ => return Err(VmError::runtime_error(
-                                        "Math.min() expects numbers".to_string(),
-                                    )),
+                                    _ => return Err(VmError::runtime_error("Math.min() expects numbers".to_string())),
                                 }
                             }
                             Value::Number(min_val)
@@ -4533,63 +5029,46 @@ impl VirtualMachine {
                                             max_val = n;
                                         }
                                     }
-                                    _ => return Err(VmError::runtime_error(
-                                        "Math.max() expects numbers".to_string(),
-                                    )),
+                                    _ => return Err(VmError::runtime_error("Math.max() expects numbers".to_string())),
                                 }
                             }
                             Value::Number(max_val)
                         }
                         "sin" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.sin() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.sin() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.sin()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.sin() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.sin() expects a number".to_string())),
                             }
                         }
                         "cos" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.cos() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.cos() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.cos()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.cos() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.cos() expects a number".to_string())),
                             }
                         }
                         "tan" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Math.tan() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.tan() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(n.tan()),
-                                _ => return Err(VmError::runtime_error(
-                                    "Math.tan() expects a number".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("Math.tan() expects a number".to_string())),
                             }
                         }
                         "random" => {
                             if !args.is_empty() {
-                                return Err(VmError::runtime_error(
-                                    "Math.random() expects no arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Math.random() expects no arguments".to_string()));
                             }
                             use std::collections::hash_map::RandomState;
                             use std::hash::{BuildHasher, Hasher};
                             let mut hasher = RandomState::new().build_hasher();
-                            let nanos = match std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH) {
+                            let nanos = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
                                 Ok(duration) => duration.as_nanos() as u64,
                                 Err(_) => {
                                     // System clock error, use a fallback
@@ -4635,26 +5114,20 @@ impl VirtualMachine {
                         }
                         "parseFloat" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "parseFloat() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("parseFloat() expects 1 argument".to_string()));
                             }
                             match &args[0] {
-                                Value::Str(s) => {
-                                    match s.trim().parse::<f64>() {
-                                        Ok(n) => Value::Number(n),
-                                        Err(_) => Value::Number(f64::NAN),
-                                    }
-                                }
+                                Value::Str(s) => match s.trim().parse::<f64>() {
+                                    Ok(n) => Value::Number(n),
+                                    Err(_) => Value::Number(f64::NAN),
+                                },
                                 Value::Number(n) => Value::Number(*n),
                                 _ => Value::Number(f64::NAN),
                             }
                         }
                         "String" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "String() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("String() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Str(n.to_string().into()),
@@ -4666,36 +5139,28 @@ impl VirtualMachine {
                         }
                         "Number" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Number() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Number() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Number(*n),
                                 Value::Bool(b) => Value::Number(if *b { 1.0 } else { 0.0 }),
-                                Value::Str(s) => {
-                                    match s.trim().parse::<f64>() {
-                                        Ok(n) => Value::Number(n),
-                                        Err(_) => Value::Number(f64::NAN),
-                                    }
-                                }
+                                Value::Str(s) => match s.trim().parse::<f64>() {
+                                    Ok(n) => Value::Number(n),
+                                    Err(_) => Value::Number(f64::NAN),
+                                },
                                 Value::Null => Value::Number(0.0),
                                 _ => Value::Number(f64::NAN),
                             }
                         }
                         "Boolean" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "Boolean() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("Boolean() expects 1 argument".to_string()));
                             }
                             Value::Bool(args[0].truthy())
                         }
                         "isNaN" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "isNaN() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("isNaN() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Bool(n.is_nan()),
@@ -4704,9 +5169,7 @@ impl VirtualMachine {
                         }
                         "isFinite" => {
                             if args.len() != 1 {
-                                return Err(VmError::runtime_error(
-                                    "isFinite() expects 1 argument".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("isFinite() expects 1 argument".to_string()));
                             }
                             match &args[0] {
                                 Value::Number(n) => Value::Bool(n.is_finite()),
@@ -4730,9 +5193,11 @@ impl VirtualMachine {
                                     }
                                     Value::Str(result)
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "interpolate() expects a string as first argument".to_string(),
-                                )),
+                                _ => {
+                                    return Err(VmError::runtime_error(
+                                        "interpolate() expects a string as first argument".to_string(),
+                                    ))
+                                }
                             }
                         }
                         "__dict_keys_iter" => {
@@ -4743,17 +5208,13 @@ impl VirtualMachine {
                             }
                             match &args[0] {
                                 Value::Dict(dict) => {
-                                    let keys: Vec<Value> = dict
-                                        .keys()
-                                        .into_iter().map(|k| Value::Str(k.clone().into()))
-                                        .collect();
+                                    let keys: Vec<Value> =
+                                        dict.keys().into_iter().map(|k| Value::Str(k.clone().into())).collect();
                                     Value::from(keys)
                                 }
                                 Value::Array(arr) => {
                                     // For arrays, return array of indices
-                                    let indices: Vec<Value> = (0..arr.len())
-                                        .map(|i| Value::Number(i as f64))
-                                        .collect();
+                                    let indices: Vec<Value> = (0..arr.len()).map(|i| Value::Number(i as f64)).collect();
                                     Value::from(indices)
                                 }
                                 _ => Value::from(Vec::new()),
@@ -4761,9 +5222,7 @@ impl VirtualMachine {
                         }
                         "next" => {
                             if args.is_empty() || args.len() > 2 {
-                                return Err(VmError::runtime_error(
-                                    "next() expects 1 or 2 arguments".to_string(),
-                                ));
+                                return Err(VmError::runtime_error("next() expects 1 or 2 arguments".to_string()));
                             }
                             match &args[0] {
                                 Value::Generator(gen_id) => {
@@ -4773,22 +5232,16 @@ impl VirtualMachine {
                                         None => args.get(1).cloned().unwrap_or(Value::Null),
                                     }
                                 }
-                                _ => return Err(VmError::runtime_error(
-                                    "next() expects a generator".to_string(),
-                                )),
+                                _ => return Err(VmError::runtime_error("next() expects a generator".to_string())),
                             }
                         }
-                        "has_next" => {
-                            match args.first() {
-                                Some(Value::Generator(gen_id)) if args.len() == 1 => {
-                                    let gen_id = gen_id.clone();
-                                    Value::Bool(self.gen_has_next(&gen_id, program)?)
-                                }
-                                _ => return Err(VmError::runtime_error(
-                                    "has_next() expects a generator".to_string(),
-                                )),
+                        "has_next" => match args.first() {
+                            Some(Value::Generator(gen_id)) if args.len() == 1 => {
+                                let gen_id = gen_id.clone();
+                                Value::Bool(self.gen_has_next(&gen_id, program)?)
                             }
-                        }
+                            _ => return Err(VmError::runtime_error("has_next() expects a generator".to_string())),
+                        },
                         _ => {
                             // Delegate to BuiltinFunctions for any built-in not
                             // handled inline above (AI functions, stdlib, etc.)
@@ -4867,7 +5320,11 @@ impl VirtualMachine {
                             }
                         }
                     }
-                    let result = if is_callback_builtin(*id) && args.iter().any(|v| matches!(v, Value::Function { .. } | Value::Object(_))) {
+                    let result = if is_callback_builtin(*id)
+                        && args
+                            .iter()
+                            .any(|v| matches!(v, Value::Function { .. } | Value::Object(_)))
+                    {
                         self.call_builtin_with_callbacks(*id, &args, program)
                     } else {
                         BuiltinFunctions::call_by_id(*id, &args)
@@ -4891,7 +5348,11 @@ impl VirtualMachine {
                             }
                         }
                     }
-                    let result = if is_callback_builtin(*id) && args.iter().any(|v| matches!(v, Value::Function { .. } | Value::Object(_))) {
+                    let result = if is_callback_builtin(*id)
+                        && args
+                            .iter()
+                            .any(|v| matches!(v, Value::Function { .. } | Value::Object(_)))
+                    {
                         self.call_builtin_with_callbacks(*id, &args, program)
                     } else {
                         BuiltinFunctions::call_by_id(*id, &args)
@@ -4905,17 +5366,21 @@ impl VirtualMachine {
                         // Create ClassDef with methods
                         let mut methods = HashMap::new();
                         for (method_name, (params, _body)) in &class_info.methods {
-                            let bytecode_start = program.method_bytecode
+                            let bytecode_start = program
+                                .method_bytecode
                                 .get(&(name.clone(), method_name.clone()))
                                 .copied()
                                 .unwrap_or(0);
-                            methods.insert(method_name.clone(), Method {
-                                name: method_name.clone(),
-                                params: params.clone(),
-                                bytecode_start,
-                            });
+                            methods.insert(
+                                method_name.clone(),
+                                Method {
+                                    name: method_name.clone(),
+                                    params: params.clone(),
+                                    bytecode_start,
+                                },
+                            );
                         }
-                        
+
                         let class_def = ClassDef {
                             name: name.clone(),
                             parent: parent.clone(),
@@ -4924,9 +5389,7 @@ impl VirtualMachine {
                         self.store_var(name, Value::Class(Box::new(class_def)))?;
                     } else {
                         // Class not found in registry - shouldn't happen
-                        return Err(VmError::runtime_error(
-                            format!("Class {} not found in registry", name)
-                        ));
+                        return Err(VmError::runtime_error(format!("Class {} not found in registry", name)));
                     }
                 }
                 Instruction::NewObjectN(class_name, arg_count) => {
@@ -4944,7 +5407,9 @@ impl VirtualMachine {
                             let mut found: Option<usize> = None;
                             let mut current = class_name.clone();
                             for _ in 0..64 {
-                                if let Some(&start) = program.method_bytecode.get(&(current.clone(), "init".to_string())) {
+                                if let Some(&start) =
+                                    program.method_bytecode.get(&(current.clone(), "init".to_string()))
+                                {
                                     found = Some(start);
                                     break;
                                 }
@@ -4958,7 +5423,10 @@ impl VirtualMachine {
                         }
                     };
 
-                    let instance = ObjectInstance { class_name: class_name.clone(), fields: Default::default() };
+                    let instance = ObjectInstance {
+                        class_name: class_name.clone(),
+                        fields: Default::default(),
+                    };
                     let object = Value::Object(crate::value::SharedObject::new(instance));
                     match found {
                         Some(start) => {
@@ -4984,9 +5452,7 @@ impl VirtualMachine {
                     // Create a new instance of the class
                     // First check that the class exists
                     if !self.classes.contains_key(class_name) {
-                        return Err(VmError::runtime_error(
-                            format!("Class {} not defined", class_name)
-                        ));
+                        return Err(VmError::runtime_error(format!("Class {} not defined", class_name)));
                     }
 
                     let class_info = self
@@ -5003,7 +5469,7 @@ impl VirtualMachine {
                         }
                         ctor_args.reverse();
                     }
-                    
+
                     let mut instance = ObjectInstance {
                         class_name: class_name.clone(),
                         fields: Default::default(),
@@ -5012,7 +5478,9 @@ impl VirtualMachine {
                     // Check if init has bytecode (from subset compiler) — prefer bytecode path
                     let init_key = (class_name.clone(), "init".to_string());
                     let has_bytecode_init = program.method_bytecode.contains_key(&init_key);
-                    let has_ast_body = class_info.methods.get("init")
+                    let has_ast_body = class_info
+                        .methods
+                        .get("init")
                         .map(|(_, body)| !body.is_empty())
                         .unwrap_or(false);
 
@@ -5075,9 +5543,14 @@ impl VirtualMachine {
                     }
 
                     // Push the object to the stack
-                    self.stack.push_fast(Value::Object(crate::value::SharedObject::new(instance)));
+                    self.stack
+                        .push_fast(Value::Object(crate::value::SharedObject::new(instance)));
                 }
-                Instruction::CallMethod { object_name: _, method_name: _, arg_count: _ } => {
+                Instruction::CallMethod {
+                    object_name: _,
+                    method_name: _,
+                    arg_count: _,
+                } => {
                     // TODO: Implement method calling with proper dispatch
                     return Err(VmError::runtime_error("Method calls not yet implemented".to_string()));
                 }
@@ -5086,7 +5559,9 @@ impl VirtualMachine {
                     if self.stack.len() > *arg_count {
                         let obj_at = self.stack.len() - *arg_count - 1;
                         let hit = match (&self.stack[obj_at], self.method_ic.get(&self.ip)) {
-                            (Value::Object(o), Some((cls, start, arity))) if o.borrow().class_name == *cls => Some((*start, *arity)),
+                            (Value::Object(o), Some((cls, start, arity))) if o.borrow().class_name == *cls => {
+                                Some((*start, *arity))
+                            }
                             _ => None,
                         };
                         if let Some((start, arity)) = hit {
@@ -5122,94 +5597,99 @@ impl VirtualMachine {
                             let mut field_call: Option<Value> = None;
 
                             // OPTIMIZATION: Check call-site cache before walking inheritance chain
-                            if let Some((cached_start, _param_names)) = self.call_site_cache.lookup_method(
-                                &current_class,
-                                method_name,
-                                *arg_count
-                            ) {
+                            if let Some((cached_start, _param_names)) =
+                                self.call_site_cache
+                                    .lookup_method(&current_class, method_name, *arg_count)
+                            {
                                 method_bytecode_start = Some(cached_start);
                             }
 
                             if method_bytecode_start.is_none() {
-                            loop {
-                                if visited.contains(&current_class) {
-                                    return Err(VmError::runtime_error(
-                                        "Circular inheritance detected".to_string()
-                                    ));
-                                }
-                                visited.insert(current_class.clone());
+                                loop {
+                                    if visited.contains(&current_class) {
+                                        return Err(VmError::runtime_error(
+                                            "Circular inheritance detected".to_string(),
+                                        ));
+                                    }
+                                    visited.insert(current_class.clone());
 
-                                // Try to find the method in the current class
-                                let method_key = (current_class.clone(), method_name.clone());
-                                if let Some(bytecode_start) = program.method_bytecode.get(&method_key).copied() {
-                                    method_bytecode_start = Some(bytecode_start);
-                                    
-                                    // OPTIMIZATION: Cache resolved method for future fast-path
-                                    self.call_site_cache.cache_method_resolution(
-                                        &obj_inst.class_name(),
-                                        method_name,
-                                        bytecode_start,
-                                        *arg_count
+                                    // Try to find the method in the current class
+                                    let method_key = (current_class.clone(), method_name.clone());
+                                    if let Some(bytecode_start) = program.method_bytecode.get(&method_key).copied() {
+                                        method_bytecode_start = Some(bytecode_start);
+
+                                        // OPTIMIZATION: Cache resolved method for future fast-path
+                                        self.call_site_cache.cache_method_resolution(
+                                            &obj_inst.class_name(),
+                                            method_name,
+                                            bytecode_start,
+                                            *arg_count,
+                                        );
+
+                                        break;
+                                    }
+
+                                    // Method not found, check parent class
+                                    if let Some((parent, _)) = program.classes.get(&current_class) {
+                                        if let Some(parent_name) = parent {
+                                            current_class = parent_name.clone();
+                                            continue;
+                                        }
+                                    }
+
+                                    // No parent or method not found anywhere. A field that holds a function is
+                                    // callable like a method (`this.callback(x)`); a bare `obj.field` read is
+                                    // marked by the `GetField` the compiler emits just before it.
+                                    let property_read = matches!(
+                                        self.ip.checked_sub(1).and_then(|i| program.instructions.get(i)),
+                                        Some(Instruction::GetField(n)) if n == method_name
                                     );
-                                    
-                                    break;
-                                }
+                                    if !property_read {
+                                        if let Some(f @ Value::Function { .. }) = obj_inst.get_field(method_name) {
+                                            field_call = Some(f);
+                                            method_bytecode_start = None;
+                                            break;
+                                        }
+                                    }
+                                    // Fall back to field/property access for zero-arg calls: obj.field
+                                    if args.is_empty() {
+                                        if let Some(value) = obj_inst.get_field(method_name) {
+                                            self.stack.push_fast(value.clone());
+                                        } else if let Some(start) = property_read
+                                            .then(|| self.property_method(&object, "__get_", method_name, program))
+                                            .flatten()
+                                        {
+                                            // `get name() { ... }`: a bare `obj.name` with no such field runs the getter
+                                            method_bytecode_start = Some(start);
+                                            break;
+                                        } else {
+                                            self.stack.push_fast(Value::Null);
+                                        }
+                                        if method_bytecode_start.is_none() {
+                                            break;
+                                        }
+                                    }
 
-                                // Method not found, check parent class
-                                if let Some((parent, _)) = program.classes.get(&current_class) {
-                                    if let Some(parent_name) = parent {
-                                        current_class = parent_name.clone();
-                                        continue;
-                                    }
+                                    return Err(VmError::runtime_error(format!(
+                                        "Method {} not found in class {} or its parents",
+                                        method_name, current_class
+                                    )));
                                 }
-
-                                // No parent or method not found anywhere. A field that holds a function is
-                                // callable like a method (`this.callback(x)`); a bare `obj.field` read is
-                                // marked by the `GetField` the compiler emits just before it.
-                                let property_read = matches!(
-                                    self.ip.checked_sub(1).and_then(|i| program.instructions.get(i)),
-                                    Some(Instruction::GetField(n)) if n == method_name
-                                );
-                                if !property_read {
-                                    if let Some(f @ Value::Function { .. }) = obj_inst.get_field(method_name) {
-                                        field_call = Some(f);
-                                        method_bytecode_start = None;
-                                        break;
-                                    }
-                                }
-                                // Fall back to field/property access for zero-arg calls: obj.field
-                                if args.is_empty() {
-                                    if let Some(value) = obj_inst.get_field(method_name) {
-                                        self.stack.push_fast(value.clone());
-                                    } else if let Some(start) = property_read
-                                        .then(|| self.property_method(&object, "__get_", method_name, program))
-                                        .flatten()
-                                    {
-                                        // `get name() { ... }`: a bare `obj.name` with no such field runs the getter
-                                        method_bytecode_start = Some(start);
-                                        break;
-                                    } else {
-                                        self.stack.push_fast(Value::Null);
-                                    }
-                                    if method_bytecode_start.is_none() {
-                                        break;
-                                    }
-                                }
-
-                                return Err(VmError::runtime_error(format!(
-                                    "Method {} not found in class {} or its parents",
-                                    method_name, current_class
-                                )));
-                            }
                             } // end of if method_bytecode_start.is_none()
 
-                            if let Some(Value::Function { params, bytecode_start, captured }) = field_call {
+                            if let Some(Value::Function {
+                                params,
+                                bytecode_start,
+                                captured,
+                            }) = field_call
+                            {
                                 self.ensure_jump_target(program, bytecode_start)?;
                                 self.check_call_depth()?;
                                 self.call_stack.push(self.ip + 1);
                                 self.push_call_scope();
                                 self.push_frame();
-                                captured.each_named(|var_name, var_value| self.store_local(var_name, var_value.clone()));
+                                captured
+                                    .each_named(|var_name, var_value| self.store_local(var_name, var_value.clone()));
                                 if !captured.is_empty() && !captured.is_readonly() {
                                     self.closure_frames.push((self.call_stack.len(), captured.clone()));
                                 }
@@ -5228,19 +5708,28 @@ impl VirtualMachine {
                             }
 
                             if let Some(method_bytecode_start) = method_bytecode_start {
-                                let arity = program.function_arities.get(&method_bytecode_start).copied().unwrap_or(0);
-                                self.method_ic.insert(self.ip, (obj_inst.class_name(), method_bytecode_start, arity));
+                                let arity = program
+                                    .function_arities
+                                    .get(&method_bytecode_start)
+                                    .copied()
+                                    .unwrap_or(0);
+                                self.method_ic
+                                    .insert(self.ip, (obj_inst.class_name(), method_bytecode_start, arity));
                                 // Save current state and prepare for method call
                                 self.check_call_depth()?;
                                 self.call_stack.push(self.ip + 1);
                                 self.push_call_scope();
-                                self.push_frame();  // new locals frame for method
+                                self.push_frame(); // new locals frame for method
 
                                 // Store "this" in the scope
                                 self.store_local("this", object);
 
                                 // Store parameters
-                                let arity = program.function_arities.get(&method_bytecode_start).copied().unwrap_or(0);
+                                let arity = program
+                                    .function_arities
+                                    .get(&method_bytecode_start)
+                                    .copied()
+                                    .unwrap_or(0);
                                 self.bind_args_owned(args, arity, program.param_slots);
 
                                 // Jump to method
@@ -5253,10 +5742,8 @@ impl VirtualMachine {
                             if method_name == "length" && args.is_empty() {
                                 self.stack.push_fast(Value::Number(dict.len() as f64));
                             } else if method_name == "keys" && args.is_empty() {
-                                let keys: Vec<Value> = dict
-                                    .keys()
-                                    .into_iter().map(|k| Value::Str(k.clone().into()))
-                                    .collect();
+                                let keys: Vec<Value> =
+                                    dict.keys().into_iter().map(|k| Value::Str(k.clone().into())).collect();
                                 self.stack.push_fast(Value::from(keys));
                             } else if method_name == "values" && args.is_empty() {
                                 let values: Vec<Value> = dict.values().into_iter().collect();
@@ -5269,289 +5756,360 @@ impl VirtualMachine {
                                 self.stack.push_fast(Value::from(entries));
                             } else {
                                 // First check if it's a known static method
-                                let is_known_method = matches!(method_name.as_str(),
-                                    "sqrt" | "pow" | "abs" | "floor" | "ceil" | "round" |
-                                    "min" | "max" | "sin" | "cos" | "tan" | "random" |
-                                    "force" | "acceleration" | "velocity" | "kineticEnergy" | 
-                                    "potentialEnergy" | "ohmsLaw" | "isArray"
+                                let is_known_method = matches!(
+                                    method_name.as_str(),
+                                    "sqrt"
+                                        | "pow"
+                                        | "abs"
+                                        | "floor"
+                                        | "ceil"
+                                        | "round"
+                                        | "min"
+                                        | "max"
+                                        | "sin"
+                                        | "cos"
+                                        | "tan"
+                                        | "random"
+                                        | "force"
+                                        | "acceleration"
+                                        | "velocity"
+                                        | "kineticEnergy"
+                                        | "potentialEnergy"
+                                        | "ohmsLaw"
+                                        | "isArray"
                                 );
-                                
+
                                 if is_known_method {
-                                // Static method dispatch for builtin static objects (Math, Physics, etc.)
-                                // Handle builtin methods as if they were called directly
-                                let result = match method_name.as_str() {
-                                // Math methods
-                                "sqrt" => {
-                                    let n = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "sqrt() requires a number argument".to_string()
-                                        )),
-                                    };
-                                    Value::Number(n.sqrt())
-                                }
-                                "pow" => {
-                                    let base = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "pow() requires numeric arguments".to_string()
-                                        )),
-                                    };
-                                    let exp = match args.get(1) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "pow() requires numeric arguments".to_string()
-                                        )),
-                                    };
-                                    crate::bigint_ops::pow(base, exp)
-                                }
-                                "abs" => {
-                                    let n = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "abs() requires a number argument".to_string()
-                                        )),
-                                    };
-                                    Value::Number(n.abs())
-                                }
-                                "floor" => {
-                                    let n = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "floor() requires a number argument".to_string()
-                                        )),
-                                    };
-                                    Value::Number(n.floor())
-                                }
-                                "ceil" => {
-                                    let n = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "ceil() requires a number argument".to_string()
-                                        )),
-                                    };
-                                    Value::Number(n.ceil())
-                                }
-                                "round" => {
-                                    let n = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "round() requires a number argument".to_string()
-                                        )),
-                                    };
-                                    Value::Number(n.round())
-                                }
-                                "min" => {
-                                    if args.is_empty() {
-                                        return Err(VmError::runtime_error(
-                                            "min() requires at least one argument".to_string()
-                                        ));
-                                    }
-                                    let mut min_val = f64::INFINITY;
-                                    for arg in &args {
-                                        if let Value::Number(n) = arg {
-                                            if n < &min_val {
-                                                min_val = *n;
+                                    // Static method dispatch for builtin static objects (Math, Physics, etc.)
+                                    // Handle builtin methods as if they were called directly
+                                    let result = match method_name.as_str() {
+                                        // Math methods
+                                        "sqrt" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "sqrt() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.sqrt())
+                                        }
+                                        "pow" => {
+                                            let base = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "pow() requires numeric arguments".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            let exp = match args.get(1) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "pow() requires numeric arguments".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            crate::bigint_ops::pow(base, exp)
+                                        }
+                                        "abs" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "abs() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.abs())
+                                        }
+                                        "floor" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "floor() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.floor())
+                                        }
+                                        "ceil" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "ceil() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.ceil())
+                                        }
+                                        "round" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "round() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.round())
+                                        }
+                                        "min" => {
+                                            if args.is_empty() {
+                                                return Err(VmError::runtime_error(
+                                                    "min() requires at least one argument".to_string(),
+                                                ));
                                             }
-                                        }
-                                    }
-                                    Value::Number(min_val)
-                                }
-                                "max" => {
-                                    if args.is_empty() {
-                                        return Err(VmError::runtime_error(
-                                            "max() requires at least one argument".to_string()
-                                        ));
-                                    }
-                                    let mut max_val = f64::NEG_INFINITY;
-                                    for arg in &args {
-                                        if let Value::Number(n) = arg {
-                                            if n > &max_val {
-                                                max_val = *n;
+                                            let mut min_val = f64::INFINITY;
+                                            for arg in &args {
+                                                if let Value::Number(n) = arg {
+                                                    if n < &min_val {
+                                                        min_val = *n;
+                                                    }
+                                                }
                                             }
+                                            Value::Number(min_val)
                                         }
-                                    }
-                                    Value::Number(max_val)
-                                }
-                                "sin" => {
-                                    let n = match args.get(0) {
+                                        "max" => {
+                                            if args.is_empty() {
+                                                return Err(VmError::runtime_error(
+                                                    "max() requires at least one argument".to_string(),
+                                                ));
+                                            }
+                                            let mut max_val = f64::NEG_INFINITY;
+                                            for arg in &args {
+                                                if let Value::Number(n) = arg {
+                                                    if n > &max_val {
+                                                        max_val = *n;
+                                                    }
+                                                }
+                                            }
+                                            Value::Number(max_val)
+                                        }
+                                        "sin" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "sin() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.sin())
+                                        }
+                                        "cos" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "cos() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.cos())
+                                        }
+                                        "tan" => {
+                                            let n = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "tan() requires a number argument".to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(n.tan())
+                                        }
+                                        "random" => {
+                                            use std::collections::hash_map::RandomState;
+                                            use std::hash::{BuildHasher, Hasher};
+                                            let mut hasher = RandomState::new().build_hasher();
+                                            let nanos = match std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                            {
+                                                Ok(duration) => duration.as_nanos() as u64,
+                                                Err(_) => {
+                                                    // System clock error, use a fallback
+                                                    hasher.write_usize(hasher.finish() as usize);
+                                                    hasher.finish()
+                                                }
+                                            };
+                                            hasher.write_u64(nanos);
+                                            let hash = hasher.finish();
+                                            Value::Number((hash as f64) / (u64::MAX as f64))
+                                        }
+                                        // Physics methods
+                                        "force" => {
+                                            // force = mass * acceleration
+                                            let mass = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "force() requires two number arguments: mass, acceleration"
+                                                            .to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            let accel = match args.get(1) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "force() requires two number arguments: mass, acceleration"
+                                                            .to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            Value::Number(mass * accel)
+                                        }
+                                        "acceleration" => {
+                                            // acceleration = force / mass
+                                            let force = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "acceleration() requires two number arguments: force, mass"
+                                                            .to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            let mass = match args.get(1) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "acceleration() requires two number arguments: force, mass"
+                                                            .to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            if mass == 0.0 {
+                                                return Err(VmError::runtime_error(
+                                                    "acceleration() mass cannot be zero".to_string(),
+                                                ));
+                                            }
+                                            Value::Number(force / mass)
+                                        }
+                                        "velocity" => {
+                                            // velocity = distance / time
+                                            let distance = match args.get(0) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "velocity() requires two number arguments: distance, time"
+                                                            .to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            let time = match args.get(1) {
+                                                Some(Value::Number(n)) => *n,
+                                                _ => {
+                                                    return Err(VmError::runtime_error(
+                                                        "velocity() requires two number arguments: distance, time"
+                                                            .to_string(),
+                                                    ))
+                                                }
+                                            };
+                                            if time == 0.0 {
+                                                return Err(VmError::runtime_error(
+                                                    "velocity() time cannot be zero".to_string(),
+                                                ));
+                                            }
+                                            Value::Number(distance / time)
+                                        }
+                                        "kineticEnergy" => {
+                                            // KE = 0.5 * mass * velocity^2
+                                            let mass =
+                                                match args.get(0) {
+                                                    Some(Value::Number(n)) => *n,
+                                                    _ => return Err(VmError::runtime_error(
+                                                        "kineticEnergy() requires two number arguments: mass, velocity"
+                                                            .to_string(),
+                                                    )),
+                                                };
+                                            let velocity =
+                                                match args.get(1) {
+                                                    Some(Value::Number(n)) => *n,
+                                                    _ => return Err(VmError::runtime_error(
+                                                        "kineticEnergy() requires two number arguments: mass, velocity"
+                                                            .to_string(),
+                                                    )),
+                                                };
+                                            Value::Number(0.5 * mass * velocity * velocity)
+                                        }
+                                        "potentialEnergy" => {
+                                            // PE = mass * gravity * height
+                                            let mass = match args.get(0) {
                                         Some(Value::Number(n)) => *n,
                                         _ => return Err(VmError::runtime_error(
-                                            "sin() requires a number argument".to_string()
+                                            "potentialEnergy() requires three number arguments: mass, gravity, height".to_string()
                                         )),
                                     };
-                                    Value::Number(n.sin())
-                                }
-                                "cos" => {
-                                    let n = match args.get(0) {
+                                            let gravity = match args.get(1) {
                                         Some(Value::Number(n)) => *n,
                                         _ => return Err(VmError::runtime_error(
-                                            "cos() requires a number argument".to_string()
+                                            "potentialEnergy() requires three number arguments: mass, gravity, height".to_string()
                                         )),
                                     };
-                                    Value::Number(n.cos())
-                                }
-                                "tan" => {
-                                    let n = match args.get(0) {
+                                            let height = match args.get(2) {
                                         Some(Value::Number(n)) => *n,
                                         _ => return Err(VmError::runtime_error(
-                                            "tan() requires a number argument".to_string()
+                                            "potentialEnergy() requires three number arguments: mass, gravity, height".to_string()
                                         )),
                                     };
-                                    Value::Number(n.tan())
-                                }
-                                "random" => {
-                                    use std::collections::hash_map::RandomState;
-                                    use std::hash::{BuildHasher, Hasher};
-                                    let mut hasher = RandomState::new().build_hasher();
-                                    let nanos = match std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH) {
-                                        Ok(duration) => duration.as_nanos() as u64,
-                                        Err(_) => {
-                                            // System clock error, use a fallback
-                                            hasher.write_usize(hasher.finish() as usize);
-                                            hasher.finish()
+                                            Value::Number(mass * gravity * height)
+                                        }
+                                        "ohmsLaw" => {
+                                            // V = I * R (voltage = current * resistance)
+                                            let current =
+                                                match args.get(0) {
+                                                    Some(Value::Number(n)) => *n,
+                                                    _ => return Err(VmError::runtime_error(
+                                                        "ohmsLaw() requires two number arguments: current, resistance"
+                                                            .to_string(),
+                                                    )),
+                                                };
+                                            let resistance =
+                                                match args.get(1) {
+                                                    Some(Value::Number(n)) => *n,
+                                                    _ => return Err(VmError::runtime_error(
+                                                        "ohmsLaw() requires two number arguments: current, resistance"
+                                                            .to_string(),
+                                                    )),
+                                                };
+                                            Value::Number(current * resistance)
+                                        }
+                                        "isArray" => {
+                                            if args.len() != 1 {
+                                                return Err(VmError::runtime_error(
+                                                    "isArray() expects 1 argument".to_string(),
+                                                ));
+                                            }
+                                            Value::Bool(matches!(args[0], Value::Array(_)))
+                                        }
+                                        _ => {
+                                            return Err(VmError::runtime_error(format!(
+                                                "Static method {} not found",
+                                                method_name
+                                            )));
                                         }
                                     };
-                                    hasher.write_u64(nanos);
-                                    let hash = hasher.finish();
-                                    Value::Number((hash as f64) / (u64::MAX as f64))
-                                }
-                                // Physics methods
-                                "force" => {
-                                    // force = mass * acceleration
-                                    let mass = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "force() requires two number arguments: mass, acceleration".to_string()
-                                        )),
-                                    };
-                                    let accel = match args.get(1) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "force() requires two number arguments: mass, acceleration".to_string()
-                                        )),
-                                    };
-                                    Value::Number(mass * accel)
-                                }
-                                "acceleration" => {
-                                    // acceleration = force / mass
-                                    let force = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "acceleration() requires two number arguments: force, mass".to_string()
-                                        )),
-                                    };
-                                    let mass = match args.get(1) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "acceleration() requires two number arguments: force, mass".to_string()
-                                        )),
-                                    };
-                                    if mass == 0.0 {
-                                        return Err(VmError::runtime_error("acceleration() mass cannot be zero".to_string()));
-                                    }
-                                    Value::Number(force / mass)
-                                }
-                                "velocity" => {
-                                    // velocity = distance / time
-                                    let distance = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "velocity() requires two number arguments: distance, time".to_string()
-                                        )),
-                                    };
-                                    let time = match args.get(1) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "velocity() requires two number arguments: distance, time".to_string()
-                                        )),
-                                    };
-                                    if time == 0.0 {
-                                        return Err(VmError::runtime_error("velocity() time cannot be zero".to_string()));
-                                    }
-                                    Value::Number(distance / time)
-                                }
-                                "kineticEnergy" => {
-                                    // KE = 0.5 * mass * velocity^2
-                                    let mass = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "kineticEnergy() requires two number arguments: mass, velocity".to_string()
-                                        )),
-                                    };
-                                    let velocity = match args.get(1) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "kineticEnergy() requires two number arguments: mass, velocity".to_string()
-                                        )),
-                                    };
-                                    Value::Number(0.5 * mass * velocity * velocity)
-                                }
-                                "potentialEnergy" => {
-                                    // PE = mass * gravity * height
-                                    let mass = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "potentialEnergy() requires three number arguments: mass, gravity, height".to_string()
-                                        )),
-                                    };
-                                    let gravity = match args.get(1) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "potentialEnergy() requires three number arguments: mass, gravity, height".to_string()
-                                        )),
-                                    };
-                                    let height = match args.get(2) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "potentialEnergy() requires three number arguments: mass, gravity, height".to_string()
-                                        )),
-                                    };
-                                    Value::Number(mass * gravity * height)
-                                }
-                                "ohmsLaw" => {
-                                    // V = I * R (voltage = current * resistance)
-                                    let current = match args.get(0) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "ohmsLaw() requires two number arguments: current, resistance".to_string()
-                                        )),
-                                    };
-                                    let resistance = match args.get(1) {
-                                        Some(Value::Number(n)) => *n,
-                                        _ => return Err(VmError::runtime_error(
-                                            "ohmsLaw() requires two number arguments: current, resistance".to_string()
-                                        )),
-                                    };
-                                    Value::Number(current * resistance)
-                                }
-                                "isArray" => {
-                                    if args.len() != 1 {
-                                        return Err(VmError::runtime_error("isArray() expects 1 argument".to_string()));
-                                    }
-                                    Value::Bool(matches!(args[0], Value::Array(_)))
-                                }
-                                _ => {
-                                    return Err(VmError::runtime_error(format!(
-                                        "Static method {} not found",
-                                        method_name
-                                    )));
-                                }
-                                };
-                                self.stack.push_fast(result);
+                                    self.stack.push_fast(result);
                                 } else {
-                                // Property access like Math.PI or Math.E
-                                if let Some(value) = dict.get(method_name) {
-                                    self.stack.push_fast(value.clone());
-                                } else if let Some(result) = crate::text_methods::call_as_method(&object, method_name, &args) {
-                                    self.stack.push_fast(result?);
-                                } else {
-                                    return Err(VmError::runtime_error(format!(
-                                        "Property or method {} not found on object",
-                                        method_name
-                                    )));
-                                }
+                                    // Property access like Math.PI or Math.E
+                                    if let Some(value) = dict.get(method_name) {
+                                        self.stack.push_fast(value.clone());
+                                    } else if let Some(result) =
+                                        crate::text_methods::call_as_method(&object, method_name, &args)
+                                    {
+                                        self.stack.push_fast(result?);
+                                    } else {
+                                        return Err(VmError::runtime_error(format!(
+                                            "Property or method {} not found on object",
+                                            method_name
+                                        )));
+                                    }
                                 }
                             }
                         }
@@ -5562,7 +6120,7 @@ impl VirtualMachine {
                                 self.check_call_depth()?;
                                 self.call_stack.push(self.ip + 1);
                                 self.push_call_scope();
-                                self.push_frame();  // new locals frame for static method
+                                self.push_frame(); // new locals frame for static method
 
                                 let arity = program.function_arities.get(&bytecode_start).copied().unwrap_or(0);
                                 self.bind_args_owned(args, arity, program.param_slots);
@@ -5606,21 +6164,33 @@ impl VirtualMachine {
                                 }
                                 "startsWith" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("startsWith() expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "startsWith() expects 1 argument".to_string(),
+                                        ));
                                     }
                                     let prefix = match &args[0] {
                                         Value::Str(v) => v,
-                                        _ => return Err(VmError::runtime_error("startsWith() expects string argument".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "startsWith() expects string argument".to_string(),
+                                            ))
+                                        }
                                     };
                                     Value::Bool(s.starts_with(prefix.as_str()))
                                 }
                                 "endsWith" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("endsWith() expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "endsWith() expects 1 argument".to_string(),
+                                        ));
                                     }
                                     let suffix = match &args[0] {
                                         Value::Str(v) => v,
-                                        _ => return Err(VmError::runtime_error("endsWith() expects string argument".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "endsWith() expects string argument".to_string(),
+                                            ))
+                                        }
                                     };
                                     Value::Bool(s.ends_with(suffix.as_str()))
                                 }
@@ -5630,23 +6200,37 @@ impl VirtualMachine {
                                     }
                                     let times = match &args[0] {
                                         Value::Number(n) => (*n as usize).max(0),
-                                        _ => return Err(VmError::runtime_error("repeat() expects numeric argument".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "repeat() expects numeric argument".to_string(),
+                                            ))
+                                        }
                                     };
                                     check_string_size(s.len().saturating_mul(times))?;
                                     Value::Str(s.repeat(times).into())
                                 }
                                 "padStart" => {
                                     if args.len() != 2 {
-                                        return Err(VmError::runtime_error("padStart() expects 2 arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "padStart() expects 2 arguments".to_string(),
+                                        ));
                                     }
                                     let target_len = match &args[0] {
                                         Value::Number(n) => *n as usize,
-                                        _ => return Err(VmError::runtime_error("padStart() length must be number".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "padStart() length must be number".to_string(),
+                                            ))
+                                        }
                                     };
                                     check_string_size(target_len)?;
                                     let pad = match &args[1] {
                                         Value::Str(v) => v,
-                                        _ => return Err(VmError::runtime_error("padStart() fill must be string".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "padStart() fill must be string".to_string(),
+                                            ))
+                                        }
                                     };
                                     if s.len() >= target_len || pad.is_empty() {
                                         Value::Str(s.clone())
@@ -5666,12 +6250,20 @@ impl VirtualMachine {
                                     }
                                     let target_len = match &args[0] {
                                         Value::Number(n) => *n as usize,
-                                        _ => return Err(VmError::runtime_error("padEnd() length must be number".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "padEnd() length must be number".to_string(),
+                                            ))
+                                        }
                                     };
                                     check_string_size(target_len)?;
                                     let pad = match &args[1] {
                                         Value::Str(v) => v,
-                                        _ => return Err(VmError::runtime_error("padEnd() fill must be string".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "padEnd() fill must be string".to_string(),
+                                            ))
+                                        }
                                     };
                                     if s.len() >= target_len || pad.is_empty() {
                                         Value::Str(s.clone())
@@ -5686,7 +6278,9 @@ impl VirtualMachine {
                                 }
                                 "slice" => {
                                     if args.len() != 2 {
-                                        return Err(VmError::runtime_error("slice() expects 2 arguments in string method form".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "slice() expects 2 arguments in string method form".to_string(),
+                                        ));
                                     }
                                     let start = match &args[0] {
                                         Value::Number(n) => *n as usize,
@@ -5704,9 +6298,7 @@ impl VirtualMachine {
                                 }
                                 "charAt" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error(
-                                            "charAt() expects 1 argument".to_string(),
-                                        ));
+                                        return Err(VmError::runtime_error("charAt() expects 1 argument".to_string()));
                                     }
                                     let idx = match &args[0] {
                                         Value::Number(n) => *n as usize,
@@ -5785,73 +6377,107 @@ impl VirtualMachine {
                                 "to" => {
                                     if args.len() != 1 {
                                         return Err(VmError::runtime_error(
-                                            "to(dest_path) expects 1 argument".to_string()
+                                            "to(dest_path) expects 1 argument".to_string(),
                                         ));
                                     }
                                     let dest = match &args[0] {
                                         Value::Str(d) => d.clone(),
-                                        _ => return Err(VmError::runtime_error(
-                                            "to(): dest_path must be a string".to_string()
-                                        )),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "to(): dest_path must be a string".to_string(),
+                                            ))
+                                        }
                                     };
-                                    let src_ext  = s.rfind('.').map(|i| s[i+1..].to_lowercase()).unwrap_or_default();
-                                    let dst_ext  = dest.rfind('.').map(|i| dest[i+1..].to_lowercase()).unwrap_or_default();
+                                    let src_ext = s.rfind('.').map(|i| s[i + 1..].to_lowercase()).unwrap_or_default();
+                                    let dst_ext = dest
+                                        .rfind('.')
+                                        .map(|i| dest[i + 1..].to_lowercase())
+                                        .unwrap_or_default();
                                     match (src_ext.as_str(), dst_ext.as_str()) {
                                         // anything → kore
-                                        (_, "kore") if src_ext == "json" =>
-                                            crate::nova::nova_from_json(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        (_, "kore") if src_ext == "tsv" =>
-                                            crate::nova::nova_from_tsv(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        (_, "kore") if src_ext == "xml" =>
-                                            crate::nova::nova_from_xml(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        (_, "kore") if src_ext == "ndjson" =>
-                                            crate::nova::nova_from_ndjson(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        (_, "kore") if src_ext == "avro" =>
-                                            crate::nova::nova_from_avro(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        (_, "kore") if src_ext == "parquet" =>
-                                            crate::nova::nova_from_parquet(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        (_, "kore") =>  // csv or anything else
-                                            crate::nova::nova_write(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        ("kore", "json")    =>
-                                            crate::nova::nova_to_json(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        ("kore", "tsv")     =>
-                                            crate::nova::nova_to_tsv(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        ("kore", "xml")     =>
-                                            crate::nova::nova_to_xml(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        ("kore", "ndjson")  =>
-                                            crate::nova::nova_to_ndjson(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        ("kore", "avro")    =>
-                                            crate::nova::nova_to_avro(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        ("kore", "parquet") =>
-                                            crate::nova::nova_to_parquet(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        ("kore", _)  =>  // csv or anything else
-                                            crate::nova::nova_to_csv(&[Value::Str(s.clone()), Value::Str(dest)])?,
-                                        _ => return Err(VmError::runtime_error(format!(
-                                            "to(): unsupported conversion .{} → .{}", src_ext, dst_ext
-                                        ))),
+                                        (_, "kore") if src_ext == "json" => {
+                                            crate::nova::nova_from_json(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        (_, "kore") if src_ext == "tsv" => {
+                                            crate::nova::nova_from_tsv(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        (_, "kore") if src_ext == "xml" => {
+                                            crate::nova::nova_from_xml(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        (_, "kore") if src_ext == "ndjson" => {
+                                            crate::nova::nova_from_ndjson(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        (_, "kore") if src_ext == "avro" => {
+                                            crate::nova::nova_from_avro(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        (_, "kore") if src_ext == "parquet" => {
+                                            crate::nova::nova_from_parquet(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        (_, "kore") =>
+                                        // csv or anything else
+                                        {
+                                            crate::nova::nova_write(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        ("kore", "json") => {
+                                            crate::nova::nova_to_json(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        ("kore", "tsv") => {
+                                            crate::nova::nova_to_tsv(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        ("kore", "xml") => {
+                                            crate::nova::nova_to_xml(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        ("kore", "ndjson") => {
+                                            crate::nova::nova_to_ndjson(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        ("kore", "avro") => {
+                                            crate::nova::nova_to_avro(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        ("kore", "parquet") => {
+                                            crate::nova::nova_to_parquet(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        ("kore", _) =>
+                                        // csv or anything else
+                                        {
+                                            crate::nova::nova_to_csv(&[Value::Str(s.clone()), Value::Str(dest)])?
+                                        }
+                                        _ => {
+                                            return Err(VmError::runtime_error(format!(
+                                                "to(): unsupported conversion .{} → .{}",
+                                                src_ext, dst_ext
+                                            )))
+                                        }
                                     }
                                 }
                                 "to_csv" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_csv(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_csv(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_to_csv(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "to_json" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_json(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_json(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_to_json(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "to_tsv" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_tsv(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_tsv(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_to_tsv(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "to_kore" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_kore(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_kore(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     // Auto-detect source format from extension
                                     let src = s.to_lowercase();
@@ -5874,49 +6500,65 @@ impl VirtualMachine {
                                 }
                                 "to_xml" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_xml(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_xml(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_to_xml(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "to_ndjson" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_ndjson(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_ndjson(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_to_ndjson(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "to_avro" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_avro(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_avro(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_to_avro(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "to_parquet" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("to_parquet(out_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_parquet(out_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_to_parquet(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "from_xml" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("from_xml(out_kore_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "from_xml(out_kore_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_from_xml(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "from_ndjson" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("from_ndjson(out_kore_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "from_ndjson(out_kore_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_from_ndjson(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "from_avro" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("from_avro(out_kore_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "from_avro(out_kore_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_from_avro(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "from_parquet" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("from_parquet(out_kore_path) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "from_parquet(out_kore_path) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_from_parquet(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
@@ -5928,25 +6570,37 @@ impl VirtualMachine {
                                 }
                                 "read_col" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("read_col(col_name) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "read_col(col_name) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_read_col(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "stats" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("stats(col_name) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "stats(col_name) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_stats(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 "filter" => {
                                     if args.len() != 2 {
-                                        return Err(VmError::runtime_error("filter(col_name, value) expects 2 arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "filter(col_name, value) expects 2 arguments".to_string(),
+                                        ));
                                     }
-                                    crate::nova::nova_filter(&[Value::Str(s.clone()), args[0].clone(), args[1].clone()])?
+                                    crate::nova::nova_filter(&[
+                                        Value::Str(s.clone()),
+                                        args[0].clone(),
+                                        args[1].clone(),
+                                    ])?
                                 }
                                 "stream_open" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("stream_open() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "stream_open() takes no arguments".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_stream_open(&[Value::Str(s.clone())])?
                                 }
@@ -5956,13 +6610,17 @@ impl VirtualMachine {
                                 }
                                 "stream_cols" => {
                                     if args.len() != 1 {
-                                        return Err(VmError::runtime_error("stream_cols(col_names_array) expects 1 argument".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "stream_cols(col_names_array) expects 1 argument".to_string(),
+                                        ));
                                     }
                                     crate::nova::nova_stream_cols(&[Value::Str(s.clone()), args[0].clone()])?
                                 }
                                 _ => {
                                     // any builtin taking the string first (`s.title()`, `s.count("a")`)
-                                    if let Some(result) = crate::text_methods::call_as_method(&object, method_name, &args) {
+                                    if let Some(result) =
+                                        crate::text_methods::call_as_method(&object, method_name, &args)
+                                    {
                                         result?
                                     } else if args.is_empty() {
                                         Value::Null
@@ -6002,7 +6660,8 @@ impl VirtualMachine {
                                         ))
                                     }
                                 };
-                                self.stack.push_fast(Value::Str((arr.join_strings(sep.as_str())?).into()));
+                                self.stack
+                                    .push_fast(Value::Str((arr.join_strings(sep.as_str())?).into()));
                             } else if method_name == "includes" {
                                 if args.len() != 1 {
                                     return Err(VmError::runtime_error("includes() expects 1 argument".to_string()));
@@ -6010,11 +6669,17 @@ impl VirtualMachine {
                                 self.stack.push_fast(Value::Bool(arr.contains(&args[0])));
                             } else if method_name == "concat" {
                                 if args.len() != 1 {
-                                    return Err(VmError::runtime_error("concat() expects 1 array argument".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "concat() expects 1 array argument".to_string(),
+                                    ));
                                 }
                                 let rhs = match &args[0] {
                                     Value::Array(v) => v,
-                                    _ => return Err(VmError::runtime_error("concat() expects array argument".to_string())),
+                                    _ => {
+                                        return Err(VmError::runtime_error(
+                                            "concat() expects array argument".to_string(),
+                                        ))
+                                    }
                                 };
                                 let v = crate::size_caps::concat_lists("concat()", arr, rhs)?;
                                 self.stack.push_fast(Value::from(v));
@@ -6033,13 +6698,17 @@ impl VirtualMachine {
                             } else if method_name == "map" {
                                 // arr.map(fn(x) { ... })
                                 if args.len() != 1 {
-                                    return Err(VmError::runtime_error("map() expects 1 callback function".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "map() expects 1 callback function".to_string(),
+                                    ));
                                 }
                                 let callback = &args[0];
                                 if !matches!(callback, Value::Function { .. }) {
-                                    return Err(VmError::runtime_error("map() callback must be a function".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "map() callback must be a function".to_string(),
+                                    ));
                                 }
-                                
+
                                 let mut results = Vec::new();
                                 for element in arr {
                                     let result = self.call_function_sync(callback, vec![element.clone()], program)?;
@@ -6049,13 +6718,17 @@ impl VirtualMachine {
                             } else if method_name == "filter" {
                                 // arr.filter(fn(x) { ... })
                                 if args.len() != 1 {
-                                    return Err(VmError::runtime_error("filter() expects 1 callback function".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "filter() expects 1 callback function".to_string(),
+                                    ));
                                 }
                                 let callback = &args[0];
                                 if !matches!(callback, Value::Function { .. }) {
-                                    return Err(VmError::runtime_error("filter() callback must be a function".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "filter() callback must be a function".to_string(),
+                                    ));
                                 }
-                                
+
                                 let mut results = Vec::new();
                                 for element in arr {
                                     let result = self.call_function_sync(callback, vec![element.clone()], program)?;
@@ -6064,37 +6737,42 @@ impl VirtualMachine {
                                     }
                                 }
                                 self.stack.push_fast(Value::from(results));
-
                             } else if method_name == "reduce" {
                                 // arr.reduce(fn(acc, x) { ... }, initialValue?)
                                 if args.is_empty() {
-                                    return Err(VmError::runtime_error("reduce() expects at least 1 callback function".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "reduce() expects at least 1 callback function".to_string(),
+                                    ));
                                 }
                                 if arr.is_empty() && args.len() < 2 {
-                                    return Err(VmError::runtime_error("reduce() of empty array with no initial value".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "reduce() of empty array with no initial value".to_string(),
+                                    ));
                                 }
-                                
+
                                 let callback = &args[0];
                                 if !matches!(callback, Value::Function { .. }) {
-                                    return Err(VmError::runtime_error("reduce() callback must be a function".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "reduce() callback must be a function".to_string(),
+                                    ));
                                 }
-                                
-                                let mut acc = if args.len() >= 2 { 
-                                    args[1].clone() 
-                                } else { 
+
+                                let mut acc = if args.len() >= 2 {
+                                    args[1].clone()
+                                } else {
                                     if arr.is_empty() {
                                         self.stack.push_fast(Value::Null);
                                         continue;
                                     }
                                     arr.get(0).unwrap_or(Value::Null)
                                 };
-                                
+
                                 let start_idx = if args.len() >= 2 { 0 } else { 1 };
-                                
+
                                 for element in arr.iter_cloned().skip(start_idx) {
                                     acc = self.call_function_sync(callback, vec![acc.clone(), element], program)?;
                                 }
-                                
+
                                 self.stack.push_fast(acc);
                             } else if method_name == "sort" {
                                 // in place, with the same ordering as `sorted` (numbers numerically)
@@ -6107,10 +6785,18 @@ impl VirtualMachine {
                                 self.stack.push_fast(Value::Array(arr.clone()));
                             } else if method_name == "splice" {
                                 if args.len() < 2 {
-                                    return Err(VmError::runtime_error("splice() expects at least 2 arguments".to_string()));
+                                    return Err(VmError::runtime_error(
+                                        "splice() expects at least 2 arguments".to_string(),
+                                    ));
                                 }
-                                let start = match &args[0] { Value::Number(n) => *n as usize, _ => 0 };
-                                let delete_count = match &args[1] { Value::Number(n) => *n as usize, _ => 0 };
+                                let start = match &args[0] {
+                                    Value::Number(n) => *n as usize,
+                                    _ => 0,
+                                };
+                                let delete_count = match &args[1] {
+                                    Value::Number(n) => *n as usize,
+                                    _ => 0,
+                                };
                                 let mut v = arr.to_vec();
                                 let s = start.min(v.len());
                                 let e = s.saturating_add(delete_count).min(v.len());
@@ -6120,7 +6806,9 @@ impl VirtualMachine {
                                 }
                                 arr.replace_all(v);
                                 self.stack.push_fast(Value::Array(arr.clone()));
-                            } else if let Some(result) = crate::text_methods::call_as_method(&object, method_name, &args) {
+                            } else if let Some(result) =
+                                crate::text_methods::call_as_method(&object, method_name, &args)
+                            {
                                 self.stack.push_fast(result?);
                             } else {
                                 return Err(VmError::runtime_error(format!(
@@ -6147,70 +6835,100 @@ impl VirtualMachine {
                             // Handle method calls on quality variables
                             // Clone the inner DataQuality, mutate it, and re-box it
                             let mut quality_obj = (**quality_data).clone();
-                            
+
                             match method_name.as_str() {
                                 // Validator methods (mutate the quality object)
                                 "validate_email" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("validate_email() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "validate_email() takes no arguments".to_string(),
+                                        ));
                                     }
                                     quality_obj.validate_email();
                                     self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_phone" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("validate_phone() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "validate_phone() takes no arguments".to_string(),
+                                        ));
                                     }
                                     quality_obj.validate_phone();
                                     self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_positive" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("validate_positive() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "validate_positive() takes no arguments".to_string(),
+                                        ));
                                     }
                                     quality_obj.validate_positive();
                                     self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_numeric" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("validate_numeric() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "validate_numeric() takes no arguments".to_string(),
+                                        ));
                                     }
                                     quality_obj.validate_numeric();
                                     self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_not_null" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("validate_not_null() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "validate_not_null() takes no arguments".to_string(),
+                                        ));
                                     }
                                     quality_obj.validate_not_null();
                                     self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_range" => {
                                     if args.len() != 2 {
-                                        return Err(VmError::runtime_error("validate_range() requires 2 arguments (min, max)".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "validate_range() requires 2 arguments (min, max)".to_string(),
+                                        ));
                                     }
                                     let min = match &args[0] {
                                         Value::Number(n) => *n,
-                                        _ => return Err(VmError::runtime_error("validate_range() min must be a number".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "validate_range() min must be a number".to_string(),
+                                            ))
+                                        }
                                     };
                                     let max = match &args[1] {
                                         Value::Number(n) => *n,
-                                        _ => return Err(VmError::runtime_error("validate_range() max must be a number".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "validate_range() max must be a number".to_string(),
+                                            ))
+                                        }
                                     };
                                     quality_obj.validate_range(min, max);
                                     self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
                                 }
                                 "validate_length" => {
                                     if args.len() != 2 {
-                                        return Err(VmError::runtime_error("validate_length() requires 2 arguments (min, max)".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "validate_length() requires 2 arguments (min, max)".to_string(),
+                                        ));
                                     }
                                     let min = match &args[0] {
                                         Value::Number(n) => *n as usize,
-                                        _ => return Err(VmError::runtime_error("validate_length() min must be a number".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "validate_length() min must be a number".to_string(),
+                                            ))
+                                        }
                                     };
                                     let max = match &args[1] {
                                         Value::Number(n) => *n as usize,
-                                        _ => return Err(VmError::runtime_error("validate_length() max must be a number".to_string())),
+                                        _ => {
+                                            return Err(VmError::runtime_error(
+                                                "validate_length() max must be a number".to_string(),
+                                            ))
+                                        }
                                     };
                                     quality_obj.validate_length(min, max);
                                     self.stack.push_fast(Value::QualityWrapped(Box::new(quality_obj)));
@@ -6218,88 +6936,111 @@ impl VirtualMachine {
                                 // Information methods (no mutation)
                                 "get_quality_score" | "quality" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error(format!("{}() takes no arguments", method_name)));
+                                        return Err(VmError::runtime_error(format!(
+                                            "{}() takes no arguments",
+                                            method_name
+                                        )));
                                     }
                                     self.stack.push_fast(Value::Number(quality_obj.quality()));
                                 }
                                 "get_level" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_level() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_level() takes no arguments".to_string(),
+                                        ));
                                     }
-                                    self.stack.push_fast(Value::Str(quality_obj.get_level_str().to_string().into()));
+                                    self.stack
+                                        .push_fast(Value::Str(quality_obj.get_level_str().to_string().into()));
                                 }
                                 "is_valid" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("is_valid() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "is_valid() takes no arguments".to_string(),
+                                        ));
                                     }
                                     self.stack.push_fast(Value::Bool(quality_obj.is_valid()));
                                 }
                                 "get_status" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_status() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_status() takes no arguments".to_string(),
+                                        ));
                                     }
-                                    self.stack.push_fast(Value::Str(quality_obj.get_status_str().to_string().into()));
+                                    self.stack
+                                        .push_fast(Value::Str(quality_obj.get_status_str().to_string().into()));
                                 }
                                 "get_errors" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_errors() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_errors() takes no arguments".to_string(),
+                                        ));
                                     }
-                                    let errors: Vec<Value> = quality_obj.get_errors().into_iter()
-                                        .map(Value::str)
-                                        .collect();
+                                    let errors: Vec<Value> =
+                                        quality_obj.get_errors().into_iter().map(Value::str).collect();
                                     self.stack.push_fast(Value::from(errors));
                                 }
                                 "get_warnings" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_warnings() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_warnings() takes no arguments".to_string(),
+                                        ));
                                     }
-                                    let warnings: Vec<Value> = quality_obj.get_warnings().into_iter()
-                                        .map(Value::str)
-                                        .collect();
+                                    let warnings: Vec<Value> =
+                                        quality_obj.get_warnings().into_iter().map(Value::str).collect();
                                     self.stack.push_fast(Value::from(warnings));
                                 }
                                 "get_all_metrics" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_all_metrics() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_all_metrics() takes no arguments".to_string(),
+                                        ));
                                     }
                                     let mut metrics_dict = std::collections::HashMap::new();
                                     for (k, v) in quality_obj.get_all_metrics() {
                                         metrics_dict.insert(k, Value::Number(v));
                                     }
-                                    self.stack.push_fast(Value::Dict(crate::value::SharedDict::new(metrics_dict)));
+                                    self.stack
+                                        .push_fast(Value::Dict(crate::value::SharedDict::new(metrics_dict)));
                                 }
                                 "get_trim_score" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_trim_score() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_trim_score() takes no arguments".to_string(),
+                                        ));
                                     }
                                     self.stack.push_fast(Value::Number(quality_obj.get_trim_score()));
                                 }
                                 "get_trim_metrics" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_trim_metrics() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_trim_metrics() takes no arguments".to_string(),
+                                        ));
                                     }
                                     let mut trim_dict = std::collections::HashMap::new();
                                     for (k, v) in quality_obj.get_trim_metrics() {
                                         trim_dict.insert(k, Value::Number(v));
                                     }
-                                    self.stack.push_fast(Value::Dict(crate::value::SharedDict::new(trim_dict)));
+                                    self.stack
+                                        .push_fast(Value::Dict(crate::value::SharedDict::new(trim_dict)));
                                 }
                                 "get_guarantees" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_guarantees() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_guarantees() takes no arguments".to_string(),
+                                        ));
                                     }
-                                    let guarantees: Vec<Value> = quality_obj.get_guarantees().into_iter()
-                                        .map(Value::str)
-                                        .collect();
+                                    let guarantees: Vec<Value> =
+                                        quality_obj.get_guarantees().into_iter().map(Value::str).collect();
                                     self.stack.push_fast(Value::from(guarantees));
                                 }
                                 "get_audit_trail" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("get_audit_trail() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "get_audit_trail() takes no arguments".to_string(),
+                                        ));
                                     }
-                                    let audit: Vec<Value> = quality_obj.get_audit_trail().into_iter()
-                                        .map(Value::str)
-                                        .collect();
+                                    let audit: Vec<Value> =
+                                        quality_obj.get_audit_trail().into_iter().map(Value::str).collect();
                                     self.stack.push_fast(Value::from(audit));
                                 }
                                 _ => {
@@ -6315,7 +7056,9 @@ impl VirtualMachine {
                             let result = match method_name.as_str() {
                                 "to_string" | "toString" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("to_string() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_string() takes no arguments".to_string(),
+                                        ));
                                     }
                                     Value::Str(format!("{}", object).into())
                                 }
@@ -6326,8 +7069,11 @@ impl VirtualMachine {
                                     match &object {
                                         Value::Number(n) => Value::Number(n.trunc()),
                                         Value::Str(s) => {
-                                            if let Ok(n) = s.parse::<f64>() { Value::Number(n) }
-                                            else { Value::Null }
+                                            if let Ok(n) = s.parse::<f64>() {
+                                                Value::Number(n)
+                                            } else {
+                                                Value::Null
+                                            }
                                         }
                                         Value::Bool(b) => Value::Number(if *b { 1.0 } else { 0.0 }),
                                         _ => Value::Null,
@@ -6335,20 +7081,27 @@ impl VirtualMachine {
                                 }
                                 "to_float" | "toFloat" | "parseFloat" => {
                                     if !args.is_empty() {
-                                        return Err(VmError::runtime_error("to_float() takes no arguments".to_string()));
+                                        return Err(VmError::runtime_error(
+                                            "to_float() takes no arguments".to_string(),
+                                        ));
                                     }
                                     match &object {
                                         Value::Number(n) => Value::Number(*n),
                                         Value::Str(s) => {
-                                            if let Ok(n) = s.parse::<f64>() { Value::Number(n) }
-                                            else { Value::Null }
+                                            if let Ok(n) = s.parse::<f64>() {
+                                                Value::Number(n)
+                                            } else {
+                                                Value::Null
+                                            }
                                         }
                                         _ => Value::Null,
                                     }
                                 }
                                 _ => {
                                     // builtins taking the value first: `seen.add(x)`, `n.abs()`, ...
-                                    if let Some(result) = crate::text_methods::call_as_method(&object, method_name, &args) {
+                                    if let Some(result) =
+                                        crate::text_methods::call_as_method(&object, method_name, &args)
+                                    {
                                         result?
                                     } else {
                                         return Err(VmError::runtime_error(format!(
@@ -6362,10 +7115,17 @@ impl VirtualMachine {
                         }
                     }
                 }
-                Instruction::TryEnter { catch_target, finally_target } => {
+                Instruction::TryEnter {
+                    catch_target,
+                    finally_target,
+                } => {
                     self.exception_manager.push_try_frame(*catch_target, *finally_target);
                 }
-                Instruction::CallSuper { class, method_name, arg_count } => {
+                Instruction::CallSuper {
+                    class,
+                    method_name,
+                    arg_count,
+                } => {
                     let mut args = Vec::with_capacity(*arg_count);
                     for _ in 0..*arg_count {
                         args.push(self.pop_value()?);
@@ -6397,7 +7157,11 @@ impl VirtualMachine {
                 Instruction::TryBegin { catch_target, body_end } => {
                     let depth = self.call_stack.len();
                     // re-entering the same `try` (a loop) replaces its leftover handler
-                    while self.handlers.last().map_or(false, |h| h.catch_ip == *catch_target && h.call_len == depth) {
+                    while self
+                        .handlers
+                        .last()
+                        .map_or(false, |h| h.catch_ip == *catch_target && h.call_len == depth)
+                    {
                         self.handlers.pop();
                     }
                     self.handlers.push(TryHandler {
@@ -6442,23 +7206,31 @@ impl VirtualMachine {
                             self.ip = target;
                             continue;
                         }
-                        Ok(None) => return Err(VmError::runtime_error(format!(
-                            "Uncaught exception: {}",
-                            value
-                        ))),
+                        Ok(None) => return Err(VmError::runtime_error(format!("Uncaught exception: {}", value))),
                         Err(e) => return Err(e),
                     }
                 }
                 Instruction::MakeGenerator => {
                     // Lift the frame the call just built into a generator object, then return it
                     // to the caller exactly as `Ret` would. The body has not run yet.
-                    let closure = if self.closure_frames.last().map_or(false, |(d, _)| *d == self.call_stack.len()) {
+                    let closure = if self
+                        .closure_frames
+                        .last()
+                        .map_or(false, |(d, _)| *d == self.call_stack.len())
+                    {
                         self.closure_frames.pop().map(|(_, caps)| caps)
                     } else {
                         None
                     };
-                    let scope = self.scopes.pop().ok_or_else(|| VmError::runtime_error("generator frame lost its scope".to_string()))?;
-                    let locals = if self.locals_stack.len() > 1 { self.locals_stack.pop().unwrap_or_default() } else { Vec::new() };
+                    let scope = self
+                        .scopes
+                        .pop()
+                        .ok_or_else(|| VmError::runtime_error("generator frame lost its scope".to_string()))?;
+                    let locals = if self.locals_stack.len() > 1 {
+                        self.locals_stack.pop().unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     let frame = crate::generator::GenFrame {
                         scopes: vec![scope],
                         locals,
@@ -6468,7 +7240,8 @@ impl VirtualMachine {
                         ip: self.ip + 1,
                     };
                     let id = self.generator_manager.create(frame);
-                    self.stack.push_fast(Value::Generator(self.generator_manager.handle(id)));
+                    self.stack
+                        .push_fast(Value::Generator(self.generator_manager.handle(id)));
                     let return_ip = self.call_stack.pop().ok_or_else(|| {
                         VmError::runtime_error("generator created without an active call".to_string())
                     })?;
@@ -6483,7 +7256,11 @@ impl VirtualMachine {
                     let depth = self.call_stack.len();
                     let ctx = match self.gen_ctx.last() {
                         Some(c) if c.call_len == depth => c,
-                        _ => return Err(VmError::runtime_error("yield used outside of a generator function".to_string())),
+                        _ => {
+                            return Err(VmError::runtime_error(
+                                "yield used outside of a generator function".to_string(),
+                            ))
+                        }
                     };
                     let (base_stack, base_scopes, base_locals, base_handlers) =
                         (ctx.base_stack, ctx.base_scopes, ctx.base_locals, ctx.base_handlers);
@@ -6505,7 +7282,14 @@ impl VirtualMachine {
                     self.call_stack.pop();
                     self.gen_yielded = Some((
                         value,
-                        crate::generator::GenFrame { scopes, locals, stack, handlers, captured, ip: self.ip + 1 },
+                        crate::generator::GenFrame {
+                            scopes,
+                            locals,
+                            stack,
+                            handlers,
+                            captured,
+                            ip: self.ip + 1,
+                        },
                     ));
                     return Ok(());
                 }
@@ -6520,11 +7304,10 @@ impl VirtualMachine {
                     let result = if let Value::Function { .. } = &val {
                         self.call_function_sync(&val, vec![], program).unwrap_or(Value::Null)
                     } else {
-                        val  // already-computed result → wrap directly
+                        val // already-computed result → wrap directly
                     };
-                    let handle = crate::value::FutureHandle(
-                        std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(result))))
-                    );
+                    let handle =
+                        crate::value::FutureHandle(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(result)))));
                     self.stack.push_fast(Value::Future(handle));
                 }
                 Instruction::SpawnCall { arg_count } => {
@@ -6599,7 +7382,7 @@ impl VirtualMachine {
                                     break;
                                 }
                                 std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-                                sleep_ms = (sleep_ms * 2).min(50);  // back-off up to 50ms
+                                sleep_ms = (sleep_ms * 2).min(50); // back-off up to 50ms
                             }
                         }
                         other => {
@@ -6631,10 +7414,9 @@ impl VirtualMachine {
                     if let Some(pkg_source) = source_opt {
                         // runtime import guard: depth limit + cycle detection
                         let _import_guard = ImportGuard::enter(&import_key, path)?;
-                        let pkg_prog = crate::compiler::compile_killer_default(&pkg_source)
-                            .map_err(|e| VmError::runtime_error(
-                                format!("Import compile error in '{}': {}", path, e)
-                            ))?;
+                        let pkg_prog = crate::compiler::compile_killer_default(&pkg_source).map_err(|e| {
+                            VmError::runtime_error(format!("Import compile error in '{}': {}", path, e))
+                        })?;
                         // Run pkg in a fresh VM, then merge exports into current scope
                         let mut pkg_vm = VirtualMachine::new();
                         pkg_vm.capabilities = self.capabilities.clone();
@@ -6643,9 +7425,11 @@ impl VirtualMachine {
                         for (k, v) in pkg_vm.get_globals() {
                             self.store_var(&k, v)?;
                         }
-                    }
-                    else if !crate::imports::is_legacy_import(path) {
-                        return Err(VmError::runtime_error(format!("cannot find import '{}' (looked in the script folder, packages/ and .killer/packages/)", path)));
+                    } else if !crate::imports::is_legacy_import(path) {
+                        return Err(VmError::runtime_error(format!(
+                            "cannot find import '{}' (looked in the script folder, packages/ and .killer/packages/)",
+                            path
+                        )));
                     }
                     // legacy standard-library style names are accepted as no-ops
                 }
@@ -6678,11 +7462,22 @@ impl VirtualMachine {
                     self.stack.push_fast(val);
                 }
 
-                Instruction::RegisterLive { name, deps, instr_start, instr_count } => {
-                    self.reactive_graph.insert(name.clone(), (deps.clone(), *instr_start, *instr_count));
+                Instruction::RegisterLive {
+                    name,
+                    deps,
+                    instr_start,
+                    instr_count,
+                } => {
+                    self.reactive_graph
+                        .insert(name.clone(), (deps.clone(), *instr_start, *instr_count));
                 }
 
-                Instruction::ListComp { expr_src, var_name, iterable_src, cond_src } => {
+                Instruction::ListComp {
+                    expr_src,
+                    var_name,
+                    iterable_src,
+                    cond_src,
+                } => {
                     // Evaluate iterable, then filter/map inline using mini sub-programs
                     let iter_prog = crate::compiler::compile_killer_subset(iterable_src)
                         .map_err(|e| VmError::runtime_error(format!("listcomp iter: {}", e)))?;
@@ -6718,15 +7513,21 @@ impl VirtualMachine {
                                 let mut vm2 = VirtualMachine::new_for_spawn();
                                 vm2.run(&p).ok();
                                 vm2.stack.pop().map(|v| self.is_truthy(&v)).unwrap_or(false)
-                            } else { false }
-                        } else { true };
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        };
                         if cond_ok {
                             let expr_code = format!("let {} = {}\n{}", var_name, item_lit, expr_src);
                             let prog = crate::compiler::compile_killer_subset(&expr_code).ok();
                             if let Some(p) = prog {
                                 let mut vm2 = VirtualMachine::new_for_spawn();
                                 vm2.run(&p).ok();
-                                if let Some(v) = vm2.stack.pop() { result.push(v); }
+                                if let Some(v) = vm2.stack.pop() {
+                                    result.push(v);
+                                }
                             }
                         }
                     }
@@ -6746,15 +7547,19 @@ impl VirtualMachine {
                     // Stack (bottom→top): obj, arg0, ..., argN-1
                     // If obj is null, discard args+obj and push null; else call method normally
                     let n = *arg_count;
-                    let mut args: Vec<Value> = (0..n).map(|_| self.stack.pop().unwrap_or(Value::Null)).collect::<Vec<_>>().into_iter().rev().collect();
+                    let mut args: Vec<Value> = (0..n)
+                        .map(|_| self.stack.pop().unwrap_or(Value::Null))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
                     let obj = self.stack.pop().unwrap_or(Value::Null);
                     if matches!(obj, Value::Null) {
                         self.stack.push_fast(Value::Null);
                     } else {
                         // Forward to CallMethodDynamic logic
                         args.insert(0, obj);
-                        let result = crate::builtin::BuiltinFunctions::call(method_name, &args)
-                            .unwrap_or(Value::Null);
+                        let result = crate::builtin::BuiltinFunctions::call(method_name, &args).unwrap_or(Value::Null);
                         self.stack.push_fast(result);
                     }
                 }
@@ -6789,7 +7594,8 @@ impl VirtualMachine {
                         let guard = cell.borrow();
                         if let Some((tx, rx)) = guard.as_ref() {
                             // Collect current variable snapshot from top scope
-                            let vars: Vec<(String, String)> = self.scopes
+                            let vars: Vec<(String, String)> = self
+                                .scopes
                                 .last()
                                 .iter()
                                 .flat_map(|s| s.iter())
@@ -6799,8 +7605,8 @@ impl VirtualMachine {
                             let _ = tx.send((*line_num, self.call_stack.len(), vars));
                             // Block until debugger sends step/continue (true) or stop (false)
                             match rx.recv() {
-                                Ok(true) => false,  // continue
-                                _ => true,          // stop
+                                Ok(true) => false, // continue
+                                _ => true,         // stop
                             }
                         } else {
                             false // no debug channel — run normally
@@ -6821,8 +7627,13 @@ impl VirtualMachine {
     #[inline(never)]
     fn record_history(&mut self, name: &str) {
         if let Ok(old) = self.load_var(name) {
-            let hist = self.var_history.entry(name.to_string()).or_insert_with(std::collections::VecDeque::new);
-            if hist.len() >= 10 { hist.pop_front(); }
+            let hist = self
+                .var_history
+                .entry(name.to_string())
+                .or_insert_with(std::collections::VecDeque::new);
+            if hist.len() >= 10 {
+                hist.pop_front();
+            }
             hist.push_back(old);
         }
     }
@@ -6832,11 +7643,15 @@ impl VirtualMachine {
     #[inline(never)]
     fn recompute_live_dependents(&mut self, name: &String, program: &Program) {
         // REACTIVE: recompute any live vars that depend on this name
-        let dependents: Vec<(String, usize, usize)> = if self.reactive_graph.is_empty() { Vec::new() } else { self.reactive_graph
-            .iter()
-            .filter(|(_, (deps, _, _))| deps.contains(name))
-            .map(|(k, (_, s, c))| (k.clone(), *s, *c))
-            .collect() };
+        let dependents: Vec<(String, usize, usize)> = if self.reactive_graph.is_empty() {
+            Vec::new()
+        } else {
+            self.reactive_graph
+                .iter()
+                .filter(|(_, (deps, _, _))| deps.contains(name))
+                .map(|(k, (_, s, c))| (k.clone(), *s, *c))
+                .collect()
+        };
         for (live_name, instr_start, instr_count) in dependents {
             let saved_ip = self.ip;
             self.ip = instr_start;
@@ -6879,7 +7694,9 @@ impl VirtualMachine {
                     Instruction::Div => {
                         if let (Some(b), Some(a)) = (self.stack.pop(), self.stack.pop()) {
                             match (&a, &b) {
-                                (Value::Number(x), Value::Number(y)) if *y != 0.0 => self.stack.push_fast(Value::Number(x / y)),
+                                (Value::Number(x), Value::Number(y)) if *y != 0.0 => {
+                                    self.stack.push_fast(Value::Number(x / y))
+                                }
                                 _ => self.stack.push_fast(Value::Null),
                             }
                         }
@@ -6928,12 +7745,22 @@ impl VirtualMachine {
     /// `call_value_nested` with a wall-clock deadline (`wall_ms`, 0 = none): the call fails with a
     /// `SecurityError` once it has run that long (checked on loop back-edges). The VM's own
     /// budget is restored afterwards.
-    pub(crate) fn call_value_nested_with_deadline(&mut self, func: &Value, args: Vec<Value>, program: &Program, wall_ms: u64) -> Result<Value, VmError> {
+    pub(crate) fn call_value_nested_with_deadline(
+        &mut self,
+        func: &Value,
+        args: Vec<Value>,
+        program: &Program,
+        wall_ms: u64,
+    ) -> Result<Value, VmError> {
         if wall_ms == 0 {
             return self.call_value_nested(func, args, program);
         }
         let saved = (self.execution_budget.take(), self.exec_start.take());
-        self.execution_budget = Some(ExecutionBudget { max_instruction_steps: 0, max_wall_ms: wall_ms, max_heap_bytes: 0 });
+        self.execution_budget = Some(ExecutionBudget {
+            max_instruction_steps: 0,
+            max_wall_ms: wall_ms,
+            max_heap_bytes: 0,
+        });
         self.exec_start = Some(std::time::Instant::now());
         let r = self.call_value_nested(func, args, program);
         self.execution_budget = saved.0;
@@ -6988,7 +7815,11 @@ impl VirtualMachine {
                 while let Some(v) = self.gen_next(&gen_id, program)? {
                     items.push(v);
                     if items.len() > crate::iter_builtins::MAX_ITEMS {
-                        return Err(VmError::runtime_error(format!("{}(): the generator produced more than {} items", what, crate::iter_builtins::MAX_ITEMS)));
+                        return Err(VmError::runtime_error(format!(
+                            "{}(): the generator produced more than {} items",
+                            what,
+                            crate::iter_builtins::MAX_ITEMS
+                        )));
                     }
                 }
                 *a = Value::from(items);
@@ -7081,7 +7912,12 @@ impl VirtualMachine {
 
     /// Call a Killer function value from Rust and return its result, running the *full*
     /// interpreter (loops, slots, classes, nested calls) rather than a reduced subset.
-    pub(crate) fn call_value_nested(&mut self, func: &Value, args: Vec<Value>, program: &Program) -> Result<Value, VmError> {
+    pub(crate) fn call_value_nested(
+        &mut self,
+        func: &Value,
+        args: Vec<Value>,
+        program: &Program,
+    ) -> Result<Value, VmError> {
         self.enter_native()?;
         let r = self.call_value_nested_inner(func, args, program);
         self.native_depth -= 1;
@@ -7100,15 +7936,23 @@ impl VirtualMachine {
             };
         }
         let (params, start, captured) = match func {
-            Value::Function { params, bytecode_start, captured } => (params, *bytecode_start, captured),
+            Value::Function {
+                params,
+                bytecode_start,
+                captured,
+            } => (params, *bytecode_start, captured),
             Value::Str(name) => return BuiltinFunctions::call(name, &args),
             other => {
                 return Err(VmError::runtime_error(format!("{} is not callable", other.type_name())));
             }
         };
         let saved_ip = self.ip;
-        let (base_stack, base_calls, base_scopes, base_locals) =
-            (self.stack.len(), self.call_stack.len(), self.scopes.len(), self.locals_stack.len());
+        let (base_stack, base_calls, base_scopes, base_locals) = (
+            self.stack.len(),
+            self.call_stack.len(),
+            self.scopes.len(),
+            self.locals_stack.len(),
+        );
 
         self.call_stack.push(NESTED_RETURN);
         self.push_call_scope();
@@ -7149,7 +7993,10 @@ impl VirtualMachine {
         let array_arg = |what: &str| -> Result<crate::value::SharedArray, VmError> {
             match args.first() {
                 Some(Value::Array(a)) => Ok(a.clone()),
-                _ => Err(VmError::runtime_error(format!("{}() first argument must be an array", what))),
+                _ => Err(VmError::runtime_error(format!(
+                    "{}() first argument must be an array",
+                    what
+                ))),
             }
         };
         let is_fn = |v: &Value| matches!(v, Value::Function { .. } | Value::Object(_));
@@ -7225,10 +8072,24 @@ impl VirtualMachine {
 
     /// Fused `slot <cmp> const` on a slot that is not a plain number: uncertain values compare
     /// three-valued (pushes a Trit); anything else is a type error.
-    fn slot_const_cmp_fallback(&mut self, idx: usize, n: f64, op: crate::uncertain::CmpOp, what: &str) -> Result<(), VmError> {
-        let val = self.locals_stack.last().and_then(|f| f.get(idx)).cloned().unwrap_or(Value::Unbound);
+    fn slot_const_cmp_fallback(
+        &mut self,
+        idx: usize,
+        n: f64,
+        op: crate::uncertain::CmpOp,
+        what: &str,
+    ) -> Result<(), VmError> {
+        let val = self
+            .locals_stack
+            .last()
+            .and_then(|f| f.get(idx))
+            .cloned()
+            .unwrap_or(Value::Unbound);
         if matches!(val, Value::Unbound) {
-            return Err(VmError::runtime_error("a local variable was used before it was assigned (assign it on every path before reading it)".to_string()));
+            return Err(VmError::runtime_error(
+                "a local variable was used before it was assigned (assign it on every path before reading it)"
+                    .to_string(),
+            ));
         }
         if let Value::BigInt(_) = val {
             use std::cmp::Ordering::*;
@@ -7260,16 +8121,34 @@ impl VirtualMachine {
                     self.stack.push(Value::Bool(true));
                     Ok(())
                 }
-                _ => Err(VmError::runtime_error(format!("cannot compare {} with a number ({})", val.type_name(), what))),
+                _ => Err(VmError::runtime_error(format!(
+                    "cannot compare {} with a number ({})",
+                    val.type_name(),
+                    what
+                ))),
             },
         }
     }
 
     /// Fused `slot = slot +/- const` on a slot that is not a plain number (uncertain values).
-    fn slot_const_arith_fallback(&mut self, idx: usize, n: f64, op: crate::uncertain::BinOp, what: &str) -> Result<(), VmError> {
-        let val = self.locals_stack.last().and_then(|f| f.get(idx)).cloned().unwrap_or(Value::Unbound);
+    fn slot_const_arith_fallback(
+        &mut self,
+        idx: usize,
+        n: f64,
+        op: crate::uncertain::BinOp,
+        what: &str,
+    ) -> Result<(), VmError> {
+        let val = self
+            .locals_stack
+            .last()
+            .and_then(|f| f.get(idx))
+            .cloned()
+            .unwrap_or(Value::Unbound);
         if matches!(val, Value::Unbound) {
-            return Err(VmError::runtime_error("a local variable was used before it was assigned (assign it on every path before reading it)".to_string()));
+            return Err(VmError::runtime_error(
+                "a local variable was used before it was assigned (assign it on every path before reading it)"
+                    .to_string(),
+            ));
         }
         if let Value::BigInt(_) = val {
             let bop = match op {
@@ -7300,7 +8179,7 @@ impl VirtualMachine {
         match self.stack.pop() {
             Some(Value::Number(n)) => Ok(n),
             Some(Value::Integer(n)) => Ok(n as f64),
-            Some(Value::QualityWrapped(q)) => Ok(q.quality()),  // Phase 11: Auto-unwrap quality as number
+            Some(Value::QualityWrapped(q)) => Ok(q.quality()), // Phase 11: Auto-unwrap quality as number
             Some(other) => Err(VmError::runtime_error(format!(
                 "Expected number on stack, found {other}"
             ))),
@@ -7320,7 +8199,13 @@ impl VirtualMachine {
     fn as_trit(&self, value: &Value) -> i8 {
         match value {
             Value::Trit(t) => (*t).clamp(-1, 1),
-            other => if self.is_truthy(other) { 1 } else { -1 },
+            other => {
+                if self.is_truthy(other) {
+                    1
+                } else {
+                    -1
+                }
+            }
         }
     }
 
@@ -7330,9 +8215,7 @@ impl VirtualMachine {
 
     fn ensure_jump_target(&self, program: &Program, target: usize) -> Result<(), VmError> {
         if target >= program.instructions.len() {
-            return Err(VmError::runtime_error(format!(
-                "Jump target {target} out of bounds"
-            )));
+            return Err(VmError::runtime_error(format!("Jump target {target} out of bounds")));
         }
         Ok(())
     }
@@ -7356,9 +8239,9 @@ impl VirtualMachine {
     fn execute_hot_arithmetic_loop(&mut self, iterations: u64) -> i64 {
         // Direct arithmetic execution without interpreter dispatch overhead
         // Optimized for arithmetic patterns: sum += i; sum -= i/2
-        
+
         let mut sum: i64 = 0;
-        
+
         // Simple unrolled loop for better CPU cache utilization
         let chunk_size = 4;
         let full_chunks = iterations / chunk_size;
@@ -7371,13 +8254,13 @@ impl VirtualMachine {
                 sum = sum.wrapping_sub((i >> 1) as i64); // Divide by 2 using bit shift
             }
         }
-        
+
         // Process remaining iterations
         for i in (full_chunks * chunk_size)..iterations {
             sum = sum.wrapping_add(i as i64);
             sum = sum.wrapping_sub((i >> 1) as i64);
         }
-        
+
         sum
     }
 
@@ -7565,9 +8448,7 @@ impl VirtualMachine {
 
     fn pop_scope(&mut self) -> Result<(), VmError> {
         if self.scopes.len() <= 1 {
-            return Err(VmError::runtime_error(
-                "Cannot exit root scope".to_string(),
-            ));
+            return Err(VmError::runtime_error("Cannot exit root scope".to_string()));
         }
         if let Some(mut scope) = self.scopes.pop() {
             // recycle the table (keeps its capacity) for the next call
@@ -7594,7 +8475,7 @@ impl VirtualMachine {
                 self.variable_cache.cache.set(cache_idx, num);
             }
         }
-        
+
         // Search existing scopes from top to bottom — update in place if found.
         // This allows inner scopes (functions) to mutate outer variables.
         if let Some(slot) = self.lookup_mut(name) {
@@ -7606,9 +8487,10 @@ impl VirtualMachine {
             return Ok(());
         }
         // Not found in any scope — create in the topmost scope (current local).
-        let scope = self.scopes.last_mut().ok_or_else(|| {
-            VmError::runtime_error("No active scope available".to_string())
-        })?;
+        let scope = self
+            .scopes
+            .last_mut()
+            .ok_or_else(|| VmError::runtime_error("No active scope available".to_string()))?;
         scope.insert(name.to_string(), value);
         Ok(())
     }
@@ -7627,9 +8509,10 @@ impl VirtualMachine {
             *slot = value;
             return Ok(());
         }
-        let scope = self.scopes.last_mut().ok_or_else(|| {
-            VmError::runtime_error("No active scope available".to_string())
-        })?;
+        let scope = self
+            .scopes
+            .last_mut()
+            .ok_or_else(|| VmError::runtime_error("No active scope available".to_string()))?;
         scope.insert(name, value);
         Ok(())
     }
@@ -7713,7 +8596,7 @@ impl VirtualMachine {
                 return Ok(Value::Number(cached_val));
             }
         }
-        
+
         // Handle special global objects (singletons — avoid allocating per access)
         match name {
             "Math" => return Ok(MATH_SINGLETON.clone()),
@@ -7729,22 +8612,33 @@ impl VirtualMachine {
             });
         }
         // Suggest similar names from the current scope to help debugging.
-        let similar: Vec<&str> = self.scopes.iter().rev()
+        let similar: Vec<&str> = self
+            .scopes
+            .iter()
+            .rev()
             .flat_map(|s| s.keys().map(|k| k.as_str()))
             .filter(|k| {
                 let n = name.len();
                 let klen = k.len();
-                if n == 0 || klen == 0 { return false; }
+                if n == 0 || klen == 0 {
+                    return false;
+                }
                 // Simple: share a prefix of length ≥ 2 or differ by ≤ 1 char
-                (n >= 2 && klen >= 2 && k.starts_with(&name[..2])) ||
-                (n.max(klen) - n.min(klen) <= 1 && k.chars().zip(name.chars()).filter(|(a,b)| a != b).count() <= 1)
+                (n >= 2 && klen >= 2 && k.starts_with(&name[..2]))
+                    || (n.max(klen) - n.min(klen) <= 1
+                        && k.chars().zip(name.chars()).filter(|(a, b)| a != b).count() <= 1)
             })
             .take(3)
             .collect();
         if similar.is_empty() {
-            Err(VmError::runtime_error(format!("Undefined variable `{name}`\n  Hint: variable was never assigned or is out of scope")))
+            Err(VmError::runtime_error(format!(
+                "Undefined variable `{name}`\n  Hint: variable was never assigned or is out of scope"
+            )))
         } else {
-            Err(VmError::runtime_error(format!("Undefined variable `{name}`\n  Did you mean: {}?", similar.join(", "))))
+            Err(VmError::runtime_error(format!(
+                "Undefined variable `{name}`\n  Did you mean: {}?",
+                similar.join(", ")
+            )))
         }
     }
 
@@ -7774,7 +8668,9 @@ impl VirtualMachine {
         let reflected = format!("__r{}__", op);
         let find = |vm: &Self, v: &Value, name: &str| -> Option<usize> {
             match v {
-                Value::Object(o) => vm.find_method_in_class(&o.class_name().clone(), name, program).map(|(start, _)| start),
+                Value::Object(o) => vm
+                    .find_method_in_class(&o.class_name().clone(), name, program)
+                    .map(|(start, _)| start),
                 _ => None,
             }
         };
@@ -7822,8 +8718,13 @@ impl VirtualMachine {
                 }
                 // an object operand and no method to run: say which one is missing
                 // (only for `%` and unary minus: `+` etc. keep their own fallbacks, e.g. string concatenation)
-                let is_neg = op == "sub" && matches!(lhs, Value::Number(n) if n == 0.0) && matches!(rhs, Value::Object(_));
-                let culprit = if op == "mod" || is_neg { [&lhs, &rhs].into_iter().find(|v| matches!(v, Value::Object(_))) } else { None };
+                let is_neg =
+                    op == "sub" && matches!(lhs, Value::Number(n) if n == 0.0) && matches!(rhs, Value::Object(_));
+                let culprit = if op == "mod" || is_neg {
+                    [&lhs, &rhs].into_iter().find(|v| matches!(v, Value::Object(_)))
+                } else {
+                    None
+                };
                 if let Some(obj) = culprit {
                     let hint = if is_neg {
                         "__neg__ (unary minus)".to_string()
@@ -7845,7 +8746,13 @@ impl VirtualMachine {
 
     /// `obj[i] = v` on an object: calls `__setitem__` when the class has it (true: handled) for a non-string
     /// key; string keys set fields. Without `__setitem__` other keys are a clear error.
-    fn object_setitem(&mut self, object: &Value, index: &Value, value: &Value, program: &Program) -> Result<bool, VmError> {
+    fn object_setitem(
+        &mut self,
+        object: &Value,
+        index: &Value,
+        value: &Value,
+        program: &Program,
+    ) -> Result<bool, VmError> {
         if let Value::Object(_) = object {
             // `obj.name = v` and `obj["name"] = v` share the instruction: a string key sets a field, unless the
             // class defines `set name(v) { ... }`, which runs instead
@@ -7877,7 +8784,10 @@ impl VirtualMachine {
         let any = if len == program.method_bytecode.len() {
             any
         } else {
-            let any = program.method_bytecode.keys().any(|(_, m)| m.starts_with("__get_") || m.starts_with("__set_"));
+            let any = program
+                .method_bytecode
+                .keys()
+                .any(|(_, m)| m.starts_with("__get_") || m.starts_with("__set_"));
             self.accessor_cache.set((program.method_bytecode.len(), any));
             any
         };
@@ -7890,7 +8800,9 @@ impl VirtualMachine {
     /// Start of the method `name` on the class of object `v` (None for non-objects / no such method).
     fn dunder(&self, v: &Value, name: &str, program: &Program) -> Option<usize> {
         match v {
-            Value::Object(o) => self.find_method_in_class(&o.class_name().clone(), name, program).map(|(s, _)| s),
+            Value::Object(o) => self
+                .find_method_in_class(&o.class_name().clone(), name, program)
+                .map(|(s, _)| s),
             _ => None,
         }
     }
@@ -7932,11 +8844,15 @@ impl VirtualMachine {
             ("bool" | "Boolean", [o @ Value::Object(_)]) => Ok(Some(Value::Bool(self.truthy_obj(o, program)?))),
             ("pow", [a, b]) if matches!(a, Value::Object(_)) || matches!(b, Value::Object(_)) => {
                 if let Some(s) = self.dunder(a, "__pow__", program) {
-                    return self.call_method_nested(a.clone(), s, vec![b.clone()], program).map(Some);
+                    return self
+                        .call_method_nested(a.clone(), s, vec![b.clone()], program)
+                        .map(Some);
                 }
                 if !matches!(a, Value::Object(_)) {
                     if let Some(s) = self.dunder(b, "__rpow__", program) {
-                        return self.call_method_nested(b.clone(), s, vec![a.clone()], program).map(Some);
+                        return self
+                            .call_method_nested(b.clone(), s, vec![a.clone()], program)
+                            .map(Some);
                     }
                 }
                 let culprit = if matches!(a, Value::Object(_)) { a } else { b };
@@ -7970,7 +8886,9 @@ impl VirtualMachine {
                     let mut out = Vec::new();
                     loop {
                         if out.len() >= 10_000_000 {
-                            return Err(VmError::runtime_error("iterator produced more than 10000000 items (an endless __next__?)".to_string()));
+                            return Err(VmError::runtime_error(
+                                "iterator produced more than 10000000 items (an endless __next__?)".to_string(),
+                            ));
                         }
                         match self.call_method_nested(cur.clone(), next, Vec::new(), program) {
                             Ok(v) => out.push(v),
@@ -7980,11 +8898,19 @@ impl VirtualMachine {
                     }
                     return Ok(Some(Value::from(out)));
                 }
-                if let (Some(len), Some(get)) = (self.dunder(&cur, "__len__", program), self.dunder(&cur, "__getitem__", program)) {
+                if let (Some(len), Some(get)) = (
+                    self.dunder(&cur, "__len__", program),
+                    self.dunder(&cur, "__getitem__", program),
+                ) {
                     // sequence protocol
                     let n = match self.call_method_nested(cur.clone(), len, Vec::new(), program)? {
                         Value::Number(n) if n >= 0.0 => n as usize,
-                        other => return Err(VmError::runtime_error(format!("__len__ must return a non-negative number, got {}", other))),
+                        other => {
+                            return Err(VmError::runtime_error(format!(
+                                "__len__ must return a non-negative number, got {}",
+                                other
+                            )))
+                        }
                     };
                     let mut out = Vec::with_capacity(n.min(1 << 20));
                     for i in 0..n {
@@ -8042,8 +8968,12 @@ impl VirtualMachine {
         program: &Program,
     ) -> Result<Value, VmError> {
         let saved_ip = self.ip;
-        let (base_stack, base_calls, base_scopes, base_locals) =
-            (self.stack.len(), self.call_stack.len(), self.scopes.len(), self.locals_stack.len());
+        let (base_stack, base_calls, base_scopes, base_locals) = (
+            self.stack.len(),
+            self.call_stack.len(),
+            self.scopes.len(),
+            self.locals_stack.len(),
+        );
 
         self.call_stack.push(NESTED_RETURN);
         self.push_call_scope();
@@ -8098,20 +9028,20 @@ impl VirtualMachine {
 
     /// Helper to find a method in a class (walks inheritance chain)
     fn find_method_in_class(
-        &self, 
-        class_name: &str, 
+        &self,
+        class_name: &str,
         method_name: &str,
-        program: &Program
+        program: &Program,
     ) -> Option<(usize, Vec<String>)> {
         let mut current_class = class_name.to_string();
         let mut visited = std::collections::HashSet::new();
-        
+
         loop {
             if visited.contains(&current_class) {
-                return None;  // Circular inheritance
+                return None; // Circular inheritance
             }
             visited.insert(current_class.clone());
-            
+
             // Check if method exists in current class
             let method_key = (current_class.clone(), method_name.to_string());
             if let Some(bytecode_start) = program.method_bytecode.get(&method_key).copied() {
@@ -8123,7 +9053,7 @@ impl VirtualMachine {
                 }
                 return Some((bytecode_start, Vec::new()));
             }
-            
+
             // Check parent class
             if let Some((parent, _)) = program.classes.get(&current_class) {
                 if let Some(parent_name) = parent {
@@ -8131,7 +9061,7 @@ impl VirtualMachine {
                     continue;
                 }
             }
-            
+
             // No parent, method not found
             return None;
         }
@@ -8140,33 +9070,42 @@ impl VirtualMachine {
     /// Execute a function with the given arguments in isolated context and return result.
     /// Used by map/filter/reduce for callbacks. This is a limited executor that handles
     /// function bytecode directly without involving the main run loop.
-    fn call_function_sync(&mut self, func: &Value, args: Vec<Value>, program: &Program) ->Result<Value, VmError> {
+    fn call_function_sync(&mut self, func: &Value, args: Vec<Value>, program: &Program) -> Result<Value, VmError> {
         self.enter_native()?;
         let r = self.call_function_sync_inner(func, args, program);
         self.native_depth -= 1;
         r
     }
 
-    fn call_function_sync_inner(&mut self, func: &Value, args: Vec<Value>, program: &Program) ->Result<Value, VmError> {
+    fn call_function_sync_inner(
+        &mut self,
+        func: &Value,
+        args: Vec<Value>,
+        program: &Program,
+    ) -> Result<Value, VmError> {
         if program.param_slots && matches!(func, Value::Function { .. }) {
             // this mini-interpreter has no locals frame of its own: slot programs use the real call path
             return self.call_value_nested_inner(func, args, program);
         }
         match func {
-            Value::Function { params, bytecode_start, captured } => {
+            Value::Function {
+                params,
+                bytecode_start,
+                captured,
+            } => {
                 // Save current state
                 let saved_ip = self.ip;
                 let saved_stack_len = self.stack.len();
-               let _saved_scopes_len = self.scopes.len();
-                
+                let _saved_scopes_len = self.scopes.len();
+
                 // Set up function call - new scope
                 self.push_call_scope();
-                
+
                 // Restore captured variables
                 for (name, val) in captured.snapshot() {
                     self.store_local(&name, val.clone());
                 }
-                
+
                 // Bind parameters - try both param names and argN for compatibility
                 for (i, param) in params.iter().enumerate() {
                     let arg_val = args.get(i).cloned().unwrap_or(Value::Null);
@@ -8175,20 +9114,20 @@ impl VirtualMachine {
                     // Also store as argN for backwards compatibility
                     self.store_local(&format!("arg{i}"), arg_val);
                 }
-                
+
                 // Execute function bytecode using main run logic
                 self.ip = *bytecode_start;
                 let mut result = Value::Null;
-                
+
                 // Execute instructions until we hit Ret or end
                 loop {
                     if self.ip >= program.instructions.len() {
                         break; // Reached end of program
                     }
-                    
+
                     let instruction = &program.instructions[self.ip].clone();
                     self.ip += 1;
-                    
+
                     // We need to execute full instruction set - delegate to match in run()
                     // For now, handle the critical instructions directly
                     match instruction {
@@ -8285,12 +9224,14 @@ impl VirtualMachine {
                         Instruction::And => {
                             let rhs = self.pop_value()?;
                             let lhs = self.pop_value()?;
-                            self.stack.push(Value::Bool(self.is_truthy(&lhs) && self.is_truthy(&rhs)));
+                            self.stack
+                                .push(Value::Bool(self.is_truthy(&lhs) && self.is_truthy(&rhs)));
                         }
                         Instruction::Or => {
                             let rhs = self.pop_value()?;
                             let lhs = self.pop_value()?;
-                            self.stack.push(Value::Bool(self.is_truthy(&lhs) || self.is_truthy(&rhs)));
+                            self.stack
+                                .push(Value::Bool(self.is_truthy(&lhs) || self.is_truthy(&rhs)));
                         }
                         Instruction::AndShort(target) => {
                             let lhs = self.stack.last().cloned().unwrap_or(Value::Null);
@@ -8326,12 +9267,8 @@ impl VirtualMachine {
                             let index = self.pop_value()?;
                             let obj = self.pop_value()?;
                             let val = match (&obj, &index) {
-                                (Value::Array(arr), Value::Number(n)) => {
-                                    arr.get(*n as usize).unwrap_or(Value::Null)
-                                }
-                                (Value::Dict(dict), Value::Str(key)) => {
-                                    dict.get(key).unwrap_or(Value::Null)
-                                }
+                                (Value::Array(arr), Value::Number(n)) => arr.get(*n as usize).unwrap_or(Value::Null),
+                                (Value::Dict(dict), Value::Str(key)) => dict.get(key).unwrap_or(Value::Null),
                                 _ => Value::Null,
                             };
                             self.stack.push(val);
@@ -8388,13 +9325,16 @@ impl VirtualMachine {
                             }
                         }
                         Instruction::EnterScope => self.push_scope(),
-                        Instruction::ExitScope => { let _ = self.pop_scope(); },
+                        Instruction::ExitScope => {
+                            let _ = self.pop_scope();
+                        }
                         // Handle recursive / forward function calls
                         Instruction::Call { target, arg_count } => {
                             let exp_arity = program.function_arities.get(target).copied().unwrap_or(*arg_count);
-                            let mut call_args: Vec<Value> = (0..exp_arity)
-                                .map(|_| self.pop_value())
-                                .collect::<Result<Vec<_>, _>>()?;
+                            let mut call_args: Vec<Value> =
+                                (0..exp_arity)
+                                    .map(|_| self.pop_value())
+                                    .collect::<Result<Vec<_>, _>>()?;
                             call_args.reverse();
                             // Synthesise a Value::Function and recurse into call_function_sync
                             let params: Vec<String> = (0..exp_arity).map(|i| format!("arg{i}")).collect();
@@ -8403,16 +9343,18 @@ impl VirtualMachine {
                                 bytecode_start: *target,
                                 captured: Default::default(),
                             };
-                            let r = self.call_function_sync(&callee, call_args, program)
+                            let r = self
+                                .call_function_sync(&callee, call_args, program)
                                 .unwrap_or(Value::Null);
                             self.stack.push(r);
                         }
                         // Mini-interpreter: treat tail-call like a normal call (stack may grow until Ret).
                         Instruction::TailCall { target, arg_count } => {
                             let exp_arity = program.function_arities.get(target).copied().unwrap_or(*arg_count);
-                            let mut call_args: Vec<Value> = (0..exp_arity)
-                                .map(|_| self.pop_value())
-                                .collect::<Result<Vec<_>, _>>()?;
+                            let mut call_args: Vec<Value> =
+                                (0..exp_arity)
+                                    .map(|_| self.pop_value())
+                                    .collect::<Result<Vec<_>, _>>()?;
                             call_args.reverse();
                             let params: Vec<String> = (0..exp_arity).map(|i| format!("arg{i}")).collect();
                             let callee = Value::Function {
@@ -8420,7 +9362,8 @@ impl VirtualMachine {
                                 bytecode_start: *target,
                                 captured: Default::default(),
                             };
-                            let r = self.call_function_sync(&callee, call_args, program)
+                            let r = self
+                                .call_function_sync(&callee, call_args, program)
                                 .unwrap_or(Value::Null);
                             self.stack.push(r);
                         }
@@ -8430,8 +9373,7 @@ impl VirtualMachine {
                             for _ in 0..*arg_count {
                                 args_to_call.insert(0, self.pop_value()?);
                             }
-                            let _res = BuiltinFunctions::call(name, &args_to_call)
-                                .unwrap_or(Value::Null);
+                            let _res = BuiltinFunctions::call(name, &args_to_call).unwrap_or(Value::Null);
                             self.stack.push(_res);
                         }
                         Instruction::CallBuiltinId(id, arg_count) => {
@@ -8440,8 +9382,7 @@ impl VirtualMachine {
                                 args_to_call.push(self.pop_value()?);
                             }
                             args_to_call.reverse();
-                            let res = BuiltinFunctions::call_by_id(*id, &args_to_call)
-                                .unwrap_or(Value::Null);
+                            let res = BuiltinFunctions::call_by_id(*id, &args_to_call).unwrap_or(Value::Null);
                             self.stack.push(res);
                         }
                         // Handle method calls and property access (for dicts, objects, etc. in callbacks)
@@ -8523,25 +9464,29 @@ impl VirtualMachine {
                             let val = self.pop_value()?;
                             if let Some(frame) = self.locals_stack.last_mut() {
                                 let slot = *slot as usize;
-                                if frame.len() <= slot { frame.resize(slot + 1, Value::Unbound); }
+                                if frame.len() <= slot {
+                                    frame.resize(slot + 1, Value::Unbound);
+                                }
                                 frame[slot] = val;
                             }
                         }
-                        Instruction::Pop => { self.stack.pop(); }
+                        Instruction::Pop => {
+                            self.stack.pop();
+                        }
                         _ => {
                             // Silently skip unhandled instructions in sync context
                         }
                     }
                 }
-                
+
                 // Restore VM state
                 self.pop_scope().ok();
                 self.stack.truncate(saved_stack_len);
                 self.ip = saved_ip;
-                
+
                 Ok(result)
             }
-            _ => Err(VmError::runtime_error(format!("Cannot call non-function: {}", func)))
+            _ => Err(VmError::runtime_error(format!("Cannot call non-function: {}", func))),
         }
     }
 }

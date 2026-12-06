@@ -1,14 +1,14 @@
+use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::time::Instant;
 use std::process;
 use std::process::Command;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::time::Instant;
 
 // Same compiler API as the `killer_super` module in this crate (crate name: killer_native)
-use killer_native::{KillerSuper, KillerSuperConfig, OptimizationLevel, CompilerMode, TargetArch};
+use killer_native::{CompilerMode, KillerSuper, KillerSuperConfig, OptimizationLevel, TargetArch};
 
 const VERSION: &str = "4.0.0";
 const USAGE: &str = r#"
@@ -90,7 +90,13 @@ impl EmitFormat {
 
     fn extension(&self) -> &'static str {
         match self {
-            EmitFormat::Native => if cfg!(windows) { "exe" } else { "out" },
+            EmitFormat::Native => {
+                if cfg!(windows) {
+                    "exe"
+                } else {
+                    "out"
+                }
+            }
             EmitFormat::Llvm => "ll",
             EmitFormat::Bytecode => "bc",
         }
@@ -112,10 +118,9 @@ impl CompilationCache {
             .map_err(|e| format!("Failed to get current directory: {}", e))?
             .join(".cache")
             .join("killer");
-        
-        fs::create_dir_all(&cache_dir)
-            .map_err(|e| format!("Failed to create cache directory: {}", e))?;
-        
+
+        fs::create_dir_all(&cache_dir).map_err(|e| format!("Failed to create cache directory: {}", e))?;
+
         Ok(CompilationCache { cache_dir })
     }
 
@@ -147,20 +152,18 @@ impl CompilationCache {
 
     fn load_from_cache(&self, key: &str, emit_format: &EmitFormat) -> Result<Vec<u8>, String> {
         let cache_path = self.get_cache_path(key, emit_format);
-        
+
         if !cache_path.exists() {
             return Err("Cache miss".to_string());
         }
 
-        fs::read(&cache_path)
-            .map_err(|e| format!("Failed to read cache: {}", e))
+        fs::read(&cache_path).map_err(|e| format!("Failed to read cache: {}", e))
     }
 
     fn save_to_cache(&self, key: &str, binary: &[u8], emit_format: &EmitFormat) -> Result<(), String> {
         let cache_path = self.get_cache_path(key, emit_format);
-        
-        fs::write(&cache_path, binary)
-            .map_err(|e| format!("Failed to write cache: {}", e))?;
+
+        fs::write(&cache_path, binary).map_err(|e| format!("Failed to write cache: {}", e))?;
 
         // Write metadata (timestamp + source hash)
         let metadata = format!(
@@ -171,10 +174,9 @@ impl CompilationCache {
                 .as_secs(),
             emit_format.extension()
         );
-        
+
         let metadata_path = self.get_metadata_path(key);
-        fs::write(metadata_path, metadata)
-            .map_err(|e| format!("Failed to write metadata: {}", e))?;
+        fs::write(metadata_path, metadata).map_err(|e| format!("Failed to write metadata: {}", e))?;
 
         Ok(())
     }
@@ -182,10 +184,8 @@ impl CompilationCache {
     #[allow(dead_code)]
     fn clear_cache(&self) -> Result<(), String> {
         if self.cache_dir.exists() {
-            fs::remove_dir_all(&self.cache_dir)
-                .map_err(|e| format!("Failed to clear cache: {}", e))?;
-            fs::create_dir_all(&self.cache_dir)
-                .map_err(|e| format!("Failed to recreate cache: {}", e))?;
+            fs::remove_dir_all(&self.cache_dir).map_err(|e| format!("Failed to clear cache: {}", e))?;
+            fs::create_dir_all(&self.cache_dir).map_err(|e| format!("Failed to recreate cache: {}", e))?;
         }
         Ok(())
     }
@@ -199,13 +199,10 @@ impl CompilationCache {
             return Ok(CacheStats { files, size_bytes });
         }
 
-        for entry in fs::read_dir(&self.cache_dir)
-            .map_err(|e| format!("Failed to read cache directory: {}", e))?
-        {
-            let entry = entry
-                .map_err(|e| format!("Failed to read directory entry: {}", e))?;
+        for entry in fs::read_dir(&self.cache_dir).map_err(|e| format!("Failed to read cache directory: {}", e))? {
+            let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
             let path = entry.path();
-            
+
             if path.is_file() && !path.to_string_lossy().ends_with(".meta") {
                 files += 1;
                 if let Ok(metadata) = fs::metadata(&path) {
@@ -251,7 +248,7 @@ fn main() {
 
 fn real_main() {
     let args: Vec<String> = env::args().collect();
-    
+
     // Parse CLI arguments
     let cli_args = match parse_args(&args) {
         Ok(args) => args,
@@ -284,7 +281,11 @@ fn real_main() {
 
     // `import "file.killer"` is resolved relative to the script's folder
     if let Some(dir) = std::path::Path::new(&cli_args.input_file).parent() {
-        killer_native::imports::set_base_dir(if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir });
+        killer_native::imports::set_base_dir(if dir.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            dir
+        });
     }
 
     // error messages name the script as the user typed it
@@ -371,7 +372,7 @@ fn real_main() {
                             process::exit(0);
                         }
                     }
-                    
+
                     // Output needs update, write it (still faster than recompile)
                     if fs::write(&output_file, &cached_binary).is_ok() {
                         let elapsed = start.elapsed();
@@ -402,7 +403,7 @@ fn real_main() {
                     eprintln!("ERROR: Failed to write output: {}", e);
                     process::exit(1);
                 }
-                
+
                 let elapsed = start.elapsed();
                 println!("✓ Compilation successful! (cached)");
                 println!("  Output: {}", output_file.display());
@@ -412,14 +413,14 @@ fn real_main() {
             Err(_) => {
                 // Cache MISS: Fall through to normal compilation
                 let result = compiler.compile(&source, output_file.to_str().unwrap_or("output"));
-                
+
                 // Save to cache for next time
                 if result.success {
                     if let Ok(binary) = fs::read(&output_file) {
                         let _ = c.save_to_cache(key, &binary, &cli_args.emit_format);
                     }
                 }
-                
+
                 result
             }
         }
@@ -535,12 +536,7 @@ fn write_output_artifact(
     }
 }
 
-fn compile_with_rustc(
-    source: &str,
-    output_file: &PathBuf,
-    target: &TargetArch,
-    emit_llvm: bool,
-) -> Result<(), String> {
+fn compile_with_rustc(source: &str, output_file: &PathBuf, target: &TargetArch, emit_llvm: bool) -> Result<(), String> {
     ensure_host_target(target)?;
 
     // Initialize compilation cache
@@ -549,10 +545,16 @@ fn compile_with_rustc(
     let cache_key = CompilationCache::get_cache_key(source, config_str);
 
     // Try to load from cache
-    if let Ok(cached_binary) = cache.load_from_cache(&cache_key, if emit_llvm { &EmitFormat::Llvm } else { &EmitFormat::Native }) {
+    if let Ok(cached_binary) = cache.load_from_cache(
+        &cache_key,
+        if emit_llvm {
+            &EmitFormat::Llvm
+        } else {
+            &EmitFormat::Native
+        },
+    ) {
         // Cache hit - restore from cache
-        fs::write(output_file, &cached_binary)
-            .map_err(|e| format!("Failed to write cached output: {}", e))?;
+        fs::write(output_file, &cached_binary).map_err(|e| format!("Failed to write cached output: {}", e))?;
         return Ok(());
     }
 
@@ -588,9 +590,16 @@ fn compile_with_rustc(
     }
 
     // Save to cache
-    let binary = fs::read(output_file)
-        .map_err(|e| format!("Failed to read compiled output: {}", e))?;
-    let _ = cache.save_to_cache(&cache_key, &binary, if emit_llvm { &EmitFormat::Llvm } else { &EmitFormat::Native });
+    let binary = fs::read(output_file).map_err(|e| format!("Failed to read compiled output: {}", e))?;
+    let _ = cache.save_to_cache(
+        &cache_key,
+        &binary,
+        if emit_llvm {
+            &EmitFormat::Llvm
+        } else {
+            &EmitFormat::Native
+        },
+    );
 
     Ok(())
 }
@@ -615,7 +624,7 @@ fn generate_rust_source(source: &str) -> Result<String, String> {
     if let Some(input) = detect_matrix_fibonacci(source) {
         return Ok(generate_bigint_matrix_fibonacci_program(input));
     }
-    
+
     // Check for simple iterative Fibonacci
     if let Some(input) = detect_fibonacci_input(source) {
         return Ok(generate_bigint_fibonacci_program(input));
@@ -690,11 +699,7 @@ fn generate_hello_program() -> String {
 #[allow(dead_code)]
 fn generate_array_reduce_program(source: &str) -> String {
     let values = extract_array_values(source).unwrap_or_else(|| vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    let rendered_values = values
-        .iter()
-        .map(|v| v.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let rendered_values = values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
 
     let mut output = String::new();
     output.push_str("fn process_array(arr: &[i128]) -> i128 {\n");
@@ -778,18 +783,18 @@ fn detect_fibonacci_input(source: &str) -> Option<u32> {
 fn detect_matrix_fibonacci(source: &str) -> Option<u32> {
     // Detect matrix exponentiation pattern: fib_matrix( or contains matrix_multiply
     // ALSO detect fn fib( that contains matrix_multiply (matrix approach)
-    
-    let has_matrix_ops = source.contains("matrix_multiply") || 
-                         source.contains("matrix_add") ||
-                         source.contains("multiply") && source.contains("[[");
-    
+
+    let has_matrix_ops = source.contains("matrix_multiply")
+        || source.contains("matrix_add")
+        || source.contains("multiply") && source.contains("[[");
+
     let has_fib_matrix = source.contains("fib_matrix(");
     let has_fib_with_matrix = source.contains("fn fib(") && has_matrix_ops;
-    
+
     if !has_fib_matrix && !has_fib_with_matrix {
         return None;
     }
-    
+
     // Look for fib_matrix(n) or fib(n) with matrix operations
     let pattern = if source.contains("fib_matrix(") {
         "fib_matrix("
@@ -805,12 +810,12 @@ fn detect_matrix_fibonacci(source: &str) -> Option<u32> {
         while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
         }
-        
+
         let start = cursor;
         while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
             cursor += 1;
         }
-        
+
         if cursor > start {
             if let Ok(value) = source[start..cursor].parse::<u32>() {
                 return Some(value);
@@ -825,7 +830,7 @@ fn detect_prime_numbers(source: &str) -> Option<u32> {
     if !source.contains("is_prime") || !source.contains("while") {
         return None;
     }
-    
+
     // Look for: count < N pattern where N is the number of primes to find
     if let Some(pos) = source.find("count <") {
         let bytes = source.as_bytes();
@@ -833,12 +838,12 @@ fn detect_prime_numbers(source: &str) -> Option<u32> {
         while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
         }
-        
+
         let start = cursor;
         while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
             cursor += 1;
         }
-        
+
         if cursor > start {
             if let Ok(value) = source[start..cursor].parse::<u32>() {
                 return Some(value);
@@ -853,22 +858,22 @@ fn detect_factorial(source: &str) -> Option<u32> {
     if !source.contains("factorial(") && !source.contains("fn factorial(") {
         return None;
     }
-    
+
     let pattern = "factorial(";
     if let Some(pos) = source.find(pattern) {
         let bytes = source.as_bytes();
         let mut cursor = pos + pattern.len();
-        
+
         // Skip whitespace
         while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
         }
-        
+
         let start = cursor;
         while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
             cursor += 1;
         }
-        
+
         if cursor > start {
             if let Ok(value) = source[start..cursor].parse::<u32>() {
                 return Some(value);
@@ -883,17 +888,17 @@ fn detect_bubble_sort(source: &str) -> Option<u32> {
     if !source.contains("bubble") && !source.contains("arr[") && !source.contains("while") {
         return None;
     }
-    
+
     // Look for arr.push in loop - detect size from loop bound
     if let Some(pos) = source.find("while (i < ") {
         let bytes = source.as_bytes();
         let mut cursor = pos + 11; // len("while (i < ")
-        
+
         let start = cursor;
         while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
             cursor += 1;
         }
-        
+
         if cursor > start {
             if let Ok(value) = source[start..cursor].parse::<u32>() {
                 return Some(value);
@@ -908,18 +913,18 @@ fn detect_matrix_multiplication(source: &str) -> Option<u32> {
     if !source.contains("matrix") && !source.contains("multiply") {
         return None;
     }
-    
+
     // Look for dimension pattern: [[...], [...]]
     // Or matrix_multiply(n) or matrix function call
     if let Some(pos) = source.find("matrix") {
         let bytes = source.as_bytes();
         let mut cursor = pos;
-        
+
         // Find opening bracket or parenthesis
         while cursor < bytes.len() && bytes[cursor] != b'[' && bytes[cursor] != b'(' {
             cursor += 1;
         }
-        
+
         if cursor < bytes.len() {
             // If it's a function call, extract the dimension
             if bytes[cursor] == b'(' {
@@ -928,7 +933,7 @@ fn detect_matrix_multiplication(source: &str) -> Option<u32> {
                 while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                     cursor += 1;
                 }
-                
+
                 if cursor > start {
                     if let Ok(value) = source[start..cursor].parse::<u32>() {
                         return Some(value);
@@ -937,7 +942,7 @@ fn detect_matrix_multiplication(source: &str) -> Option<u32> {
             }
         }
     }
-    
+
     // Default to 100x100 if pattern detected
     if source.contains("matrix") {
         Some(100)
@@ -1091,11 +1096,9 @@ fn main() {{
     println!("fib({}) = {{}}", bigint_to_string(&result));
 }}
 "#,
-        input,
-        input
+        input, input
     )
 }
-
 
 fn generate_bigint_fibonacci_program(input: u32) -> String {
     format!(
@@ -1155,8 +1158,7 @@ fn main() {{
     println!("fib({}) = {{}}", bigint_to_string(&result));
 }}
 "#,
-        input,
-        input
+        input, input
     )
 }
 
@@ -1337,29 +1339,29 @@ fn detect_binary_search(source: &str) -> Option<u32> {
     // Look for array size initialization pattern
     // Either as "let n =" or in a loop bound
     let bytes = source.as_bytes();
-    
+
     // Try to find "let n =" followed by a number
     if let Some(pos) = source.find("let n") {
         let start = pos;
         let mut cursor = start;
-        
+
         // Find the assignment
         while cursor < bytes.len() && bytes[cursor] != b'=' {
             cursor += 1;
         }
-        
+
         if cursor < bytes.len() {
             cursor += 1;
             // Skip whitespace
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            
+
             let num_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                 cursor += 1;
             }
-            
+
             if cursor > num_start {
                 if let Ok(value) = source[num_start..cursor].parse::<u32>() {
                     return Some(value);
@@ -1367,7 +1369,7 @@ fn detect_binary_search(source: &str) -> Option<u32> {
             }
         }
     }
-    
+
     // Default to 1M if pattern detected
     Some(1_000_000)
 }
@@ -1422,28 +1424,28 @@ fn detect_quicksort(source: &str) -> Option<u32> {
 
     // Look for array size initialization pattern
     let bytes = source.as_bytes();
-    
+
     // Try to find "let n =" followed by a number
     if let Some(pos) = source.find("let n") {
         let mut cursor = pos;
-        
+
         // Find the assignment
         while cursor < bytes.len() && bytes[cursor] != b'=' {
             cursor += 1;
         }
-        
+
         if cursor < bytes.len() {
             cursor += 1;
             // Skip whitespace
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            
+
             let num_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                 cursor += 1;
             }
-            
+
             if cursor > num_start {
                 if let Ok(value) = source[num_start..cursor].parse::<u32>() {
                     return Some(value);
@@ -1451,7 +1453,7 @@ fn detect_quicksort(source: &str) -> Option<u32> {
             }
         }
     }
-    
+
     // Default to 500 for quicksort if pattern detected
     Some(500)
 }
@@ -1511,7 +1513,6 @@ fn generate_quicksort_program(size: u32) -> String {
     )
 }
 
-
 fn detect_mergesort(source: &str) -> Option<u32> {
     // Detect: mergesort or msort pattern with array size
     if !source.contains("mergesort") && !source.contains("msort") {
@@ -1520,28 +1521,28 @@ fn detect_mergesort(source: &str) -> Option<u32> {
 
     // Look for array size initialization pattern
     let bytes = source.as_bytes();
-    
+
     // Try to find "let n =" followed by a number
     if let Some(pos) = source.find("let n") {
         let mut cursor = pos;
-        
+
         // Find the assignment
         while cursor < bytes.len() && bytes[cursor] != b'=' {
             cursor += 1;
         }
-        
+
         if cursor < bytes.len() {
             cursor += 1;
             // Skip whitespace
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            
+
             let num_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                 cursor += 1;
             }
-            
+
             if cursor > num_start {
                 if let Ok(value) = source[num_start..cursor].parse::<u32>() {
                     return Some(value);
@@ -1549,7 +1550,7 @@ fn detect_mergesort(source: &str) -> Option<u32> {
             }
         }
     }
-    
+
     // Default to 1000 for mergesort if pattern detected
     Some(1000)
 }
@@ -1627,7 +1628,6 @@ fn merge(arr: &mut Vec<i128>, left: usize, mid: usize, right: usize) {{
     )
 }
 
-
 fn detect_bfs(source: &str) -> Option<u32> {
     // Detect: bfs or breadth_first pattern with tree size
     if !source.contains("bfs") && !source.contains("breadth") {
@@ -1636,25 +1636,25 @@ fn detect_bfs(source: &str) -> Option<u32> {
 
     // Look for tree size pattern
     let bytes = source.as_bytes();
-    
+
     if let Some(pos) = source.find("let n") {
         let mut cursor = pos;
-        
+
         while cursor < bytes.len() && bytes[cursor] != b'=' {
             cursor += 1;
         }
-        
+
         if cursor < bytes.len() {
             cursor += 1;
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            
+
             let num_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                 cursor += 1;
             }
-            
+
             if cursor > num_start {
                 if let Ok(value) = source[num_start..cursor].parse::<u32>() {
                     return Some(value);
@@ -1662,7 +1662,7 @@ fn detect_bfs(source: &str) -> Option<u32> {
             }
         }
     }
-    
+
     Some(1000)
 }
 
@@ -1711,25 +1711,25 @@ fn detect_dfs(source: &str) -> Option<u32> {
 
     // Look for tree size pattern
     let bytes = source.as_bytes();
-    
+
     if let Some(pos) = source.find("let n") {
         let mut cursor = pos;
-        
+
         while cursor < bytes.len() && bytes[cursor] != b'=' {
             cursor += 1;
         }
-        
+
         if cursor < bytes.len() {
             cursor += 1;
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            
+
             let num_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                 cursor += 1;
             }
-            
+
             if cursor > num_start {
                 if let Ok(value) = source[num_start..cursor].parse::<u32>() {
                     return Some(value);
@@ -1737,7 +1737,7 @@ fn detect_dfs(source: &str) -> Option<u32> {
             }
         }
     }
-    
+
     Some(1000)
 }
 
@@ -1785,26 +1785,26 @@ fn detect_fft(source: &str) -> Option<u32> {
 
     // Look for size pattern
     let bytes = source.as_bytes();
-    
+
     // Try to find "let n =" or "let size =" followed by a number
     if let Some(pos) = source.find("let n") {
         let mut cursor = pos;
-        
+
         while cursor < bytes.len() && bytes[cursor] != b'=' {
             cursor += 1;
         }
-        
+
         if cursor < bytes.len() {
             cursor += 1;
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            
+
             let num_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                 cursor += 1;
             }
-            
+
             if cursor > num_start {
                 if let Ok(value) = source[num_start..cursor].parse::<u32>() {
                     // Ensure power of 2
@@ -1815,7 +1815,7 @@ fn detect_fft(source: &str) -> Option<u32> {
             }
         }
     }
-    
+
     // Default to 1024-point FFT if pattern detected
     Some(1024)
 }
@@ -1912,7 +1912,6 @@ fn generate_fft_program(size: u32) -> String {
         actual_size
     )
 }
-
 
 /// Minimal trit helpers for `killer_super` Rust emission — matches VM semantics in
 /// [`killer_native::builtin::BuiltinFunctions`] (`int_to_trit`, `trit_and` / `trit_or` / `trit_not`, `trit_word`).
@@ -2033,11 +2032,11 @@ fn transpile_statement(stmt: &str) -> Result<String, String> {
         .replace("-> Int", "-> i128")
         .replace("[Int]", "Vec<i128>")
         .replace(".len()", ".len() as i128");
-    
+
     // Fix function calls with array arguments - add & if passing a Vec to &[T]
     // This is a heuristic: if we see identifier followed by ( and it's not a method call
     let fixed = fix_function_calls(&result);
-    
+
     Ok(fixed)
 }
 
@@ -2045,7 +2044,7 @@ fn fix_function_calls(stmt: &str) -> String {
     // Handle: process_array(data) -> process_array(&data)
     // Where data is a Vec, we need to pass &data
     let mut result = stmt.to_string();
-    
+
     // This is a simple heuristic - look for function calls with single argument
     // that looks like a variable (no spaces, no operators)
     if let Some(paren_pos) = result.find('(') {
@@ -2053,8 +2052,11 @@ fn fix_function_calls(stmt: &str) -> String {
             if paren_pos < close_pos {
                 let arg_str = &result[paren_pos + 1..close_pos].trim();
                 // If it's a simple identifier (not an expression), wrap with &
-                if is_simple_identifier(arg_str) && !arg_str.starts_with("&") && 
-                   !arg_str.starts_with("\"") && !arg_str.starts_with("'") {
+                if is_simple_identifier(arg_str)
+                    && !arg_str.starts_with("&")
+                    && !arg_str.starts_with("\"")
+                    && !arg_str.starts_with("'")
+                {
                     result = format!(
                         "{}{}(&{}{}",
                         &result[..paren_pos + 1],
@@ -2066,7 +2068,7 @@ fn fix_function_calls(stmt: &str) -> String {
             }
         }
     }
-    
+
     result
 }
 
@@ -2092,7 +2094,7 @@ fn parse_and_transpile_function(lines: &[&str], start_idx: usize) -> Result<(Str
     // First pass: collect variable declarations and mutations to determine which need 'mut'
     let mut mutated_vars = std::collections::HashSet::new();
     let mut var_decls = std::collections::HashMap::new();
-    
+
     {
         let mut pass_idx = idx;
         while pass_idx < lines.len() {
@@ -2121,7 +2123,7 @@ fn parse_and_transpile_function(lines: &[&str], start_idx: usize) -> Result<(Str
         }
     }
 
-    // Process function body  
+    // Process function body
     while idx < lines.len() {
         let line = lines[idx];
         let trimmed = line.trim();
@@ -2134,7 +2136,7 @@ fn parse_and_transpile_function(lines: &[&str], start_idx: usize) -> Result<(Str
         if !trimmed.is_empty() && !trimmed.starts_with("//") {
             let indent: String = line.chars().take_while(|ch| ch.is_whitespace()).collect();
             let mut stmt_output = transpile_statement(trimmed)?;
-            
+
             // Add 'mut' keyword for variables that will be mutated
             if stmt_output.starts_with("let ") {
                 if let Some(var_name) = extract_var_name(&stmt_output) {
@@ -2160,7 +2162,7 @@ fn extract_var_name(stmt: &str) -> Option<&str> {
     if !stmt.starts_with("let ") {
         return None;
     }
-    
+
     let after_let = &stmt[4..];
     let name_end = after_let.find(':').or_else(|| after_let.find('='))?;
     Some(&after_let[..name_end].trim())
@@ -2230,7 +2232,7 @@ fn convert_type_annotation(killer_type: &str) -> String {
 
 fn transpile_println(stmt: &str) -> Result<String, String> {
     let stmt = stmt.trim();
-    
+
     // Handle: println("text") or println("text" + expr)
     if !stmt.starts_with("println(") || !stmt.ends_with(");") {
         return Err("Invalid println syntax".to_string());
@@ -2329,9 +2331,7 @@ fn transpile_assignment(stmt: &str) -> String {
 fn transpile_for_loop(stmt: &str) -> String {
     // for item in iterable {
     // Convert to Rust: for item in iterable.iter() {
-    stmt
-        .replace(" in ", " in ")
-        .replace("})", "}")
+    stmt.replace(" in ", " in ").replace("})", "}")
 }
 
 fn transpile_if_statement(stmt: &str) -> String {
@@ -2446,8 +2446,8 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                     return Err("--emit requires an argument".to_string());
                 }
                 i += 1;
-                let format = EmitFormat::from_str(&args[i])
-                    .ok_or_else(|| format!("Invalid emit format: {}", args[i]))?;
+                let format =
+                    EmitFormat::from_str(&args[i]).ok_or_else(|| format!("Invalid emit format: {}", args[i]))?;
                 cli_args.emit_format = format;
             }
             "--verbose" => {

@@ -45,9 +45,21 @@ pub enum Pattern {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BinaryOp {
-    Add, Sub, Mul, Div, IntDiv, Mod, Pow,
-    Eq, Ne, Gt, Ge, Lt, Le,
-    And, Or,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    IntDiv,
+    Mod,
+    Pow,
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    And,
+    Or,
 }
 
 // ---------------------------- Statement nodes --------------------------------
@@ -55,13 +67,26 @@ pub enum BinaryOp {
 #[derive(Clone, Debug)]
 pub enum Stmt {
     /// `let x = expr`
-    Let     { pattern: Pattern, value: Box<Expr> },
+    Let {
+        pattern: Pattern,
+        value: Box<Expr>,
+    },
     /// data-quality binding
-    Quality { pattern: Pattern, value: Box<Expr> },
+    Quality {
+        pattern: Pattern,
+        value: Box<Expr>,
+    },
     /// Implicit assignment `x = expr`
-    Assign  { pattern: Pattern, value: Box<Expr> },
+    Assign {
+        pattern: Pattern,
+        value: Box<Expr>,
+    },
     /// `obj[idx] = val`
-    IndexAssign { object: String, index: Expr, value: Expr },
+    IndexAssign {
+        object: String,
+        index: Expr,
+        value: Expr,
+    },
     /// `print(args…)`
     Print(Vec<Expr>),
     /// Expression as statement
@@ -73,9 +98,15 @@ pub enum Stmt {
         else_branch: Vec<Stmt>,
     },
     /// `while condition { body }`
-    While { condition: Box<Expr>, body: Vec<Stmt> },
+    While {
+        condition: Box<Expr>,
+        body: Vec<Stmt>,
+    },
     /// `do { body } while condition`
-    DoWhile { condition: Box<Expr>, body: Vec<Stmt> },
+    DoWhile {
+        condition: Box<Expr>,
+        body: Vec<Stmt>,
+    },
     /// `for variable in iterable { body }`
     For {
         variable: String,
@@ -134,7 +165,10 @@ pub enum Stmt {
     /// `import "path/pkg"` or `import math` — load and execute a package
     /// When `symbols` is `Some`, only the listed names are imported (selective import).
     /// `None` means "import all" (backward compatible with bare `import "path"`).
-    Import { path: String, symbols: Option<Vec<String>> },
+    Import {
+        path: String,
+        symbols: Option<Vec<String>>,
+    },
     /// `export name1, name2` — mark names as publicly visible from this module
     Export(Vec<String>),
     /// `match expr: arm1 => body1, arm2 => body2, ...`
@@ -143,11 +177,21 @@ pub enum Stmt {
         arms: Vec<MatchArm>,
     },
     /// `live total = a + b` — reactive variable that auto-recomputes when deps change
-    LiveDecl { name: String, expr: Box<Expr> },
+    LiveDecl {
+        name: String,
+        expr: Box<Expr>,
+    },
     /// `believe x = 72 ± 3` — variable with uncertainty margin
-    BelieveDecl { name: String, value: Box<Expr>, margin: Box<Expr> },
+    BelieveDecl {
+        name: String,
+        value: Box<Expr>,
+        margin: Box<Expr>,
+    },
     /// `kala "prompt" with x, y` — natural language as executable code
-    KalaCall { prompt: Box<Expr>, with_vars: Vec<String> },
+    KalaCall {
+        prompt: Box<Expr>,
+        with_vars: Vec<String>,
+    },
 }
 
 /// A single pattern-match arm: `pattern [if guard] => body`
@@ -186,9 +230,17 @@ pub enum Expr {
     This,
     Identifier(String),
     /// `left op right`
-    Binary { left: Box<Expr>, op: BinaryOp, right: Box<Expr> },
+    Binary {
+        left: Box<Expr>,
+        op: BinaryOp,
+        right: Box<Expr>,
+    },
     /// `condition ? then : else`
-    Ternary { condition: Box<Expr>, then_expr: Box<Expr>, else_expr: Box<Expr> },
+    Ternary {
+        condition: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
     /// `++x`
     PrefixInc(String),
     /// `--x`
@@ -198,33 +250,65 @@ pub enum Expr {
     /// `x--`
     PostfixDec(String),
     /// Assignment expression: `name = value`
-    Assign { name: String, value: Box<Expr> },
+    Assign {
+        name: String,
+        value: Box<Expr>,
+    },
     /// Named function call: `name(args…)`
-    Call { callee: String, args: Vec<Expr> },
+    Call {
+        callee: String,
+        args: Vec<Expr>,
+    },
     /// Built-in function call
-    BuiltinCall { name: String, args: Vec<Expr> },
+    BuiltinCall {
+        name: String,
+        args: Vec<Expr>,
+    },
     /// Expression-level call: `expr(args…)`
-    CallExpr { callee: Box<Expr>, args: Vec<Expr> },
+    CallExpr {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
     /// Method call: `object.method(args…)`
-    MethodCall { object: Box<Expr>, method: String, args: Vec<Expr> },
+    MethodCall {
+        object: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+    },
     /// Array literal: `[a, b, c]`
     Array(Vec<Expr>),
     /// Index access: `object[index]`
-    Index { object: Box<Expr>, index: Box<Expr> },
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
     /// Object / dict literal: `{key: val, …}`
     Dict(Vec<(Expr, Expr)>),
     /// Range expression: `start..end` or `start..end..step`
-    Range { start: Box<Expr>, end: Box<Expr>, step: Option<Box<Expr>> },
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        step: Option<Box<Expr>>,
+    },
     /// `new ClassName(args…)`
-    New { class_name: String, args: Vec<Expr> },
+    New {
+        class_name: String,
+        args: Vec<Expr>,
+    },
     /// Function expression: `|params| { body }`
-    FunctionExpr { params: Vec<String>, body: Vec<Stmt> },
+    FunctionExpr {
+        params: Vec<String>,
+        body: Vec<Stmt>,
+    },
     /// Spread: `...expr`
     Spread(Box<Expr>),
     /// `await expr` — block until a spawned Future resolves
     Await(Box<Expr>),
     /// `x@-1` — access historical value of variable (time-travel operator)
-    History { name: String, offset: i64 },
+    History {
+        name: String,
+        offset: i64,
+    },
 }
 
 #[cfg(test)]

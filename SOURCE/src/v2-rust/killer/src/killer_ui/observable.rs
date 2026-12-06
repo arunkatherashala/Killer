@@ -37,7 +37,10 @@ pub enum StreamValue {
 
 impl StreamValue {
     pub fn as_int(&self) -> Option<i64> {
-        match self { StreamValue::Int(n) => Some(*n), _ => None }
+        match self {
+            StreamValue::Int(n) => Some(*n),
+            _ => None,
+        }
     }
     pub fn as_float(&self) -> Option<f64> {
         match self {
@@ -47,10 +50,16 @@ impl StreamValue {
         }
     }
     pub fn as_str(&self) -> Option<&str> {
-        match self { StreamValue::Str(s) => Some(s), _ => None }
+        match self {
+            StreamValue::Str(s) => Some(s),
+            _ => None,
+        }
     }
     pub fn as_bool(&self) -> Option<bool> {
-        match self { StreamValue::Bool(b) => Some(*b), _ => None }
+        match self {
+            StreamValue::Bool(b) => Some(*b),
+            _ => None,
+        }
     }
 }
 
@@ -110,7 +119,10 @@ impl Subject {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let id = inner.next_id;
         inner.next_id += 1;
-        inner.subscribers.push(Subscriber { id, handler: Box::new(handler) });
+        inner.subscribers.push(Subscriber {
+            id,
+            handler: Box::new(handler),
+        });
         id
     }
 
@@ -123,7 +135,9 @@ impl Subject {
     /// Emit a value to all subscribers.
     pub fn next(&self, value: StreamValue) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.completed { return; }
+        if inner.completed {
+            return;
+        }
         let event = StreamEvent::Next(value);
         for sub in &inner.subscribers {
             (sub.handler)(&event);
@@ -133,7 +147,9 @@ impl Subject {
     /// Emit an error to all subscribers.
     pub fn error(&self, msg: String) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.completed { return; }
+        if inner.completed {
+            return;
+        }
         let event = StreamEvent::Error(msg);
         for sub in &inner.subscribers {
             (sub.handler)(&event);
@@ -143,7 +159,9 @@ impl Subject {
     /// Complete the stream — no more events after this.
     pub fn complete(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.completed { return; }
+        if inner.completed {
+            return;
+        }
         inner.completed = true;
         let event = StreamEvent::Complete;
         for sub in &inner.subscribers {
@@ -161,7 +179,9 @@ impl Subject {
 }
 
 impl Default for Subject {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -199,8 +219,12 @@ impl BehaviorSubject {
         self.current.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn complete(&self) { self.subject.complete(); }
-    pub fn error(&self, msg: String) { self.subject.error(msg); }
+    pub fn complete(&self) {
+        self.subject.complete();
+    }
+    pub fn error(&self, msg: String) {
+        self.subject.error(msg);
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -216,16 +240,21 @@ pub struct Observable {
 impl Observable {
     /// Create from a list of values (cold).
     pub fn from_iter(values: Vec<StreamValue>) -> Self {
-        let events: Vec<StreamEvent> = values.into_iter()
+        let events: Vec<StreamEvent> = values
+            .into_iter()
             .map(StreamEvent::Next)
             .chain(std::iter::once(StreamEvent::Complete))
             .collect();
-        Observable { events: Arc::new(Mutex::new(events)) }
+        Observable {
+            events: Arc::new(Mutex::new(events)),
+        }
     }
 
     /// Create an empty completed observable.
     pub fn empty() -> Self {
-        Observable { events: Arc::new(Mutex::new(vec![StreamEvent::Complete])) }
+        Observable {
+            events: Arc::new(Mutex::new(vec![StreamEvent::Complete])),
+        }
     }
 
     /// Create from a single value.
@@ -244,9 +273,16 @@ impl Observable {
     /// Collect all Next values into a Vec.
     pub fn collect(&self) -> Vec<StreamValue> {
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
-        events.iter().filter_map(|e| {
-            if let StreamEvent::Next(v) = e { Some(v.clone()) } else { None }
-        }).collect()
+        events
+            .iter()
+            .filter_map(|e| {
+                if let StreamEvent::Next(v) = e {
+                    Some(v.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     // ── Operators ────────────────────────────────────────────────────────
@@ -254,21 +290,32 @@ impl Observable {
     /// Transform each value with a function.
     pub fn map<F: Fn(&StreamValue) -> StreamValue>(self, f: F) -> Observable {
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
-        let mapped: Vec<StreamEvent> = events.iter().map(|e| match e {
-            StreamEvent::Next(v) => StreamEvent::Next(f(v)),
-            other => other.clone(),
-        }).collect();
-        Observable { events: Arc::new(Mutex::new(mapped)) }
+        let mapped: Vec<StreamEvent> = events
+            .iter()
+            .map(|e| match e {
+                StreamEvent::Next(v) => StreamEvent::Next(f(v)),
+                other => other.clone(),
+            })
+            .collect();
+        Observable {
+            events: Arc::new(Mutex::new(mapped)),
+        }
     }
 
     /// Keep only values matching predicate.
     pub fn filter<F: Fn(&StreamValue) -> bool>(self, f: F) -> Observable {
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
-        let filtered: Vec<StreamEvent> = events.iter().filter(|e| match e {
-            StreamEvent::Next(v) => f(v),
-            _ => true,
-        }).cloned().collect();
-        Observable { events: Arc::new(Mutex::new(filtered)) }
+        let filtered: Vec<StreamEvent> = events
+            .iter()
+            .filter(|e| match e {
+                StreamEvent::Next(v) => f(v),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        Observable {
+            events: Arc::new(Mutex::new(filtered)),
+        }
     }
 
     /// Take only the first N values.
@@ -281,7 +328,10 @@ impl Observable {
                 StreamEvent::Next(_) if count < n => {
                     result.push(e.clone());
                     count += 1;
-                    if count == n { result.push(StreamEvent::Complete); break; }
+                    if count == n {
+                        result.push(StreamEvent::Complete);
+                        break;
+                    }
                 }
                 StreamEvent::Complete | StreamEvent::Error(_) => {
                     result.push(e.clone());
@@ -290,23 +340,29 @@ impl Observable {
                 _ => {}
             }
         }
-        Observable { events: Arc::new(Mutex::new(result)) }
+        Observable {
+            events: Arc::new(Mutex::new(result)),
+        }
     }
 
     /// Skip the first N values.
     pub fn skip(self, n: usize) -> Observable {
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
         let mut count = 0;
-        let skipped: Vec<StreamEvent> = events.iter().filter(|e| {
-            match e {
+        let skipped: Vec<StreamEvent> = events
+            .iter()
+            .filter(|e| match e {
                 StreamEvent::Next(_) => {
                     count += 1;
                     count > n
                 }
                 _ => true,
-            }
-        }).cloned().collect();
-        Observable { events: Arc::new(Mutex::new(skipped)) }
+            })
+            .cloned()
+            .collect();
+        Observable {
+            events: Arc::new(Mutex::new(skipped)),
+        }
     }
 
     /// Remove consecutive duplicate values.
@@ -325,21 +381,28 @@ impl Observable {
                 other => result.push(other.clone()),
             }
         }
-        Observable { events: Arc::new(Mutex::new(result)) }
+        Observable {
+            events: Arc::new(Mutex::new(result)),
+        }
     }
 
     /// Accumulator — like Array.reduce but emits each intermediate.
     pub fn scan<F: Fn(&StreamValue, &StreamValue) -> StreamValue>(self, initial: StreamValue, f: F) -> Observable {
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
         let mut acc = initial;
-        let scanned: Vec<StreamEvent> = events.iter().map(|e| match e {
-            StreamEvent::Next(v) => {
-                acc = f(&acc, v);
-                StreamEvent::Next(acc.clone())
-            }
-            other => other.clone(),
-        }).collect();
-        Observable { events: Arc::new(Mutex::new(scanned)) }
+        let scanned: Vec<StreamEvent> = events
+            .iter()
+            .map(|e| match e {
+                StreamEvent::Next(v) => {
+                    acc = f(&acc, v);
+                    StreamEvent::Next(acc.clone())
+                }
+                other => other.clone(),
+            })
+            .collect();
+        Observable {
+            events: Arc::new(Mutex::new(scanned)),
+        }
     }
 
     /// Buffer values into arrays of N.
@@ -364,7 +427,9 @@ impl Observable {
                 other => result.push(other.clone()),
             }
         }
-        Observable { events: Arc::new(Mutex::new(result)) }
+        Observable {
+            events: Arc::new(Mutex::new(result)),
+        }
     }
 
     /// Merge two observables — interleave their events.
@@ -376,7 +441,9 @@ impl Observable {
         for e in other_events.iter() {
             events.push(e.clone());
         }
-        Observable { events: Arc::new(Mutex::new(events)) }
+        Observable {
+            events: Arc::new(Mutex::new(events)),
+        }
     }
 
     /// Emit each value only if debounce_ms has passed since last.
@@ -395,11 +462,16 @@ impl Observable {
                         gap += 1;
                     }
                 }
-                other => { result.push(other.clone()); gap += 1; }
+                other => {
+                    result.push(other.clone());
+                    gap += 1;
+                }
             }
             gap += 1;
         }
-        Observable { events: Arc::new(Mutex::new(result)) }
+        Observable {
+            events: Arc::new(Mutex::new(result)),
+        }
     }
 }
 
@@ -422,7 +494,9 @@ pub fn combine_latest(a: &Observable, b: &Observable) -> Observable {
             last_a = Some(a_vals[ai].clone());
             ai += 1;
             true
-        } else { false };
+        } else {
+            false
+        };
 
         if let (Some(la), Some(lb)) = (&last_a, &last_b) {
             result.push(StreamEvent::Next(StreamValue::Array(vec![la.clone(), lb.clone()])));
@@ -432,7 +506,9 @@ pub fn combine_latest(a: &Observable, b: &Observable) -> Observable {
             last_b = Some(b_vals[bi].clone());
             bi += 1;
             true
-        } else { false };
+        } else {
+            false
+        };
 
         if let (Some(la), Some(lb)) = (&last_a, &last_b) {
             if took_b {
@@ -440,10 +516,14 @@ pub fn combine_latest(a: &Observable, b: &Observable) -> Observable {
             }
         }
 
-        if !took && !took_b { break; }
+        if !took && !took_b {
+            break;
+        }
     }
     result.push(StreamEvent::Complete);
-    Observable { events: Arc::new(Mutex::new(result)) }
+    Observable {
+        events: Arc::new(Mutex::new(result)),
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -470,7 +550,9 @@ impl EventBus {
         *id_lock += 1;
         let mut subjects = self.subjects.lock().unwrap_or_else(|e| e.into_inner());
         let wrapped: SubscriberFn = Box::new(move |event| {
-            if let StreamEvent::Next(v) = event { handler(v); }
+            if let StreamEvent::Next(v) = event {
+                handler(v);
+            }
         });
         subjects.entry(topic.to_string()).or_default().push((id, wrapped));
         id
@@ -499,7 +581,9 @@ impl EventBus {
 }
 
 impl Default for EventBus {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -558,7 +642,9 @@ mod tests {
         let received = Arc::new(Mutex::new(Vec::new()));
         let r = received.clone();
         subj.subscribe(move |event| {
-            if let StreamEvent::Next(v) = event { r.lock().unwrap().push(v.clone()); }
+            if let StreamEvent::Next(v) = event {
+                r.lock().unwrap().push(v.clone());
+            }
         });
         subj.next(StreamValue::Int(1));
         subj.next(StreamValue::Int(2));
@@ -573,7 +659,9 @@ mod tests {
         let subj = Subject::new();
         let count = Arc::new(Mutex::new(0));
         let c = count.clone();
-        let id = subj.subscribe(move |_| { *c.lock().unwrap() += 1; });
+        let id = subj.subscribe(move |_| {
+            *c.lock().unwrap() += 1;
+        });
         subj.next(StreamValue::Int(1));
         subj.unsubscribe(id);
         subj.next(StreamValue::Int(2));
@@ -586,7 +674,9 @@ mod tests {
         let count = Arc::new(Mutex::new(0));
         let c = count.clone();
         subj.subscribe(move |e| {
-            if matches!(e, StreamEvent::Next(_)) { *c.lock().unwrap() += 1; }
+            if matches!(e, StreamEvent::Next(_)) {
+                *c.lock().unwrap() += 1;
+            }
         });
         subj.next(StreamValue::Int(1));
         subj.complete();
@@ -601,7 +691,9 @@ mod tests {
         let received = Arc::new(Mutex::new(Vec::new()));
         let r = received.clone();
         bs.subscribe(move |event| {
-            if let StreamEvent::Next(v) = event { r.lock().unwrap().push(v.clone()); }
+            if let StreamEvent::Next(v) = event {
+                r.lock().unwrap().push(v.clone());
+            }
         });
         // Should have received "initial" immediately
         assert_eq!(received.lock().unwrap().len(), 1);
@@ -613,21 +705,23 @@ mod tests {
 
     #[test]
     fn observable_map() {
-        let obs = Observable::from_iter(vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-        ]);
-        let doubled = obs.map(|v| {
-            StreamValue::Int(v.as_int().unwrap_or(0) * 2)
-        });
+        let obs = Observable::from_iter(vec![StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3)]);
+        let doubled = obs.map(|v| StreamValue::Int(v.as_int().unwrap_or(0) * 2));
         let vals = doubled.collect();
-        assert_eq!(vals, vec![StreamValue::Int(2), StreamValue::Int(4), StreamValue::Int(6)]);
+        assert_eq!(
+            vals,
+            vec![StreamValue::Int(2), StreamValue::Int(4), StreamValue::Int(6)]
+        );
     }
 
     #[test]
     fn observable_filter() {
         let obs = Observable::from_iter(vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-            StreamValue::Int(4), StreamValue::Int(5),
+            StreamValue::Int(1),
+            StreamValue::Int(2),
+            StreamValue::Int(3),
+            StreamValue::Int(4),
+            StreamValue::Int(5),
         ]);
         let evens = obs.filter(|v| v.as_int().unwrap_or(0) % 2 == 0);
         let vals = evens.collect();
@@ -636,56 +730,60 @@ mod tests {
 
     #[test]
     fn observable_take_and_skip() {
-        let obs = Observable::from_iter(vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-        ]);
+        let obs = Observable::from_iter(vec![StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3)]);
         let taken = obs.take(2);
         assert_eq!(taken.collect(), vec![StreamValue::Int(1), StreamValue::Int(2)]);
 
-        let obs2 = Observable::from_iter(vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-        ]);
+        let obs2 = Observable::from_iter(vec![StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3)]);
         let skipped = obs2.skip(1);
         assert_eq!(skipped.collect(), vec![StreamValue::Int(2), StreamValue::Int(3)]);
     }
 
     #[test]
     fn observable_scan() {
-        let obs = Observable::from_iter(vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-        ]);
+        let obs = Observable::from_iter(vec![StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3)]);
         let sums = obs.scan(StreamValue::Int(0), |acc, v| {
             StreamValue::Int(acc.as_int().unwrap_or(0) + v.as_int().unwrap_or(0))
         });
-        assert_eq!(sums.collect(), vec![
-            StreamValue::Int(1), StreamValue::Int(3), StreamValue::Int(6),
-        ]);
+        assert_eq!(
+            sums.collect(),
+            vec![StreamValue::Int(1), StreamValue::Int(3), StreamValue::Int(6),]
+        );
     }
 
     #[test]
     fn observable_distinct_until_changed() {
         let obs = Observable::from_iter(vec![
-            StreamValue::Int(1), StreamValue::Int(1), StreamValue::Int(2),
-            StreamValue::Int(2), StreamValue::Int(3),
+            StreamValue::Int(1),
+            StreamValue::Int(1),
+            StreamValue::Int(2),
+            StreamValue::Int(2),
+            StreamValue::Int(3),
         ]);
         let distinct = obs.distinct_until_changed();
-        assert_eq!(distinct.collect(), vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-        ]);
+        assert_eq!(
+            distinct.collect(),
+            vec![StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),]
+        );
     }
 
     #[test]
     fn observable_buffer_count() {
         let obs = Observable::from_iter(vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-            StreamValue::Int(4), StreamValue::Int(5),
+            StreamValue::Int(1),
+            StreamValue::Int(2),
+            StreamValue::Int(3),
+            StreamValue::Int(4),
+            StreamValue::Int(5),
         ]);
         let buffered = obs.buffer_count(2);
         let vals = buffered.collect();
         assert_eq!(vals.len(), 3); // [1,2], [3,4], [5]
         if let StreamValue::Array(a) = &vals[0] {
             assert_eq!(a.len(), 2);
-        } else { panic!("expected array"); }
+        } else {
+            panic!("expected array");
+        }
     }
 
     #[test]
@@ -702,7 +800,9 @@ mod tests {
         let bus = EventBus::new();
         let received = Arc::new(Mutex::new(Vec::new()));
         let r = received.clone();
-        bus.on("click", move |v| { r.lock().unwrap().push(v.clone()); });
+        bus.on("click", move |v| {
+            r.lock().unwrap().push(v.clone());
+        });
         bus.emit("click", StreamValue::Str("button1".into()));
         bus.emit("click", StreamValue::Str("button2".into()));
         bus.emit("hover", StreamValue::Str("ignored".into())); // different topic
@@ -714,7 +814,9 @@ mod tests {
         let bus = EventBus::new();
         let count = Arc::new(Mutex::new(0));
         let c = count.clone();
-        let id = bus.on("x", move |_| { *c.lock().unwrap() += 1; });
+        let id = bus.on("x", move |_| {
+            *c.lock().unwrap() += 1;
+        });
         bus.emit("x", StreamValue::Null);
         bus.off("x", id);
         bus.emit("x", StreamValue::Null);
@@ -724,8 +826,11 @@ mod tests {
     #[test]
     fn pipe_operators() {
         let result = Pipe::from(vec![
-            StreamValue::Int(1), StreamValue::Int(2), StreamValue::Int(3),
-            StreamValue::Int(4), StreamValue::Int(5),
+            StreamValue::Int(1),
+            StreamValue::Int(2),
+            StreamValue::Int(3),
+            StreamValue::Int(4),
+            StreamValue::Int(5),
         ])
         .filter(|v| v.as_int().unwrap_or(0) > 2)
         .map(|v| StreamValue::Int(v.as_int().unwrap_or(0) * 10))

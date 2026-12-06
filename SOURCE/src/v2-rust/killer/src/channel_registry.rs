@@ -1,7 +1,7 @@
+use crate::value::Value;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
-use crate::value::Value;
 
 struct ChannelEntry {
     // None once the channel is closed: queued messages can still be received, then `recv` reports
@@ -23,7 +23,13 @@ static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new
 pub fn register(tx: mpsc::Sender<Value>, rx: mpsc::Receiver<Value>) -> i64 {
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut map) = registry().lock() {
-        map.insert(id, ChannelEntry { tx: Some(tx), rx: Arc::new(Mutex::new(rx)) });
+        map.insert(
+            id,
+            ChannelEntry {
+                tx: Some(tx),
+                rx: Arc::new(Mutex::new(rx)),
+            },
+        );
     }
     id
 }
@@ -48,7 +54,11 @@ pub fn send(id: i64, val: Value) -> Result<(), String> {
 /// How long `recv` waits before giving up (a deadlock guard). 30 s by default;
 /// `KILLER_CHAN_RECV_TIMEOUT_SECS` (1 to 3600) changes it, e.g. for test harnesses.
 fn recv_guard() -> Duration {
-    let secs = std::env::var("KILLER_CHAN_RECV_TIMEOUT_SECS").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|n| (1..=3600).contains(n)).unwrap_or(30);
+    let secs = std::env::var("KILLER_CHAN_RECV_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|n| (1..=3600).contains(n))
+        .unwrap_or(30);
     Duration::from_secs(secs)
 }
 

@@ -24,16 +24,32 @@ pub enum ContextValue {
 
 impl ContextValue {
     pub fn as_str(&self) -> Option<&str> {
-        if let ContextValue::Str(s) = self { Some(s) } else { None }
+        if let ContextValue::Str(s) = self {
+            Some(s)
+        } else {
+            None
+        }
     }
     pub fn as_int(&self) -> Option<i64> {
-        if let ContextValue::Int(i) = self { Some(*i) } else { None }
+        if let ContextValue::Int(i) = self {
+            Some(*i)
+        } else {
+            None
+        }
     }
     pub fn as_bool(&self) -> Option<bool> {
-        if let ContextValue::Bool(b) = self { Some(*b) } else { None }
+        if let ContextValue::Bool(b) = self {
+            Some(*b)
+        } else {
+            None
+        }
     }
     pub fn as_float(&self) -> Option<f64> {
-        if let ContextValue::Float(f) = self { Some(*f) } else { None }
+        if let ContextValue::Float(f) = self {
+            Some(*f)
+        } else {
+            None
+        }
     }
 }
 
@@ -50,7 +66,10 @@ pub struct ContextDef {
 
 impl ContextDef {
     pub fn new(name: &str, default: ContextValue) -> Self {
-        ContextDef { name: name.into(), default_value: default }
+        ContextDef {
+            name: name.into(),
+            default_value: default,
+        }
     }
 }
 
@@ -113,7 +132,8 @@ impl ContextStore {
                 return provider.value.clone();
             }
         }
-        self.definitions.get(context_name)
+        self.definitions
+            .get(context_name)
             .map(|d| d.default_value.clone())
             .unwrap_or(ContextValue::Null)
     }
@@ -125,7 +145,8 @@ impl ContextStore {
 
     /// Get the provider depth for a context (0 if no provider active).
     pub fn provider_depth(&self, context_name: &str) -> u32 {
-        self.provider_stacks.get(context_name)
+        self.provider_stacks
+            .get(context_name)
             .and_then(|s| s.last())
             .map(|p| p.depth)
             .unwrap_or(0)
@@ -142,14 +163,18 @@ impl ContextStore {
         false
     }
 
-    pub fn context_count(&self) -> usize { self.definitions.len() }
+    pub fn context_count(&self) -> usize {
+        self.definitions.len()
+    }
     pub fn active_provider_count(&self) -> usize {
         self.provider_stacks.values().map(|s| s.len()).sum()
     }
 }
 
 impl Default for ContextStore {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

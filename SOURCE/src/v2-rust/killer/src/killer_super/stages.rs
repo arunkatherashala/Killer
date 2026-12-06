@@ -94,11 +94,7 @@ impl SemanticAnalyzer {
         }
     }
 
-    pub fn analyze(
-        &mut self,
-        _ast: &mut ASTNode,
-        _diags: &mut DiagnosticsCollector,
-    ) -> bool {
+    pub fn analyze(&mut self, _ast: &mut ASTNode, _diags: &mut DiagnosticsCollector) -> bool {
         // Type checking, scope validation, memory hazard detection
         true
     }
@@ -146,10 +142,7 @@ impl IRGenerator {
 pub struct BytecodeOptimizer;
 
 impl BytecodeOptimizer {
-    pub fn optimize(
-        ir: &[IRInstruction],
-        _diags: &mut DiagnosticsCollector,
-    ) -> Vec<IRInstruction> {
+    pub fn optimize(ir: &[IRInstruction], _diags: &mut DiagnosticsCollector) -> Vec<IRInstruction> {
         // Constant folding, dead code elimination, loop fusion, vectorization
         ir.to_vec()
     }
@@ -171,11 +164,7 @@ impl LLVMTranslator {
 pub struct LLVMOptimizer;
 
 impl LLVMOptimizer {
-    pub fn optimize(
-        llvm_ir: &str,
-        optimization_level: u8,
-        _diags: &mut DiagnosticsCollector,
-    ) -> String {
+    pub fn optimize(llvm_ir: &str, optimization_level: u8, _diags: &mut DiagnosticsCollector) -> String {
         // Instruction combining, loop unrolling, vectorization, PGO
         match optimization_level {
             0 => llvm_ir.to_string(),
@@ -202,9 +191,7 @@ pub struct HotspotInfo {
 
 impl HotspotDetector {
     pub fn detect(_ir: &[IRInstruction]) -> Self {
-        Self {
-            hotspots: vec![],
-        }
+        Self { hotspots: vec![] }
     }
 }
 
@@ -360,11 +347,7 @@ impl PerformancePredictor {
 pub struct CodeEmitter;
 
 impl CodeEmitter {
-    pub fn emit(
-        llvm_ir: &str,
-        target_format: &str,
-        _diags: &mut DiagnosticsCollector,
-    ) -> String {
+    pub fn emit(llvm_ir: &str, target_format: &str, _diags: &mut DiagnosticsCollector) -> String {
         match target_format {
             "native" => format!("# Native x86-64 object: {}", llvm_ir),
             "llvm" => llvm_ir.to_string(),

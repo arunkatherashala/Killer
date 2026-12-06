@@ -50,10 +50,7 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_noise(&mut self) {
-        while matches!(
-            self.peek(),
-            Some(TokenKind::Newline) | Some(TokenKind::Semicolon)
-        ) {
+        while matches!(self.peek(), Some(TokenKind::Newline) | Some(TokenKind::Semicolon)) {
             self.advance();
         }
     }
@@ -211,11 +208,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 Pattern::Identifier(n)
             }
-            _ => {
-                return Err(VmError::parse_error_simple(
-                    "stmt parser: let expects identifier",
-                ))
-            }
+            _ => return Err(VmError::parse_error_simple("stmt parser: let expects identifier")),
         };
         self.expect("=", matches!(self.peek(), Some(TokenKind::Equal)))?;
         self.advance();
@@ -311,7 +304,11 @@ impl<'a> Parser<'a> {
         self.advance();
         if matches!(
             self.peek(),
-            Some(TokenKind::Newline) | Some(TokenKind::Semicolon) | Some(TokenKind::RBrace) | None | Some(TokenKind::Eof)
+            Some(TokenKind::Newline)
+                | Some(TokenKind::Semicolon)
+                | Some(TokenKind::RBrace)
+                | None
+                | Some(TokenKind::Eof)
         ) {
             return Ok(Stmt::Return(None));
         }
@@ -339,11 +336,7 @@ impl<'a> Parser<'a> {
                         params.push(n.clone());
                         self.advance();
                     }
-                    _ => {
-                        return Err(VmError::parse_error_simple(
-                            "function: expected parameter name",
-                        ))
-                    }
+                    _ => return Err(VmError::parse_error_simple("function: expected parameter name")),
                 }
                 match self.peek() {
                     Some(TokenKind::Comma) => self.advance(),
@@ -364,11 +357,7 @@ impl<'a> Parser<'a> {
         self.expect("}", matches!(self.peek(), Some(TokenKind::RBrace)))?;
         self.advance();
         if is_async {
-            Ok(Stmt::AsyncFunction {
-                name,
-                params,
-                body,
-            })
+            Ok(Stmt::AsyncFunction { name, params, body })
         } else {
             Ok(Stmt::Function {
                 name,
@@ -457,11 +446,7 @@ impl<'a> Parser<'a> {
                     match self.peek() {
                         Some(TokenKind::Comma) => self.advance(),
                         Some(TokenKind::RBrace) => break,
-                        _ => {
-                            return Err(VmError::parse_error_simple(
-                                "import: expected , or } in symbol list",
-                            ))
-                        }
+                        _ => return Err(VmError::parse_error_simple("import: expected , or } in symbol list")),
                     }
                 }
             }
@@ -469,11 +454,7 @@ impl<'a> Parser<'a> {
             self.advance();
             match self.peek() {
                 Some(TokenKind::Identifier(n)) if n == "from" => self.advance(),
-                _ => {
-                    return Err(VmError::parse_error_simple(
-                        "import: expected `from` after { ... }",
-                    ))
-                }
+                _ => return Err(VmError::parse_error_simple("import: expected `from` after { ... }")),
             }
             let path = match self.peek() {
                 Some(TokenKind::String(s)) => {
@@ -492,7 +473,10 @@ impl<'a> Parser<'a> {
                     ))
                 }
             };
-            Ok(Stmt::Import { path, symbols: Some(symbols) })
+            Ok(Stmt::Import {
+                path,
+                symbols: Some(symbols),
+            })
         } else {
             // import "path" or import name (backward compatible, imports all)
             let path = match self.peek() {
@@ -506,11 +490,7 @@ impl<'a> Parser<'a> {
                     self.advance();
                     n
                 }
-                _ => {
-                    return Err(VmError::parse_error_simple(
-                        "import: expected path string or name",
-                    ))
-                }
+                _ => return Err(VmError::parse_error_simple("import: expected path string or name")),
             };
             Ok(Stmt::Import { path, symbols: None })
         }
@@ -532,11 +512,7 @@ impl<'a> Parser<'a> {
                             names.push(name.clone());
                             self.advance();
                         }
-                        _ => {
-                            return Err(VmError::parse_error_simple(
-                                "export: expected identifier after `,`",
-                            ))
-                        }
+                        _ => return Err(VmError::parse_error_simple("export: expected identifier after `,`")),
                     }
                 }
                 out.push(Stmt::Export(names));
@@ -561,11 +537,7 @@ impl<'a> Parser<'a> {
                         match self.peek() {
                             Some(TokenKind::Comma) => self.advance(),
                             Some(TokenKind::RBrace) => break,
-                            _ => {
-                                return Err(VmError::parse_error_simple(
-                                    "export: expected , or } in export list",
-                                ))
-                            }
+                            _ => return Err(VmError::parse_error_simple("export: expected , or } in export list")),
                         }
                     }
                 }
@@ -607,11 +579,7 @@ impl<'a> Parser<'a> {
                     self.advance();
                     break;
                 }
-                _ => {
-                    return Err(VmError::parse_error_simple(
-                        "expected `,` or `)` in argument list",
-                    ))
-                }
+                _ => return Err(VmError::parse_error_simple("expected `,` or `)` in argument list")),
             }
         }
         Ok(args)
@@ -727,11 +695,7 @@ impl<'a> Parser<'a> {
                         match self.peek() {
                             Some(TokenKind::Comma) => self.advance(),
                             Some(TokenKind::RBracket) => break,
-                            _ => {
-                                return Err(VmError::parse_error_simple(
-                                    "array literal: expected , or ]",
-                                ))
-                            }
+                            _ => return Err(VmError::parse_error_simple("array literal: expected , or ]")),
                         }
                     }
                 }
@@ -767,7 +731,11 @@ impl<'a> Parser<'a> {
                 n
             }
             Some(TokenKind::LBrace) => "error".to_string(),
-            _ => return Err(VmError::parse_error_simple("try: expected variable name or { after catch")),
+            _ => {
+                return Err(VmError::parse_error_simple(
+                    "try: expected variable name or { after catch",
+                ))
+            }
         };
 
         self.expect("{", matches!(self.peek(), Some(TokenKind::LBrace)))?;
@@ -816,7 +784,11 @@ impl<'a> Parser<'a> {
                     self.advance();
                     Some(n)
                 }
-                _ => return Err(VmError::parse_error_simple("class: expected parent class name after extends")),
+                _ => {
+                    return Err(VmError::parse_error_simple(
+                        "class: expected parent class name after extends",
+                    ))
+                }
             }
         } else {
             None
@@ -850,9 +822,11 @@ impl<'a> Parser<'a> {
                     self.advance();
                     n
                 }
-                _ => return Err(VmError::parse_error_simple(
-                    "class: expected method definition (fn name(...) { ... })"
-                )),
+                _ => {
+                    return Err(VmError::parse_error_simple(
+                        "class: expected method definition (fn name(...) { ... })",
+                    ))
+                }
             };
 
             self.expect("(", matches!(self.peek(), Some(TokenKind::LParen)))?;
@@ -890,17 +864,13 @@ impl<'a> Parser<'a> {
         self.expect("}", matches!(self.peek(), Some(TokenKind::RBrace)))?;
         self.advance();
 
-        Ok(Stmt::Class {
-            name,
-            extends,
-            methods,
-        })
+        Ok(Stmt::Class { name, extends, methods })
     }
 
     fn parse_match(&mut self) -> Result<Stmt, VmError> {
         self.advance(); // consume 'match'
         let expression = Box::new(self.parse_expr(0)?);
-        
+
         self.expect("{", matches!(self.peek(), Some(TokenKind::LBrace)))?;
         self.advance();
         self.skip_noise();
@@ -940,11 +910,7 @@ impl<'a> Parser<'a> {
                 vec![Stmt::Expr(expr)]
             };
 
-            arms.push(crate::ast::MatchArm {
-                pattern,
-                guard,
-                body,
-            });
+            arms.push(crate::ast::MatchArm { pattern, guard, body });
 
             // Optional comma
             if matches!(self.peek(), Some(TokenKind::Comma)) {
@@ -977,7 +943,7 @@ impl<'a> Parser<'a> {
                 // Array pattern: [a, b, c]
                 self.advance();
                 let mut patterns = Vec::new();
-                
+
                 if !matches!(self.peek(), Some(TokenKind::RBracket)) {
                     loop {
                         patterns.push(self.parse_match_pattern()?);
@@ -1072,11 +1038,7 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 Some(TokenKind::Comma) => self.advance(),
                 Some(TokenKind::RBrace) => break,
-                _ => {
-                    return Err(VmError::parse_error_simple(
-                        "dict literal: expected , or }",
-                    ))
-                }
+                _ => return Err(VmError::parse_error_simple("dict literal: expected , or }")),
             }
         }
         self.advance(); // }
@@ -1122,11 +1084,7 @@ impl<'a> Parser<'a> {
                             self.advance();
                             n
                         }
-                        _ => {
-                            return Err(VmError::parse_error_simple(
-                                "expected member name after `.`",
-                            ))
-                        }
+                        _ => return Err(VmError::parse_error_simple("expected member name after `.`")),
                     };
                     if matches!(self.peek(), Some(TokenKind::LParen)) {
                         self.advance();

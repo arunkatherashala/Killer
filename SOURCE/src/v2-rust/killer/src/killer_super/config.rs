@@ -41,40 +41,40 @@ pub enum CompilerMode {
 pub struct KillerSuperConfig {
     /// Compiler mode (dev/prod/debug)
     pub mode: CompilerMode,
-    
+
     /// Optimization level (-O0 to -O3)
     pub optimization_level: OptimizationLevel,
-    
+
     /// Phase 1: Enable instruction optimizations
     pub enable_phase1_instruction_opt: bool,
-    
+
     /// Phase 2: Enable JIT compilation
     pub enable_phase2_jit: bool,
-    
+
     /// Phase 3: Enable type specialization
     pub enable_phase3_type_specialization: bool,
-    
+
     /// Phase 4: Enable LLVM backend
     pub enable_phase4_llvm_backend: bool,
-    
+
     /// Phase 5: Enable ecosystem components
     pub enable_phase5_ecosystem: bool,
-    
+
     /// Custom: Enable strategy framework
     pub enable_custom_strategies: bool,
-    
+
     /// Target architecture
     pub target_arch: TargetArch,
-    
+
     /// JIT compilation threshold (how many calls before JIT kicks in)
     pub jit_threshold: usize,
-    
+
     /// Enable Link-Time Optimization (LTO)
     pub enable_lto: bool,
-    
+
     /// Enable SIMD vectorization
     pub enable_vectorization: bool,
-    
+
     /// Custom optimization strategies to enable
     pub enabled_strategies: Vec<String>,
 }
@@ -120,11 +120,7 @@ impl KillerSuperConfig {
             jit_threshold: 1, // Aggressive JIT
             enable_lto: true,
             enable_vectorization: true,
-            enabled_strategies: vec![
-                "memory".to_string(),
-                "simd".to_string(),
-                "cache".to_string(),
-            ],
+            enabled_strategies: vec!["memory".to_string(), "simd".to_string(), "cache".to_string()],
         }
     }
 
@@ -197,12 +193,15 @@ impl KillerSuperConfig {
             opts.push("Phase 3: Type Specialization".to_string());
         }
         if self.enable_phase4_llvm_backend {
-            opts.push(format!("Phase 4: LLVM Backend (-O{})", match self.optimization_level {
-                OptimizationLevel::O0 => "0",
-                OptimizationLevel::O1 => "1",
-                OptimizationLevel::O2 => "2",
-                OptimizationLevel::O3 => "3",
-            }));
+            opts.push(format!(
+                "Phase 4: LLVM Backend (-O{})",
+                match self.optimization_level {
+                    OptimizationLevel::O0 => "0",
+                    OptimizationLevel::O1 => "1",
+                    OptimizationLevel::O2 => "2",
+                    OptimizationLevel::O3 => "3",
+                }
+            ));
 
             if self.enable_lto {
                 opts.push("  + LTO".to_string());

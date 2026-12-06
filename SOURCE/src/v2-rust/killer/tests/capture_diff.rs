@@ -9,17 +9,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run_with(src: &str, off: Option<&str>) -> String {
-    let path = std::env::temp_dir().join(format!("killer_cd_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_cd_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer_super"));
     cmd.arg(&path).arg("--run");
-    cmd.env_remove("KILLER_NO_RO_CAPTURES").env_remove("KILLER_NO_CAP_SLOTS");
+    cmd.env_remove("KILLER_NO_RO_CAPTURES")
+        .env_remove("KILLER_NO_CAP_SLOTS");
     if let Some(var) = off {
         cmd.env(var, "1");
     }
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_file(&path);
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let name = path.file_name().unwrap().to_string_lossy().to_string();
     let text = text.replace("\r\n", "\n").replace(&name, "<file>");
     // the instruction number in a runtime error may legitimately differ
@@ -44,7 +53,11 @@ fn same(src: &str) -> String {
     let no_slots = run_with(src, Some("KILLER_NO_CAP_SLOTS"));
     let off = run_with(src, Some("KILLER_NO_RO_CAPTURES"));
     assert_eq!(on, off, "optimized and legacy output differ for:\n{}", src);
-    assert_eq!(on, no_slots, "capture-slot and read-only-only output differ for:\n{}", src);
+    assert_eq!(
+        on, no_slots,
+        "capture-slot and read-only-only output differ for:\n{}",
+        src
+    );
     on
 }
 
@@ -75,11 +88,14 @@ q = make()
 println(q[0]())
 println(p[2]())
 "#;
-    assert_eq!(same(src), r#"2
+    assert_eq!(
+        same(src),
+        r#"2
 12
 12
 1
-12"#);
+12"#
+    );
 }
 
 #[test]
@@ -106,11 +122,14 @@ println(d["b"](5))
 lst = [mk(3, 3), mk(4, 4)]
 println(lst[1](1))
 "#;
-    assert_eq!(same(src), r#"106
+    assert_eq!(
+        same(src),
+        r#"106
 11
 6
 12
-8"#);
+8"#
+    );
 }
 
 #[test]
@@ -148,11 +167,14 @@ f3 = l2(2)
 println(f3(3))
 println(f3(3))
 "#;
-    assert_eq!(same(src), r#"115
+    assert_eq!(
+        same(src),
+        r#"115
 215
 27
 7
-8"#);
+8"#
+    );
 }
 
 #[test]
@@ -191,9 +213,12 @@ fn walker(depth) {
 w = walker(3)
 println(w(100, 0))
 "#;
-    assert_eq!(same(src), r#"3628800
+    assert_eq!(
+        same(src),
+        r#"3628800
 610
-300"#);
+300"#
+    );
 }
 
 #[test]
@@ -229,13 +254,16 @@ fn twice(f) {
 println(twice(double)(3))
 println(twice(twice(double))(1))
 "#;
-    assert_eq!(same(src), r#"A:8
+    assert_eq!(
+        same(src),
+        r#"A:8
 B:A:8
 3
 4
 5
 12
-16"#);
+16"#
+    );
 }
 
 #[test]
@@ -267,12 +295,15 @@ println(next(b))
 println(next(a))
 println(next(b))
 "#;
-    assert_eq!(same(src), r#"[0, 5, 10]
+    assert_eq!(
+        same(src),
+        r#"[0, 5, 10]
 [100, 101, 102]
 100
 100
 101
-101"#);
+101"#
+    );
 }
 
 #[test]
@@ -306,10 +337,13 @@ b = mkc()
 println(async_await(async_spawn(b, 3)))
 println(b(4))
 "#;
-    assert_eq!(same(src), r#"15
+    assert_eq!(
+        same(src),
+        r#"15
 615
 3
-4"#);
+4"#
+    );
 }
 
 #[test]
@@ -383,9 +417,12 @@ f = mk3(5)
 println(f(1))
 println(f(1))
 "#;
-    assert_eq!(same(src), r#"eval-scope-error
+    assert_eq!(
+        same(src),
+        r#"eval-scope-error
 11
-11"#);
+11"#
+    );
 }
 
 #[test]
@@ -419,7 +456,9 @@ println(h(2)(5))
 nested = [[y * x for y in range(3)] for x in range(3)]
 println(nested)
 "#;
-    assert_eq!(same(src), r#"[2, 4, 6, 8, 10, 12]
+    assert_eq!(
+        same(src),
+        r#"[2, 4, 6, 8, 10, 12]
 [2, 4, 6]
 [[0, 1], [1, 0], [2, 0], [2, 1]]
 {4: 16, 5: 25, 6: 36}
@@ -427,7 +466,8 @@ println(nested)
 [11, 12, 13, 14, 15, 16]
 [0, 3, 6, 9]
 [15, 16, 17]
-[[0, 0, 0], [0, 1, 2], [0, 2, 4]]"#);
+[[0, 0, 0], [0, 1, 2], [0, 2, 4]]"#
+    );
 }
 
 #[test]
@@ -457,13 +497,16 @@ fn lam(x) {
 }
 println(lam(10)(0))
 "#;
-    assert_eq!(same(src), r#"[0, 1, 2]
+    assert_eq!(
+        same(src),
+        r#"[0, 1, 2]
 [0, 1, 2]
 100
 [0, 0, 0]
 [0, 1, 2]
 [55, [0, 1, 2, 3]]
-[10, 11]"#);
+[10, 11]"#
+    );
 }
 
 #[test]
@@ -495,12 +538,15 @@ n = 5
 s = [n for n in range(2)]
 println(n)
 "#;
-    assert_eq!(same(src), r#"[0, 1, 2]
+    assert_eq!(
+        same(src),
+        r#"[0, 1, 2]
 2
 2
 {0: 1, 1: 2, 2: 3}
 2
-5"#);
+5"#
+    );
 }
 
 #[test]
@@ -543,11 +589,14 @@ p[0](5)
 p[0](6)
 println(p[1]())
 "#;
-    assert_eq!(same(src), r#"1
+    assert_eq!(
+        same(src),
+        r#"1
 2
 0
 1
-111"#);
+111"#
+    );
 }
 
 #[test]
@@ -592,11 +641,14 @@ z = mkstr("ab")
 println(z[0]())
 println(z[1](3))
 "#;
-    assert_eq!(same(src), r#"12
+    assert_eq!(
+        same(src),
+        r#"12
 [1, 5, 6]
 3
 ab!
-ababab"#);
+ababab"#
+    );
 }
 
 #[test]
@@ -616,11 +668,14 @@ fn mkp(th) {
 }
 println(filter(xs, mkp(1)))
 "#;
-    assert_eq!(same(src), r#"[3, 2, 1]
+    assert_eq!(
+        same(src),
+        r#"[3, 2, 1]
 [7, 5, 6]
 [3, 2]
 [1, 2, 3]
-[3, 2]"#);
+[3, 2]"#
+    );
 }
 
 #[test]
@@ -648,9 +703,12 @@ bb = a(1)
 println(bb())
 println(bb())
 "#;
-    assert_eq!(same(src), r#"2
+    assert_eq!(
+        same(src),
+        r#"2
 2
-3"#);
+3"#
+    );
 }
 
 #[test]
@@ -797,9 +855,12 @@ fn outer() {
 }
 println(outer())
 "#;
-    assert_eq!(same(src), r#"2006
+    assert_eq!(
+        same(src),
+        r#"2006
 205
-[11, 21]"#);
+[11, 21]"#
+    );
 }
 
 #[test]
@@ -933,7 +994,9 @@ find = mk6([{"n": "a", "v": 1}, {"n": "b", "v": 2}], "n")
 println(find("b"))
 println(find("z"))
 "#;
-    assert_eq!(same(src), r#"[49, [1, 2, 3], 3]
+    assert_eq!(
+        same(src),
+        r#"[49, [1, 2, 3], 3]
 [12, [1, 2, 3], 3]
 [29, [5, 6, 7], 3]
 [15, [1, 2, 3], 3]
@@ -949,5 +1012,6 @@ println(find("z"))
 9
 15
 {n: b, v: 2}
-null"#);
+null"#
+    );
 }

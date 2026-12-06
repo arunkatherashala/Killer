@@ -16,15 +16,15 @@
 //   killer-native --model-list            → lists installed models
 //   killer-native --model-install <file>  → copies a .gguf into ~/.killer/models/
 
-use std::path::{Path, PathBuf};
 use std::fs;
+use std::path::{Path, PathBuf};
 
 // --- Registry directory -------------------------------------------------------
 
 /// Returns `~/.killer/models/`, creating it if it doesn't exist.
 pub fn killer_models_dir() -> PathBuf {
     let home = home_dir();
-    let dir  = home.join(".killer").join("models");
+    let dir = home.join(".killer").join("models");
     if !dir.exists() {
         let _ = fs::create_dir_all(&dir);
     }
@@ -59,9 +59,7 @@ pub fn resolve_model_path(name: &str) -> Result<String, String> {
         if p.exists() {
             return Ok(name.to_string());
         }
-        return Err(format!(
-            "Model not found: {}\nCheck the path is correct.", name
-        ));
+        return Err(format!("Model not found: {}\nCheck the path is correct.", name));
     }
 
     // 2. Exact relative path (includes ./ prefix or direct filename with extension)
@@ -94,10 +92,10 @@ pub fn resolve_model_path(name: &str) -> Result<String, String> {
             .map(|e| e.path())
             .filter(|p| {
                 p.extension().map(|e| e == "gguf").unwrap_or(false)
-                && p.file_name()
-                   .and_then(|n| n.to_str())
-                   .map(|n| n.to_lowercase().contains(&name_lower))
-                   .unwrap_or(false)
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.to_lowercase().contains(&name_lower))
+                        .unwrap_or(false)
             })
             .collect();
 
@@ -107,12 +105,14 @@ pub fn resolve_model_path(name: &str) -> Result<String, String> {
             return Ok(matches[0].to_string_lossy().to_string());
         }
         if matches.len() > 1 {
-            let names: Vec<String> = matches.iter()
+            let names: Vec<String> = matches
+                .iter()
                 .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
                 .collect();
             return Err(format!(
                 "Ambiguous model name '{}' — multiple matches in ~/.killer/models/:\n  {}\nUse a more specific name.",
-                name, names.join("\n  ")
+                name,
+                names.join("\n  ")
             ));
         }
     }
@@ -166,10 +166,7 @@ pub fn pick_default_gguf_for_khlm() -> Option<String> {
         return None;
     }
     paths.sort();
-    paths
-        .into_iter()
-        .next()
-        .map(|p| p.to_string_lossy().to_string())
+    paths.into_iter().next().map(|p| p.to_string_lossy().to_string())
 }
 
 // --- Model management ---------------------------------------------------------
@@ -185,22 +182,23 @@ pub fn install_model(src_path: &str) -> Result<String, String> {
     }
 
     let models_dir = killer_models_dir();
-    let filename   = src.file_name().ok_or("Invalid filename")?;
-    let dest       = models_dir.join(filename);
+    let filename = src.file_name().ok_or("Invalid filename")?;
+    let dest = models_dir.join(filename);
 
     if dest.exists() {
         return Ok(format!("Already installed: {}", dest.display()));
     }
 
-    fs::copy(src, &dest)
-        .map_err(|e| format!("Failed to install: {}", e))?;
+    fs::copy(src, &dest).map_err(|e| format!("Failed to install: {}", e))?;
 
-    let size_mb = fs::metadata(&dest)
-        .map(|m| m.len() / (1024 * 1024))
-        .unwrap_or(0);
+    let size_mb = fs::metadata(&dest).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
 
-    Ok(format!("Installed: {}  ({} MB)\nLocation: {}",
-        filename.to_string_lossy(), size_mb, dest.display()))
+    Ok(format!(
+        "Installed: {}  ({} MB)\nLocation: {}",
+        filename.to_string_lossy(),
+        size_mb,
+        dest.display()
+    ))
 }
 
 /// List all installed models in ~/.killer/models/.
@@ -208,11 +206,17 @@ pub fn list_models() -> String {
     let models_dir = killer_models_dir();
 
     let entries: Vec<_> = match fs::read_dir(&models_dir) {
-        Err(_) => return format!("No models installed yet.\nRegistry: {}\n\nInstall with: killer-native --model-install <file.gguf>", models_dir.display()),
-        Ok(e)  => e.filter_map(|e| e.ok()).collect(),
+        Err(_) => {
+            return format!(
+                "No models installed yet.\nRegistry: {}\n\nInstall with: killer-native --model-install <file.gguf>",
+                models_dir.display()
+            )
+        }
+        Ok(e) => e.filter_map(|e| e.ok()).collect(),
     };
 
-    let mut models: Vec<(String, u64)> = entries.iter()
+    let mut models: Vec<(String, u64)> = entries
+        .iter()
         .map(|e| e.path())
         .filter(|p| p.extension().map(|e| e == "gguf").unwrap_or(false))
         .map(|p| {
@@ -240,7 +244,10 @@ pub fn list_models() -> String {
         out.push_str(&format!("  {:50} {:>6} MB   alias: {}\n", name, mb, alias));
     }
     out.push_str(&"-".repeat(60));
-    out.push_str(&format!("\n{} model(s) installed  |  Use short alias with --chat / --model\n", models.len()));
+    out.push_str(&format!(
+        "\n{} model(s) installed  |  Use short alias with --chat / --model\n",
+        models.len()
+    ));
     out
 }
 
@@ -250,12 +257,16 @@ fn short_alias(filename: &str) -> String {
     let stem = filename.trim_end_matches(".gguf");
     // Remove quantization suffix (q4_k_m, Q8_0, q4_0, etc.)
     let re_parts: Vec<&str> = stem.split('-').collect();
-    let meaningful: Vec<&str> = re_parts.iter()
+    let meaningful: Vec<&str> = re_parts
+        .iter()
         .take_while(|p| !p.to_lowercase().starts_with('q') || p.len() < 3)
         .copied()
         .collect();
-    if meaningful.is_empty() { stem.to_string() }
-    else { meaningful.join("-") }
+    if meaningful.is_empty() {
+        stem.to_string()
+    } else {
+        meaningful.join("-")
+    }
 }
 
 // --- Move models from current dir to registry --------------------------------
@@ -269,7 +280,7 @@ pub fn migrate_local_models() -> String {
     let mut errors = Vec::new();
 
     let entries = match fs::read_dir(&cwd) {
-        Ok(e)  => e,
+        Ok(e) => e,
         Err(e) => return format!("Cannot read current directory: {}", e),
     };
 
@@ -283,7 +294,7 @@ pub fn migrate_local_models() -> String {
                 continue;
             }
             match fs::rename(&path, &dest) {
-                Ok(_)  => moved.push(format!("  {} → {}", filename, dest.display())),
+                Ok(_) => moved.push(format!("  {} → {}", filename, dest.display())),
                 Err(_) => {
                     // rename fails across drives — fall back to copy+delete
                     match fs::copy(&path, &dest) {
@@ -303,7 +314,11 @@ pub fn migrate_local_models() -> String {
         out.push_str("No .gguf files found in current directory.");
     } else {
         if !moved.is_empty() {
-            out.push_str(&format!("Moved {} model(s) to {}:\n", moved.len(), models_dir.display()));
+            out.push_str(&format!(
+                "Moved {} model(s) to {}:\n",
+                moved.len(),
+                models_dir.display()
+            ));
             out.push_str(&moved.join("\n"));
         }
         if !errors.is_empty() {
@@ -311,6 +326,8 @@ pub fn migrate_local_models() -> String {
             out.push_str(&errors.join("\n"));
         }
     }
-    out.push_str(&format!("\n\nUse 'killer-native --model-list' to see installed models."));
+    out.push_str(&format!(
+        "\n\nUse 'killer-native --model-list' to see installed models."
+    ));
     out
 }

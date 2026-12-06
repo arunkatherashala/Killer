@@ -1,14 +1,13 @@
 /// Spill-to-Disk Manager for Killer V2.1
 /// Automatically overflows to SSD when RAM exhausted
-/// 
+///
 /// Design: 8GB RAM limit → Spill to 237GB SSD automatically
 /// Strategy: Keep "hot" data in RAM (LRU), cold data on disk
-/// 
+///
 /// Result: 100M+ pending operations possible (limited by SSD space, not RAM)
-
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{Read, Write, Result as IoResult};
+use std::io::{Read, Result as IoResult, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -104,7 +103,7 @@ struct SpillEntry {
 impl DiskBuffer {
     pub fn new(spill_dir: &str) -> IoResult<Self> {
         let path = PathBuf::from(spill_dir);
-        
+
         // Create directory if doesn't exist
         if !path.exists() {
             fs::create_dir_all(&path)?;
@@ -121,13 +120,16 @@ impl DiskBuffer {
         let file_path = self.spill_dir.join(format!("spill_{}.bin", key));
         let mut file = File::create(file_path)?;
         file.write_all(data)?;
-        
-        self.spill_manifest.insert(key, SpillEntry {
+
+        self.spill_manifest.insert(
             key,
-            file_offset: 0,
-            size: data.len(),
-            spilled_at: Instant::now(),
-        });
+            SpillEntry {
+                key,
+                file_offset: 0,
+                size: data.len(),
+                spilled_at: Instant::now(),
+            },
+        );
 
         self.total_spilled_bytes += data.len() as u64;
         Ok(())
@@ -143,7 +145,7 @@ impl DiskBuffer {
 
     pub fn remove(&mut self, key: u64) -> IoResult<()> {
         let file_path = self.spill_dir.join(format!("spill_{}.bin", key));
-        
+
         if file_path.exists() {
             fs::remove_file(file_path)?;
         }
@@ -186,8 +188,8 @@ pub struct SpillStrategy {
 impl SpillStrategy {
     pub fn default_for_system() -> Self {
         SpillStrategy {
-            spill_threshold_percent: 75,  // Spill at 75% RAM
-            force_spill_at_percent: 95,   // Force at 95%
+            spill_threshold_percent: 75, // Spill at 75% RAM
+            force_spill_at_percent: 95,  // Force at 95%
         }
     }
 
@@ -232,8 +234,8 @@ impl SpillManager {
     }
 
     pub fn insert(&mut self, key: u64, data: Vec<u8>) -> IoResult<()> {
-        let memory_percent = (self.memory_pool.memory_used() as u32 * 100)
-            / (self.memory_pool.max_size_bytes as u32).max(1);
+        let memory_percent =
+            (self.memory_pool.memory_used() as u32 * 100) / (self.memory_pool.max_size_bytes as u32).max(1);
 
         // Check if should spill
         if self.strategy.should_spill(memory_percent) {
@@ -299,10 +301,7 @@ impl SpillManager {
     }
 
     pub fn spill_ratio(&self) -> (usize, usize) {
-        (
-            self.memory_pool.memory_used(),
-            self.disk_buffer.spilled_count(),
-        )
+        (self.memory_pool.memory_used(), self.disk_buffer.spilled_count())
     }
 
     pub fn stats(&self) -> SpillStats {
@@ -310,10 +309,7 @@ impl SpillManager {
     }
 
     pub fn memory_stats(&self) -> (usize, usize) {
-        (
-            self.memory_pool.memory_used(),
-            self.memory_pool.memory_available(),
-        )
+        (self.memory_pool.memory_used(), self.memory_pool.memory_available())
     }
 
     pub fn capacity_estimate(&self) -> u64 {
@@ -332,7 +328,7 @@ mod tests {
     #[test]
     fn test_memory_pool_basic() {
         let mut pool = MemoryPool::new(10000);
-        
+
         pool.insert(1, vec![42; 100]).unwrap();
         assert!(pool.contains_key(1));
         assert_eq!(pool.size(), 1);
@@ -341,12 +337,12 @@ mod tests {
     #[test]
     fn test_memory_pool_lru() {
         let mut pool = MemoryPool::new(1000);
-        
+
         pool.insert(1, vec![42; 100]).unwrap();
         pool.insert(2, vec![42; 100]).unwrap();
-        
+
         let _ = pool.get(1); // Touch entry 1
-        
+
         // Evict should remove oldest untouched
         assert!(pool.evict_lru().is_some());
     }
@@ -357,13 +353,13 @@ mod tests {
         let _ = fs::remove_dir_all(temp_dir);
 
         let mut disk = DiskBuffer::new(temp_dir).unwrap();
-        
+
         disk.write(1, b"test data").unwrap();
         assert!(disk.contains_key(1));
-        
+
         let retrieved = disk.read(1).unwrap();
         assert_eq!(retrieved, b"test data");
-        
+
         disk.cleanup().unwrap();
         let _ = fs::remove_dir_all(temp_dir);
     }
@@ -375,19 +371,19 @@ mod tests {
 
         let strategy = SpillStrategy::default_for_system();
         let mut manager = SpillManager::new(temp_dir, 10000, strategy).unwrap();
-        
+
         manager.insert(1, vec![42; 100]).unwrap();
-        
+
         let retrieved = manager.retrieve(1).unwrap();
         assert!(retrieved.is_some());
-        
+
         let _ = fs::remove_dir_all(temp_dir);
     }
 
     #[test]
     fn test_spill_strategy() {
         let strategy = SpillStrategy::default_for_system();
-        
+
         assert!(strategy.should_spill(80));
         assert!(!strategy.should_spill(70));
         assert!(strategy.should_force_spill(95));

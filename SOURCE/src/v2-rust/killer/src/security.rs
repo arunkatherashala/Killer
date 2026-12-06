@@ -1,3 +1,4 @@
+use crate::error::VmError;
 /// Killer Security Module - Input validation, path safety, recursion limits
 /// Features:
 /// - Path traversal prevention
@@ -5,10 +6,8 @@
 /// - Input size validation
 /// - Resource quotas
 /// - Safe file operations
-
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use crate::error::VmError;
 
 /// Maximum recursion depth (prevents stack overflow)
 pub const MAX_RECURSION_DEPTH: usize = 10_000;
@@ -48,11 +47,7 @@ impl Default for SecurityConfig {
         SecurityConfig {
             max_execution_ms: 0,
             allow_unrestricted_file_access: false,
-            allowed_directories: vec![
-                PathBuf::from("."),
-                PathBuf::from("./examples"),
-                PathBuf::from("./src"),
-            ],
+            allowed_directories: vec![PathBuf::from("."), PathBuf::from("./examples"), PathBuf::from("./src")],
             max_recursion_depth: MAX_RECURSION_DEPTH,
             max_file_size: MAX_FILE_SIZE,
             enforce_path_canonicalization: true,
@@ -61,12 +56,9 @@ impl Default for SecurityConfig {
 }
 
 /// Validates a file path against security policy
-/// 
+///
 /// Returns Ok(normalized_path) if valid, Err if traversal attempt detected
-pub fn validate_file_path(
-    path: &str,
-    config: &SecurityConfig,
-) -> Result<PathBuf, VmError> {
+pub fn validate_file_path(path: &str, config: &SecurityConfig) -> Result<PathBuf, VmError> {
     // Convert to PathBuf
     let path_buf = PathBuf::from(path);
 
@@ -96,20 +88,17 @@ pub fn validate_file_path(
 
     // If canonicalization is enabled, verify the result is in allowed directory
     if config.enforce_path_canonicalization {
-        let canonical = std::fs::canonicalize(&path_buf).map_err(|e| {
-            VmError::SecurityError {
-                message: format!("Could not canonicalize path '{}': {}", path, e),
-                location: None,
-                suggestion: None,
-            }
+        let canonical = std::fs::canonicalize(&path_buf).map_err(|e| VmError::SecurityError {
+            message: format!("Could not canonicalize path '{}': {}", path, e),
+            location: None,
+            suggestion: None,
         })?;
 
         // Check if canonical path is within allowed directories
         let mut in_allowed_dir = false;
         for allowed_dir in &config.allowed_directories {
-            let allowed_canonical = std::fs::canonicalize(allowed_dir)
-                .unwrap_or_else(|_| allowed_dir.clone());
-            
+            let allowed_canonical = std::fs::canonicalize(allowed_dir).unwrap_or_else(|_| allowed_dir.clone());
+
             if canonical.starts_with(&allowed_canonical) {
                 in_allowed_dir = true;
                 break;
@@ -146,11 +135,7 @@ pub fn check_file_size(path: &Path, config: &SecurityConfig) -> Result<(), VmErr
             Ok(())
         }
         Err(e) => Err(VmError::IoError {
-            message: format!(
-                "Could not read file metadata '{}': {}",
-                path.display(),
-                e
-            ),
+            message: format!("Could not read file metadata '{}': {}", path.display(), e),
             location: None,
         }),
     }
@@ -165,11 +150,9 @@ pub fn read_file_safe(path: &str, config: &SecurityConfig) -> Result<String, VmE
     check_file_size(&path_buf, config)?;
 
     // Read file and strip UTF-8 BOM if present
-    let content = std::fs::read_to_string(&path_buf).map_err(|e| {
-        VmError::IoError {
-            message: format!("Could not read '{}': {}", path, e),
-            location: None,
-        }
+    let content = std::fs::read_to_string(&path_buf).map_err(|e| VmError::IoError {
+        message: format!("Could not read '{}': {}", path, e),
+        location: None,
     })?;
     Ok(content.strip_prefix('\u{FEFF}').unwrap_or(&content).to_string())
 }
@@ -197,10 +180,7 @@ impl RecursionGuard {
         let depth = self.current_depth.get();
         if depth >= self.max_depth {
             return Err(VmError::SecurityError {
-                message: format!(
-                    "Recursion limit exceeded: {} calls (max: {})",
-                    depth, self.max_depth
-                ),
+                message: format!("Recursion limit exceeded: {} calls (max: {})", depth, self.max_depth),
                 location: None,
                 suggestion: Some("Increase recursion limit or refactor to use iteration".to_string()),
             });
@@ -340,10 +320,7 @@ impl Drop for CapabilityScopeGuard {
 
 fn capability_denied(what: &str) -> VmError {
     VmError::SecurityError {
-        message: format!(
-            "Capability denied: {} is disabled in this execution context",
-            what
-        ),
+        message: format!("Capability denied: {} is disabled in this execution context", what),
         location: None,
         suggestion: Some(
             "Enable the corresponding flag on CapabilitySet (e.g. trusted_local()) or configure the host runtime."

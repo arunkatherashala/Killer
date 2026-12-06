@@ -37,7 +37,12 @@ struct Started(std::path::PathBuf);
 impl Started {
     fn new() -> Started {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("killer_started_{}_{}_{}.txt", module_path!(), std::process::id(), n));
+        let p = std::env::temp_dir().join(format!(
+            "killer_started_{}_{}_{}.txt",
+            module_path!(),
+            std::process::id(),
+            n
+        ));
         let _ = std::fs::remove_file(&p);
         Started(p)
     }
@@ -50,7 +55,11 @@ impl Started {
     fn wait(&self) {
         let started = Instant::now();
         while !self.0.exists() {
-            assert!(started.elapsed() < Duration::from_secs(60), "the handler never started ({})", self.0.display());
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the handler never started ({})",
+                self.0.display()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -68,7 +77,8 @@ fn send_get(port: u16, path: &str, timeout_s: u64) -> std::thread::JoinHandle<(u
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let nl = crlf();
-    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes()).expect("send");
+    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes())
+        .expect("send");
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = s.read_to_end(&mut buf);
@@ -96,7 +106,11 @@ impl Drop for Server {
 }
 
 fn start(src: &str) -> Server {
-    let path = std::env::temp_dir().join(format!("killer_pool_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_pool_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_killer"))
         .arg("run")
@@ -105,7 +119,10 @@ fn start(src: &str) -> Server {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    Server { child: Some(child), path }
+    Server {
+        child: Some(child),
+        path,
+    }
 }
 
 impl Server {
@@ -117,12 +134,24 @@ impl Server {
             if started.elapsed() > Duration::from_secs(secs) {
                 let _ = child.kill();
                 let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
-                panic!("server script hung for more than {} s: {}{}", secs, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                panic!(
+                    "server script hung for more than {} s: {}{}",
+                    secs,
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
-        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(&crlf(), "\n").trim().to_string()
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+        .replace(&crlf(), "\n")
+        .trim()
+        .to_string()
     }
 }
 
@@ -158,7 +187,11 @@ fn wait_ready(port: u16) {
         if get(port, "/ping", 30).0 == 200 {
             return;
         }
-        assert!(started.elapsed() < Duration::from_secs(120), "server never came up on port {}", port);
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "server never came up on port {}",
+            port
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -179,14 +212,20 @@ println("served", n)
 "#
     ));
     wait_ready(port);
-    let slow: Vec<_> = (0..20).map(|_| std::thread::spawn(move || get(port, "/slow", 120))).collect();
+    let slow: Vec<_> = (0..20)
+        .map(|_| std::thread::spawn(move || get(port, "/slow", 120)))
+        .collect();
     std::thread::sleep(Duration::from_millis(1000));
     let t = Instant::now();
     let fast = get(port, "/fast", 60);
     let took = t.elapsed();
     assert_eq!(fast, (200, "fast".to_string()));
     // waiting behind the slow handlers would take 11 s or more; 8 s leaves room for a loaded machine
-    assert!(took < Duration::from_secs(8), "the fast request waited {:?} behind slow ones", took);
+    assert!(
+        took < Duration::from_secs(8),
+        "the fast request waited {:?} behind slow ones",
+        took
+    );
     for s in slow {
         assert_eq!(s.join().unwrap(), (200, "slow".to_string()));
     }
@@ -305,7 +344,8 @@ println("served", n)
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let nl = crlf();
-        s.write_all(format!("POST /add?v={v} HTTP/1.1{nl}Host: x{nl}Content-Length: 0{nl}{nl}").as_bytes()).unwrap();
+        s.write_all(format!("POST /add?v={v} HTTP/1.1{nl}Host: x{nl}Content-Length: 0{nl}{nl}").as_bytes())
+            .unwrap();
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
         out
@@ -344,7 +384,11 @@ println("served", n)
     let t = Instant::now();
     assert_eq!(get(port, "/stop", 60), (200, "stopping".to_string()));
     // waiting behind /slow would take 7.5 s or more
-    assert!(t.elapsed() < Duration::from_secs(4), "/stop waited {:?} behind /slow", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(4),
+        "/stop waited {:?} behind /slow",
+        t.elapsed()
+    );
     // the in-flight request still gets its full answer
     assert_eq!(slow.join().unwrap(), (200, "slow done".to_string()));
     assert_eq!(srv.finish(60), "served 3");
@@ -379,7 +423,11 @@ println("served", n)
     let t = Instant::now();
     // ping and stop completed; the stuck handler is abandoned after about 1 s
     assert_eq!(srv.finish(60), "served 2");
-    assert!(t.elapsed() < Duration::from_secs(10), "serve waited {:?} for the stuck handler", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(10),
+        "serve waited {:?} for the stuck handler",
+        t.elapsed()
+    );
 }
 
 #[test]
@@ -401,12 +449,18 @@ println("served", n, "handler calls", mutex_get(calls) + 1)
     ));
     wait_ready(port);
     let t = Instant::now();
-    let clients: Vec<_> = (0..14).map(|_| std::thread::spawn(move || get(port, "/work", 120))).collect();
+    let clients: Vec<_> = (0..14)
+        .map(|_| std::thread::spawn(move || get(port, "/work", 120)))
+        .collect();
     let results: Vec<(u16, String)> = clients.into_iter().map(|c| c.join().unwrap()).collect();
     let ok = results.iter().filter(|r| **r == (200, "done".to_string())).count();
     // exactly 8 more requests reach a handler (1 ping + 8 = 9); every other client is refused (503 or closed)
     assert_eq!(ok, 8, "{:?}", results);
-    assert!(results.iter().all(|r| r.0 == 200 || r.0 == 503 || r.0 == 0), "{:?}", results);
+    assert!(
+        results.iter().all(|r| r.0 == 200 || r.0 == 503 || r.0 == 0),
+        "{:?}",
+        results
+    );
     // 8 handlers of 1.5 s on 4 workers take about 3 s; one at a time would take 12 s
     assert!(t.elapsed() < Duration::from_secs(8), "took {:?}", t.elapsed());
     assert_eq!(srv.finish(60), "served 9 handler calls 9");
@@ -441,7 +495,11 @@ println("served", n)
     ));
     wait_ready(port);
     fn fib(n: u64) -> u64 {
-        if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+        if n < 2 {
+            n
+        } else {
+            fib(n - 1) + fib(n - 2)
+        }
     }
     for round in 0..rounds {
         let clients: Vec<_> = (0..per_round)
@@ -453,7 +511,13 @@ println("served", n)
         for c in clients {
             let (k, (status, body)) = c.join().unwrap();
             assert_eq!(status, 200, "round {} k {}: {}", round, k, body);
-            let want = format!("{{\"k\":{},\"double\":{},\"fib\":{},\"tag\":\"t{}\",\"names\":[\"k\"]}}", k, k * 2, fib(k % 15), k);
+            let want = format!(
+                "{{\"k\":{},\"double\":{},\"fib\":{},\"tag\":\"t{}\",\"names\":[\"k\"]}}",
+                k,
+                k * 2,
+                fib(k % 15),
+                k
+            );
             assert_eq!(body, want, "round {} k {}", round, k);
         }
     }
@@ -462,7 +526,11 @@ println("served", n)
 
 #[test]
 fn bad_pool_options_are_errors() {
-    for (opts, msg) in [("{\"workers\": 0}", "workers"), ("{\"queue\": -1}", "queue"), ("{\"workers\": \"x\"}", "workers")] {
+    for (opts, msg) in [
+        ("{\"workers\": 0}", "workers"),
+        ("{\"queue\": -1}", "queue"),
+        ("{\"workers\": \"x\"}", "workers"),
+    ] {
         let srv = start(&format!("serve(0, fn(r) {{ return \"x\" }}, {})\n", opts));
         let out = srv.finish(60);
         assert!(out.contains(msg), "{} -> {}", opts, out);
@@ -552,7 +620,10 @@ println("served", n)
                 let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
                 s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
                 let nl = crlf();
-                s.write_all(format!("GET /events?t=s{i} HTTP/1.1{nl}Host: x{nl}Accept: text/event-stream{nl}{nl}").as_bytes()).unwrap();
+                s.write_all(
+                    format!("GET /events?t=s{i} HTTP/1.1{nl}Host: x{nl}Accept: text/event-stream{nl}{nl}").as_bytes(),
+                )
+                .unwrap();
                 let mut out = String::new();
                 let _ = s.read_to_string(&mut out);
                 (i, out, t0.elapsed())
@@ -565,7 +636,11 @@ println("served", n)
     let t = Instant::now();
     assert_eq!(get(port, "/fast", 60), (200, "fast".to_string()));
     let fast_done = t0.elapsed();
-    assert!(t.elapsed() < Duration::from_secs(4), "the fast request waited {:?} behind the streams", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(4),
+        "the fast request waited {:?} behind the streams",
+        t.elapsed()
+    );
     for h in streams {
         let (i, out, ended) = h.join().unwrap();
         assert!(out.starts_with("HTTP/1.1 200"), "stream {}: {}", i, out);
@@ -573,7 +648,13 @@ println("served", n)
         let data: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("data: ")).collect();
         let want: Vec<String> = (0..5).map(|k| format!("s{}-{}", i, k)).collect();
         assert_eq!(data, want, "stream {}: {}", i, out);
-        assert!(ended > fast_done, "stream {} ended at {:?}, before the fast client was served at {:?}", i, ended, fast_done);
+        assert!(
+            ended > fast_done,
+            "stream {} ended at {:?}, before the fast client was served at {:?}",
+            i,
+            ended,
+            fast_done
+        );
     }
     assert_eq!(srv.finish(60), "served 6");
 }
@@ -602,7 +683,9 @@ println("served", n)
                 s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
                 go.wait();
                 let nl = crlf();
-                if s.write_all(format!("GET /x HTTP/1.1{nl}Host: x{nl}Connection: close{nl}{nl}").as_bytes()).is_err() {
+                if s.write_all(format!("GET /x HTTP/1.1{nl}Host: x{nl}Connection: close{nl}{nl}").as_bytes())
+                    .is_err()
+                {
                     return (0, String::new());
                 }
                 let mut buf = Vec::new();
@@ -615,7 +698,13 @@ println("served", n)
         .collect();
     let results: Vec<(u16, String)> = clients.into_iter().map(|c| c.join().unwrap()).collect();
     let refused = results.iter().filter(|r| r.0 != 200).count();
-    assert_eq!(refused, 0, "{} of 200 burst requests were not answered 200: {:?}", refused, results.iter().filter(|r| r.0 != 200).take(3).collect::<Vec<_>>());
+    assert_eq!(
+        refused,
+        0,
+        "{} of 200 burst requests were not answered 200: {:?}",
+        refused,
+        results.iter().filter(|r| r.0 != 200).take(3).collect::<Vec<_>>()
+    );
     assert_eq!(srv.finish(60), "served 201");
 }
 
@@ -667,17 +756,29 @@ println("served", n)
         .collect();
     let t = Instant::now();
     while waiting.load(Ordering::SeqCst) < 6 {
-        assert!(t.elapsed() < Duration::from_secs(60), "the slow clients never got their partial heads out");
+        assert!(
+            t.elapsed() < Duration::from_secs(60),
+            "the slow clients never got their partial heads out"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     // every slow client now holds a connection with half a request: the fast one must still be answered
     let fast = get(port, "/fast", 30);
     fast_done.store(true, Ordering::SeqCst);
-    assert_eq!(fast, (200, "hi /fast".to_string()), "the fast request was not answered while slow senders held connections");
+    assert_eq!(
+        fast,
+        (200, "hi /fast".to_string()),
+        "the fast request was not answered while slow senders held connections"
+    );
     for (i, h) in slow.into_iter().enumerate() {
         let (released, out) = h.join().unwrap();
         assert!(released, "slow {i} gave up waiting for the fast reply");
-        assert!(out.starts_with("HTTP/1.1 200") && out.ends_with(&format!("hi /slow{}", i)), "slow {}: {}", i, out);
+        assert!(
+            out.starts_with("HTTP/1.1 200") && out.ends_with(&format!("hi /slow{}", i)),
+            "slow {}: {}",
+            i,
+            out
+        );
     }
     assert_eq!(srv.finish(60), "served 8");
 }
@@ -703,7 +804,8 @@ println("served", n)
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let t = Instant::now();
-        s.write_all(format!("GET /x HTTP/1.1{nl}Host: x{nl}Connection: close{nl}{nl}").as_bytes()).unwrap();
+        s.write_all(format!("GET /x HTTP/1.1{nl}Host: x{nl}Connection: close{nl}{nl}").as_bytes())
+            .unwrap();
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
         let took = t.elapsed();
@@ -729,7 +831,11 @@ println("served", n)
         }
     }
     let best = rounds.iter().map(|r| r.0).min().unwrap();
-    assert!(best < Duration::from_micros(1200), "median latency of every round over 1.2 ms (median, p10, p90): {:?}", rounds);
+    assert!(
+        best < Duration::from_micros(1200),
+        "median latency of every round over 1.2 ms (median, p10, p90): {:?}",
+        rounds
+    );
     // the server stops at max_requests: send the rest so it ends now
     let mut rest = served;
     while rest < 1000 {

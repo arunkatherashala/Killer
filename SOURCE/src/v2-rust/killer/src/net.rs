@@ -1,10 +1,10 @@
 // Week 2: TCP Socket API for Killer Runtime
 // Provides TcpListener and TcpStream for networking support
 
-use crate::value::Value;
 use crate::error::VmError;
-use std::net::{TcpListener, TcpStream};
+use crate::value::Value;
 use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 /// Wrapper for TcpListener to be stored in Killer values
@@ -26,12 +26,10 @@ impl KillerTcpListener {
     /// Create a new TCP listener bound to address:port
     pub fn bind(addr: &str) -> Result<Self, String> {
         match TcpListener::bind(addr) {
-            Ok(listener) => {
-                Ok(KillerTcpListener {
-                    inner: Arc::new(Mutex::new(listener)),
-                    addr: addr.to_string(),
-                })
-            }
+            Ok(listener) => Ok(KillerTcpListener {
+                inner: Arc::new(Mutex::new(listener)),
+                addr: addr.to_string(),
+            }),
             Err(e) => Err(format!("Failed to bind to {}: {}", addr, e)),
         }
     }
@@ -39,14 +37,12 @@ impl KillerTcpListener {
     /// Accept a new connection
     pub fn accept(&self) -> Result<KillerTcpStream, String> {
         let listener = self.inner.lock().map_err(|e| format!("Lock error: {}", e))?;
-        
+
         match listener.accept() {
-            Ok((stream, addr)) => {
-                Ok(KillerTcpStream {
-                    inner: Arc::new(Mutex::new(stream)),
-                    remote_addr: addr.to_string(),
-                })
-            }
+            Ok((stream, addr)) => Ok(KillerTcpStream {
+                inner: Arc::new(Mutex::new(stream)),
+                remote_addr: addr.to_string(),
+            }),
             Err(e) => Err(format!("Accept failed: {}", e)),
         }
     }
@@ -54,7 +50,8 @@ impl KillerTcpListener {
     /// Set to non-blocking mode
     pub fn set_nonblocking(&self, nonblocking: bool) -> Result<(), String> {
         let listener = self.inner.lock().map_err(|e| format!("Lock error: {}", e))?;
-        listener.set_nonblocking(nonblocking)
+        listener
+            .set_nonblocking(nonblocking)
             .map_err(|e| format!("Set nonblocking failed: {}", e))
     }
 }
@@ -64,7 +61,7 @@ impl KillerTcpStream {
     pub fn read(&self, size: usize) -> Result<Vec<u8>, String> {
         let mut stream = self.inner.lock().map_err(|e| format!("Lock error: {}", e))?;
         let mut buf = vec![0; size];
-        
+
         match stream.read(&mut buf) {
             Ok(n) => {
                 buf.truncate(n);
@@ -78,7 +75,7 @@ impl KillerTcpStream {
     pub fn read_exact(&self, size: usize) -> Result<Vec<u8>, String> {
         let mut stream = self.inner.lock().map_err(|e| format!("Lock error: {}", e))?;
         let mut buf = vec![0; size];
-        
+
         match stream.read_exact(&mut buf) {
             Ok(_) => Ok(buf),
             Err(e) => Err(format!("Read exact failed: {}", e)),
@@ -88,7 +85,7 @@ impl KillerTcpStream {
     /// Write bytes to the stream
     pub fn write(&self, data: &[u8]) -> Result<usize, String> {
         let mut stream = self.inner.lock().map_err(|e| format!("Lock error: {}", e))?;
-        
+
         match stream.write(data) {
             Ok(n) => Ok(n),
             Err(e) => Err(format!("Write failed: {}", e)),
@@ -98,7 +95,7 @@ impl KillerTcpStream {
     /// Write all bytes to the stream
     pub fn write_all(&self, data: &[u8]) -> Result<(), String> {
         let mut stream = self.inner.lock().map_err(|e| format!("Lock error: {}", e))?;
-        
+
         match stream.write_all(data) {
             Ok(_) => Ok(()),
             Err(e) => Err(format!("Write all failed: {}", e)),
@@ -119,7 +116,8 @@ impl KillerTcpStream {
     /// Set to non-blocking mode
     pub fn set_nonblocking(&self, nonblocking: bool) -> Result<(), String> {
         let stream = self.inner.lock().map_err(|e| format!("Lock error: {}", e))?;
-        stream.set_nonblocking(nonblocking)
+        stream
+            .set_nonblocking(nonblocking)
             .map_err(|e| format!("Set nonblocking failed: {}", e))
     }
 }
@@ -139,7 +137,10 @@ pub fn builtin_tcp_listener_new(args: &[Value]) -> Result<Value, VmError> {
                 Ok(listener) => {
                     // Return as object with methods
                     let mut obj = std::collections::HashMap::new();
-                    obj.insert("__listener_ptr".to_string(), Value::Str(format!("{:p}", &listener).into()));
+                    obj.insert(
+                        "__listener_ptr".to_string(),
+                        Value::Str(format!("{:p}", &listener).into()),
+                    );
                     Ok(Value::Dict(crate::value::SharedDict::new(obj)))
                 }
                 Err(e) => Err(VmError::runtime_error(e)),
@@ -161,7 +162,10 @@ pub fn builtin_tcp_listener_accept(args: &[Value]) -> Result<Value, VmError> {
     // In a real implementation, we'd need to store the listener somewhere
     // For now, return a mock stream
     let mut stream_obj = std::collections::HashMap::new();
-    stream_obj.insert("remote_addr".to_string(), Value::Str("127.0.0.1:12345".to_string().into()));
+    stream_obj.insert(
+        "remote_addr".to_string(),
+        Value::Str("127.0.0.1:12345".to_string().into()),
+    );
     Ok(Value::Dict(crate::value::SharedDict::new(stream_obj)))
 }
 

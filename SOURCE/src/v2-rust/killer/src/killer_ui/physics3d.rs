@@ -4,7 +4,7 @@
 //! narrowphase GJK-like, contact resolution, raycasting/picking.
 //! Spatial audio positioning.
 
-use super::scene3d::{Vec3, Quat, Mat4};
+use super::scene3d::{Mat4, Quat, Vec3};
 use std::collections::HashMap;
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -53,11 +53,19 @@ impl RigidBody {
     pub fn new(id: BodyId, collider: ColliderShape, body_type: BodyType) -> Self {
         let mass = if body_type == BodyType::Static { 0.0 } else { 1.0 };
         RigidBody {
-            id, body_type, position: Vec3::ZERO, rotation: Quat::IDENTITY,
-            velocity: Vec3::ZERO, angular_velocity: Vec3::ZERO,
-            mass, inv_mass: if mass > 0.0 { 1.0 / mass } else { 0.0 },
-            restitution: 0.3, friction: 0.5, collider,
-            force_accumulator: Vec3::ZERO, gravity_scale: 1.0,
+            id,
+            body_type,
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            mass,
+            inv_mass: if mass > 0.0 { 1.0 / mass } else { 0.0 },
+            restitution: 0.3,
+            friction: 0.5,
+            collider,
+            force_accumulator: Vec3::ZERO,
+            gravity_scale: 1.0,
         }
     }
 
@@ -96,15 +104,27 @@ pub struct Contact {
 
 /// Sphere-sphere collision test.
 pub fn collide_sphere_sphere(a: &RigidBody, b: &RigidBody) -> Option<Contact> {
-    let ra = match &a.collider { ColliderShape::Sphere { radius } => *radius, _ => return None };
-    let rb = match &b.collider { ColliderShape::Sphere { radius } => *radius, _ => return None };
+    let ra = match &a.collider {
+        ColliderShape::Sphere { radius } => *radius,
+        _ => return None,
+    };
+    let rb = match &b.collider {
+        ColliderShape::Sphere { radius } => *radius,
+        _ => return None,
+    };
     let d = b.position.sub(&a.position);
     let dist = d.length();
     let overlap = ra + rb - dist;
     if overlap > 0.0 {
         let normal = if dist > 1e-12 { d.scale(1.0 / dist) } else { Vec3::UP };
         let point = a.position.add(&normal.scale(ra));
-        Some(Contact { body_a: a.id, body_b: b.id, point, normal, depth: overlap })
+        Some(Contact {
+            body_a: a.id,
+            body_b: b.id,
+            point,
+            normal,
+            depth: overlap,
+        })
     } else {
         None
     }
@@ -112,13 +132,25 @@ pub fn collide_sphere_sphere(a: &RigidBody, b: &RigidBody) -> Option<Contact> {
 
 /// Sphere-plane collision test.
 pub fn collide_sphere_plane(sphere: &RigidBody, plane: &RigidBody) -> Option<Contact> {
-    let radius = match &sphere.collider { ColliderShape::Sphere { radius } => *radius, _ => return None };
-    let (normal, plane_d) = match &plane.collider { ColliderShape::Plane { normal, distance } => (*normal, *distance), _ => return None };
+    let radius = match &sphere.collider {
+        ColliderShape::Sphere { radius } => *radius,
+        _ => return None,
+    };
+    let (normal, plane_d) = match &plane.collider {
+        ColliderShape::Plane { normal, distance } => (*normal, *distance),
+        _ => return None,
+    };
     let dist = sphere.position.dot(&normal) - plane_d;
     let penetration = radius - dist;
     if penetration > 0.0 {
         let point = sphere.position.sub(&normal.scale(dist));
-        Some(Contact { body_a: sphere.id, body_b: plane.id, point, normal, depth: penetration })
+        Some(Contact {
+            body_a: sphere.id,
+            body_b: plane.id,
+            point,
+            normal,
+            depth: penetration,
+        })
     } else {
         None
     }
@@ -126,16 +158,18 @@ pub fn collide_sphere_plane(sphere: &RigidBody, plane: &RigidBody) -> Option<Con
 
 /// AABB overlap test for broadphase.
 pub fn aabb_overlap(a_pos: &Vec3, a_half: &Vec3, b_pos: &Vec3, b_half: &Vec3) -> bool {
-    (a_pos.x - b_pos.x).abs() <= a_half.x + b_half.x &&
-    (a_pos.y - b_pos.y).abs() <= a_half.y + b_half.y &&
-    (a_pos.z - b_pos.z).abs() <= a_half.z + b_half.z
+    (a_pos.x - b_pos.x).abs() <= a_half.x + b_half.x
+        && (a_pos.y - b_pos.y).abs() <= a_half.y + b_half.y
+        && (a_pos.z - b_pos.z).abs() <= a_half.z + b_half.z
 }
 
 /// Resolve a contact (apply impulse).
 pub fn resolve_contact(a: &mut RigidBody, b: &mut RigidBody, contact: &Contact) {
     let relative_vel = a.velocity.sub(&b.velocity);
     let vel_along_normal = relative_vel.dot(&contact.normal);
-    if vel_along_normal > 0.0 { return; } // separating
+    if vel_along_normal > 0.0 {
+        return;
+    } // separating
 
     let e = a.restitution.min(b.restitution);
     let j = -(1.0 + e) * vel_along_normal / (a.inv_mass + b.inv_mass);
@@ -151,9 +185,9 @@ pub fn resolve_contact(a: &mut RigidBody, b: &mut RigidBody, contact: &Contact) 
     // Positional correction (prevent sinking)
     let corrp = 0.8;
     let slop = 0.01;
-    let correction = contact.normal.scale(
-        ((contact.depth - slop).max(0.0) / (a.inv_mass + b.inv_mass)) * corrp
-    );
+    let correction = contact
+        .normal
+        .scale(((contact.depth - slop).max(0.0) / (a.inv_mass + b.inv_mass)) * corrp);
     if a.body_type == BodyType::Dynamic {
         a.position = a.position.add(&correction.scale(a.inv_mass));
     }
@@ -190,9 +224,15 @@ impl PhysicsWorld {
         id
     }
 
-    pub fn get(&self, id: BodyId) -> Option<&RigidBody> { self.bodies.get(&id) }
-    pub fn get_mut(&mut self, id: BodyId) -> Option<&mut RigidBody> { self.bodies.get_mut(&id) }
-    pub fn body_count(&self) -> usize { self.bodies.len() }
+    pub fn get(&self, id: BodyId) -> Option<&RigidBody> {
+        self.bodies.get(&id)
+    }
+    pub fn get_mut(&mut self, id: BodyId) -> Option<&mut RigidBody> {
+        self.bodies.get_mut(&id)
+    }
+    pub fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
 
     /// Step the simulation forward by dt seconds.
     pub fn step(&mut self, dt: f64) {
@@ -201,7 +241,9 @@ impl PhysicsWorld {
         // Apply gravity + integrate forces
         for &id in &ids {
             if let Some(body) = self.bodies.get_mut(&id) {
-                if body.body_type != BodyType::Dynamic { continue; }
+                if body.body_type != BodyType::Dynamic {
+                    continue;
+                }
                 let g = self.gravity.scale(body.gravity_scale);
                 let accel = body.force_accumulator.scale(body.inv_mass).add(&g);
                 body.velocity = body.velocity.add(&accel.scale(dt));
@@ -223,7 +265,11 @@ impl PhysicsWorld {
                         (ColliderShape::Sphere { .. }, ColliderShape::Sphere { .. }) => collide_sphere_sphere(a, b),
                         (ColliderShape::Sphere { .. }, ColliderShape::Plane { .. }) => collide_sphere_plane(a, b),
                         (ColliderShape::Plane { .. }, ColliderShape::Sphere { .. }) => {
-                            collide_sphere_plane(b, a).map(|mut c| { std::mem::swap(&mut c.body_a, &mut c.body_b); c.normal = c.normal.scale(-1.0); c })
+                            collide_sphere_plane(b, a).map(|mut c| {
+                                std::mem::swap(&mut c.body_a, &mut c.body_b);
+                                c.normal = c.normal.scale(-1.0);
+                                c
+                            })
                         }
                         _ => None,
                     }
@@ -253,7 +299,9 @@ impl PhysicsWorld {
 }
 
 impl Default for PhysicsWorld {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -269,7 +317,10 @@ pub struct Ray {
 
 impl Ray {
     pub fn new(origin: Vec3, direction: Vec3) -> Self {
-        Ray { origin, direction: direction.normalize() }
+        Ray {
+            origin,
+            direction: direction.normalize(),
+        }
     }
 
     pub fn point_at(&self, t: f64) -> Vec3 {
@@ -292,17 +343,29 @@ pub fn ray_sphere(ray: &Ray, center: &Vec3, radius: f64) -> Option<f64> {
     let b = oc.dot(&ray.direction);
     let c = oc.dot(&oc) - radius * radius;
     let disc = b * b - c;
-    if disc < 0.0 { return None; }
+    if disc < 0.0 {
+        return None;
+    }
     let t = -b - disc.sqrt();
-    if t > 0.0 { Some(t) } else { None }
+    if t > 0.0 {
+        Some(t)
+    } else {
+        None
+    }
 }
 
 /// Cast a ray against a plane.
 pub fn ray_plane(ray: &Ray, normal: &Vec3, distance: f64) -> Option<f64> {
     let denom = normal.dot(&ray.direction);
-    if denom.abs() < 1e-6 { return None; }
+    if denom.abs() < 1e-6 {
+        return None;
+    }
     let t = (distance - normal.dot(&ray.origin)) / denom;
-    if t > 0.0 { Some(t) } else { None }
+    if t > 0.0 {
+        Some(t)
+    } else {
+        None
+    }
 }
 
 /// Cast a ray against all bodies in a physics world.
@@ -310,19 +373,25 @@ pub fn raycast(world: &PhysicsWorld, ray: &Ray) -> Option<RayHit> {
     let mut best: Option<RayHit> = None;
     for body in world.bodies.values() {
         let hit = match &body.collider {
-            ColliderShape::Sphere { radius } => {
-                ray_sphere(ray, &body.position, *radius).map(|t| {
-                    let point = ray.point_at(t);
-                    let normal = point.sub(&body.position).normalize();
-                    RayHit { body_id: body.id, point, normal, distance: t }
-                })
-            }
-            ColliderShape::Plane { normal, distance } => {
-                ray_plane(ray, normal, *distance).map(|t| {
-                    let point = ray.point_at(t);
-                    RayHit { body_id: body.id, point, normal: *normal, distance: t }
-                })
-            }
+            ColliderShape::Sphere { radius } => ray_sphere(ray, &body.position, *radius).map(|t| {
+                let point = ray.point_at(t);
+                let normal = point.sub(&body.position).normalize();
+                RayHit {
+                    body_id: body.id,
+                    point,
+                    normal,
+                    distance: t,
+                }
+            }),
+            ColliderShape::Plane { normal, distance } => ray_plane(ray, normal, *distance).map(|t| {
+                let point = ray.point_at(t);
+                RayHit {
+                    body_id: body.id,
+                    point,
+                    normal: *normal,
+                    distance: t,
+                }
+            }),
             _ => None,
         };
         if let Some(h) = hit {
@@ -335,10 +404,7 @@ pub fn raycast(world: &PhysicsWorld, ray: &Ray) -> Option<RayHit> {
 }
 
 /// Generate a picking ray from screen coordinates.
-pub fn screen_to_ray(
-    x: f64, y: f64, width: f64, height: f64,
-    inv_proj: &Mat4, inv_view: &Mat4,
-) -> Ray {
+pub fn screen_to_ray(x: f64, y: f64, width: f64, height: f64, inv_proj: &Mat4, inv_view: &Mat4) -> Ray {
     let ndc_x = (2.0 * x / width) - 1.0;
     let ndc_y = 1.0 - (2.0 * y / height);
     let clip_near = Vec3::new(ndc_x, ndc_y, -1.0);
@@ -367,17 +433,26 @@ pub struct AudioSource {
 impl AudioSource {
     pub fn new(id: u64, name: &str, position: Vec3) -> Self {
         AudioSource {
-            id, name: name.into(), position,
-            volume: 1.0, max_distance: 100.0, rolloff: 1.0,
-            playing: false, looping: false,
+            id,
+            name: name.into(),
+            position,
+            volume: 1.0,
+            max_distance: 100.0,
+            rolloff: 1.0,
+            playing: false,
+            looping: false,
         }
     }
 
     /// Compute effective volume at listener position (inverse distance).
     pub fn effective_volume(&self, listener_pos: &Vec3) -> f64 {
         let d = self.position.distance(listener_pos);
-        if d < 0.01 { return self.volume; }
-        if d > self.max_distance { return 0.0; }
+        if d < 0.01 {
+            return self.volume;
+        }
+        if d > self.max_distance {
+            return 0.0;
+        }
         self.volume / (1.0 + self.rolloff * d)
     }
 
@@ -410,7 +485,14 @@ mod tests {
     fn sphere_plane_collision() {
         let mut sphere = RigidBody::new(1, ColliderShape::Sphere { radius: 1.0 }, BodyType::Dynamic);
         sphere.position = Vec3::new(0.0, 0.5, 0.0);
-        let plane = RigidBody::new(2, ColliderShape::Plane { normal: Vec3::UP, distance: 0.0 }, BodyType::Static);
+        let plane = RigidBody::new(
+            2,
+            ColliderShape::Plane {
+                normal: Vec3::UP,
+                distance: 0.0,
+            },
+            BodyType::Static,
+        );
         let contact = collide_sphere_plane(&sphere, &plane);
         assert!(contact.is_some());
     }
@@ -427,10 +509,18 @@ mod tests {
     #[test]
     fn physics_sphere_on_plane() {
         let mut world = PhysicsWorld::new();
-        let _floor = world.add_body(ColliderShape::Plane { normal: Vec3::UP, distance: 0.0 }, BodyType::Static);
+        let _floor = world.add_body(
+            ColliderShape::Plane {
+                normal: Vec3::UP,
+                distance: 0.0,
+            },
+            BodyType::Static,
+        );
         let ball = world.add_body(ColliderShape::Sphere { radius: 0.5 }, BodyType::Dynamic);
         world.get_mut(ball).unwrap().position = Vec3::new(0.0, 2.0, 0.0);
-        for _ in 0..100 { world.step(0.016); }
+        for _ in 0..100 {
+            world.step(0.016);
+        }
         // Ball should have settled near the plane
         assert!(world.get(ball).unwrap().position.y < 2.0);
     }
@@ -465,12 +555,16 @@ mod tests {
     #[test]
     fn aabb_test() {
         assert!(aabb_overlap(
-            &Vec3::ZERO, &Vec3::ONE,
-            &Vec3::new(1.5, 0.0, 0.0), &Vec3::ONE,
+            &Vec3::ZERO,
+            &Vec3::ONE,
+            &Vec3::new(1.5, 0.0, 0.0),
+            &Vec3::ONE,
         ));
         assert!(!aabb_overlap(
-            &Vec3::ZERO, &Vec3::ONE,
-            &Vec3::new(3.0, 0.0, 0.0), &Vec3::ONE,
+            &Vec3::ZERO,
+            &Vec3::ONE,
+            &Vec3::new(3.0, 0.0, 0.0),
+            &Vec3::ONE,
         ));
     }
 

@@ -1,6 +1,6 @@
-use crate::value::{Value, ObjectInstance};
-use crate::error::VmError;
 use crate::bytecode::Program;
+use crate::error::VmError;
+use crate::value::{ObjectInstance, Value};
 use std::collections::HashMap;
 
 /// Handles object creation, method dispatch, and property access
@@ -20,7 +20,7 @@ impl ObjectManager {
 
         // Extract methods from class_info
         let (_parent, methods) = class_info;
-        
+
         // Look for constructor (init method)
         if let Some((_method_name, params, body)) = methods.iter().find(|(name, _, _)| name == "init") {
             // Lightweight constructor: extract simple field assignments
@@ -43,9 +43,7 @@ impl ObjectManager {
                     };
 
                     let assigned = match value {
-                        crate::ast::Expr::Identifier(name) => {
-                            param_bindings.get(name).cloned().unwrap_or(Value::Null)
-                        }
+                        crate::ast::Expr::Identifier(name) => param_bindings.get(name).cloned().unwrap_or(Value::Null),
                         crate::ast::Expr::String(s) => Value::Str(s.clone().into()),
                         crate::ast::Expr::Number(n) => Value::Number(*n),
                         crate::ast::Expr::Bool(b) => Value::Bool(*b),
@@ -76,9 +74,7 @@ impl ObjectManager {
 
                 loop {
                     if visited.contains(&current_class) {
-                        return Err(VmError::runtime_error(
-                            "Circular inheritance detected".to_string(),
-                        ));
+                        return Err(VmError::runtime_error("Circular inheritance detected".to_string()));
                     }
                     visited.insert(current_class.clone());
 
@@ -115,17 +111,11 @@ impl ObjectManager {
     }
 
     /// Call method on string value
-    pub fn call_string_method(
-        s: &str,
-        method_name: &str,
-        args: &[Value],
-    ) -> Result<Value, VmError> {
+    pub fn call_string_method(s: &str, method_name: &str, args: &[Value]) -> Result<Value, VmError> {
         match method_name {
             "length" => {
                 if !args.is_empty() {
-                    return Err(VmError::runtime_error(
-                        "string.length takes no arguments".to_string(),
-                    ));
+                    return Err(VmError::runtime_error("string.length takes no arguments".to_string()));
                 }
                 Ok(Value::Number(s.chars().count() as f64))
             }
@@ -151,9 +141,11 @@ impl ObjectManager {
                 }
                 let prefix = match &args[0] {
                     Value::Str(v) => v,
-                    _ => return Err(VmError::runtime_error(
-                        "startsWith() expects string argument".to_string(),
-                    )),
+                    _ => {
+                        return Err(VmError::runtime_error(
+                            "startsWith() expects string argument".to_string(),
+                        ))
+                    }
                 };
                 Ok(Value::Bool(s.starts_with(prefix.as_str())))
             }
@@ -163,9 +155,7 @@ impl ObjectManager {
                 }
                 let suffix = match &args[0] {
                     Value::Str(v) => v,
-                    _ => return Err(VmError::runtime_error(
-                        "endsWith() expects string argument".to_string(),
-                    )),
+                    _ => return Err(VmError::runtime_error("endsWith() expects string argument".to_string())),
                 };
                 Ok(Value::Bool(s.ends_with(suffix.as_str())))
             }
@@ -175,9 +165,7 @@ impl ObjectManager {
                 }
                 let times = match &args[0] {
                     Value::Number(n) => (*n as usize).max(0),
-                    _ => return Err(VmError::runtime_error(
-                        "repeat() expects numeric argument".to_string(),
-                    )),
+                    _ => return Err(VmError::runtime_error("repeat() expects numeric argument".to_string())),
                 };
                 crate::vm::check_string_size(s.len().saturating_mul(times))?;
                 Ok(Value::Str(s.repeat(times).into()))
@@ -188,13 +176,11 @@ impl ObjectManager {
                 }
                 let idx = match &args[0] {
                     Value::Number(n) => *n as usize,
-                    _ => {
-                        return Err(VmError::runtime_error(
-                            "charAt() index must be a number".to_string(),
-                        ))
-                    }
+                    _ => return Err(VmError::runtime_error("charAt() index must be a number".to_string())),
                 };
-                Ok(Value::Str(s.chars().nth(idx).map(|c| c.to_string()).unwrap_or_default().into()))
+                Ok(Value::Str(
+                    s.chars().nth(idx).map(|c| c.to_string()).unwrap_or_default().into(),
+                ))
             }
             "substring" => {
                 if args.len() != 2 {
@@ -220,21 +206,15 @@ impl ObjectManager {
                 }
                 let old = match &args[0] {
                     Value::Str(v) => v,
-                    _ => {
-                        return Err(VmError::runtime_error(
-                            "replace() old value must be string".to_string(),
-                        ))
-                    }
+                    _ => return Err(VmError::runtime_error("replace() old value must be string".to_string())),
                 };
                 let new = match &args[1] {
                     Value::Str(v) => v,
-                    _ => {
-                        return Err(VmError::runtime_error(
-                            "replace() new value must be string".to_string(),
-                        ))
-                    }
+                    _ => return Err(VmError::runtime_error("replace() new value must be string".to_string())),
                 };
-                Ok(Value::Str((crate::size_caps::replace("replace()", s, old, new)?).into()))
+                Ok(Value::Str(
+                    (crate::size_caps::replace("replace()", s, old, new)?).into(),
+                ))
             }
             "split" => {
                 if args.len() != 1 {
@@ -242,13 +222,12 @@ impl ObjectManager {
                 }
                 let sep = match &args[0] {
                     Value::Str(v) => v,
-                    _ => {
-                        return Err(VmError::runtime_error(
-                            "split() separator must be string".to_string(),
-                        ))
-                    }
+                    _ => return Err(VmError::runtime_error("split() separator must be string".to_string())),
                 };
-                Ok(Value::from(crate::size_caps::collect_strings("split()", s.split(sep.as_str()))?))
+                Ok(Value::from(crate::size_caps::collect_strings(
+                    "split()",
+                    s.split(sep.as_str()),
+                )?))
             }
             _ => Err(VmError::runtime_error(format!(
                 "Cannot call method {} on string",
@@ -258,11 +237,7 @@ impl ObjectManager {
     }
 
     /// Call method on array value
-    pub fn call_array_method(
-        arr: &[Value],
-        method_name: &str,
-        args: &[Value],
-    ) -> Result<Value, VmError> {
+    pub fn call_array_method(arr: &[Value], method_name: &str, args: &[Value]) -> Result<Value, VmError> {
         match method_name {
             "length" => {
                 if !args.is_empty() {
@@ -293,9 +268,7 @@ impl ObjectManager {
                 }
                 let sep = match &args[0] {
                     Value::Str(v) => v,
-                    _ => {
-                        return Err(VmError::runtime_error("join() separator must be string".to_string()))
-                    }
+                    _ => return Err(VmError::runtime_error("join() separator must be string".to_string())),
                 };
                 Ok(Value::Str((crate::size_caps::join("join()", arr, sep)?).into()))
             }
@@ -311,11 +284,13 @@ impl ObjectManager {
                 }
                 let rhs = match &args[0] {
                     Value::Array(v) => v,
-                    _ => return Err(VmError::runtime_error(
-                        "concat() expects array argument".to_string(),
-                    )),
+                    _ => return Err(VmError::runtime_error("concat() expects array argument".to_string())),
                 };
-                Ok(Value::from(crate::size_caps::concat_slices("concat()", arr, &rhs.borrow())?))
+                Ok(Value::from(crate::size_caps::concat_slices(
+                    "concat()",
+                    arr,
+                    &rhs.borrow(),
+                )?))
             }
             "indexOf" => {
                 if args.len() != 1 {
@@ -370,10 +345,7 @@ impl ObjectManager {
                 if !args.is_empty() {
                     return Err(VmError::runtime_error("keys() expects no arguments".to_string()));
                 }
-                let keys: Vec<Value> = dict
-                    .keys()
-                    .map(|k| Value::Str(k.clone().into()))
-                    .collect();
+                let keys: Vec<Value> = dict.keys().map(|k| Value::Str(k.clone().into())).collect();
                 Ok(Value::from(keys))
             }
             "values" => {
@@ -410,7 +382,7 @@ mod tests {
         let class_name = "TestClass";
         let class_info = (None, vec![]);
         let instance = ObjectManager::create_instance(class_name, &class_info, vec![]);
-        
+
         assert!(instance.is_ok());
         let obj = instance.unwrap();
         assert_eq!(obj.class_name, "TestClass");

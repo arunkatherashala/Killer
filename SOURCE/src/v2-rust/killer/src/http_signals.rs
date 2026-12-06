@@ -216,17 +216,21 @@ mod test_trigger {
 
     /// Poll `KILLER_TEST_SIGNAL_FILE` while the handlers are installed (one thread per installation).
     pub(super) fn start() {
-        let Some(path) = std::env::var_os("KILLER_TEST_SIGNAL_FILE").filter(|p| !p.is_empty()) else { return };
+        let Some(path) = std::env::var_os("KILLER_TEST_SIGNAL_FILE").filter(|p| !p.is_empty()) else {
+            return;
+        };
         let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = std::thread::Builder::new().name("killer-test-signal".to_string()).spawn(move || {
-            while GENERATION.load(Ordering::SeqCst) == generation && super::ACTIVE.load(Ordering::SeqCst) > 0 {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    if std::fs::remove_file(&path).is_ok() {
-                        super::sys::simulate(text.trim());
+        let _ = std::thread::Builder::new()
+            .name("killer-test-signal".to_string())
+            .spawn(move || {
+                while GENERATION.load(Ordering::SeqCst) == generation && super::ACTIVE.load(Ordering::SeqCst) > 0 {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        if std::fs::remove_file(&path).is_ok() {
+                            super::sys::simulate(text.trim());
+                        }
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        });
+            });
     }
 }

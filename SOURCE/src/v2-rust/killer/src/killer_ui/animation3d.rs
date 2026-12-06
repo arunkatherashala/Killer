@@ -3,7 +3,7 @@
 //! AnimationClip, AnimationMixer, skeletal animation, bone hierarchy,
 //! keyframe interpolation, particle systems, morph targets.
 
-use super::scene3d::{Vec3, Quat, NodeId3D, Color3};
+use super::scene3d::{Color3, NodeId3D, Quat, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Animation Clip & Keyframe tracks
@@ -39,7 +39,7 @@ pub enum Interpolation {
 #[derive(Debug, Clone)]
 pub struct AnimationTrack {
     pub target_id: NodeId3D,
-    pub property: String,  // "position", "rotation", "scale", "opacity"
+    pub property: String, // "position", "rotation", "scale", "opacity"
     pub keyframes: Vec<Keyframe3D>,
     pub interpolation: Interpolation,
 }
@@ -47,7 +47,8 @@ pub struct AnimationTrack {
 impl AnimationTrack {
     pub fn new(target_id: NodeId3D, property: &str) -> Self {
         AnimationTrack {
-            target_id, property: property.into(),
+            target_id,
+            property: property.into(),
             keyframes: Vec::new(),
             interpolation: Interpolation::Linear,
         }
@@ -65,8 +66,12 @@ impl AnimationTrack {
 
     /// Sample the track at a given time.
     pub fn sample(&self, time: f64) -> Option<AnimProperty> {
-        if self.keyframes.is_empty() { return None; }
-        if self.keyframes.len() == 1 { return Some(self.keyframes[0].value.clone()); }
+        if self.keyframes.is_empty() {
+            return None;
+        }
+        if self.keyframes.len() == 1 {
+            return Some(self.keyframes[0].value.clone());
+        }
 
         // Find surrounding keyframes
         let clamped = time.max(self.keyframes[0].time);
@@ -75,7 +80,9 @@ impl AnimationTrack {
 
         let mut idx = 0;
         for (i, kf) in self.keyframes.iter().enumerate() {
-            if kf.time <= clamped { idx = i; }
+            if kf.time <= clamped {
+                idx = i;
+            }
         }
 
         if idx >= self.keyframes.len() - 1 {
@@ -85,14 +92,14 @@ impl AnimationTrack {
         let kf0 = &self.keyframes[idx];
         let kf1 = &self.keyframes[idx + 1];
         let segment = kf1.time - kf0.time;
-        if segment < 1e-12 { return Some(kf0.value.clone()); }
+        if segment < 1e-12 {
+            return Some(kf0.value.clone());
+        }
         let t = (clamped - kf0.time) / segment;
 
         match self.interpolation {
             Interpolation::Step => Some(kf0.value.clone()),
-            Interpolation::Linear | Interpolation::CubicSpline => {
-                Some(lerp_property(&kf0.value, &kf1.value, t))
-            }
+            Interpolation::Linear | Interpolation::CubicSpline => Some(lerp_property(&kf0.value, &kf1.value, t)),
         }
     }
 
@@ -103,22 +110,16 @@ impl AnimationTrack {
 
 fn lerp_property(a: &AnimProperty, b: &AnimProperty, t: f64) -> AnimProperty {
     match (a, b) {
-        (AnimProperty::Position(pa), AnimProperty::Position(pb)) =>
-            AnimProperty::Position(pa.lerp(pb, t)),
-        (AnimProperty::Rotation(qa), AnimProperty::Rotation(qb)) =>
-            AnimProperty::Rotation(qa.slerp(qb, t)),
-        (AnimProperty::Scale(sa), AnimProperty::Scale(sb)) =>
-            AnimProperty::Scale(sa.lerp(sb, t)),
-        (AnimProperty::Opacity(oa), AnimProperty::Opacity(ob)) =>
-            AnimProperty::Opacity(oa + (ob - oa) * t),
-        (AnimProperty::Color(ca), AnimProperty::Color(cb)) =>
-            AnimProperty::Color(Color3::new(
-                ca.r + (cb.r - ca.r) * t,
-                ca.g + (cb.g - ca.g) * t,
-                ca.b + (cb.b - ca.b) * t,
-            )),
-        (AnimProperty::MorphWeight(wa), AnimProperty::MorphWeight(wb)) =>
-            AnimProperty::MorphWeight(wa + (wb - wa) * t),
+        (AnimProperty::Position(pa), AnimProperty::Position(pb)) => AnimProperty::Position(pa.lerp(pb, t)),
+        (AnimProperty::Rotation(qa), AnimProperty::Rotation(qb)) => AnimProperty::Rotation(qa.slerp(qb, t)),
+        (AnimProperty::Scale(sa), AnimProperty::Scale(sb)) => AnimProperty::Scale(sa.lerp(sb, t)),
+        (AnimProperty::Opacity(oa), AnimProperty::Opacity(ob)) => AnimProperty::Opacity(oa + (ob - oa) * t),
+        (AnimProperty::Color(ca), AnimProperty::Color(cb)) => AnimProperty::Color(Color3::new(
+            ca.r + (cb.r - ca.r) * t,
+            ca.g + (cb.g - ca.g) * t,
+            ca.b + (cb.b - ca.b) * t,
+        )),
+        (AnimProperty::MorphWeight(wa), AnimProperty::MorphWeight(wb)) => AnimProperty::MorphWeight(wa + (wb - wa) * t),
         _ => a.clone(),
     }
 }
@@ -133,21 +134,28 @@ pub struct AnimationClip {
 
 impl AnimationClip {
     pub fn new(name: &str) -> Self {
-        AnimationClip { name: name.into(), tracks: Vec::new(), duration: 0.0 }
+        AnimationClip {
+            name: name.into(),
+            tracks: Vec::new(),
+            duration: 0.0,
+        }
     }
 
     pub fn add_track(mut self, track: AnimationTrack) -> Self {
         let d = track.duration();
-        if d > self.duration { self.duration = d; }
+        if d > self.duration {
+            self.duration = d;
+        }
         self.tracks.push(track);
         self
     }
 
     /// Sample all tracks at a given time.
     pub fn sample(&self, time: f64) -> Vec<(NodeId3D, String, AnimProperty)> {
-        self.tracks.iter().filter_map(|t| {
-            t.sample(time).map(|v| (t.target_id, t.property.clone(), v))
-        }).collect()
+        self.tracks
+            .iter()
+            .filter_map(|t| t.sample(time).map(|v| (t.target_id, t.property.clone(), v)))
+            .collect()
     }
 }
 
@@ -171,8 +179,12 @@ impl AnimationAction {
     fn new(clip_name: &str) -> Self {
         AnimationAction {
             clip_name: clip_name.into(),
-            time: 0.0, speed: 1.0, weight: 1.0,
-            looping: true, playing: true, paused: false,
+            time: 0.0,
+            speed: 1.0,
+            weight: 1.0,
+            looping: true,
+            playing: true,
+            paused: false,
         }
     }
 }
@@ -184,7 +196,12 @@ pub struct AnimationMixer {
 }
 
 impl AnimationMixer {
-    pub fn new() -> Self { AnimationMixer { clips: Vec::new(), actions: Vec::new() } }
+    pub fn new() -> Self {
+        AnimationMixer {
+            clips: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
 
     pub fn add_clip(&mut self, clip: AnimationClip) {
         self.clips.push(clip);
@@ -212,7 +229,9 @@ impl AnimationMixer {
     pub fn update(&mut self, dt: f64) -> Vec<(NodeId3D, String, AnimProperty)> {
         let mut results = Vec::new();
         for action in &mut self.actions {
-            if !action.playing || action.paused { continue; }
+            if !action.playing || action.paused {
+                continue;
+            }
             action.time += dt * action.speed;
 
             if let Some(clip) = self.clips.iter().find(|c| c.name == action.clip_name) {
@@ -228,12 +247,18 @@ impl AnimationMixer {
         results
     }
 
-    pub fn action_count(&self) -> usize { self.actions.len() }
-    pub fn clip_count(&self) -> usize { self.clips.len() }
+    pub fn action_count(&self) -> usize {
+        self.actions.len()
+    }
+    pub fn clip_count(&self) -> usize {
+        self.clips.len()
+    }
 }
 
 impl Default for AnimationMixer {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -254,8 +279,11 @@ pub struct Bone {
 impl Bone {
     pub fn new(index: usize, name: &str) -> Self {
         Bone {
-            index, name: name.into(), parent: None,
-            local_position: Vec3::ZERO, local_rotation: Quat::IDENTITY,
+            index,
+            name: name.into(),
+            parent: None,
+            local_position: Vec3::ZERO,
+            local_rotation: Quat::IDENTITY,
             inverse_bind_matrix: super::scene3d::Mat4::IDENTITY.m,
         }
     }
@@ -269,7 +297,10 @@ pub struct Skeleton {
 
 impl Skeleton {
     pub fn new() -> Self {
-        Skeleton { bones: Vec::new(), world_matrices: Vec::new() }
+        Skeleton {
+            bones: Vec::new(),
+            world_matrices: Vec::new(),
+        }
     }
 
     pub fn add_bone(&mut self, mut bone: Bone) -> usize {
@@ -285,7 +316,10 @@ impl Skeleton {
         for i in 0..self.bones.len() {
             let local = Mat4::compose(&self.bones[i].local_position, &self.bones[i].local_rotation, &Vec3::ONE);
             let world = if let Some(parent) = self.bones[i].parent {
-                Mat4 { m: self.world_matrices[parent] }.multiply(&local)
+                Mat4 {
+                    m: self.world_matrices[parent],
+                }
+                .multiply(&local)
             } else {
                 local
             };
@@ -293,11 +327,15 @@ impl Skeleton {
         }
     }
 
-    pub fn bone_count(&self) -> usize { self.bones.len() }
+    pub fn bone_count(&self) -> usize {
+        self.bones.len()
+    }
 }
 
 impl Default for Skeleton {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -311,7 +349,7 @@ pub struct Particle {
     pub velocity: Vec3,
     pub color: Color3,
     pub size: f64,
-    pub life: f64,      // remaining life in seconds
+    pub life: f64, // remaining life in seconds
     pub max_life: f64,
 }
 
@@ -329,7 +367,7 @@ pub struct ParticleSystem {
     pub particles: Vec<Particle>,
     pub emitter_position: Vec3,
     pub emitter_shape: EmitterShape,
-    pub emit_rate: f64,           // particles per second
+    pub emit_rate: f64, // particles per second
     pub initial_speed: f64,
     pub initial_size: f64,
     pub life_time: f64,
@@ -392,7 +430,8 @@ impl ParticleSystem {
                 self.pseudo_random() * 2.0 - 1.0,
                 self.pseudo_random() * 0.5 + 0.5,
                 self.pseudo_random() * 2.0 - 1.0,
-            ).normalize();
+            )
+            .normalize();
             self.particles.push(Particle {
                 position: self.emitter_position,
                 velocity: dir.scale(self.initial_speed),
@@ -404,7 +443,9 @@ impl ParticleSystem {
         }
     }
 
-    pub fn alive_count(&self) -> usize { self.particles.len() }
+    pub fn alive_count(&self) -> usize {
+        self.particles.len()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -422,24 +463,30 @@ mod tests {
             .add_key(1.0, AnimProperty::Position(Vec3::new(10.0, 0.0, 0.0)));
         if let Some(AnimProperty::Position(p)) = track.sample(0.5) {
             assert!((p.x - 5.0).abs() < 0.01);
-        } else { panic!("Expected Position"); }
+        } else {
+            panic!("Expected Position");
+        }
     }
 
     #[test]
     fn track_sample_rotation() {
         let track = AnimationTrack::new(1, "rotation")
             .add_key(0.0, AnimProperty::Rotation(Quat::IDENTITY))
-            .add_key(1.0, AnimProperty::Rotation(Quat::from_axis_angle(&Vec3::UP, std::f64::consts::PI)));
+            .add_key(
+                1.0,
+                AnimProperty::Rotation(Quat::from_axis_angle(&Vec3::UP, std::f64::consts::PI)),
+            );
         let val = track.sample(0.5);
         assert!(val.is_some());
     }
 
     #[test]
     fn animation_clip() {
-        let clip = AnimationClip::new("walk")
-            .add_track(AnimationTrack::new(1, "position")
+        let clip = AnimationClip::new("walk").add_track(
+            AnimationTrack::new(1, "position")
                 .add_key(0.0, AnimProperty::Position(Vec3::ZERO))
-                .add_key(2.0, AnimProperty::Position(Vec3::new(5.0, 0.0, 0.0))));
+                .add_key(2.0, AnimProperty::Position(Vec3::new(5.0, 0.0, 0.0))),
+        );
         assert!((clip.duration - 2.0).abs() < 0.01);
         let samples = clip.sample(1.0);
         assert_eq!(samples.len(), 1);
@@ -448,10 +495,13 @@ mod tests {
     #[test]
     fn animation_mixer() {
         let mut mixer = AnimationMixer::new();
-        mixer.add_clip(AnimationClip::new("idle")
-            .add_track(AnimationTrack::new(1, "position")
-                .add_key(0.0, AnimProperty::Position(Vec3::ZERO))
-                .add_key(1.0, AnimProperty::Position(Vec3::UP))));
+        mixer.add_clip(
+            AnimationClip::new("idle").add_track(
+                AnimationTrack::new(1, "position")
+                    .add_key(0.0, AnimProperty::Position(Vec3::ZERO))
+                    .add_key(1.0, AnimProperty::Position(Vec3::UP)),
+            ),
+        );
         let _action = mixer.play("idle");
         let results = mixer.update(0.5);
         assert_eq!(results.len(), 1);
@@ -460,10 +510,13 @@ mod tests {
     #[test]
     fn mixer_loop() {
         let mut mixer = AnimationMixer::new();
-        mixer.add_clip(AnimationClip::new("loop")
-            .add_track(AnimationTrack::new(1, "scale")
-                .add_key(0.0, AnimProperty::Scale(Vec3::ONE))
-                .add_key(1.0, AnimProperty::Scale(Vec3::new(2.0, 2.0, 2.0)))));
+        mixer.add_clip(
+            AnimationClip::new("loop").add_track(
+                AnimationTrack::new(1, "scale")
+                    .add_key(0.0, AnimProperty::Scale(Vec3::ONE))
+                    .add_key(1.0, AnimProperty::Scale(Vec3::new(2.0, 2.0, 2.0))),
+            ),
+        );
         let _a = mixer.play("loop");
         mixer.update(1.5); // Should loop back to 0.5
         assert_eq!(mixer.clip_count(), 1);
@@ -487,7 +540,9 @@ mod tests {
         ps.emit_rate = 50.0;
         ps.update(0.1); // Should emit ~5 particles
         assert!(ps.alive_count() > 0 && ps.alive_count() <= 10);
-        for _ in 0..100 { ps.update(0.05); }
+        for _ in 0..100 {
+            ps.update(0.05);
+        }
         // Should have particles that age out
         assert!(ps.alive_count() > 0);
     }
@@ -517,10 +572,13 @@ mod tests {
     #[test]
     fn mixer_stop_pause() {
         let mut mixer = AnimationMixer::new();
-        mixer.add_clip(AnimationClip::new("test")
-            .add_track(AnimationTrack::new(1, "position")
-                .add_key(0.0, AnimProperty::Position(Vec3::ZERO))
-                .add_key(1.0, AnimProperty::Position(Vec3::UP))));
+        mixer.add_clip(
+            AnimationClip::new("test").add_track(
+                AnimationTrack::new(1, "position")
+                    .add_key(0.0, AnimProperty::Position(Vec3::ZERO))
+                    .add_key(1.0, AnimProperty::Position(Vec3::UP)),
+            ),
+        );
         let a = mixer.play("test");
         mixer.pause(a);
         let results = mixer.update(0.5);

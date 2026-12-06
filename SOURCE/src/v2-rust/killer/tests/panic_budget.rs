@@ -49,16 +49,13 @@ fn sanitize(src: &str) -> String {
             }
             blank(&c, i, j, &mut out);
             i = j;
-        } else if ch == 'r'
-            && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_'))
-            && {
-                let mut k = i + 1;
-                while k < n && c[k] == '#' {
-                    k += 1;
-                }
-                k < n && c[k] == '"'
+        } else if ch == 'r' && (i == 0 || !(c[i - 1].is_alphanumeric() || c[i - 1] == '_')) && {
+            let mut k = i + 1;
+            while k < n && c[k] == '#' {
+                k += 1;
             }
-        {
+            k < n && c[k] == '"'
+        } {
             let mut k = i + 1;
             let mut hashes = 0;
             while c[k] == '#' {
@@ -137,7 +134,10 @@ fn strip_test_items(text: &str) -> String {
                 }
                 j += 1;
             }
-            let attr: String = c[i + 2..j.saturating_sub(1)].iter().filter(|x| !x.is_whitespace()).collect();
+            let attr: String = c[i + 2..j.saturating_sub(1)]
+                .iter()
+                .filter(|x| !x.is_whitespace())
+                .collect();
             if attr == "cfg(test)" || attr == "test" {
                 // the item that follows: up to `;` or a balanced `{ .. }`
                 let mut k = j;
@@ -238,7 +238,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn panic_sites_in_production_code_never_increase() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let budget_text = std::fs::read_to_string(root.join("tests").join("panic_budget.txt")).expect("tests/panic_budget.txt");
+    let budget_text =
+        std::fs::read_to_string(root.join("tests").join("panic_budget.txt")).expect("tests/panic_budget.txt");
     let mut budget: BTreeMap<String, usize> = BTreeMap::new();
     let mut total_budget = usize::MAX;
     for line in budget_text.lines() {

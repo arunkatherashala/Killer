@@ -3,8 +3,8 @@
 // Tracks compilation performance, resource usage, and system health
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Represents a point-in-time measurement
 #[derive(Clone, Debug)]
@@ -229,7 +229,10 @@ impl fmt::Display for HealthMonitor {
         write!(
             f,
             "Status: {}, Success: {:.1}%, Slow: {}, Failed: {}",
-            self.status, self.success_rate * 100.0, self.slow_compilations, self.failed_compilations
+            self.status,
+            self.success_rate * 100.0,
+            self.slow_compilations,
+            self.failed_compilations
         )
     }
 }
@@ -372,14 +375,20 @@ impl Monitor {
         json.push_str("    \"health\": {\n");
         json.push_str(&format!("      \"status\": \"{}\",\n", self.health.status));
         json.push_str(&format!("      \"success_rate\": {},\n", self.health.success_rate));
-        json.push_str(&format!("      \"failed_compilations\": {}\n", self.health.failed_compilations));
+        json.push_str(&format!(
+            "      \"failed_compilations\": {}\n",
+            self.health.failed_compilations
+        ));
         json.push_str("    },\n");
 
         // Resources
         json.push_str("    \"resources\": {\n");
         json.push_str(&format!("      \"cpu_percent\": {},\n", self.resources.cpu_percent));
         json.push_str(&format!("      \"memory_bytes\": {},\n", self.resources.memory_bytes));
-        json.push_str(&format!("      \"cache_hit_rate\": {}\n", self.resources.cache_hit_rate));
+        json.push_str(&format!(
+            "      \"cache_hit_rate\": {}\n",
+            self.resources.cache_hit_rate
+        ));
         json.push_str("    },\n");
 
         // Phases

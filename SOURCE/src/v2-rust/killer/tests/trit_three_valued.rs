@@ -59,9 +59,10 @@ fn trit_conversion_emits_native_opcodes_not_builtin() {
          y = trit_to_int(x)\n\
          print(y)\n";
     let program = compile_killer_default(src).expect("compile");
-    let calls_int_to_trit = program.instructions.iter().any(|i| {
-        matches!(i, Instruction::CallBuiltin(name, _) if name == "int_to_trit" || name == "trit_from_int")
-    });
+    let calls_int_to_trit = program
+        .instructions
+        .iter()
+        .any(|i| matches!(i, Instruction::CallBuiltin(name, _) if name == "int_to_trit" || name == "trit_from_int"));
     let calls_trit_to_int = program
         .instructions
         .iter()
@@ -80,10 +81,7 @@ fn trit_conversion_emits_native_opcodes_not_builtin() {
         "int_to_trit(1) should fold to ConstTrit(1)"
     );
     assert!(
-        program
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::TritToInt)),
+        program.instructions.iter().any(|i| matches!(i, Instruction::TritToInt)),
         "trit_to_int(slot) should use TritToInt opcode"
     );
 }
@@ -126,10 +124,7 @@ fn literal_int_to_trit_folds_to_const_trit() {
         pos_trits
     );
     assert!(
-        !program
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::IntToTrit)),
+        !program.instructions.iter().any(|i| matches!(i, Instruction::IntToTrit)),
         "literal int_to_trit should not leave IntToTrit after peephole"
     );
 }
@@ -143,10 +138,7 @@ fn int_to_trit_from_variable_still_uses_native_opcode() {
          t = int_to_trit(x)\n";
     let program = compile_killer_default(src).expect("compile");
     assert!(
-        program
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::IntToTrit)),
+        program.instructions.iter().any(|i| matches!(i, Instruction::IntToTrit)),
         "int_to_trit(non-literal) should emit IntToTrit, not only folds"
     );
 }
@@ -160,14 +152,14 @@ fn literal_trit_to_int_folds_after_const_trit() {
          print(x)\n";
     let program = compile_killer_default(src).expect("compile");
     assert!(
-        program.instructions.iter().any(|i| matches!(i, Instruction::ConstNum(n) if *n == -1.0)),
+        program
+            .instructions
+            .iter()
+            .any(|i| matches!(i, Instruction::ConstNum(n) if *n == -1.0)),
         "trit_to_int(T_NEG()) should fold to ConstNum(-1)"
     );
     assert!(
-        !program
-            .instructions
-            .iter()
-            .any(|i| matches!(i, Instruction::TritToInt)),
+        !program.instructions.iter().any(|i| matches!(i, Instruction::TritToInt)),
         "literal trit_to_int of constant trit should not stay as TritToInt"
     );
 }

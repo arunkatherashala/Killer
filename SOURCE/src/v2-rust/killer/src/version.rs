@@ -1,7 +1,7 @@
 #![allow(unsafe_code)]
 
 //! Version management and compatibility tracking
-//! 
+//!
 //! Killer VM follows semantic versioning: MAJOR.MINOR.PATCH
 //! - MAJOR: Breaking API changes
 //! - MINOR: New features (backward compatible)
@@ -49,11 +49,14 @@ impl VersionInfo {
             return Err(format!("Invalid version format: {}", version_str));
         }
 
-        let major = parts[0].parse::<u32>()
+        let major = parts[0]
+            .parse::<u32>()
             .map_err(|_| format!("Invalid major version: {}", parts[0]))?;
-        let minor = parts[1].parse::<u32>()
+        let minor = parts[1]
+            .parse::<u32>()
             .map_err(|_| format!("Invalid minor version: {}", parts[1]))?;
-        let patch = parts[2].parse::<u32>()
+        let patch = parts[2]
+            .parse::<u32>()
             .map_err(|_| format!("Invalid patch version: {}", parts[2]))?;
 
         Ok(VersionInfo {
@@ -190,9 +193,7 @@ pub struct DeprecationRegistry {
 impl DeprecationRegistry {
     /// Create new empty registry
     pub fn new() -> Self {
-        DeprecationRegistry {
-            items: Vec::new(),
-        }
+        DeprecationRegistry { items: Vec::new() }
     }
 
     /// Register a deprecated item
@@ -207,7 +208,8 @@ impl DeprecationRegistry {
 
     /// Get all deprecated items for a version
     pub fn get_by_version(&self, version: &str) -> Vec<&DeprecationInfo> {
-        self.items.iter()
+        self.items
+            .iter()
             .filter(|item| item.deprecated_since == version)
             .collect()
     }
@@ -230,17 +232,15 @@ impl Default for DeprecationRegistry {
 }
 
 /// Global deprecation registry
-static mut DEPRECATION_REGISTRY: Option<DeprecationRegistry> = Some(
-    DeprecationRegistry {
-        items: Vec::new(),
-    }
-);
+static mut DEPRECATION_REGISTRY: Option<DeprecationRegistry> = Some(DeprecationRegistry { items: Vec::new() });
 
 /// Get or create global deprecation registry
 #[allow(static_mut_refs)]
 pub fn get_deprecation_registry() -> &'static mut DeprecationRegistry {
     unsafe {
-        DEPRECATION_REGISTRY.as_mut().expect("Deprecation registry uninitialized")
+        DEPRECATION_REGISTRY
+            .as_mut()
+            .expect("Deprecation registry uninitialized")
     }
 }
 
@@ -274,10 +274,7 @@ macro_rules! api_stable {
 #[macro_export]
 macro_rules! api_deprecated {
     ($name:expr, $since:expr, $replacement:expr) => {
-        #[deprecated(
-            since = $since,
-            note = concat!("use `", $replacement, "` instead")
-        )]
+        #[deprecated(since = $since, note = concat!("use `", $replacement, "` instead"))]
         fn _deprecated_marker() {}
     };
 }
@@ -343,9 +340,9 @@ mod tests {
     #[test]
     fn test_deprecation_registry() {
         let mut registry = DeprecationRegistry::new();
-        
-        let dep1 = DeprecationInfo::new("func1".to_string(), "2.1.0".to_string())
-            .with_replacement("func1_new".to_string());
+
+        let dep1 =
+            DeprecationInfo::new("func1".to_string(), "2.1.0".to_string()).with_replacement("func1_new".to_string());
         let dep2 = DeprecationInfo::new("func2".to_string(), "2.1.0".to_string());
 
         registry.register(dep1);
@@ -360,7 +357,7 @@ mod tests {
     #[test]
     fn test_deprecation_registry_by_version() {
         let mut registry = DeprecationRegistry::new();
-        
+
         let dep1 = DeprecationInfo::new("func1".to_string(), "2.1.0".to_string());
         let dep2 = DeprecationInfo::new("func2".to_string(), "2.2.0".to_string());
         let dep3 = DeprecationInfo::new("func3".to_string(), "2.1.0".to_string());
@@ -371,7 +368,7 @@ mod tests {
 
         let v210 = registry.get_by_version("2.1.0");
         assert_eq!(v210.len(), 2);
-        
+
         let v220 = registry.get_by_version("2.2.0");
         assert_eq!(v220.len(), 1);
     }
@@ -380,10 +377,10 @@ mod tests {
     fn test_global_deprecation_functions() {
         let dep = DeprecationInfo::new("test_func".to_string(), "2.1.0".to_string())
             .with_replacement("test_func_v2".to_string());
-        
+
         register_deprecation(dep);
         assert!(is_deprecated("test_func"));
-        
+
         let info = get_deprecation_info("test_func");
         assert!(info.is_some());
         if let Some(info) = info {

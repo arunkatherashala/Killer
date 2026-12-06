@@ -25,11 +25,22 @@ pub enum RefValue {
 }
 
 impl Ref {
-    pub fn new(id: &str) -> Self { Ref { id: id.into(), current: None } }
+    pub fn new(id: &str) -> Self {
+        Ref {
+            id: id.into(),
+            current: None,
+        }
+    }
 
-    pub fn attach(&mut self, val: RefValue) { self.current = Some(val); }
-    pub fn detach(&mut self) { self.current = None; }
-    pub fn is_attached(&self) -> bool { self.current.is_some() }
+    pub fn attach(&mut self, val: RefValue) {
+        self.current = Some(val);
+    }
+    pub fn detach(&mut self) {
+        self.current = None;
+    }
+    pub fn is_attached(&self) -> bool {
+        self.current.is_some()
+    }
 }
 
 /// Forward a ref through a component boundary.
@@ -48,7 +59,9 @@ pub struct RefRegistry {
 }
 
 impl RefRegistry {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn create_ref(&mut self, id: &str) -> &Ref {
         self.refs.entry(id.into()).or_insert_with(|| Ref::new(id));
@@ -56,7 +69,9 @@ impl RefRegistry {
     }
 
     pub fn attach(&mut self, id: &str, val: RefValue) {
-        if let Some(r) = self.refs.get_mut(id) { r.attach(val); }
+        if let Some(r) = self.refs.get_mut(id) {
+            r.attach(val);
+        }
     }
 
     pub fn forward(&mut self, source: &str, target: &str, ref_id: &str) {
@@ -67,7 +82,9 @@ impl RefRegistry {
         });
     }
 
-    pub fn get(&self, id: &str) -> Option<&Ref> { self.refs.get(id) }
+    pub fn get(&self, id: &str) -> Option<&Ref> {
+        self.refs.get(id)
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -78,21 +95,28 @@ impl RefRegistry {
 #[derive(Debug, Clone)]
 pub struct ImperativeHandle {
     pub component_id: String,
-    pub methods: HashMap<String, String>,  // method_name -> description
+    pub methods: HashMap<String, String>, // method_name -> description
 }
 
 impl ImperativeHandle {
     pub fn new(component_id: &str) -> Self {
-        ImperativeHandle { component_id: component_id.into(), methods: HashMap::new() }
+        ImperativeHandle {
+            component_id: component_id.into(),
+            methods: HashMap::new(),
+        }
     }
 
     pub fn expose(&mut self, method: &str, description: &str) {
         self.methods.insert(method.into(), description.into());
     }
 
-    pub fn has_method(&self, name: &str) -> bool { self.methods.contains_key(name) }
+    pub fn has_method(&self, name: &str) -> bool {
+        self.methods.contains_key(name)
+    }
 
-    pub fn method_count(&self) -> usize { self.methods.len() }
+    pub fn method_count(&self) -> usize {
+        self.methods.len()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -127,15 +151,23 @@ pub struct Profiler {
 
 impl Profiler {
     pub fn new(id: &str) -> Self {
-        Profiler { id: id.into(), entries: Vec::new(), enabled: true }
+        Profiler {
+            id: id.into(),
+            entries: Vec::new(),
+            enabled: true,
+        }
     }
 
     pub fn record(&mut self, entry: ProfilerEntry) {
-        if self.enabled { self.entries.push(entry); }
+        if self.enabled {
+            self.entries.push(entry);
+        }
     }
 
     pub fn average_render_ms(&self) -> f64 {
-        if self.entries.is_empty() { return 0.0; }
+        if self.entries.is_empty() {
+            return 0.0;
+        }
         let sum: f64 = self.entries.iter().map(|e| e.actual_duration_ms).sum();
         sum / self.entries.len() as f64
     }
@@ -152,7 +184,9 @@ impl Profiler {
         self.entries.iter().filter(|e| e.phase == RenderPhase::Update).count()
     }
 
-    pub fn clear(&mut self) { self.entries.clear(); }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -169,22 +203,32 @@ pub struct StrictMode {
 
 impl StrictMode {
     pub fn new(enabled: bool) -> Self {
-        StrictMode { enabled, double_render_log: Vec::new(), side_effect_warnings: Vec::new() }
+        StrictMode {
+            enabled,
+            double_render_log: Vec::new(),
+            side_effect_warnings: Vec::new(),
+        }
     }
 
     /// Simulate double-mount to detect side effects.
     pub fn check_mount(&mut self, component_id: &str) {
-        if !self.enabled { return; }
+        if !self.enabled {
+            return;
+        }
         self.double_render_log.push(format!("double-mount: {}", component_id));
     }
 
     /// Record a side-effect warning.
     pub fn warn_side_effect(&mut self, component_id: &str, msg: &str) {
-        if !self.enabled { return; }
+        if !self.enabled {
+            return;
+        }
         self.side_effect_warnings.push(format!("{}: {}", component_id, msg));
     }
 
-    pub fn warning_count(&self) -> usize { self.side_effect_warnings.len() }
+    pub fn warning_count(&self) -> usize {
+        self.side_effect_warnings.len()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -226,14 +270,20 @@ mod tests {
     fn profiler_timing() {
         let mut p = Profiler::new("App");
         p.record(ProfilerEntry {
-            component_id: "App".into(), phase: RenderPhase::Mount,
-            actual_duration_ms: 5.0, base_duration_ms: 3.0,
-            start_time_ms: 0.0, commit_time_ms: 5.0,
+            component_id: "App".into(),
+            phase: RenderPhase::Mount,
+            actual_duration_ms: 5.0,
+            base_duration_ms: 3.0,
+            start_time_ms: 0.0,
+            commit_time_ms: 5.0,
         });
         p.record(ProfilerEntry {
-            component_id: "App".into(), phase: RenderPhase::Update,
-            actual_duration_ms: 2.0, base_duration_ms: 3.0,
-            start_time_ms: 100.0, commit_time_ms: 102.0,
+            component_id: "App".into(),
+            phase: RenderPhase::Update,
+            actual_duration_ms: 2.0,
+            base_duration_ms: 3.0,
+            start_time_ms: 100.0,
+            commit_time_ms: 102.0,
         });
         assert_eq!(p.mount_count(), 1);
         assert_eq!(p.update_count(), 1);

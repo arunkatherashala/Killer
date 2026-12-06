@@ -54,14 +54,30 @@ const DEFAULT_CHUNK_SIZE: usize = 65536;
 // ── Column Types ─────────────────────────────────────────────────────────────
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum KType { Int = 1, Float = 2, Bool = 3, Str = 4, Bytes = 5, Struct = 6, List = 7, Map = 8 }
+pub enum KType {
+    Int = 1,
+    Float = 2,
+    Bool = 3,
+    Str = 4,
+    Bytes = 5,
+    Struct = 6,
+    List = 7,
+    Map = 8,
+}
 
 impl KType {
     fn from_u8(v: u8) -> Self {
-        match v { 1 => KType::Int, 2 => KType::Float, 3 => KType::Bool,
-                  4 => KType::Str, 5 => KType::Bytes,
-                  6 => KType::Struct, 7 => KType::List, 8 => KType::Map,
-                  _ => KType::Str }
+        match v {
+            1 => KType::Int,
+            2 => KType::Float,
+            3 => KType::Bool,
+            4 => KType::Str,
+            5 => KType::Bytes,
+            6 => KType::Struct,
+            7 => KType::List,
+            8 => KType::Map,
+            _ => KType::Str,
+        }
     }
 }
 
@@ -69,23 +85,33 @@ impl KType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Codec {
-    Raw    = 0,
-    RLE    = 1,
-    Delta  = 2,
-    DictRLE= 3,
-    Bitpack= 4,
-    BDict  = 5,  // bit-packed dictionary
-    CDelta = 6,  // constant delta (sequential IDs)
-    FOR    = 7,  // frame-of-reference
-    HuffDict=8,  // Huffman-coded dictionary indices
-    Derived=9,   // cross-column formula + residuals
+    Raw = 0,
+    RLE = 1,
+    Delta = 2,
+    DictRLE = 3,
+    Bitpack = 4,
+    BDict = 5,    // bit-packed dictionary
+    CDelta = 6,   // constant delta (sequential IDs)
+    FOR = 7,      // frame-of-reference
+    HuffDict = 8, // Huffman-coded dictionary indices
+    Derived = 9,  // cross-column formula + residuals
 }
 
 impl Codec {
     fn from_u8(v: u8) -> Self {
-        match v { 0=>Codec::Raw, 1=>Codec::RLE, 2=>Codec::Delta, 3=>Codec::DictRLE,
-                  4=>Codec::Bitpack, 5=>Codec::BDict, 6=>Codec::CDelta, 7=>Codec::FOR,
-                  8=>Codec::HuffDict, 9=>Codec::Derived, _ => Codec::Raw }
+        match v {
+            0 => Codec::Raw,
+            1 => Codec::RLE,
+            2 => Codec::Delta,
+            3 => Codec::DictRLE,
+            4 => Codec::Bitpack,
+            5 => Codec::BDict,
+            6 => Codec::CDelta,
+            7 => Codec::FOR,
+            8 => Codec::HuffDict,
+            9 => Codec::Derived,
+            _ => Codec::Raw,
+        }
     }
 }
 
@@ -99,21 +125,48 @@ pub enum KVal {
     Bytes(Vec<u8>),
     Null,
     // ── Nested value types (Gap #3) ──────────────────────────────────────
-    Struct(Vec<(String, KVal)>),           // named fields
-    List(Vec<KVal>),                       // variable-length array
-    Map(Vec<(KVal, KVal)>),                // key-value pairs
+    Struct(Vec<(String, KVal)>), // named fields
+    List(Vec<KVal>),             // variable-length array
+    Map(Vec<(KVal, KVal)>),      // key-value pairs
 }
 
 impl KVal {
-    #[inline] pub fn as_i64(&self)  -> i64 { match self { KVal::Int(x) => *x, KVal::Float(f) => *f as i64, KVal::Bool(b) => *b as i64, _ => 0 } }
-    #[inline] pub fn as_f64(&self)  -> f64 { match self { KVal::Float(x) => *x, KVal::Int(i) => *i as f64, _ => 0.0 } }
-    #[inline] pub fn as_str(&self)  -> &str { match self { KVal::Str(s) => s.as_str(), _ => "" } }
-    #[inline] pub fn is_null(&self) -> bool { matches!(self, KVal::Null) }
+    #[inline]
+    pub fn as_i64(&self) -> i64 {
+        match self {
+            KVal::Int(x) => *x,
+            KVal::Float(f) => *f as i64,
+            KVal::Bool(b) => *b as i64,
+            _ => 0,
+        }
+    }
+    #[inline]
+    pub fn as_f64(&self) -> f64 {
+        match self {
+            KVal::Float(x) => *x,
+            KVal::Int(i) => *i as f64,
+            _ => 0.0,
+        }
+    }
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            KVal::Str(s) => s.as_str(),
+            _ => "",
+        }
+    }
+    #[inline]
+    pub fn is_null(&self) -> bool {
+        matches!(self, KVal::Null)
+    }
 
     pub fn display(&self) -> String {
         match self {
             KVal::Int(x) => x.to_string(),
-            KVal::Float(f) => { let s = format!("{:.8}", f); s.trim_end_matches('0').trim_end_matches('.').to_string() }
+            KVal::Float(f) => {
+                let s = format!("{:.8}", f);
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
             KVal::Bool(b) => b.to_string(),
             KVal::Str(s) => s.clone(),
             KVal::Bytes(b) => format!("<{} bytes>", b.len()),
@@ -127,7 +180,10 @@ impl KVal {
                 format!("[{}]", inner.join(", "))
             }
             KVal::Map(pairs) => {
-                let inner: Vec<String> = pairs.iter().map(|(k, v)| format!("{}=>{}", k.display(), v.display())).collect();
+                let inner: Vec<String> = pairs
+                    .iter()
+                    .map(|(k, v)| format!("{}=>{}", k.display(), v.display()))
+                    .collect();
                 format!("{{{}}}", inner.join(", "))
             }
         }
@@ -145,10 +201,20 @@ pub struct KColumn {
 
 impl KColumn {
     pub fn new(name: &str, ktype: KType) -> Self {
-        KColumn { name: name.to_string(), ktype, encrypted: false, enc_key: [0u8; 32] }
+        KColumn {
+            name: name.to_string(),
+            ktype,
+            encrypted: false,
+            enc_key: [0u8; 32],
+        }
     }
     pub fn encrypted(name: &str, ktype: KType, key: [u8; 32]) -> Self {
-        KColumn { name: name.to_string(), ktype, encrypted: true, enc_key: key }
+        KColumn {
+            name: name.to_string(),
+            ktype,
+            encrypted: true,
+            enc_key: key,
+        }
     }
 }
 
@@ -186,13 +252,13 @@ const AES_SBOX: [u8; 256] = [
     0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
 ];
 
-const AES_RCON: [u8; 10] = [0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36];
+const AES_RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 /// AES-256 key expansion: 32-byte key → 60 u32 round keys.
 fn aes256_key_expand(key: &[u8; 32]) -> [u32; 60] {
     let mut rk = [0u32; 60];
     for i in 0..8 {
-        rk[i] = u32::from_be_bytes([key[4*i], key[4*i+1], key[4*i+2], key[4*i+3]]);
+        rk[i] = u32::from_be_bytes([key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]]);
     }
     for i in 8..60 {
         let mut t = rk[i - 1];
@@ -200,14 +266,18 @@ fn aes256_key_expand(key: &[u8; 32]) -> [u32; 60] {
             t = t.rotate_left(8);
             let b = t.to_be_bytes();
             t = u32::from_be_bytes([
-                AES_SBOX[b[0] as usize], AES_SBOX[b[1] as usize],
-                AES_SBOX[b[2] as usize], AES_SBOX[b[3] as usize],
+                AES_SBOX[b[0] as usize],
+                AES_SBOX[b[1] as usize],
+                AES_SBOX[b[2] as usize],
+                AES_SBOX[b[3] as usize],
             ]) ^ ((AES_RCON[i / 8 - 1] as u32) << 24);
         } else if i % 8 == 4 {
             let b = t.to_be_bytes();
             t = u32::from_be_bytes([
-                AES_SBOX[b[0] as usize], AES_SBOX[b[1] as usize],
-                AES_SBOX[b[2] as usize], AES_SBOX[b[3] as usize],
+                AES_SBOX[b[0] as usize],
+                AES_SBOX[b[1] as usize],
+                AES_SBOX[b[2] as usize],
+                AES_SBOX[b[3] as usize],
             ]);
         }
         rk[i] = rk[i - 8] ^ t;
@@ -216,9 +286,17 @@ fn aes256_key_expand(key: &[u8; 32]) -> [u32; 60] {
 }
 
 #[inline]
-fn gf_mul2(x: u8) -> u8 { if x & 0x80 != 0 { (x << 1) ^ 0x1b } else { x << 1 } }
+fn gf_mul2(x: u8) -> u8 {
+    if x & 0x80 != 0 {
+        (x << 1) ^ 0x1b
+    } else {
+        x << 1
+    }
+}
 #[inline]
-fn gf_mul3(x: u8) -> u8 { gf_mul2(x) ^ x }
+fn gf_mul3(x: u8) -> u8 {
+    gf_mul2(x) ^ x
+}
 
 /// Single AES-256 block encrypt (14 rounds).
 fn aes256_encrypt_block(block: &[u8; 16], rk: &[u32; 60]) -> [u8; 16] {
@@ -226,56 +304,63 @@ fn aes256_encrypt_block(block: &[u8; 16], rk: &[u32; 60]) -> [u8; 16] {
     // AddRoundKey(0)
     for i in 0..4 {
         let k = rk[i].to_be_bytes();
-        s[4*i]   = block[4*i]   ^ k[0];
-        s[4*i+1] = block[4*i+1] ^ k[1];
-        s[4*i+2] = block[4*i+2] ^ k[2];
-        s[4*i+3] = block[4*i+3] ^ k[3];
+        s[4 * i] = block[4 * i] ^ k[0];
+        s[4 * i + 1] = block[4 * i + 1] ^ k[1];
+        s[4 * i + 2] = block[4 * i + 2] ^ k[2];
+        s[4 * i + 3] = block[4 * i + 3] ^ k[3];
     }
     for round in 1..14 {
         // SubBytes
         let mut t = [0u8; 16];
-        for i in 0..16 { t[i] = AES_SBOX[s[i] as usize]; }
+        for i in 0..16 {
+            t[i] = AES_SBOX[s[i] as usize];
+        }
         // ShiftRows
         let sr = [
-            t[0],t[5],t[10],t[15], t[4],t[9],t[14],t[3],
-            t[8],t[13],t[2],t[7],  t[12],t[1],t[6],t[11],
+            t[0], t[5], t[10], t[15], t[4], t[9], t[14], t[3], t[8], t[13], t[2], t[7], t[12], t[1], t[6], t[11],
         ];
         // MixColumns
         for c in 0..4 {
             let i = c * 4;
-            let (a0,a1,a2,a3) = (sr[i],sr[i+1],sr[i+2],sr[i+3]);
-            s[i]   = gf_mul2(a0) ^ gf_mul3(a1) ^ a2 ^ a3;
-            s[i+1] = a0 ^ gf_mul2(a1) ^ gf_mul3(a2) ^ a3;
-            s[i+2] = a0 ^ a1 ^ gf_mul2(a2) ^ gf_mul3(a3);
-            s[i+3] = gf_mul3(a0) ^ a1 ^ a2 ^ gf_mul2(a3);
+            let (a0, a1, a2, a3) = (sr[i], sr[i + 1], sr[i + 2], sr[i + 3]);
+            s[i] = gf_mul2(a0) ^ gf_mul3(a1) ^ a2 ^ a3;
+            s[i + 1] = a0 ^ gf_mul2(a1) ^ gf_mul3(a2) ^ a3;
+            s[i + 2] = a0 ^ a1 ^ gf_mul2(a2) ^ gf_mul3(a3);
+            s[i + 3] = gf_mul3(a0) ^ a1 ^ a2 ^ gf_mul2(a3);
         }
         // AddRoundKey
         for i in 0..4 {
             let k = rk[round * 4 + i].to_be_bytes();
-            s[4*i]   ^= k[0]; s[4*i+1] ^= k[1]; s[4*i+2] ^= k[2]; s[4*i+3] ^= k[3];
+            s[4 * i] ^= k[0];
+            s[4 * i + 1] ^= k[1];
+            s[4 * i + 2] ^= k[2];
+            s[4 * i + 3] ^= k[3];
         }
     }
     // Final round (no MixColumns)
     let mut t = [0u8; 16];
-    for i in 0..16 { t[i] = AES_SBOX[s[i] as usize]; }
+    for i in 0..16 {
+        t[i] = AES_SBOX[s[i] as usize];
+    }
     let sr = [
-        t[0],t[5],t[10],t[15], t[4],t[9],t[14],t[3],
-        t[8],t[13],t[2],t[7],  t[12],t[1],t[6],t[11],
+        t[0], t[5], t[10], t[15], t[4], t[9], t[14], t[3], t[8], t[13], t[2], t[7], t[12], t[1], t[6], t[11],
     ];
     let mut out = [0u8; 16];
     for i in 0..4 {
         let k = rk[56 + i].to_be_bytes();
-        out[4*i]   = sr[4*i]   ^ k[0];
-        out[4*i+1] = sr[4*i+1] ^ k[1];
-        out[4*i+2] = sr[4*i+2] ^ k[2];
-        out[4*i+3] = sr[4*i+3] ^ k[3];
+        out[4 * i] = sr[4 * i] ^ k[0];
+        out[4 * i + 1] = sr[4 * i + 1] ^ k[1];
+        out[4 * i + 2] = sr[4 * i + 2] ^ k[2];
+        out[4 * i + 3] = sr[4 * i + 3] ^ k[3];
     }
     out
 }
 
 /// AES-256-CTR encrypt/decrypt (symmetric). Pure Rust, zero deps.
 pub fn aes256_ctr(data: &[u8], key: &[u8; 32], nonce: &[u8; 12]) -> Vec<u8> {
-    if key == &[0u8; 32] { return data.to_vec(); }
+    if key == &[0u8; 32] {
+        return data.to_vec();
+    }
     let rk = aes256_key_expand(key);
     let mut out = Vec::with_capacity(data.len());
     let mut counter = 0u32;
@@ -302,19 +387,21 @@ pub fn aes256_ctr(data: &[u8], key: &[u8; 32], nonce: &[u8; 12]) -> Vec<u8> {
 
 /// Evolve schema: read a KORE file with a different (newer/older) schema.
 /// Missing columns filled with NULL, extra columns ignored.
-pub fn evolve_schema_read(
-    reader: &KoreReader,
-    target_schema: &[(String, KType)],
-) -> Vec<Vec<KVal>> {
+pub fn evolve_schema_read(reader: &KoreReader, target_schema: &[(String, KType)]) -> Vec<Vec<KVal>> {
     let cols = reader.read_all_columns();
-    let src_map: HashMap<&str, usize> = reader.columns.iter().enumerate()
-        .map(|(i, c)| (c.name.as_str(), i)).collect();
-    target_schema.iter().map(|(name, _ktype)| {
-        match src_map.get(name.as_str()) {
+    let src_map: HashMap<&str, usize> = reader
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.name.as_str(), i))
+        .collect();
+    target_schema
+        .iter()
+        .map(|(name, _ktype)| match src_map.get(name.as_str()) {
             Some(&ci) if ci < cols.len() => cols[ci].clone(),
             _ => vec![KVal::Null; reader.nrows],
-        }
-    }).collect()
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -323,18 +410,22 @@ pub fn evolve_schema_read(
 impl KoreReader {
     /// Read a single row by index. O(1) chunk lookup + decode one chunk.
     pub fn read_row(&self, row_idx: usize) -> Option<Vec<KVal>> {
-        if row_idx >= self.nrows { return None; }
+        if row_idx >= self.nrows {
+            return None;
+        }
         let mut offset = 0;
         for chunk_idx in 0..self.nchunks {
             let cnr = self.chunk_nrows[chunk_idx];
             if row_idx < offset + cnr {
                 let local_row = row_idx - offset;
                 let text = self.text_budget();
-                let row: Vec<KVal> = (0..self.ncols).map(|ci| {
-                    let meta = &self.col_meta[chunk_idx][ci];
-                    let vals = self.decode_col_block(ci, meta, cnr, chunk_idx, &text);
-                    vals.into_iter().nth(local_row).unwrap_or(KVal::Null)
-                }).collect();
+                let row: Vec<KVal> = (0..self.ncols)
+                    .map(|ci| {
+                        let meta = &self.col_meta[chunk_idx][ci];
+                        let vals = self.decode_col_block(ci, meta, cnr, chunk_idx, &text);
+                        vals.into_iter().nth(local_row).unwrap_or(KVal::Null)
+                    })
+                    .collect();
                 return Some(row);
             }
             offset += cnr;
@@ -345,7 +436,9 @@ impl KoreReader {
     /// Read a range of rows [start, end). Decodes only the necessary chunks.
     pub fn read_row_range(&self, start: usize, end: usize) -> Vec<Vec<KVal>> {
         let end = end.min(self.nrows);
-        if start >= end { return Vec::new(); }
+        if start >= end {
+            return Vec::new();
+        }
         let mut rows = Vec::with_capacity(end - start);
         let mut offset = 0;
         for chunk_idx in 0..self.nchunks {
@@ -353,18 +446,25 @@ impl KoreReader {
             let chunk_start = offset;
             let chunk_end = offset + cnr;
             offset += cnr;
-            if chunk_end <= start { continue; }
-            if chunk_start >= end { break; }
+            if chunk_end <= start {
+                continue;
+            }
+            if chunk_start >= end {
+                break;
+            }
             // Decode all columns for this chunk
             let text = self.text_budget();
-            let chunk_cols: Vec<Vec<KVal>> = (0..self.ncols).map(|ci| {
-                let meta = &self.col_meta[chunk_idx][ci];
-                self.decode_col_block(ci, meta, cnr, chunk_idx, &text)
-            }).collect();
+            let chunk_cols: Vec<Vec<KVal>> = (0..self.ncols)
+                .map(|ci| {
+                    let meta = &self.col_meta[chunk_idx][ci];
+                    self.decode_col_block(ci, meta, cnr, chunk_idx, &text)
+                })
+                .collect();
             let local_start = if start > chunk_start { start - chunk_start } else { 0 };
             let local_end = if end < chunk_end { end - chunk_start } else { cnr };
             for ri in local_start..local_end {
-                let row: Vec<KVal> = chunk_cols.iter()
+                let row: Vec<KVal> = chunk_cols
+                    .iter()
                     .map(|c| c.get(ri).cloned().unwrap_or(KVal::Null))
                     .collect();
                 rows.push(row);
@@ -386,7 +486,11 @@ pub struct DeleteBitmap {
 impl DeleteBitmap {
     pub fn new(total_rows: usize) -> Self {
         let nwords = (total_rows + 63) / 64;
-        DeleteBitmap { bits: vec![0u64; nwords], total_rows, deleted_count: 0 }
+        DeleteBitmap {
+            bits: vec![0u64; nwords],
+            total_rows,
+            deleted_count: 0,
+        }
     }
 
     pub fn delete_row(&mut self, idx: usize) {
@@ -401,7 +505,9 @@ impl DeleteBitmap {
     }
 
     pub fn is_deleted(&self, idx: usize) -> bool {
-        if idx >= self.total_rows { return true; }
+        if idx >= self.total_rows {
+            return true;
+        }
         let word = idx / 64;
         let bit = idx % 64;
         self.bits[word] & (1u64 << bit) != 0
@@ -415,10 +521,11 @@ impl DeleteBitmap {
     pub fn save(&self, path: &str) -> Result<(), String> {
         use std::io::Write;
         let del_path = format!("{}.del", path);
-        let mut f = std::fs::File::create(&del_path)
-            .map_err(|e| format!("Cannot create {}: {}", del_path, e))?;
-        f.write_all(&(self.total_rows as u64).to_le_bytes()).map_err(|e| e.to_string())?;
-        f.write_all(&(self.deleted_count as u64).to_le_bytes()).map_err(|e| e.to_string())?;
+        let mut f = std::fs::File::create(&del_path).map_err(|e| format!("Cannot create {}: {}", del_path, e))?;
+        f.write_all(&(self.total_rows as u64).to_le_bytes())
+            .map_err(|e| e.to_string())?;
+        f.write_all(&(self.deleted_count as u64).to_le_bytes())
+            .map_err(|e| e.to_string())?;
         for &w in &self.bits {
             f.write_all(&w.to_le_bytes()).map_err(|e| e.to_string())?;
         }
@@ -428,9 +535,10 @@ impl DeleteBitmap {
     /// Load delete bitmap from sidecar file.
     pub fn load(path: &str) -> Result<Self, String> {
         let del_path = format!("{}.del", path);
-        let data = std::fs::read(&del_path)
-            .map_err(|e| format!("Cannot read {}: {}", del_path, e))?;
-        if data.len() < 16 { return Err("Delete bitmap too short".to_string()); }
+        let data = std::fs::read(&del_path).map_err(|e| format!("Cannot read {}: {}", del_path, e))?;
+        if data.len() < 16 {
+            return Err("Delete bitmap too short".to_string());
+        }
         let total_rows64 = u64::from_le_bytes(data[0..8].try_into().unwrap_or([0; 8]));
         let deleted_count64 = u64::from_le_bytes(data[8..16].try_into().unwrap_or([0; 8]));
         // the header must be consistent with the bytes actually present: never allocate
@@ -450,10 +558,14 @@ impl DeleteBitmap {
         for i in 0..nwords {
             let off = 16 + i * 8;
             if off + 8 <= data.len() {
-                bits[i] = u64::from_le_bytes(data[off..off+8].try_into().unwrap());
+                bits[i] = u64::from_le_bytes(data[off..off + 8].try_into().unwrap());
             }
         }
-        Ok(DeleteBitmap { bits, total_rows, deleted_count })
+        Ok(DeleteBitmap {
+            bits,
+            total_rows,
+            deleted_count,
+        })
     }
 }
 
@@ -467,16 +579,22 @@ impl DeleteBitmap {
 fn delta_decode_simd_hint(deltas: &[i64], base: i64) -> Vec<i64> {
     let n = deltas.len();
     let mut out = Vec::with_capacity(n);
-    if n == 0 { return out; }
+    if n == 0 {
+        return out;
+    }
     let mut acc = base;
     // Process 4 at a time (SIMD-friendly: compiler auto-vectorizes this pattern)
     let chunks = n / 4;
     for c in 0..chunks {
         let i = c * 4;
-        acc += deltas[i];   out.push(acc);
-        acc += deltas[i+1]; out.push(acc);
-        acc += deltas[i+2]; out.push(acc);
-        acc += deltas[i+3]; out.push(acc);
+        acc += deltas[i];
+        out.push(acc);
+        acc += deltas[i + 1];
+        out.push(acc);
+        acc += deltas[i + 2];
+        out.push(acc);
+        acc += deltas[i + 3];
+        out.push(acc);
     }
     for i in (chunks * 4)..n {
         acc += deltas[i];
@@ -503,8 +621,12 @@ fn crc32(data: &[u8]) -> u32 {
         while i < 256 {
             let mut c = i as u32;
             let mut k = 0;
-            while k < 8 { c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }; k += 1; }
-            t[i] = c; i += 1;
+            while k < 8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                k += 1;
+            }
+            t[i] = c;
+            i += 1;
         }
         t
     }
@@ -519,23 +641,39 @@ fn crc32(data: &[u8]) -> u32 {
         crc = TABLE[((crc ^ chunk[2] as u32) & 0xFF) as usize] ^ (crc >> 8);
         crc = TABLE[((crc ^ chunk[3] as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
-    for &b in remainder { crc = TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8); }
+    for &b in remainder {
+        crc = TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
     crc ^ 0xFFFF_FFFF
 }
 
 // ============================================================================
 //  Zigzag Varint — compact integer encoding
 // ============================================================================
-#[inline] fn zigzag_enc(n: i64) -> u64 { ((n << 1) ^ (n >> 63)) as u64 }
-#[inline] fn zigzag_dec(n: u64) -> i64 { ((n >> 1) as i64) ^ -((n & 1) as i64) }
+#[inline]
+fn zigzag_enc(n: i64) -> u64 {
+    ((n << 1) ^ (n >> 63)) as u64
+}
+#[inline]
+fn zigzag_dec(n: u64) -> i64 {
+    ((n >> 1) as i64) ^ -((n & 1) as i64)
+}
 
 fn write_varint(buf: &mut Vec<u8>, mut v: u64) {
     loop {
-        let b = (v & 0x7F) as u8; v >>= 7;
-        if v == 0 { buf.push(b); break; } else { buf.push(b | 0x80); }
+        let b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v == 0 {
+            buf.push(b);
+            break;
+        } else {
+            buf.push(b | 0x80);
+        }
     }
 }
-fn write_zvar(buf: &mut Vec<u8>, n: i64) { write_varint(buf, zigzag_enc(n)); }
+fn write_zvar(buf: &mut Vec<u8>, n: i64) {
+    write_varint(buf, zigzag_enc(n));
+}
 
 /// Largest row count a single chunk may claim (hostile-input bound).
 const MAX_CHUNK_ROWS: usize = 1 << 24;
@@ -581,17 +719,23 @@ pub struct KoreReadOptions {
 
 impl KoreReadOptions {
     /// The budget that applies to a file (independent of its length).
-    pub fn budget(&self) -> usize { self.explicit_budget().unwrap_or_else(default_kore_budget) }
+    pub fn budget(&self) -> usize {
+        self.explicit_budget().unwrap_or_else(default_kore_budget)
+    }
 
     /// `max_bytes`, else `KILLER_KORE_MAX_BYTES`; `None` means the default budget.
     fn explicit_budget(&self) -> Option<usize> {
         self.max_bytes.or_else(|| {
-            std::env::var("KILLER_KORE_MAX_BYTES").ok().and_then(|v| v.trim().parse::<usize>().ok())
+            std::env::var("KILLER_KORE_MAX_BYTES")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
         })
     }
 
     /// Former API: the budget no longer depends on the file length.
-    pub fn budget_for(&self, _file_len: usize) -> usize { self.budget() }
+    pub fn budget_for(&self, _file_len: usize) -> usize {
+        self.budget()
+    }
 }
 
 /// A quarter of physical memory, clamped to [1 GiB, 16 GiB]; 2 GiB if it cannot be read.
@@ -611,22 +755,45 @@ pub fn default_kore_budget() -> usize {
 fn physical_memory_bytes() -> Option<u64> {
     #[repr(C)]
     struct MemoryStatusEx {
-        length: u32, memory_load: u32, total_phys: u64, avail_phys: u64, total_page_file: u64,
-        avail_page_file: u64, total_virtual: u64, avail_virtual: u64, avail_extended_virtual: u64,
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
     }
     #[link(name = "kernel32")]
-    extern "system" { fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32; }
+    extern "system" {
+        fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
+    }
     let mut st = MemoryStatusEx {
-        length: std::mem::size_of::<MemoryStatusEx>() as u32, memory_load: 0, total_phys: 0, avail_phys: 0,
-        total_page_file: 0, avail_page_file: 0, total_virtual: 0, avail_virtual: 0, avail_extended_virtual: 0,
+        length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
     };
     // SAFETY: `st` is a live MEMORYSTATUSEX (same layout, repr(C)) with dwLength set, as the API requires.
     let ok = unsafe { GlobalMemoryStatusEx(&mut st) } != 0;
     (ok && st.total_phys > 0).then_some(st.total_phys)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios",
-          target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
 #[allow(unsafe_code)]
 fn physical_memory_bytes() -> Option<u64> {
     // SAFETY: sysconf only reads system constants.
@@ -634,19 +801,40 @@ fn physical_memory_bytes() -> Option<u64> {
     (pages > 0 && size > 0).then(|| (pages as u64).saturating_mul(size as u64))
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios",
-              target_os = "freebsd", target_os = "netbsd", target_os = "openbsd")))]
-fn physical_memory_bytes() -> Option<u64> { None }
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+)))]
+fn physical_memory_bytes() -> Option<u64> {
+    None
+}
 
 /// Running total of what a file declares, checked before each allocation it implies.
-struct AllocBudget { limit: usize, used: usize, file_len: usize, explicit: bool }
+struct AllocBudget {
+    limit: usize,
+    used: usize,
+    file_len: usize,
+    explicit: bool,
+}
 
 impl AllocBudget {
     /// Largest decompressed size accepted for one block of `comp_len` compressed bytes that
     /// the counts the file declares allow to reach `allowance` bytes (see KORE_BLOCK_EXPANSION).
     fn block_cap(&self, comp_len: usize, allowance: usize) -> usize {
-        if self.explicit { return self.limit; }
-        comp_len.saturating_mul(KORE_BLOCK_EXPANSION).max(KORE_BLOCK_FLOOR).max(allowance).min(self.limit)
+        if self.explicit {
+            return self.limit;
+        }
+        comp_len
+            .saturating_mul(KORE_BLOCK_EXPANSION)
+            .max(KORE_BLOCK_FLOOR)
+            .max(allowance)
+            .min(self.limit)
     }
 
     fn check_block(&self, declared: usize, comp_len: usize, cap: usize, what: &str) -> Result<(), String> {
@@ -654,7 +842,9 @@ impl AllocBudget {
             return Err(format!(
                 "KORE {} block declares {} decoded bytes from {} compressed bytes, more than its allocation budget \
                  allows for one block ({} bytes). Raise it with KoreReadOptions::max_bytes or KILLER_KORE_MAX_BYTES \
-                 if the file is trusted", what, declared, comp_len, cap));
+                 if the file is trusted",
+                what, declared, comp_len, cap
+            ));
         }
         Ok(())
     }
@@ -666,12 +856,15 @@ impl AllocBudget {
                 "KORE file declares more decoded data than its allocation budget of {} bytes \
                  ({} bytes by the {}; the file is {} bytes). Raise it with \
                  KoreReadOptions::max_bytes or KILLER_KORE_MAX_BYTES if the file is trusted",
-                self.limit, used, what, self.file_len));
+                self.limit, used, what, self.file_len
+            ));
         }
         self.used = used;
         Ok(())
     }
-    fn remaining(&self) -> usize { self.limit.saturating_sub(self.used) }
+    fn remaining(&self) -> usize {
+        self.limit.saturating_sub(self.used)
+    }
 
     /// Decompress a metadata block after checking its declared size against `block_cap` and
     /// charging it; an undeclared (LZ77) expansion is capped by the same limits and charged
@@ -683,7 +876,10 @@ impl AllocBudget {
         self.take(declared, what)?;
         let out = decompress_block_capped(block, cap.min(declared.saturating_add(self.remaining())));
         if out.is_empty() && block.len() > 1 && declared > 0 {
-            return Err(format!("Corrupt KORE {} block (does not decompress within {} bytes)", what, cap));
+            return Err(format!(
+                "Corrupt KORE {} block (does not decompress within {} bytes)",
+                what, cap
+            ));
         }
         self.take(out.len().saturating_sub(declared), what)?;
         Ok(out)
@@ -696,8 +892,12 @@ impl AllocBudget {
 struct TextBudget(std::sync::atomic::AtomicUsize);
 
 impl TextBudget {
-    fn new(n: usize) -> Self { TextBudget(std::sync::atomic::AtomicUsize::new(n)) }
-    fn remaining(&self) -> usize { self.0.load(std::sync::atomic::Ordering::Relaxed) }
+    fn new(n: usize) -> Self {
+        TextBudget(std::sync::atomic::AtomicUsize::new(n))
+    }
+    fn remaining(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
     /// Take `n` bytes; false (nothing taken) when fewer are left.
     fn reserve(&self, n: usize) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
@@ -707,25 +907,42 @@ impl TextBudget {
 
 /// Pre-allocation hint for header-derived sizes: never trust a count read from the input.
 #[inline]
-fn cap_hint(n: usize) -> usize { n.min(1 << 16) }
+fn cap_hint(n: usize) -> usize {
+    n.min(1 << 16)
+}
 
 /// Bounds-safe sub-slice (empty if `start` is past the end).
 #[inline]
 fn sub(data: &[u8], start: usize, end: usize) -> &[u8] {
     let e = end.min(data.len());
-    if start >= e { &[] } else { &data[start..e] }
+    if start >= e {
+        &[]
+    } else {
+        &data[start..e]
+    }
 }
 
 fn read_varint(data: &[u8], pos: usize) -> (u64, usize) {
-    let mut r = 0u64; let mut s = 0u32; let mut i = pos;
+    let mut r = 0u64;
+    let mut s = 0u32;
+    let mut i = pos;
     while i < data.len() {
-        let b = data[i] as u64; r |= (b & 0x7F) << s; i += 1;
-        if b & 0x80 == 0 { break; } s += 7; if s >= 64 { break; }
+        let b = data[i] as u64;
+        r |= (b & 0x7F) << s;
+        i += 1;
+        if b & 0x80 == 0 {
+            break;
+        }
+        s += 7;
+        if s >= 64 {
+            break;
+        }
     }
     (r, i)
 }
 fn read_zvar(data: &[u8], pos: usize) -> (i64, usize) {
-    let (v, p) = read_varint(data, pos); (zigzag_dec(v), p)
+    let (v, p) = read_varint(data, pos);
+    (zigzag_dec(v), p)
 }
 
 // ============================================================================
@@ -735,17 +952,17 @@ fn read_zvar(data: &[u8], pos: usize) -> (i64, usize) {
 //   - LZ_MIN=6 eliminates money-losing short matches (5-byte encoding cost)
 //   - 0x02 raw tag skips LZ entirely for incompressible codec output
 
-const LZ_WIN:         usize = 65535;   // max back-ref distance (must fit u16)
-const LZ_MIN:         usize = 6;       // min match (must exceed 5-byte encoding cost)
-const LZ_MAX:         usize = 65535;   // max match length (u16 max)
-const LZ_HASH_BITS:   usize = 16;      // 2^16 = 65536 hash slots
-const LZ_HASH_SIZE:   usize = 1 << LZ_HASH_BITS;
-const LZ_HASH_MASK:   usize = LZ_HASH_SIZE - 1;
-const LZ_CHAIN_DEPTH: usize = 8;      // hash chain depth — try up to 8 candidates per position
+const LZ_WIN: usize = 65535; // max back-ref distance (must fit u16)
+const LZ_MIN: usize = 6; // min match (must exceed 5-byte encoding cost)
+const LZ_MAX: usize = 65535; // max match length (u16 max)
+const LZ_HASH_BITS: usize = 16; // 2^16 = 65536 hash slots
+const LZ_HASH_SIZE: usize = 1 << LZ_HASH_BITS;
+const LZ_HASH_MASK: usize = LZ_HASH_SIZE - 1;
+const LZ_CHAIN_DEPTH: usize = 8; // hash chain depth — try up to 8 candidates per position
 
 #[inline]
 fn lz_hash4(data: &[u8], pos: usize) -> usize {
-    let v = u32::from_le_bytes([data[pos], data[pos+1], data[pos+2], data[pos+3]]);
+    let v = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
     (v.wrapping_mul(0x9E3779B1) >> (32 - LZ_HASH_BITS)) as usize & LZ_HASH_MASK
 }
 
@@ -756,18 +973,20 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
         for &b in input {
             if b == 0xFF {
                 out.push(0xFF);
-                out.push(0); out.push(0);
-                out.push(1); out.push(0);
+                out.push(0);
+                out.push(0);
+                out.push(1);
+                out.push(0);
             } else {
                 out.push(b);
             }
         }
         return out;
     }
-    let mut out  = Vec::with_capacity(input.len());
+    let mut out = Vec::with_capacity(input.len());
     let mut htab = vec![0u32; LZ_HASH_SIZE]; // hash → most recent position+1 (0 = empty)
     let mut chain = vec![0u32; input.len()]; // chain[pos] = previous pos+1 with same hash
-    let mut pos  = 0usize;
+    let mut pos = 0usize;
     let limit = input.len().saturating_sub(4);
 
     let mut lit_start: usize = 0;
@@ -779,8 +998,10 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
             let b = input[i];
             if b == 0xFF {
                 out.push(0xFF);
-                out.push(0); out.push(0);  // offset=0
-                out.push(1); out.push(0);  // len=1
+                out.push(0);
+                out.push(0); // offset=0
+                out.push(1);
+                out.push(0); // len=1
             } else {
                 out.push(b);
             }
@@ -791,7 +1012,9 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
     #[inline(always)]
     fn find_best_match(input: &[u8], pos: usize, htab: &[u32], chain: &[u32]) -> (usize, usize) {
         // Returns (distance, length) of best match, or (0, 0) if none
-        if pos + 3 >= input.len() { return (0, 0); }
+        if pos + 3 >= input.len() {
+            return (0, 0);
+        }
         let h = lz_hash4(input, pos);
         let mut candidate = htab[h] as usize;
         let mut best_len = 0usize;
@@ -801,12 +1024,14 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
         while candidate > 0 && depth < LZ_CHAIN_DEPTH {
             let start = candidate - 1;
             let dist = pos - start;
-            if dist > LZ_WIN { break; }
+            if dist > LZ_WIN {
+                break;
+            }
             if dist > 0
                 && input[start] == input[pos]
-                && input[start+1] == input[pos+1]
-                && input[start+2] == input[pos+2]
-                && input[start+3] == input[pos+3]
+                && input[start + 1] == input[pos + 1]
+                && input[start + 2] == input[pos + 2]
+                && input[start + 3] == input[pos + 3]
             {
                 let mut len = 4;
                 let max_possible = LZ_MAX.min(input.len() - pos).min(input.len() - start);
@@ -816,18 +1041,27 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
                 if len > best_len {
                     best_len = len;
                     best_dist = dist;
-                    if len >= 128 { break; } // good enough, stop searching
+                    if len >= 128 {
+                        break;
+                    } // good enough, stop searching
                 }
             }
             candidate = chain[start] as usize;
             depth += 1;
         }
-        if best_len >= LZ_MIN { (best_dist, best_len) } else { (0, 0) }
+        if best_len >= LZ_MIN {
+            (best_dist, best_len)
+        } else {
+            (0, 0)
+        }
     }
 
     while pos < input.len() {
         if pos >= limit {
-            if !in_literals { lit_start = pos; in_literals = true; }
+            if !in_literals {
+                lit_start = pos;
+                in_literals = true;
+            }
             pos += 1;
             continue;
         }
@@ -848,18 +1082,30 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
                 let (_, len2) = find_best_match(input, pos + 1, &htab, &chain);
                 if len2 > len + 1 {
                     // pos+1 has a much better match — emit pos as literal, take pos+1's match
-                    if !in_literals { lit_start = pos; in_literals = true; }
+                    if !in_literals {
+                        lit_start = pos;
+                        in_literals = true;
+                    }
                     pos += 1;
                     continue;
                 }
             }
 
-            if in_literals { flush_literals(&mut out, input, lit_start, pos); in_literals = false; }
+            if in_literals {
+                flush_literals(&mut out, input, lit_start, pos);
+                in_literals = false;
+            }
             out.push(0xFF);
             out.extend_from_slice(&(dist as u16).to_le_bytes());
             out.extend_from_slice(&(len as u16).to_le_bytes());
             // Update hash table for skipped positions
-            let step = if len > 64 { 4 } else if len > 32 { 2 } else { 1 };
+            let step = if len > 64 {
+                4
+            } else if len > 32 {
+                2
+            } else {
+                1
+            };
             let mut k = 1;
             while k < len && pos + k < limit {
                 let hk = lz_hash4(input, pos + k);
@@ -869,16 +1115,23 @@ fn lz77_compress(input: &[u8]) -> Vec<u8> {
             }
             pos += len;
         } else {
-            if !in_literals { lit_start = pos; in_literals = true; }
+            if !in_literals {
+                lit_start = pos;
+                in_literals = true;
+            }
             pos += 1;
         }
     }
-    if in_literals { flush_literals(&mut out, input, lit_start, pos); }
+    if in_literals {
+        flush_literals(&mut out, input, lit_start, pos);
+    }
     out
 }
 
 #[cfg(test)]
-fn lz77_decompress(input: &[u8]) -> Vec<u8> { lz77_decompress_capped(input, MAX_DECOMPRESSED) }
+fn lz77_decompress(input: &[u8]) -> Vec<u8> {
+    lz77_decompress_capped(input, MAX_DECOMPRESSED)
+}
 
 /// LZ77 decode; output that would exceed `cap` bytes means a corrupt or hostile block and
 /// yields an empty result (nothing past the cap is allocated).
@@ -888,23 +1141,27 @@ fn lz77_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
     let mut i = 0;
     while i < input.len() {
         if input[i] == 0xFF && i + 4 < input.len() {
-            let off = u16::from_le_bytes([input[i+1], input[i+2]]) as usize;
-            let len = u16::from_le_bytes([input[i+3], input[i+4]]) as usize;
+            let off = u16::from_le_bytes([input[i + 1], input[i + 2]]) as usize;
+            let len = u16::from_le_bytes([input[i + 3], input[i + 4]]) as usize;
             i += 5;
             if off == 0 && len == 1 {
-                if out.len() >= cap { return Vec::new(); }
+                if out.len() >= cap {
+                    return Vec::new();
+                }
                 out.push(0xFF);
             } else if off == 0 || out.len() < off {
                 // Invalid back-reference — skip (i already advanced above)
                 continue;
             } else {
-                if out.len().saturating_add(len) > cap { return Vec::new(); }
+                if out.len().saturating_add(len) > cap {
+                    return Vec::new();
+                }
                 let base = out.len() - off;
                 // Use bulk copy when source doesn't overlap destination
                 if base + len <= out.len() {
                     let start = out.len();
                     out.resize(start + len, 0);
-                    out.copy_within(base..base+len, start);
+                    out.copy_within(base..base + len, start);
                 } else {
                     // Overlapping: must copy byte-by-byte (run-length expansion)
                     for j in 0..len {
@@ -917,8 +1174,12 @@ fn lz77_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
             // Batch literal copy: find next 0xFF and extend_from_slice all at once
             let start = i;
             i += 1;
-            while i < input.len() && input[i] != 0xFF { i += 1; }
-            if out.len().saturating_add(i - start) > cap { return Vec::new(); }
+            while i < input.len() && input[i] != 0xFF {
+                i += 1;
+            }
+            if out.len().saturating_add(i - start) > cap {
+                return Vec::new();
+            }
             out.extend_from_slice(&input[start..i]);
         }
     }
@@ -933,25 +1194,51 @@ fn lz77_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
 // Decode via lookup table (fast, no tree traversal).
 
 fn huffman_compress(input: &[u8]) -> Vec<u8> {
-    if input.is_empty() { return Vec::new(); }
+    if input.is_empty() {
+        return Vec::new();
+    }
 
     // 1. Byte frequencies
     let mut freq = [0u32; 256];
-    for &b in input { freq[b as usize] += 1; }
+    for &b in input {
+        freq[b as usize] += 1;
+    }
 
     let active: usize = freq.iter().filter(|&&f| f > 0).count();
-    if active == 0 { return Vec::new(); }
+    if active == 0 {
+        return Vec::new();
+    }
 
     // 2. Build Huffman tree via min-heap
     // Represent internal nodes: (freq, sym or None, left_idx, right_idx)
     #[derive(Eq, PartialEq)]
-    struct Node { freq: u32, sym: Option<u8>, left: Option<Box<Node>>, right: Option<Box<Node>> }
-    impl Ord for Node { fn cmp(&self, o: &Self) -> std::cmp::Ordering { o.freq.cmp(&self.freq) } }
-    impl PartialOrd for Node { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+    struct Node {
+        freq: u32,
+        sym: Option<u8>,
+        left: Option<Box<Node>>,
+        right: Option<Box<Node>>,
+    }
+    impl Ord for Node {
+        fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+            o.freq.cmp(&self.freq)
+        }
+    }
+    impl PartialOrd for Node {
+        fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(o))
+        }
+    }
 
     let mut heap = std::collections::BinaryHeap::new();
     for (s, &f) in freq.iter().enumerate() {
-        if f > 0 { heap.push(Box::new(Node { freq: f, sym: Some(s as u8), left: None, right: None })); }
+        if f > 0 {
+            heap.push(Box::new(Node {
+                freq: f,
+                sym: Some(s as u8),
+                left: None,
+                right: None,
+            }));
+        }
     }
 
     // Single symbol edge case — sparse header
@@ -960,9 +1247,9 @@ fn huffman_compress(input: &[u8]) -> Vec<u8> {
         let bitstream_len = (input.len() + 7) / 8;
         let mut out = Vec::with_capacity(2 + 2 + 4 + bitstream_len);
         out.push(0xFF); // sparse tag
-        out.push(1);    // 1 active entry
+        out.push(1); // 1 active entry
         out.push(sym);
-        out.push(1);    // code length = 1
+        out.push(1); // code length = 1
         out.extend_from_slice(&(input.len() as u32).to_le_bytes());
         out.resize(out.len() + bitstream_len, 0); // all-zero bitstream
         return out;
@@ -971,27 +1258,45 @@ fn huffman_compress(input: &[u8]) -> Vec<u8> {
     while heap.len() > 1 {
         let a = heap.pop().unwrap();
         let b = heap.pop().unwrap();
-        heap.push(Box::new(Node { freq: a.freq + b.freq, sym: None, left: Some(a), right: Some(b) }));
+        heap.push(Box::new(Node {
+            freq: a.freq + b.freq,
+            sym: None,
+            left: Some(a),
+            right: Some(b),
+        }));
     }
     let root = heap.pop().unwrap();
 
     // 3. Assign code lengths via DFS
     let mut code_lens = [0u8; 256];
     fn assign(node: &Node, depth: u8, lens: &mut [u8; 256]) {
-        if let Some(sym) = node.sym { lens[sym as usize] = depth.max(1); }
-        else {
-            if let Some(ref l) = node.left  { assign(l, depth + 1, lens); }
-            if let Some(ref r) = node.right { assign(r, depth + 1, lens); }
+        if let Some(sym) = node.sym {
+            lens[sym as usize] = depth.max(1);
+        } else {
+            if let Some(ref l) = node.left {
+                assign(l, depth + 1, lens);
+            }
+            if let Some(ref r) = node.right {
+                assign(r, depth + 1, lens);
+            }
         }
     }
     assign(&root, 0, &mut code_lens);
 
     // Cap at 15 bits
-    for l in code_lens.iter_mut() { if *l > 15 { *l = 15; } }
+    for l in code_lens.iter_mut() {
+        if *l > 15 {
+            *l = 15;
+        }
+    }
 
     // 4. Canonical codes
-    let mut syms_by_len: Vec<(u8, u8)> = code_lens.iter().enumerate()
-        .filter(|(_, &l)| l > 0).map(|(s, &l)| (l, s as u8)).collect();
+    let mut syms_by_len: Vec<(u8, u8)> = code_lens
+        .iter()
+        .enumerate()
+        .filter(|(_, &l)| l > 0)
+        .map(|(s, &l)| (l, s as u8))
+        .collect();
     syms_by_len.sort();
 
     let mut codes = [0u32; 256];
@@ -1010,16 +1315,26 @@ fn huffman_compress(input: &[u8]) -> Vec<u8> {
     let mut bitstream = Vec::with_capacity(input.len());
     for &b in input {
         let len = code_lens[b as usize] as u32;
-        let c   = codes[b as usize] as u64;
+        let c = codes[b as usize] as u64;
         bitbuf |= c << (64 - bitpos - len);
         bitpos += len;
-        while bitpos >= 8 { bitstream.push((bitbuf >> 56) as u8); bitbuf <<= 8; bitpos -= 8; }
+        while bitpos >= 8 {
+            bitstream.push((bitbuf >> 56) as u8);
+            bitbuf <<= 8;
+            bitpos -= 8;
+        }
     }
-    if bitpos > 0 { bitstream.push((bitbuf >> 56) as u8); }
+    if bitpos > 0 {
+        bitstream.push((bitbuf >> 56) as u8);
+    }
 
     // 6. Output: sparse header [0xFF tag] [active_count u8] [(sym u8, len u8) × active] [orig_len u32 LE] [bitstream]
-    let active_entries: Vec<(u8, u8)> = code_lens.iter().enumerate()
-        .filter(|(_, &l)| l > 0).map(|(s, &l)| (s as u8, l)).collect();
+    let active_entries: Vec<(u8, u8)> = code_lens
+        .iter()
+        .enumerate()
+        .filter(|(_, &l)| l > 0)
+        .map(|(s, &l)| (s as u8, l))
+        .collect();
     let sparse_hdr_sz = 1 + 1 + active_entries.len() * 2 + 4; // tag + count + pairs + orig_len
     let full_hdr_sz = 256 + 4;
 
@@ -1045,7 +1360,9 @@ fn huffman_compress(input: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-fn huffman_decompress(input: &[u8]) -> Vec<u8> { huffman_decompress_capped(input, MAX_DECOMPRESSED) }
+fn huffman_decompress(input: &[u8]) -> Vec<u8> {
+    huffman_decompress_capped(input, MAX_DECOMPRESSED)
+}
 
 /// Decoded length a Huffman header declares (0 if the header is truncated).
 fn huffman_declared_len(input: &[u8]) -> usize {
@@ -1060,7 +1377,9 @@ fn huffman_declared_len(input: &[u8]) -> usize {
 
 /// Decoded length a range-coder header declares (0 if the header is truncated).
 fn range_declared_len(input: &[u8]) -> usize {
-    if input.len() < 2 { return 0; }
+    if input.len() < 2 {
+        return 0;
+    }
     let active = u16::from_le_bytes([input[0], input[1]]) as usize;
     u32_at(input, 2 + active * 3)
 }
@@ -1085,7 +1404,9 @@ fn block_declared_len(block: &[u8]) -> usize {
 }
 
 fn huffman_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
-    if input.is_empty() { return Vec::new(); }
+    if input.is_empty() {
+        return Vec::new();
+    }
 
     // Detect header format from first byte
     let mut code_lens = [0u8; 256];
@@ -1094,47 +1415,70 @@ fn huffman_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
     match input[0] {
         0xFF => {
             // Sparse header: [0xFF] [count u8] [(sym u8, len u8) × count] [orig_len u32] [bitstream]
-            if input.len() < 6 { return Vec::new(); }
+            if input.len() < 6 {
+                return Vec::new();
+            }
             let count = input[1] as usize;
             let pairs_end = 2 + count * 2;
-            if input.len() < pairs_end + 4 { return Vec::new(); }
+            if input.len() < pairs_end + 4 {
+                return Vec::new();
+            }
             for i in 0..count {
                 let sym = input[2 + i * 2] as usize;
                 let len = input[2 + i * 2 + 1];
-                if sym < 256 { code_lens[sym] = len; }
+                if sym < 256 {
+                    code_lens[sym] = len;
+                }
             }
             orig_len = u32::from_le_bytes([
-                input[pairs_end], input[pairs_end+1], input[pairs_end+2], input[pairs_end+3]
+                input[pairs_end],
+                input[pairs_end + 1],
+                input[pairs_end + 2],
+                input[pairs_end + 3],
             ]) as usize;
             bitstream_start = pairs_end + 4;
         }
         0xFE => {
             // Full header: [0xFE] [256 × u8 code_len] [orig_len u32] [bitstream]
-            if input.len() < 261 { return Vec::new(); }
+            if input.len() < 261 {
+                return Vec::new();
+            }
             code_lens.copy_from_slice(&input[1..257]);
             orig_len = u32::from_le_bytes([input[257], input[258], input[259], input[260]]) as usize;
             bitstream_start = 261;
         }
         _ => {
             // Legacy format: [256 × u8 code_len] [orig_len u32] [bitstream] (no tag byte)
-            if input.len() < 260 { return Vec::new(); }
+            if input.len() < 260 {
+                return Vec::new();
+            }
             code_lens.copy_from_slice(&input[..256]);
             orig_len = u32::from_le_bytes([input[256], input[257], input[258], input[259]]) as usize;
             bitstream_start = 260;
         }
     }
 
-    if orig_len > MAX_DECOMPRESSED.min(cap) { return Vec::new(); }
+    if orig_len > MAX_DECOMPRESSED.min(cap) {
+        return Vec::new();
+    }
     // canonical code lengths are limited to 15 bits by the lookup table
-    if code_lens.iter().any(|&l| l > 15) { return Vec::new(); }
+    if code_lens.iter().any(|&l| l > 15) {
+        return Vec::new();
+    }
     let bitstream = &input[bitstream_start..];
 
     // Rebuild canonical codes
-    let mut syms_by_len: Vec<(u8, u8)> = code_lens.iter().enumerate()
-        .filter(|(_, &l)| l > 0).map(|(s, &l)| (l, s as u8)).collect();
+    let mut syms_by_len: Vec<(u8, u8)> = code_lens
+        .iter()
+        .enumerate()
+        .filter(|(_, &l)| l > 0)
+        .map(|(s, &l)| (l, s as u8))
+        .collect();
     syms_by_len.sort();
 
-    if syms_by_len.is_empty() { return Vec::new(); }
+    if syms_by_len.is_empty() {
+        return Vec::new();
+    }
 
     // Build lookup table for fast decode (max 15y bits)
     // Table: for each 15-bit prefix, store (symbol, code_length)
@@ -1169,12 +1513,16 @@ fn huffman_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
             bits_avail += 8;
             byte_pos += 1;
         }
-        if bits_avail == 0 { break; }
+        if bits_avail == 0 {
+            break;
+        }
 
         // Lookup top 15 bits
         let peek = (bitbuf >> 49) as usize & 0x7FFF;
         let (sym, len) = lookup[peek];
-        if len == 0 || len as u32 > bits_avail { break; }
+        if len == 0 || len as u32 > bits_avail {
+            break;
+        }
         out.push(sym);
         bitbuf <<= len;
         bits_avail -= len as u32;
@@ -1191,18 +1539,24 @@ fn huffman_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
 // Beats Huffman by 0.5-1 bit/symbol on skewed distributions.
 
 #[allow(dead_code)]
-const RC_TOP: u32   = 1 << 24;
-const RC_BOT: u32   = 1 << 16;
-const RC_SCALE: u32  = 1 << 14; // frequency precision (14 bits → 16384 total)
+const RC_TOP: u32 = 1 << 24;
+const RC_BOT: u32 = 1 << 16;
+const RC_SCALE: u32 = 1 << 14; // frequency precision (14 bits → 16384 total)
 
 fn range_compress(input: &[u8]) -> Vec<u8> {
-    if input.is_empty() { return Vec::new(); }
+    if input.is_empty() {
+        return Vec::new();
+    }
 
     // 1. Build normalized frequency table (must sum to RC_SCALE)
     let mut freq = [0u32; 256];
-    for &b in input { freq[b as usize] += 1; }
+    for &b in input {
+        freq[b as usize] += 1;
+    }
     let active: usize = freq.iter().filter(|&&f| f > 0).count();
-    if active == 0 { return Vec::new(); }
+    if active == 0 {
+        return Vec::new();
+    }
 
     // Single-symbol case
     if active == 1 {
@@ -1228,16 +1582,20 @@ fn range_compress(input: &[u8]) -> Vec<u8> {
     // Adjust to hit exactly RC_SCALE
     while norm_total > RC_SCALE {
         let max_i = (0..256).filter(|&i| norm[i] > 1).max_by_key(|&i| norm[i]).unwrap();
-        norm[max_i] -= 1; norm_total -= 1;
+        norm[max_i] -= 1;
+        norm_total -= 1;
     }
     while norm_total < RC_SCALE {
         let max_i = (0..256).filter(|&i| norm[i] > 0).max_by_key(|&i| freq[i]).unwrap();
-        norm[max_i] += 1; norm_total += 1;
+        norm[max_i] += 1;
+        norm_total += 1;
     }
 
     // Build CDF (cumulative distribution function)
     let mut cdf = [0u32; 257];
-    for i in 0..256 { cdf[i + 1] = cdf[i] + norm[i] as u32; }
+    for i in 0..256 {
+        cdf[i + 1] = cdf[i] + norm[i] as u32;
+    }
 
     // 2. Write header: [active_count:u16 LE] [byte_val:u8 freq:u16]×active [orig_len:u32]
     let mut out = Vec::with_capacity(input.len());
@@ -1273,35 +1631,55 @@ fn range_compress(input: &[u8]) -> Vec<u8> {
     }
 
     // Flush state
-    out.push((low >> 24) as u8); low <<= 8;
-    out.push((low >> 24) as u8); low <<= 8;
-    out.push((low >> 24) as u8); low <<= 8;
+    out.push((low >> 24) as u8);
+    low <<= 8;
+    out.push((low >> 24) as u8);
+    low <<= 8;
+    out.push((low >> 24) as u8);
+    low <<= 8;
     out.push((low >> 24) as u8);
     out
 }
 
 #[cfg(test)]
-fn range_decompress(input: &[u8]) -> Vec<u8> { range_decompress_capped(input, MAX_DECOMPRESSED) }
+fn range_decompress(input: &[u8]) -> Vec<u8> {
+    range_decompress_capped(input, MAX_DECOMPRESSED)
+}
 
 fn range_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
-    if input.len() < 2 { return Vec::new(); }
+    if input.len() < 2 {
+        return Vec::new();
+    }
     let mut p = 0usize;
-    let active = u16::from_le_bytes([input[p], input[p + 1]]) as usize; p += 2;
-    if active == 0 { return Vec::new(); }
+    let active = u16::from_le_bytes([input[p], input[p + 1]]) as usize;
+    p += 2;
+    if active == 0 {
+        return Vec::new();
+    }
 
     // Read frequency table
     let mut norm = [0u16; 256];
     for _ in 0..active {
-        if p >= input.len() { return Vec::new(); }
-        let sym = input[p] as usize; p += 1;
-        if p + 1 >= input.len() { return Vec::new(); }
-        norm[sym] = u16::from_le_bytes([input[p], input[p + 1]]); p += 2;
+        if p >= input.len() {
+            return Vec::new();
+        }
+        let sym = input[p] as usize;
+        p += 1;
+        if p + 1 >= input.len() {
+            return Vec::new();
+        }
+        norm[sym] = u16::from_le_bytes([input[p], input[p + 1]]);
+        p += 2;
     }
 
-    if p + 3 >= input.len() { return Vec::new(); }
-    let orig_len = u32::from_le_bytes([input[p], input[p+1], input[p+2], input[p+3]]) as usize;
+    if p + 3 >= input.len() {
+        return Vec::new();
+    }
+    let orig_len = u32::from_le_bytes([input[p], input[p + 1], input[p + 2], input[p + 3]]) as usize;
     p += 4;
-    if orig_len > MAX_DECOMPRESSED.min(cap) { return Vec::new(); }
+    if orig_len > MAX_DECOMPRESSED.min(cap) {
+        return Vec::new();
+    }
 
     // Single-symbol case
     if active == 1 {
@@ -1311,9 +1689,13 @@ fn range_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
 
     // Build CDF
     let mut cdf = [0u32; 257];
-    for i in 0..256 { cdf[i + 1] = cdf[i] + norm[i] as u32; }
+    for i in 0..256 {
+        cdf[i + 1] = cdf[i] + norm[i] as u32;
+    }
     // a valid table sums to at most RC_SCALE
-    if cdf[256] > RC_SCALE { return Vec::new(); }
+    if cdf[256] > RC_SCALE {
+        return Vec::new();
+    }
 
     // Build reverse lookup: for each frequency position, which symbol?
     let mut sym_lookup = vec![0u8; RC_SCALE as usize];
@@ -1339,20 +1721,26 @@ fn range_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
 
     for _ in 0..orig_len {
         // the coder never reads more than a few bytes past the end of a valid stream
-        if cp > coded.len().saturating_add(8) { break; }
+        if cp > coded.len().saturating_add(8) {
+            break;
+        }
         let r = range / RC_SCALE;
         let offset = ((code.wrapping_sub(low)) / r).min(RC_SCALE - 1);
         let sym = sym_lookup[offset as usize];
         let si = sym as usize;
         // a frequency slot that no symbol covers means a corrupt table
-        if cdf[si + 1] == cdf[si] { break; }
+        if cdf[si + 1] == cdf[si] {
+            break;
+        }
         low = low.wrapping_add(r.wrapping_mul(cdf[si]));
         range = if cdf[si + 1] - cdf[si] < RC_SCALE {
             r.wrapping_mul(cdf[si + 1] - cdf[si])
         } else {
             range.wrapping_sub(r.wrapping_mul(cdf[si]))
         };
-        if range == 0 { break; }
+        if range == 0 {
+            break;
+        }
 
         while range < RC_BOT {
             low <<= 8;
@@ -1370,7 +1758,9 @@ fn range_decompress_capped(input: &[u8], cap: usize) -> Vec<u8> {
 /// Tags: 0x00 = LZ77 only, 0x01 = Huffman(LZ77), 0x02 = raw, 0x03 = Huffman only,
 ///       0x04 = Range coder only, 0x05 = Range(LZ77).
 fn compress_block(data: &[u8]) -> Vec<u8> {
-    if data.is_empty() { return Vec::new(); }
+    if data.is_empty() {
+        return Vec::new();
+    }
     let raw_sz = 1 + data.len();
     let lz = lz77_compress(data);
     let lz_sz = 1 + lz.len();
@@ -1396,8 +1786,14 @@ fn compress_block(data: &[u8]) -> Vec<u8> {
     // SPEED: skip Huffman-on-raw when LZ compressed well (>15% reduction)
     let huff_raw = if lz.len() * 100 > data.len() * 85 && data.len() >= 512 {
         huffman_compress(data)
-    } else { Vec::new() };
-    let huff_raw_sz = if huff_raw.is_empty() { usize::MAX } else { 1 + huff_raw.len() };
+    } else {
+        Vec::new()
+    };
+    let huff_raw_sz = if huff_raw.is_empty() {
+        usize::MAX
+    } else {
+        1 + huff_raw.len()
+    };
 
     // SPEED: skip Range coder when Huffman+LZ already achieves <70% of raw size.
     // Range coder gives at most ~3-5% better than Huffman — not worth the CPU cost.
@@ -1406,13 +1802,22 @@ fn compress_block(data: &[u8]) -> Vec<u8> {
     } else {
         let rl = range_compress(&lz);
         let rl_sz = if rl.is_empty() { usize::MAX } else { 1 + rl.len() };
-        let rr = if data.len() >= 256 { range_compress(data) } else { Vec::new() };
+        let rr = if data.len() >= 256 {
+            range_compress(data)
+        } else {
+            Vec::new()
+        };
         let rr_sz = if rr.is_empty() { usize::MAX } else { 1 + rr.len() };
         (rl, rl_sz, rr, rr_sz)
     };
 
     // Pick smallest of all 6 options
-    let min_sz = raw_sz.min(lz_sz).min(huff_lz_sz).min(huff_raw_sz).min(rc_lz_sz).min(rc_raw_sz);
+    let min_sz = raw_sz
+        .min(lz_sz)
+        .min(huff_lz_sz)
+        .min(huff_raw_sz)
+        .min(rc_lz_sz)
+        .min(rc_raw_sz);
     if min_sz == rc_raw_sz {
         let mut out = Vec::with_capacity(rc_raw_sz);
         out.push(0x04);
@@ -1447,21 +1852,31 @@ fn compress_block(data: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-fn decompress_block(data: &[u8]) -> Vec<u8> { decompress_block_capped(data, MAX_DECOMPRESSED) }
+fn decompress_block(data: &[u8]) -> Vec<u8> {
+    decompress_block_capped(data, MAX_DECOMPRESSED)
+}
 
 /// Decompress a block, allocating at most `cap` bytes for any stage: a block that declares
 /// or expands to more decodes as empty (corrupt).
 fn decompress_block_capped(data: &[u8], cap: usize) -> Vec<u8> {
-    if data.is_empty() { return Vec::new(); }
+    if data.is_empty() {
+        return Vec::new();
+    }
     let body = &data[1..];
     match data[0] {
         0x01 => lz77_decompress_capped(&huffman_decompress_capped(body, cap), cap),
         // raw passthrough — no compression was applied
-        0x02 => if body.len() > cap { Vec::new() } else { body.to_vec() },
+        0x02 => {
+            if body.len() > cap {
+                Vec::new()
+            } else {
+                body.to_vec()
+            }
+        }
         0x03 => huffman_decompress_capped(body, cap), // Huffman only — no LZ77
         0x04 => range_decompress_capped(body, cap),   // Range coder only
         0x05 => lz77_decompress_capped(&range_decompress_capped(body, cap), cap), // Range(LZ77)
-        _    => lz77_decompress_capped(body, cap),
+        _ => lz77_decompress_capped(body, cap),
     }
 }
 
@@ -1486,7 +1901,9 @@ fn derive_nonce(col_name: &str, chunk_idx: usize) -> [u8; 12] {
 
 #[allow(dead_code)]
 fn xor_crypt(data: &[u8], key: &[u8; 32]) -> Vec<u8> {
-    if key == &[0u8; 32] { return data.to_vec(); }
+    if key == &[0u8; 32] {
+        return data.to_vec();
+    }
     let mut state: u64 = u64::from_le_bytes(key[..8].try_into().unwrap_or([0u8; 8]));
     let mut out = Vec::with_capacity(data.len());
     let mut ki = 0usize;
@@ -1508,11 +1925,16 @@ pub struct Bloom {
 }
 
 impl Bloom {
-    pub fn new() -> Self { Bloom { bits: [0u64; 64] } }
+    pub fn new() -> Self {
+        Bloom { bits: [0u64; 64] }
+    }
 
     fn hash(seed: u64, s: &str) -> usize {
         let mut h = seed;
-        for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(0x517cc1b727220a95); }
+        for b in s.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x517cc1b727220a95);
+        }
         h as usize % 4096
     }
 
@@ -1525,7 +1947,8 @@ impl Bloom {
 
     pub fn may_contain(&self, s: &str) -> bool {
         [0x9e3779b97f4a7c15u64, 0x6c62272e07bb0142, 0xbf58476d1ce4e5b9]
-            .iter().all(|&seed| {
+            .iter()
+            .all(|&seed| {
                 let pos = Self::hash(seed, s);
                 self.bits[pos / 64] & (1u64 << (pos % 64)) != 0
             })
@@ -1533,7 +1956,9 @@ impl Bloom {
 
     fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(512);
-        for &w in &self.bits { out.extend_from_slice(&w.to_le_bytes()); }
+        for &w in &self.bits {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
         out
     }
 
@@ -1554,16 +1979,29 @@ impl Bloom {
 
 // ── Codec 1: RLE for integers ────────────────────────────────────────────────
 fn encode_rle_int(nums: &[i64]) -> Vec<u8> {
-    if nums.is_empty() { let mut b = Vec::new(); write_varint(&mut b, 0); return b; }
+    if nums.is_empty() {
+        let mut b = Vec::new();
+        write_varint(&mut b, 0);
+        return b;
+    }
     let mut runs: Vec<(u32, i64)> = Vec::new();
     let (mut cur, mut cnt) = (nums[0], 1u32);
     for &n in &nums[1..] {
-        if n == cur { cnt += 1; } else { runs.push((cnt, cur)); cur = n; cnt = 1; }
+        if n == cur {
+            cnt += 1;
+        } else {
+            runs.push((cnt, cur));
+            cur = n;
+            cnt = 1;
+        }
     }
     runs.push((cnt, cur));
     let mut buf = Vec::new();
     write_varint(&mut buf, runs.len() as u64);
-    for (c, v) in runs { write_varint(&mut buf, c as u64); write_zvar(&mut buf, v); }
+    for (c, v) in runs {
+        write_varint(&mut buf, c as u64);
+        write_zvar(&mut buf, v);
+    }
     buf
 }
 
@@ -1584,15 +2022,21 @@ fn decode_rle_int(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
 
 // ── Codec 2: Delta (zigzag varint differences) ──────────────────────────────
 fn encode_delta_int(nums: &[i64]) -> Vec<u8> {
-    if nums.is_empty() { return Vec::new(); }
+    if nums.is_empty() {
+        return Vec::new();
+    }
     let mut buf = Vec::new();
     write_zvar(&mut buf, nums[0]);
-    for i in 1..nums.len() { write_zvar(&mut buf, nums[i].wrapping_sub(nums[i-1])); }
+    for i in 1..nums.len() {
+        write_zvar(&mut buf, nums[i].wrapping_sub(nums[i - 1]));
+    }
     buf
 }
 
 fn decode_delta_int(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
-    if nrows == 0 { return (Vec::new(), pos); }
+    if nrows == 0 {
+        return (Vec::new(), pos);
+    }
     // Phase 1: read raw deltas (base + nrows-1 deltas)
     let (base, mut p) = read_zvar(data, pos);
     let mut deltas = Vec::with_capacity(cap_hint(nrows - 1));
@@ -1609,10 +2053,14 @@ fn decode_delta_int(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) 
     let chunks = n / 4;
     for c in 0..chunks {
         let i = c * 4;
-        acc = acc.wrapping_add(deltas[i]);   out.push(acc);
-        acc = acc.wrapping_add(deltas[i+1]); out.push(acc);
-        acc = acc.wrapping_add(deltas[i+2]); out.push(acc);
-        acc = acc.wrapping_add(deltas[i+3]); out.push(acc);
+        acc = acc.wrapping_add(deltas[i]);
+        out.push(acc);
+        acc = acc.wrapping_add(deltas[i + 1]);
+        out.push(acc);
+        acc = acc.wrapping_add(deltas[i + 2]);
+        out.push(acc);
+        acc = acc.wrapping_add(deltas[i + 3]);
+        out.push(acc);
     }
     for i in (chunks * 4)..n {
         acc = acc.wrapping_add(deltas[i]);
@@ -1623,21 +2071,30 @@ fn decode_delta_int(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) 
 
 // ── Codec 3: DictRLE (dictionary index + RLE on indices) ────────────────────
 fn encode_dict_rle(vals: &[&str], global_dict: &HashMap<String, u32>) -> Vec<u8> {
-    let indices: Vec<i64> = vals.iter()
-        .map(|v| *global_dict.get(*v).unwrap_or(&0) as i64)
-        .collect();
+    let indices: Vec<i64> = vals.iter().map(|v| *global_dict.get(*v).unwrap_or(&0) as i64).collect();
     encode_rle_int(&indices)
 }
 
 /// Total bytes of the strings `indices` select from `dict` (saturating).
 fn dict_text_bytes<I: IntoIterator<Item = usize>>(indices: I, dict: &[String]) -> usize {
-    indices.into_iter().fold(0usize, |acc, i| acc.saturating_add(dict.get(i).map_or(0, |s| s.len())))
+    indices
+        .into_iter()
+        .fold(0usize, |acc, i| acc.saturating_add(dict.get(i).map_or(0, |s| s.len())))
 }
 
-fn decode_dict_rle(data: &[u8], pos: usize, nrows: usize, dict: &[String], text: &TextBudget) -> Option<(Vec<String>, usize)> {
+fn decode_dict_rle(
+    data: &[u8],
+    pos: usize,
+    nrows: usize,
+    dict: &[String],
+    text: &TextBudget,
+) -> Option<(Vec<String>, usize)> {
     let (indices, p) = decode_rle_int(data, pos, nrows);
-    if !text.reserve(dict_text_bytes(indices.iter().map(|&i| i as usize), dict)) { return None; }
-    let strs: Vec<String> = indices.iter()
+    if !text.reserve(dict_text_bytes(indices.iter().map(|&i| i as usize), dict)) {
+        return None;
+    }
+    let strs: Vec<String> = indices
+        .iter()
         .map(|&i| dict.get(i as usize).cloned().unwrap_or_default())
         .collect();
     Some((strs, p))
@@ -1648,7 +2105,11 @@ fn encode_bitpack(bits: &[bool]) -> Vec<u8> {
     let mut out = Vec::with_capacity((bits.len() + 7) / 8);
     for chunk in bits.chunks(8) {
         let mut byte = 0u8;
-        for (i, &b) in chunk.iter().enumerate() { if b { byte |= 1 << i; } }
+        for (i, &b) in chunk.iter().enumerate() {
+            if b {
+                byte |= 1 << i;
+            }
+        }
         out.push(byte);
     }
     out
@@ -1672,7 +2133,9 @@ fn decode_bitpack(data: &[u8], pos: usize, nrows: usize) -> (Vec<bool>, usize) {
 fn encode_bdict(vals: &[&str]) -> Vec<u8> {
     // Phase 1: Count frequencies
     let mut freq_map: HashMap<&str, u32> = HashMap::new();
-    for &v in vals { *freq_map.entry(v).or_insert(0) += 1; }
+    for &v in vals {
+        *freq_map.entry(v).or_insert(0) += 1;
+    }
 
     // Phase 2: Sort by frequency descending (most common → index 0)
     let mut entries: Vec<(&str, u32)> = freq_map.into_iter().collect();
@@ -1687,7 +2150,11 @@ fn encode_bdict(vals: &[&str]) -> Vec<u8> {
     }
 
     let n_unique = dict_list.len();
-    let bits_per = if n_unique <= 1 { 1 } else { (64 - (n_unique as u64 - 1).leading_zeros()) as usize };
+    let bits_per = if n_unique <= 1 {
+        1
+    } else {
+        (64 - (n_unique as u64 - 1).leading_zeros()) as usize
+    };
 
     let mut buf = Vec::new();
     // Header: n_unique(varint) + dict entries + bits_per(u8)
@@ -1712,23 +2179,30 @@ fn encode_bdict(vals: &[&str]) -> Vec<u8> {
             bitpos -= 8;
         }
     }
-    if bitpos > 0 { buf.push((bitbuf & 0xFF) as u8); }
+    if bitpos > 0 {
+        buf.push((bitbuf & 0xFF) as u8);
+    }
     buf
 }
 
 fn decode_bdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> Option<(Vec<String>, usize)> {
     let mut p = pos;
-    let (n_unique, np) = read_varint(data, p); p = np;
+    let (n_unique, np) = read_varint(data, p);
+    p = np;
     let n_unique = n_unique.min(data.len() as u64);
     let mut dict: Vec<String> = Vec::with_capacity(cap_hint(n_unique as usize));
     for _ in 0..n_unique {
-        let (slen, np) = read_varint(data, p); p = np;
+        let (slen, np) = read_varint(data, p);
+        p = np;
         let end = p.saturating_add(slen as usize);
         dict.push(String::from_utf8_lossy(sub(data, p, end)).into_owned());
         p = end;
     }
-    let bits_per = data.get(p).copied().unwrap_or(1) as usize; p = p.saturating_add(1);
-    if bits_per > 32 { return Some((Vec::new(), p)); }
+    let bits_per = data.get(p).copied().unwrap_or(1) as usize;
+    p = p.saturating_add(1);
+    if bits_per > 32 {
+        return Some((Vec::new(), p));
+    }
     let mask = (1u64 << bits_per) - 1;
 
     let mut idxs: Vec<usize> = Vec::with_capacity(cap_hint(nrows));
@@ -1745,7 +2219,9 @@ fn decode_bdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> Opt
         bits_avail = bits_avail.saturating_sub(bits_per as u32);
         idxs.push(idx);
     }
-    if !text.reserve(dict_text_bytes(idxs.iter().copied(), &dict)) { return None; }
+    if !text.reserve(dict_text_bytes(idxs.iter().copied(), &dict)) {
+        return None;
+    }
     let out = idxs.iter().map(|&i| dict.get(i).cloned().unwrap_or_default()).collect();
     Some((out, p))
 }
@@ -1757,7 +2233,9 @@ fn decode_bdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> Opt
 fn encode_huffdict(vals: &[&str]) -> Vec<u8> {
     // 1. Build frequency-sorted dictionary
     let mut freq_map: HashMap<&str, u32> = HashMap::new();
-    for &v in vals { *freq_map.entry(v).or_insert(0) += 1; }
+    for &v in vals {
+        *freq_map.entry(v).or_insert(0) += 1;
+    }
     let mut entries: Vec<(&str, u32)> = freq_map.into_iter().collect();
     entries.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
@@ -1796,11 +2274,13 @@ fn encode_huffdict(vals: &[&str]) -> Vec<u8> {
 
 fn decode_huffdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> Option<(Vec<String>, usize)> {
     let mut p = pos;
-    let (n_unique, np) = read_varint(data, p); p = np;
+    let (n_unique, np) = read_varint(data, p);
+    p = np;
     let n_unique = n_unique.min(data.len() as u64);
     let mut dict: Vec<String> = Vec::with_capacity(cap_hint(n_unique as usize));
     for _ in 0..n_unique {
-        let (slen, np) = read_varint(data, p); p = np;
+        let (slen, np) = read_varint(data, p);
+        p = np;
         let end = p.saturating_add(slen as usize);
         dict.push(String::from_utf8_lossy(sub(data, p, end)).into_owned());
         p = end;
@@ -1809,9 +2289,12 @@ fn decode_huffdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> 
     // Remaining data from pos p onwards is Huffman-compressed index stream
     // one index byte per row: never more than the rows the chunk declares
     let indices = huffman_decompress_capped(sub(data, p, data.len()), nrows.max(1));
-    if !text.reserve(dict_text_bytes(indices.iter().take(nrows).map(|&i| i as usize), &dict)) { return None; }
+    if !text.reserve(dict_text_bytes(indices.iter().take(nrows).map(|&i| i as usize), &dict)) {
+        return None;
+    }
 
-    let out: Vec<String> = indices.iter()
+    let out: Vec<String> = indices
+        .iter()
         .take(nrows)
         .map(|&idx| dict.get(idx as usize).cloned().unwrap_or_default())
         .collect();
@@ -1824,9 +2307,17 @@ fn decode_huffdict(data: &[u8], pos: usize, nrows: usize, text: &TextBudget) -> 
 // Encodes the ENTIRE column in just 2 varints: base and step.
 fn encode_cdelta(nums: &[i64]) -> Vec<u8> {
     let mut buf = Vec::new();
-    if nums.is_empty() { write_zvar(&mut buf, 0); write_zvar(&mut buf, 0); return buf; }
+    if nums.is_empty() {
+        write_zvar(&mut buf, 0);
+        write_zvar(&mut buf, 0);
+        return buf;
+    }
     let base = nums[0];
-    let step = if nums.len() > 1 { nums[1].wrapping_sub(nums[0]) } else { 0 };
+    let step = if nums.len() > 1 {
+        nums[1].wrapping_sub(nums[0])
+    } else {
+        0
+    };
     write_zvar(&mut buf, base);
     write_zvar(&mut buf, step);
     buf
@@ -1835,13 +2326,17 @@ fn encode_cdelta(nums: &[i64]) -> Vec<u8> {
 fn decode_cdelta(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
     let (base, p1) = read_zvar(data, pos);
     let (step, p2) = read_zvar(data, p1);
-    let out: Vec<i64> = (0..nrows as i64).map(|i| base.wrapping_add(step.wrapping_mul(i))).collect();
+    let out: Vec<i64> = (0..nrows as i64)
+        .map(|i| base.wrapping_add(step.wrapping_mul(i)))
+        .collect();
     (out, p2)
 }
 
 /// Check if a column is constant-delta (sequential with fixed step).
 fn is_cdelta(nums: &[i64]) -> bool {
-    if nums.len() <= 2 { return true; }
+    if nums.len() <= 2 {
+        return true;
+    }
     let step = nums[1].wrapping_sub(nums[0]);
     nums.windows(2).all(|w| w[1].wrapping_sub(w[0]) == step)
 }
@@ -1850,7 +2345,9 @@ fn is_cdelta(nums: &[i64]) -> bool {
 // Subtracts the minimum value, then bit-packs the residuals.
 // Best for clustered integers (e.g., timestamps within a chunk).
 fn encode_for(nums: &[i64]) -> Vec<u8> {
-    if nums.is_empty() { return Vec::new(); }
+    if nums.is_empty() {
+        return Vec::new();
+    }
     let min_val = *nums.iter().min().unwrap();
     let max_val = *nums.iter().max().unwrap();
     let range = max_val.wrapping_sub(min_val) as u64;
@@ -1860,7 +2357,9 @@ fn encode_for(nums: &[i64]) -> Vec<u8> {
     write_zvar(&mut buf, min_val);
     buf.push(bits_per as u8);
 
-    if bits_per == 0 { return buf; } // all values are the same
+    if bits_per == 0 {
+        return buf;
+    } // all values are the same
 
     let mask = (1u64 << bits_per) - 1;
     let mut bitbuf: u64 = 0;
@@ -1875,18 +2374,23 @@ fn encode_for(nums: &[i64]) -> Vec<u8> {
             bitpos -= 8;
         }
     }
-    if bitpos > 0 { buf.push((bitbuf & 0xFF) as u8); }
+    if bitpos > 0 {
+        buf.push((bitbuf & 0xFF) as u8);
+    }
     buf
 }
 
 fn decode_for(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
     let (min_val, mut p) = read_zvar(data, pos);
-    let bits_per = data.get(p).copied().unwrap_or(0) as usize; p = p.saturating_add(1);
+    let bits_per = data.get(p).copied().unwrap_or(0) as usize;
+    p = p.saturating_add(1);
 
     if bits_per == 0 {
         return (vec![min_val; nrows], p);
     }
-    if bits_per > 56 { return (Vec::new(), p); }
+    if bits_per > 56 {
+        return (Vec::new(), p);
+    }
 
     let mask = (1u64 << bits_per) - 1;
     let total_bytes = (bits_per * nrows + 7) / 8;
@@ -1897,15 +2401,25 @@ fn decode_for(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
 
     // Bulk loop: no bounds check needed when byte_start + 8 <= packed.len()
     let safe_bitpos = if packed.len() >= 8 { (packed.len() - 7) * 8 } else { 0 };
-    let bulk_count = if bits_per > 0 && safe_bitpos > 0 { (safe_bitpos - 1) / bits_per } else { 0 };
+    let bulk_count = if bits_per > 0 && safe_bitpos > 0 {
+        (safe_bitpos - 1) / bits_per
+    } else {
+        0
+    };
     let bulk_n = bulk_count.min(nrows);
 
     for _ in 0..bulk_n {
         let byte_start = bitpos >> 3;
         let bit_offset = (bitpos & 7) as u32;
         let word = u64::from_le_bytes([
-            packed[byte_start], packed[byte_start+1], packed[byte_start+2], packed[byte_start+3],
-            packed[byte_start+4], packed[byte_start+5], packed[byte_start+6], packed[byte_start+7],
+            packed[byte_start],
+            packed[byte_start + 1],
+            packed[byte_start + 2],
+            packed[byte_start + 3],
+            packed[byte_start + 4],
+            packed[byte_start + 5],
+            packed[byte_start + 6],
+            packed[byte_start + 7],
         ]);
         out.push(min_val.wrapping_add(((word >> bit_offset) & mask) as i64));
         bitpos += bits_per;
@@ -1917,7 +2431,9 @@ fn decode_for(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
         let bit_offset = (bitpos & 7) as u32;
         let mut tmp = [0u8; 8];
         let tail = packed.len().saturating_sub(byte_start).min(8);
-        if tail > 0 { tmp[..tail].copy_from_slice(&packed[byte_start..byte_start + tail]); }
+        if tail > 0 {
+            tmp[..tail].copy_from_slice(&packed[byte_start..byte_start + tail]);
+        }
         let word = u64::from_le_bytes(tmp);
         out.push(min_val.wrapping_add(((word >> bit_offset) & mask) as i64));
         bitpos += bits_per;
@@ -1927,11 +2443,21 @@ fn decode_for(data: &[u8], pos: usize, nrows: usize) -> (Vec<i64>, usize) {
 
 // ── RLE for strings ─────────────────────────────────────────────────────────
 fn encode_rle_str(vals: &[&str]) -> Vec<u8> {
-    if vals.is_empty() { let mut b = Vec::new(); write_varint(&mut b, 0); return b; }
+    if vals.is_empty() {
+        let mut b = Vec::new();
+        write_varint(&mut b, 0);
+        return b;
+    }
     let mut runs: Vec<(u32, &str)> = Vec::new();
     let (mut cur, mut cnt) = (vals[0], 1u32);
     for &v in &vals[1..] {
-        if v == cur { cnt += 1; } else { runs.push((cnt, cur)); cur = v; cnt = 1; }
+        if v == cur {
+            cnt += 1;
+        } else {
+            runs.push((cnt, cur));
+            cur = v;
+            cnt = 1;
+        }
     }
     runs.push((cnt, cur));
     let mut buf = Vec::new();
@@ -1951,7 +2477,9 @@ fn decode_rle_str(data: &[u8], pos: usize, nrows: usize, text_budget: &TextBudge
     let mut runs: Vec<(usize, usize, usize)> = Vec::new();
     let (mut rows, mut text) = (0usize, 0usize);
     for _ in 0..nruns.min(data.len() as u64) {
-        if p >= data.len() { break; }
+        if p >= data.len() {
+            break;
+        }
         let (cnt, p2) = read_varint(data, p);
         let (slen, p3) = read_varint(data, p2);
         let end = p3.saturating_add(slen as usize);
@@ -1962,12 +2490,20 @@ fn decode_rle_str(data: &[u8], pos: usize, nrows: usize, text_budget: &TextBudge
         text = text.saturating_add(take.saturating_mul(safe_end.saturating_sub(p3)));
         runs.push((take, p3, safe_end));
     }
-    if !text_budget.reserve(text) { return None; }
+    if !text_budget.reserve(text) {
+        return None;
+    }
     // Pass 2: materialise.
     let mut out = Vec::with_capacity(cap_hint(rows));
     for (take, start, end) in runs {
-        let s = if start <= end { String::from_utf8_lossy(&data[start..end]).into_owned() } else { String::new() };
-        for _ in 0..take { out.push(s.clone()); }
+        let s = if start <= end {
+            String::from_utf8_lossy(&data[start..end]).into_owned()
+        } else {
+            String::new()
+        };
+        for _ in 0..take {
+            out.push(s.clone());
+        }
     }
     Some((out, p))
 }
@@ -2000,10 +2536,14 @@ fn decode_raw_str(data: &[u8], pos: usize, nrows: usize) -> (Vec<String>, usize)
 // ============================================================================
 
 fn select_int_codec(nums: &[i64]) -> Codec {
-    if nums.is_empty() { return Codec::Raw; }
+    if nums.is_empty() {
+        return Codec::Raw;
+    }
 
     // Check constant-delta first (best possible: 2 varints for entire column)
-    if is_cdelta(nums) { return Codec::CDelta; }
+    if is_cdelta(nums) {
+        return Codec::CDelta;
+    }
 
     // Check if FOR is efficient (small range of values)
     let min = *nums.iter().min().unwrap();
@@ -2012,31 +2552,51 @@ fn select_int_codec(nums: &[i64]) -> Codec {
     let bits_for = if range == 0 { 0 } else { 64 - range.leading_zeros() } as usize;
 
     // Try all and pick smallest
-    let rle_sz   = encode_rle_int(nums).len();
+    let rle_sz = encode_rle_int(nums).len();
     let delta_sz = encode_delta_int(nums).len();
-    let for_sz   = if bits_for <= 32 { encode_for(nums).len() } else { usize::MAX };
+    let for_sz = if bits_for <= 32 {
+        encode_for(nums).len()
+    } else {
+        usize::MAX
+    };
 
     // Unique count for RLE efficiency
-    let mut sorted = nums.to_vec(); sorted.sort_unstable(); sorted.dedup();
+    let mut sorted = nums.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
     let uniq = sorted.len();
 
-    if uniq <= 1 { return Codec::RLE; } // constant: 3 bytes
-    if for_sz <= rle_sz && for_sz <= delta_sz { return Codec::FOR; }
-    if delta_sz <= rle_sz { Codec::Delta } else { Codec::RLE }
+    if uniq <= 1 {
+        return Codec::RLE;
+    } // constant: 3 bytes
+    if for_sz <= rle_sz && for_sz <= delta_sz {
+        return Codec::FOR;
+    }
+    if delta_sz <= rle_sz {
+        Codec::Delta
+    } else {
+        Codec::RLE
+    }
 }
 
 fn select_str_codec(vals: &[&str]) -> Codec {
-    if vals.is_empty() { return Codec::Raw; }
+    if vals.is_empty() {
+        return Codec::Raw;
+    }
 
     // Quick cardinality estimate using a HashSet
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(256);
     for &v in vals {
         seen.insert(v);
-        if seen.len() > 65536 { return Codec::Raw; } // bail early for very high cardinality
+        if seen.len() > 65536 {
+            return Codec::Raw;
+        } // bail early for very high cardinality
     }
     let uniq = seen.len();
 
-    if uniq <= 1 { return Codec::RLE; } // trivial case
+    if uniq <= 1 {
+        return Codec::RLE;
+    } // trivial case
 
     if uniq <= 65536 {
         // Estimate BDict size: dictionary overhead + bit-packed indices
@@ -2047,12 +2607,16 @@ fn select_str_codec(vals: &[&str]) -> Codec {
         // Estimate RLE size: count actual runs
         let mut runs = 1usize;
         for i in 1..vals.len() {
-            if vals[i] != vals[i - 1] { runs += 1; }
+            if vals[i] != vals[i - 1] {
+                runs += 1;
+            }
         }
         let avg_str_len = seen.iter().map(|s| s.len()).sum::<usize>() / uniq.max(1);
         let rle_est = runs * (avg_str_len + 5); // varint len + string bytes + run count
 
-        if rle_est <= bdict_est { return Codec::RLE; }
+        if rle_est <= bdict_est {
+            return Codec::RLE;
+        }
         return Codec::BDict;
     }
 
@@ -2066,7 +2630,18 @@ fn select_str_codec(vals: &[&str]) -> Codec {
 fn select_encode_str_col(vals: &[KVal]) -> (Codec, Vec<u8>, ColStats, Bloom) {
     let n = vals.len();
     if n == 0 {
-        return (Codec::Raw, Vec::new(), ColStats { null_count: 0, min_i64: 0, max_i64: 0, min_str: String::new(), max_str: String::new() }, Bloom::new());
+        return (
+            Codec::Raw,
+            Vec::new(),
+            ColStats {
+                null_count: 0,
+                min_i64: 0,
+                max_i64: 0,
+                min_str: String::new(),
+                max_str: String::new(),
+            },
+            Bloom::new(),
+        );
     }
 
     // Single pass: build dict, count runs, compute stats, all at once
@@ -2079,35 +2654,56 @@ fn select_encode_str_col(vals: &[KVal]) -> (Codec, Vec<u8>, ColStats, Bloom) {
     let mut high_card = false;
 
     let first_s = vals[0].as_str();
-    if vals[0].is_null() { null_count += 1; }
-    else {
+    if vals[0].is_null() {
+        null_count += 1;
+    } else {
         min_str = Some(first_s);
         max_str = Some(first_s);
     }
-    if !dict_map.contains_key(first_s) { dict_map.insert(first_s, 0); dict_list.push(first_s); }
+    if !dict_map.contains_key(first_s) {
+        dict_map.insert(first_s, 0);
+        dict_list.push(first_s);
+    }
 
     let mut prev_s = first_s;
     for i in 1..n {
         let s = vals[i].as_str();
-        if vals[i].is_null() { null_count += 1; }
-        else {
+        if vals[i].is_null() {
+            null_count += 1;
+        } else {
             match min_str {
-                None => { min_str = Some(s); max_str = Some(s); }
+                None => {
+                    min_str = Some(s);
+                    max_str = Some(s);
+                }
                 Some(mn) => {
-                    if s < mn { min_str = Some(s); }
-                    if s > max_str.unwrap_or("") { max_str = Some(s); }
+                    if s < mn {
+                        min_str = Some(s);
+                    }
+                    if s > max_str.unwrap_or("") {
+                        max_str = Some(s);
+                    }
                 }
             }
         }
-        if s != prev_s { runs += 1; prev_s = s; }
+        if s != prev_s {
+            runs += 1;
+            prev_s = s;
+        }
         if !high_card && !dict_map.contains_key(s) {
-            if dict_list.len() >= 65536 { high_card = true; }
-            else { dict_map.insert(s, dict_list.len() as u32); dict_list.push(s); }
+            if dict_list.len() >= 65536 {
+                high_card = true;
+            } else {
+                dict_map.insert(s, dict_list.len() as u32);
+                dict_list.push(s);
+            }
         }
     }
 
     let stats = ColStats {
-        null_count, min_i64: 0, max_i64: 0,
+        null_count,
+        min_i64: 0,
+        max_i64: 0,
         min_str: min_str.unwrap_or("").to_string(),
         max_str: max_str.unwrap_or("").to_string(),
     };
@@ -2131,7 +2727,9 @@ fn select_encode_str_col(vals: &[KVal]) -> (Codec, Vec<u8>, ColStats, Bloom) {
         let strs: Vec<&str> = vals.iter().map(|v| v.as_str()).collect();
         encoded = encode_rle_str(&strs);
         let mut bloom = Bloom::new();
-        for &s in &dict_list { bloom.insert(s); }
+        for &s in &dict_list {
+            bloom.insert(s);
+        }
         return (codec, encoded, stats, bloom);
     }
 
@@ -2170,13 +2768,17 @@ fn select_encode_str_col(vals: &[KVal]) -> (Codec, Vec<u8>, ColStats, Bloom) {
                 bitpos -= 8;
             }
         }
-        if bitpos > 0 { buf.push((bitbuf & 0xFF) as u8); }
+        if bitpos > 0 {
+            buf.push((bitbuf & 0xFF) as u8);
+        }
         encoded = buf;
     }
 
     // Build bloom from dict (small — only unique values)
     let mut bloom = Bloom::new();
-    for &s in &dict_list { bloom.insert(s); }
+    for &s in &dict_list {
+        bloom.insert(s);
+    }
 
     (codec, encoded, stats, bloom)
 }
@@ -2184,12 +2786,7 @@ fn select_encode_str_col(vals: &[KVal]) -> (Codec, Vec<u8>, ColStats, Bloom) {
 // ============================================================================
 //  ENCODE COLUMN — applies the selected codec
 // ============================================================================
-fn encode_column_data(
-    values: &[KVal],
-    col: &KColumn,
-    codec: Codec,
-    global_dict: &HashMap<String, u32>,
-) -> Vec<u8> {
+fn encode_column_data(values: &[KVal], col: &KColumn, codec: Codec, global_dict: &HashMap<String, u32>) -> Vec<u8> {
     encode_column_data_scaled(values, col, codec, global_dict, 10000.0)
 }
 
@@ -2204,12 +2801,15 @@ fn encode_column_data_scaled(
 ) -> Vec<u8> {
     match col.ktype {
         KType::Bool => {
-            let bits: Vec<bool> = values.iter().map(|v| match v {
-                KVal::Bool(b) => *b,
-                KVal::Int(n) => *n != 0,
-                KVal::Str(s) => s == "1" || s.eq_ignore_ascii_case("true"),
-                _ => false,
-            }).collect();
+            let bits: Vec<bool> = values
+                .iter()
+                .map(|v| match v {
+                    KVal::Bool(b) => *b,
+                    KVal::Int(n) => *n != 0,
+                    KVal::Str(s) => s == "1" || s.eq_ignore_ascii_case("true"),
+                    _ => false,
+                })
+                .collect();
             match codec {
                 Codec::RLE => {
                     let nums: Vec<i64> = bits.iter().map(|&b| b as i64).collect();
@@ -2221,24 +2821,28 @@ fn encode_column_data_scaled(
         KType::Int => {
             let nums: Vec<i64> = values.iter().map(|v| v.as_i64()).collect();
             match codec {
-                Codec::CDelta  => encode_cdelta(&nums),
-                Codec::FOR     => encode_for(&nums),
-                Codec::Delta   => encode_delta_int(&nums),
-                Codec::RLE     => encode_rle_int(&nums),
-                _              => encode_delta_int(&nums),
+                Codec::CDelta => encode_cdelta(&nums),
+                Codec::FOR => encode_for(&nums),
+                Codec::Delta => encode_delta_int(&nums),
+                Codec::RLE => encode_rle_int(&nums),
+                _ => encode_delta_int(&nums),
             }
         }
         KType::Float => {
             let scale_exp: u8 = match fscale as u32 {
-                1 => 0, 10 => 1, 100 => 2, 1000 => 3, _ => 4,
+                1 => 0,
+                10 => 1,
+                100 => 2,
+                1000 => 3,
+                _ => 4,
             };
             let nums: Vec<i64> = values.iter().map(|v| (v.as_f64() * fscale).round() as i64).collect();
             let encoded = match codec {
-                Codec::CDelta  => encode_cdelta(&nums),
-                Codec::FOR     => encode_for(&nums),
-                Codec::Delta   => encode_delta_int(&nums),
-                Codec::RLE     => encode_rle_int(&nums),
-                _              => encode_delta_int(&nums),
+                Codec::CDelta => encode_cdelta(&nums),
+                Codec::FOR => encode_for(&nums),
+                Codec::Delta => encode_delta_int(&nums),
+                Codec::RLE => encode_rle_int(&nums),
+                _ => encode_delta_int(&nums),
             };
             // Prefix: 0xFE sentinel + scale exponent byte
             let mut buf = Vec::with_capacity(2 + encoded.len());
@@ -2250,11 +2854,11 @@ fn encode_column_data_scaled(
         KType::Str => {
             let strs: Vec<&str> = values.iter().map(|v| v.as_str()).collect();
             match codec {
-                Codec::HuffDict=> encode_huffdict(&strs),
-                Codec::BDict  => encode_bdict(&strs),
-                Codec::DictRLE=> encode_dict_rle(&strs, global_dict),
-                Codec::RLE    => encode_rle_str(&strs),
-                _             => encode_raw_str(&strs),
+                Codec::HuffDict => encode_huffdict(&strs),
+                Codec::BDict => encode_bdict(&strs),
+                Codec::DictRLE => encode_dict_rle(&strs, global_dict),
+                Codec::RLE => encode_rle_str(&strs),
+                _ => encode_raw_str(&strs),
             }
         }
         KType::Bytes => {
@@ -2286,12 +2890,31 @@ fn encode_column_data_scaled(
 fn encode_nested_val(v: &KVal) -> Vec<u8> {
     let mut buf = Vec::new();
     match v {
-        KVal::Null       => { buf.push(0); }
-        KVal::Int(n)     => { buf.push(1); write_zvar(&mut buf, *n); }
-        KVal::Float(f)   => { buf.push(2); buf.extend_from_slice(&f.to_le_bytes()); }
-        KVal::Str(s)     => { buf.push(3); write_varint(&mut buf, s.len() as u64); buf.extend_from_slice(s.as_bytes()); }
-        KVal::Bool(b)    => { buf.push(4); buf.push(if *b { 1 } else { 0 }); }
-        KVal::Bytes(b)   => { buf.push(5); write_varint(&mut buf, b.len() as u64); buf.extend_from_slice(b); }
+        KVal::Null => {
+            buf.push(0);
+        }
+        KVal::Int(n) => {
+            buf.push(1);
+            write_zvar(&mut buf, *n);
+        }
+        KVal::Float(f) => {
+            buf.push(2);
+            buf.extend_from_slice(&f.to_le_bytes());
+        }
+        KVal::Str(s) => {
+            buf.push(3);
+            write_varint(&mut buf, s.len() as u64);
+            buf.extend_from_slice(s.as_bytes());
+        }
+        KVal::Bool(b) => {
+            buf.push(4);
+            buf.push(if *b { 1 } else { 0 });
+        }
+        KVal::Bytes(b) => {
+            buf.push(5);
+            write_varint(&mut buf, b.len() as u64);
+            buf.extend_from_slice(b);
+        }
         KVal::Struct(fields) => {
             buf.push(6);
             write_varint(&mut buf, fields.len() as u64);
@@ -2336,68 +2959,93 @@ fn decode_nested_val(data: &[u8], pos: usize) -> (KVal, usize) {
 }
 
 fn decode_nested_val_b(data: &[u8], pos: usize, depth: usize, budget: &mut usize) -> (KVal, usize) {
-    if depth > 64 || *budget == 0 { return (KVal::Null, pos.saturating_add(1)); }
+    if depth > 64 || *budget == 0 {
+        return (KVal::Null, pos.saturating_add(1));
+    }
     *budget -= 1;
-    if pos >= data.len() { return (KVal::Null, pos); }
+    if pos >= data.len() {
+        return (KVal::Null, pos);
+    }
     let tag = data[pos];
     let mut p = pos + 1;
     match tag {
         0 => (KVal::Null, p),
-        1 => { let (n, p2) = read_zvar(data, p); (KVal::Int(n), p2) }
+        1 => {
+            let (n, p2) = read_zvar(data, p);
+            (KVal::Int(n), p2)
+        }
         2 => {
-            if p + 8 > data.len() { return (KVal::Null, p); }
-            let f = f64::from_le_bytes(data[p..p+8].try_into().unwrap_or([0; 8]));
+            if p + 8 > data.len() {
+                return (KVal::Null, p);
+            }
+            let f = f64::from_le_bytes(data[p..p + 8].try_into().unwrap_or([0; 8]));
             (KVal::Float(f), p + 8)
         }
         3 => {
-            let (slen, p2) = read_varint(data, p); p = p2;
+            let (slen, p2) = read_varint(data, p);
+            p = p2;
             let end = p.saturating_add(slen as usize).min(data.len());
             let s = String::from_utf8_lossy(sub(data, p, end)).into_owned();
             (KVal::Str(s), end)
         }
-        4 => { let b = data.get(p).copied().unwrap_or(0) != 0; (KVal::Bool(b), p + 1) }
+        4 => {
+            let b = data.get(p).copied().unwrap_or(0) != 0;
+            (KVal::Bool(b), p + 1)
+        }
         5 => {
-            let (blen, p2) = read_varint(data, p); p = p2;
+            let (blen, p2) = read_varint(data, p);
+            p = p2;
             let end = p.saturating_add(blen as usize).min(data.len());
             (KVal::Bytes(sub(data, p, end).to_vec()), end)
         }
-        6 => { // Struct
-            let (nfields, p2) = read_varint(data, p); p = p2;
+        6 => {
+            // Struct
+            let (nfields, p2) = read_varint(data, p);
+            p = p2;
             let nfields = nfields.min(data.len() as u64);
             let mut fields = Vec::with_capacity(cap_hint(nfields as usize));
             for _ in 0..nfields {
-                let (nlen, p2) = read_varint(data, p); p = p2;
+                let (nlen, p2) = read_varint(data, p);
+                p = p2;
                 let end = p.saturating_add(nlen as usize).min(data.len());
                 let name = String::from_utf8_lossy(sub(data, p, end)).into_owned();
                 p = end;
-                let (clen, p2) = read_varint(data, p); p = p2;
+                let (clen, p2) = read_varint(data, p);
+                p = p2;
                 let (val, _) = decode_nested_val_b(data, p, depth + 1, budget);
                 p = p.saturating_add(clen as usize);
                 fields.push((name, val));
             }
             (KVal::Struct(fields), p)
         }
-        7 => { // List
-            let (nitems, p2) = read_varint(data, p); p = p2;
+        7 => {
+            // List
+            let (nitems, p2) = read_varint(data, p);
+            p = p2;
             let nitems = nitems.min(data.len() as u64);
             let mut items = Vec::with_capacity(cap_hint(nitems as usize));
             for _ in 0..nitems {
-                let (clen, p2) = read_varint(data, p); p = p2;
+                let (clen, p2) = read_varint(data, p);
+                p = p2;
                 let (val, _) = decode_nested_val_b(data, p, depth + 1, budget);
                 p = p.saturating_add(clen as usize);
                 items.push(val);
             }
             (KVal::List(items), p)
         }
-        8 => { // Map
-            let (npairs, p2) = read_varint(data, p); p = p2;
+        8 => {
+            // Map
+            let (npairs, p2) = read_varint(data, p);
+            p = p2;
             let npairs = npairs.min(data.len() as u64);
             let mut pairs = Vec::with_capacity(cap_hint(npairs as usize));
             for _ in 0..npairs {
-                let (klen, p2) = read_varint(data, p); p = p2;
+                let (klen, p2) = read_varint(data, p);
+                p = p2;
                 let (key, _) = decode_nested_val_b(data, p, depth + 1, budget);
                 p = p.saturating_add(klen as usize);
-                let (vlen, p2) = read_varint(data, p); p = p2;
+                let (vlen, p2) = read_varint(data, p);
+                p = p2;
                 let (val, _) = decode_nested_val_b(data, p, depth + 1, budget);
                 p = p.saturating_add(vlen as usize);
                 pairs.push((key, val));
@@ -2429,7 +3077,10 @@ fn decode_column_data(
                 }
                 Codec::Raw => {
                     // Raw bytes: 1 byte per bool (0x00=false, else=true)
-                    data[..nrows.min(data.len())].iter().map(|&b| KVal::Bool(b != 0)).collect()
+                    data[..nrows.min(data.len())]
+                        .iter()
+                        .map(|&b| KVal::Bool(b != 0))
+                        .collect()
                 }
                 _ => {
                     let (bits, _) = decode_bitpack(data, 0, nrows);
@@ -2440,10 +3091,10 @@ fn decode_column_data(
         KType::Int => {
             let nums = match codec {
                 Codec::CDelta => decode_cdelta(data, 0, nrows).0,
-                Codec::FOR    => decode_for(data, 0, nrows).0,
-                Codec::Delta  => decode_delta_int(data, 0, nrows).0,
-                Codec::RLE    => decode_rle_int(data, 0, nrows).0,
-                _             => decode_delta_int(data, 0, nrows).0,
+                Codec::FOR => decode_for(data, 0, nrows).0,
+                Codec::Delta => decode_delta_int(data, 0, nrows).0,
+                Codec::RLE => decode_rle_int(data, 0, nrows).0,
+                _ => decode_delta_int(data, 0, nrows).0,
             };
             nums.into_iter().map(KVal::Int).collect()
         }
@@ -2451,17 +3102,23 @@ fn decode_column_data(
             // Check for scale header: 0xFE sentinel + exponent byte
             let (scale, float_data) = if data.len() >= 2 && data[0] == 0xFE {
                 let exp = data[1];
-                let s = match exp { 0 => 1.0, 1 => 10.0, 2 => 100.0, 3 => 1000.0, _ => 10000.0 };
+                let s = match exp {
+                    0 => 1.0,
+                    1 => 10.0,
+                    2 => 100.0,
+                    3 => 1000.0,
+                    _ => 10000.0,
+                };
                 (s, &data[2..])
             } else {
                 (10000.0, data) // backward compat: no sentinel = ×10000
             };
             let nums = match codec {
                 Codec::CDelta => decode_cdelta(float_data, 0, nrows).0,
-                Codec::FOR    => decode_for(float_data, 0, nrows).0,
-                Codec::Delta  => decode_delta_int(float_data, 0, nrows).0,
-                Codec::RLE    => decode_rle_int(float_data, 0, nrows).0,
-                _             => decode_delta_int(float_data, 0, nrows).0,
+                Codec::FOR => decode_for(float_data, 0, nrows).0,
+                Codec::Delta => decode_delta_int(float_data, 0, nrows).0,
+                Codec::RLE => decode_rle_int(float_data, 0, nrows).0,
+                _ => decode_delta_int(float_data, 0, nrows).0,
             };
             nums.into_iter().map(|n| KVal::Float(n as f64 / scale)).collect()
         }
@@ -2471,17 +3128,20 @@ fn decode_column_data(
             // return None when it does not fit.
             let left = text.remaining();
             let strs = match codec {
-                Codec::HuffDict=> decode_huffdict(data, 0, nrows, text).map(|r| r.0),
-                Codec::BDict   => decode_bdict(data, 0, nrows, text).map(|r| r.0),
+                Codec::HuffDict => decode_huffdict(data, 0, nrows, text).map(|r| r.0),
+                Codec::BDict => decode_bdict(data, 0, nrows, text).map(|r| r.0),
                 Codec::DictRLE => decode_dict_rle(data, 0, nrows, dict, text).map(|r| r.0),
-                Codec::RLE     => decode_rle_str(data, 0, nrows, text).map(|r| r.0),
-                _              => Some(decode_raw_str(data, 0, nrows).0),
+                Codec::RLE => decode_rle_str(data, 0, nrows, text).map(|r| r.0),
+                _ => Some(decode_raw_str(data, 0, nrows).0),
             };
             match strs {
                 Some(s) => s.into_iter().map(KVal::Str).collect(),
-                None => return Err(format!(
-                    "column '{}' block decodes to more string text than the {} bytes left in the allocation budget",
-                    col.name, left)),
+                None => {
+                    return Err(format!(
+                        "column '{}' block decodes to more string text than the {} bytes left in the allocation budget",
+                        col.name, left
+                    ))
+                }
             }
         }
         KType::Bytes => {
@@ -2499,7 +3159,8 @@ fn decode_column_data(
             let mut out = Vec::with_capacity(cap_hint(nrows));
             let mut p = 0;
             for _ in 0..nrows {
-                let (blen, p2) = read_varint(data, p); p = p2;
+                let (blen, p2) = read_varint(data, p);
+                p = p2;
                 let (val, _) = decode_nested_val(data, p);
                 p = p.saturating_add(blen as usize);
                 out.push(val);
@@ -2514,17 +3175,27 @@ fn decode_column_data(
 // ============================================================================
 fn compute_stats(values: &[KVal], ktype: KType) -> ColStats {
     let mut stats = ColStats {
-        null_count: 0, min_i64: i64::MAX, max_i64: i64::MIN,
-        min_str: String::new(), max_str: String::new(),
+        null_count: 0,
+        min_i64: i64::MAX,
+        max_i64: i64::MIN,
+        min_str: String::new(),
+        max_str: String::new(),
     };
     let mut first_str = true;
     for v in values {
-        if v.is_null() { stats.null_count += 1; continue; }
+        if v.is_null() {
+            stats.null_count += 1;
+            continue;
+        }
         match ktype {
             KType::Int | KType::Float | KType::Bool => {
                 let n = v.as_i64();
-                if n < stats.min_i64 { stats.min_i64 = n; }
-                if n > stats.max_i64 { stats.max_i64 = n; }
+                if n < stats.min_i64 {
+                    stats.min_i64 = n;
+                }
+                if n > stats.max_i64 {
+                    stats.max_i64 = n;
+                }
             }
             KType::Str => {
                 let s = v.as_str();
@@ -2533,14 +3204,21 @@ fn compute_stats(values: &[KVal], ktype: KType) -> ColStats {
                     stats.max_str = s.to_string();
                     first_str = false;
                 } else {
-                    if s < stats.min_str.as_str() { stats.min_str = s.to_string(); }
-                    if s > stats.max_str.as_str() { stats.max_str = s.to_string(); }
+                    if s < stats.min_str.as_str() {
+                        stats.min_str = s.to_string();
+                    }
+                    if s > stats.max_str.as_str() {
+                        stats.max_str = s.to_string();
+                    }
                 }
             }
             _ => {}
         }
     }
-    if stats.min_i64 == i64::MAX { stats.min_i64 = 0; stats.max_i64 = 0; }
+    if stats.min_i64 == i64::MAX {
+        stats.min_i64 = 0;
+        stats.max_i64 = 0;
+    }
     stats
 }
 
@@ -2554,17 +3232,25 @@ pub struct KoreWriter {
 
 impl KoreWriter {
     pub fn new(columns: Vec<KColumn>) -> Self {
-        KoreWriter { columns, chunk_size: DEFAULT_CHUNK_SIZE }
+        KoreWriter {
+            columns,
+            chunk_size: DEFAULT_CHUNK_SIZE,
+        }
     }
 
     pub fn with_chunk_size(columns: Vec<KColumn>, chunk_size: usize) -> Self {
-        KoreWriter { columns, chunk_size: chunk_size.max(1) }
+        KoreWriter {
+            columns,
+            chunk_size: chunk_size.max(1),
+        }
     }
 
     /// Write row data to a KORE v2 file.
     /// `rows[i][j]` = value at row i, column j.
     pub fn write(&self, path: &str, rows: &[Vec<KVal>]) -> Result<String, String> {
-        if rows.is_empty() { return Err("No rows to write".to_string()); }
+        if rows.is_empty() {
+            return Err("No rows to write".to_string());
+        }
         let ncols = self.columns.len();
         let nrows = rows.len();
         let nchunks = (nrows + self.chunk_size - 1) / self.chunk_size;
@@ -2589,17 +3275,19 @@ impl KoreWriter {
         let mut out: Vec<u8> = Vec::with_capacity(nrows * ncols * 4);
 
         // ── HEADER (64 bytes) ─────────────────────────────────────────────
-        out.extend_from_slice(KORE_MAGIC);                            // [0..4]
-        out.push(KORE_V2);                                            // [4]
+        out.extend_from_slice(KORE_MAGIC); // [0..4]
+        out.push(KORE_V2); // [4]
         out.push(0u8); // flags                                       // [5]
-        out.extend_from_slice(&(ncols as u16).to_le_bytes());         // [6..8]
-        out.extend_from_slice(&(nrows as u64).to_le_bytes());         // [8..16]
-        out.extend_from_slice(&(nchunks as u32).to_le_bytes());       // [16..20]
+        out.extend_from_slice(&(ncols as u16).to_le_bytes()); // [6..8]
+        out.extend_from_slice(&(nrows as u64).to_le_bytes()); // [8..16]
+        out.extend_from_slice(&(nchunks as u32).to_le_bytes()); // [16..20]
         out.extend_from_slice(&(self.chunk_size as u32).to_le_bytes()); // [20..24]
         let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-        out.extend_from_slice(&ts.to_le_bytes());                     // [24..32]
-        out.extend_from_slice(&[0u8; 32]);                            // [32..64] reserved
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        out.extend_from_slice(&ts.to_le_bytes()); // [24..32]
+        out.extend_from_slice(&[0u8; 32]); // [32..64] reserved
 
         // ── SCHEMA (compressed) ──────────────────────────────────────────
         let mut schema_raw = Vec::new();
@@ -2649,7 +3337,8 @@ impl KoreWriter {
             for ci in 0..ncols {
                 let col = &self.columns[ci];
                 // Extract column values for this chunk
-                let vals: Vec<KVal> = chunk_rows.iter()
+                let vals: Vec<KVal> = chunk_rows
+                    .iter()
                     .map(|r| r.get(ci).cloned().unwrap_or(KVal::Null))
                     .collect();
 
@@ -2677,7 +3366,9 @@ impl KoreWriter {
                 // Build bloom filter
                 let mut bloom = Bloom::new();
                 if col.ktype == KType::Str {
-                    for v in &vals { bloom.insert(v.as_str()); }
+                    for v in &vals {
+                        bloom.insert(v.as_str());
+                    }
                 }
 
                 // Encode column data
@@ -2764,26 +3455,36 @@ impl KoreWriter {
         out.extend_from_slice(&footer_offset.to_le_bytes());
 
         // ── Write file ───────────────────────────────────────────────────
-        std::fs::write(path, &out)
-            .map_err(|e| format!("Cannot write {}: {}", path, e))?;
+        std::fs::write(path, &out).map_err(|e| format!("Cannot write {}: {}", path, e))?;
 
         let ratio = if nrows > 0 {
-            let raw_est: usize = rows.iter()
-                .flat_map(|r| r.iter().map(|v| v.display().len() + 1))
-                .sum();
-            if raw_est > 0 { out.len() as f64 / raw_est as f64 * 100.0 } else { 100.0 }
-        } else { 100.0 };
+            let raw_est: usize = rows.iter().flat_map(|r| r.iter().map(|v| v.display().len() + 1)).sum();
+            if raw_est > 0 {
+                out.len() as f64 / raw_est as f64 * 100.0
+            } else {
+                100.0
+            }
+        } else {
+            100.0
+        };
 
         Ok(format!(
             "KORE v2: {} rows × {} cols | {} chunks | {} bytes ({:.1}% of raw) | dict: {} entries",
-            nrows, ncols, nchunks, out.len(), ratio, dict_list.len()
+            nrows,
+            ncols,
+            nchunks,
+            out.len(),
+            ratio,
+            dict_list.len()
         ))
     }
 
     /// Write column-major data to a KORE v2 file.
     /// `cols[ci]` = all values for column ci, length == nrows.
     pub fn write_columns(&self, path: &str, cols: &[Vec<KVal>], nrows: usize) -> Result<String, String> {
-        if nrows == 0 { return Err("No rows to write".to_string()); }
+        if nrows == 0 {
+            return Err("No rows to write".to_string());
+        }
         let ncols = self.columns.len();
         let nchunks = (nrows + self.chunk_size - 1) / self.chunk_size;
 
@@ -2814,7 +3515,9 @@ impl KoreWriter {
         out.extend_from_slice(&(nchunks as u32).to_le_bytes());
         out.extend_from_slice(&(self.chunk_size as u32).to_le_bytes());
         let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         out.extend_from_slice(&ts.to_le_bytes());
         out.extend_from_slice(&[0u8; 32]);
 
@@ -2882,7 +3585,9 @@ impl KoreWriter {
                 let stats = compute_stats(vals, col.ktype);
                 let mut bloom = Bloom::new();
                 if col.ktype == KType::Str {
-                    for v in vals { bloom.insert(v.as_str()); }
+                    for v in vals {
+                        bloom.insert(v.as_str());
+                    }
                 }
 
                 let codec_data = encode_column_data(vals, col, codec, &dict_map);
@@ -2943,12 +3648,14 @@ impl KoreWriter {
         out.extend_from_slice(&(footer_comp.len() as u32).to_le_bytes());
         out.extend_from_slice(&footer_offset.to_le_bytes());
 
-        std::fs::write(path, &out)
-            .map_err(|e| format!("Cannot write {}: {}", path, e))?;
+        std::fs::write(path, &out).map_err(|e| format!("Cannot write {}: {}", path, e))?;
 
         Ok(format!(
             "KORE v2: {} rows × {} cols | {} chunks | {} bytes ({:.1}% of raw) | dict: {} entries",
-            nrows, ncols, nchunks, out.len(),
+            nrows,
+            ncols,
+            nchunks,
+            out.len(),
             out.len() as f64 / (nrows * ncols * 8).max(1) as f64 * 100.0,
             dict_list.len()
         ))
@@ -2995,8 +3702,11 @@ fn stored_block_declared_len(data: &[u8], offset: u64) -> (usize, usize) {
 /// from the counts alone (`None`: variable-width values, no bound per value).
 fn fixed_width_block_bound(ktype: KType, nrows: usize) -> Option<usize> {
     match ktype {
-        KType::Int | KType::Float | KType::Bool =>
-            Some(nrows.saturating_mul(KORE_FIXED_BYTES_PER_VALUE).saturating_add(KORE_FIXED_BLOCK_SLACK)),
+        KType::Int | KType::Float | KType::Bool => Some(
+            nrows
+                .saturating_mul(KORE_FIXED_BYTES_PER_VALUE)
+                .saturating_add(KORE_FIXED_BLOCK_SLACK),
+        ),
         _ => None,
     }
 }
@@ -3028,8 +3738,7 @@ impl KoreReader {
 
     /// Open a file with explicit options (allocation budget).
     pub fn open_with(path: &str, opts: &KoreReadOptions) -> Result<Self, String> {
-        let data = std::fs::read(path)
-            .map_err(|e| format!("Cannot read {}: {}", path, e))?;
+        let data = std::fs::read(path).map_err(|e| format!("Cannot read {}: {}", path, e))?;
         let mut reader = Self::from_bytes_with(data, opts)?;
         reader.file_path = Some(path.to_string());
         if let Ok(bm) = DeleteBitmap::load(path) {
@@ -3048,7 +3757,9 @@ impl KoreReader {
     pub fn from_bytes_with(data: Vec<u8>, opts: &KoreReadOptions) -> Result<Self, String> {
         let explicit = opts.explicit_budget();
         let mut budget = AllocBudget {
-            limit: explicit.unwrap_or_else(default_kore_budget), used: 0, file_len: data.len(),
+            limit: explicit.unwrap_or_else(default_kore_budget),
+            used: 0,
+            file_len: data.len(),
             explicit: explicit.is_some(),
         };
         if data.len() < HEADER_SIZE + 12 {
@@ -3062,32 +3773,41 @@ impl KoreReader {
             return Err(format!("Unsupported KORE version {} (expected {})", version, KORE_V2));
         }
 
-        let ncols      = u16::from_le_bytes([data[6], data[7]]) as usize;
-        let nrows      = u64::from_le_bytes(data[8..16].try_into().unwrap_or([0; 8])) as usize;
-        let nchunks    = u32::from_le_bytes(data[16..20].try_into().unwrap_or([0; 4])) as usize;
+        let ncols = u16::from_le_bytes([data[6], data[7]]) as usize;
+        let nrows = u64::from_le_bytes(data[8..16].try_into().unwrap_or([0; 8])) as usize;
+        let nchunks = u32::from_le_bytes(data[16..20].try_into().unwrap_or([0; 4])) as usize;
         let chunk_size = u32::from_le_bytes(data[20..24].try_into().unwrap_or([0; 4])) as usize;
-        let created    = u64::from_le_bytes(data[24..32].try_into().unwrap_or([0; 8]));
+        let created = u64::from_le_bytes(data[24..32].try_into().unwrap_or([0; 8]));
 
         // decoded rows: one Vec<KVal> per row (read_all) holding ncols values. Checked on the
         // header's counts before anything is decompressed (cheap rejection of a lying header),
         // charged below on the footer's counts, which must agree.
-        let row_bytes = std::mem::size_of::<Vec<KVal>>()
-            .saturating_add(ncols.saturating_mul(std::mem::size_of::<KVal>()));
+        let row_bytes =
+            std::mem::size_of::<Vec<KVal>>().saturating_add(ncols.saturating_mul(std::mem::size_of::<KVal>()));
         let header_rows_bytes = nrows.saturating_mul(row_bytes);
         if header_rows_bytes > budget.limit {
             return Err(format!(
                 "KORE file declares more decoded data than its allocation budget of {} bytes \
                  ({} rows x {} columns in the header, {} bytes decoded; the file is {} bytes). \
                  Raise it with KoreReadOptions::max_bytes or KILLER_KORE_MAX_BYTES if the file is trusted",
-                budget.limit, nrows, ncols, header_rows_bytes, data.len()));
+                budget.limit,
+                nrows,
+                ncols,
+                header_rows_bytes,
+                data.len()
+            ));
         }
 
         // ── Parse schema ─────────────────────────────────────────────────
         let mut pos = HEADER_SIZE;
-        if pos + 4 > data.len() { return Err("Truncated schema length".to_string()); }
-        let schema_comp_len = u32::from_le_bytes(data[pos..pos+4].try_into().unwrap_or([0; 4])) as usize;
+        if pos + 4 > data.len() {
+            return Err("Truncated schema length".to_string());
+        }
+        let schema_comp_len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
         pos += 4;
-        if schema_comp_len > data.len() - pos { return Err("Truncated schema data".to_string()); }
+        if schema_comp_len > data.len() - pos {
+            return Err("Truncated schema data".to_string());
+        }
         let schema_raw = budget.decompress(&data[pos..pos + schema_comp_len], 0, "schema")?;
         pos += schema_comp_len;
 
@@ -3098,20 +3818,32 @@ impl KoreReader {
         let mut columns = Vec::with_capacity(cap_hint(ncols));
         let mut sp = 0usize;
         for _ in 0..ncols {
-            let (name_len, np) = read_varint(&schema_raw, sp); sp = np;
+            let (name_len, np) = read_varint(&schema_raw, sp);
+            sp = np;
             let name_end = sp.saturating_add(name_len as usize);
             let name = String::from_utf8_lossy(sub(&schema_raw, sp, name_end)).into_owned();
             sp = name_end;
-            let ktype = KType::from_u8(schema_raw.get(sp).copied().unwrap_or(4)); sp = sp.saturating_add(1);
-            let encrypted = schema_raw.get(sp).copied().unwrap_or(0) != 0; sp = sp.saturating_add(1);
-            columns.push(KColumn { name, ktype, encrypted, enc_key: [0u8; 32] });
+            let ktype = KType::from_u8(schema_raw.get(sp).copied().unwrap_or(4));
+            sp = sp.saturating_add(1);
+            let encrypted = schema_raw.get(sp).copied().unwrap_or(0) != 0;
+            sp = sp.saturating_add(1);
+            columns.push(KColumn {
+                name,
+                ktype,
+                encrypted,
+                enc_key: [0u8; 32],
+            });
         }
 
         // ── Parse dictionary ─────────────────────────────────────────────
-        if pos + 4 > data.len() { return Err("Truncated dict length".to_string()); }
-        let dict_comp_len = u32::from_le_bytes(data[pos..pos+4].try_into().unwrap_or([0; 4])) as usize;
+        if pos + 4 > data.len() {
+            return Err("Truncated dict length".to_string());
+        }
+        let dict_comp_len = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap_or([0; 4])) as usize;
         pos += 4;
-        if dict_comp_len > data.len() - pos { return Err("Truncated dict data".to_string()); }
+        if dict_comp_len > data.len() - pos {
+            return Err("Truncated dict data".to_string());
+        }
         let dict_raw = budget.decompress(&data[pos..pos + dict_comp_len], 0, "dictionary")?;
         let _pos_after_dict = pos + dict_comp_len;
 
@@ -3121,7 +3853,10 @@ impl KoreReader {
             return Err("Corrupt KORE dictionary (entry count exceeds dictionary size)".to_string());
         }
         // the strings themselves fit in dict_raw (already charged); charge their headers
-        budget.take((dict_count as usize).saturating_mul(std::mem::size_of::<String>()), "dictionary entries")?;
+        budget.take(
+            (dict_count as usize).saturating_mul(std::mem::size_of::<String>()),
+            "dictionary entries",
+        )?;
         let mut dict = Vec::with_capacity(cap_hint(dict_count as usize));
         for _ in 0..dict_count {
             let (slen, np) = read_varint(&dict_raw, dp);
@@ -3133,27 +3868,46 @@ impl KoreReader {
         // ── Parse footer (from end of file) ──────────────────────────────
         let footer_trailer_start = data.len() - 12;
         let footer_comp_len = u32::from_le_bytes(
-            data[footer_trailer_start..footer_trailer_start+4].try_into().unwrap_or([0; 4])
+            data[footer_trailer_start..footer_trailer_start + 4]
+                .try_into()
+                .unwrap_or([0; 4]),
         ) as usize;
         let footer_offset = u64::from_le_bytes(
-            data[footer_trailer_start+4..footer_trailer_start+12].try_into().unwrap_or([0; 8])
+            data[footer_trailer_start + 4..footer_trailer_start + 12]
+                .try_into()
+                .unwrap_or([0; 8]),
         ) as usize;
 
-        if footer_offset.checked_add(footer_comp_len).map_or(true, |e| e > data.len()) {
+        if footer_offset
+            .checked_add(footer_comp_len)
+            .map_or(true, |e| e > data.len())
+        {
             return Err("Corrupt footer offset".to_string());
         }
         // a footer entry per (chunk, column): 21 bytes, a 512-byte bloom filter, min/max stats
         let footer_allowance = nchunks.saturating_mul(ncols).saturating_mul(1024);
-        let footer_raw = budget.decompress(&data[footer_offset..footer_offset + footer_comp_len], footer_allowance, "footer")?;
+        let footer_raw = budget.decompress(
+            &data[footer_offset..footer_offset + footer_comp_len],
+            footer_allowance,
+            "footer",
+        )?;
 
         // Parse footer contents
         let mut fp = 0;
         let ft_nchunks = u32::from_le_bytes(
-            footer_raw.get(fp..fp+4).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4])
+            footer_raw
+                .get(fp..fp + 4)
+                .unwrap_or(&[0; 4])
+                .try_into()
+                .unwrap_or([0; 4]),
         ) as usize;
         fp += 4;
         let ft_ncols = u16::from_le_bytes(
-            footer_raw.get(fp..fp+2).unwrap_or(&[0; 2]).try_into().unwrap_or([0; 2])
+            footer_raw
+                .get(fp..fp + 2)
+                .unwrap_or(&[0; 2])
+                .try_into()
+                .unwrap_or([0; 2]),
         ) as usize;
         fp += 2;
 
@@ -3172,7 +3926,11 @@ impl KoreReader {
         let mut total_rows = 0usize;
         for _ in 0..ft_nchunks {
             let nr = u32::from_le_bytes(
-                footer_raw.get(fp..fp+4).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4])
+                footer_raw
+                    .get(fp..fp + 4)
+                    .unwrap_or(&[0; 4])
+                    .try_into()
+                    .unwrap_or([0; 4]),
             ) as usize;
             fp += 4;
             if nr > MAX_CHUNK_ROWS {
@@ -3185,7 +3943,10 @@ impl KoreReader {
             return Err("Corrupt KORE footer (total row count too large)".to_string());
         }
         if total_rows != nrows {
-            return Err(format!("Corrupt KORE file (header declares {} rows, footer chunks {})", nrows, total_rows));
+            return Err(format!(
+                "Corrupt KORE file (header declares {} rows, footer chunks {})",
+                nrows, total_rows
+            ));
         }
         budget.take(total_rows.saturating_mul(row_bytes), "decoded rows")?;
 
@@ -3194,11 +3955,19 @@ impl KoreReader {
             let mut chunk_cols = Vec::with_capacity(cap_hint(ft_ncols));
             for ci in 0..ft_ncols {
                 let file_offset = u64::from_le_bytes(
-                    footer_raw.get(fp..fp+8).unwrap_or(&[0; 8]).try_into().unwrap_or([0; 8])
+                    footer_raw
+                        .get(fp..fp + 8)
+                        .unwrap_or(&[0; 8])
+                        .try_into()
+                        .unwrap_or([0; 8]),
                 );
                 fp += 8;
                 let comp_len = u32::from_le_bytes(
-                    footer_raw.get(fp..fp+4).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4])
+                    footer_raw
+                        .get(fp..fp + 4)
+                        .unwrap_or(&[0; 4])
+                        .try_into()
+                        .unwrap_or([0; 4]),
                 );
                 fp += 4;
                 let codec = Codec::from_u8(footer_raw.get(fp).copied().unwrap_or(0));
@@ -3217,27 +3986,35 @@ impl KoreReader {
                     }
                     None => {
                         let cap = budget.block_cap(stored_len, 0);
-                        if declared > cap { budget.check_block(declared, stored_len, cap, &what())?; }
+                        if declared > cap {
+                            budget.check_block(declared, stored_len, cap, &what())?;
+                        }
                         cap
                     }
                 };
                 budget.take(declared, "column blocks")?;
 
                 let null_count = u32::from_le_bytes(
-                    footer_raw.get(fp..fp+4).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4])
+                    footer_raw
+                        .get(fp..fp + 4)
+                        .unwrap_or(&[0; 4])
+                        .try_into()
+                        .unwrap_or([0; 4]),
                 );
                 fp += 4;
-                let (min_i64, np) = read_zvar(&footer_raw, fp); fp = np;
-                let (max_i64, np) = read_zvar(&footer_raw, fp); fp = np;
-                let (min_slen, np) = read_varint(&footer_raw, fp); fp = np;
-                let min_str = String::from_utf8_lossy(
-                    sub(&footer_raw, fp, fp.saturating_add(min_slen as usize))
-                ).into_owned();
+                let (min_i64, np) = read_zvar(&footer_raw, fp);
+                fp = np;
+                let (max_i64, np) = read_zvar(&footer_raw, fp);
+                fp = np;
+                let (min_slen, np) = read_varint(&footer_raw, fp);
+                fp = np;
+                let min_str =
+                    String::from_utf8_lossy(sub(&footer_raw, fp, fp.saturating_add(min_slen as usize))).into_owned();
                 fp = fp.saturating_add(min_slen as usize);
-                let (max_slen, np) = read_varint(&footer_raw, fp); fp = np;
-                let max_str = String::from_utf8_lossy(
-                    sub(&footer_raw, fp, fp.saturating_add(max_slen as usize))
-                ).into_owned();
+                let (max_slen, np) = read_varint(&footer_raw, fp);
+                fp = np;
+                let max_str =
+                    String::from_utf8_lossy(sub(&footer_raw, fp, fp.saturating_add(max_slen as usize))).into_owned();
                 fp = fp.saturating_add(max_slen as usize);
 
                 // Bloom filter (512 bytes)
@@ -3246,8 +4023,17 @@ impl KoreReader {
                 fp = bloom_end.max(fp.min(footer_raw.len()));
 
                 chunk_cols.push(FooterColMeta {
-                    file_offset, comp_len, codec, max_decoded,
-                    stats: ColStats { null_count, min_i64, max_i64, min_str, max_str },
+                    file_offset,
+                    comp_len,
+                    codec,
+                    max_decoded,
+                    stats: ColStats {
+                        null_count,
+                        min_i64,
+                        max_i64,
+                        min_str,
+                        max_str,
+                    },
                     bloom,
                 });
             }
@@ -3255,8 +4041,16 @@ impl KoreReader {
         }
 
         Ok(KoreReader {
-            data, ncols, nrows, nchunks, chunk_size, created,
-            columns, dict, chunk_nrows, col_meta,
+            data,
+            ncols,
+            nrows,
+            nchunks,
+            chunk_size,
+            created,
+            columns,
+            dict,
+            chunk_nrows,
+            col_meta,
             delete_bitmap: None,
             file_path: None,
             text_bytes: budget.remaining(),
@@ -3286,7 +4080,9 @@ impl KoreReader {
             let vals = self.decode_col_block(ci, meta, chunk_nrows, chunk_idx, &text);
             if self.delete_bitmap.is_some() {
                 for v in vals {
-                    if self.is_row_active(global_row) { out.push(v); }
+                    if self.is_row_active(global_row) {
+                        out.push(v);
+                    }
                     global_row += 1;
                 }
             } else {
@@ -3314,9 +4110,9 @@ impl KoreReader {
     /// Automatically filters out deleted rows if a delete bitmap is present.
     pub fn read_all_columns(&self) -> Vec<Vec<KVal>> {
         // Use read_column for each column (it handles delete bitmap)
-        (0..self.ncols).map(|ci| {
-            self.read_column(&self.columns[ci].name).unwrap_or_default()
-        }).collect()
+        (0..self.ncols)
+            .map(|ci| self.read_column(&self.columns[ci].name).unwrap_or_default())
+            .collect()
     }
 
     /// Read all rows (all columns, all chunks).
@@ -3334,20 +4130,27 @@ impl KoreReader {
             let text = &text_all;
             // Decode all columns for this chunk in parallel
             let chunk_cols: Vec<Vec<KVal>> = std::thread::scope(|s| {
-                let handles: Vec<_> = (0..self.ncols).map(|ci| {
-                    std::thread::Builder::new().spawn_scoped(s, move || {
-                        #[cfg(test)]
-                        if inject_panic && ci == 0 { panic!("injected kore decode worker panic"); }
-                        let meta = &self.col_meta[chunk_idx][ci];
-                        self.try_decode_col_block(ci, meta, chunk_nrows, chunk_idx, text)
+                let handles: Vec<_> = (0..self.ncols)
+                    .map(|ci| {
+                        std::thread::Builder::new().spawn_scoped(s, move || {
+                            #[cfg(test)]
+                            if inject_panic && ci == 0 {
+                                panic!("injected kore decode worker panic");
+                            }
+                            let meta = &self.col_meta[chunk_idx][ci];
+                            self.try_decode_col_block(ci, meta, chunk_nrows, chunk_idx, text)
+                        })
                     })
-                }).collect();
+                    .collect();
                 join_workers(handles, "decode")
-            })?.into_iter().collect::<Result<_, String>>()?;
+            })?
+            .into_iter()
+            .collect::<Result<_, String>>()?;
             // Transpose this chunk immediately — chunk_cols freed after each iteration
             for ri in 0..chunk_nrows {
                 if self.is_row_active(global_row) {
-                    let row: Vec<KVal> = chunk_cols.iter()
+                    let row: Vec<KVal> = chunk_cols
+                        .iter()
                         .map(|c| c.get(ri).cloned().unwrap_or(KVal::Null))
                         .collect();
                     rows.push(row);
@@ -3372,19 +4175,26 @@ impl KoreReader {
             let text_chunk = self.text_budget();
             let text = &text_chunk;
             let chunk_cols: Vec<Vec<KVal>> = std::thread::scope(|s| {
-                let handles: Vec<_> = (0..self.ncols).map(|ci| {
-                    std::thread::Builder::new().spawn_scoped(s, move || {
-                        #[cfg(test)]
-                        if inject_panic && ci == 0 { panic!("injected kore decode worker panic"); }
-                        let meta = &self.col_meta[chunk_idx][ci];
-                        self.try_decode_col_block(ci, meta, chunk_nrows, chunk_idx, text)
+                let handles: Vec<_> = (0..self.ncols)
+                    .map(|ci| {
+                        std::thread::Builder::new().spawn_scoped(s, move || {
+                            #[cfg(test)]
+                            if inject_panic && ci == 0 {
+                                panic!("injected kore decode worker panic");
+                            }
+                            let meta = &self.col_meta[chunk_idx][ci];
+                            self.try_decode_col_block(ci, meta, chunk_nrows, chunk_idx, text)
+                        })
                     })
-                }).collect();
+                    .collect();
                 join_workers(handles, "decode")
-            })?.into_iter().collect::<Result<_, String>>()?;
+            })?
+            .into_iter()
+            .collect::<Result<_, String>>()?;
             for ri in 0..chunk_nrows {
                 if self.is_row_active(global_row) {
-                    let row: Vec<KVal> = chunk_cols.iter()
+                    let row: Vec<KVal> = chunk_cols
+                        .iter()
                         .map(|c| c.get(ri).cloned().unwrap_or(KVal::Null))
                         .collect();
                     f(row);
@@ -3414,12 +4224,7 @@ impl KoreReader {
     /// Skips entire chunks where min/max stats prove no matches exist.
     /// `predicate`: (col_name, op, value)
     ///   op: "=", "!=", ">", "<", ">=", "<=", "contains"
-    pub fn filter_pushdown(
-        &self,
-        col_name: &str,
-        op: &str,
-        filter_val: &KVal,
-    ) -> Vec<Vec<KVal>> {
+    pub fn filter_pushdown(&self, col_name: &str, op: &str, filter_val: &KVal) -> Vec<Vec<KVal>> {
         let ci = match self.columns.iter().position(|c| c.name == col_name) {
             Some(i) => i,
             None => return Vec::new(),
@@ -3454,7 +4259,9 @@ impl KoreReader {
                     matching_indices.push(ri);
                 }
             }
-            if matching_indices.is_empty() { continue; } // skip chunk entirely
+            if matching_indices.is_empty() {
+                continue;
+            } // skip chunk entirely
 
             // ── Decode remaining columns and assemble matching rows ───────
             let mut chunk_cols: Vec<Vec<KVal>> = Vec::with_capacity(self.ncols);
@@ -3467,7 +4274,8 @@ impl KoreReader {
                 }
             }
             for &ri in &matching_indices {
-                let row: Vec<KVal> = chunk_cols.iter()
+                let row: Vec<KVal> = chunk_cols
+                    .iter()
                     .map(|c| c.get(ri).cloned().unwrap_or(KVal::Null))
                     .collect();
                 result_rows.push(row);
@@ -3481,85 +4289,132 @@ impl KoreReader {
     pub fn column_stats(&self, col_name: &str) -> Option<ColStats> {
         let ci = self.columns.iter().position(|c| c.name == col_name)?;
         let mut agg = ColStats {
-            null_count: 0, min_i64: i64::MAX, max_i64: i64::MIN,
-            min_str: String::new(), max_str: String::new(),
+            null_count: 0,
+            min_i64: i64::MAX,
+            max_i64: i64::MIN,
+            min_str: String::new(),
+            max_str: String::new(),
         };
         let mut first = true;
         for chunk_idx in 0..self.nchunks {
             let s = &self.col_meta[chunk_idx][ci].stats;
             agg.null_count += s.null_count;
-            if s.min_i64 < agg.min_i64 { agg.min_i64 = s.min_i64; }
-            if s.max_i64 > agg.max_i64 { agg.max_i64 = s.max_i64; }
-            if first || s.min_str < agg.min_str { agg.min_str = s.min_str.clone(); }
-            if first || s.max_str > agg.max_str { agg.max_str = s.max_str.clone(); }
+            if s.min_i64 < agg.min_i64 {
+                agg.min_i64 = s.min_i64;
+            }
+            if s.max_i64 > agg.max_i64 {
+                agg.max_i64 = s.max_i64;
+            }
+            if first || s.min_str < agg.min_str {
+                agg.min_str = s.min_str.clone();
+            }
+            if first || s.max_str > agg.max_str {
+                agg.max_str = s.max_str.clone();
+            }
             first = false;
         }
-        if agg.min_i64 == i64::MAX { agg.min_i64 = 0; agg.max_i64 = 0; }
+        if agg.min_i64 == i64::MAX {
+            agg.min_i64 = 0;
+            agg.max_i64 = 0;
+        }
         Some(agg)
     }
 
     /// Return a human-readable info string.
     pub fn info(&self) -> String {
-        let col_info: Vec<String> = self.columns.iter().enumerate().map(|(ci, c)| {
-            // Find most common codec across chunks for this column
-            let codec = if !self.col_meta.is_empty() {
-                self.col_meta[0].get(ci).map(|m| m.codec).unwrap_or(Codec::Raw)
-            } else { Codec::Raw };
-            format!("{}:{:?}/{:?}{}", c.name, c.ktype, codec,
-                    if c.encrypted { "🔐" } else { "" })
-        }).collect();
+        let col_info: Vec<String> = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(ci, c)| {
+                // Find most common codec across chunks for this column
+                let codec = if !self.col_meta.is_empty() {
+                    self.col_meta[0].get(ci).map(|m| m.codec).unwrap_or(Codec::Raw)
+                } else {
+                    Codec::Raw
+                };
+                format!(
+                    "{}:{:?}/{:?}{}",
+                    c.name,
+                    c.ktype,
+                    codec,
+                    if c.encrypted { "🔐" } else { "" }
+                )
+            })
+            .collect();
 
         format!(
             "KORE v{} | {} rows × {} cols | {} chunks ({}r) | {} bytes | dict: {} | cols: [{}]",
-            KORE_V2, self.nrows, self.ncols, self.nchunks, self.chunk_size,
-            self.data.len(), self.dict.len(), col_info.join(", ")
+            KORE_V2,
+            self.nrows,
+            self.ncols,
+            self.nchunks,
+            self.chunk_size,
+            self.data.len(),
+            self.dict.len(),
+            col_info.join(", ")
         )
     }
 
     // ── Internal helpers ─────────────────────────────────────────────────
 
     /// A fresh text budget for one read call (see `text_bytes`).
-    fn text_budget(&self) -> TextBudget { TextBudget::new(self.text_bytes) }
+    fn text_budget(&self) -> TextBudget {
+        TextBudget::new(self.text_bytes)
+    }
 
     /// Decode one column block, or say why it cannot be: its stored block is missing or
     /// truncated, fails its CRC, does not decompress, holds fewer values than the chunk
     /// declares, or its repeated strings exceed `text`. Never returns more than `nrows` values.
-    fn try_decode_col_block(&self, ci: usize, meta: &FooterColMeta, nrows: usize, chunk_idx: usize,
-                            text: &TextBudget) -> Result<Vec<KVal>, String> {
+    fn try_decode_col_block(
+        &self,
+        ci: usize,
+        meta: &FooterColMeta,
+        nrows: usize,
+        chunk_idx: usize,
+        text: &TextBudget,
+    ) -> Result<Vec<KVal>, String> {
         let col = &self.columns[ci];
         let offset = usize::try_from(meta.file_offset).unwrap_or(usize::MAX);
 
         // Read: [crc32(4)] [comp_len(4)] [compressed_data]
         if offset.checked_add(8).map_or(true, |e| e > self.data.len()) {
-            return Err(format!("column '{}' chunk {}: block offset {} is past the end of the file",
-                               col.name, chunk_idx, offset));
+            return Err(format!(
+                "column '{}' chunk {}: block offset {} is past the end of the file",
+                col.name, chunk_idx, offset
+            ));
         }
-        let stored_crc = u32::from_le_bytes(
-            self.data[offset..offset+4].try_into().unwrap_or([0; 4])
-        );
-        let comp_len = u32::from_le_bytes(
-            self.data[offset+4..offset+8].try_into().unwrap_or([0; 4])
-        ) as usize;
+        let stored_crc = u32::from_le_bytes(self.data[offset..offset + 4].try_into().unwrap_or([0; 4]));
+        let comp_len = u32::from_le_bytes(self.data[offset + 4..offset + 8].try_into().unwrap_or([0; 4])) as usize;
         let data_start = offset + 8;
         let data_end = data_start.saturating_add(comp_len);
         if data_end > self.data.len() {
-            return Err(format!("column '{}' chunk {}: block is truncated ({} of {} bytes)",
-                               col.name, chunk_idx, self.data.len() - data_start, comp_len));
+            return Err(format!(
+                "column '{}' chunk {}: block is truncated ({} of {} bytes)",
+                col.name,
+                chunk_idx,
+                self.data.len() - data_start,
+                comp_len
+            ));
         }
 
         // CRC32 integrity check
         let actual_crc = crc32(&self.data[data_start..data_end]);
         if actual_crc != stored_crc {
-            return Err(format!("CRC32 mismatch for column '{}' chunk {} (expected {:08X}, got {:08X})",
-                               col.name, chunk_idx, stored_crc, actual_crc));
+            return Err(format!(
+                "CRC32 mismatch for column '{}' chunk {} (expected {:08X}, got {:08X})",
+                col.name, chunk_idx, stored_crc, actual_crc
+            ));
         }
 
         // Decompress: Huffman → LZ77
         let decompressed = decompress_block_capped(&self.data[data_start..data_end], meta.max_decoded);
         // every codec writes at least one byte for a non-empty chunk
         if decompressed.is_empty() && nrows > 0 {
-            return Err(format!("column '{}' chunk {}: block does not decompress (corrupt, or larger than the {} bytes allowed for it)",
-                               col.name, chunk_idx, meta.max_decoded));
+            return Err(format!(
+                "column '{}' chunk {}: block does not decompress (corrupt, or larger than the {} bytes allowed for it)",
+                col.name, chunk_idx, meta.max_decoded
+            ));
         }
 
         // Decrypt if needed (AES-256-CTR — symmetric, same function for encrypt/decrypt)
@@ -3580,8 +4435,13 @@ impl KoreReader {
         };
         // the block must hold the row count its chunk declares
         if vals.len() < nrows {
-            return Err(format!("column '{}' chunk {}: block holds {} values, the footer declares {}",
-                               col.name, chunk_idx, vals.len(), nrows));
+            return Err(format!(
+                "column '{}' chunk {}: block holds {} values, the footer declares {}",
+                col.name,
+                chunk_idx,
+                vals.len(),
+                nrows
+            ));
         }
         vals.truncate(nrows);
         Ok(vals)
@@ -3589,21 +4449,32 @@ impl KoreReader {
 
     /// Lenient `try_decode_col_block`: a block that cannot be decoded is `nrows` nulls and a
     /// warning on stderr (used by the column / row / filter readers, which return no error).
-    fn decode_col_block(&self, ci: usize, meta: &FooterColMeta, nrows: usize, chunk_idx: usize,
-                        text: &TextBudget) -> Vec<KVal> {
-        self.try_decode_col_block(ci, meta, nrows, chunk_idx, text).unwrap_or_else(|e| {
-            eprintln!("KORE: {}; returning nulls", e);
-            vec![KVal::Null; nrows]
-        })
+    fn decode_col_block(
+        &self,
+        ci: usize,
+        meta: &FooterColMeta,
+        nrows: usize,
+        chunk_idx: usize,
+        text: &TextBudget,
+    ) -> Vec<KVal> {
+        self.try_decode_col_block(ci, meta, nrows, chunk_idx, text)
+            .unwrap_or_else(|e| {
+                eprintln!("KORE: {}; returning nulls", e);
+                vec![KVal::Null; nrows]
+            })
     }
 
     /// Decode a derived column block — needs to read source columns from the same chunk.
     fn decode_derived_block(&self, data: &[u8], nrows: usize, chunk_idx: usize, text: &TextBudget) -> Vec<KVal> {
         decode_derived(data, nrows, &|src_ci: usize| -> Vec<f64> {
-            if src_ci >= self.ncols { return vec![0.0; nrows]; }
+            if src_ci >= self.ncols {
+                return vec![0.0; nrows];
+            }
             let src_meta = &self.col_meta[chunk_idx][src_ci];
             // a derived column may not depend on another derived column (also stops cycles)
-            if src_meta.codec == Codec::Derived { return vec![0.0; nrows]; }
+            if src_meta.codec == Codec::Derived {
+                return vec![0.0; nrows];
+            }
             let src_vals = self.decode_col_block(src_ci, src_meta, nrows, chunk_idx, text);
             src_vals.iter().map(|v| v.as_f64()).collect()
         })
@@ -3616,10 +4487,10 @@ impl KoreReader {
                 let target = val.as_i64();
                 match op {
                     "=" | "==" => target < stats.min_i64 || target > stats.max_i64,
-                    ">"        => stats.max_i64 <= target,
-                    ">="       => stats.max_i64 < target,
-                    "<"        => stats.min_i64 >= target,
-                    "<="       => stats.min_i64 > target,
+                    ">" => stats.max_i64 <= target,
+                    ">=" => stats.max_i64 < target,
+                    "<" => stats.min_i64 >= target,
+                    "<=" => stats.min_i64 > target,
                     _ => false, // can't skip for != or contains
                 }
             }
@@ -3627,10 +4498,10 @@ impl KoreReader {
                 let target = val.as_str();
                 match op {
                     "=" | "==" => target < stats.min_str.as_str() || target > stats.max_str.as_str(),
-                    ">"        => stats.max_str.as_str() <= target,
-                    ">="       => stats.max_str.as_str() < target,
-                    "<"        => stats.min_str.as_str() >= target,
-                    "<="       => stats.min_str.as_str() > target,
+                    ">" => stats.max_str.as_str() <= target,
+                    ">=" => stats.max_str.as_str() < target,
+                    "<" => stats.min_str.as_str() >= target,
+                    "<=" => stats.min_str.as_str() > target,
                     _ => false,
                 }
             }
@@ -3646,9 +4517,9 @@ impl KoreReader {
                 match op {
                     "=" | "==" => (a - b).abs() < 1e-9,
                     "!=" | "<>" => (a - b).abs() >= 1e-9,
-                    ">"  => a > b,
+                    ">" => a > b,
                     ">=" => a >= b,
-                    "<"  => a < b,
+                    "<" => a < b,
                     "<=" => a <= b,
                     _ => false,
                 }
@@ -3659,9 +4530,9 @@ impl KoreReader {
                 match op {
                     "=" | "==" => a == b,
                     "!=" | "<>" => a != b,
-                    ">"  => a > b,
+                    ">" => a > b,
                     ">=" => a >= b,
-                    "<"  => a < b,
+                    "<" => a < b,
                     "<=" => a <= b,
                     "contains" => a.to_lowercase().contains(&b.to_lowercase()),
                     "starts" | "startswith" => a.to_lowercase().starts_with(&b.to_lowercase()),
@@ -3686,29 +4557,51 @@ fn detect_csv_type(vals: &[&str]) -> KType {
     let mut all_timestamp = true;
     for &v in vals {
         let s = v.trim();
-        if s.is_empty() || s.eq_ignore_ascii_case("null") { continue; }
+        if s.is_empty() || s.eq_ignore_ascii_case("null") {
+            continue;
+        }
         if s != "0" && s != "1" && !s.eq_ignore_ascii_case("true") && !s.eq_ignore_ascii_case("false") {
             all_bool = false;
         }
         // Timestamp check: "YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DDTHH:MM:SS"
         if all_timestamp {
             let b = s.as_bytes();
-            if !(b.len() >= 19 && b[4] == b'-' && b[7] == b'-' && (b[10] == b' ' || b[10] == b'T') && b[13] == b':' && b[16] == b':') {
+            if !(b.len() >= 19
+                && b[4] == b'-'
+                && b[7] == b'-'
+                && (b[10] == b' ' || b[10] == b'T')
+                && b[13] == b':'
+                && b[16] == b':')
+            {
                 all_timestamp = false;
             }
         }
         if all_int || all_float {
-            if s.parse::<f64>().is_err() { all_int = false; all_float = false; }
-            else if s.parse::<i64>().is_err() { all_int = false; }
+            if s.parse::<f64>().is_err() {
+                all_int = false;
+                all_float = false;
+            } else if s.parse::<i64>().is_err() {
+                all_int = false;
+            }
         }
         // Early exit: no possible numeric/bool/timestamp type left
-        if !all_int && !all_float && !all_bool && !all_timestamp { break; }
+        if !all_int && !all_float && !all_bool && !all_timestamp {
+            break;
+        }
     }
-    if all_bool { KType::Bool }
-    else if all_timestamp { KType::Int } // timestamps → epoch seconds
-    else if all_int { KType::Int }
-    else if all_float { KType::Float }
-    else { KType::Str }
+    if all_bool {
+        KType::Bool
+    } else if all_timestamp {
+        KType::Int
+    }
+    // timestamps → epoch seconds
+    else if all_int {
+        KType::Int
+    } else if all_float {
+        KType::Float
+    } else {
+        KType::Str
+    }
 }
 
 /// Check if a string looks like a timestamp "YYYY-MM-DD[ T]HH:MM:SS"
@@ -3726,12 +4619,18 @@ fn detect_float_scale(vals: &[&str]) -> f64 {
     let limit = vals.len().min(1000);
     for &v in &vals[..limit] {
         let s = v.trim();
-        if s.is_empty() || s.eq_ignore_ascii_case("null") { continue; }
+        if s.is_empty() || s.eq_ignore_ascii_case("null") {
+            continue;
+        }
         if let Some(dot_pos) = s.find('.') {
             let dec_part = s[dot_pos + 1..].trim_end_matches('0');
             let dec_len = dec_part.len() as u8;
-            if dec_len > max_dec { max_dec = dec_len; }
-            if max_dec >= 4 { return 10000.0; } // max useful precision, bail early
+            if dec_len > max_dec {
+                max_dec = dec_len;
+            }
+            if max_dec >= 4 {
+                return 10000.0;
+            } // max useful precision, bail early
         }
     }
     match max_dec {
@@ -3758,7 +4657,9 @@ fn detect_float_scale_vals(vals: &[KVal]) -> f64 {
                 break;
             }
         }
-        if ok { return scale; }
+        if ok {
+            return scale;
+        }
     }
     10000.0
 }
@@ -3782,40 +4683,57 @@ fn try_derived_formula(
 ) -> Option<(u8, Vec<u16>, Vec<i64>)> {
     let ncols = chunk_cols.len();
     let nrows = chunk_cols[target_ci].len();
-    if nrows == 0 { return None; }
+    if nrows == 0 {
+        return None;
+    }
 
     // Only try for Float target columns
-    if types[target_ci] != KType::Float { return None; }
+    if types[target_ci] != KType::Float {
+        return None;
+    }
 
     // Get target values as f64 (reconstruct through scale to match what decoder will see)
-    let target_f: Vec<f64> = chunk_cols[target_ci].iter()
+    let target_f: Vec<f64> = chunk_cols[target_ci]
+        .iter()
         .map(|v| {
             let f = v.as_f64();
             let scaled = (f * target_scale).round() as i64;
             scaled as f64 / target_scale
-        }).collect();
+        })
+        .collect();
 
     // Collect numeric column indices (Int or Float, excluding target and CDelta-like columns)
     let num_cols: Vec<usize> = (0..ncols)
         .filter(|&ci| ci != target_ci && matches!(types[ci], KType::Int | KType::Float))
         .collect();
 
-    if num_cols.len() < 2 { return None; }
+    if num_cols.len() < 2 {
+        return None;
+    }
 
     // Pre-compute f64 values for each numeric column (through their own scale round-trip)
-    let col_f64: Vec<Option<Vec<f64>>> = (0..ncols).map(|ci| {
-        if !num_cols.contains(&ci) { return None; }
-        let scale = if types[ci] == KType::Float {
-            detect_float_scale_vals(&chunk_cols[ci])
-        } else {
-            1.0
-        };
-        Some(chunk_cols[ci].iter().map(|v| {
-            let f = v.as_f64();
-            let scaled = (f * scale).round() as i64;
-            scaled as f64 / scale
-        }).collect())
-    }).collect();
+    let col_f64: Vec<Option<Vec<f64>>> = (0..ncols)
+        .map(|ci| {
+            if !num_cols.contains(&ci) {
+                return None;
+            }
+            let scale = if types[ci] == KType::Float {
+                detect_float_scale_vals(&chunk_cols[ci])
+            } else {
+                1.0
+            };
+            Some(
+                chunk_cols[ci]
+                    .iter()
+                    .map(|v| {
+                        let f = v.as_f64();
+                        let scaled = (f * scale).round() as i64;
+                        scaled as f64 / scale
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
 
     let max_residual_threshold: i64 = 2; // allow ±2 in scaled int space
 
@@ -3823,10 +4741,14 @@ fn try_derived_formula(
     for &ai in &num_cols {
         let a_vals = col_f64[ai].as_ref()?;
         for &bi in &num_cols {
-            if bi == ai { continue; }
+            if bi == ai {
+                continue;
+            }
             let b_vals = col_f64[bi].as_ref()?;
             for &ci_src in &num_cols {
-                if ci_src == ai || ci_src == bi { continue; }
+                if ci_src == ai || ci_src == bi {
+                    continue;
+                }
                 let c_vals = col_f64[ci_src].as_ref()?;
                 // Check formula
                 let mut residuals = Vec::with_capacity(nrows);
@@ -3837,7 +4759,10 @@ fn try_derived_formula(
                     let pred_scaled = (predicted * target_scale).round() as i64;
                     let tgt_scaled = (target_f[ri] * target_scale).round() as i64;
                     let r = tgt_scaled - pred_scaled;
-                    if r.abs() > max_residual_threshold { ok = false; break; }
+                    if r.abs() > max_residual_threshold {
+                        ok = false;
+                        break;
+                    }
                     max_r = max_r.max(r.abs());
                     residuals.push(r);
                 }
@@ -3852,7 +4777,9 @@ fn try_derived_formula(
     for &ai in &num_cols {
         let a_vals = col_f64[ai].as_ref()?;
         for &bi in &num_cols {
-            if bi <= ai { continue; }
+            if bi <= ai {
+                continue;
+            }
             let b_vals = col_f64[bi].as_ref()?;
             let mut residuals = Vec::with_capacity(nrows);
             let mut ok = true;
@@ -3861,7 +4788,10 @@ fn try_derived_formula(
                 let pred_scaled = (predicted * target_scale).round() as i64;
                 let tgt_scaled = (target_f[ri] * target_scale).round() as i64;
                 let r = tgt_scaled - pred_scaled;
-                if r.abs() > max_residual_threshold { ok = false; break; }
+                if r.abs() > max_residual_threshold {
+                    ok = false;
+                    break;
+                }
                 residuals.push(r);
             }
             if ok {
@@ -3883,7 +4813,11 @@ fn encode_derived(formula_type: u8, source_indices: &[u16], target_scale: f64, r
         buf.extend_from_slice(&idx.to_le_bytes());
     }
     let scale_exp: u8 = match target_scale as u32 {
-        1 => 0, 10 => 1, 100 => 2, 1000 => 3, _ => 4,
+        1 => 0,
+        10 => 1,
+        100 => 2,
+        1000 => 3,
+        _ => 4,
     };
     buf.push(scale_exp);
 
@@ -3891,10 +4825,10 @@ fn encode_derived(formula_type: u8, source_indices: &[u16], target_scale: f64, r
     buf.push(inner_codec as u8);
     let residual_data = match inner_codec {
         Codec::CDelta => encode_cdelta(residuals),
-        Codec::FOR    => encode_for(residuals),
-        Codec::Delta  => encode_delta_int(residuals),
-        Codec::RLE    => encode_rle_int(residuals),
-        _             => encode_rle_int(residuals),
+        Codec::FOR => encode_for(residuals),
+        Codec::Delta => encode_delta_int(residuals),
+        Codec::RLE => encode_rle_int(residuals),
+        _ => encode_rle_int(residuals),
     };
     buf.extend_from_slice(&residual_data);
     buf
@@ -3904,37 +4838,49 @@ fn encode_derived(formula_type: u8, source_indices: &[u16], target_scale: f64, r
 fn decode_derived(
     data: &[u8],
     nrows: usize,
-    source_col_values: &dyn Fn(usize) -> Vec<f64>,  // source col index → f64 values
+    source_col_values: &dyn Fn(usize) -> Vec<f64>, // source col index → f64 values
 ) -> Vec<KVal> {
-    if data.len() < 4 { return vec![KVal::Null; nrows]; }
+    if data.len() < 4 {
+        return vec![KVal::Null; nrows];
+    }
     let formula_type = data[0];
     let num_sources = data[1] as usize;
     let mut p = 2usize;
     let mut src_indices = Vec::with_capacity(cap_hint(num_sources));
     for _ in 0..num_sources {
-        if p + 2 > data.len() { return vec![KVal::Null; nrows]; }
-        src_indices.push(u16::from_le_bytes([data[p], data[p+1]]) as usize);
+        if p + 2 > data.len() {
+            return vec![KVal::Null; nrows];
+        }
+        src_indices.push(u16::from_le_bytes([data[p], data[p + 1]]) as usize);
         p += 2;
     }
-    if p + 2 > data.len() { return vec![KVal::Null; nrows]; }
-    let scale_exp = data[p]; p += 1;
-    let scale: f64 = match scale_exp { 0=>1.0, 1=>10.0, 2=>100.0, 3=>1000.0, _=>10000.0 };
-    let inner_codec = Codec::from_u8(data[p]); p += 1;
+    if p + 2 > data.len() {
+        return vec![KVal::Null; nrows];
+    }
+    let scale_exp = data[p];
+    p += 1;
+    let scale: f64 = match scale_exp {
+        0 => 1.0,
+        1 => 10.0,
+        2 => 100.0,
+        3 => 1000.0,
+        _ => 10000.0,
+    };
+    let inner_codec = Codec::from_u8(data[p]);
+    p += 1;
     let residual_data = &data[p..];
 
     // Decode residuals
     let residuals = match inner_codec {
         Codec::CDelta => decode_cdelta(residual_data, 0, nrows).0,
-        Codec::FOR    => decode_for(residual_data, 0, nrows).0,
-        Codec::Delta  => decode_delta_int(residual_data, 0, nrows).0,
-        Codec::RLE    => decode_rle_int(residual_data, 0, nrows).0,
-        _             => decode_rle_int(residual_data, 0, nrows).0,
+        Codec::FOR => decode_for(residual_data, 0, nrows).0,
+        Codec::Delta => decode_delta_int(residual_data, 0, nrows).0,
+        Codec::RLE => decode_rle_int(residual_data, 0, nrows).0,
+        _ => decode_rle_int(residual_data, 0, nrows).0,
     };
 
     // Get source column values
-    let src_vals: Vec<Vec<f64>> = src_indices.iter()
-        .map(|&ci| source_col_values(ci))
-        .collect();
+    let src_vals: Vec<Vec<f64>> = src_indices.iter().map(|&ci| source_col_values(ci)).collect();
 
     // Reconstruct
     let mut out = Vec::with_capacity(cap_hint(nrows));
@@ -3946,13 +4892,17 @@ fn decode_derived(
                 // A * B * (1 - C)
                 if src_vals.len() >= 3 {
                     at(0, ri) * at(1, ri) * (1.0 - at(2, ri))
-                } else { 0.0 }
+                } else {
+                    0.0
+                }
             }
             1 => {
                 // A * B
                 if src_vals.len() >= 2 {
                     at(0, ri) * at(1, ri)
-                } else { 0.0 }
+                } else {
+                    0.0
+                }
             }
             _ => 0.0,
         };
@@ -3966,13 +4916,17 @@ fn decode_derived(
 /// Parse derived column header to extract source column indices (without full decode).
 #[allow(dead_code)]
 fn derived_source_indices(data: &[u8]) -> Vec<usize> {
-    if data.len() < 4 { return Vec::new(); }
+    if data.len() < 4 {
+        return Vec::new();
+    }
     let num_sources = data[1] as usize;
     let mut p = 2usize;
     let mut indices = Vec::with_capacity(num_sources);
     for _ in 0..num_sources {
-        if p + 2 > data.len() { break; }
-        indices.push(u16::from_le_bytes([data[p], data[p+1]]) as usize);
+        if p + 2 > data.len() {
+            break;
+        }
+        indices.push(u16::from_le_bytes([data[p], data[p + 1]]) as usize);
         p += 2;
     }
     indices
@@ -3982,13 +4936,15 @@ fn derived_source_indices(data: &[u8]) -> Vec<usize> {
 #[inline]
 fn parse_timestamp_epoch(s: &str) -> i64 {
     let b = s.as_bytes();
-    if b.len() < 19 { return 0; }
+    if b.len() < 19 {
+        return 0;
+    }
     let year = parse_digits(b, 0, 4) as i64;
-    let mon  = parse_digits(b, 5, 2) as i64;
-    let day  = parse_digits(b, 8, 2) as i64;
+    let mon = parse_digits(b, 5, 2) as i64;
+    let day = parse_digits(b, 8, 2) as i64;
     let hour = parse_digits(b, 11, 2) as i64;
-    let min  = parse_digits(b, 14, 2) as i64;
-    let sec  = parse_digits(b, 17, 2) as i64;
+    let min = parse_digits(b, 14, 2) as i64;
+    let sec = parse_digits(b, 17, 2) as i64;
     // Days from year 1970
     let y = if mon <= 2 { year - 1 } else { year };
     let m = if mon <= 2 { mon + 9 } else { mon - 3 };
@@ -4009,7 +4965,9 @@ fn parse_digits(b: &[u8], start: usize, count: usize) -> u32 {
 #[inline]
 fn norm_val(v: &str) -> String {
     let s = v.trim();
-    if s.is_empty() || s.eq_ignore_ascii_case("null") { return String::new(); }
+    if s.is_empty() || s.eq_ignore_ascii_case("null") {
+        return String::new();
+    }
     let b = s.as_bytes();
     let len = b.len();
     // Fast path: short strings with no date/float markers skip all checks
@@ -4032,10 +4990,14 @@ fn norm_val(v: &str) -> String {
     }
     // Float trim: "1.00000" → "1" — trim trailing zeros without format!()
     if b.contains(&b'.') {
-        let is_num = b.iter().all(|&c| c.is_ascii_digit() || c == b'.' || c == b'-' || c == b'+');
+        let is_num = b
+            .iter()
+            .all(|&c| c.is_ascii_digit() || c == b'.' || c == b'-' || c == b'+');
         if is_num {
             let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-            if !trimmed.is_empty() { return trimmed.to_string(); }
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
     }
     s.to_string()
@@ -4050,14 +5012,24 @@ fn norm_val(v: &str) -> String {
 /// Join the per-column worker threads of one chunk. A worker that could not be started or that panicked is an
 /// error (with the panic message when there is one) instead of a panic in the caller; every started worker is
 /// joined first, so the enclosing `thread::scope` never re-raises a panic.
-fn join_workers<T>(handles: Vec<std::io::Result<std::thread::ScopedJoinHandle<'_, T>>>, what: &str) -> Result<Vec<T>, String> {
+fn join_workers<T>(
+    handles: Vec<std::io::Result<std::thread::ScopedJoinHandle<'_, T>>>,
+    what: &str,
+) -> Result<Vec<T>, String> {
     let mut out = Vec::with_capacity(handles.len());
     let mut first_err = None;
     for h in handles {
         let r = match h {
             Ok(h) => h.join().map_err(|p| {
-                let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
-                format!("kore {} worker panicked: {}", what, msg.unwrap_or_else(|| "unknown panic".into()))
+                let msg = p
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| p.downcast_ref::<String>().cloned());
+                format!(
+                    "kore {} worker panicked: {}",
+                    what,
+                    msg.unwrap_or_else(|| "unknown panic".into())
+                )
             }),
             Err(e) => Err(format!("cannot start a kore {} worker thread: {}", what, e)),
         };
@@ -4078,21 +5050,24 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
     use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
     let chunk_size = DEFAULT_CHUNK_SIZE;
 
-    let file = std::fs::File::open(csv_path)
-        .map_err(|e| format!("Cannot read {}: {}", csv_path, e))?;
+    let file = std::fs::File::open(csv_path).map_err(|e| format!("Cannot read {}: {}", csv_path, e))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
     let mut line_buf = String::with_capacity(256);
 
     // Read header using reusable buffer
     line_buf.clear();
-    reader.read_line(&mut line_buf).map_err(|e| format!("Read error: {}", e))?;
-    let header: Vec<String> = line_buf.trim_end_matches(&['\r', '\n'][..])
-        .split(',').map(|s| s.trim().to_string()).collect();
+    reader
+        .read_line(&mut line_buf)
+        .map_err(|e| format!("Read error: {}", e))?;
+    let header: Vec<String> = line_buf
+        .trim_end_matches(&['\r', '\n'][..])
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .collect();
     let ncols = header.len();
 
     // Open output with BufWriter
-    let out_file = std::fs::File::create(kore_path)
-        .map_err(|e| format!("Cannot create {}: {}", kore_path, e))?;
+    let out_file = std::fs::File::create(kore_path).map_err(|e| format!("Cannot create {}: {}", kore_path, e))?;
     let mut bw = BufWriter::with_capacity(4 << 20, out_file);
     let mut file_offset = 0u64;
 
@@ -4105,17 +5080,19 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
     }
 
     // Write HEADER (64 bytes) — nrows=0 / nchunks=0 as placeholders
-    emit!(KORE_MAGIC);            // [0..4]
-    emit!(&[KORE_V2]);            // [4]
-    emit!(&[0u8]);                // [5] flags
+    emit!(KORE_MAGIC); // [0..4]
+    emit!(&[KORE_V2]); // [4]
+    emit!(&[0u8]); // [5] flags
     emit!(&(ncols as u16).to_le_bytes()); // [6..8]
-    emit!(&0u64.to_le_bytes());   // [8..16]  nrows placeholder
-    emit!(&0u32.to_le_bytes());   // [16..20] nchunks placeholder
+    emit!(&0u64.to_le_bytes()); // [8..16]  nrows placeholder
+    emit!(&0u32.to_le_bytes()); // [16..20] nchunks placeholder
     emit!(&(chunk_size as u32).to_le_bytes()); // [20..24]
     let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    emit!(&ts.to_le_bytes());     // [24..32]
-    emit!(&[0u8; 32]);            // [32..64] reserved
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    emit!(&ts.to_le_bytes()); // [24..32]
+    emit!(&[0u8; 32]); // [32..64] reserved
 
     // Schema placeholder offset — will seek back to write after type detection
     let schema_offset = file_offset; // = 64
@@ -4135,7 +5112,13 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
     let mut nchunks = 0usize;
     let mut types_detected = false;
 
-    struct ChkMeta { off: u64, clen: u32, codec: u8, stats: ColStats, bloom: Bloom }
+    struct ChkMeta {
+        off: u64,
+        clen: u32,
+        codec: u8,
+        stats: ColStats,
+        bloom: Bloom,
+    }
     let mut all_meta: Vec<Vec<ChkMeta>> = Vec::new();
 
     let mut chunk_cols: Vec<Vec<KVal>> = (0..ncols).map(|_| Vec::with_capacity(chunk_size)).collect();
@@ -4145,8 +5128,12 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
     // ── Helper: encode one column-chunk and emit to writer (reserved for alt emit path) ──
     #[allow(dead_code)]
     fn encode_emit_col<W: Write>(
-        col: &KColumn, vals: &[KVal], dict: &HashMap<String, u32>,
-        bw: &mut W, fo: &mut u64, fscale: f64,
+        col: &KColumn,
+        vals: &[KVal],
+        dict: &HashMap<String, u32>,
+        bw: &mut W,
+        fo: &mut u64,
+        fscale: f64,
     ) -> Result<ChkMeta, String> {
         let codec = match col.ktype {
             KType::Bool => Codec::Bitpack,
@@ -4167,7 +5154,9 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
         let stats = compute_stats(vals, col.ktype);
         let bloom = if col.ktype == KType::Str && matches!(codec, Codec::RLE | Codec::BDict | Codec::DictRLE) {
             let mut b = Bloom::new();
-            for v in vals { b.insert(v.as_str()); }
+            for v in vals {
+                b.insert(v.as_str());
+            }
             b
         } else {
             Bloom::new()
@@ -4176,17 +5165,30 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
         let compressed = compress_block(&codec_data);
         let checksum = crc32(&compressed);
         let col_offset = *fo;
-        bw.write_all(&checksum.to_le_bytes()).map_err(|e| format!("Write: {}", e))?;
-        bw.write_all(&(compressed.len() as u32).to_le_bytes()).map_err(|e| format!("Write: {}", e))?;
+        bw.write_all(&checksum.to_le_bytes())
+            .map_err(|e| format!("Write: {}", e))?;
+        bw.write_all(&(compressed.len() as u32).to_le_bytes())
+            .map_err(|e| format!("Write: {}", e))?;
         bw.write_all(&compressed).map_err(|e| format!("Write: {}", e))?;
         *fo += 8 + compressed.len() as u64;
-        Ok(ChkMeta { off: col_offset, clen: compressed.len() as u32, codec: codec as u8, stats, bloom })
+        Ok(ChkMeta {
+            off: col_offset,
+            clen: compressed.len() as u32,
+            codec: codec as u8,
+            stats,
+            bloom,
+        })
     }
 
     // ── Helper: flush one full chunk (parallel column encoding) ──────────
     fn flush_chunk<W: Write>(
-        schema: &[KColumn], chunk_cols: &mut [Vec<KVal>], dict: &HashMap<String, u32>,
-        bw: &mut W, fo: &mut u64, all_meta: &mut Vec<Vec<ChkMeta>>, nchunks: &mut usize,
+        schema: &[KColumn],
+        chunk_cols: &mut [Vec<KVal>],
+        dict: &HashMap<String, u32>,
+        bw: &mut W,
+        fo: &mut u64,
+        all_meta: &mut Vec<Vec<ChkMeta>>,
+        nchunks: &mut usize,
         fscales: &[f64],
     ) -> Result<(), String> {
         let ncols = schema.len();
@@ -4197,117 +5199,139 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
         let encoded: Vec<(u8, ColStats, Bloom, Vec<u8>)> = {
             let chunk_ref: &[Vec<KVal>] = chunk_cols;
             std::thread::scope(|s| {
-                let handles: Vec<_> = (0..ncols).map(|ci| {
-                    let col = &schema[ci];
-                    let vals: &[KVal] = &chunk_ref[ci];
-                    let file_fscale = fscales[ci];
-                    let d = dict;
-                    std::thread::Builder::new().spawn_scoped(s, move || {
-                        #[cfg(test)]
-                        if inject_panic && ci == 0 { panic!("injected kore encode worker panic"); }
-                        // Per-chunk adaptive float scale: detect from actual chunk values
-                        let fscale = if col.ktype == KType::Float {
-                            crate::kore_v2::detect_float_scale_vals(vals).min(file_fscale)
-                        } else {
-                            file_fscale
-                        };
+                let handles: Vec<_> = (0..ncols)
+                    .map(|ci| {
+                        let col = &schema[ci];
+                        let vals: &[KVal] = &chunk_ref[ci];
+                        let file_fscale = fscales[ci];
+                        let d = dict;
+                        std::thread::Builder::new().spawn_scoped(s, move || {
+                            #[cfg(test)]
+                            if inject_panic && ci == 0 {
+                                panic!("injected kore encode worker panic");
+                            }
+                            // Per-chunk adaptive float scale: detect from actual chunk values
+                            let fscale = if col.ktype == KType::Float {
+                                crate::kore_v2::detect_float_scale_vals(vals).min(file_fscale)
+                            } else {
+                                file_fscale
+                            };
 
-                        // Bool: use Bitpack (proven codec, 1 bit/val)
-                        if col.ktype == KType::Bool {
-                            let bools: Vec<bool> = vals.iter().map(|v| match v {
-                                KVal::Bool(b) => *b,
-                                KVal::Int(n) => *n != 0,
-                                _ => false,
-                            }).collect();
+                            // Bool: use Bitpack (proven codec, 1 bit/val)
+                            if col.ktype == KType::Bool {
+                                let bools: Vec<bool> = vals
+                                    .iter()
+                                    .map(|v| match v {
+                                        KVal::Bool(b) => *b,
+                                        KVal::Int(n) => *n != 0,
+                                        _ => false,
+                                    })
+                                    .collect();
+                                let stats = compute_stats(vals, col.ktype);
+                                let bp_data = encode_bitpack(&bools);
+                                let bp_comp = compress_block(&bp_data);
+                                return (Codec::Bitpack as u8, stats, Bloom::new(), bp_comp);
+                            }
+
+                            let codec = match col.ktype {
+                                KType::Int | KType::Float => {
+                                    let nums: Vec<i64> = if col.ktype == KType::Float {
+                                        vals.iter().map(|v| (v.as_f64() * fscale).round() as i64).collect()
+                                    } else {
+                                        vals.iter().map(|v| v.as_i64()).collect()
+                                    };
+                                    select_int_codec(&nums)
+                                }
+                                KType::Str => {
+                                    let strs: Vec<&str> = vals.iter().map(|v| v.as_str()).collect();
+                                    let mut freq: std::collections::HashMap<&str, usize> =
+                                        std::collections::HashMap::with_capacity(256);
+                                    let mut runs = 1usize;
+                                    for i in 0..strs.len() {
+                                        *freq.entry(strs[i]).or_insert(0) += 1;
+                                        if i > 0 && strs[i] != strs[i - 1] {
+                                            runs += 1;
+                                        }
+                                        if freq.len() > 65536 {
+                                            break;
+                                        }
+                                    }
+                                    let uniq = freq.len();
+                                    if uniq <= 1 {
+                                        Codec::RLE
+                                    } else if uniq <= 4096 {
+                                        let avg_str = freq.keys().map(|s| s.len()).sum::<usize>() / uniq.max(1);
+                                        let rle_est = runs * (avg_str + 5);
+                                        // BDict: uniform bits per index
+                                        let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
+                                        let dict_overhead: usize = freq.keys().map(|k| k.len() + 5).sum();
+                                        let bdict_est = dict_overhead + (bits_per as usize * strs.len() + 7) / 8;
+                                        // HuffDict: entropy-based bits per index
+                                        let total = strs.len() as f64;
+                                        let entropy_bits: f64 = freq
+                                            .values()
+                                            .map(|&count| {
+                                                let p = count as f64 / total;
+                                                -(p * p.log2()) * total
+                                            })
+                                            .sum();
+                                        let huffdict_est =
+                                            dict_overhead + ((entropy_bits as usize + 7) / 8) + 260 + uniq * 2;
+                                        let best_est = huffdict_est.min(bdict_est);
+                                        if rle_est <= best_est {
+                                            Codec::RLE
+                                        } else if huffdict_est < bdict_est {
+                                            Codec::HuffDict
+                                        } else {
+                                            Codec::BDict
+                                        }
+                                    } else if uniq <= 65536 {
+                                        // HuffDict for medium-cardinality with skewed distributions
+                                        let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
+                                        let dict_overhead: usize = freq.keys().map(|k| k.len() + 5).sum();
+                                        let bdict_est = dict_overhead + (bits_per as usize * strs.len() + 7) / 8;
+                                        let total_s = strs.len() as f64;
+                                        let entropy_bits: f64 = freq
+                                            .values()
+                                            .map(|&count| {
+                                                let p = count as f64 / total_s;
+                                                -(p * p.log2()) * total_s
+                                            })
+                                            .sum();
+                                        let huffdict_est =
+                                            dict_overhead + ((entropy_bits as usize + 7) / 8) + 260 + uniq * 2;
+                                        let avg_s = freq.keys().map(|s| s.len()).sum::<usize>() / uniq.max(1);
+                                        let rle_est_m = runs * (avg_s + 5);
+                                        let best_est = huffdict_est.min(bdict_est);
+                                        if rle_est_m <= best_est {
+                                            Codec::RLE
+                                        } else if huffdict_est < bdict_est {
+                                            Codec::HuffDict
+                                        } else {
+                                            Codec::BDict
+                                        }
+                                    } else {
+                                        Codec::Raw
+                                    }
+                                }
+                                _ => Codec::Raw,
+                            };
                             let stats = compute_stats(vals, col.ktype);
-                            let bp_data = encode_bitpack(&bools);
-                            let bp_comp = compress_block(&bp_data);
-                            return (Codec::Bitpack as u8, stats, Bloom::new(), bp_comp);
-                        }
-
-                        let codec = match col.ktype {
-                            KType::Int | KType::Float => {
-                                let nums: Vec<i64> = if col.ktype == KType::Float {
-                                    vals.iter().map(|v| (v.as_f64() * fscale).round() as i64).collect()
-                                } else {
-                                    vals.iter().map(|v| v.as_i64()).collect()
-                                };
-                                select_int_codec(&nums)
-                            }
-                            KType::Str => {
-                                let strs: Vec<&str> = vals.iter().map(|v| v.as_str()).collect();
-                                let mut freq: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(256);
-                                let mut runs = 1usize;
-                                for i in 0..strs.len() {
-                                    *freq.entry(strs[i]).or_insert(0) += 1;
-                                    if i > 0 && strs[i] != strs[i - 1] { runs += 1; }
-                                    if freq.len() > 65536 { break; }
+                            let bloom = if col.ktype == KType::Str {
+                                let mut b = Bloom::new();
+                                for v in vals {
+                                    b.insert(v.as_str());
                                 }
-                                let uniq = freq.len();
-                                if uniq <= 1 {
-                                    Codec::RLE
-                                } else if uniq <= 4096 {
-                                    let avg_str = freq.keys().map(|s| s.len()).sum::<usize>() / uniq.max(1);
-                                    let rle_est = runs * (avg_str + 5);
-                                    // BDict: uniform bits per index
-                                    let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
-                                    let dict_overhead: usize = freq.keys().map(|k| k.len() + 5).sum();
-                                    let bdict_est = dict_overhead + (bits_per as usize * strs.len() + 7) / 8;
-                                    // HuffDict: entropy-based bits per index
-                                    let total = strs.len() as f64;
-                                    let entropy_bits: f64 = freq.values().map(|&count| {
-                                        let p = count as f64 / total;
-                                        -(p * p.log2()) * total
-                                    }).sum();
-                                    let huffdict_est = dict_overhead + ((entropy_bits as usize + 7) / 8) + 260 + uniq * 2;
-                                    let best_est = huffdict_est.min(bdict_est);
-                                    if rle_est <= best_est {
-                                        Codec::RLE
-                                    } else if huffdict_est < bdict_est {
-                                        Codec::HuffDict
-                                    } else {
-                                        Codec::BDict
-                                    }
-                                } else if uniq <= 65536 {
-                                    // HuffDict for medium-cardinality with skewed distributions
-                                    let bits_per = 64 - (uniq as u64 - 1).leading_zeros();
-                                    let dict_overhead: usize = freq.keys().map(|k| k.len() + 5).sum();
-                                    let bdict_est = dict_overhead + (bits_per as usize * strs.len() + 7) / 8;
-                                    let total_s = strs.len() as f64;
-                                    let entropy_bits: f64 = freq.values().map(|&count| {
-                                        let p = count as f64 / total_s;
-                                        -(p * p.log2()) * total_s
-                                    }).sum();
-                                    let huffdict_est = dict_overhead + ((entropy_bits as usize + 7) / 8) + 260 + uniq * 2;
-                                    let avg_s = freq.keys().map(|s| s.len()).sum::<usize>() / uniq.max(1);
-                                    let rle_est_m = runs * (avg_s + 5);
-                                    let best_est = huffdict_est.min(bdict_est);
-                                    if rle_est_m <= best_est {
-                                        Codec::RLE
-                                    } else if huffdict_est < bdict_est {
-                                        Codec::HuffDict
-                                    } else {
-                                        Codec::BDict
-                                    }
-                                } else {
-                                    Codec::Raw
-                                }
-                            }
-                            _ => Codec::Raw,
-                        };
-                        let stats = compute_stats(vals, col.ktype);
-                        let bloom = if col.ktype == KType::Str {
-                            let mut b = Bloom::new();
-                            for v in vals { b.insert(v.as_str()); }
-                            b
-                        } else {
-                            Bloom::new()
-                        };
-                        let codec_data = encode_column_data_scaled(vals, col, codec, d, fscale);
-                        let compressed = compress_block(&codec_data);
-                        (codec as u8, stats, bloom, compressed)
+                                b
+                            } else {
+                                Bloom::new()
+                            };
+                            let codec_data = encode_column_data_scaled(vals, col, codec, d, fscale);
+                            let compressed = compress_block(&codec_data);
+                            (codec as u8, stats, bloom, compressed)
+                        })
                     })
-                }).collect();
+                    .collect();
                 join_workers(handles, "encode")
             })?
         };
@@ -4316,11 +5340,11 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
         let types: Vec<KType> = schema.iter().map(|c| c.ktype).collect();
         let mut encoded: Vec<(u8, ColStats, Bloom, Vec<u8>)> = encoded;
         for ci in 0..ncols {
-            if schema[ci].ktype != KType::Float { continue; }
+            if schema[ci].ktype != KType::Float {
+                continue;
+            }
             let fscale = fscales[ci];
-            if let Some((formula_type, src_indices, residuals)) =
-                try_derived_formula(ci, chunk_cols, &types, fscale)
-            {
+            if let Some((formula_type, src_indices, residuals)) = try_derived_formula(ci, chunk_cols, &types, fscale) {
                 let derived_data = encode_derived(formula_type, &src_indices, fscale, &residuals);
                 let derived_comp = compress_block(&derived_data);
                 if derived_comp.len() < encoded[ci].3.len() {
@@ -4335,34 +5359,55 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
         for (codec, stats, bloom, compressed) in encoded {
             let checksum = crc32(&compressed);
             let col_offset = *fo;
-            bw.write_all(&checksum.to_le_bytes()).map_err(|e| format!("Write: {}", e))?;
-            bw.write_all(&(compressed.len() as u32).to_le_bytes()).map_err(|e| format!("Write: {}", e))?;
+            bw.write_all(&checksum.to_le_bytes())
+                .map_err(|e| format!("Write: {}", e))?;
+            bw.write_all(&(compressed.len() as u32).to_le_bytes())
+                .map_err(|e| format!("Write: {}", e))?;
             bw.write_all(&compressed).map_err(|e| format!("Write: {}", e))?;
             *fo += 8 + compressed.len() as u64;
-            meta.push(ChkMeta { off: col_offset, clen: compressed.len() as u32, codec, stats, bloom });
+            meta.push(ChkMeta {
+                off: col_offset,
+                clen: compressed.len() as u32,
+                codec,
+                stats,
+                bloom,
+            });
         }
         all_meta.push(meta);
         *nchunks += 1;
-        for v in chunk_cols.iter_mut() { v.clear(); }
+        for v in chunk_cols.iter_mut() {
+            v.clear();
+        }
         Ok(())
     }
 
     // ── Main CSV scan (single pass) — reusable line buffer ─────────────
     loop {
         line_buf.clear();
-        let bytes_read = reader.read_line(&mut line_buf).map_err(|e| format!("Read error: {}", e))?;
-        if bytes_read == 0 { break; } // EOF
+        let bytes_read = reader
+            .read_line(&mut line_buf)
+            .map_err(|e| format!("Read error: {}", e))?;
+        if bytes_read == 0 {
+            break;
+        } // EOF
         let line = line_buf.trim_end_matches(&['\r', '\n'][..]);
-        if line.is_empty() { continue; }
+        if line.is_empty() {
+            continue;
+        }
 
         if !types_detected {
             // First chunk: store raw strings for type detection
             let mut ci = 0usize;
             for field in line.split(',') {
-                if ci < ncols { first_chunk_strs[ci].push(field.trim().to_string()); }
+                if ci < ncols {
+                    first_chunk_strs[ci].push(field.trim().to_string());
+                }
                 ci += 1;
             }
-            while ci < ncols { first_chunk_strs[ci].push(String::new()); ci += 1; }
+            while ci < ncols {
+                first_chunk_strs[ci].push(String::new());
+                ci += 1;
+            }
             rows_in_chunk += 1;
             nrows += 1;
 
@@ -4395,19 +5440,28 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                 let dict_comp = compress_block(&dict_raw_buf);
                 let needed = 4 + schema_comp.len() + 4 + dict_comp.len();
                 if needed > RESERVE_BLOCK {
-                    return Err(format!("Schema+dict ({} bytes) exceeds reserve ({})", needed, RESERVE_BLOCK));
+                    return Err(format!(
+                        "Schema+dict ({} bytes) exceeds reserve ({})",
+                        needed, RESERVE_BLOCK
+                    ));
                 }
                 // Seek back and write schema_len + schema + dict_len + dict + zero-pad rest
-                bw.seek(SeekFrom::Start(schema_offset)).map_err(|e| format!("Seek: {}", e))?;
-                bw.write_all(&(schema_comp.len() as u32).to_le_bytes()).map_err(|e| format!("W: {}", e))?;
+                bw.seek(SeekFrom::Start(schema_offset))
+                    .map_err(|e| format!("Seek: {}", e))?;
+                bw.write_all(&(schema_comp.len() as u32).to_le_bytes())
+                    .map_err(|e| format!("W: {}", e))?;
                 bw.write_all(&schema_comp).map_err(|e| format!("W: {}", e))?;
-                bw.write_all(&(dict_comp.len() as u32).to_le_bytes()).map_err(|e| format!("W: {}", e))?;
+                bw.write_all(&(dict_comp.len() as u32).to_le_bytes())
+                    .map_err(|e| format!("W: {}", e))?;
                 bw.write_all(&dict_comp).map_err(|e| format!("W: {}", e))?;
                 let pad = RESERVE_BLOCK - needed;
-                if pad > 0 { bw.write_all(&vec![0u8; pad]).map_err(|e| format!("W: {}", e))?; }
+                if pad > 0 {
+                    bw.write_all(&vec![0u8; pad]).map_err(|e| format!("W: {}", e))?;
+                }
                 // Seek to end of reserve block for chunk data
                 file_offset = schema_offset + RESERVE_BLOCK as u64;
-                bw.seek(SeekFrom::Start(file_offset)).map_err(|e| format!("Seek: {}", e))?;
+                bw.seek(SeekFrom::Start(file_offset))
+                    .map_err(|e| format!("Seek: {}", e))?;
 
                 // Convert first chunk strings → KVal
                 for ci in 0..ncols {
@@ -4419,7 +5473,16 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
                 first_chunk_strs = Vec::new();
 
                 // Encode + write first chunk
-                flush_chunk(&schema, &mut chunk_cols, &empty_dict, &mut bw, &mut file_offset, &mut all_meta, &mut nchunks, &float_scales)?;
+                flush_chunk(
+                    &schema,
+                    &mut chunk_cols,
+                    &empty_dict,
+                    &mut bw,
+                    &mut file_offset,
+                    &mut all_meta,
+                    &mut nchunks,
+                    &float_scales,
+                )?;
                 rows_in_chunk = 0;
                 types_detected = true;
             }
@@ -4437,23 +5500,41 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
             // Trim leading/trailing whitespace inline
             let mut s = fstart;
             let mut e = fend;
-            while s < e && bytes[s] == b' ' { s += 1; }
-            while e > s && bytes[e - 1] == b' ' { e -= 1; }
+            while s < e && bytes[s] == b' ' {
+                s += 1;
+            }
+            while e > s && bytes[e - 1] == b' ' {
+                e -= 1;
+            }
             let field = std::str::from_utf8(&bytes[s..e]).unwrap_or("");
             chunk_cols[ci].push(parse_field_fast(ktypes[ci], field));
             ci += 1;
             fstart = fend + 1;
         }
-        while ci < ncols { chunk_cols[ci].push(KVal::Null); ci += 1; }
+        while ci < ncols {
+            chunk_cols[ci].push(KVal::Null);
+            ci += 1;
+        }
         rows_in_chunk += 1;
         nrows += 1;
 
         if rows_in_chunk == chunk_size {
-            flush_chunk(&schema, &mut chunk_cols, &empty_dict, &mut bw, &mut file_offset, &mut all_meta, &mut nchunks, &float_scales)?;
+            flush_chunk(
+                &schema,
+                &mut chunk_cols,
+                &empty_dict,
+                &mut bw,
+                &mut file_offset,
+                &mut all_meta,
+                &mut nchunks,
+                &float_scales,
+            )?;
             rows_in_chunk = 0;
         }
     }
-    if nrows == 0 { return Err("CSV must have header + >=1 data row".to_string()); }
+    if nrows == 0 {
+        return Err("CSV must have header + >=1 data row".to_string());
+    }
 
     // Handle small files (total rows < chunk_size)
     if !types_detected {
@@ -4480,15 +5561,21 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
         write_varint(&mut dict_raw_buf, 0u64);
         let dict_comp = compress_block(&dict_raw_buf);
         let needed = 4 + schema_comp.len() + 4 + dict_comp.len();
-        bw.seek(SeekFrom::Start(schema_offset)).map_err(|e| format!("Seek: {}", e))?;
-        bw.write_all(&(schema_comp.len() as u32).to_le_bytes()).map_err(|e| format!("W: {}", e))?;
+        bw.seek(SeekFrom::Start(schema_offset))
+            .map_err(|e| format!("Seek: {}", e))?;
+        bw.write_all(&(schema_comp.len() as u32).to_le_bytes())
+            .map_err(|e| format!("W: {}", e))?;
         bw.write_all(&schema_comp).map_err(|e| format!("W: {}", e))?;
-        bw.write_all(&(dict_comp.len() as u32).to_le_bytes()).map_err(|e| format!("W: {}", e))?;
+        bw.write_all(&(dict_comp.len() as u32).to_le_bytes())
+            .map_err(|e| format!("W: {}", e))?;
         bw.write_all(&dict_comp).map_err(|e| format!("W: {}", e))?;
         let pad = RESERVE_BLOCK.saturating_sub(needed);
-        if pad > 0 { bw.write_all(&vec![0u8; pad]).map_err(|e| format!("W: {}", e))?; }
+        if pad > 0 {
+            bw.write_all(&vec![0u8; pad]).map_err(|e| format!("W: {}", e))?;
+        }
         file_offset = schema_offset + RESERVE_BLOCK.max(needed) as u64;
-        bw.seek(SeekFrom::Start(file_offset)).map_err(|e| format!("Seek: {}", e))?;
+        bw.seek(SeekFrom::Start(file_offset))
+            .map_err(|e| format!("Seek: {}", e))?;
 
         for ci in 0..ncols {
             let ktype = ktypes[ci];
@@ -4500,7 +5587,16 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
 
     // Flush remaining partial chunk
     if rows_in_chunk > 0 {
-        flush_chunk(&schema, &mut chunk_cols, &empty_dict, &mut bw, &mut file_offset, &mut all_meta, &mut nchunks, &float_scales)?;
+        flush_chunk(
+            &schema,
+            &mut chunk_cols,
+            &empty_dict,
+            &mut bw,
+            &mut file_offset,
+            &mut all_meta,
+            &mut nchunks,
+            &float_scales,
+        )?;
     }
 
     // FOOTER
@@ -4538,15 +5634,20 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
 
     // Patch header: nrows + nchunks
     bw.seek(SeekFrom::Start(8)).map_err(|e| format!("Seek: {}", e))?;
-    bw.write_all(&(nrows as u64).to_le_bytes()).map_err(|e| format!("W: {}", e))?;
-    bw.write_all(&(nchunks as u32).to_le_bytes()).map_err(|e| format!("W: {}", e))?;
+    bw.write_all(&(nrows as u64).to_le_bytes())
+        .map_err(|e| format!("W: {}", e))?;
+    bw.write_all(&(nchunks as u32).to_le_bytes())
+        .map_err(|e| format!("W: {}", e))?;
 
     bw.flush().map_err(|e| format!("Flush error: {}", e))?;
 
     let total_bytes = file_offset;
     Ok(format!(
         "KORE v2: {} rows × {} cols | {} chunks | {} bytes ({:.1}% of raw) | dict: 0 (per-chunk)",
-        nrows, ncols, nchunks, total_bytes,
+        nrows,
+        ncols,
+        nchunks,
+        total_bytes,
         total_bytes as f64 / (nrows * ncols * 8).max(1) as f64 * 100.0,
     ))
 }
@@ -4556,7 +5657,9 @@ pub fn csv_to_kore(csv_path: &str, kore_path: &str) -> Result<String, String> {
 fn memchr_comma(bytes: &[u8], start: usize) -> usize {
     let mut i = start;
     while i < bytes.len() {
-        if bytes[i] == b',' { return i; }
+        if bytes[i] == b',' {
+            return i;
+        }
         i += 1;
     }
     bytes.len()
@@ -4565,15 +5668,23 @@ fn memchr_comma(bytes: &[u8], start: usize) -> usize {
 // ── Fast number parsers — bypass Rust's generic str::parse overhead ───────
 #[inline(always)]
 fn fast_parse_i64(b: &[u8]) -> Option<i64> {
-    if b.is_empty() { return None; }
+    if b.is_empty() {
+        return None;
+    }
     let mut i = 0;
     let neg = b[0] == b'-';
-    if neg { i = 1; }
-    if i >= b.len() || b[i] < b'0' || b[i] > b'9' { return None; }
+    if neg {
+        i = 1;
+    }
+    if i >= b.len() || b[i] < b'0' || b[i] > b'9' {
+        return None;
+    }
     let mut n: i64 = 0;
     while i < b.len() {
         let d = b[i];
-        if d < b'0' || d > b'9' { return None; }
+        if d < b'0' || d > b'9' {
+            return None;
+        }
         n = n.wrapping_mul(10).wrapping_add((d - b'0') as i64);
         i += 1;
     }
@@ -4582,10 +5693,14 @@ fn fast_parse_i64(b: &[u8]) -> Option<i64> {
 
 #[inline(always)]
 fn fast_parse_f64(b: &[u8]) -> f64 {
-    if b.is_empty() { return 0.0; }
+    if b.is_empty() {
+        return 0.0;
+    }
     let mut i = 0;
     let neg = b[0] == b'-';
-    if neg { i = 1; }
+    if neg {
+        i = 1;
+    }
     let mut int_part: u64 = 0;
     while i < b.len() && b[i] >= b'0' && b[i] <= b'9' {
         int_part = int_part.wrapping_mul(10).wrapping_add((b[i] - b'0') as u64);
@@ -4602,10 +5717,28 @@ fn fast_parse_f64(b: &[u8]) -> f64 {
         frac_digits += 1;
         i += 1;
     }
-    static POWERS: [f64; 9] = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0];
-    let divisor = if (frac_digits as usize) < POWERS.len() { POWERS[frac_digits as usize] } else { 10f64.powi(frac_digits as i32) };
+    static POWERS: [f64; 9] = [
+        1.0,
+        10.0,
+        100.0,
+        1000.0,
+        10000.0,
+        100000.0,
+        1000000.0,
+        10000000.0,
+        100000000.0,
+    ];
+    let divisor = if (frac_digits as usize) < POWERS.len() {
+        POWERS[frac_digits as usize]
+    } else {
+        10f64.powi(frac_digits as i32)
+    };
     let val = int_part as f64 + frac as f64 / divisor;
-    if neg { -val } else { val }
+    if neg {
+        -val
+    } else {
+        val
+    }
 }
 
 /// Fast field parser — avoids norm_val overhead for non-string types.
@@ -4613,12 +5746,18 @@ fn fast_parse_f64(b: &[u8]) -> f64 {
 /// For Str: apply norm_val for consistent normalization.
 #[inline]
 fn parse_field_fast(ktype: KType, raw: &str) -> KVal {
-    if raw.is_empty() || raw.eq_ignore_ascii_case("null") { return KVal::Null; }
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return KVal::Null;
+    }
     match ktype {
         KType::Int => {
-            if let Some(n) = fast_parse_i64(raw.as_bytes()) { return KVal::Int(n); }
+            if let Some(n) = fast_parse_i64(raw.as_bytes()) {
+                return KVal::Int(n);
+            }
             // Timestamp string → epoch seconds
-            if is_timestamp_str(raw) { return KVal::Int(parse_timestamp_epoch(raw)); }
+            if is_timestamp_str(raw) {
+                return KVal::Int(parse_timestamp_epoch(raw));
+            }
             // Fallback for float-like values
             KVal::Int(fast_parse_f64(raw.as_bytes()) as i64)
         }
@@ -4643,7 +5782,9 @@ pub fn kore_to_csv(kore_path: &str, csv_path: &str) -> Result<String, String> {
     // Rows
     for row in &rows {
         for (ci, val) in row.iter().enumerate() {
-            if ci > 0 { out.push(','); }
+            if ci > 0 {
+                out.push(',');
+            }
             let s = val.display();
             if s.contains(',') || s.contains('"') {
                 out.push('"');
@@ -4656,9 +5797,11 @@ pub fn kore_to_csv(kore_path: &str, csv_path: &str) -> Result<String, String> {
         out.push('\n');
     }
 
-    std::fs::write(csv_path, out.as_bytes())
-        .map_err(|e| format!("Cannot write {}: {}", csv_path, e))?;
-    Ok(format!("Exported {} rows × {} cols to {}", reader.nrows, reader.ncols, csv_path))
+    std::fs::write(csv_path, out.as_bytes()).map_err(|e| format!("Cannot write {}: {}", csv_path, e))?;
+    Ok(format!(
+        "Exported {} rows × {} cols to {}",
+        reader.nrows, reader.ncols, csv_path
+    ))
 }
 
 // ============================================================================
@@ -4679,7 +5822,11 @@ mod tests {
         let csv = dir.join("t.csv");
         std::fs::write(&csv, "id,name,score\n1,a,1.5\n2,b,2.5\n3,c,3.5\n").unwrap();
         let kore = dir.join("t.kore");
-        (dir, csv.to_string_lossy().to_string(), kore.to_string_lossy().to_string())
+        (
+            dir,
+            csv.to_string_lossy().to_string(),
+            kore.to_string_lossy().to_string(),
+        )
     }
 
     #[test]
@@ -4758,7 +5905,9 @@ mod tests {
     fn test_range_coder_roundtrip() {
         // Skewed data — range coder should beat Huffman on this
         let mut data = vec![0u8; 10000];
-        for i in 0..500 { data[i * 20] = 1; }
+        for i in 0..500 {
+            data[i * 20] = 1;
+        }
         let compressed = range_compress(&data);
         let decompressed = range_decompress(&compressed);
         assert_eq!(decompressed.len(), data.len());
@@ -4808,7 +5957,11 @@ mod tests {
         let data: Vec<i64> = (0..100).collect();
         assert!(is_cdelta(&data));
         let encoded = encode_cdelta(&data);
-        assert!(encoded.len() <= 4, "CDELTA for 0..100 should be tiny: {} bytes", encoded.len());
+        assert!(
+            encoded.len() <= 4,
+            "CDELTA for 0..100 should be tiny: {} bytes",
+            encoded.len()
+        );
         let (decoded, _) = decode_cdelta(&encoded, 0, data.len());
         assert_eq!(decoded, data);
     }
@@ -4848,11 +6001,36 @@ mod tests {
         ];
 
         let rows = vec![
-            vec![KVal::Int(1), KVal::Str("Alice".into()), KVal::Float(95.5), KVal::Bool(true)],
-            vec![KVal::Int(2), KVal::Str("Bob".into()),   KVal::Float(87.3), KVal::Bool(false)],
-            vec![KVal::Int(3), KVal::Str("Alice".into()), KVal::Float(92.1), KVal::Bool(true)],
-            vec![KVal::Int(4), KVal::Str("Carol".into()), KVal::Float(78.9), KVal::Bool(true)],
-            vec![KVal::Int(5), KVal::Str("Bob".into()),   KVal::Float(91.0), KVal::Bool(false)],
+            vec![
+                KVal::Int(1),
+                KVal::Str("Alice".into()),
+                KVal::Float(95.5),
+                KVal::Bool(true),
+            ],
+            vec![
+                KVal::Int(2),
+                KVal::Str("Bob".into()),
+                KVal::Float(87.3),
+                KVal::Bool(false),
+            ],
+            vec![
+                KVal::Int(3),
+                KVal::Str("Alice".into()),
+                KVal::Float(92.1),
+                KVal::Bool(true),
+            ],
+            vec![
+                KVal::Int(4),
+                KVal::Str("Carol".into()),
+                KVal::Float(78.9),
+                KVal::Bool(true),
+            ],
+            vec![
+                KVal::Int(5),
+                KVal::Str("Bob".into()),
+                KVal::Float(91.0),
+                KVal::Bool(false),
+            ],
         ];
 
         let path = std::env::temp_dir().join("kore_v2_test.kore");
@@ -4887,9 +6065,7 @@ mod tests {
 
     #[test]
     fn test_predicate_pushdown() {
-        let columns = vec![
-            KColumn::new("val", KType::Int),
-        ];
+        let columns = vec![KColumn::new("val", KType::Int)];
 
         // Create data with 2 chunks: chunk 0 has vals 1-10, chunk 1 has vals 11-20
         let mut rows = Vec::new();
@@ -4916,10 +6092,8 @@ mod tests {
     #[test]
     fn test_encryption() {
         let key: [u8; 32] = [
-            0x01,0x23,0x45,0x67,0x89,0xAB,0xCD,0xEF,
-            0xFE,0xDC,0xBA,0x98,0x76,0x54,0x32,0x10,
-            0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,
-            0x99,0xAA,0xBB,0xCC,0xDD,0xEE,0xFF,0x00,
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10, 0x11, 0x22,
+            0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00,
         ];
         let data = b"secret salary data 12345";
         let encrypted = xor_crypt(data, &key);
@@ -4957,7 +6131,14 @@ mod tests {
     /// Hand-built KORE v2 file: `ncols` columns of `ktype`, raw (tag 0x02) schema and footer,
     /// `dict_block` as the dictionary block, and one shared column block for every
     /// (chunk, column) entry.
-    fn craft_kore(ktype: KType, ncols: usize, chunk_rows: &[u32], codec: Codec, col_block: &[u8], dict_block: &[u8]) -> Vec<u8> {
+    fn craft_kore(
+        ktype: KType,
+        ncols: usize,
+        chunk_rows: &[u32],
+        codec: Codec,
+        col_block: &[u8],
+        dict_block: &[u8],
+    ) -> Vec<u8> {
         let mut f = vec![0u8; HEADER_SIZE];
         f[0..4].copy_from_slice(KORE_MAGIC);
         f[4] = KORE_V2;
@@ -4984,7 +6165,9 @@ mod tests {
         let mut footer = vec![0x02u8];
         footer.extend((chunk_rows.len() as u32).to_le_bytes());
         footer.extend((ncols as u16).to_le_bytes());
-        for &n in chunk_rows { footer.extend(n.to_le_bytes()); }
+        for &n in chunk_rows {
+            footer.extend(n.to_le_bytes());
+        }
         for _ in chunk_rows {
             for _ in 0..ncols {
                 footer.extend(block_off.to_le_bytes());
@@ -5017,7 +6200,9 @@ mod tests {
         b
     }
 
-    fn empty_dict() -> Vec<u8> { vec![0x02u8, 0] }
+    fn empty_dict() -> Vec<u8> {
+        vec![0x02u8, 0]
+    }
 
     fn cdelta_block() -> Vec<u8> {
         let mut raw = vec![0x02u8];
@@ -5046,8 +6231,17 @@ mod tests {
     #[test]
     fn kore_budget_rejects_range_coded_dictionary_bomb() {
         // A 14-byte dictionary block declaring 200 MB.
-        let f = craft_kore(KType::Int, 1, &[5], Codec::CDelta, &cdelta_block(), &range_bomb(200_000_000));
-        let err = KoreReader::from_bytes(f).err().expect("must be rejected before decompressing");
+        let f = craft_kore(
+            KType::Int,
+            1,
+            &[5],
+            Codec::CDelta,
+            &cdelta_block(),
+            &range_bomb(200_000_000),
+        );
+        let err = KoreReader::from_bytes(f)
+            .err()
+            .expect("must be rejected before decompressing");
         assert!(err.contains("allocation budget"), "{}", err);
     }
 
@@ -5072,7 +6266,10 @@ mod tests {
         let r = KoreReader::from_bytes(f).unwrap();
         let col = r.read_column("c0").unwrap();
         assert_eq!(col.len(), 1_000_000);
-        assert!(col.iter().all(|v| v.is_null()), "an over-budget block must decode to nulls, not 40 GB of strings");
+        assert!(
+            col.iter().all(|v| v.is_null()),
+            "an over-budget block must decode to nulls, not 40 GB of strings"
+        );
         let err = r.read_all().err().expect("read_all reports the over-budget block");
         assert!(err.contains("more string text than"), "{}", err);
         // A small run still decodes.
@@ -5083,23 +6280,39 @@ mod tests {
         small.extend(b"ab");
         let f = craft_kore(KType::Str, 1, &[3], Codec::RLE, &small, &empty_dict());
         let col = KoreReader::from_bytes(f).unwrap().read_column("c0").unwrap();
-        assert_eq!(col.iter().map(|v| v.as_str().to_string()).collect::<Vec<_>>(), ["ab", "ab", "ab"]);
+        assert_eq!(
+            col.iter().map(|v| v.as_str().to_string()).collect::<Vec<_>>(),
+            ["ab", "ab", "ab"]
+        );
     }
 
     #[test]
     fn kore_budget_explicit_max_bytes() {
         let f = craft_kore(KType::Int, 1, &[1000], Codec::CDelta, &cdelta_block(), &empty_dict());
-        let err = KoreReader::from_bytes_with(f.clone(), &KoreReadOptions { max_bytes: Some(1000) }).err()
+        let err = KoreReader::from_bytes_with(f.clone(), &KoreReadOptions { max_bytes: Some(1000) })
+            .err()
             .expect("1000 rows do not fit in 1000 bytes");
         assert!(err.contains("allocation budget of 1000 bytes"), "{}", err);
-        let r = KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(1 << 20) }).unwrap();
+        let r = KoreReader::from_bytes_with(
+            f,
+            &KoreReadOptions {
+                max_bytes: Some(1 << 20),
+            },
+        )
+        .unwrap();
         assert_eq!(r.read_column("c0").unwrap().len(), 1000);
         // An explicit large budget admits row counts the default rejects (2^30 rows, 60 GB
         // decoded, over the 16 GiB maximum default).
         let rows = vec![MAX_CHUNK_ROWS as u32; 64];
         let big = craft_kore(KType::Int, 1, &rows, Codec::CDelta, &cdelta_block(), &empty_dict());
         assert!(KoreReader::from_bytes(big.clone()).is_err());
-        assert!(KoreReader::from_bytes_with(big, &KoreReadOptions { max_bytes: Some(usize::MAX) }).is_ok());
+        assert!(KoreReader::from_bytes_with(
+            big,
+            &KoreReadOptions {
+                max_bytes: Some(usize::MAX)
+            }
+        )
+        .is_ok());
     }
 
     #[test]
@@ -5113,7 +6326,10 @@ mod tests {
             lz.extend(65535u16.to_le_bytes());
         }
         assert_eq!(decompress_block_capped(&lz, usize::MAX).len(), 16 + 100 * 65535);
-        assert!(decompress_block_capped(&lz, 1 << 20).is_empty(), "LZ77 output over the cap is corrupt");
+        assert!(
+            decompress_block_capped(&lz, 1 << 20).is_empty(),
+            "LZ77 output over the cap is corrupt"
+        );
         assert_eq!(decompress_block_capped(&range_bomb(5000), 5000).len(), 5000);
         assert!(decompress_block_capped(&range_bomb(5001), 5000).is_empty());
         assert_eq!(block_declared_len(&range_bomb(123_456)), 123_456);
@@ -5124,7 +6340,8 @@ mod tests {
     fn temp_kore_path(tag: &str) -> String {
         std::env::temp_dir()
             .join(format!("killer_kore_budget_{}_{}.kore", tag, std::process::id()))
-            .to_string_lossy().into_owned()
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
@@ -5145,7 +6362,11 @@ mod tests {
         // 1M rows x 3 constant columns: a file of a few KB that decodes to about 120 MB.
         // The former file-size heuristic (file x 4096, at least 64 MiB) refused it.
         const N: usize = 1_000_000;
-        let cols = vec![KColumn::new("id", KType::Int), KColumn::new("name", KType::Str), KColumn::new("x", KType::Float)];
+        let cols = vec![
+            KColumn::new("id", KType::Int),
+            KColumn::new("name", KType::Str),
+            KColumn::new("x", KType::Float),
+        ];
         let col_vals = vec![
             vec![KVal::Int(7); N],
             vec![KVal::Str("constant".to_string()); N],
@@ -5160,12 +6381,19 @@ mod tests {
         let old_budget = bytes.len().saturating_mul(4096).clamp(64 << 20, 1 << 30);
         let decoded = N * (std::mem::size_of::<Vec<KVal>>() + 3 * std::mem::size_of::<KVal>());
         assert!(decoded > old_budget, "the case must be one the old heuristic refused");
-        let r = KoreReader::from_bytes_with(bytes, &KoreReadOptions { max_bytes: Some(default_kore_budget()) })
-            .expect("loads with the default budget");
+        let r = KoreReader::from_bytes_with(
+            bytes,
+            &KoreReadOptions {
+                max_bytes: Some(default_kore_budget()),
+            },
+        )
+        .expect("loads with the default budget");
         let rows = r.read_all().expect("read_all");
         assert_eq!(rows.len(), N);
         assert!(rows.iter().all(|row| row.len() == 3
-            && row[0].as_i64() == 7 && row[1].as_str() == "constant" && row[2].as_f64() == 1.5));
+            && row[0].as_i64() == 7
+            && row[1].as_str() == "constant"
+            && row[2].as_f64() == 1.5));
     }
 
     #[test]
@@ -5174,11 +6402,17 @@ mod tests {
         // schema, dictionary or footer is looked at (they are garbage here).
         let mut f = craft_kore(KType::Int, 3, &[5], Codec::CDelta, &cdelta_block(), &empty_dict());
         f[8..16].copy_from_slice(&(1u64 << 40).to_le_bytes());
-        for b in &mut f[HEADER_SIZE..] { *b = 0xFF; }
+        for b in &mut f[HEADER_SIZE..] {
+            *b = 0xFF;
+        }
         let t = std::time::Instant::now();
         let err = KoreReader::from_bytes(f).err().expect("rejected");
         assert!(t.elapsed() < std::time::Duration::from_secs(1));
-        assert!(err.contains("allocation budget") && err.contains("1099511627776 rows x 3 columns in the header"), "{}", err);
+        assert!(
+            err.contains("allocation budget") && err.contains("1099511627776 rows x 3 columns in the header"),
+            "{}",
+            err
+        );
 
         // A header row count within the budget must still agree with the footer's chunks.
         let mut f = craft_kore(KType::Int, 1, &[5], Codec::CDelta, &cdelta_block(), &empty_dict());
@@ -5197,7 +6431,11 @@ mod tests {
         let f = craft_kore(KType::Int, 1, &[1000], Codec::RLE, &raw, &empty_dict());
         let r = KoreReader::from_bytes(f).unwrap();
         let err = r.read_all().err().expect("read_all must fail");
-        assert!(err.contains("block holds 5 values, the footer declares 1000"), "{}", err);
+        assert!(
+            err.contains("block holds 5 values, the footer declares 1000"),
+            "{}",
+            err
+        );
         assert!(r.for_each_row(|_| {}).is_err());
         // the lenient readers return the declared number of nulls (no short column, no panic)
         let col = r.read_column("c0").unwrap();
@@ -5208,23 +6446,50 @@ mod tests {
 
     #[test]
     fn kore_truncated_files_error_cleanly() {
-        let cols = vec![KColumn::new("id", KType::Int), KColumn::new("s", KType::Str), KColumn::new("f", KType::Float)];
-        let rows: Vec<Vec<KVal>> = (0..300).map(|i| vec![
-            KVal::Int(i * 7 % 13), KVal::Str(format!("v{}", i % 11)), KVal::Float(i as f64 / 4.0),
-        ]).collect();
+        let cols = vec![
+            KColumn::new("id", KType::Int),
+            KColumn::new("s", KType::Str),
+            KColumn::new("f", KType::Float),
+        ];
+        let rows: Vec<Vec<KVal>> = (0..300)
+            .map(|i| {
+                vec![
+                    KVal::Int(i * 7 % 13),
+                    KVal::Str(format!("v{}", i % 11)),
+                    KVal::Float(i as f64 / 4.0),
+                ]
+            })
+            .collect();
         let path = temp_kore_path("trunc");
-        KoreWriter::with_chunk_size(cols, 100).write(&path, &rows).expect("write");
+        KoreWriter::with_chunk_size(cols, 100)
+            .write(&path, &rows)
+            .expect("write");
         let full = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
-        let show = |rs: &[Vec<KVal>]| rs.iter().map(|r| r.iter().map(|v| v.display()).collect::<Vec<_>>()).collect::<Vec<_>>();
-        assert_eq!(show(&KoreReader::from_bytes(full.clone()).unwrap().read_all().unwrap()), show(&rows));
+        let show = |rs: &[Vec<KVal>]| {
+            rs.iter()
+                .map(|r| r.iter().map(|v| v.display()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            show(&KoreReader::from_bytes(full.clone()).unwrap().read_all().unwrap()),
+            show(&rows)
+        );
         for len in 0..full.len() {
             let res = KoreReader::from_bytes(full[..len].to_vec()).and_then(|r| r.read_all());
-            assert!(res.is_err(), "a file truncated to {} of {} bytes must not read", len, full.len());
+            assert!(
+                res.is_err(),
+                "a file truncated to {} of {} bytes must not read",
+                len,
+                full.len()
+            );
         }
         // a column block whose stored length runs past the end of the file
         let mut f = craft_kore(KType::Int, 1, &[5], Codec::CDelta, &cdelta_block(), &empty_dict());
-        let block_off = f.windows(4).position(|w| w == crc32(&cdelta_block()).to_le_bytes()).unwrap();
+        let block_off = f
+            .windows(4)
+            .position(|w| w == crc32(&cdelta_block()).to_le_bytes())
+            .unwrap();
         f[block_off + 4..block_off + 8].copy_from_slice(&1_000_000u32.to_le_bytes());
         f[block_off..block_off + 4].copy_from_slice(&0u32.to_le_bytes());
         let r = KoreReader::from_bytes(f).unwrap();
@@ -5242,27 +6507,62 @@ mod tests {
         write_varint(&mut raw, 1000);
         raw.extend(std::iter::repeat(b'y').take(1000));
         let f = craft_kore(KType::Str, 1, &[1000; 4], Codec::RLE, &raw, &empty_dict());
-        let r = KoreReader::from_bytes_with(f.clone(), &KoreReadOptions { max_bytes: Some(3 << 20) }).unwrap();
+        let r = KoreReader::from_bytes_with(
+            f.clone(),
+            &KoreReadOptions {
+                max_bytes: Some(3 << 20),
+            },
+        )
+        .unwrap();
         let err = r.read_all().err().expect("4 MB of text in a 3 MB budget");
         assert!(err.contains("more string text than"), "{}", err);
         // streaming holds one chunk at a time, so it fits
         let mut n = 0;
-        r.for_each_row(|row| { assert_eq!(row[0].as_str().len(), 1000); n += 1; }).unwrap();
+        r.for_each_row(|row| {
+            assert_eq!(row[0].as_str().len(), 1000);
+            n += 1;
+        })
+        .unwrap();
         assert_eq!(n, 4000);
-        let r = KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(8 << 20) }).unwrap();
+        let r = KoreReader::from_bytes_with(
+            f,
+            &KoreReadOptions {
+                max_bytes: Some(8 << 20),
+            },
+        )
+        .unwrap();
         assert_eq!(r.read_all().unwrap().len(), 4000);
     }
 
     #[test]
     fn kore_block_sizes_are_checked_against_declared_counts() {
         // An Int block can hold at most 21 bytes per declared value: 5 rows cannot need 200 MB.
-        let f = craft_kore(KType::Int, 1, &[5], Codec::Delta, &range_bomb(200_000_000), &empty_dict());
+        let f = craft_kore(
+            KType::Int,
+            1,
+            &[5],
+            Codec::Delta,
+            &range_bomb(200_000_000),
+            &empty_dict(),
+        );
         let err = KoreReader::from_bytes(f.clone()).err().expect("rejected at open");
         assert!(err.contains("at most 1129 possible"), "{}", err);
         // ... even with an explicit budget: it is corrupt, not merely large.
-        assert!(KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(usize::MAX) }).is_err());
+        assert!(KoreReader::from_bytes_with(
+            f,
+            &KoreReadOptions {
+                max_bytes: Some(usize::MAX)
+            }
+        )
+        .is_err());
         // A variable-width block over the default expansion opens with an explicit budget.
         let f = craft_kore(KType::Str, 1, &[5], Codec::Raw, &range_bomb(200_000_000), &empty_dict());
-        assert!(KoreReader::from_bytes_with(f, &KoreReadOptions { max_bytes: Some(1 << 30) }).is_ok());
+        assert!(KoreReader::from_bytes_with(
+            f,
+            &KoreReadOptions {
+                max_bytes: Some(1 << 30)
+            }
+        )
+        .is_ok());
     }
 }

@@ -110,10 +110,7 @@ impl CompilationPipeline {
         desc.push_str("Stages:\n");
 
         for stage in self.enabled_stages() {
-            desc.push_str(&format!(
-                "  ✓ {} ({:.1}x)\n",
-                stage.name, stage.speedup_factor
-            ));
+            desc.push_str(&format!("  ✓ {} ({:.1}x)\n", stage.name, stage.speedup_factor));
         }
 
         desc.push_str(&format!("\nTotal Estimated Speedup: {:.1}x\n", self.total_speedup()));
@@ -181,10 +178,7 @@ impl PipelineExecutionResult {
             ));
         }
 
-        report.push_str(&format!(
-            "Total Duration: {}ms\n",
-            self.total_time_ms
-        ));
+        report.push_str(&format!("Total Duration: {}ms\n", self.total_time_ms));
         report.push_str(&format!("Final Speedup: {:.1}x\n", self.final_speedup));
         report.push_str(if self.success {
             "Status: ✓ Success\n"

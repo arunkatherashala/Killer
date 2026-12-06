@@ -2,7 +2,7 @@
 // DateTime module for Killer language
 // Provides system time, parsing, formatting, and date operations
 
-use std::time::{SystemTime, UNIX_EPOCH, Duration};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Killer DateTime wrapper - encapsulates system time with formatting support
 #[derive(Clone, Debug)]
@@ -170,7 +170,7 @@ impl KillerDateTime {
                     'S' => result.push_str(&format!("{:02}", self.second())),
                     'A' => result.push_str(self.day_name()),
                     'B' => result.push_str(self.month_name()),
-                    _   => {
+                    _ => {
                         result.push('%');
                         result.push(chars[i]);
                     }
@@ -194,7 +194,7 @@ impl KillerDateTime {
 /// Supports "YYYY-MM-DD", "YYYY-MM-DD HH:MM:SS", ISO 8601 formats
 pub fn parse_datetime(input: &str) -> Result<KillerDateTime, String> {
     let input = input.trim();
-    
+
     // Simple parser for YYYY-MM-DD HH:MM:SS format
     let parts: Vec<&str> = if input.contains(' ') {
         input.split(' ').collect()
@@ -234,7 +234,20 @@ pub fn parse_datetime(input: &str) -> Result<KillerDateTime, String> {
     if !(1..=12).contains(&month) {
         return Err("Month out of range (1-12)".to_string());
     }
-    let max_day = [31, if KillerDateTime::is_leap_year(year) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][(month - 1) as usize];
+    let max_day = [
+        31,
+        if KillerDateTime::is_leap_year(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(month - 1) as usize];
     if day < 1 || day > max_day {
         return Err("Day out of range for month".to_string());
     }
@@ -244,7 +257,7 @@ pub fn parse_datetime(input: &str) -> Result<KillerDateTime, String> {
 
     // Simple calculation: days from 1970-01-01 to given date
     let mut total_days = 0i64;
-    
+
     // Add days for complete years
     for y in 1970..year as i64 {
         if KillerDateTime::is_leap_year(y as i32) {
@@ -253,18 +266,18 @@ pub fn parse_datetime(input: &str) -> Result<KillerDateTime, String> {
             total_days += 365;
         }
     }
-    
+
     // Add days for months in current year
     let days_in_month = if KillerDateTime::is_leap_year(year) {
         [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
     } else {
         [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
     };
-    
+
     for i in 0..(month as usize - 1) {
         total_days += days_in_month[i] as i64;
     }
-    
+
     // Add days in current month
     total_days += (day - 1) as i64;
 
@@ -288,9 +301,20 @@ mod parse_range_tests {
 
     #[test]
     fn parse_datetime_rejects_out_of_range_fields() {
-        for bad in ["2020-13-01", "2020-00-01", "2000000000-01-01", "2020-02-30", "2021-02-29",
-                    "2020-01-00", "2020-01-32", "2020-01-01 24:00:00", "2020-01-01 00:60:00",
-                    "2020-01-01 00:00:60", "-5-01-01", "10000-01-01"] {
+        for bad in [
+            "2020-13-01",
+            "2020-00-01",
+            "2000000000-01-01",
+            "2020-02-30",
+            "2021-02-29",
+            "2020-01-00",
+            "2020-01-32",
+            "2020-01-01 24:00:00",
+            "2020-01-01 00:60:00",
+            "2020-01-01 00:00:60",
+            "-5-01-01",
+            "10000-01-01",
+        ] {
             assert!(parse_datetime(bad).is_err(), "{bad} should be rejected");
         }
         assert!(parse_datetime("2020-02-29 23:59:59").is_ok());
@@ -303,7 +327,10 @@ mod civil_tests {
     use super::*;
 
     fn ymd(secs: i64) -> (i32, i32, i32, i64, i32, i32) {
-        let d = KillerDateTime { seconds: secs, nanos: 0 };
+        let d = KillerDateTime {
+            seconds: secs,
+            nanos: 0,
+        };
         (d.year(), d.month(), d.day(), d.day_of_year(), d.weekday(), d.hour())
     }
 

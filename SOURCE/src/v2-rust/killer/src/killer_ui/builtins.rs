@@ -7,8 +7,8 @@
 //! - **`ui_help`** — short builtin list (Tier 5 DX).
 //! - **`ui_native_window`** — Phase B stub: prints cook summary to stderr (swap for `eframe` when enabled).
 
-use std::collections::HashMap;
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use crate::error::VmError;
 use crate::value::Value;
@@ -18,15 +18,15 @@ use super::runtime_native;
 use super::snapshot;
 use super::KillerUiEngine;
 
-use super::reactive::ReactiveStore;
-use super::events::{EventDispatcher, EventKind, EventData, EventPhase};
-use super::style::{Style, StyleStore, Theme, Color, Unit};
-use super::component::{ComponentDef, ComponentRegistry, ComponentTree, PropDef, PropValue};
-use super::layout::LayoutNode;
-use super::router::Router;
-use super::vdom::VNode;
 use super::animation::{AnimationController, Easing};
+use super::component::{ComponentDef, ComponentRegistry, ComponentTree, PropDef, PropValue};
 use super::devtools::PerfProfiler;
+use super::events::{EventData, EventDispatcher, EventKind, EventPhase};
+use super::layout::LayoutNode;
+use super::reactive::ReactiveStore;
+use super::router::Router;
+use super::style::{Color, Style, StyleStore, Theme, Unit};
+use super::vdom::VNode;
 
 thread_local! {
     static REACTIVE: RefCell<ReactiveStore> = RefCell::new(ReactiveStore::new());
@@ -112,25 +112,28 @@ pub fn builtin_ui_native_window(args: &[Value]) -> Result<Value, VmError> {
         let e = KillerUiEngine::example_parallel();
         runtime_native::cook_summary(&e.graph)
     };
-    runtime_native::run_demo_window(summary).map_err(|e| {
-        VmError::runtime_error(format!("ui_native_window: {}", e))
-    })?;
+    runtime_native::run_demo_window(summary).map_err(|e| VmError::runtime_error(format!("ui_native_window: {}", e)))?;
     Ok(Value::Str("ok".to_string().into()))
 }
 
 /// Render the full widget gallery in a native window.
 pub fn builtin_ui_render_gallery(_args: &[Value]) -> Result<Value, VmError> {
     let patch = super::render_widgets::demo_all_widgets();
-    runtime_native::run_window_with_patch(Some(&patch), "Widget Gallery").map_err(|e| {
-        VmError::runtime_error(format!("ui_render_gallery: {}", e))
-    })?;
+    runtime_native::run_window_with_patch(Some(&patch), "Widget Gallery")
+        .map_err(|e| VmError::runtime_error(format!("ui_render_gallery: {}", e)))?;
     Ok(Value::Str("ok".to_string().into()))
 }
 
 /// Headless render to BMP bytes (for screenshots / testing): `ui_render_screenshot(width, height)` → dict.
 pub fn builtin_ui_render_screenshot(args: &[Value]) -> Result<Value, VmError> {
-    let w = match args.first() { Some(Value::Number(n)) => *n as u32, _ => 800 };
-    let h = match args.get(1) { Some(Value::Number(n)) => *n as u32, _ => 600 };
+    let w = match args.first() {
+        Some(Value::Number(n)) => *n as u32,
+        _ => 800,
+    };
+    let h = match args.get(1) {
+        Some(Value::Number(n)) => *n as u32,
+        _ => 600,
+    };
     let patch = super::render_widgets::demo_all_widgets();
     let theme = super::render_widgets::RenderTheme::light();
     let mut fb = super::framebuffer::Framebuffer::new(w, h);
@@ -141,7 +144,11 @@ pub fn builtin_ui_render_screenshot(args: &[Value]) -> Result<Value, VmError> {
     d.insert("height".to_string(), Value::Number(h as f64));
     d.insert("pixels".to_string(), Value::Number(fb.pixels.len() as f64));
     // Count non-zero pixels as a simple "did render" check
-    let drawn = fb.pixels.chunks_exact(4).filter(|c| c[0] != 0 || c[1] != 0 || c[2] != 0).count();
+    let drawn = fb
+        .pixels
+        .chunks_exact(4)
+        .filter(|c| c[0] != 0 || c[1] != 0 || c[2] != 0)
+        .count();
     d.insert("drawn_pixels".to_string(), Value::Number(drawn as f64));
     d.insert("status".to_string(), Value::Str("rendered".to_string().into()));
     Ok(Value::Dict(crate::value::SharedDict::new(d)))
@@ -281,9 +288,7 @@ pub fn builtin_ui_on_event(args: &[Value]) -> Result<Value, VmError> {
     let kind_str = args.get(1).map(val_str).unwrap_or_else(|| "click".into());
     let action = args.get(2).map(val_str).unwrap_or_else(|| "default".into());
     let kind = EventKind::from_str_loose(&kind_str);
-    let hid = EVENTS.with(|e| {
-        e.borrow_mut().on(&widget, kind, EventPhase::Bubble, action, false)
-    });
+    let hid = EVENTS.with(|e| e.borrow_mut().on(&widget, kind, EventPhase::Bubble, action, false));
     Ok(Value::Number(hid as f64))
 }
 
@@ -293,9 +298,7 @@ pub fn builtin_ui_dispatch_event(args: &[Value]) -> Result<Value, VmError> {
     let kind_str = args.get(1).map(val_str).unwrap_or_else(|| "click".into());
     let kind = EventKind::from_str_loose(&kind_str);
     let mut event = EventData::new(kind, widget);
-    let fired = EVENTS.with(|e| {
-        e.borrow_mut().dispatch(&mut event)
-    });
+    let fired = EVENTS.with(|e| e.borrow_mut().dispatch(&mut event));
     Ok(Value::Number(fired.len() as f64))
 }
 
@@ -329,8 +332,16 @@ pub fn builtin_ui_style_set(args: &[Value]) -> Result<Value, VmError> {
     match prop.as_str() {
         "width" => style.width = parse_unit(&val),
         "height" => style.height = parse_unit(&val),
-        "color" => if let Some(c) = Color::from_hex(&val) { style.color = c; },
-        "background" | "bg" => if let Some(c) = Color::from_hex(&val) { style.background = c; },
+        "color" => {
+            if let Some(c) = Color::from_hex(&val) {
+                style.color = c;
+            }
+        }
+        "background" | "bg" => {
+            if let Some(c) = Color::from_hex(&val) {
+                style.background = c;
+            }
+        }
         "font_size" => style.font.size = val.parse::<f64>().unwrap_or(16.0),
         "opacity" => style.opacity = val.parse::<f64>().unwrap_or(1.0),
         _ => {}
@@ -462,9 +473,7 @@ pub fn builtin_ui_route_add(args: &[Value]) -> Result<Value, VmError> {
 /// Navigate: `ui_navigate(path)` → JSON navigation event
 pub fn builtin_ui_navigate(args: &[Value]) -> Result<Value, VmError> {
     let path = args.first().map(val_str).unwrap_or_else(|| "/".into());
-    let nav = ROUTER.with(|r| {
-        r.borrow_mut().navigate(&path)
-    });
+    let nav = ROUTER.with(|r| r.borrow_mut().navigate(&path));
     let blocked = match &nav.blocked_by {
         Some(g) => format!("\"{}\"", g),
         None => "null".into(),
@@ -472,7 +481,9 @@ pub fn builtin_ui_navigate(args: &[Value]) -> Result<Value, VmError> {
     let mut params_json = String::from("{");
     let mut first = true;
     for (k, v) in &nav.params {
-        if !first { params_json.push(','); }
+        if !first {
+            params_json.push(',');
+        }
         first = false;
         params_json.push_str(&format!("\"{}\":\"{}\"", k, v));
     }
@@ -518,12 +529,19 @@ pub fn builtin_ui_vdom_patch(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_ui_animate(args: &[Value]) -> Result<Value, VmError> {
     let widget = args.first().map(val_str).unwrap_or_default();
     let prop = args.get(1).map(val_str).unwrap_or_else(|| "opacity".into());
-    let from = match args.get(2) { Some(Value::Number(n)) => *n, _ => 0.0 };
-    let to = match args.get(3) { Some(Value::Number(n)) => *n, _ => 1.0 };
-    let dur = match args.get(4) { Some(Value::Number(n)) => *n, _ => 300.0 };
-    let id = ANIMATION.with(|a| {
-        a.borrow_mut().animate(&widget, &prop, from, to, dur, Easing::EaseInOut)
-    });
+    let from = match args.get(2) {
+        Some(Value::Number(n)) => *n,
+        _ => 0.0,
+    };
+    let to = match args.get(3) {
+        Some(Value::Number(n)) => *n,
+        _ => 1.0,
+    };
+    let dur = match args.get(4) {
+        Some(Value::Number(n)) => *n,
+        _ => 300.0,
+    };
+    let id = ANIMATION.with(|a| a.borrow_mut().animate(&widget, &prop, from, to, dur, Easing::EaseInOut));
     Ok(Value::Number(id as f64))
 }
 
@@ -531,12 +549,21 @@ pub fn builtin_ui_animate(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_ui_animate_keyframes(args: &[Value]) -> Result<Value, VmError> {
     let widget = args.first().map(val_str).unwrap_or_default();
     let prop = args.get(1).map(val_str).unwrap_or_else(|| "opacity".into());
-    let dur = match args.get(2) { Some(Value::Number(n)) => *n, _ => 1000.0 };
+    let dur = match args.get(2) {
+        Some(Value::Number(n)) => *n,
+        _ => 1000.0,
+    };
     let mut keyframes = Vec::new();
     let mut i = 3;
     while i + 1 < args.len() {
-        let val = match &args[i] { Value::Number(n) => *n, _ => 0.0 };
-        let progress = match &args[i + 1] { Value::Number(n) => *n, _ => 0.0 };
+        let val = match &args[i] {
+            Value::Number(n) => *n,
+            _ => 0.0,
+        };
+        let progress = match &args[i + 1] {
+            Value::Number(n) => *n,
+            _ => 0.0,
+        };
         keyframes.push(super::animation::Keyframe {
             progress,
             value: val,
@@ -544,9 +571,7 @@ pub fn builtin_ui_animate_keyframes(args: &[Value]) -> Result<Value, VmError> {
         });
         i += 2;
     }
-    let id = ANIMATION.with(|a| {
-        a.borrow_mut().animate_keyframes(&widget, &prop, keyframes, dur)
-    });
+    let id = ANIMATION.with(|a| a.borrow_mut().animate_keyframes(&widget, &prop, keyframes, dur));
     Ok(Value::Number(id as f64))
 }
 
@@ -586,8 +611,11 @@ pub fn builtin_ui_perf_snapshot(_args: &[Value]) -> Result<Value, VmError> {
         let prof = p.borrow();
         let json = format!(
             "{{\"avg_ms\":{:.2},\"min_ms\":{:.2},\"max_ms\":{:.2},\"fps\":{:.1},\"frames\":{}}}",
-            prof.avg_frame_ms(), prof.min_frame_ms(), prof.max_frame_ms(),
-            prof.estimated_fps(), prof.total_frames,
+            prof.avg_frame_ms(),
+            prof.min_frame_ms(),
+            prof.max_frame_ms(),
+            prof.estimated_fps(),
+            prof.total_frames,
         );
         Ok(Value::Str(json.into()))
     })

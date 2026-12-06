@@ -11,10 +11,18 @@ pub enum Instruction {
     BoxVar(String),
     /// Push variable `name`, or when no such variable exists a function value for the wrapper at
     /// `start` (a builtin used as a value).
-    LoadOrBuiltin { name: String, start: usize, arity: usize },
+    LoadOrBuiltin {
+        name: String,
+        start: usize,
+        arity: usize,
+    },
     /// Push an arbitrary-precision integer literal (`123n`, `0xFFn`; the text without the `n`).
     ConstBigInt(String),
-    ConstFunc { params: Vec<String>, bytecode_start: usize, captured_names: Vec<String> },
+    ConstFunc {
+        params: Vec<String>,
+        bytecode_start: usize,
+        captured_names: Vec<String>,
+    },
     EnterScope,
     ExitScope,
     Store(String),
@@ -34,7 +42,13 @@ pub enum Instruction {
     /// For an array: when `idx < len`, stores the element into `var`, advances `idx`, and jumps
     /// to `body`; otherwise jumps to `exit`. Any other iterable falls through (ip+1) into the
     /// generic compiled sequence, which does the same with `len` / `IndexRead`.
-    ForNext { iter: u16, idx: u16, var: String, body: usize, exit: usize },
+    ForNext {
+        iter: u16,
+        idx: u16,
+        var: String,
+        body: usize,
+        exit: usize,
+    },
     LoadSlot(u16),
     // Fused OPTIMIZED instructions for common patterns:
     //   AddSlotConst(slot, n)  = LoadSlot + ConstNum + Add + StoreSlot
@@ -61,9 +75,19 @@ pub enum Instruction {
     //                      + Add + ConstStr(suf) + Add
     //
     // Each reduces allocations from 3 (clone pre, str(val), concat) to 1.
-    PrefixStrSlot   { slot: u16, pre: String },
-    SlotStrSuffix   { slot: u16, suf: String },
-    PrefixSlotSuffix{ slot: u16, pre: String, suf: String },
+    PrefixStrSlot {
+        slot: u16,
+        pre: String,
+    },
+    SlotStrSuffix {
+        slot: u16,
+        suf: String,
+    },
+    PrefixSlotSuffix {
+        slot: u16,
+        pre: String,
+        suf: String,
+    },
     Add,
     Sub,
     Mul,
@@ -84,66 +108,104 @@ pub enum Instruction {
     JumpIfFalse(usize),
     // -- Nova Galaxy: Phase A — Trit-native jump opcodes -------------------------------
     // Direct ternary branching — no is_truthy() bridge, no string compare
-    JumpIfTNeg(usize),   // jump if top-of-stack is T_NEG  (-1)
-    JumpIfTZero(usize),  // jump if top-of-stack is T_ZERO ( 0)
-    JumpIfTPos(usize),   // jump if top-of-stack is T_POS  (+1)
+    JumpIfTNeg(usize),  // jump if top-of-stack is T_NEG  (-1)
+    JumpIfTZero(usize), // jump if top-of-stack is T_ZERO ( 0)
+    JumpIfTPos(usize),  // jump if top-of-stack is T_POS  (+1)
     // Native trit ALU ops — faster than CallBuiltin("trit_and", 2)
-    TritAnd,   // pop b, pop a, push trit_and(a,b)
-    TritOr,    // pop b, pop a, push trit_or(a,b)
-    TritNot,   // pop a, push trit_not(a)
+    TritAnd, // pop b, pop a, push trit_and(a,b)
+    TritOr,  // pop b, pop a, push trit_or(a,b)
+    TritNot, // pop a, push trit_not(a)
     // Inline trit constants — no CallBuiltin for T_POS()/T_NEG()/T_ZERO()
-    ConstTrit(i8),                                    // push Value::Trit(v)
+    ConstTrit(i8), // push Value::Trit(v)
     // Balanced ternary arithmetic
-    TritAdd,                                          // pop b, pop a, push clamp(a+b, -1, 1)
-    TritMul,                                          // pop b, pop a, push a*b  (±1 or 0)
+    TritAdd, // pop b, pop a, push clamp(a+b, -1, 1)
+    TritMul, // pop b, pop a, push a*b  (±1 or 0)
     /// pop x, push `int_to_trit(x)` / `trit_from_int(x)` — no CallBuiltin
     IntToTrit,
     /// pop trit-ish value, push `trit_to_int` as Number
     TritToInt,
     // Slotted trit: LoadSlot+op+StoreSlot fused into one instruction (4→1 or 3→1)
-    TritAndSlots { dst: u16, s1: u16, s2: u16 },    // frame[dst] = frame[s1].min(frame[s2])
-    TritOrSlots  { dst: u16, s1: u16, s2: u16 },    // frame[dst] = frame[s1].max(frame[s2])
-    TritNotSlot  { dst: u16, src: u16 },             // frame[dst] = -frame[src]
-    TritAddSlots { dst: u16, s1: u16, s2: u16 },    // frame[dst] = clamp(s1+s2, -1, 1)
-    TritMulSlots { dst: u16, s1: u16, s2: u16 },    // frame[dst] = clamp(s1*s2, -1, 1)
+    TritAndSlots {
+        dst: u16,
+        s1: u16,
+        s2: u16,
+    }, // frame[dst] = frame[s1].min(frame[s2])
+    TritOrSlots {
+        dst: u16,
+        s1: u16,
+        s2: u16,
+    }, // frame[dst] = frame[s1].max(frame[s2])
+    TritNotSlot {
+        dst: u16,
+        src: u16,
+    }, // frame[dst] = -frame[src]
+    TritAddSlots {
+        dst: u16,
+        s1: u16,
+        s2: u16,
+    }, // frame[dst] = clamp(s1+s2, -1, 1)
+    TritMulSlots {
+        dst: u16,
+        s1: u16,
+        s2: u16,
+    }, // frame[dst] = clamp(s1*s2, -1, 1)
     // -- Nova Galaxy: Phase B — Signal fast-path opcodes -------------------------
     // Direct Signal operations — no string roundtrip
-    SignalGetValue,       // pop signal, push its trit value
-    SignalGetConfidence,  // pop signal, push its confidence (Number)
-    SignalGetReason,      // pop signal, push its reason (Str)
+    SignalGetValue,                    // pop signal, push its trit value
+    SignalGetConfidence,               // pop signal, push its confidence (Number)
+    SignalGetReason,                   // pop signal, push its reason (Str)
     JumpIfSignalConfident(usize, f64), // jump if signal.confidence >= threshold
     JumpIfSignalUncertain(usize, f64), // jump if signal.confidence < threshold
     // -- Nova Galaxy: Phase C — Qubit probabilistic branching ------------------
     // Non-deterministic VM branching — Killer becomes probabilistic
     JumpIfQubitMeasure(usize), // measure qubit top-of-stack: jump if 1, fallthrough if 0
-    QubitHadamard,  // pop qubit, push hadamard(qubit) — native gate
-    QubitPauliX,    // pop qubit, push pauli_x(qubit)
-    QubitMeasure,   // pop qubit, push measured bit (0 or 1) as Number
+    QubitHadamard,             // pop qubit, push hadamard(qubit) — native gate
+    QubitPauliX,               // pop qubit, push pauli_x(qubit)
+    QubitMeasure,              // pop qubit, push measured bit (0 or 1) as Number
     // -- Nova Galaxy: Phase D — Fuzzy float native opcodes ---------------------
     // Float logic in one opcode — no CallBuiltin, no dispatch
-    FuzzyAnd,               // pop b, pop a, push min(a,b) as Number
-    FuzzyOr,                // pop b, pop a, push max(a,b) as Number
-    FuzzyNot,               // pop a, push 1.0 - a as Number
+    FuzzyAnd,                    // pop b, pop a, push min(a,b) as Number
+    FuzzyOr,                     // pop b, pop a, push max(a,b) as Number
+    FuzzyNot,                    // pop a, push 1.0 - a as Number
     JumpIfFuzzyHigh(usize, f64), // jump if top-of-stack Number >= threshold
     JumpIfFuzzyLow(usize, f64),  // jump if top-of-stack Number < threshold
     // Slotted fuzzy: LoadSlot+op+StoreSlot fused (4→1 or 3→1)
-    FuzzyAndSlots { dst: u16, s1: u16, s2: u16 },   // frame[dst] = min(frame[s1], frame[s2])
-    FuzzyOrSlots  { dst: u16, s1: u16, s2: u16 },   // frame[dst] = max(frame[s1], frame[s2])
-    FuzzyNotSlot  { dst: u16, src: u16 },            // frame[dst] = 1.0 - frame[src]
+    FuzzyAndSlots {
+        dst: u16,
+        s1: u16,
+        s2: u16,
+    }, // frame[dst] = min(frame[s1], frame[s2])
+    FuzzyOrSlots {
+        dst: u16,
+        s1: u16,
+        s2: u16,
+    }, // frame[dst] = max(frame[s1], frame[s2])
+    FuzzyNotSlot {
+        dst: u16,
+        src: u16,
+    }, // frame[dst] = 1.0 - frame[src]
     // -- Nova Galaxy: Phase E — Tryte (6-trit word) native ALU opcodes ---------
     // 6-trit SIMD-style ops — all 6 trits in one instruction
-    TryteAnd,   // pop b, pop a, push element-wise min Tryte
-    TryteOr,    // pop b, pop a, push element-wise max Tryte
-    TryteNot,   // pop a, push element-wise negated Tryte
-    TryteAdd,   // pop b, pop a, push balanced-ternary sum Tryte
+    TryteAnd, // pop b, pop a, push element-wise min Tryte
+    TryteOr,  // pop b, pop a, push element-wise max Tryte
+    TryteNot, // pop a, push element-wise negated Tryte
+    TryteAdd, // pop b, pop a, push balanced-ternary sum Tryte
     // -- Nova Galaxy: Phase F — GPU/SIMD TritTensor ops -------------------------
     /// Pop dst_row (usize), pop dst_col (usize), pop b_tensor, pop a_tensor
     /// Compute a.dot_row_col(dst_row, b_tensor, dst_col) → push result (i32)
     TritTensorMatMul,
-    Call { target: usize, arg_count: usize },
+    Call {
+        target: usize,
+        arg_count: usize,
+    },
     /// Tail-call (same stack frame): pop args, reuse current `call_stack` entry, jump to `target`.
-    TailCall { target: usize, arg_count: usize },
-    CallDynamic { arg_count: usize },
+    TailCall {
+        target: usize,
+        arg_count: usize,
+    },
+    CallDynamic {
+        arg_count: usize,
+    },
     Ret,
     Pop,
     Print,
@@ -157,33 +219,55 @@ pub enum Instruction {
     CallBuiltin(String, usize),
     /// Fast numeric dispatch for known builtins (id from `BUILTIN_ID_TABLE`).
     CallBuiltinId(u16, usize),
-    DefineClass { name: String, parent: Option<String> },
+    DefineClass {
+        name: String,
+        parent: Option<String>,
+    },
     NewObject(String),
     /// `new Class(args)` from script source: pops exactly `arg_count` arguments and runs the
     /// nearest `init` up the inheritance chain (padding omitted arguments with null).
     NewObjectN(String, usize),
-    CallMethod { object_name: String, method_name: String, arg_count: usize },
-    CallMethodDynamic { method_name: String, arg_count: usize },
+    CallMethod {
+        object_name: String,
+        method_name: String,
+        arg_count: usize,
+    },
+    CallMethodDynamic {
+        method_name: String,
+        arg_count: usize,
+    },
     NewQuality,
-    TryEnter { catch_target: usize, finally_target: usize },
+    TryEnter {
+        catch_target: usize,
+        finally_target: usize,
+    },
     TryExit,
     Throw,
     /// Begin a `try` region: an error raised before `body_end` (here or in anything called from
     /// here) unwinds the VM to this point and jumps to `catch_target` with the error value pushed.
-    TryBegin { catch_target: usize, body_end: usize },
+    TryBegin {
+        catch_target: usize,
+        body_end: usize,
+    },
     /// Leave the `try` region normally.
     TryEnd,
     /// `throw value`: unwind to the nearest `TryBegin`, or abort the program if there is none.
     Raise,
     /// `super.method(args)`: call `method` starting the lookup at `class` (the parent of the class
     /// the calling method is defined in), on the object below the arguments (`this`).
-    CallSuper { class: String, method_name: String, arg_count: usize },
+    CallSuper {
+        class: String,
+        method_name: String,
+        arg_count: usize,
+    },
     /// Suspend the running generator, handing the popped value to its consumer (`next`/`for`).
     Yield,
     /// First instruction of a generator function (after argument binding): lifts the call frame
     /// into a generator object and returns it to the caller without running the body.
     MakeGenerator,
-    CatchEnter { var_name: Option<String> },
+    CatchEnter {
+        var_name: Option<String>,
+    },
     FinallyEnter,
     Halt,
     // ── v2.2: Async / concurrency / packages ────────────────────────────────
@@ -193,10 +277,15 @@ pub enum Instruction {
     SpawnTask,
     /// True parallel OS-thread spawn — function ref is popped from stack.
     /// Stack layout (bottom→top): func, arg0, …, argN-1.
-    SpawnCall { arg_count: usize },
+    SpawnCall {
+        arg_count: usize,
+    },
     /// True parallel OS-thread spawn — function address baked at compile time (mirrors Call).
     /// Stack: arg0, …, argN-1 (no func on stack — target is the bytecode start).
-    SpawnCallDirect { target: usize, arg_count: usize },
+    SpawnCallDirect {
+        target: usize,
+        arg_count: usize,
+    },
     /// Block current thread until the Future on top of stack resolves.
     /// Pops Value::Future, pushes resolved Value.
     AwaitTask,
@@ -207,12 +296,22 @@ pub enum Instruction {
     /// `believe x = 72 ± 3` — pop margin, pop value, push Value::Uncertain
     BuildUncertain,
     /// `x@-1` — load historical value of a named variable (offset -1 = previous value)
-    LoadHistory { name: String, offset: i64 },
+    LoadHistory {
+        name: String,
+        offset: i64,
+    },
     /// `live x = expr` — register a reactive variable with its deps and recompute range
     /// instr_start/instr_count = slice of instructions[] that re-evaluate the expr
-    RegisterLive { name: String, deps: Vec<String>, instr_start: usize, instr_count: usize },
+    RegisterLive {
+        name: String,
+        deps: Vec<String>,
+        instr_start: usize,
+        instr_count: usize,
+    },
     /// `kala "prompt" with x, y` — pop N values + prompt string, call kala reasoning engine
-    KalaEval { with_count: usize },
+    KalaEval {
+        with_count: usize,
+    },
     /// `[expr for var in iterable if cond]` — list comprehension evaluated at runtime
     /// The VM re-uses the line compiler to evaluate expr/cond as strings
     ListComp {
@@ -235,7 +334,10 @@ pub enum Instruction {
     CoalesceShort(usize),
     /// `obj?.method(args)` / `obj?.field` — optional chain: if obj is null, short-circuit to null
     /// method_name + arg_count; if top is null, skip call and push null
-    OptionalChain { method_name: String, arg_count: usize },
+    OptionalChain {
+        method_name: String,
+        arg_count: usize,
+    },
     /// Debug instrumentation — emitted by `compile_killer_debug`.
     /// Carries the 1-based source line number. The VM pauses here when a
     /// thread-local debug channel is registered (see `vm::set_vm_debug_channel`).
@@ -250,7 +352,11 @@ pub enum Instruction {
     /// pops them, stores `Integer(end)` in `iter` and `Integer(start)` in `idx` (no array is
     /// built) and skips the four instructions; `ForNext` then counts through the two integers.
     /// In every other case it does nothing and the ordinary sequence runs (same errors, same array).
-    RangeInit { argc: usize, iter: u16, idx: u16 },
+    RangeInit {
+        argc: usize,
+        iter: u16,
+        idx: u16,
+    },
     // ---- Look-ahead shortcuts -------------------------------------------------------------
     // The optimizer puts one of these in place of the FIRST instruction of a common sequence
     // and leaves the rest of the sequence where it was. The shortcut tries the whole sequence
@@ -259,13 +365,25 @@ pub enum Instruction {
     // continues with the untouched instructions, so jumps into the middle of a sequence and
     // every error path behave as before.
     /// `Load(name); GetField(field); CallMethodDynamic { field, 0 }` (`this.x`, `p.x`)
-    LoadField { name: String, field: String },
+    LoadField {
+        name: String,
+        field: String,
+    },
     /// `LoadSlot(slot); GetField(field); CallMethodDynamic { field, 0 }`
-    LoadSlotField { slot: u16, field: String },
+    LoadSlotField {
+        slot: u16,
+        field: String,
+    },
     /// `Load(name); ConstStr(key); IndexRead` (`d["key"]`)
-    LoadIndexStr { name: String, key: String },
+    LoadIndexStr {
+        name: String,
+        key: String,
+    },
     /// `LoadSlot(slot); ConstStr(key); IndexRead`
-    LoadSlotIndexStr { slot: u16, key: String },
+    LoadSlotIndexStr {
+        slot: u16,
+        key: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -427,7 +545,9 @@ impl Program {
                 let cleaned = text
                     .strip_prefix('"')
                     .and_then(|s| s.strip_suffix('"'))
-                    .ok_or_else(|| VmError::parse_error_simple(format!("Line {}: CONST_STR requires quoted string", index + 1)))?;
+                    .ok_or_else(|| {
+                        VmError::parse_error_simple(format!("Line {}: CONST_STR requires quoted string", index + 1))
+                    })?;
                 raw_instructions.push(RawInstruction::Concrete(Instruction::ConstStr(
                     cleaned.to_string().into(),
                 )));
@@ -466,9 +586,7 @@ impl Program {
                         index + 1
                     )));
                 }
-                raw_instructions.push(RawInstruction::Concrete(Instruction::Store(
-                    name.to_string(),
-                )));
+                raw_instructions.push(RawInstruction::Concrete(Instruction::Store(name.to_string())));
                 continue;
             }
 
@@ -480,9 +598,7 @@ impl Program {
                         index + 1
                     )));
                 }
-                raw_instructions.push(RawInstruction::Concrete(Instruction::Load(
-                    name.to_string(),
-                )));
+                raw_instructions.push(RawInstruction::Concrete(Instruction::Load(name.to_string())));
                 continue;
             }
 
@@ -547,10 +663,7 @@ impl Program {
                 }
 
                 if let Ok(target) = target_text.parse::<usize>() {
-                    raw_instructions.push(RawInstruction::Concrete(Instruction::Call {
-                        target,
-                        arg_count,
-                    }));
+                    raw_instructions.push(RawInstruction::Concrete(Instruction::Call { target, arg_count }));
                 } else {
                     raw_instructions.push(RawInstruction::CallLabel {
                         label: target_text.to_string(),
@@ -567,9 +680,7 @@ impl Program {
                 "SUB" => raw_instructions.push(RawInstruction::Concrete(Instruction::Sub)),
                 "MUL" => raw_instructions.push(RawInstruction::Concrete(Instruction::Mul)),
                 "DIV" => raw_instructions.push(RawInstruction::Concrete(Instruction::Div)),
-                "IDIV" | "INTDIV" | "FLOOR_DIV" => {
-                    raw_instructions.push(RawInstruction::Concrete(Instruction::IntDiv))
-                }
+                "IDIV" | "INTDIV" | "FLOOR_DIV" => raw_instructions.push(RawInstruction::Concrete(Instruction::IntDiv)),
                 "AND" => raw_instructions.push(RawInstruction::Concrete(Instruction::And)),
                 "OR" => raw_instructions.push(RawInstruction::Concrete(Instruction::Or)),
                 "EQ" => raw_instructions.push(RawInstruction::Concrete(Instruction::Eq)),
@@ -597,9 +708,9 @@ impl Program {
             let instruction = match raw {
                 RawInstruction::Concrete(value) => value,
                 RawInstruction::JumpLabel(label) => {
-                    let target = labels.get(&label).ok_or_else(|| {
-                        VmError::parse_error_simple(format!("Unknown label `{label}` for JUMP"))
-                    })?;
+                    let target = labels
+                        .get(&label)
+                        .ok_or_else(|| VmError::parse_error_simple(format!("Unknown label `{label}` for JUMP")))?;
                     Instruction::Jump(*target)
                 }
                 RawInstruction::JumpIfFalseLabel(label) => {
@@ -609,9 +720,9 @@ impl Program {
                     Instruction::JumpIfFalse(*target)
                 }
                 RawInstruction::CallLabel { label, arg_count } => {
-                    let target = labels.get(&label).ok_or_else(|| {
-                        VmError::parse_error_simple(format!("Unknown label `{label}` for CALL"))
-                    })?;
+                    let target = labels
+                        .get(&label)
+                        .ok_or_else(|| VmError::parse_error_simple(format!("Unknown label `{label}` for CALL")))?;
                     Instruction::Call {
                         target: *target,
                         arg_count,

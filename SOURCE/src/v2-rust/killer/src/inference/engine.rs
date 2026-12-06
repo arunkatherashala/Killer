@@ -7,16 +7,20 @@
 //   Token embedding → N × [RMSNorm → SelfAttention → RMSNorm → SwiGLU FFN] → Unembedding
 //   Uses RoPE positional encoding, GQA (grouped-query attention), KV cache.
 
-use std::collections::HashMap;
-use super::gguf::{GgufFile, GgmlType};
-use super::tokenizer::KillerTokenizer;
-use super::sampler::{GenerateConfig, sample_seeded, time_seed};
+use super::gguf::{GgmlType, GgufFile};
 use super::quant;
+use super::sampler::{sample_seeded, time_seed, GenerateConfig};
+use super::tokenizer::KillerTokenizer;
+use std::collections::HashMap;
 
 // --- Architecture detect ------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum ArchType { LLaMA, Qwen2, Mistral }
+pub enum ArchType {
+    LLaMA,
+    Qwen2,
+    Mistral,
+}
 
 /// `general.architecture` values the engine implements: RMSNorm, separate Q/K/V (Qwen2 with
 /// optional Q/K/V biases), RoPE, SwiGLU FFN, sequential residual. Everything else is rejected
@@ -50,7 +54,11 @@ impl ArchType {
             "mistral" => Ok(ArchType::Mistral),
             "qwen2" => Ok(ArchType::Qwen2),
             _ => {
-                let mut msg = format!("unsupported architecture {} (supported: {})", s, SUPPORTED_ARCHS.join(", "));
+                let mut msg = format!(
+                    "unsupported architecture {} (supported: {})",
+                    s,
+                    SUPPORTED_ARCHS.join(", ")
+                );
                 if let Some((_, why)) = UNSUPPORTED_REASONS.iter().find(|(n, _)| *n == s) {
                     msg.push_str(": ");
                     msg.push_str(why);
@@ -78,50 +86,79 @@ impl ArchType {
 
 #[derive(Debug, Clone)]
 pub struct ModelConfig {
-    pub arch:       ArchType,
-    pub n_layers:   usize,
-    pub n_heads:    usize,
-    pub n_kv_heads: usize,    // < n_heads when using GQA (grouped-query attention)
-    pub n_embd:     usize,
-    pub n_ff:       usize,
+    pub arch: ArchType,
+    pub n_layers: usize,
+    pub n_heads: usize,
+    pub n_kv_heads: usize, // < n_heads when using GQA (grouped-query attention)
+    pub n_embd: usize,
+    pub n_ff: usize,
     pub vocab_size: usize,
-    pub ctx_len:    usize,
-    pub head_dim:   usize,
+    pub ctx_len: usize,
+    pub head_dim: usize,
     pub rope_theta: f32,
-    pub norm_eps:   f32,
+    pub norm_eps: f32,
 }
 
 impl ModelConfig {
     fn from_gguf(gguf: &GgufFile) -> Result<Self, String> {
-        let arch_str = gguf.meta_str("general.architecture").unwrap_or_else(|| "llama".to_string());
-        let arch     = ArchType::from_str(&arch_str)?;
-        let p        = &arch_str; // metadata key prefix matches arch string
+        let arch_str = gguf
+            .meta_str("general.architecture")
+            .unwrap_or_else(|| "llama".to_string());
+        let arch = ArchType::from_str(&arch_str)?;
+        let p = &arch_str; // metadata key prefix matches arch string
 
-        let n_layers   = gguf.meta_u64(&format!("{}.block_count",             p)).ok_or("missing block_count")? as usize;
-        let n_heads    = gguf.meta_u64(&format!("{}.attention.head_count",    p)).ok_or("missing head_count")? as usize;
-        let n_embd     = gguf.meta_u64(&format!("{}.embedding_length",        p)).ok_or("missing embedding_length")? as usize;
-        let n_kv_heads = gguf.meta_u64(&format!("{}.attention.head_count_kv", p)).unwrap_or(n_heads as u64) as usize;
-        let n_ff       = gguf.meta_u64(&format!("{}.feed_forward_length",     p)).unwrap_or((n_embd * 4 / 3) as u64) as usize;
-        let ctx_len    = gguf.meta_u64(&format!("{}.context_length",          p)).unwrap_or(2048) as usize;
-        let rope_theta = gguf.meta_f32(&format!("{}.rope.freq_base",          p)).unwrap_or(10000.0);
-        let norm_eps   = gguf.meta_f32(&format!("{}.attention.layer_norm_rms_epsilon", p)).unwrap_or(1e-5);
+        let n_layers = gguf
+            .meta_u64(&format!("{}.block_count", p))
+            .ok_or("missing block_count")? as usize;
+        let n_heads = gguf
+            .meta_u64(&format!("{}.attention.head_count", p))
+            .ok_or("missing head_count")? as usize;
+        let n_embd = gguf
+            .meta_u64(&format!("{}.embedding_length", p))
+            .ok_or("missing embedding_length")? as usize;
+        let n_kv_heads = gguf
+            .meta_u64(&format!("{}.attention.head_count_kv", p))
+            .unwrap_or(n_heads as u64) as usize;
+        let n_ff = gguf
+            .meta_u64(&format!("{}.feed_forward_length", p))
+            .unwrap_or((n_embd * 4 / 3) as u64) as usize;
+        let ctx_len = gguf.meta_u64(&format!("{}.context_length", p)).unwrap_or(2048) as usize;
+        let rope_theta = gguf.meta_f32(&format!("{}.rope.freq_base", p)).unwrap_or(10000.0);
+        let norm_eps = gguf
+            .meta_f32(&format!("{}.attention.layer_norm_rms_epsilon", p))
+            .unwrap_or(1e-5);
         // vocab_size: prefer explicit metadata, then count the actual token array
-        let vocab_size = gguf.meta_u64(&format!("{}.vocab_size", p))
-            .unwrap_or_else(|| gguf.meta_array_strings("tokenizer.ggml.tokens").len() as u64)
-            as usize;
-        let head_dim   = n_embd / n_heads.max(1);
+        let vocab_size =
+            gguf.meta_u64(&format!("{}.vocab_size", p))
+                .unwrap_or_else(|| gguf.meta_array_strings("tokenizer.ggml.tokens").len() as u64) as usize;
+        let head_dim = n_embd / n_heads.max(1);
 
         // DeepSeek-R1-Distill-Qwen-7B is based on Qwen2.5-7B which uses rope_theta=1,000,000.
         // Some GGUF builds incorrectly set it to 10,000; fix it here.
         // For Qwen2/Qwen2.5 with n_embd=3584 (7B), always override to 1M.
         let rope_theta = if arch == ArchType::Qwen2 && rope_theta < 100_000.0 {
-            eprintln!("[Killer] rope_theta override: {} → 1,000,000 (Qwen2 7B-class model)", rope_theta);
+            eprintln!(
+                "[Killer] rope_theta override: {} → 1,000,000 (Qwen2 7B-class model)",
+                rope_theta
+            );
             1_000_000.0f32
         } else {
             rope_theta
         };
 
-        Ok(ModelConfig { arch, n_layers, n_heads, n_kv_heads, n_embd, n_ff, vocab_size, ctx_len, head_dim, rope_theta, norm_eps })
+        Ok(ModelConfig {
+            arch,
+            n_layers,
+            n_heads,
+            n_kv_heads,
+            n_embd,
+            n_ff,
+            vocab_size,
+            ctx_len,
+            head_dim,
+            rope_theta,
+            norm_eps,
+        })
     }
 }
 
@@ -134,16 +171,32 @@ pub fn validate_model_shapes(
     tensors: &HashMap<String, super::gguf::TensorInfo>,
     tokenizer_vocab: usize,
 ) -> Result<(), String> {
-    if cfg.n_layers == 0 || cfg.n_layers > 4096 { return Err(format!("invalid block_count {}", cfg.n_layers)); }
-    if cfg.n_heads == 0 { return Err("invalid head_count 0".to_string()); }
-    if cfg.n_kv_heads == 0 { return Err("invalid head_count_kv 0".to_string()); }
-    if cfg.n_embd == 0 { return Err("invalid embedding_length 0".to_string()); }
-    if cfg.n_ff == 0 { return Err("invalid feed_forward_length 0".to_string()); }
+    if cfg.n_layers == 0 || cfg.n_layers > 4096 {
+        return Err(format!("invalid block_count {}", cfg.n_layers));
+    }
+    if cfg.n_heads == 0 {
+        return Err("invalid head_count 0".to_string());
+    }
+    if cfg.n_kv_heads == 0 {
+        return Err("invalid head_count_kv 0".to_string());
+    }
+    if cfg.n_embd == 0 {
+        return Err("invalid embedding_length 0".to_string());
+    }
+    if cfg.n_ff == 0 {
+        return Err("invalid feed_forward_length 0".to_string());
+    }
     if cfg.n_embd % cfg.n_heads != 0 {
-        return Err(format!("embedding_length {} is not divisible by head_count {}", cfg.n_embd, cfg.n_heads));
+        return Err(format!(
+            "embedding_length {} is not divisible by head_count {}",
+            cfg.n_embd, cfg.n_heads
+        ));
     }
     if cfg.n_heads % cfg.n_kv_heads != 0 {
-        return Err(format!("head_count {} is not a multiple of head_count_kv {}", cfg.n_heads, cfg.n_kv_heads));
+        return Err(format!(
+            "head_count {} is not a multiple of head_count_kv {}",
+            cfg.n_heads, cfg.n_kv_heads
+        ));
     }
     if cfg.head_dim % 2 != 0 {
         return Err(format!("head_dim {} must be even for RoPE", cfg.head_dim));
@@ -152,24 +205,41 @@ pub fn validate_model_shapes(
     let kv_dim = cfg.n_kv_heads.checked_mul(cfg.head_dim).ok_or("kv_dim overflows")?;
 
     let check = |name: &str, want: &[usize]| -> Result<(), String> {
-        let t = tensors.get(name).ok_or_else(|| format!("required tensor '{}' is missing", name))?;
+        let t = tensors
+            .get(name)
+            .ok_or_else(|| format!("required tensor '{}' is missing", name))?;
         let got: Vec<usize> = t.shape.iter().map(|&d| d as usize).collect();
         // Trailing 1-dims are insignificant (a vector may be stored as [n] or [n, 1]).
         let mut g = got.clone();
-        while g.len() > want.len() && g.last() == Some(&1) { g.pop(); }
-        if g != want {
-            return Err(format!("tensor '{}' has shape {:?}, expected {:?} for this model config", name, got, want));
+        while g.len() > want.len() && g.last() == Some(&1) {
+            g.pop();
         }
-        if t.checked_n_bytes().is_none() { return Err(format!("tensor '{}' size overflows", name)); }
+        if g != want {
+            return Err(format!(
+                "tensor '{}' has shape {:?}, expected {:?} for this model config",
+                name, got, want
+            ));
+        }
+        if t.checked_n_bytes().is_none() {
+            return Err(format!("tensor '{}' size overflows", name));
+        }
         Ok(())
     };
 
-    let emb = tensors.get("token_embd.weight").ok_or("required tensor 'token_embd.weight' is missing")?;
+    let emb = tensors
+        .get("token_embd.weight")
+        .ok_or("required tensor 'token_embd.weight' is missing")?;
     if emb.shape.len() != 2 || emb.shape[0] as usize != cfg.n_embd {
-        return Err(format!("tensor 'token_embd.weight' has shape {:?}, expected [{}, vocab]", emb.shape, cfg.n_embd));
+        return Err(format!(
+            "tensor 'token_embd.weight' has shape {:?}, expected [{}, vocab]",
+            emb.shape, cfg.n_embd
+        ));
     }
     if (emb.shape[1] as usize) < tokenizer_vocab {
-        return Err(format!("token_embd.weight has {} rows but the tokenizer has {} tokens", emb.shape[1], tokenizer_vocab));
+        return Err(format!(
+            "token_embd.weight has {} rows but the tokenizer has {} tokens",
+            emb.shape[1], tokenizer_vocab
+        ));
     }
     check("output_norm.weight", &[cfg.n_embd])?;
     for l in 0..cfg.n_layers {
@@ -200,10 +270,10 @@ pub fn validate_model_shapes(
 // with the input vector — the f32 row never escapes the dot loop.
 
 pub struct QuantTensor {
-    pub data:  Vec<u8>,
+    pub data: Vec<u8>,
     pub dtype: GgmlType,
-    pub rows:  usize,   // out_dim  (number of output neurons = number of rows)
-    pub cols:  usize,   // in_dim   (number of inputs  = elements per row)
+    pub rows: usize, // out_dim  (number of output neurons = number of rows)
+    pub cols: usize, // in_dim   (number of inputs  = elements per row)
 }
 
 impl QuantTensor {
@@ -212,18 +282,25 @@ impl QuantTensor {
     fn from_raw(data: Vec<u8>, dtype: GgmlType, shape: &[u64]) -> Self {
         let cols = shape.first().copied().unwrap_or(1) as usize;
         let rows = shape.get(1).copied().unwrap_or(1) as usize;
-        QuantTensor { data, dtype, rows, cols }
+        QuantTensor {
+            data,
+            dtype,
+            rows,
+            cols,
+        }
     }
 
     /// Dequantize row `r` of the matrix (produces `in_dim` f32 values).
     fn dequant_row(&self, r: usize, in_dim: usize) -> Vec<f32> {
         let epb = self.dtype.elements_per_block();
         let bpb = self.dtype.bytes_per_block();
-        let n_blocks      = (in_dim + epb - 1) / epb;
+        let n_blocks = (in_dim + epb - 1) / epb;
         let bytes_per_row = n_blocks * bpb;
         let start = r * bytes_per_row;
-        let end   = (start + bytes_per_row).min(self.data.len());
-        if start >= self.data.len() { return vec![0.0; in_dim]; }
+        let end = (start + bytes_per_row).min(self.data.len());
+        if start >= self.data.len() {
+            return vec![0.0; in_dim];
+        }
         dequant_dispatch(&self.data[start..end], self.dtype, in_dim)
     }
 
@@ -243,15 +320,17 @@ impl QuantTensor {
     fn matvec(&self, x: &[f32], out_dim: usize, in_dim: usize) -> Result<Vec<f32>, String> {
         let epb = self.dtype.elements_per_block();
         let bpb = self.dtype.bytes_per_block();
-        let n_blocks      = (in_dim + epb - 1) / epb;
+        let n_blocks = (in_dim + epb - 1) / epb;
         let bytes_per_row = n_blocks * bpb;
-        let in_safe       = in_dim.min(x.len());
-        let x_safe        = &x[..in_safe];
-        let data          = self.data.as_slice();
-        let dtype         = self.dtype;
+        let in_safe = in_dim.min(x.len());
+        let x_safe = &x[..in_safe];
+        let data = self.data.as_slice();
+        let dtype = self.dtype;
 
         let n_threads = std::thread::available_parallelism()
-            .map(|n| n.get()).unwrap_or(4).min(16);
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(16);
 
         #[cfg(test)]
         let inject_panic = tests::MATVEC_WORKER_PANIC.with(|c| c.get());
@@ -259,9 +338,13 @@ impl QuantTensor {
         let mut y = vec![0.0f32; out_dim];
         let res = par_rows(&mut y, n_threads, |r, cell| {
             #[cfg(test)]
-            if inject_panic && r == 0 { panic!("injected matvec worker panic"); }
+            if inject_panic && r == 0 {
+                panic!("injected matvec worker panic");
+            }
             let start = r * bytes_per_row;
-            if start >= data.len() { return; }
+            if start >= data.len() {
+                return;
+            }
             let end = (start + bytes_per_row).min(data.len());
             *cell = dot_inline(&data[start..end], dtype, x_safe, in_dim);
         });
@@ -274,27 +357,42 @@ impl QuantTensor {
 /// Run `f(row, cell)` for every element of `y`, split across `n_threads` scoped threads.
 /// A panicking worker is reported as `Err` (never swallowed).
 fn par_rows<F>(y: &mut [f32], n_threads: usize, f: F) -> Result<(), String>
-where F: Fn(usize, &mut f32) + Sync {
-    if y.is_empty() { return Ok(()); }
+where
+    F: Fn(usize, &mut f32) + Sync,
+{
+    if y.is_empty() {
+        return Ok(());
+    }
     let chunk = ((y.len() + n_threads.max(1) - 1) / n_threads.max(1)).max(1);
     let f = &f;
     std::thread::scope(|scope| {
-        let handles: Vec<_> = y.chunks_mut(chunk).enumerate().map(|(t, slice)| {
-            let row_start = t * chunk;
-            scope.spawn(move || {
-                for (i, cell) in slice.iter_mut().enumerate() { f(row_start + i, cell); }
+        let handles: Vec<_> = y
+            .chunks_mut(chunk)
+            .enumerate()
+            .map(|(t, slice)| {
+                let row_start = t * chunk;
+                scope.spawn(move || {
+                    for (i, cell) in slice.iter_mut().enumerate() {
+                        f(row_start + i, cell);
+                    }
+                })
             })
-        }).collect();
+            .collect();
         let mut err = None;
         for h in handles {
             if let Err(p) = h.join() {
-                let msg = p.downcast_ref::<&str>().map(|s| s.to_string())
+                let msg = p
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
                     .or_else(|| p.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "unknown panic".to_string());
                 err.get_or_insert(format!("worker thread panicked: {}", msg));
             }
         }
-        match err { Some(e) => Err(e), None => Ok(()) }
+        match err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     })
 }
 
@@ -303,14 +401,18 @@ where F: Fn(usize, &mut f32) + Sync {
 fn dot_inline(row_bytes: &[u8], dtype: GgmlType, x: &[f32], in_dim: usize) -> f32 {
     match dtype {
         GgmlType::Q4KM | GgmlType::Q4KS => dot_q4k(row_bytes, x, in_dim),
-        GgmlType::Q6K                    => dot_q6k(row_bytes, x, in_dim),
-        GgmlType::Q8_0                   => dot_q8_0(row_bytes, x, in_dim),
-        GgmlType::Q5KM | GgmlType::Q5KS  => dot_q5k(row_bytes, x, in_dim),
-        GgmlType::F32 => row_bytes.chunks_exact(4).take(in_dim)
+        GgmlType::Q6K => dot_q6k(row_bytes, x, in_dim),
+        GgmlType::Q8_0 => dot_q8_0(row_bytes, x, in_dim),
+        GgmlType::Q5KM | GgmlType::Q5KS => dot_q5k(row_bytes, x, in_dim),
+        GgmlType::F32 => row_bytes
+            .chunks_exact(4)
+            .take(in_dim)
             .zip(x.iter())
             .map(|(b, &xi)| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * xi)
             .sum(),
-        GgmlType::F16 => row_bytes.chunks_exact(2).take(in_dim)
+        GgmlType::F16 => row_bytes
+            .chunks_exact(2)
+            .take(in_dim)
             .zip(x.iter())
             .map(|(b, &xi)| quant::f16_to_f32(u16::from_le_bytes([b[0], b[1]])) * xi)
             .sum(),
@@ -327,44 +429,56 @@ fn dot_inline(row_bytes: &[u8], dtype: GgmlType, x: &[f32], in_dim: usize) -> f3
 /// of the dequantized block with a slice of x[].  No heap allocation.
 #[inline]
 fn dot_q4k(data: &[u8], x: &[f32], n: usize) -> f32 {
-    const QK:    usize = 256;
+    const QK: usize = 256;
     const BYTES: usize = 144;
     let mut acc = 0.0f32;
     for b in 0..((n + QK - 1) / QK) {
         let src = b * BYTES;
-        if src + BYTES > data.len() { break; }
-        let d    = quant::f16_to_f32(u16::from_le_bytes([data[src],     data[src + 1]]));
+        if src + BYTES > data.len() {
+            break;
+        }
+        let d = quant::f16_to_f32(u16::from_le_bytes([data[src], data[src + 1]]));
         let dmin = quant::f16_to_f32(u16::from_le_bytes([data[src + 2], data[src + 3]]));
-        if d == 0.0 { continue; }
-        let sc = &data[src + 4 .. src + 16];
-        let qs = &data[src + 16 .. src + 144];
+        if d == 0.0 {
+            continue;
+        }
+        let sc = &data[src + 4..src + 16];
+        let qs = &data[src + 16..src + 144];
 
         // Unpack 8 (scale, min) pairs — same as quant::dequant_q4_k
         let mut scales = [0u8; 8];
-        let mut mins   = [0u8; 8];
+        let mut mins = [0u8; 8];
         for k in 0..4usize {
-            scales[k]     = sc[k]     & 63;
-            mins[k]       = sc[k + 4] & 63;
-            scales[k + 4] = (sc[k + 8] & 0x0F) | ((sc[k]     >> 6) << 4);
-            mins[k + 4]   = (sc[k + 8] >> 4)   | ((sc[k + 4] >> 6) << 4);
+            scales[k] = sc[k] & 63;
+            mins[k] = sc[k + 4] & 63;
+            scales[k + 4] = (sc[k + 8] & 0x0F) | ((sc[k] >> 6) << 4);
+            mins[k + 4] = (sc[k + 8] >> 4) | ((sc[k + 4] >> 6) << 4);
         }
 
         let mut q_off = 0usize;
-        let mut si    = 0usize;
-        let mut base  = b * QK;
+        let mut si = 0usize;
+        let mut base = b * QK;
         for _ in 0..4 {
-            let d1 = d * scales[si]     as f32;  let m1 = dmin * mins[si]     as f32;
-            let d2 = d * scales[si + 1] as f32;  let m2 = dmin * mins[si + 1] as f32;
+            let d1 = d * scales[si] as f32;
+            let m1 = dmin * mins[si] as f32;
+            let d2 = d * scales[si + 1] as f32;
+            let m2 = dmin * mins[si + 1] as f32;
             for l in 0..32 {
                 let byte = qs[q_off + l];
-                let lo   = (byte & 0x0F) as f32;
-                let hi   = (byte >> 4)   as f32;
+                let lo = (byte & 0x0F) as f32;
+                let hi = (byte >> 4) as f32;
                 let i0 = base + l;
                 let i1 = base + 32 + l;
-                if i0 < n && i0 < x.len() { acc += (d1 * lo - m1) * x[i0]; }
-                if i1 < n && i1 < x.len() { acc += (d2 * hi - m2) * x[i1]; }
+                if i0 < n && i0 < x.len() {
+                    acc += (d1 * lo - m1) * x[i0];
+                }
+                if i1 < n && i1 < x.len() {
+                    acc += (d2 * hi - m2) * x[i1];
+                }
             }
-            q_off += 32; si += 2; base += 64;
+            q_off += 32;
+            si += 2;
+            base += 64;
         }
     }
     acc
@@ -373,37 +487,47 @@ fn dot_q4k(data: &[u8], x: &[f32], n: usize) -> f32 {
 /// Zero-allocation Q6_K dot product.
 #[inline]
 fn dot_q6k(data: &[u8], x: &[f32], n: usize) -> f32 {
-    const QK:    usize = 256;
+    const QK: usize = 256;
     const BYTES: usize = 210;
     let mut acc = 0.0f32;
     for b in 0..((n + QK - 1) / QK) {
         let src = b * BYTES;
-        if src + BYTES > data.len() { break; }
-        let ql_all = &data[src ..       src + 128];
-        let qh_all = &data[src + 128 .. src + 192];
-        let sc_all = &data[src + 192 .. src + 208];
-        let d      = quant::f16_to_f32(u16::from_le_bytes([data[src + 208], data[src + 209]]));
-        let base   = b * QK;
+        if src + BYTES > data.len() {
+            break;
+        }
+        let ql_all = &data[src..src + 128];
+        let qh_all = &data[src + 128..src + 192];
+        let sc_all = &data[src + 192..src + 208];
+        let d = quant::f16_to_f32(u16::from_le_bytes([data[src + 208], data[src + 209]]));
+        let base = b * QK;
         for half in 0..2usize {
             let ql = &ql_all[half * 64..];
             let qh = &qh_all[half * 32..];
-            let sc = &sc_all[half *  8..];
-            let bh  = base + half * 128;
+            let sc = &sc_all[half * 8..];
+            let bh = base + half * 128;
             for l in 0..32usize {
                 let is = l / 16;
-                let q1 = ((ql[l]    & 0x0F) | (((qh[l] >> 0) & 3) << 4)) as i32 - 32;
-                let q2 = ((ql[l+32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) as i32 - 32;
-                let q3 = ((ql[l]    >>   4) | (((qh[l] >> 4) & 3) << 4)) as i32 - 32;
-                let q4 = ((ql[l+32] >>   4) | (((qh[l] >> 6) & 3) << 4)) as i32 - 32;
-                let s1 = d * (sc[is    ] as i8) as f32;
+                let q1 = ((ql[l] & 0x0F) | (((qh[l] >> 0) & 3) << 4)) as i32 - 32;
+                let q2 = ((ql[l + 32] & 0x0F) | (((qh[l] >> 2) & 3) << 4)) as i32 - 32;
+                let q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) as i32 - 32;
+                let q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) as i32 - 32;
+                let s1 = d * (sc[is] as i8) as f32;
                 let s2 = d * (sc[is + 2] as i8) as f32;
                 let s3 = d * (sc[is + 4] as i8) as f32;
                 let s4 = d * (sc[is + 6] as i8) as f32;
-                let (i0,i1,i2,i3) = (bh+l, bh+l+32, bh+l+64, bh+l+96);
-                if i0 < n && i0 < x.len() { acc += s1 * q1 as f32 * x[i0]; }
-                if i1 < n && i1 < x.len() { acc += s2 * q2 as f32 * x[i1]; }
-                if i2 < n && i2 < x.len() { acc += s3 * q3 as f32 * x[i2]; }
-                if i3 < n && i3 < x.len() { acc += s4 * q4 as f32 * x[i3]; }
+                let (i0, i1, i2, i3) = (bh + l, bh + l + 32, bh + l + 64, bh + l + 96);
+                if i0 < n && i0 < x.len() {
+                    acc += s1 * q1 as f32 * x[i0];
+                }
+                if i1 < n && i1 < x.len() {
+                    acc += s2 * q2 as f32 * x[i1];
+                }
+                if i2 < n && i2 < x.len() {
+                    acc += s3 * q3 as f32 * x[i2];
+                }
+                if i3 < n && i3 < x.len() {
+                    acc += s4 * q4 as f32 * x[i3];
+                }
             }
         }
     }
@@ -414,13 +538,15 @@ fn dot_q6k(data: &[u8], x: &[f32], n: usize) -> f32 {
 #[inline]
 fn dot_q8_0(data: &[u8], x: &[f32], n: usize) -> f32 {
     const BLOCK: usize = 34;
-    const EPB:   usize = 32;
+    const EPB: usize = 32;
     let mut acc = 0.0f32;
     for (b, block) in data.chunks_exact(BLOCK).enumerate() {
         let scale = quant::f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for i in 0..EPB {
             let idx = b * EPB + i;
-            if idx >= n || idx >= x.len() { break; }
+            if idx >= n || idx >= x.len() {
+                break;
+            }
             acc += (block[2 + i] as i8) as f32 * scale * x[idx];
         }
     }
@@ -430,41 +556,56 @@ fn dot_q8_0(data: &[u8], x: &[f32], n: usize) -> f32 {
 /// Zero-allocation Q5_K dot product.
 #[inline]
 fn dot_q5k(data: &[u8], x: &[f32], n: usize) -> f32 {
-    const QK:    usize = 256;
+    const QK: usize = 256;
     const BYTES: usize = 176;
     let mut acc = 0.0f32;
     for b in 0..((n + QK - 1) / QK) {
         let src = b * BYTES;
-        if src + BYTES > data.len() { break; }
-        let d    = quant::f16_to_f32(u16::from_le_bytes([data[src],     data[src + 1]]));
-        let dmin = quant::f16_to_f32(u16::from_le_bytes([data[src + 2], data[src + 3]]));
-        if d == 0.0 { continue; }
-        let sc  = &data[src + 4  .. src + 16];
-        let qh  = &data[src + 16 .. src + 48];
-        let qs  = &data[src + 48 .. src + 176];
-        let mut scales = [0u8; 8]; let mut mins = [0u8; 8];
-        for k in 0..4usize {
-            scales[k]     = sc[k]     & 63;
-            mins[k]       = sc[k + 4] & 63;
-            scales[k + 4] = (sc[k + 8] & 0x0F) | ((sc[k]     >> 6) << 4);
-            mins[k + 4]   = (sc[k + 8] >> 4)   | ((sc[k + 4] >> 6) << 4);
+        if src + BYTES > data.len() {
+            break;
         }
-        let mut q_off = 0usize; let mut si = 0usize; let mut oi = b * QK;
+        let d = quant::f16_to_f32(u16::from_le_bytes([data[src], data[src + 1]]));
+        let dmin = quant::f16_to_f32(u16::from_le_bytes([data[src + 2], data[src + 3]]));
+        if d == 0.0 {
+            continue;
+        }
+        let sc = &data[src + 4..src + 16];
+        let qh = &data[src + 16..src + 48];
+        let qs = &data[src + 48..src + 176];
+        let mut scales = [0u8; 8];
+        let mut mins = [0u8; 8];
+        for k in 0..4usize {
+            scales[k] = sc[k] & 63;
+            mins[k] = sc[k + 4] & 63;
+            scales[k + 4] = (sc[k + 8] & 0x0F) | ((sc[k] >> 6) << 4);
+            mins[k + 4] = (sc[k + 8] >> 4) | ((sc[k + 4] >> 6) << 4);
+        }
+        let mut q_off = 0usize;
+        let mut si = 0usize;
+        let mut oi = b * QK;
         for round in 0..4u8 {
             let u1: u8 = 1 << (round * 2);
             let u2: u8 = 1 << (round * 2 + 1);
-            let d1 = d * scales[si] as f32;     let m1 = dmin * mins[si] as f32;
-            let d2 = d * scales[si+1] as f32;   let m2 = dmin * mins[si+1] as f32;
+            let d1 = d * scales[si] as f32;
+            let m1 = dmin * mins[si] as f32;
+            let d2 = d * scales[si + 1] as f32;
+            let m2 = dmin * mins[si + 1] as f32;
             for l in 0..32usize {
-                let h  = qh[l];
+                let h = qh[l];
                 let q0 = (qs[q_off + l] & 0x0F) as f32 + if h & u1 != 0 { 16.0 } else { 0.0 };
-                let q1 = (qs[q_off + l] >>    4) as f32 + if h & u2 != 0 { 16.0 } else { 0.0 };
+                let q1 = (qs[q_off + l] >> 4) as f32 + if h & u2 != 0 { 16.0 } else { 0.0 };
                 let i0 = oi + l;
                 let i1 = oi + 32 + l;
-                if i0 < n && i0 < x.len() { acc += (d1 * q0 - m1) * x[i0]; }
-                if i1 < n && i1 < x.len() { acc += (d2 * q1 - m2) * x[i1]; }
+                if i0 < n && i0 < x.len() {
+                    acc += (d1 * q0 - m1) * x[i0];
+                }
+                if i1 < n && i1 < x.len() {
+                    acc += (d2 * q1 - m2) * x[i1];
+                }
             }
-            q_off += 32; si += 2; oi += 64;
+            q_off += 32;
+            si += 2;
+            oi += 64;
         }
     }
     acc
@@ -473,31 +614,30 @@ fn dot_q5k(data: &[u8], x: &[f32], n: usize) -> f32 {
 /// Dispatch raw quantized bytes to the appropriate dequant function from quant.rs.
 fn dequant_dispatch(data: &[u8], dtype: GgmlType, n_elem: usize) -> Vec<f32> {
     match dtype {
-        GgmlType::F32  => data.chunks_exact(4)
+        GgmlType::F32 => data
+            .chunks_exact(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect(),
-        GgmlType::F16  => data.chunks_exact(2)
+        GgmlType::F16 => data
+            .chunks_exact(2)
             .map(|b| quant::f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
             .collect(),
-        GgmlType::BF16              => quant::dequant_bf16(data, n_elem),
-        GgmlType::Q8_0              => quant::dequant_q8_0(data, n_elem),
-        GgmlType::Q4_0              => quant::dequant_q4_0(data, n_elem),
-        GgmlType::Q4_1              => quant::dequant_q4_1(data, n_elem),
-        GgmlType::Q5_0              => quant::dequant_q5_0(data, n_elem),
-        GgmlType::Q5_1              => quant::dequant_q5_1(data, n_elem),
-        GgmlType::Q2K               => quant::dequant_q2_k(data, n_elem),
-        GgmlType::Q3KS | GgmlType::Q3KM | GgmlType::Q3KL
-                                    => quant::dequant_q3_k(data, n_elem),
-        GgmlType::Q4KS | GgmlType::Q4KM
-                                    => quant::dequant_q4_k(data, n_elem),
-        GgmlType::Q5KS | GgmlType::Q5KM
-                                    => quant::dequant_q5_k(data, n_elem),
-        GgmlType::Q6K               => quant::dequant_q6_k(data, n_elem),
-        GgmlType::Q8K               => quant::dequant_q8_k(data, n_elem),
-        GgmlType::IQ4NL             => quant::dequant_iq4_nl(data, n_elem),
-        GgmlType::IQ4XS             => quant::dequant_iq4_xs(data, n_elem),
-        GgmlType::TQ2_0             => quant::dequant_tq2_0(data, n_elem),
-        _                           => vec![0.0; n_elem],
+        GgmlType::BF16 => quant::dequant_bf16(data, n_elem),
+        GgmlType::Q8_0 => quant::dequant_q8_0(data, n_elem),
+        GgmlType::Q4_0 => quant::dequant_q4_0(data, n_elem),
+        GgmlType::Q4_1 => quant::dequant_q4_1(data, n_elem),
+        GgmlType::Q5_0 => quant::dequant_q5_0(data, n_elem),
+        GgmlType::Q5_1 => quant::dequant_q5_1(data, n_elem),
+        GgmlType::Q2K => quant::dequant_q2_k(data, n_elem),
+        GgmlType::Q3KS | GgmlType::Q3KM | GgmlType::Q3KL => quant::dequant_q3_k(data, n_elem),
+        GgmlType::Q4KS | GgmlType::Q4KM => quant::dequant_q4_k(data, n_elem),
+        GgmlType::Q5KS | GgmlType::Q5KM => quant::dequant_q5_k(data, n_elem),
+        GgmlType::Q6K => quant::dequant_q6_k(data, n_elem),
+        GgmlType::Q8K => quant::dequant_q8_k(data, n_elem),
+        GgmlType::IQ4NL => quant::dequant_iq4_nl(data, n_elem),
+        GgmlType::IQ4XS => quant::dequant_iq4_xs(data, n_elem),
+        GgmlType::TQ2_0 => quant::dequant_tq2_0(data, n_elem),
+        _ => vec![0.0; n_elem],
     }
 }
 
@@ -508,7 +648,10 @@ fn dequant_dispatch(data: &[u8], dtype: GgmlType, n_elem: usize) -> Vec<f32> {
 // Research TurboQuant blog); this engine does not implement their random-rotation / PolarQuant stack.
 
 enum KVCells {
-    F32 { k: Vec<f32>, v: Vec<f32> },
+    F32 {
+        k: Vec<f32>,
+        v: Vec<f32>,
+    },
     Q8 {
         k: Vec<i8>,
         v: Vec<i8>,
@@ -519,7 +662,7 @@ enum KVCells {
 
 struct KVLayer {
     stride: usize,
-    cells:  KVCells,
+    cells: KVCells,
 }
 
 impl KVLayer {
@@ -528,8 +671,8 @@ impl KVLayer {
         let size = ctx_len * stride;
         let cells = if q8 {
             KVCells::Q8 {
-                k:       vec![0i8; size],
-                v:       vec![0i8; size],
+                k: vec![0i8; size],
+                v: vec![0i8; size],
                 scale_k: vec![0.0; ctx_len],
                 scale_v: vec![0.0; ctx_len],
             }
@@ -586,10 +729,10 @@ impl KVLayer {
 // --- Inference engine ---------------------------------------------------------
 
 pub struct KillerInference {
-    pub config:    ModelConfig,
+    pub config: ModelConfig,
     pub tokenizer: KillerTokenizer,
-    weights:       HashMap<String, Vec<f32>>,    // small tensors (norms, biases): always f32
-    weights_q:     HashMap<String, QuantTensor>, // large tensors: stay quantized, dequant per-row
+    weights: HashMap<String, Vec<f32>>, // small tensors (norms, biases): always f32
+    weights_q: HashMap<String, QuantTensor>, // large tensors: stay quantized, dequant per-row
 }
 
 impl KillerInference {
@@ -603,28 +746,41 @@ impl KillerInference {
     ///   • Mistral-7B-Instruct-v0.3.Q4_K_M.gguf  (~4.4 GB)
     pub fn load(path: &str) -> Result<Self, String> {
         eprintln!("[Killer] Loading: {}", path);
-        let gguf      = GgufFile::open(path)?;
+        let gguf = GgufFile::open(path)?;
         let mut config = ModelConfig::from_gguf(&gguf)?;
-        let tokenizer  = KillerTokenizer::from_gguf(&gguf)?;
+        let tokenizer = KillerTokenizer::from_gguf(&gguf)?;
         validate_model_shapes(&config, &gguf.tensors, tokenizer.vocab_size)
             .map_err(|e| format!("Invalid model '{}': {}", path, e))?;
 
-        eprintln!("[Killer] {:?} | layers={} heads={} kv_heads={} embd={} vocab={} rope_theta={} n_ff={} ctx_len={}",
-            config.arch, config.n_layers, config.n_heads, config.n_kv_heads, config.n_embd, config.vocab_size, config.rope_theta, config.n_ff, config.ctx_len);
+        eprintln!(
+            "[Killer] {:?} | layers={} heads={} kv_heads={} embd={} vocab={} rope_theta={} n_ff={} ctx_len={}",
+            config.arch,
+            config.n_layers,
+            config.n_heads,
+            config.n_kv_heads,
+            config.n_embd,
+            config.vocab_size,
+            config.rope_theta,
+            config.n_ff,
+            config.ctx_len
+        );
 
         // Threshold: tensors with >= 100K elements stay quantized (saves ~6× RAM for 7B models).
         // Norms (n_embd), biases (n_heads×head_dim) are tiny — dequant immediately to f32.
         const QUANT_THRESHOLD: usize = 100_000;
 
-        let mut weights   = HashMap::new();
+        let mut weights = HashMap::new();
         let mut weights_q = HashMap::new();
         let names: Vec<String> = gguf.tensor_names().iter().map(|s| s.to_string()).collect();
-        eprintln!("[Killer] Loading {} tensors (large ones stay quantized)...", names.len());
+        eprintln!(
+            "[Killer] Loading {} tensors (large ones stay quantized)...",
+            names.len()
+        );
 
         for name in &names {
             let info = match gguf.tensors.get(name.as_str()) {
                 Some(i) => i,
-                None    => continue,
+                None => continue,
             };
             let n_elem = info.n_elements() as usize;
 
@@ -639,30 +795,44 @@ impl KillerInference {
             } else {
                 // Small tensor — dequant to f32 once
                 match gguf.load_tensor_f32(name) {
-                    Ok(data)  => { weights.insert(name.clone(), data); }
-                    Err(e)    => eprintln!("[Killer] skip '{}': {}", name, e),
+                    Ok(data) => {
+                        weights.insert(name.clone(), data);
+                    }
+                    Err(e) => eprintln!("[Killer] skip '{}': {}", name, e),
                 }
             }
         }
-        eprintln!("[Killer] Loaded {} dense + {} quantized tensors.",
-                  weights.len(), weights_q.len());
+        eprintln!(
+            "[Killer] Loaded {} dense + {} quantized tensors.",
+            weights.len(),
+            weights_q.len()
+        );
 
         // Fix vocab_size: derive from actual weight dimensions
-        let embed_cols = weights_q.get("token_embd.weight").map(|q| q.rows)
+        let embed_cols = weights_q
+            .get("token_embd.weight")
+            .map(|q| q.rows)
             .or_else(|| weights_q.get("output.weight").map(|q| q.rows));
         if let Some(n) = embed_cols {
             if n > config.vocab_size {
-                eprintln!("[Killer] vocab_size corrected {} -> {} (from weights)", config.vocab_size, n);
+                eprintln!(
+                    "[Killer] vocab_size corrected {} -> {} (from weights)",
+                    config.vocab_size, n
+                );
                 config.vocab_size = n;
             }
         } else {
             // Fallback: check f32 weights (tiny models only)
-            let embed_w = weights.get("token_embd.weight")
+            let embed_w = weights
+                .get("token_embd.weight")
                 .or_else(|| weights.get("output.weight"));
             if let Some(w) = embed_w {
                 let n = w.len() / config.n_embd.max(1);
                 if n > config.vocab_size {
-                    eprintln!("[Killer] vocab_size corrected {} -> {} (from f32 weights)", config.vocab_size, n);
+                    eprintln!(
+                        "[Killer] vocab_size corrected {} -> {} (from f32 weights)",
+                        config.vocab_size, n
+                    );
                     config.vocab_size = n;
                 }
             }
@@ -672,7 +842,12 @@ impl KillerInference {
             config.vocab_size = tokenizer.vocab_size;
         }
 
-        Ok(KillerInference { config, tokenizer, weights, weights_q })
+        Ok(KillerInference {
+            config,
+            tokenizer,
+            weights,
+            weights_q,
+        })
     }
 
     // -- Public API ------------------------------------------------------------
@@ -699,12 +874,7 @@ impl KillerInference {
 
         let kv_q8 = cfg.kv_q8
             || std::env::var("KILLER_KV_Q8")
-                .map(|v| {
-                    matches!(
-                        v.to_lowercase().as_str(),
-                        "1" | "true" | "yes" | "on"
-                    )
-                })
+                .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
                 .unwrap_or(false);
         if kv_q8 {
             eprintln!(
@@ -713,14 +883,7 @@ impl KillerInference {
         }
 
         let mut kv: Vec<KVLayer> = (0..self.config.n_layers)
-            .map(|_| {
-                KVLayer::new(
-                    kv_len,
-                    self.config.n_kv_heads,
-                    self.config.head_dim,
-                    kv_q8,
-                )
-            })
+            .map(|_| KVLayer::new(kv_len, self.config.n_kv_heads, self.config.head_dim, kv_q8))
             .collect();
 
         let mut pos = 0usize;
@@ -733,7 +896,7 @@ impl KillerInference {
 
         // Last prompt token → first logits we care about
         let mut last_token = *tokens.last().unwrap_or(&self.tokenizer.bos_id);
-        let mut generated  = Vec::new();
+        let mut generated = Vec::new();
         // Sliding window of recent tokens for repetition penalty (last 64 tokens)
         let mut recent: Vec<u32> = Vec::with_capacity(64);
         let mut _first_step_done = false;
@@ -745,20 +908,31 @@ impl KillerInference {
             if step == 0 {
                 let max_l = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
                 let min_l = logits.iter().cloned().fold(f32::INFINITY, f32::min);
-                let mut top: Vec<(f32, u32)> = logits.iter().enumerate()
-                    .map(|(i, &v)| (v, i as u32)).collect();
+                let mut top: Vec<(f32, u32)> = logits.iter().enumerate().map(|(i, &v)| (v, i as u32)).collect();
                 top.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-                let top5: Vec<String> = top[..5.min(top.len())].iter()
+                let top5: Vec<String> = top[..5.min(top.len())]
+                    .iter()
                     .map(|(v, id)| format!("{}({:.1})", self.tokenizer.token_str(*id), v))
                     .collect();
-                eprintln!("[dbg] logits range=[{:.1},{:.1}] top5=[{}]", min_l, max_l, top5.join(", "));
+                eprintln!(
+                    "[dbg] logits range=[{:.1},{:.1}] top5=[{}]",
+                    min_l,
+                    max_l,
+                    top5.join(", ")
+                );
             }
 
             let next_tok = sample_seeded(&logits, &cfg.sampling, step, &recent, base_seed);
 
-            if self.tokenizer.is_eos(next_tok) { break; }
-            if cfg.stop_tokens.contains(&next_tok) { break; }
-            if pos + 1 >= self.config.ctx_len { break; }
+            if self.tokenizer.is_eos(next_tok) {
+                break;
+            }
+            if cfg.stop_tokens.contains(&next_tok) {
+                break;
+            }
+            if pos + 1 >= self.config.ctx_len {
+                break;
+            }
 
             let tok_str = self.tokenizer.token_str(next_tok);
             eprint!("{}", tok_str);
@@ -767,7 +941,9 @@ impl KillerInference {
 
             generated.push(next_tok);
             // Track recent tokens for repetition penalty (sliding window)
-            if recent.len() >= 64 { recent.remove(0); }
+            if recent.len() >= 64 {
+                recent.remove(0);
+            }
             recent.push(next_tok);
             last_token = next_tok;
             pos += 1;
@@ -788,7 +964,9 @@ impl KillerInference {
     /// Errors if the forward pass fails (e.g. a matvec worker thread panicked).
     pub fn embed_text(&mut self, text: &str) -> Result<Vec<f32>, String> {
         let tokens = self.tokenizer.encode(text, true);
-        if tokens.is_empty() { return Ok(vec![0.0; self.config.n_embd]); }
+        if tokens.is_empty() {
+            return Ok(vec![0.0; self.config.n_embd]);
+        }
 
         let ctx_limit = self.config.ctx_len.min(512);
         // Embeddings need full-precision KV for stable pooled vectors.
@@ -801,15 +979,23 @@ impl KillerInference {
 
         for (pos, &tok) in tokens.iter().take(n).enumerate() {
             let h = self.forward_hidden(tok, pos, &mut kv)?;
-            for (pi, &hi) in pooled.iter_mut().zip(h.iter()) { *pi += hi; }
+            for (pi, &hi) in pooled.iter_mut().zip(h.iter()) {
+                *pi += hi;
+            }
         }
 
         // Mean pool
-        for v in &mut pooled { *v /= n as f32; }
+        for v in &mut pooled {
+            *v /= n as f32;
+        }
 
         // L2 normalize so cosine similarity = dot product
         let norm: f32 = pooled.iter().map(|&v| v * v).sum::<f32>().sqrt();
-        if norm > 1e-8 { for v in &mut pooled { *v /= norm; } }
+        if norm > 1e-8 {
+            for v in &mut pooled {
+                *v /= norm;
+            }
+        }
         Ok(pooled)
     }
 
@@ -844,7 +1030,7 @@ impl KillerInference {
     }
 
     fn embed(&self, token: u32) -> Vec<f32> {
-        let d  = self.config.n_embd;
+        let d = self.config.n_embd;
         let id = token as usize;
         // Quantized embedding table: dequant just the one row (token's embedding)
         if let Some(q) = self.weights_q.get("token_embd.weight") {
@@ -852,14 +1038,16 @@ impl KillerInference {
         }
         if let Some(w) = self.weights.get("token_embd.weight") {
             let s = id * d;
-            if s + d <= w.len() { return w[s..s + d].to_vec(); }
+            if s + d <= w.len() {
+                return w[s..s + d].to_vec();
+            }
         }
         vec![0.0; d]
     }
 
     fn lm_head(&self, x: &[f32]) -> Result<Vec<f32>, String> {
         let vocab = self.config.vocab_size;
-        let embd  = self.config.n_embd;
+        let embd = self.config.n_embd;
         if let Some(q) = self.weights_q.get("output.weight") {
             return q.matvec(x, vocab, embd);
         }
@@ -881,14 +1069,14 @@ impl KillerInference {
     fn layer(&self, x: &[f32], pos: usize, layer: usize, kv: &mut Vec<KVLayer>) -> Result<Vec<f32>, String> {
         // Attention sublayer
         let attn_norm_w = self.weights.get(&format!("blk.{}.attn_norm.weight", layer));
-        let x_normed    = rms_norm(x, attn_norm_w.map(|v| v.as_slice()), self.config.norm_eps);
-        let attn_out    = self.attention(&x_normed, pos, layer, kv)?;
-        let x           = add(x, &attn_out);
+        let x_normed = rms_norm(x, attn_norm_w.map(|v| v.as_slice()), self.config.norm_eps);
+        let attn_out = self.attention(&x_normed, pos, layer, kv)?;
+        let x = add(x, &attn_out);
 
         // FFN sublayer
         let ffn_norm_w = self.weights.get(&format!("blk.{}.ffn_norm.weight", layer));
-        let x_normed2  = rms_norm(&x, ffn_norm_w.map(|v| v.as_slice()), self.config.norm_eps);
-        let ffn_out    = self.ffn(&x_normed2, layer)?;
+        let x_normed2 = rms_norm(&x, ffn_norm_w.map(|v| v.as_slice()), self.config.norm_eps);
+        let ffn_out = self.ffn(&x_normed2, layer)?;
 
         // Surgical FFN explosion guard — clamp only ffn_out (before residual add).
         //
@@ -900,10 +1088,10 @@ impl KillerInference {
         // Normal FFN output is 0.3-3× the residual. The explosion is 50× the residual.
         // Clamping ffn_out to 3× residual_L2 surgically removes the spike, leaving
         // the residual stream untouched and letting later layers grow naturally.
-        let x_l2      = x.iter().map(|&v| v * v).sum::<f32>().sqrt().max(1.0);
-        let ffn_l2    = ffn_out.iter().map(|&v| v * v).sum::<f32>().sqrt();
-        let ffn_ceil  = x_l2 * 3.0;   // normal FFN contribution is ≤3× residual
-        let ffn_out   = if ffn_l2 > ffn_ceil {
+        let x_l2 = x.iter().map(|&v| v * v).sum::<f32>().sqrt().max(1.0);
+        let ffn_l2 = ffn_out.iter().map(|&v| v * v).sum::<f32>().sqrt();
+        let ffn_ceil = x_l2 * 3.0; // normal FFN contribution is ≤3× residual
+        let ffn_out = if ffn_l2 > ffn_ceil {
             let scale = ffn_ceil / ffn_l2;
             ffn_out.into_iter().map(|v| v * scale).collect::<Vec<_>>()
         } else {
@@ -916,26 +1104,50 @@ impl KillerInference {
     // -- Self-attention with RoPE + GQA + KV cache + optional QKV bias ---------
 
     fn attention(&self, x: &[f32], pos: usize, layer: usize, kv: &mut Vec<KVLayer>) -> Result<Vec<f32>, String> {
-        let cfg      = &self.config;
-        let hd       = cfg.head_dim;
-        let q_dim    = cfg.n_heads    * hd;
-        let kv_dim   = cfg.n_kv_heads * hd;
+        let cfg = &self.config;
+        let hd = cfg.head_dim;
+        let q_dim = cfg.n_heads * hd;
+        let kv_dim = cfg.n_kv_heads * hd;
         let kv_layer = &mut kv[layer];
         let use_bias = cfg.arch.has_qkv_bias();
 
         // Q K V projections (+ bias when Qwen2)
-        let q = self.proj_maybe_bias(x, &format!("blk.{}.attn_q.weight",      layer),
-                                         if use_bias { Some(format!("blk.{}.attn_q.bias", layer)) } else { None },
-                                         q_dim,  cfg.n_embd)?;
-        let k = self.proj_maybe_bias(x, &format!("blk.{}.attn_k.weight",      layer),
-                                         if use_bias { Some(format!("blk.{}.attn_k.bias", layer)) } else { None },
-                                         kv_dim, cfg.n_embd)?;
-        let v = self.proj_maybe_bias(x, &format!("blk.{}.attn_v.weight",      layer),
-                                         if use_bias { Some(format!("blk.{}.attn_v.bias", layer)) } else { None },
-                                         kv_dim, cfg.n_embd)?;
+        let q = self.proj_maybe_bias(
+            x,
+            &format!("blk.{}.attn_q.weight", layer),
+            if use_bias {
+                Some(format!("blk.{}.attn_q.bias", layer))
+            } else {
+                None
+            },
+            q_dim,
+            cfg.n_embd,
+        )?;
+        let k = self.proj_maybe_bias(
+            x,
+            &format!("blk.{}.attn_k.weight", layer),
+            if use_bias {
+                Some(format!("blk.{}.attn_k.bias", layer))
+            } else {
+                None
+            },
+            kv_dim,
+            cfg.n_embd,
+        )?;
+        let v = self.proj_maybe_bias(
+            x,
+            &format!("blk.{}.attn_v.weight", layer),
+            if use_bias {
+                Some(format!("blk.{}.attn_v.bias", layer))
+            } else {
+                None
+            },
+            kv_dim,
+            cfg.n_embd,
+        )?;
 
         // Apply RoPE positional encoding to Q and K
-        let q = rope(&q, pos, cfg.n_heads,    hd, cfg.rope_theta, cfg.arch.rope_neox());
+        let q = rope(&q, pos, cfg.n_heads, hd, cfg.rope_theta, cfg.arch.rope_neox());
         let k = rope(&k, pos, cfg.n_kv_heads, hd, cfg.rope_theta, cfg.arch.rope_neox());
 
         // Write current K/V into cache (guard against pos >= kv_cap)
@@ -946,15 +1158,15 @@ impl KillerInference {
         }
 
         // Compute attention output for each query head
-        let scale   = 1.0 / (hd as f32).sqrt();
+        let scale = 1.0 / (hd as f32).sqrt();
         // Use actual KV cache size (not config.ctx_len which may be 131072)
-        let ctx     = (pos + 1).min(kv_cap);
+        let ctx = (pos + 1).min(kv_cap);
         let mut out = vec![0.0f32; q_dim];
 
         for h in 0..cfg.n_heads {
             // GQA: map query head → kv head
             let kv_h = h * cfg.n_kv_heads / cfg.n_heads;
-            let q_h  = &q[h * hd..(h + 1) * hd];
+            let q_h = &q[h * hd..(h + 1) * hd];
 
             // Attention scores: Q·Kᵀ / √d_k
             let mut scores = Vec::with_capacity(ctx);
@@ -965,11 +1177,7 @@ impl KillerInference {
                         scores.push(dot(q_h, k_h) * scale);
                     }
                 }
-                KVCells::Q8 {
-                    k: kq,
-                    scale_k,
-                    ..
-                } => {
+                KVCells::Q8 { k: kq, scale_k, .. } => {
                     let skp = scale_k;
                     for p in 0..ctx {
                         let base = p * stride + kv_h * hd;
@@ -995,11 +1203,7 @@ impl KillerInference {
                         }
                     }
                 }
-                KVCells::Q8 {
-                    v: vq,
-                    scale_v,
-                    ..
-                } => {
+                KVCells::Q8 { v: vq, scale_v, .. } => {
                     for p in 0..ctx {
                         let base = p * stride + kv_h * hd;
                         let sv = scale_v[p];
@@ -1022,12 +1226,10 @@ impl KillerInference {
 
         // Gate and up projections (checked in weights_q first via self.proj)
         let gate = self.proj(x, &format!("blk.{}.ffn_gate.weight", layer), cfg.n_ff, cfg.n_embd)?;
-        let up   = self.proj(x, &format!("blk.{}.ffn_up.weight",   layer), cfg.n_ff, cfg.n_embd)?;
+        let up = self.proj(x, &format!("blk.{}.ffn_up.weight", layer), cfg.n_ff, cfg.n_embd)?;
 
         // SwiGLU activation: silu(gate) ⊙ up
-        let hidden: Vec<f32> = gate.iter().zip(up.iter())
-            .map(|(&g, &u)| silu(g) * u)
-            .collect();
+        let hidden: Vec<f32> = gate.iter().zip(up.iter()).map(|(&g, &u)| silu(g) * u).collect();
 
         // Down projection — MUST use self.proj() so weights_q is checked.
         // For a 7B model ffn_down is ~68M elements → lives in weights_q, not weights.
@@ -1044,17 +1246,25 @@ impl KillerInference {
         }
         Ok(match self.weights.get(name) {
             Some(w) => matmul(x, w, out_dim, in_dim),
-            None    => vec![0.0; out_dim],
+            None => vec![0.0; out_dim],
         })
     }
 
     /// Projection with an optional bias vector (used by Qwen2 for QKV).
-    fn proj_maybe_bias(&self, x: &[f32], weight: &str, bias: Option<String>,
-                       out_dim: usize, in_dim: usize) -> Result<Vec<f32>, String> {
+    fn proj_maybe_bias(
+        &self,
+        x: &[f32],
+        weight: &str,
+        bias: Option<String>,
+        out_dim: usize,
+        in_dim: usize,
+    ) -> Result<Vec<f32>, String> {
         let mut y = self.proj(x, weight, out_dim, in_dim)?;
         if let Some(bname) = bias {
             if let Some(bv) = self.weights.get(&bname) {
-                for (yi, &bi) in y.iter_mut().zip(bv.iter()) { *yi += bi; }
+                for (yi, &bi) in y.iter_mut().zip(bv.iter()) {
+                    *yi += bi;
+                }
             }
         }
         Ok(y)
@@ -1068,7 +1278,7 @@ fn rms_norm(x: &[f32], weight: Option<&[f32]>, eps: f32) -> Vec<f32> {
     let rms = (x.iter().map(|&v| v * v).sum::<f32>() / x.len() as f32 + eps).sqrt();
     match weight {
         Some(w) => x.iter().zip(w.iter()).map(|(&xi, &wi)| xi / rms * wi).collect(),
-        None    => x.iter().map(|&xi| xi / rms).collect(),
+        None => x.iter().map(|&xi| xi / rms).collect(),
     }
 }
 
@@ -1079,9 +1289,15 @@ fn matmul(x: &[f32], w: &[f32], out_dim: usize, in_dim: usize) -> Vec<f32> {
     let in_safe = in_dim.min(x.len());
     for r in 0..out_dim {
         let row_start = r * in_dim;
-        let row_end   = (row_start + in_safe).min(w.len());
-        if row_start >= w.len() { break; }
-        y[r] = x[..in_safe].iter().zip(&w[row_start..row_end]).map(|(&a, &b)| a * b).sum();
+        let row_end = (row_start + in_safe).min(w.len());
+        if row_start >= w.len() {
+            break;
+        }
+        y[r] = x[..in_safe]
+            .iter()
+            .zip(&w[row_start..row_end])
+            .map(|(&a, &b)| a * b)
+            .sum();
     }
     y
 }
@@ -1095,7 +1311,9 @@ fn matmul_t(x: &[f32], w: &[f32], out_dim: usize, in_dim: usize) -> Vec<f32> {
         let xc = x[c];
         for r in 0..out_dim {
             let idx = c * out_dim + r;
-            if idx < w.len() { y[r] += xc * w[idx]; }
+            if idx < w.len() {
+                y[r] += xc * w[idx];
+            }
         }
     }
     y
@@ -1113,22 +1331,27 @@ fn add(a: &[f32], b: &[f32]) -> Vec<f32> {
 
 /// Numerically stable softmax.
 fn softmax(x: &[f32]) -> Vec<f32> {
-    let max  = x.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let max = x.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
     let exp: Vec<f32> = x.iter().map(|&v| (v - max).exp()).collect();
     let sum: f32 = exp.iter().sum();
-    if sum > 0.0 { exp.iter().map(|&e| e / sum).collect() }
-    else          { vec![1.0 / x.len() as f32; x.len()] }
+    if sum > 0.0 {
+        exp.iter().map(|&e| e / sum).collect()
+    } else {
+        vec![1.0 / x.len() as f32; x.len()]
+    }
 }
 
 /// SiLU activation: x * σ(x)
-fn silu(x: f32) -> f32 { x / (1.0 + (-x).exp()) }
+fn silu(x: f32) -> f32 {
+    x / (1.0 + (-x).exp())
+}
 
 /// Rotary Position Embedding (RoPE) — in-place rotate pairs (x0, x1) per head.
 fn rope(x: &[f32], pos: usize, n_heads: usize, head_dim: usize, theta: f32, neox: bool) -> Vec<f32> {
     let mut out = x.to_vec();
     for h in 0..n_heads {
         for i in 0..head_dim / 2 {
-            let freq  = 1.0 / theta.powf(2.0 * i as f32 / head_dim as f32);
+            let freq = 1.0 / theta.powf(2.0 * i as f32 / head_dim as f32);
             let angle = pos as f32 * freq;
             let (sin, cos) = angle.sin_cos();
             let (ia, ib) = if neox {
@@ -1171,14 +1394,19 @@ mod tests {
     fn test_softmax_argmax_preserved() {
         let x = vec![0.1f32, 5.0, 0.3];
         let s = softmax(&x);
-        let max_idx = s.iter().enumerate().max_by(|a, b| a.1.partial_cmp(b.1).unwrap()).map(|(i,_)| i).unwrap();
+        let max_idx = s
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .map(|(i, _)| i)
+            .unwrap();
         assert_eq!(max_idx, 1);
     }
 
     #[test]
     fn test_matmul_identity() {
         // 2×2 identity matrix
-        let w = vec![1.0f32, 0.0,  0.0, 1.0];
+        let w = vec![1.0f32, 0.0, 0.0, 1.0];
         let x = vec![3.0f32, 5.0];
         let y = matmul(&x, &w, 2, 2);
         assert!((y[0] - 3.0).abs() < 1e-6);
@@ -1192,7 +1420,7 @@ mod tests {
 
     #[test]
     fn test_rope_output_length() {
-        let x = vec![1.0f32; 64];  // 2 heads × 32 head_dim
+        let x = vec![1.0f32; 64]; // 2 heads × 32 head_dim
         let out = rope(&x, 5, 2, 32, 10000.0, false);
         assert_eq!(out.len(), x.len());
     }
@@ -1205,8 +1433,12 @@ mod tests {
         let x = [1.0f32, 2.0, 3.0, 4.0];
         let a = rope(&x, 1, 1, 4, 10000.0, false);
         let b = rope(&x, 1, 1, 4, 10000.0, true);
-        for (g, e) in a.iter().zip([-1.14264f32, 1.922076, 2.959851, 4.0298]) { assert!((g - e).abs() < 1e-4, "{:?}", a); }
-        for (g, e) in b.iter().zip([-1.984111f32, 1.959901, 2.462378, 4.0198]) { assert!((g - e).abs() < 1e-4, "{:?}", b); }
+        for (g, e) in a.iter().zip([-1.14264f32, 1.922076, 2.959851, 4.0298]) {
+            assert!((g - e).abs() < 1e-4, "{:?}", a);
+        }
+        for (g, e) in b.iter().zip([-1.984111f32, 1.959901, 2.462378, 4.0198]) {
+            assert!((g - e).abs() < 1e-4, "{:?}", b);
+        }
     }
 
     #[test]
@@ -1224,48 +1456,81 @@ mod tests {
     }
 
     // ---- crafted tiny GGUF (shape validation) ----
-    fn gstr(b: &mut Vec<u8>, s: &str) { b.extend((s.len() as u64).to_le_bytes()); b.extend(s.as_bytes()); }
-    fn kv_u32(b: &mut Vec<u8>, k: &str, v: u32) { gstr(b, k); b.extend(4u32.to_le_bytes()); b.extend(v.to_le_bytes()); }
+    fn gstr(b: &mut Vec<u8>, s: &str) {
+        b.extend((s.len() as u64).to_le_bytes());
+        b.extend(s.as_bytes());
+    }
+    fn kv_u32(b: &mut Vec<u8>, k: &str, v: u32) {
+        gstr(b, k);
+        b.extend(4u32.to_le_bytes());
+        b.extend(v.to_le_bytes());
+    }
 
     /// Build a tiny llama GGUF (all F32). `q_cols` is the out-dim of attn_q (8 is correct).
-    fn tiny_gguf(path: &std::path::Path, q_cols: u64) { tiny_gguf_arch(path, q_cols, "llama") }
+    fn tiny_gguf(path: &std::path::Path, q_cols: u64) {
+        tiny_gguf_arch(path, q_cols, "llama")
+    }
 
     /// Same LLaMA-layout tensors, with `general.architecture` and the key prefix set to `arch`.
     fn tiny_gguf_arch(path: &std::path::Path, q_cols: u64, arch: &str) {
         let mut b = Vec::new();
         let tensors: Vec<(String, Vec<u64>)> = {
-            let mut t = vec![("token_embd.weight".to_string(), vec![8, 4]), ("output_norm.weight".to_string(), vec![8])];
-            for (n, d) in [("attn_norm", vec![8]), ("attn_q", vec![8, q_cols]), ("attn_k", vec![8, 8]), ("attn_v", vec![8, 8]),
-                           ("attn_output", vec![8, 8]), ("ffn_norm", vec![8]), ("ffn_gate", vec![8, 16]),
-                           ("ffn_up", vec![8, 16]), ("ffn_down", vec![16, 8])] {
+            let mut t = vec![
+                ("token_embd.weight".to_string(), vec![8, 4]),
+                ("output_norm.weight".to_string(), vec![8]),
+            ];
+            for (n, d) in [
+                ("attn_norm", vec![8]),
+                ("attn_q", vec![8, q_cols]),
+                ("attn_k", vec![8, 8]),
+                ("attn_v", vec![8, 8]),
+                ("attn_output", vec![8, 8]),
+                ("ffn_norm", vec![8]),
+                ("ffn_gate", vec![8, 16]),
+                ("ffn_up", vec![8, 16]),
+                ("ffn_down", vec![16, 8]),
+            ] {
                 let suffix = if n.ends_with("norm") { "weight" } else { "weight" };
                 t.push((format!("blk.0.{}.{}", n, suffix), d));
             }
             t
         };
-        b.extend(0x46554747u32.to_le_bytes()); b.extend(3u32.to_le_bytes());
-        b.extend((tensors.len() as u64).to_le_bytes()); b.extend(7u64.to_le_bytes());
-        gstr(&mut b, "general.architecture"); b.extend(8u32.to_le_bytes()); gstr(&mut b, arch);
+        b.extend(0x46554747u32.to_le_bytes());
+        b.extend(3u32.to_le_bytes());
+        b.extend((tensors.len() as u64).to_le_bytes());
+        b.extend(7u64.to_le_bytes());
+        gstr(&mut b, "general.architecture");
+        b.extend(8u32.to_le_bytes());
+        gstr(&mut b, arch);
         kv_u32(&mut b, &format!("{}.block_count", arch), 1);
         kv_u32(&mut b, &format!("{}.attention.head_count", arch), 4);
         kv_u32(&mut b, &format!("{}.embedding_length", arch), 8);
         kv_u32(&mut b, &format!("{}.feed_forward_length", arch), 16);
         kv_u32(&mut b, &format!("{}.context_length", arch), 32);
-        gstr(&mut b, "tokenizer.ggml.tokens"); b.extend(9u32.to_le_bytes()); b.extend(8u32.to_le_bytes()); b.extend(4u64.to_le_bytes());
-        for t in ["<unk>", "<s>", "</s>", "a"] { gstr(&mut b, t); }
+        gstr(&mut b, "tokenizer.ggml.tokens");
+        b.extend(9u32.to_le_bytes());
+        b.extend(8u32.to_le_bytes());
+        b.extend(4u64.to_le_bytes());
+        for t in ["<unk>", "<s>", "</s>", "a"] {
+            gstr(&mut b, t);
+        }
         let mut off = 0u64;
         let mut sizes = Vec::new();
         for (name, dims) in &tensors {
             gstr(&mut b, name);
             b.extend((dims.len() as u32).to_le_bytes());
-            for d in dims { b.extend(d.to_le_bytes()); }
+            for d in dims {
+                b.extend(d.to_le_bytes());
+            }
             b.extend(0u32.to_le_bytes()); // F32
             b.extend(off.to_le_bytes());
             let bytes = dims.iter().product::<u64>() * 4;
             sizes.push(bytes);
             off += (bytes + 31) / 32 * 32;
         }
-        while b.len() % 32 != 0 { b.push(0); }
+        while b.len() % 32 != 0 {
+            b.push(0);
+        }
         for bytes in sizes {
             b.extend(vec![0u8; ((bytes + 31) / 32 * 32) as usize]);
         }
@@ -1278,7 +1543,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let bad = dir.join("bad.gguf");
         tiny_gguf(&bad, 12); // attn_q out-dim 12 != n_heads*head_dim = 8
-        let err = KillerInference::load(bad.to_str().unwrap()).err().expect("must be rejected");
+        let err = KillerInference::load(bad.to_str().unwrap())
+            .err()
+            .expect("must be rejected");
         assert!(err.contains("attn_q.weight") && err.contains("shape"), "{}", err);
         let good = dir.join("good.gguf");
         tiny_gguf(&good, 8);
@@ -1295,9 +1562,17 @@ mod tests {
         for arch in ["falcon", "gptneox", "gptj", "gpt2", "bloom", "mpt", "starcoder"] {
             let p = dir.join(format!("{}.gguf", arch));
             tiny_gguf_arch(&p, 8, arch);
-            let err = KillerInference::load(p.to_str().unwrap()).err()
+            let err = KillerInference::load(p.to_str().unwrap())
+                .err()
                 .unwrap_or_else(|| panic!("{} must be rejected", arch));
-            assert!(err.contains(&format!("unsupported architecture {} (supported: llama, mistral, qwen2): ", arch)), "{}", err);
+            assert!(
+                err.contains(&format!(
+                    "unsupported architecture {} (supported: llama, mistral, qwen2): ",
+                    arch
+                )),
+                "{}",
+                err
+            );
         }
         // Supported LLaMA-family names still load.
         for arch in ["llama", "mistral", "qwen2"] {
@@ -1315,13 +1590,22 @@ mod tests {
     fn load_rejects_architectures_outside_the_allowlist() {
         let dir = std::env::temp_dir().join(format!("killer_arch_allow_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for arch in ["qwen3", "stablelm", "gemma", "gemma2", "phi2", "phi3", "qwen", "mixtral", "llama2", "nonsense"] {
+        for arch in [
+            "qwen3", "stablelm", "gemma", "gemma2", "phi2", "phi3", "qwen", "mixtral", "llama2", "nonsense",
+        ] {
             let p = dir.join(format!("{}.gguf", arch));
             tiny_gguf_arch(&p, 8, arch);
-            let err = KillerInference::load(p.to_str().unwrap()).err()
+            let err = KillerInference::load(p.to_str().unwrap())
+                .err()
                 .unwrap_or_else(|| panic!("{} must be rejected", arch));
-            assert!(err.starts_with(&format!("unsupported architecture {} (supported: llama, mistral, qwen2)", arch)),
-                "{}", err);
+            assert!(
+                err.starts_with(&format!(
+                    "unsupported architecture {} (supported: llama, mistral, qwen2)",
+                    arch
+                )),
+                "{}",
+                err
+            );
         }
         assert!(ArchType::from_str("qwen2").is_ok() && ArchType::from_str("llama").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1329,13 +1613,31 @@ mod tests {
 
     #[test]
     fn validate_rejects_bad_config() {
-        let cfg = ModelConfig { arch: ArchType::LLaMA, n_layers: 1, n_heads: 3, n_kv_heads: 3, n_embd: 8,
-            n_ff: 16, vocab_size: 4, ctx_len: 32, head_dim: 2, rope_theta: 1e4, norm_eps: 1e-5 };
+        let cfg = ModelConfig {
+            arch: ArchType::LLaMA,
+            n_layers: 1,
+            n_heads: 3,
+            n_kv_heads: 3,
+            n_embd: 8,
+            n_ff: 16,
+            vocab_size: 4,
+            ctx_len: 32,
+            head_dim: 2,
+            rope_theta: 1e4,
+            norm_eps: 1e-5,
+        };
         let t = HashMap::new();
         assert!(validate_model_shapes(&cfg, &t, 4).unwrap_err().contains("divisible"));
-        let cfg0 = ModelConfig { n_heads: 0, ..cfg.clone() };
+        let cfg0 = ModelConfig {
+            n_heads: 0,
+            ..cfg.clone()
+        };
         assert!(validate_model_shapes(&cfg0, &t, 4).is_err());
-        let cfg1 = ModelConfig { n_heads: 4, n_kv_heads: 3, ..cfg };
+        let cfg1 = ModelConfig {
+            n_heads: 4,
+            n_kv_heads: 3,
+            ..cfg
+        };
         assert!(validate_model_shapes(&cfg1, &t, 4).unwrap_err().contains("multiple"));
     }
 
@@ -1344,7 +1646,13 @@ mod tests {
         let mut y = vec![0.0f32; 64];
         let ok = par_rows(&mut y, 4, |r, c| *c = r as f32);
         assert!(ok.is_ok() && y[63] == 63.0);
-        let err = par_rows(&mut y, 4, |r, c| { if r == 40 { panic!("boom"); } *c = 1.0; }).unwrap_err();
+        let err = par_rows(&mut y, 4, |r, c| {
+            if r == 40 {
+                panic!("boom");
+            }
+            *c = 1.0;
+        })
+        .unwrap_err();
         assert!(err.contains("boom"), "{}", err);
     }
 
@@ -1362,11 +1670,16 @@ mod tests {
         let mut eng = KillerInference::load(p.to_str().unwrap()).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let vocab = eng.config.vocab_size;
-        eng.weights_q.insert("output.weight".into(),
-            QuantTensor::from_raw(vec![0u8; vocab * 8 * 4], GgmlType::F32, &[8, vocab as u64]));
+        eng.weights_q.insert(
+            "output.weight".into(),
+            QuantTensor::from_raw(vec![0u8; vocab * 8 * 4], GgmlType::F32, &[8, vocab as u64]),
+        );
         let down = eng.weights.remove("blk.0.ffn_down.weight").unwrap();
         let bytes: Vec<u8> = down.iter().flat_map(|v| v.to_le_bytes()).collect();
-        eng.weights_q.insert("blk.0.ffn_down.weight".into(), QuantTensor::from_raw(bytes, GgmlType::F32, &[16, 8]));
+        eng.weights_q.insert(
+            "blk.0.ffn_down.weight".into(),
+            QuantTensor::from_raw(bytes, GgmlType::F32, &[16, 8]),
+        );
         eng
     }
 

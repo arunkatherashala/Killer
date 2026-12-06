@@ -63,17 +63,41 @@ fn hostile_requests() -> Vec<(&'static str, Vec<u8>)> {
         b.extend_from_slice(b"\r\n\r\n");
         b
     }));
-    v.push(("content_length_overflow", b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\nabc".to_vec()));
-    v.push(("content_length_negative", b"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\nabc".to_vec()));
-    v.push(("content_length_huge_no_body", b"POST / HTTP/1.1\r\nContent-Length: 4000000000\r\n\r\n".to_vec()));
-    v.push(("content_length_not_a_number", b"POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\nxyz".to_vec()));
-    v.push(("duplicate_content_length", b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 99999\r\n\r\nabc".to_vec()));
-    v.push(("chunked_huge_size", b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\nabc\r\n0\r\n\r\n".to_vec()));
-    v.push(("chunked_garbage", b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n".to_vec()));
+    v.push((
+        "content_length_overflow",
+        b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\nabc".to_vec(),
+    ));
+    v.push((
+        "content_length_negative",
+        b"POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\nabc".to_vec(),
+    ));
+    v.push((
+        "content_length_huge_no_body",
+        b"POST / HTTP/1.1\r\nContent-Length: 4000000000\r\n\r\n".to_vec(),
+    ));
+    v.push((
+        "content_length_not_a_number",
+        b"POST / HTTP/1.1\r\nContent-Length: abc\r\n\r\nxyz".to_vec(),
+    ));
+    v.push((
+        "duplicate_content_length",
+        b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 99999\r\n\r\nabc".to_vec(),
+    ));
+    v.push((
+        "chunked_huge_size",
+        b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\nabc\r\n0\r\n\r\n".to_vec(),
+    ));
+    v.push((
+        "chunked_garbage",
+        b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n".to_vec(),
+    ));
     v.push(("percent_truncated", b"GET /% HTTP/1.1\r\n\r\n".to_vec()));
     v.push(("percent_bad_hex", b"GET /%zz%4 HTTP/1.1\r\n\r\n".to_vec()));
     v.push(("percent_invalid_utf8", b"GET /%ff%fe%c0%80 HTTP/1.1\r\n\r\n".to_vec()));
-    v.push(("path_traversal", b"GET /../../../../etc/passwd HTTP/1.1\r\n\r\n".to_vec()));
+    v.push((
+        "path_traversal",
+        b"GET /../../../../etc/passwd HTTP/1.1\r\n\r\n".to_vec(),
+    ));
     v.push(("raw_invalid_utf8_path", b"GET /\xff\xfe HTTP/1.1\r\n\r\n".to_vec()));
     v.push(("nul_in_path", b"GET /a\0b HTTP/1.1\r\n\r\n".to_vec()));
     v.push(("absolute_form", b"GET http://example.com/ HTTP/1.1\r\n\r\n".to_vec()));
@@ -86,14 +110,26 @@ fn hostile_requests() -> Vec<(&'static str, Vec<u8>)> {
         b
     }));
     v.push(("http_9_9", b"GET / HTTP/9.9\r\n\r\n".to_vec()));
-    v.push(("invalid_utf8_header", b"GET / HTTP/1.1\r\nX: \xff\xfe\xfd\r\n\r\n".to_vec()));
-    v.push(("header_without_colon", b"GET / HTTP/1.1\r\nnocolonhere\r\n\r\n".to_vec()));
+    v.push((
+        "invalid_utf8_header",
+        b"GET / HTTP/1.1\r\nX: \xff\xfe\xfd\r\n\r\n".to_vec(),
+    ));
+    v.push((
+        "header_without_colon",
+        b"GET / HTTP/1.1\r\nnocolonhere\r\n\r\n".to_vec(),
+    ));
     v.push(("header_empty_name", b"GET / HTTP/1.1\r\n: value\r\n\r\n".to_vec()));
     v.push(("bare_lf", b"GET / HTTP/1.1\nHost: x\n\n".to_vec()));
     v.push(("bare_cr", b"GET / HTTP/1.1\rHost: x\r\r".to_vec()));
-    v.push(("expect_continue", b"POST / HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello".to_vec()));
+    v.push((
+        "expect_continue",
+        b"POST / HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello".to_vec(),
+    ));
     v.push(("ws_upgrade_garbage", b"GET / HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: !!!\r\nSec-WebSocket-Version: 99\r\n\r\n".to_vec()));
-    v.push(("query_garbage", b"GET /?a=%&b=%zz&=&&&a=1&a=2&%=%&==== HTTP/1.1\r\n\r\n".to_vec()));
+    v.push((
+        "query_garbage",
+        b"GET /?a=%&b=%zz&=&&&a=1&a=2&%=%&==== HTTP/1.1\r\n\r\n".to_vec(),
+    ));
     v.push(("query_many_params", {
         let mut b = b"GET /?".to_vec();
         for i in 0..200_000 {
@@ -105,10 +141,21 @@ fn hostile_requests() -> Vec<(&'static str, Vec<u8>)> {
     v.push(("pipelined_100", b"GET / HTTP/1.1\r\n\r\n".repeat(100)));
     v.push(("json_body_deep", {
         let body = format!("{}1{}", "[".repeat(200_000), "]".repeat(200_000));
-        format!("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).into_bytes()
+        format!(
+            "POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .into_bytes()
     }));
-    v.push(("body_invalid_utf8", b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\xfe\xfd\xfc".to_vec()));
-    v.push(("half_request_then_close", b"POST / HTTP/1.1\r\nContent-Length: 100\r\n\r\nonly-part".to_vec()));
+    v.push((
+        "body_invalid_utf8",
+        b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\xfe\xfd\xfc".to_vec(),
+    ));
+    v.push((
+        "half_request_then_close",
+        b"POST / HTTP/1.1\r\nContent-Length: 100\r\n\r\nonly-part".to_vec(),
+    ));
     v
 }
 
@@ -174,7 +221,16 @@ fn hostile_http_requests_do_not_kill_the_server() {
     let (_, _, err) = child.finish(Duration::from_secs(10));
     let out = child.stdout_so_far();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(dead_after.is_none(), "server died after hostile request '{}':\n{}{}", dead_after.unwrap_or(""), out, err);
-    assert!(!err.contains("panicked at") && !out.contains("panicked at"), "server panicked:\n{err}\n{out}");
+    assert!(
+        dead_after.is_none(),
+        "server died after hostile request '{}':\n{}{}",
+        dead_after.unwrap_or(""),
+        out,
+        err
+    );
+    assert!(
+        !err.contains("panicked at") && !out.contains("panicked at"),
+        "server panicked:\n{err}\n{out}"
+    );
     assert!(alive, "server stopped answering normal requests:\n{err}");
 }

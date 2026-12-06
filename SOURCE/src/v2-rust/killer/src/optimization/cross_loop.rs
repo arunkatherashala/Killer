@@ -1,7 +1,6 @@
 /// Phase 8B: Cross-Loop Optimization Module
 /// Implements cache blocking (tiling), loop fusion, and other loop interaction optimizations
 /// Target speedups: 1.5-3x additional
-
 use crate::optimization::loop_classifier::LoopFeatures;
 use std::collections::HashMap;
 
@@ -114,9 +113,9 @@ impl CacheBlockingOptimizer {
 
         // Estimate cache hit improvement (how much less cache misses)
         let cache_hit_improvement: f64 = match technique {
-            BlockingTechnique::OneD => 0.4,    // 40% reduction in cache misses
-            BlockingTechnique::TwoD => 0.65,   // 65% reduction
-            BlockingTechnique::ThreeD => 0.8,  // 80% reduction
+            BlockingTechnique::OneD => 0.4,   // 40% reduction in cache misses
+            BlockingTechnique::TwoD => 0.65,  // 65% reduction
+            BlockingTechnique::ThreeD => 0.8, // 80% reduction
         };
 
         // Expected speedup accounting for blocking overhead

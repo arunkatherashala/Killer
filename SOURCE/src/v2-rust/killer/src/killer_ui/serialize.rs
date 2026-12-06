@@ -8,10 +8,7 @@ pub fn engine_to_json(engine: &KillerUiEngine) -> String {
     let mut s = String::new();
     s.push_str("{\n");
     s.push_str(&format!("  \"killer_ui_engine_version\": {},\n", engine.version));
-    s.push_str(&format!(
-        "  \"schema\": {},\n",
-        json_escape("killer_ui.engine.v1")
-    ));
+    s.push_str(&format!("  \"schema\": {},\n", json_escape("killer_ui.engine.v1")));
     s.push_str("  \"patch\": ");
     s.push_str(&patch_to_json(&engine.patch));
     s.push_str(",\n  \"graph\": ");
@@ -136,7 +133,13 @@ fn widget_to_json(w: &Widget) -> String {
                 json_escape(text),
             )
         }
-        Widget::Button { id, label, variant, disabled, .. } => {
+        Widget::Button {
+            id,
+            label,
+            variant,
+            disabled,
+            ..
+        } => {
             format!(
                 "{{ \"t\":\"button\", \"id\": {}, \"label\": {}, \"variant\": \"{:?}\", \"disabled\": {} }}",
                 json_escape(id),
@@ -182,85 +185,164 @@ fn widget_to_json(w: &Widget) -> String {
             let c = children_json(children);
             format!(
                 "{{ \"t\":\"row\", \"id\": {}, \"gap\": {}, \"children\": {} }}",
-                json_escape(id), gap, c,
+                json_escape(id),
+                gap,
+                c,
             )
         }
-        Widget::Grid { id, children, columns, gap, .. } => {
+        Widget::Grid {
+            id,
+            children,
+            columns,
+            gap,
+            ..
+        } => {
             let c = children_json(children);
             format!(
                 "{{ \"t\":\"grid\", \"id\": {}, \"columns\": {}, \"gap\": {}, \"children\": {} }}",
-                json_escape(id), columns, gap, c,
+                json_escape(id),
+                columns,
+                gap,
+                c,
             )
         }
-        Widget::Card { id, title, children, elevated, .. } => {
+        Widget::Card {
+            id,
+            title,
+            children,
+            elevated,
+            ..
+        } => {
             let c = children_json(children);
             let t = title.as_deref().unwrap_or("");
             format!(
                 "{{ \"t\":\"card\", \"id\": {}, \"title\": {}, \"elevated\": {}, \"children\": {} }}",
-                json_escape(id), json_escape(t), elevated, c,
+                json_escape(id),
+                json_escape(t),
+                elevated,
+                c,
             )
         }
-        Widget::TextInput { id, label, value, placeholder, .. } => {
+        Widget::TextInput {
+            id,
+            label,
+            value,
+            placeholder,
+            ..
+        } => {
             format!(
                 "{{ \"t\":\"text_input\", \"id\": {}, \"label\": {}, \"value\": {}, \"placeholder\": {} }}",
-                json_escape(id), json_escape(label), json_escape(value), json_escape(placeholder),
+                json_escape(id),
+                json_escape(label),
+                json_escape(value),
+                json_escape(placeholder),
             )
         }
-        Widget::TextArea { id, label, value, rows, .. } => {
+        Widget::TextArea {
+            id, label, value, rows, ..
+        } => {
             format!(
                 "{{ \"t\":\"textarea\", \"id\": {}, \"label\": {}, \"value\": {}, \"rows\": {} }}",
-                json_escape(id), json_escape(label), json_escape(value), rows,
+                json_escape(id),
+                json_escape(label),
+                json_escape(value),
+                rows,
             )
         }
-        Widget::Select { id, label, selected, .. } => {
+        Widget::Select {
+            id, label, selected, ..
+        } => {
             let sel = selected.as_deref().unwrap_or("");
             format!(
                 "{{ \"t\":\"select\", \"id\": {}, \"label\": {}, \"selected\": {} }}",
-                json_escape(id), json_escape(label), json_escape(sel),
+                json_escape(id),
+                json_escape(label),
+                json_escape(sel),
             )
         }
         Widget::Checkbox { id, label, checked, .. } => {
             format!(
                 "{{ \"t\":\"checkbox\", \"id\": {}, \"label\": {}, \"checked\": {} }}",
-                json_escape(id), json_escape(label), checked,
+                json_escape(id),
+                json_escape(label),
+                checked,
             )
         }
-        Widget::Tabs { id, labels, active, children, .. } => {
+        Widget::Tabs {
+            id,
+            labels,
+            active,
+            children,
+            ..
+        } => {
             let c = children_json(children);
             format!(
                 "{{ \"t\":\"tabs\", \"id\": {}, \"labels\": {:?}, \"active\": {}, \"children\": {} }}",
-                json_escape(id), labels, active, c,
+                json_escape(id),
+                labels,
+                active,
+                c,
             )
         }
-        Widget::Table { id, headers, rows: _, sortable, .. } => {
+        Widget::Table {
+            id,
+            headers,
+            rows: _,
+            sortable,
+            ..
+        } => {
             format!(
                 "{{ \"t\":\"table\", \"id\": {}, \"headers\": {:?}, \"sortable\": {} }}",
-                json_escape(id), headers, sortable,
+                json_escape(id),
+                headers,
+                sortable,
             )
         }
-        Widget::Dialog { id, title, children, open, .. } => {
+        Widget::Dialog {
+            id,
+            title,
+            children,
+            open,
+            ..
+        } => {
             let c = children_json(children);
             format!(
                 "{{ \"t\":\"dialog\", \"id\": {}, \"title\": {}, \"open\": {}, \"children\": {} }}",
-                json_escape(id), json_escape(title), open, c,
+                json_escape(id),
+                json_escape(title),
+                open,
+                c,
             )
         }
         Widget::ProgressBar { id, value, max, .. } => {
             format!(
                 "{{ \"t\":\"progress\", \"id\": {}, \"value\": {}, \"max\": {} }}",
-                json_escape(id), value, max,
+                json_escape(id),
+                value,
+                max,
             )
         }
         Widget::Badge { id, text, color, .. } => {
             format!(
                 "{{ \"t\":\"badge\", \"id\": {}, \"text\": {}, \"color\": {} }}",
-                json_escape(id), json_escape(text), json_escape(color),
+                json_escape(id),
+                json_escape(text),
+                json_escape(color),
             )
         }
-        Widget::Alert { id, message, severity, dismissible, .. } => {
+        Widget::Alert {
+            id,
+            message,
+            severity,
+            dismissible,
+            ..
+        } => {
             format!(
                 "{{ \"t\":\"alert\", \"id\": {}, \"message\": {}, \"severity\": \"{:?}\", \"dismissible\": {} }}",
-                json_escape(id), json_escape(message), severity, dismissible,
+                json_escape(id),
+                json_escape(message),
+                severity,
+                dismissible,
             )
         }
         // Catch-all for remaining widgets: emit type + id
@@ -275,7 +357,9 @@ fn widget_to_json(w: &Widget) -> String {
 fn children_json(children: &[Widget]) -> String {
     let mut c = String::from("[");
     for (i, ch) in children.iter().enumerate() {
-        if i > 0 { c.push_str(", "); }
+        if i > 0 {
+            c.push_str(", ");
+        }
         c.push_str(&widget_to_json(ch));
     }
     c.push(']');
@@ -284,45 +368,91 @@ fn children_json(children: &[Widget]) -> String {
 
 fn widget_id(w: &Widget) -> Option<String> {
     match w {
-        Widget::Label { id, .. } | Widget::Button { id, .. } | Widget::Slider { id, .. }
-        | Widget::Toggle { id, .. } | Widget::Icon { id, .. } | Widget::TextInput { id, .. }
-        | Widget::TextArea { id, .. } | Widget::Select { id, .. } | Widget::Checkbox { id, .. }
-        | Widget::RadioGroup { id, .. } | Widget::DatePicker { id, .. } | Widget::ColorPicker { id, .. }
-        | Widget::FileUpload { id, .. } | Widget::Form { id, .. } | Widget::Table { id, .. }
-        | Widget::List { id, .. } | Widget::Badge { id, .. } | Widget::ProgressBar { id, .. }
-        | Widget::Spinner { id, .. } | Widget::Avatar { id, .. } | Widget::Tooltip { id, .. }
-        | Widget::TreeView { id, .. } | Widget::Pagination { id, .. } | Widget::Tabs { id, .. }
-        | Widget::Accordion { id, .. } | Widget::Breadcrumb { id, .. } | Widget::Menu { id, .. }
-        | Widget::NavSidebar { id, .. } | Widget::Column { id, .. } | Widget::Row { id, .. }
-        | Widget::Grid { id, .. } | Widget::Card { id, .. } | Widget::Divider { id, .. }
-        | Widget::Spacer { id, .. } | Widget::ScrollView { id, .. } | Widget::Dialog { id, .. }
-        | Widget::Snackbar { id, .. } | Widget::Alert { id, .. } | Widget::Image { id, .. }
+        Widget::Label { id, .. }
+        | Widget::Button { id, .. }
+        | Widget::Slider { id, .. }
+        | Widget::Toggle { id, .. }
+        | Widget::Icon { id, .. }
+        | Widget::TextInput { id, .. }
+        | Widget::TextArea { id, .. }
+        | Widget::Select { id, .. }
+        | Widget::Checkbox { id, .. }
+        | Widget::RadioGroup { id, .. }
+        | Widget::DatePicker { id, .. }
+        | Widget::ColorPicker { id, .. }
+        | Widget::FileUpload { id, .. }
+        | Widget::Form { id, .. }
+        | Widget::Table { id, .. }
+        | Widget::List { id, .. }
+        | Widget::Badge { id, .. }
+        | Widget::ProgressBar { id, .. }
+        | Widget::Spinner { id, .. }
+        | Widget::Avatar { id, .. }
+        | Widget::Tooltip { id, .. }
+        | Widget::TreeView { id, .. }
+        | Widget::Pagination { id, .. }
+        | Widget::Tabs { id, .. }
+        | Widget::Accordion { id, .. }
+        | Widget::Breadcrumb { id, .. }
+        | Widget::Menu { id, .. }
+        | Widget::NavSidebar { id, .. }
+        | Widget::Column { id, .. }
+        | Widget::Row { id, .. }
+        | Widget::Grid { id, .. }
+        | Widget::Card { id, .. }
+        | Widget::Divider { id, .. }
+        | Widget::Spacer { id, .. }
+        | Widget::ScrollView { id, .. }
+        | Widget::Dialog { id, .. }
+        | Widget::Snackbar { id, .. }
+        | Widget::Alert { id, .. }
+        | Widget::Image { id, .. }
         | Widget::Canvas { id, .. } => Some(id.clone()),
     }
 }
 
 fn widget_type_tag(w: &Widget) -> &'static str {
     match w {
-        Widget::Label { .. } => "label", Widget::Button { .. } => "button",
-        Widget::Slider { .. } => "slider", Widget::Toggle { .. } => "toggle",
-        Widget::Icon { .. } => "icon", Widget::TextInput { .. } => "text_input",
-        Widget::TextArea { .. } => "textarea", Widget::Select { .. } => "select",
-        Widget::Checkbox { .. } => "checkbox", Widget::RadioGroup { .. } => "radio_group",
-        Widget::DatePicker { .. } => "date_picker", Widget::ColorPicker { .. } => "color_picker",
-        Widget::FileUpload { .. } => "file_upload", Widget::Form { .. } => "form",
-        Widget::Table { .. } => "table", Widget::List { .. } => "list",
-        Widget::Badge { .. } => "badge", Widget::ProgressBar { .. } => "progress",
-        Widget::Spinner { .. } => "spinner", Widget::Avatar { .. } => "avatar",
-        Widget::Tooltip { .. } => "tooltip", Widget::TreeView { .. } => "tree_view",
-        Widget::Pagination { .. } => "pagination", Widget::Tabs { .. } => "tabs",
-        Widget::Accordion { .. } => "accordion", Widget::Breadcrumb { .. } => "breadcrumb",
-        Widget::Menu { .. } => "menu", Widget::NavSidebar { .. } => "nav_sidebar",
-        Widget::Column { .. } => "column", Widget::Row { .. } => "row",
-        Widget::Grid { .. } => "grid", Widget::Card { .. } => "card",
-        Widget::Divider { .. } => "divider", Widget::Spacer { .. } => "spacer",
-        Widget::ScrollView { .. } => "scroll_view", Widget::Dialog { .. } => "dialog",
-        Widget::Snackbar { .. } => "snackbar", Widget::Alert { .. } => "alert",
-        Widget::Image { .. } => "image", Widget::Canvas { .. } => "canvas",
+        Widget::Label { .. } => "label",
+        Widget::Button { .. } => "button",
+        Widget::Slider { .. } => "slider",
+        Widget::Toggle { .. } => "toggle",
+        Widget::Icon { .. } => "icon",
+        Widget::TextInput { .. } => "text_input",
+        Widget::TextArea { .. } => "textarea",
+        Widget::Select { .. } => "select",
+        Widget::Checkbox { .. } => "checkbox",
+        Widget::RadioGroup { .. } => "radio_group",
+        Widget::DatePicker { .. } => "date_picker",
+        Widget::ColorPicker { .. } => "color_picker",
+        Widget::FileUpload { .. } => "file_upload",
+        Widget::Form { .. } => "form",
+        Widget::Table { .. } => "table",
+        Widget::List { .. } => "list",
+        Widget::Badge { .. } => "badge",
+        Widget::ProgressBar { .. } => "progress",
+        Widget::Spinner { .. } => "spinner",
+        Widget::Avatar { .. } => "avatar",
+        Widget::Tooltip { .. } => "tooltip",
+        Widget::TreeView { .. } => "tree_view",
+        Widget::Pagination { .. } => "pagination",
+        Widget::Tabs { .. } => "tabs",
+        Widget::Accordion { .. } => "accordion",
+        Widget::Breadcrumb { .. } => "breadcrumb",
+        Widget::Menu { .. } => "menu",
+        Widget::NavSidebar { .. } => "nav_sidebar",
+        Widget::Column { .. } => "column",
+        Widget::Row { .. } => "row",
+        Widget::Grid { .. } => "grid",
+        Widget::Card { .. } => "card",
+        Widget::Divider { .. } => "divider",
+        Widget::Spacer { .. } => "spacer",
+        Widget::ScrollView { .. } => "scroll_view",
+        Widget::Dialog { .. } => "dialog",
+        Widget::Snackbar { .. } => "snackbar",
+        Widget::Alert { .. } => "alert",
+        Widget::Image { .. } => "image",
+        Widget::Canvas { .. } => "canvas",
     }
 }
 

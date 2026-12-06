@@ -19,9 +19,9 @@
 
 /// File system operations
 pub mod fs {
+    use crate::error_handling::{KillerError, Result};
     use std::fs;
     use std::io::{Read, Write};
-    use crate::error_handling::{KillerError, Result};
 
     /// File wrapper
     pub struct File {
@@ -44,7 +44,7 @@ pub mod fs {
                     "stdlib",
                     0,
                     0,
-                ))
+                )),
             }
         }
 
@@ -62,7 +62,7 @@ pub mod fs {
                     "stdlib",
                     0,
                     0,
-                ))
+                )),
             }
         }
 
@@ -79,7 +79,7 @@ pub mod fs {
                         "stdlib",
                         0,
                         0,
-                    ))
+                    )),
                 }
             } else {
                 Err(KillerError::runtime_error("file not open", "stdlib", 0, 0))
@@ -98,7 +98,7 @@ pub mod fs {
                         "stdlib",
                         0,
                         0,
-                    ))
+                    )),
                 }
             } else {
                 Err(KillerError::runtime_error("file not open", "stdlib", 0, 0))
@@ -117,7 +117,7 @@ pub mod fs {
                         "stdlib",
                         0,
                         0,
-                    ))
+                    )),
                 }
             } else {
                 Err(KillerError::runtime_error("file not open", "stdlib", 0, 0))
@@ -158,7 +158,7 @@ pub mod fs {
                 "stdlib",
                 0,
                 0,
-            ))
+            )),
         }
     }
 
@@ -183,16 +183,16 @@ pub mod fs {
                 "stdlib",
                 0,
                 0,
-            ))
+            )),
         }
     }
 }
 
 /// TCP Networking
 pub mod net {
-    use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
-    use std::io::{Read, Write};
     use crate::error_handling::{KillerError, Result};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
 
     pub struct TcpListener {
         listener: StdTcpListener,
@@ -214,16 +214,14 @@ pub mod net {
                     "stdlib::net",
                     0,
                     0,
-                ))
+                )),
             }
         }
 
         /// Accept incoming connection
         pub fn accept(&self) -> Result<(TcpStream, String)> {
             match self.listener.accept() {
-                Ok((stream, addr)) => {
-                    Ok((TcpStream { stream }, addr.to_string()))
-                }
+                Ok((stream, addr)) => Ok((TcpStream { stream }, addr.to_string())),
                 Err(e) => Err(KillerError::io_error(
                     e.to_string(),
                     None,
@@ -231,7 +229,7 @@ pub mod net {
                     "stdlib::net",
                     0,
                     0,
-                ))
+                )),
             }
         }
     }
@@ -248,7 +246,7 @@ pub mod net {
                     "stdlib::net",
                     0,
                     0,
-                ))
+                )),
             }
         }
 
@@ -263,7 +261,7 @@ pub mod net {
                     "stdlib::net",
                     0,
                     0,
-                ))
+                )),
             }
         }
 
@@ -282,7 +280,7 @@ pub mod net {
                     "stdlib::net",
                     0,
                     0,
-                ))
+                )),
             }
         }
 
@@ -301,8 +299,8 @@ pub mod net {
 
 /// JSON parsing and encoding
 pub mod json_module {
-    use std::collections::HashMap;
     use crate::error_handling::{KillerError, Result};
+    use std::collections::HashMap;
 
     #[derive(Debug, Clone)]
     pub enum JsonValue {
@@ -315,11 +313,11 @@ pub mod json_module {
     }
 
     pub struct JsonParser;
-    
+
     impl JsonParser {
         pub fn parse(input: &str) -> Result<JsonValue> {
             let trimmed = input.trim();
-            
+
             if trimmed == "null" {
                 Ok(JsonValue::Null)
             } else if trimmed == "true" {
@@ -329,10 +327,10 @@ pub mod json_module {
             } else if let Ok(n) = trimmed.parse::<f64>() {
                 Ok(JsonValue::Number(n))
             } else if trimmed.starts_with('"') && trimmed.ends_with('"') {
-                Ok(JsonValue::String(trimmed[1..trimmed.len()-1].to_string()))
+                Ok(JsonValue::String(trimmed[1..trimmed.len() - 1].to_string()))
             } else if trimmed.starts_with('[') && trimmed.ends_with(']') {
                 // Simplified array parsing
-                let content = &trimmed[1..trimmed.len()-1];
+                let content = &trimmed[1..trimmed.len() - 1];
                 let items: Vec<&str> = content.split(',').map(|s| s.trim()).collect();
                 let mut array = Vec::new();
                 for item in items {
@@ -344,12 +342,7 @@ pub mod json_module {
             } else if trimmed.starts_with('{') && trimmed.ends_with('}') {
                 Ok(JsonValue::Object(HashMap::new()))
             } else {
-                Err(KillerError::parse_error(
-                    "invalid JSON",
-                    "stdlib::json",
-                    0,
-                    0,
-                ))
+                Err(KillerError::parse_error("invalid JSON", "stdlib::json", 0, 0))
             }
         }
     }
@@ -477,11 +470,19 @@ pub mod math {
         }
 
         pub fn min(a: i64, b: i64) -> i64 {
-            if a < b { a } else { b }
+            if a < b {
+                a
+            } else {
+                b
+            }
         }
 
         pub fn max(a: i64, b: i64) -> i64 {
-            if a > b { a } else { b }
+            if a > b {
+                a
+            } else {
+                b
+            }
         }
 
         pub fn sqrt(n: f64) -> f64 {

@@ -17,8 +17,12 @@ pub struct Color {
 }
 
 impl Color {
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self { Self { r, g, b, a: 255 } }
-    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self { Self { r, g, b, a } }
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
     pub const TRANSPARENT: Self = Self { r: 0, g: 0, b: 0, a: 0 };
     pub const BLACK: Self = Self::rgb(0, 0, 0);
     pub const WHITE: Self = Self::rgb(255, 255, 255);
@@ -82,7 +86,9 @@ impl Color {
 }
 
 impl Default for Color {
-    fn default() -> Self { Self::BLACK }
+    fn default() -> Self {
+        Self::BLACK
+    }
 }
 
 // ── Units ────────────────────────────────────────────────────────────────────
@@ -100,7 +106,9 @@ pub enum Unit {
 }
 
 impl Default for Unit {
-    fn default() -> Self { Unit::Auto }
+    fn default() -> Self {
+        Unit::Auto
+    }
 }
 
 impl Unit {
@@ -131,13 +139,34 @@ pub struct BoxEdges {
 }
 
 impl BoxEdges {
-    pub const ZERO: Self = Self { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 };
-    pub fn all(v: f64) -> Self { Self { top: v, right: v, bottom: v, left: v } }
-    pub fn symmetric(vertical: f64, horizontal: f64) -> Self {
-        Self { top: vertical, right: horizontal, bottom: vertical, left: horizontal }
+    pub const ZERO: Self = Self {
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    };
+    pub fn all(v: f64) -> Self {
+        Self {
+            top: v,
+            right: v,
+            bottom: v,
+            left: v,
+        }
     }
-    pub fn horizontal(&self) -> f64 { self.left + self.right }
-    pub fn vertical(&self) -> f64 { self.top + self.bottom }
+    pub fn symmetric(vertical: f64, horizontal: f64) -> Self {
+        Self {
+            top: vertical,
+            right: horizontal,
+            bottom: vertical,
+            left: horizontal,
+        }
+    }
+    pub fn horizontal(&self) -> f64 {
+        self.left + self.right
+    }
+    pub fn vertical(&self) -> f64 {
+        self.top + self.bottom
+    }
 }
 
 // ── Border ───────────────────────────────────────────────────────────────────
@@ -152,7 +181,9 @@ pub enum BorderStyle {
 }
 
 impl Default for BorderStyle {
-    fn default() -> Self { BorderStyle::None }
+    fn default() -> Self {
+        BorderStyle::None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -178,7 +209,9 @@ pub enum FontWeight {
 }
 
 impl Default for FontWeight {
-    fn default() -> Self { FontWeight::Normal }
+    fn default() -> Self {
+        FontWeight::Normal
+    }
 }
 
 impl FontWeight {
@@ -205,7 +238,9 @@ pub enum TextAlign {
 }
 
 impl Default for TextAlign {
-    fn default() -> Self { TextAlign::Left }
+    fn default() -> Self {
+        TextAlign::Left
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -217,7 +252,9 @@ pub enum TextDecoration {
 }
 
 impl Default for TextDecoration {
-    fn default() -> Self { TextDecoration::None }
+    fn default() -> Self {
+        TextDecoration::None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -254,7 +291,9 @@ pub enum Overflow {
 }
 
 impl Default for Overflow {
-    fn default() -> Self { Overflow::Visible }
+    fn default() -> Self {
+        Overflow::Visible
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,7 +304,9 @@ pub enum Visibility {
 }
 
 impl Default for Visibility {
-    fn default() -> Self { Visibility::Visible }
+    fn default() -> Self {
+        Visibility::Visible
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -285,7 +326,9 @@ pub enum Cursor {
 }
 
 impl Default for Cursor {
-    fn default() -> Self { Cursor::Default }
+    fn default() -> Self {
+        Cursor::Default
+    }
 }
 
 // ── Shadow ───────────────────────────────────────────────────────────────────
@@ -312,7 +355,9 @@ pub enum Transform {
 }
 
 impl Default for Transform {
-    fn default() -> Self { Transform::None }
+    fn default() -> Self {
+        Transform::None
+    }
 }
 
 // ── Style (the big one) ──────────────────────────────────────────────────────
@@ -379,7 +424,9 @@ pub enum AlignItems {
 }
 
 impl Default for AlignItems {
-    fn default() -> Self { AlignItems::Stretch }
+    fn default() -> Self {
+        AlignItems::Stretch
+    }
 }
 
 /// Justify on the main axis.
@@ -394,7 +441,9 @@ pub enum JustifyContent {
 }
 
 impl Default for JustifyContent {
-    fn default() -> Self { JustifyContent::Start }
+    fn default() -> Self {
+        JustifyContent::Start
+    }
 }
 
 /// Flex direction.
@@ -407,7 +456,9 @@ pub enum FlexDirection {
 }
 
 impl Default for FlexDirection {
-    fn default() -> Self { FlexDirection::Row }
+    fn default() -> Self {
+        FlexDirection::Row
+    }
 }
 
 /// Flex wrap.
@@ -419,7 +470,9 @@ pub enum FlexWrap {
 }
 
 impl Default for FlexWrap {
-    fn default() -> Self { FlexWrap::NoWrap }
+    fn default() -> Self {
+        FlexWrap::NoWrap
+    }
 }
 
 /// Position type.
@@ -433,7 +486,9 @@ pub enum Position {
 }
 
 impl Default for Position {
-    fn default() -> Self { Position::Static }
+    fn default() -> Self {
+        Position::Static
+    }
 }
 
 /// Display mode.
@@ -449,7 +504,9 @@ pub enum Display {
 }
 
 impl Default for Display {
-    fn default() -> Self { Display::Flex }
+    fn default() -> Self {
+        Display::Flex
+    }
 }
 
 // ── Theme ────────────────────────────────────────────────────────────────────
@@ -524,9 +581,30 @@ impl Theme {
             base_spacing: 8.0,
             border_radius: 4.0,
             border_radius_lg: 8.0,
-            shadow_sm: BoxShadow { offset_x: 0.0, offset_y: 1.0, blur: 2.0, spread: 0.0, color: Color::rgba(0, 0, 0, 40), inset: false },
-            shadow_md: BoxShadow { offset_x: 0.0, offset_y: 2.0, blur: 8.0, spread: 0.0, color: Color::rgba(0, 0, 0, 50), inset: false },
-            shadow_lg: BoxShadow { offset_x: 0.0, offset_y: 4.0, blur: 16.0, spread: 0.0, color: Color::rgba(0, 0, 0, 60), inset: false },
+            shadow_sm: BoxShadow {
+                offset_x: 0.0,
+                offset_y: 1.0,
+                blur: 2.0,
+                spread: 0.0,
+                color: Color::rgba(0, 0, 0, 40),
+                inset: false,
+            },
+            shadow_md: BoxShadow {
+                offset_x: 0.0,
+                offset_y: 2.0,
+                blur: 8.0,
+                spread: 0.0,
+                color: Color::rgba(0, 0, 0, 50),
+                inset: false,
+            },
+            shadow_lg: BoxShadow {
+                offset_x: 0.0,
+                offset_y: 4.0,
+                blur: 16.0,
+                spread: 0.0,
+                color: Color::rgba(0, 0, 0, 60),
+                inset: false,
+            },
         }
     }
 
@@ -560,9 +638,30 @@ impl Theme {
             base_spacing: 8.0,
             border_radius: 4.0,
             border_radius_lg: 8.0,
-            shadow_sm: BoxShadow { offset_x: 0.0, offset_y: 1.0, blur: 3.0, spread: 0.0, color: Color::rgba(0, 0, 0, 100), inset: false },
-            shadow_md: BoxShadow { offset_x: 0.0, offset_y: 2.0, blur: 10.0, spread: 0.0, color: Color::rgba(0, 0, 0, 120), inset: false },
-            shadow_lg: BoxShadow { offset_x: 0.0, offset_y: 4.0, blur: 20.0, spread: 0.0, color: Color::rgba(0, 0, 0, 140), inset: false },
+            shadow_sm: BoxShadow {
+                offset_x: 0.0,
+                offset_y: 1.0,
+                blur: 3.0,
+                spread: 0.0,
+                color: Color::rgba(0, 0, 0, 100),
+                inset: false,
+            },
+            shadow_md: BoxShadow {
+                offset_x: 0.0,
+                offset_y: 2.0,
+                blur: 10.0,
+                spread: 0.0,
+                color: Color::rgba(0, 0, 0, 120),
+                inset: false,
+            },
+            shadow_lg: BoxShadow {
+                offset_x: 0.0,
+                offset_y: 4.0,
+                blur: 20.0,
+                spread: 0.0,
+                color: Color::rgba(0, 0, 0, 140),
+                inset: false,
+            },
         }
     }
 
@@ -573,7 +672,9 @@ impl Theme {
 }
 
 impl Default for Theme {
-    fn default() -> Self { Self::light() }
+    fn default() -> Self {
+        Self::light()
+    }
 }
 
 // ── Style store (scoped styles) ──────────────────────────────────────────────
@@ -632,12 +733,16 @@ impl StyleStore {
         s.push_str(&format!("  \"theme\": \"{}\",\n", self.theme.name));
         s.push_str("  \"id_styles\": {\n");
         for (i, (id, _style)) in self.by_id.iter().enumerate() {
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!("    \"{}\": {{}}", id));
         }
         s.push_str("\n  },\n  \"class_styles\": {\n");
         for (i, (cls, _style)) in self.by_class.iter().enumerate() {
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!("    \"{}\": {{}}", cls));
         }
         s.push_str("\n  }\n}\n");
@@ -647,23 +752,57 @@ impl StyleStore {
 
 /// Merge `source` into `target` (non-default values overwrite).
 fn merge_style(target: &mut Style, source: &Style) {
-    if source.background != Color::default() { target.background = source.background; }
-    if source.color != Color::default() { target.color = source.color; }
-    if source.opacity != 0.0 { target.opacity = source.opacity; }
-    if !matches!(source.width, Unit::Auto) { target.width = source.width; }
-    if !matches!(source.height, Unit::Auto) { target.height = source.height; }
-    if source.padding != BoxEdges::ZERO { target.padding = source.padding; }
-    if source.margin != BoxEdges::ZERO { target.margin = source.margin; }
-    if source.border.style != BorderStyle::None { target.border = source.border; }
-    if source.font.size != 14.0 { target.font = source.font.clone(); }
-    if source.text_align != TextAlign::Left { target.text_align = source.text_align.clone(); }
-    if source.flex_grow != 0.0 { target.flex_grow = source.flex_grow; }
-    if source.flex_shrink != 0.0 { target.flex_shrink = source.flex_shrink; }
-    if source.z_index != 0 { target.z_index = source.z_index; }
-    if source.box_shadow.is_some() { target.box_shadow = source.box_shadow; }
-    if source.cursor != Cursor::Default { target.cursor = source.cursor; }
-    if source.visibility != Visibility::Visible { target.visibility = source.visibility; }
-    if !matches!(source.transform, Transform::None) { target.transform = source.transform; }
+    if source.background != Color::default() {
+        target.background = source.background;
+    }
+    if source.color != Color::default() {
+        target.color = source.color;
+    }
+    if source.opacity != 0.0 {
+        target.opacity = source.opacity;
+    }
+    if !matches!(source.width, Unit::Auto) {
+        target.width = source.width;
+    }
+    if !matches!(source.height, Unit::Auto) {
+        target.height = source.height;
+    }
+    if source.padding != BoxEdges::ZERO {
+        target.padding = source.padding;
+    }
+    if source.margin != BoxEdges::ZERO {
+        target.margin = source.margin;
+    }
+    if source.border.style != BorderStyle::None {
+        target.border = source.border;
+    }
+    if source.font.size != 14.0 {
+        target.font = source.font.clone();
+    }
+    if source.text_align != TextAlign::Left {
+        target.text_align = source.text_align.clone();
+    }
+    if source.flex_grow != 0.0 {
+        target.flex_grow = source.flex_grow;
+    }
+    if source.flex_shrink != 0.0 {
+        target.flex_shrink = source.flex_shrink;
+    }
+    if source.z_index != 0 {
+        target.z_index = source.z_index;
+    }
+    if source.box_shadow.is_some() {
+        target.box_shadow = source.box_shadow;
+    }
+    if source.cursor != Cursor::Default {
+        target.cursor = source.cursor;
+    }
+    if source.visibility != Visibility::Visible {
+        target.visibility = source.visibility;
+    }
+    if !matches!(source.transform, Transform::None) {
+        target.transform = source.transform;
+    }
     if source.transition_duration_ms != 0.0 {
         target.transition_duration_ms = source.transition_duration_ms;
         target.transition_property = source.transition_property.clone();
@@ -718,14 +857,20 @@ mod tests {
     #[test]
     fn style_store_resolve_priority() {
         let mut store = StyleStore::new(Theme::light());
-        store.set_class_style("btn", Style {
-            background: Color::BLUE,
-            ..Default::default()
-        });
-        store.set_id_style("submit", Style {
-            background: Color::GREEN,
-            ..Default::default()
-        });
+        store.set_class_style(
+            "btn",
+            Style {
+                background: Color::BLUE,
+                ..Default::default()
+            },
+        );
+        store.set_id_style(
+            "submit",
+            Style {
+                background: Color::GREEN,
+                ..Default::default()
+            },
+        );
         let resolved = store.resolve("submit", &["btn"]);
         // ID style wins
         assert_eq!(resolved.background, Color::GREEN);

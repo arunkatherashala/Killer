@@ -31,9 +31,7 @@ impl StackManager {
     /// Pop a scope off the scope stack (cannot pop root scope)
     pub fn pop_scope(&mut self) -> Result<(), VmError> {
         if self.scopes.len() <= 1 {
-            return Err(VmError::runtime_error(
-                "Cannot exit root scope".to_string(),
-            ));
+            return Err(VmError::runtime_error("Cannot exit root scope".to_string()));
         }
         self.scopes.pop();
         Ok(())
@@ -41,9 +39,10 @@ impl StackManager {
 
     /// Store a variable in the current scope
     pub fn store_var(&mut self, name: &str, value: Value) -> Result<(), VmError> {
-        let scope = self.scopes.last_mut().ok_or_else(|| {
-            VmError::runtime_error("No active scope available".to_string())
-        })?;
+        let scope = self
+            .scopes
+            .last_mut()
+            .ok_or_else(|| VmError::runtime_error("No active scope available".to_string()))?;
         scope.insert(name.to_string(), value);
         Ok(())
     }
@@ -57,17 +56,19 @@ impl StackManager {
             math_obj.insert("E".to_string(), Value::Number(std::f64::consts::E));
             return Ok(Value::Dict(crate::value::SharedDict::new(math_obj)));
         }
-        
+
         if name == "Physics" {
             let mut physics_obj = std::collections::HashMap::new();
-            physics_obj.insert("G".to_string(), Value::Number(9.81));  // Gravitational constant
+            physics_obj.insert("G".to_string(), Value::Number(9.81)); // Gravitational constant
             physics_obj.insert("PI".to_string(), Value::Number(std::f64::consts::PI));
             return Ok(Value::Dict(crate::value::SharedDict::new(physics_obj)));
         }
 
         if name == "Array" {
             // Marker object for static helpers like Array.isArray(...)
-            return Ok(Value::Dict(crate::value::SharedDict::new(std::collections::HashMap::new())));
+            return Ok(Value::Dict(crate::value::SharedDict::new(
+                std::collections::HashMap::new(),
+            )));
         }
 
         // Walk up scope chain looking for the variable
@@ -77,9 +78,7 @@ impl StackManager {
             }
         }
 
-        Err(VmError::runtime_error(format!(
-            "Undefined variable `{name}`"
-        )))
+        Err(VmError::runtime_error(format!("Undefined variable `{name}`")))
     }
 
     /// Pop a value from the stack

@@ -10,11 +10,14 @@ fn net_cmd(bin: &str) -> Command {
     c
 }
 
-
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run_with_env(src: &str, env: &[(&str, &str)]) -> String {
-    let path = std::env::temp_dir().join(format!("killer_na_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_na_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let mut cmd = net_cmd(env!("CARGO_BIN_EXE_killer_super"));
     cmd.arg(&path).arg("--run");
@@ -23,7 +26,14 @@ fn run_with_env(src: &str, env: &[(&str, &str)]) -> String {
     }
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 fn run(src: &str) -> String {
@@ -40,7 +50,10 @@ fn client_prelude() -> &'static str {
 
 #[test]
 fn server_handles_get_post_json_and_status_codes() {
-    let src = format!("{}{}", client_prelude(), r#"
+    let src = format!(
+        "{}{}",
+        client_prelude(),
+        r#"
 port = free_port()
 base = "http://127.0.0.1:" + str(port)
 fn handler(req) {
@@ -72,7 +85,8 @@ println(json_parse(r[1]["body"])["method"], json_parse(r[1]["body"])["len"], jso
 println(r[1]["headers"]["content-type"])
 println(r[2]["status"], r[2]["headers"]["x-test"], r[2]["body"])
 println(r[3]["status"], r[3]["body"])
-"#);
+"#
+    );
     assert_eq!(
         run(&src),
         "4\n200 hi bob smith\ntext/plain; charset=utf-8\nPOST 7 application/json\napplication/json\n201 yes {\"ok\":true}\n404 nope"
@@ -81,7 +95,10 @@ println(r[3]["status"], r[3]["body"])
 
 #[test]
 fn route_helper_with_params_and_verbs() {
-    let src = format!("{}{}", client_prelude(), r#"
+    let src = format!(
+        "{}{}",
+        client_prelude(),
+        r#"
 port = free_port()
 base = "http://127.0.0.1:" + str(port)
 fn show(req) {
@@ -106,13 +123,20 @@ println(r[0]["body"])
 println(r[1]["status"], r[1]["body"])
 println(r[2]["status"])
 routes_clear()
-"#);
-    assert_eq!(run(&src), "{\"id\":\"42\",\"kind\":\"book\"}\n201 {\"got\":\"pen\"}\n404");
+"#
+    );
+    assert_eq!(
+        run(&src),
+        "{\"id\":\"42\",\"kind\":\"book\"}\n201 {\"got\":\"pen\"}\n404"
+    );
 }
 
 #[test]
 fn handler_errors_become_500_and_server_keeps_going_and_stops_gracefully() {
-    let src = format!("{}{}", client_prelude(), r#"
+    let src = format!(
+        "{}{}",
+        client_prelude(),
+        r#"
 port = free_port()
 base = "http://127.0.0.1:" + str(port)
 fn handler(req) {
@@ -137,16 +161,26 @@ r = async_await(h)
 println(n)
 println(r[0]["status"], contains(r[0]["body"], "kaboom"), r[0]["body"])
 println(r[1]["body"], r[2]["body"])
-"#);
+"#
+    );
     let out = run(&src);
-    assert!(out.contains("3\n500 false {\"error\":\"internal server error\"}\nfine bye"), "{out}");
+    assert!(
+        out.contains("3\n500 false {\"error\":\"internal server error\"}\nfine bye"),
+        "{out}"
+    );
     // the real error is logged with the request line
-    assert!(out.contains("kaboom") && out.contains("/boom") && out.contains("GET"), "{out}");
+    assert!(
+        out.contains("kaboom") && out.contains("/boom") && out.contains("GET"),
+        "{out}"
+    );
 }
 
 #[test]
 fn handler_error_message_is_shown_only_with_debug_option() {
-    let src = format!("{}{}", client_prelude(), r#"
+    let src = format!(
+        "{}{}",
+        client_prelude(),
+        r#"
 port = free_port()
 base = "http://127.0.0.1:" + str(port)
 fn handler(req) {
@@ -160,13 +194,17 @@ h = async_spawn(clients, base)
 serve(port, handler, {"max_requests": 1, "debug": true})
 r = async_await(h)
 println(r["status"], contains(r["body"], "secret-internal-detail"))
-"#);
+"#
+    );
     assert!(run(&src).contains("500 true"));
 }
 
 #[test]
 fn serve_once_and_idle_timeout_and_client_headers() {
-    let src = format!("{}{}", client_prelude(), r#"
+    let src = format!(
+        "{}{}",
+        client_prelude(),
+        r#"
 port = free_port()
 fn handler(req) {
   return "auth=" + req["headers"]["authorization"]
@@ -179,7 +217,8 @@ println(serve_once(port, handler))
 println(async_await(h))
 p2 = free_port()
 println(serve(p2, handler, {"idle_timeout": 0.2}))
-"#);
+"#
+    );
     assert_eq!(run(&src), "1\nauth=Bearer abc\n0");
 }
 
@@ -187,7 +226,10 @@ println(serve(p2, handler, {"idle_timeout": 0.2}))
 fn http_client_policy_errors() {
     assert!(run("println(http_get(\"http://example.com/\"))").contains("only allowed for localhost"));
     assert!(run("println(http_get(\"ftp://example.com/\"))").contains("Invalid URL"));
-    assert!(run("println(http_get(\"https://x.com/\", {\"A\": \"b\" + chr(13) + chr(10) + \"Evil: 1\"}))").contains("invalid header"));
+    assert!(
+        run("println(http_get(\"https://x.com/\", {\"A\": \"b\" + chr(13) + chr(10) + \"Evil: 1\"}))")
+            .contains("invalid header")
+    );
 }
 
 #[test]
@@ -250,7 +292,10 @@ fn vec_load_rejects_garbage_files() {
     let path = std::env::temp_dir().join(format!("killer_na_garbage_{}.kvec", std::process::id()));
     std::fs::write(&path, b"KVEC1\n\x03\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xffjunk").unwrap();
     let p = path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
-    let out = run(&format!("try {{\n  vec_load(\"{}\")\n}} catch e {{\n  println(\"rejected\")\n}}\n", p));
+    let out = run(&format!(
+        "try {{\n  vec_load(\"{}\")\n}} catch e {{\n  println(\"rejected\")\n}}\n",
+        p
+    ));
     let _ = std::fs::remove_file(&path);
     assert_eq!(out, "rejected");
 }
@@ -324,7 +369,10 @@ h = async_spawn(client, port)
 serve(port, api, {"max_requests": 1})
 println(async_await(h))
 "#;
-    assert_eq!(run_with_env(src, &[("MY_EMBED_KEY", "sk-from-env")]), "[[1, 0, 1], [3, 1, 1]]");
+    assert_eq!(
+        run_with_env(src, &[("MY_EMBED_KEY", "sk-from-env")]),
+        "[[1, 0, 1], [3, 1, 1]]"
+    );
 }
 
 #[test]
@@ -341,15 +389,27 @@ fn logging_levels_text_and_json() {
     let src = "log_debug(\"d\")\nlog_info(\"hello\", {\"user\": \"bob\"})\nlog_warn(\"w\")\nlog_error(\"e\")\n";
     let default = run(src);
     assert!(!default.contains("d\n") || !default.contains("DEBUG"), "{}", default);
-    assert!(default.contains("INFO  hello user=bob") && default.contains("WARN  w") && default.contains("ERROR e"), "{}", default);
+    assert!(
+        default.contains("INFO  hello user=bob") && default.contains("WARN  w") && default.contains("ERROR e"),
+        "{}",
+        default
+    );
     assert!(!default.contains("DEBUG"));
     let dbg = run_with_env(src, &[("KILLER_LOG", "debug")]);
     assert!(dbg.contains("DEBUG d"), "{}", dbg);
     let err_only = run_with_env(src, &[("KILLER_LOG", "error")]);
-    assert!(err_only.contains("ERROR e") && !err_only.contains("INFO") && !err_only.contains("WARN"), "{}", err_only);
+    assert!(
+        err_only.contains("ERROR e") && !err_only.contains("INFO") && !err_only.contains("WARN"),
+        "{}",
+        err_only
+    );
     let json = run_with_env(src, &[("KILLER_LOG_FORMAT", "json")]);
     let line = json.lines().find(|l| l.contains("hello")).expect(&json);
-    assert!(line.starts_with("{\"ts\":\"") && line.contains("\"level\":\"info\",\"msg\":\"hello\",\"user\":\"bob\"}"), "{}", line);
+    assert!(
+        line.starts_with("{\"ts\":\"") && line.contains("\"level\":\"info\",\"msg\":\"hello\",\"user\":\"bob\"}"),
+        "{}",
+        line
+    );
 }
 
 #[test]
@@ -369,8 +429,14 @@ fn load_env_does_not_override_existing_variables() {
 fn rag_demo_answers_from_the_right_chunk() {
     use std::net::TcpStream;
     use std::time::{Duration, Instant};
-    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("rag_demo.killer");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples")
+        .join("rag_demo.killer");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let mut server = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
         .arg(&demo)
         .arg("--run")
@@ -404,12 +470,19 @@ println(http_post_json(base + "/ask", "{{}}", 20))
     let out = run(&src);
     let _ = server.kill();
     let _ = server.wait();
-    assert_eq!(out, "accounts#0\ntrue\n2\ntrue\nshipping#0\n{\"error\":\"missing question\"}");
+    assert_eq!(
+        out,
+        "accounts#0\ntrue\n2\ntrue\nshipping#0\n{\"error\":\"missing question\"}"
+    );
 }
 
 /// Run a script with a watchdog: kills it and fails if it has not finished within `secs`.
 fn run_watchdog(src: &str, secs: u64) -> String {
-    let path = std::env::temp_dir().join(format!("killer_na_wd_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_na_wd_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let mut child = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
         .arg(&path)
@@ -432,24 +505,35 @@ fn run_watchdog(src: &str, secs: u64) -> String {
     }
     let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
 fn server_started_in_a_spawned_task_without_arguments_sees_routes_and_globals() {
     // the server runs in the task (no arguments, port from a global); routes were registered on
     // the main thread; the main thread is the client
-    let out = run_watchdog(r#"
+    let out = run_watchdog(
+        r#"
 port = free_port()
 route("GET", "/x", fn(req) { return "routed" })
 h = async_spawn(fn() { return serve_once(port) })
 r = http_request({"url": "http://127.0.0.1:" + str(port) + "/x", "timeout": 10, "retries": 6})
 println(r["status"], r["body"])
 println(async_await(h))
-"#, 90);
+"#,
+        90,
+    );
     assert_eq!(out, "200 routed\n1");
     // and the other direction: client task with no arguments, closure over a global port
-    let out = run_watchdog(r#"
+    let out = run_watchdog(
+        r#"
 port = free_port()
 fn handler(req) {
   return "hi"
@@ -461,6 +545,8 @@ h = async_spawn(client)
 serve(port, handler, {"max_requests": 1})
 r = async_await(h)
 println(r["status"], r["body"])
-"#, 90);
+"#,
+        90,
+    );
     assert_eq!(out, "200 hi");
 }

@@ -4,9 +4,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_unc_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_unc_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
     String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n")
 }
@@ -21,7 +29,10 @@ fn arithmetic_propagates_guaranteed_margins() {
 
 #[test]
 fn comparisons_are_three_valued() {
-    let src = format!("{}println(a > 5)\nprintln(a < 5)\nprintln(a > 10)\nprintln(a < b)\nprintln(a == 10)\n", AB);
+    let src = format!(
+        "{}println(a > 5)\nprintln(a < 5)\nprintln(a > 10)\nprintln(a < b)\nprintln(a == 10)\n",
+        AB
+    );
     assert_eq!(run(&src), "T_POS\nT_NEG\nT_ZERO\nT_POS\nT_ZERO");
 }
 
@@ -105,7 +116,10 @@ fn plain_boolean_logic_is_unchanged() {
 #[test]
 fn gauss_values_combine_in_quadrature() {
     let src = "a = gauss(10, 3)\nb = gauss(20, 4)\nprintln(a + b)\nprintln(b - a)\nprintln(a * 2)\nprintln(unc_value(a + b))\nprintln(unc_sigma(a + b))\n";
-    assert_eq!(run(src), "30 \u{b1} 5\u{3c3}\n10 \u{b1} 5\u{3c3}\n20 \u{b1} 6\u{3c3}\n30\n5");
+    assert_eq!(
+        run(src),
+        "30 \u{b1} 5\u{3c3}\n10 \u{b1} 5\u{3c3}\n20 \u{b1} 6\u{3c3}\n30\n5"
+    );
 }
 
 #[test]

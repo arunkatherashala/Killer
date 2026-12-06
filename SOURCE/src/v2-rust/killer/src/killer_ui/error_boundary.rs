@@ -4,7 +4,7 @@
 //! Catches panics/errors during widget render and replaces broken subtree with
 //! a fallback UI. Supports retry, reset, and error reporting.
 
-use super::patch::{Widget, Severity};
+use super::patch::{Severity, Widget};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Error info
@@ -57,7 +57,9 @@ pub enum ErrorFallback {
 }
 
 impl Default for ErrorFallback {
-    fn default() -> Self { ErrorFallback::Alert }
+    fn default() -> Self {
+        ErrorFallback::Alert
+    }
 }
 
 /// Recovery strategy after an error.
@@ -72,7 +74,9 @@ pub enum RecoveryStrategy {
 }
 
 impl Default for RecoveryStrategy {
-    fn default() -> Self { RecoveryStrategy::Manual }
+    fn default() -> Self {
+        RecoveryStrategy::Manual
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -127,13 +131,19 @@ impl ErrorBoundaryDef {
     }
 
     /// Check if boundary is in error state.
-    pub fn has_error(&self) -> bool { self.state == BoundaryState::Error }
+    pub fn has_error(&self) -> bool {
+        self.state == BoundaryState::Error
+    }
 
     /// Get all captured errors.
-    pub fn errors(&self) -> &[RenderError] { &self.errors }
+    pub fn errors(&self) -> &[RenderError] {
+        &self.errors
+    }
 
     /// Get the most recent error.
-    pub fn last_error(&self) -> Option<&RenderError> { self.errors.last() }
+    pub fn last_error(&self) -> Option<&RenderError> {
+        self.errors.last()
+    }
 
     /// Reset the boundary to normal state (user clicked retry).
     pub fn reset(&mut self) {
@@ -154,22 +164,21 @@ impl ErrorBoundaryDef {
 
     /// Try to render children, catching errors. Returns fallback on failure.
     pub fn try_render<F>(&mut self, render_fn: F) -> Vec<Widget>
-    where F: FnOnce() -> Result<Vec<Widget>, RenderError>
+    where
+        F: FnOnce() -> Result<Vec<Widget>, RenderError>,
     {
         match self.state {
             BoundaryState::Error => self.render_fallback(),
-            BoundaryState::Normal | BoundaryState::Recovering => {
-                match render_fn() {
-                    Ok(widgets) => {
-                        self.state = BoundaryState::Normal;
-                        widgets
-                    }
-                    Err(err) => {
-                        self.catch_error(err);
-                        self.render_fallback()
-                    }
+            BoundaryState::Normal | BoundaryState::Recovering => match render_fn() {
+                Ok(widgets) => {
+                    self.state = BoundaryState::Normal;
+                    widgets
                 }
-            }
+                Err(err) => {
+                    self.catch_error(err);
+                    self.render_fallback()
+                }
+            },
         }
     }
 
@@ -199,19 +208,19 @@ impl ErrorBoundaryDef {
     }
 
     fn render_fallback(&self) -> Vec<Widget> {
-        let msg = self.errors.last()
+        let msg = self
+            .errors
+            .last()
             .map(|e| e.message.clone())
             .unwrap_or_else(|| "Unknown error".into());
 
         match &self.fallback {
-            ErrorFallback::Alert => vec![
-                Widget::Alert {
-                    id: format!("{}_error", self.id),
-                    message: format!("Error: {}", msg),
-                    severity: Severity::Error,
-                    dismissible: true,
-                }
-            ],
+            ErrorFallback::Alert => vec![Widget::Alert {
+                id: format!("{}_error", self.id),
+                message: format!("Error: {}", msg),
+                severity: Severity::Error,
+                dismissible: true,
+            }],
             ErrorFallback::Custom(widgets) => widgets.clone(),
             ErrorFallback::Hidden => vec![],
             ErrorFallback::RetryButton { label } => vec![
@@ -228,12 +237,10 @@ impl ErrorBoundaryDef {
                     disabled: false,
                 },
             ],
-            ErrorFallback::Placeholder(text) => vec![
-                Widget::Label {
-                    id: format!("{}_placeholder", self.id),
-                    text: text.clone(),
-                },
-            ],
+            ErrorFallback::Placeholder(text) => vec![Widget::Label {
+                id: format!("{}_placeholder", self.id),
+                text: text.clone(),
+            }],
         }
     }
 }
@@ -290,11 +297,15 @@ impl ErrorBoundaryManager {
         self.boundaries.iter().map(|b| b.errors.len()).sum::<usize>() + self.global_errors.len()
     }
 
-    pub fn boundary_count(&self) -> usize { self.boundaries.len() }
+    pub fn boundary_count(&self) -> usize {
+        self.boundaries.len()
+    }
 }
 
 impl Default for ErrorBoundaryManager {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -309,7 +320,10 @@ mod tests {
     fn normal_render() {
         let mut boundary = ErrorBoundaryDef::new("test");
         let result = boundary.try_render(|| {
-            Ok(vec![Widget::Label { id: "ok".into(), text: "Hello".into() }])
+            Ok(vec![Widget::Label {
+                id: "ok".into(),
+                text: "Hello".into(),
+            }])
         });
         assert_eq!(result.len(), 1);
         assert!(!boundary.has_error());
@@ -318,9 +332,7 @@ mod tests {
     #[test]
     fn catch_error_shows_fallback() {
         let mut boundary = ErrorBoundaryDef::new("test");
-        let result = boundary.try_render(|| {
-            Err(RenderError::new("child", "Something broke"))
-        });
+        let result = boundary.try_render(|| Err(RenderError::new("child", "Something broke")));
         assert!(boundary.has_error());
         assert_eq!(boundary.errors().len(), 1);
         // Default fallback is Alert
@@ -334,32 +346,36 @@ mod tests {
 
     #[test]
     fn retry_button_fallback() {
-        let mut boundary = ErrorBoundaryDef::new("test")
-            .with_fallback(ErrorFallback::RetryButton { label: "Retry".into() });
+        let mut boundary =
+            ErrorBoundaryDef::new("test").with_fallback(ErrorFallback::RetryButton { label: "Retry".into() });
         let _ = boundary.try_render(|| Err(RenderError::new("c", "fail")));
         assert!(boundary.has_error());
         // Reset and retry
         boundary.reset();
         assert!(!boundary.has_error());
         let result = boundary.try_render(|| {
-            Ok(vec![Widget::Label { id: "ok".into(), text: "Recovered".into() }])
+            Ok(vec![Widget::Label {
+                id: "ok".into(),
+                text: "Recovered".into(),
+            }])
         });
         assert_eq!(result.len(), 1);
     }
 
     #[test]
     fn hidden_fallback() {
-        let mut boundary = ErrorBoundaryDef::new("test")
-            .with_fallback(ErrorFallback::Hidden);
+        let mut boundary = ErrorBoundaryDef::new("test").with_fallback(ErrorFallback::Hidden);
         let result = boundary.try_render(|| Err(RenderError::new("c", "fail")));
         assert!(result.is_empty());
     }
 
     #[test]
     fn custom_fallback() {
-        let custom = vec![Widget::Label { id: "fb".into(), text: "Custom error".into() }];
-        let mut boundary = ErrorBoundaryDef::new("test")
-            .with_fallback(ErrorFallback::Custom(custom));
+        let custom = vec![Widget::Label {
+            id: "fb".into(),
+            text: "Custom error".into(),
+        }];
+        let mut boundary = ErrorBoundaryDef::new("test").with_fallback(ErrorFallback::Custom(custom));
         let result = boundary.try_render(|| Err(RenderError::new("c", "fail")));
         assert_eq!(result.len(), 1);
         if let Widget::Label { text, .. } = &result[0] {
@@ -369,11 +385,11 @@ mod tests {
 
     #[test]
     fn auto_retry_strategy() {
-        let mut boundary = ErrorBoundaryDef::new("test")
-            .with_recovery(RecoveryStrategy::AutoRetry { max_retries: 3, base_delay_ms: 100 });
-        let _ = boundary.try_render(|| {
-            Err(RenderError::new("c", "transient error"))
+        let mut boundary = ErrorBoundaryDef::new("test").with_recovery(RecoveryStrategy::AutoRetry {
+            max_retries: 3,
+            base_delay_ms: 100,
         });
+        let _ = boundary.try_render(|| Err(RenderError::new("c", "transient error")));
         assert!(boundary.should_retry());
         assert_eq!(boundary.retry_delay_ms(), 100);
     }
@@ -383,8 +399,9 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let captured = Arc::new(Mutex::new(Vec::new()));
         let cap2 = captured.clone();
-        let mut boundary = ErrorBoundaryDef::new("test")
-            .with_on_error(move |err| { cap2.lock().unwrap().push(err.message.clone()); });
+        let mut boundary = ErrorBoundaryDef::new("test").with_on_error(move |err| {
+            cap2.lock().unwrap().push(err.message.clone());
+        });
         let _ = boundary.try_render(|| Err(RenderError::new("c", "boom")));
         assert_eq!(captured.lock().unwrap().len(), 1);
         assert_eq!(captured.lock().unwrap()[0], "boom");
@@ -396,19 +413,19 @@ mod tests {
         mgr.add(ErrorBoundaryDef::new("b1"));
         mgr.add(ErrorBoundaryDef::new("b2"));
         assert_eq!(mgr.boundary_count(), 2);
-        
+
         mgr.get_mut("b1").unwrap().catch_error(RenderError::new("c", "err1"));
         assert_eq!(mgr.errored_boundaries().len(), 1);
         assert_eq!(mgr.total_errors(), 1);
-        
+
         mgr.reset_all();
         assert_eq!(mgr.errored_boundaries().len(), 0);
     }
 
     #[test]
     fn placeholder_fallback() {
-        let mut boundary = ErrorBoundaryDef::new("test")
-            .with_fallback(ErrorFallback::Placeholder("Loading failed".into()));
+        let mut boundary =
+            ErrorBoundaryDef::new("test").with_fallback(ErrorFallback::Placeholder("Loading failed".into()));
         let result = boundary.try_render(|| Err(RenderError::new("c", "fail")));
         assert_eq!(result.len(), 1);
         if let Widget::Label { text, .. } = &result[0] {
@@ -418,8 +435,7 @@ mod tests {
 
     #[test]
     fn error_with_stack() {
-        let err = RenderError::new("comp", "null ref")
-            .with_stack(vec!["render()".into(), "App.mount()".into()]);
+        let err = RenderError::new("comp", "null ref").with_stack(vec!["render()".into(), "App.mount()".into()]);
         assert_eq!(err.stack.len(), 2);
         assert_eq!(err.component_id, "comp");
     }

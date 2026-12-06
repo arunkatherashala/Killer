@@ -44,7 +44,9 @@ impl std::fmt::Display for RxValue {
             RxValue::Array(a) => {
                 write!(f, "[")?;
                 for (i, v) in a.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "{}", v)?;
                 }
                 write!(f, "]")
@@ -52,7 +54,9 @@ impl std::fmt::Display for RxValue {
             RxValue::Dict(d) => {
                 write!(f, "{{")?;
                 for (i, (k, v)) in d.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "{}: {}", k, v)?;
                 }
                 write!(f, "}}")
@@ -178,11 +182,14 @@ impl ReactiveStore {
     pub fn create_signal(&mut self, initial: RxValue) -> SignalId {
         let id = self.next_signal_id;
         self.next_signal_id += 1;
-        self.signals.insert(id, SignalSlot {
-            value: initial,
-            dependents: HashSet::new(),
-            subscribed_effects: HashSet::new(),
-        });
+        self.signals.insert(
+            id,
+            SignalSlot {
+                value: initial,
+                dependents: HashSet::new(),
+                subscribed_effects: HashSet::new(),
+            },
+        );
         id
     }
 
@@ -250,7 +257,9 @@ impl ReactiveStore {
             Some(s) => s.clone(),
             None => return,
         };
-        let dep_values: Vec<RxValue> = slot.deps.iter()
+        let dep_values: Vec<RxValue> = slot
+            .deps
+            .iter()
             .filter_map(|d| self.signals.get(d).map(|s| s.value.clone()))
             .collect();
         let new_val = evaluate_computed(&slot.expr, &dep_values);
@@ -274,12 +283,15 @@ impl ReactiveStore {
         for &d in &deps {
             self.signals.get_mut(&d).unwrap().subscribed_effects.insert(eid);
         }
-        self.effects.insert(eid, EffectSlot {
-            deps,
-            action,
-            enabled: true,
-            fire_count: 0,
-        });
+        self.effects.insert(
+            eid,
+            EffectSlot {
+                deps,
+                action,
+                enabled: true,
+                fire_count: 0,
+            },
+        );
         Ok(eid)
     }
 
@@ -315,7 +327,9 @@ impl ReactiveStore {
 
     /// End batch: propagate all deferred dirty signals.
     pub fn batch_end(&mut self) {
-        if self.batch_depth == 0 { return; }
+        if self.batch_depth == 0 {
+            return;
+        }
         self.batch_depth -= 1;
         if self.batch_depth == 0 {
             let dirty: Vec<SignalId> = self.dirty_batch.drain().collect();
@@ -346,7 +360,8 @@ impl ReactiveStore {
         }
 
         while let Some(current) = queue.pop_front() {
-            let dependents: Vec<SignalId> = self.signals
+            let dependents: Vec<SignalId> = self
+                .signals
                 .get(&current)
                 .map(|s| s.dependents.iter().cloned().collect())
                 .unwrap_or_default();
@@ -385,17 +400,22 @@ impl ReactiveStore {
         ids.sort();
         for (i, id) in ids.iter().enumerate() {
             let slot = &self.signals[id];
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!(
                 "    \"{}\": {{\"value\": \"{}\", \"dependents\": {:?}, \"effects\": {:?}}}",
-                id, slot.value,
+                id,
+                slot.value,
                 slot.dependents.iter().collect::<Vec<_>>(),
                 slot.subscribed_effects.iter().collect::<Vec<_>>()
             ));
         }
         s.push_str("\n  },\n  \"computed\": [\n");
         for (i, c) in self.computed.iter().enumerate() {
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!(
                 "    {{\"id\": {}, \"deps\": {:?}, \"expr\": \"{:?}\"}}",
                 c.signal_id, c.deps, c.expr
@@ -406,7 +426,9 @@ impl ReactiveStore {
         eids.sort();
         for (i, eid) in eids.iter().enumerate() {
             let eff = &self.effects[eid];
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!(
                 "    \"{}\": {{\"action\": \"{}\", \"deps\": {:?}, \"enabled\": {}, \"fire_count\": {}}}",
                 eid, eff.action, eff.deps, eff.enabled, eff.fire_count
@@ -444,7 +466,13 @@ impl Default for ReactiveStore {
 fn to_f64(v: &RxValue) -> f64 {
     match v {
         RxValue::Number(n) => *n,
-        RxValue::Bool(b) => if *b { 1.0 } else { 0.0 },
+        RxValue::Bool(b) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
         RxValue::Str(s) => s.parse().unwrap_or(0.0),
         _ => 0.0,
     }
@@ -452,25 +480,15 @@ fn to_f64(v: &RxValue) -> f64 {
 
 fn evaluate_computed(expr: &ComputedExpr, deps: &[RxValue]) -> RxValue {
     match expr {
-        ComputedExpr::Sum => {
-            RxValue::Number(deps.iter().map(to_f64).sum())
-        }
-        ComputedExpr::Product => {
-            RxValue::Number(deps.iter().map(to_f64).product())
-        }
-        ComputedExpr::Concat => {
-            RxValue::Str(deps.iter().map(|v| format!("{}", v)).collect())
-        }
+        ComputedExpr::Sum => RxValue::Number(deps.iter().map(to_f64).sum()),
+        ComputedExpr::Product => RxValue::Number(deps.iter().map(to_f64).product()),
+        ComputedExpr::Concat => RxValue::Str(deps.iter().map(|v| format!("{}", v)).collect()),
         ComputedExpr::ToBool => {
             let v = deps.first().map(to_f64).unwrap_or(0.0);
             RxValue::Bool(v != 0.0)
         }
-        ComputedExpr::Identity => {
-            deps.first().cloned().unwrap_or(RxValue::Null)
-        }
-        ComputedExpr::Count => {
-            RxValue::Number(deps.len() as f64)
-        }
+        ComputedExpr::Identity => deps.first().cloned().unwrap_or(RxValue::Null),
+        ComputedExpr::Count => RxValue::Number(deps.len() as f64),
         ComputedExpr::Min => {
             let min = deps.iter().map(to_f64).fold(f64::INFINITY, f64::min);
             RxValue::Number(if min == f64::INFINITY { 0.0 } else { min })
@@ -548,7 +566,9 @@ mod tests {
         let mut store = ReactiveStore::new();
         let x = store.create_signal(RxValue::Number(2.0));
         let doubled = store.create_computed(vec![x, x], ComputedExpr::Sum).unwrap();
-        let quad = store.create_computed(vec![doubled, doubled], ComputedExpr::Sum).unwrap();
+        let quad = store
+            .create_computed(vec![doubled, doubled], ComputedExpr::Sum)
+            .unwrap();
         assert_eq!(store.get(quad), Some(&RxValue::Number(8.0)));
         store.set(x, RxValue::Number(3.0)).unwrap();
         assert_eq!(store.get(quad), Some(&RxValue::Number(12.0)));

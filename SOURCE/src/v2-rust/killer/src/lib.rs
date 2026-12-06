@@ -47,8 +47,8 @@
 #![allow(clippy::ptr_arg)]
 
 // v4.3 Refactoring: Source location tracking and safe mutex operations
-pub mod source_location;
 pub mod safe_mutex;
+pub mod source_location;
 // Panic boundaries (a Rust panic caused by a script becomes a Killer error) and the debug-only panic test hook
 pub mod panic_guard;
 
@@ -68,13 +68,13 @@ pub mod size_caps;
 static GLOBAL: memcap::CountingAlloc = memcap::CountingAlloc;
 
 // Module declarations (Week 3-5 focus)
-pub mod jit;
 pub mod benchmark;
+pub mod jit;
 pub mod optimization;
 
 // Error handling system with rich error types and source locations (v4.3)
-pub mod error_handling;
 pub mod error;
+pub mod error_handling;
 
 // SECURITY: Input validation, path safety, recursion limits (March 2026)
 pub mod security;
@@ -89,34 +89,34 @@ pub mod http_client;
 pub mod lsp_server;
 
 // CORE VM MODULES: Required by optimization_engine and vm (v4.3)
+pub mod allocation_pool;
 pub mod ast;
-pub mod stmt_parser;
 pub mod bytecode;
-pub mod kstr;
-pub mod value;
-pub mod nanbox;         // NaN-boxing: 8-byte inline scalars, zero heap alloc for f64/bool/trit
-pub mod jit_x86;       // Native x86-64 JIT: hot loop detection + machine code generation
+pub mod call_site_cache;
 pub mod data_quality;
 pub mod instruction_cache;
 pub mod jit_compiler;
-pub mod native_codegen;
-pub mod variable_caching;
-pub mod runtime_optimization;
-pub mod call_site_cache;
-pub mod allocation_pool;
+pub mod jit_x86; // Native x86-64 JIT: hot loop detection + machine code generation
+pub mod kstr;
 pub mod loop_pattern_detection;
+pub mod nanbox; // NaN-boxing: 8-byte inline scalars, zero heap alloc for f64/bool/trit
+pub mod native_codegen;
+pub mod runtime_optimization;
+pub mod stmt_parser;
+pub mod value;
+pub mod variable_caching;
 
 // ARCHITECTURE: Consolidated optimization engine (March 2026 refactoring)
 pub mod optimization_engine;
 
 // MONITORING & OBSERVABILITY: SaaS production features (March-April 2026)
-pub mod telemetry;           // Metrics collection (requests, latency, resources)
-pub mod circuit_breaker;     // Circuit breaker for error recovery
-pub mod logging;             // Structured logging with correlation IDs
-pub mod retry;               // Retry policies with exponential backoff
-pub mod health_check;        // Health check system (liveness/readiness/startup probes)
-pub mod audit_logging;       // Compliance audit trails (financial/security)
-pub mod encryption;          // Cryptography (AES-256-GCM, password hashing, key management)
+pub mod audit_logging; // Compliance audit trails (financial/security)
+pub mod circuit_breaker; // Circuit breaker for error recovery
+pub mod encryption;
+pub mod health_check; // Health check system (liveness/readiness/startup probes)
+pub mod logging; // Structured logging with correlation IDs
+pub mod retry; // Retry policies with exponential backoff
+pub mod telemetry; // Metrics collection (requests, latency, resources) // Cryptography (AES-256-GCM, password hashing, key management)
 
 // Killer Standard Library - File I/O, Networking, JSON, HTTP
 pub mod stdlib;
@@ -126,8 +126,8 @@ pub mod concurrency;
 
 // Nova Galaxy Engine v1 — Polyglot @lang{} runtime bridge
 pub mod polyglot;
-pub mod polyglot_front;         // @lang { } bodies taken verbatim from the source before any other pass
-pub mod polyglot_sandbox;       // KILLER_POLYGLOT_SANDBOX: docker / podman / bwrap argument vectors
+pub mod polyglot_front; // @lang { } bodies taken verbatim from the source before any other pass
+pub mod polyglot_sandbox; // KILLER_POLYGLOT_SANDBOX: docker / podman / bwrap argument vectors
 
 // Nova Galaxy Engine v1 — AI Assassin Assist Layer (logging, auto-debug, token budget, cost control)
 pub mod assassin_assist;
@@ -161,9 +161,9 @@ pub mod android_phone;
 // Foreground service, permissions, notifications, device info
 pub mod android_service;
 // Encryption, PIN lock, evidence hashing, secure wipe, integrity check
+pub mod aead;
 pub mod android_security;
 pub mod os_random;
-pub mod aead;
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Production Module — Regex engine, Help/Docs, File DB, Formatter, Linter
@@ -230,7 +230,6 @@ pub mod cryptography_solver;
 pub mod session;
 
 #[doc(hidden)]
-
 #[doc(hidden)]
 pub mod streaming;
 
@@ -256,85 +255,85 @@ pub mod killer_super;
 pub mod time_machine;
 
 // -- LLM Integration (native, zero external deps) -----------------------------
-pub mod exprsplit;             // top-level operator splitting for the expression parser
-pub mod net_ai;                // network + AI building blocks: serve/route, http_request, vec_*, chunking, logging
-pub mod llm_stream;            // streaming LLM output (llm_stream / llm_stream_cb)
-pub mod profile_cli;            // `killer profile` / `killer_super --profile`
-pub mod wasm_compile;           // `killer wasm`: numeric functions to a .wasm module
-pub mod vm_debug;               // step debugger: `killer debug`
-pub mod vm_profile;             // VM profiler: call counts, self/inclusive time, line hits, flame graph
-pub mod http_sse;              // SSE replies for serve handlers
-pub mod http_serve;            // real HTTP server with Killer handlers
-pub mod http_metrics;          // Prometheus metrics for serve and scripts (metric_inc, metric_set)
-pub mod http_signals;          // graceful shutdown of serve on SIGTERM/SIGINT and console control events
-pub mod vec_builtins;          // dense vector store: vec_new/add/search/save, cosine, dot, top_k
-pub mod rag_builtins;          // chunk_text, chunk_by_sentence, count_tokens, build_rag_prompt
-pub mod embed_builtins;        // mock_embed, llm_embed_batch, llm_embed(opts, text)
-pub mod fs_builtins;            // isDir / isFile
-pub mod iter_builtins;          // list(x), generator materialisation
-pub mod csv_builtins;           // RFC 4180 parse_csv / to_csv
-pub mod stdio_builtins;        // eprintln / eprint (standard error)
-pub mod log_builtins;          // log_info/warn/error, load_env
-pub mod http_req;              // hardened curl core for the http_* client builtins
-pub(crate) mod win32_sys;          // Win32 functions shared by gui_native and killer_ui::window_win32
-pub mod gui_native;             // native widgets: window(), message_box() (see std/gui_native.killer)
-pub mod gui_builtins;           // gui_open(): the browser as a window (see std/gui.killer)
-pub mod sql_engine;             // sql_open / sql_exec / sql_query / sql_close
-pub mod jwt;                  // jwt_sign / jwt_verify (HS256/384/512)
-pub mod pg_client;              // pg_connect / pg_query / pg_exec / pg_close (PostgreSQL wire protocol v3)
-pub mod fuzz_targets;          // fuzz entry points shared by fuzz/ (cargo-fuzz) and tests/fuzz_smoke.rs
-pub mod eval_builtins;         // eval(code, vars) / exec(code, vars)
-pub mod net_sock;              // real TCP / UDP / WebSocket sockets
-pub mod net_tls_server;       // TLS listener side (openssl s_server per connection)
+pub mod bigint; // arbitrary-precision integers (Value::BigInt)
+pub mod bigint_ops; // BigInt operators and builtins
+pub mod cli_tools; // fmt / lint / run helpers behind the `killer` driver
+pub mod closure_scan; // which closure-captured locals must be shared cells
+pub mod controlflow; // lowers match/switch/do-while/C-style for/destructuring for into core statements
+pub mod csv_builtins; // RFC 4180 parse_csv / to_csv
+pub mod dap; // Debug Adapter Protocol server (`killer_dap`)
+pub mod embed_builtins; // mock_embed, llm_embed_batch, llm_embed(opts, text)
+pub mod eval_builtins; // eval(code, vars) / exec(code, vars)
+pub mod exprsplit; // top-level operator splitting for the expression parser
+pub mod fs_builtins; // isDir / isFile
+pub mod fuzz_targets; // fuzz entry points shared by fuzz/ (cargo-fuzz) and tests/fuzz_smoke.rs
+pub mod gui_builtins; // gui_open(): the browser as a window (see std/gui.killer)
+pub mod gui_native; // native widgets: window(), message_box() (see std/gui_native.killer)
+pub mod hints; // friendlier explanations for well-known compile mistakes
+pub mod http_metrics; // Prometheus metrics for serve and scripts (metric_inc, metric_set)
+pub mod http_req; // hardened curl core for the http_* client builtins
+pub mod http_serve; // real HTTP server with Killer handlers
+pub mod http_signals; // graceful shutdown of serve on SIGTERM/SIGINT and console control events
+pub mod http_sse; // SSE replies for serve handlers
+pub mod imports; // compile-time `import "file.killer"` inclusion
+pub mod iter_builtins; // list(x), generator materialisation
+pub mod json_lang; // strict JSON parser and serializer for json_parse / json_stringify
+pub mod jwt; // jwt_sign / jwt_verify (HS256/384/512)
+pub mod lambda; // lifts anonymous functions (fn(x){..}, x => ..) into named ones
+pub mod lang_builtins; // everyday builtins: ord/chr, padding, logs, stats, base64, sets
+pub mod limits; // structural limits (nesting depth, expression length) checked before compiling
+pub mod linemask; // the one string/comment mask the string-based passes share
+pub mod llm_stream; // streaming LLM output (llm_stream / llm_stream_cb)
+pub mod log_builtins; // log_info/warn/error, load_env
+pub mod lsp_core; // language server (LSP over stdio) used by killer_lsp / `killer lsp`
+pub mod net_ai; // network + AI building blocks: serve/route, http_request, vec_*, chunking, logging
 #[cfg(feature = "tls-rustls")]
-pub mod net_rustls;           // TLS through rustls instead of the openssl helpers (`--features tls-rustls`)
-pub mod tool_path;               // absolute-path lookup of openssl / curl / powershell (no cwd, no relative PATH)
-pub mod lang_builtins;         // everyday builtins: ord/chr, padding, logs, stats, base64, sets
-pub mod text_util;             // UTF-8 safe truncation helpers
-pub mod text_methods;          // capitalize/title/find/count/zfill/is* and method-call fallback to builtins
-pub mod ordered_map;           // insertion-ordered map behind dictionaries
-pub mod controlflow;           // lowers match/switch/do-while/C-style for/destructuring for into core statements
-pub mod json_lang;             // strict JSON parser and serializer for json_parse / json_stringify
-pub mod sourcemap;             // per-line origin tracking across the source-rewriting passes
-pub mod lsp_core;              // language server (LSP over stdio) used by killer_lsp / `killer lsp`
-pub mod dap;                   // Debug Adapter Protocol server (`killer_dap`)
-pub mod testfw;                // test blocks, assert diffs, `killer test`, JUnit XML
-pub mod cli_tools;             // fmt / lint / run helpers behind the `killer` driver
-pub mod hints;                 // friendlier explanations for well-known compile mistakes
-pub mod package_manager;      // semver versions/requirements and in-memory registry model
-pub mod pkg_toml;              // TOML subset for killer.toml / killer.lock
-pub mod pkg_files;             // package file set, content hash, archive format
-pub mod pkg_manifest;          // killer.toml and killer.lock
-pub mod pkg_paths;             // where bare imports find installed packages
-pub mod pkg_registry;          // file / HTTP package registries
-pub mod pkg_cli;               // killer_pkg subcommands (new, add, install, publish, ...)
-pub mod pkg_resolve;           // dependency resolution with conflict diagnostics
-pub mod imports;               // compile-time `import "file.killer"` inclusion
-pub mod bigint;                // arbitrary-precision integers (Value::BigInt)
-pub mod bigint_ops;            // BigInt operators and builtins
-pub mod closure_scan;          // which closure-captured locals must be shared cells
-pub mod limits;               // structural limits (nesting depth, expression length) checked before compiling
-pub mod linemask;              // the one string/comment mask the string-based passes share
-pub mod lambda;                // lifts anonymous functions (fn(x){..}, x => ..) into named ones
-pub mod sugar;               // surface syntax sugar rewritten to core Killer before compiling
-pub mod uncertain;             // interval arithmetic and three-valued comparison for `believe` values
+pub mod net_rustls; // TLS through rustls instead of the openssl helpers (`--features tls-rustls`)
+pub mod net_sock; // real TCP / UDP / WebSocket sockets
+pub mod net_tls_server; // TLS listener side (openssl s_server per connection)
+pub mod ordered_map; // insertion-ordered map behind dictionaries
+pub mod package_manager; // semver versions/requirements and in-memory registry model
+pub mod pg_client; // pg_connect / pg_query / pg_exec / pg_close (PostgreSQL wire protocol v3)
+pub mod pkg_cli; // killer_pkg subcommands (new, add, install, publish, ...)
+pub mod pkg_files; // package file set, content hash, archive format
+pub mod pkg_manifest; // killer.toml and killer.lock
+pub mod pkg_paths; // where bare imports find installed packages
+pub mod pkg_registry; // file / HTTP package registries
+pub mod pkg_resolve; // dependency resolution with conflict diagnostics
+pub mod pkg_toml; // TOML subset for killer.toml / killer.lock
+pub mod profile_cli; // `killer profile` / `killer_super --profile`
+pub mod rag_builtins; // chunk_text, chunk_by_sentence, count_tokens, build_rag_prompt
+pub mod sourcemap; // per-line origin tracking across the source-rewriting passes
+pub mod sql_engine; // sql_open / sql_exec / sql_query / sql_close
+pub mod stdio_builtins; // eprintln / eprint (standard error)
+pub mod sugar; // surface syntax sugar rewritten to core Killer before compiling
+pub mod testfw; // test blocks, assert diffs, `killer test`, JUnit XML
+pub mod text_methods; // capitalize/title/find/count/zfill/is* and method-call fallback to builtins
+pub mod text_util; // UTF-8 safe truncation helpers
+pub mod tool_path; // absolute-path lookup of openssl / curl / powershell (no cwd, no relative PATH)
+pub mod uncertain;
+pub mod vec_builtins; // dense vector store: vec_new/add/search/save, cosine, dot, top_k
+pub mod vm_debug; // step debugger: `killer debug`
+pub mod vm_profile; // VM profiler: call counts, self/inclusive time, line hits, flame graph
+pub mod wasm_compile; // `killer wasm`: numeric functions to a .wasm module
+pub(crate) mod win32_sys; // Win32 functions shared by gui_native and killer_ui::window_win32 // interval arithmetic and three-valued comparison for `believe` values
 
-pub mod fast_hash;             // FNV hasher for VM scope maps
-pub mod jit_fn;                // function-level JIT for pure numeric functions (x86-64)
-pub mod typecheck;             // gradual type checker: optional annotations, definite errors only
-pub mod cffi;                  // C FFI: dlopen/LoadLibrary + ffi_call (zero deps)
-pub mod llm;                   // Ollama (TCP) + OpenAI/Anthropic/Groq (curl) — complete/embed/ask
+pub mod cffi; // C FFI: dlopen/LoadLibrary + ffi_call (zero deps)
+pub mod fast_hash; // FNV hasher for VM scope maps
+pub mod jit_fn; // function-level JIT for pure numeric functions (x86-64)
+pub mod llm;
+pub mod typecheck; // gradual type checker: optional annotations, definite errors only // Ollama (TCP) + OpenAI/Anthropic/Groq (curl) — complete/embed/ask
 
 // -- Native Inference Engine — Killer runs its own LLMs, no Ollama, no cloud --
-pub mod inference;             // GGUF loader + BPE tokenizer + transformer forward pass
+pub mod inference; // GGUF loader + BPE tokenizer + transformer forward pass
 
 // -- Native AI subsystem -------------------------------------------------------
-pub mod ai;                    // Core AI runtime: providers, cache, batching, config
-pub mod ai_annotations;        // @ai_assist / @ai_schedule / @ai_validate annotations
-pub mod ai_analyzer;           // Pattern detector + hint generator (Phase 2)
-pub mod ai_code_analyzer;      // AST-level code analyzer with optimization hints
-pub mod ai_optimizer;          // ML-driven JIT threshold tuning
-pub mod ai_workflow_engine;    // Secure workflow orchestration (Phase 3)
+pub mod ai; // Core AI runtime: providers, cache, batching, config
+pub mod ai_analyzer; // Pattern detector + hint generator (Phase 2)
+pub mod ai_annotations; // @ai_assist / @ai_schedule / @ai_validate annotations
+pub mod ai_code_analyzer; // AST-level code analyzer with optimization hints
+pub mod ai_optimizer; // ML-driven JIT threshold tuning
+pub mod ai_workflow_engine; // Secure workflow orchestration (Phase 3)
 
 // LLM client façade, multi-agent framework, super-agent workflows (see tests/ai_integration_tests.rs)
 pub mod super_agent_layer;
@@ -346,15 +345,15 @@ pub mod compression_module;
 pub mod json_module;
 
 // SuperProcessor stack + HTTP helpers (std only) — integration tests in `tests/superprocessor_*`, `tests/http_server_tests.rs`
-pub mod web_framework;
-pub mod stream_processing;
 pub mod batch_processing;
 pub mod data_sharding;
+pub mod distributed_queues;
+pub mod http_server;
 pub mod lazy_evaluation;
 pub mod spill_to_disk;
-pub mod distributed_queues;
+pub mod stream_processing;
 pub mod super_processor;
-pub mod http_server;
+pub mod web_framework;
 
 // -- Debug Intelligence — "Developer Can Relax" system ------------------------
 // debug_check / auto_fix / explain_error / suggest_refactor / auto_test /
@@ -362,31 +361,31 @@ pub mod http_server;
 pub mod debug_intelligence;
 
 // -- Core interpreter pipeline ------------------------------------------------
-pub mod lexer;           // Tokenizer: source text → Vec<Token>
-#[path = "optimizer.rs"]
-pub mod optimizer;       // Bytecode optimizer (dead-code, CSE)
-pub mod exception;       // Exception manager for try/catch/throw
-pub mod generator;       // Generator/yield manager
-pub mod builtin;         // Built-in functions (len, push, etc.)
+pub mod builtin; // Built-in functions (len, push, etc.)
 pub mod builtin_dispatch; // Forward `BuiltinFunctions::call` for modules that must not cycle with `builtin`
-pub mod tool_calling;    // KhLM tool registry + dispatch (uses `builtin_dispatch`, not `builtin` directly)
-pub mod objects;         // Object / class instance support
-pub mod operations;      // Arithmetic & comparison helpers
-pub mod stack;           // Value stack helpers
-pub mod simd_ops;        // SIMD-accelerated operations
-pub mod net;             // Networking stdlib
-pub mod datetime;        // Date/time operations
-pub mod http;            // HTTP client utils
-pub mod json_csv;        // JSON and CSV parsing
-pub mod compiler;        // Killer → bytecode compiler
-pub mod regex_engine;    // Native regex engine (no external crates)
 pub mod channel_registry; // Global channel registry for chan_new/send/recv builtins
-pub mod vm;              // Bytecode virtual machine
-pub mod ghost_vm;        // Ghost VM — cold-resumable capsule (GHST) + fuel-bounded interpreter
-pub mod ghost_lang;      // GhostLang — high-level language that compiles to Ghost assembly
-pub mod ghost_hive;      // Ghost Hive — 1M-agent evolution engine on Ghost VM
-pub mod ghost_world;     // Ghost WorldHost — file I/O, HTTP, time, pages, data processing
-pub mod version;         // Version constants
+pub mod compiler; // Killer → bytecode compiler
+pub mod datetime; // Date/time operations
+pub mod exception; // Exception manager for try/catch/throw
+pub mod generator; // Generator/yield manager
+pub mod ghost_hive; // Ghost Hive — 1M-agent evolution engine on Ghost VM
+pub mod ghost_lang; // GhostLang — high-level language that compiles to Ghost assembly
+pub mod ghost_vm; // Ghost VM — cold-resumable capsule (GHST) + fuel-bounded interpreter
+pub mod ghost_world; // Ghost WorldHost — file I/O, HTTP, time, pages, data processing
+pub mod http; // HTTP client utils
+pub mod json_csv; // JSON and CSV parsing
+pub mod lexer; // Tokenizer: source text → Vec<Token>
+pub mod net; // Networking stdlib
+pub mod objects; // Object / class instance support
+pub mod operations; // Arithmetic & comparison helpers
+#[path = "optimizer.rs"]
+pub mod optimizer; // Bytecode optimizer (dead-code, CSE)
+pub mod regex_engine; // Native regex engine (no external crates)
+pub mod simd_ops; // SIMD-accelerated operations
+pub mod stack; // Value stack helpers
+pub mod tool_calling; // KhLM tool registry + dispatch (uses `builtin_dispatch`, not `builtin` directly)
+pub mod version;
+pub mod vm; // Bytecode virtual machine // Version constants
 
 // Supernova Lightning Engine — native built-in runtime (no external .killer file needed)
 pub mod supernova;
@@ -408,45 +407,44 @@ pub mod txn_registry;
 pub mod kore_engine;
 // -- Nova Compression — KORE columnar encoding + LZ77 (no external deps) ---------
 // nova_write / nova_info / nova_read_col builtins
+pub mod formatter; // `killer-native --format` code formatter
+pub mod linter;
 pub mod nova;
 /// Trit packing (NOVT) — orthogonal to [`nova`] NOVZ file compression; see module docs.
 pub mod nova_trit_codec;
-pub mod test_runner;     // `killer-native --test` runner
-pub mod formatter;       // `killer-native --format` code formatter
-pub mod linter;          // Source linter (INFO/WARN/ERROR)
+pub mod test_runner; // `killer-native --test` runner // Source linter (INFO/WARN/ERROR)
 
 // -- World-Class Stdlib Modules ------------------------------------------------
-pub mod killer_collections;    // Set, OrderedMap, PriorityQueue, Deque, LinkedList, Iterator
-pub mod killer_async;          // Executor pool, TaskHandle, select/join, AsyncChannel
-pub mod killer_testing;        // Mock, Fixture, PropTest, SnapshotStore, ParamTest
-pub mod killer_cli;            // CLI arg parser: flags, options, subcommands, help gen
-pub mod killer_subprocess;     // ProcessBuilder, Pipeline, shell, capture, which
-pub mod killer_serialization;  // TOML parser/writer + MessagePack encoder/decoder
-// 
-// Re-export main components at crate level
-pub use jit::{JITCache, JITLoader, RustCompiler, LoopSignature};
-pub use benchmark::{BenchmarkHarness, BenchmarkRunner, BenchmarkMetrics, PerformanceReport, LoopType};
-pub use optimization::{LoopAnalyzer, LoopUnroller, OptimizedCodeGenerator, OptimizationConfig};
-pub use error_handling::{KillerError, ErrorKind, ErrorSeverity, Result, ErrorRecovery, suggest_similar};
+pub mod killer_async; // Executor pool, TaskHandle, select/join, AsyncChannel
+pub mod killer_cli; // CLI arg parser: flags, options, subcommands, help gen
+pub mod killer_collections; // Set, OrderedMap, PriorityQueue, Deque, LinkedList, Iterator
+pub mod killer_serialization;
+pub mod killer_subprocess; // ProcessBuilder, Pipeline, shell, capture, which
+pub mod killer_testing; // Mock, Fixture, PropTest, SnapshotStore, ParamTest // TOML parser/writer + MessagePack encoder/decoder
+                        //
+                        // Re-export main components at crate level
+pub use benchmark::{BenchmarkHarness, BenchmarkMetrics, BenchmarkRunner, LoopType, PerformanceReport};
+pub use error_handling::{suggest_similar, ErrorKind, ErrorRecovery, ErrorSeverity, KillerError, Result};
+pub use jit::{JITCache, JITLoader, LoopSignature, RustCompiler};
+pub use optimization::{LoopAnalyzer, LoopUnroller, OptimizationConfig, OptimizedCodeGenerator};
 // pub use parser::{Parser, Lexer, AstNode, AstNodeType, Token, TokenType};  // Use killer_super parser
-pub use type_system::{TypeKind, TypeAnnotation, FunctionSignature, TypeEnvironment, TypeChecker};
-pub use monitoring::{Monitor, Measurement, PhaseMetrics, ResourceMetrics, HealthMonitor, HealthStatus};
+pub use monitoring::{HealthMonitor, HealthStatus, Measurement, Monitor, PhaseMetrics, ResourceMetrics};
+pub use type_system::{FunctionSignature, TypeAnnotation, TypeChecker, TypeEnvironment, TypeKind};
 // pub use ffi::{CType, CValue, CFunction, FFIError, FFIBindings, load_library, call_c_function};  // PLANNED v4.0
 
 // Re-export Killer Super components
 pub use killer_super::{
-    KillerSuper, CompilationResult, CompilerStats, KillerSuperConfig, OptimizationLevel, CompilerMode, TargetArch,
-    LLVMModule, LLVMFunction, LLVMInstruction,
-    GpuDevice, GpuKernel, GpuExecutionPlan, GpuDeviceType,
-    CompilationProfile, StageProfiler, CacheAnalyzer, MemoryAccessAnalyzer
+    CacheAnalyzer, CompilationProfile, CompilationResult, CompilerMode, CompilerStats, GpuDevice, GpuDeviceType,
+    GpuExecutionPlan, GpuKernel, KillerSuper, KillerSuperConfig, LLVMFunction, LLVMInstruction, LLVMModule,
+    MemoryAccessAnalyzer, OptimizationLevel, StageProfiler, TargetArch,
 };
 
 // Re-export core interpreter types for binary and external consumers
 pub use bytecode::Program;
-pub use vm::VirtualMachine;
+pub use compiler::{compile_killer_ast, compile_killer_debug, compile_killer_default, compile_killer_subset};
 pub use error::VmError;
-pub use compiler::{compile_killer_ast, compile_killer_default, compile_killer_subset, compile_killer_debug};
 pub use stmt_parser::{parse_killer_program, run_killer_parsed};
+pub use vm::VirtualMachine;
 
 /// KhLM / RLM helpers for embedders and tools (model path heuristics, synthesis context budget).
 pub use llm::{is_rlm_model_path, khlm_synth_context_char_limit};
@@ -480,16 +478,16 @@ pub fn run_killer_ast(statements: &[ast::Stmt]) -> std::result::Result<(), error
 pub const VERSION: &str = "4.0.0-week5";
 
 /// Main entry point for JIT compilation pipeline
-/// 
+///
 /// # Example
 /// ```ignore
 /// use killer_rcore::{LoopDetector, RustCodegen, RustCompiler, JITLoader, JITCache};
 /// use std::path::Path;
-/// 
+///
 /// // Step 1: Detect hot loops in AST
 /// let detector = LoopDetector::new();
 /// let hot_loops = detector.detect_hot_loops(&ast);
-/// 
+///
 /// // Step 2: Generate Rust code
 /// for loop_profile in hot_loops {
 ///     let generator = RustCodegen::new();
@@ -515,12 +513,12 @@ pub fn compile_pipeline_version() -> &'static str {
 #[cfg(test)]
 mod lib_tests {
     use super::*;
-    
+
     #[test]
     fn test_version_string() {
         assert_eq!(VERSION, "4.0.0-week5");
     }
-    
+
     #[test]
     fn test_pipeline_description() {
         let desc = compile_pipeline_version();

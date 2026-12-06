@@ -170,10 +170,7 @@ impl OptimizationConfig {
     pub fn new(level: OptimizationLevel) -> Self {
         let passes = match level {
             OptimizationLevel::O0 => vec![],
-            OptimizationLevel::O1 => vec![
-                OptimizationPass::DeadCodeElimination,
-                OptimizationPass::ConstantFolding,
-            ],
+            OptimizationLevel::O1 => vec![OptimizationPass::DeadCodeElimination, OptimizationPass::ConstantFolding],
             OptimizationLevel::O2 => vec![
                 OptimizationPass::DeadCodeElimination,
                 OptimizationPass::ConstantFolding,
@@ -280,7 +277,7 @@ impl JITCompiler {
         if name.is_empty() {
             return Err("Function name cannot be empty".to_string());
         }
-        
+
         self.compiled_count += 1;
         Ok(vec![0x00, 0x01, 0x02]) // Mock compiled code
     }
@@ -289,7 +286,7 @@ impl JITCompiler {
     pub fn optimize(&mut self) -> OptimizationResult {
         let mut result = OptimizationResult::new();
         result.passes_applied = self.config.pass_count();
-        
+
         match self.config.level {
             OptimizationLevel::O0 => {
                 result.bytecode_reduced = 0.0;
@@ -316,7 +313,7 @@ impl JITCompiler {
                 result.execution_faster = 5.0;
             }
         }
-        
+
         self.optimization_time += 10;
         result
     }
@@ -343,15 +340,13 @@ impl PerformanceProfiler {
 
     /// Record sample
     pub fn record_sample(&mut self, func: String, time: u64) {
-        self.samples.entry(func)
-            .or_insert_with(Vec::new)
-            .push(time);
+        self.samples.entry(func).or_insert_with(Vec::new).push(time);
     }
 
     /// Identify hotspots
     pub fn identify_hotspots(&mut self) -> Vec<(String, u64)> {
         let mut hotspots = Vec::new();
-        
+
         for (func, times) in &self.samples {
             let total: u64 = times.iter().sum();
             let avg = total / times.len() as u64;
@@ -359,7 +354,7 @@ impl PerformanceProfiler {
                 hotspots.push((func.clone(), avg));
             }
         }
-        
+
         hotspots.sort_by_key(|b| std::cmp::Reverse(b.1));
         self.hotspots = hotspots.clone();
         hotspots
@@ -438,7 +433,7 @@ pub struct RuntimeOptimizer {
 impl RuntimeOptimizer {
     pub fn new(level: OptimizationLevel, gc_strategy: GCStrategy) -> Self {
         let config = OptimizationConfig::new(level);
-        
+
         RuntimeOptimizer {
             jit_compiler: JITCompiler::new(config),
             profiler: PerformanceProfiler::new(),
@@ -459,21 +454,19 @@ impl RuntimeOptimizer {
     /// Find optimization opportunities
     pub fn find_optimizations(&mut self) -> Vec<String> {
         let hotspots = self.profiler.identify_hotspots();
-        hotspots.iter()
-            .map(|(func, _)| format!("Hotspot: {}", func))
-            .collect()
+        hotspots.iter().map(|(func, _)| format!("Hotspot: {}", func)).collect()
     }
 
     /// Run full optimization pass
     pub fn full_optimization(&mut self) -> OptimizationResult {
         let result = self.optimize_runtime();
-        
+
         // Profile optimization
         self.profile("optimizer".to_string(), 50);
-        
+
         // Memory optimization
         self.memory_optimizer.collect();
-        
+
         result
     }
 }
@@ -505,7 +498,7 @@ impl HotCodeDetector {
     pub fn record_loop(&mut self, loop_id: usize) -> bool {
         let count = self.loop_counters.entry(loop_id).or_insert(0);
         *count += 1;
-        
+
         if *count >= self.hot_threshold && !self.hot_loops.contains(&loop_id) {
             self.hot_loops.push(loop_id);
             true // Hot loop detected
@@ -556,32 +549,30 @@ impl BasecodeJITCompiler {
         // Simulate fast x86-64 compilation for arithmetic operations
         // In a real implementation, this would generate actual machine code
         let mut code = vec![
-            0x55,                   // push rbp
-            0x48, 0x89, 0xe5,      // mov rbp, rsp
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp, rsp
             0x48, 0x83, 0xec, 0x20, // sub rsp, 0x20
-            
             // Loop setup: rax = 0 (counter), rcx = iterations
-            0x48, 0x31, 0xc0,      // xor rax, rax
-            0x48, 0xb9,            // movabs rcx, iterations
+            0x48, 0x31, 0xc0, // xor rax, rax
+            0x48, 0xb9, // movabs rcx, iterations
         ];
-        
+
         // Add iteration count
         code.extend_from_slice(&iterations.to_le_bytes());
-        
+
         // Loop body for arithmetic: sum += i; sum -= i/2;
         code.extend_from_slice(&[
             0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1 (fast increment)
-            0x48, 0x01, 0xc0,              // add rax, rax (sum += i)
-            0x48, 0xd0, 0xe8,              // shr rax, 1 (divide by 2)
-            0x48, 0x29, 0xc0,              // sub rax, rax (sum -= i/2)
-            0x48, 0xff, 0xc1,              // inc rcx
-            0x48, 0x39, 0xc1,              // cmp rax, rcx
-            0x7c, 0xf0,                     // jl loop_start
-            
+            0x48, 0x01, 0xc0, // add rax, rax (sum += i)
+            0x48, 0xd0, 0xe8, // shr rax, 1 (divide by 2)
+            0x48, 0x29, 0xc0, // sub rax, rax (sum -= i/2)
+            0x48, 0xff, 0xc1, // inc rcx
+            0x48, 0x39, 0xc1, // cmp rax, rcx
+            0x7c, 0xf0, // jl loop_start
             // Cleanup
             0x48, 0x83, 0xc4, 0x20, // add rsp, 0x20
-            0x5d,                   // pop rbp
-            0xc3,                   // ret
+            0x5d, // pop rbp
+            0xc3, // ret
         ]);
 
         self.compiled_loops += 1;
@@ -651,13 +642,13 @@ impl ArithmeticLoopFastPath {
         // Specialized fast-path for arithmetic operations
         // Avoids interpreter dispatch overhead
         let mut sum: i64 = 0;
-        
+
         for i in 0..iterations {
             // Fast arithmetic loop: sum += i; sum -= i/2;
             sum = sum.wrapping_add(i as i64);
             sum = sum.wrapping_sub((i / 2) as i64);
         }
-        
+
         self.activations += 1;
         self.ops_executed += iterations;
         sum
@@ -724,7 +715,7 @@ impl JITEnabledOptimizer {
     pub fn optimize_with_jit(&mut self) -> OptimizationResult {
         // Let detected hot loops compile
         self.compile_hot_loops();
-        
+
         // Run standard optimization
         self.runtime_optimizer.full_optimization()
     }
@@ -1001,7 +992,7 @@ mod tests {
     fn test_baseline_jit_compiler_speedup() {
         let compiler = BasecodeJITCompiler::new();
         assert_eq!(compiler.estimate_speedup(), 1.0);
-        
+
         let mut compiler2 = BasecodeJITCompiler::new();
         compiler2.compile_arithmetic_loop(1, 1000);
         let speedup = compiler2.estimate_speedup();

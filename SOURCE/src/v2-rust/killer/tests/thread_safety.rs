@@ -18,7 +18,11 @@ fn run(src: &str) -> String {
 
 /// Run `src` with extra environment variables; returns (stdout, stderr) with `\n` line ends.
 fn run_env(src: &str, env: &[(&str, &str)]) -> (String, String) {
-    let dir: PathBuf = std::env::temp_dir().join(format!("killer_ts_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "killer_ts_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.killer");
     std::fs::write(&path, src).unwrap();
@@ -105,7 +109,9 @@ fn nested_tasks_and_repeated_runs_are_stable() {
 #[test]
 fn a_failing_task_does_not_poison_later_tasks() {
     let src = "fn bad() {\n  throw \"boom\"\n}\nfn good(x) {\n  return x + 1\n}\nfor i in range(10) {\n  try {\n    async_await(async_spawn(bad))\n  } catch e {\n    print(\"c\")\n  }\n  print(async_await(async_spawn(good, i)))\n}\nprintln(\"\")\n";
-    assert_eq!(run(src), "c
+    assert_eq!(
+        run(src),
+        "c
 1
 c
 2
@@ -124,7 +130,8 @@ c
 c
 9
 c
-10");
+10"
+    );
 }
 
 // A Rust panic inside a task (not a thrown script error) is forced with the debug-only hooks
@@ -139,7 +146,12 @@ fn a_panicking_task_leaves_other_tasks_and_the_script_working() {
     }
     let src = "fn work(tag, x) {\n  return x * 10\n}\nfuts = []\ni = 0\nwhile i < 8 {\n  tag = \"ok\"\n  if i == 3 {\n    tag = \"PANIC_HERE\"\n  }\n  push(futs, async_spawn(work, tag, i))\n  i = i + 1\n}\ntotal = 0\nerrs = 0\nmsg = \"\"\nfor f in futs {\n  try {\n    total = total + async_await(f)\n  } catch e {\n    errs = errs + 1\n    msg = str(e)\n  }\n}\nprintln(total)\nprintln(errs)\nprintln(contains(msg, \"panicked\"))\nh = spawn work(\"PANIC_HERE\", 1)\ntry {\n  x = await h\n  println(\"no error\")\n} catch e {\n  println(\"spawn failed\")\n}\nprintln(await spawn work(\"ok\", 4))\nprintln(async_await(async_spawn(work, \"ok\", 5)))\nprintln(\"main continues\")\n";
     let (stdout, stderr) = run_env(src, &[("KILLER_TEST_PANIC_IN_TASK", "PANIC_HERE")]);
-    assert_eq!(stdout.trim(), "250\n1\ntrue\nspawn failed\n40\n50\nmain continues", "stderr: {}", stderr);
+    assert_eq!(
+        stdout.trim(),
+        "250\n1\ntrue\nspawn failed\n40\n50\nmain continues",
+        "stderr: {}",
+        stderr
+    );
     // the hook really fired (a Rust panic, reported by the default panic hook on stderr)
     assert!(stderr.contains("KILLER_TEST_PANIC_IN_TASK"), "stderr: {}", stderr);
 }
@@ -153,7 +165,12 @@ fn a_task_panicking_while_holding_the_mutex_store_does_not_poison_mutexes() {
     let (stdout, stderr) = run_env(src, &[("KILLER_TEST_PANIC_IN_MUTEX", "1000")]);
     // the panic in the builtin is caught by the task's interpreter loop: its message (with the Rust location)
     // becomes the task's error, which the script catches (and the panic is not printed a second time)
-    assert_eq!(stdout.trim(), "bad task failed true\n12\n13\n100\nfresh\ntrue", "stderr: {}", stderr);
+    assert_eq!(
+        stdout.trim(),
+        "bad task failed true\n12\n13\n100\nfresh\ntrue",
+        "stderr: {}",
+        stderr
+    );
     assert!(!stderr.contains("KILLER_TEST_PANIC_IN_MUTEX"), "stderr: {}", stderr);
 }
 

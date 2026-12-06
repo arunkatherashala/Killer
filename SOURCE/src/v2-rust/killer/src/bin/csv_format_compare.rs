@@ -34,7 +34,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let novt_novz_path = tmp.join(format!("{stem}.novt.nvz"));
     let novt_round_path = tmp.join(format!("{stem}.novt.round"));
 
-    eprintln!("Building ~{} MiB CSV at {} …", TARGET_CSV_BYTES / (1024 * 1024), csv_path.display());
+    eprintln!(
+        "Building ~{} MiB CSV at {} …",
+        TARGET_CSV_BYTES / (1024 * 1024),
+        csv_path.display()
+    );
 
     let csv_size = write_big_csv(&csv_path)? as u64;
 
@@ -145,10 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", "=".repeat(TW));
     println!(
         "{:<38} {:>12} {:>18} {:>10}",
-        "Pipeline → artifact",
-        "Size",
-        "Bytes",
-        "% of CSV"
+        "Pipeline → artifact", "Size", "Bytes", "% of CSV"
     );
     println!("{}", "-".repeat(TW));
     print_row("Raw CSV", csv_size, csv_size);

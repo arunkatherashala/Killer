@@ -3,8 +3,8 @@
 //! Vec5, Mat6, 5D polytopes, 5D→3D cascaded projection,
 //! 10 rotation planes, dimensional slicing for visualization.
 
-use super::scene3d::{Vec3, Color3};
 use super::engine4d::Vec4;
+use super::scene3d::{Color3, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Vec5 — 5D vector
@@ -20,20 +20,41 @@ pub struct Vec5 {
 }
 
 impl Vec5 {
-    pub const ZERO: Vec5 = Vec5 { x: 0.0, y: 0.0, z: 0.0, w: 0.0, v: 0.0 };
-    pub const ONE: Vec5 = Vec5 { x: 1.0, y: 1.0, z: 1.0, w: 1.0, v: 1.0 };
+    pub const ZERO: Vec5 = Vec5 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 0.0,
+        v: 0.0,
+    };
+    pub const ONE: Vec5 = Vec5 {
+        x: 1.0,
+        y: 1.0,
+        z: 1.0,
+        w: 1.0,
+        v: 1.0,
+    };
 
-    pub fn new(x: f64, y: f64, z: f64, w: f64, v: f64) -> Self { Vec5 { x, y, z, w, v } }
+    pub fn new(x: f64, y: f64, z: f64, w: f64, v: f64) -> Self {
+        Vec5 { x, y, z, w, v }
+    }
 
     pub fn length(&self) -> f64 {
-        (self.x * self.x + self.y * self.y + self.z * self.z
-         + self.w * self.w + self.v * self.v).sqrt()
+        (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w + self.v * self.v).sqrt()
     }
 
     pub fn normalize(&self) -> Self {
         let l = self.length();
-        if l < 1e-12 { return *self; }
-        Vec5 { x: self.x / l, y: self.y / l, z: self.z / l, w: self.w / l, v: self.v / l }
+        if l < 1e-12 {
+            return *self;
+        }
+        Vec5 {
+            x: self.x / l,
+            y: self.y / l,
+            z: self.z / l,
+            w: self.w / l,
+            v: self.v / l,
+        }
     }
 
     pub fn dot(&self, o: &Vec5) -> f64 {
@@ -41,26 +62,52 @@ impl Vec5 {
     }
 
     pub fn add(&self, o: &Vec5) -> Vec5 {
-        Vec5 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z, w: self.w + o.w, v: self.v + o.v }
+        Vec5 {
+            x: self.x + o.x,
+            y: self.y + o.y,
+            z: self.z + o.z,
+            w: self.w + o.w,
+            v: self.v + o.v,
+        }
     }
 
     pub fn sub(&self, o: &Vec5) -> Vec5 {
-        Vec5 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z, w: self.w - o.w, v: self.v - o.v }
+        Vec5 {
+            x: self.x - o.x,
+            y: self.y - o.y,
+            z: self.z - o.z,
+            w: self.w - o.w,
+            v: self.v - o.v,
+        }
     }
 
     pub fn scale(&self, s: f64) -> Vec5 {
-        Vec5 { x: self.x * s, y: self.y * s, z: self.z * s, w: self.w * s, v: self.v * s }
+        Vec5 {
+            x: self.x * s,
+            y: self.y * s,
+            z: self.z * s,
+            w: self.w * s,
+            v: self.v * s,
+        }
     }
 
-    pub fn lerp(&self, o: &Vec5, t: f64) -> Vec5 { self.add(&o.sub(self).scale(t)) }
+    pub fn lerp(&self, o: &Vec5, t: f64) -> Vec5 {
+        self.add(&o.sub(self).scale(t))
+    }
 
-    pub fn distance(&self, o: &Vec5) -> f64 { self.sub(o).length() }
+    pub fn distance(&self, o: &Vec5) -> f64 {
+        self.sub(o).length()
+    }
 
     /// Drop v coordinate → Vec4.
-    pub fn to_vec4(&self) -> Vec4 { Vec4::new(self.x, self.y, self.z, self.w) }
+    pub fn to_vec4(&self) -> Vec4 {
+        Vec4::new(self.x, self.y, self.z, self.w)
+    }
 
     /// Drop w and v → Vec3.
-    pub fn to_vec3(&self) -> Vec3 { Vec3::new(self.x, self.y, self.z) }
+    pub fn to_vec3(&self) -> Vec3 {
+        Vec3::new(self.x, self.y, self.z)
+    }
 
     /// Perspective projection 5D→4D with viewer at v=d.
     pub fn project_to_4d(&self, d: f64) -> Vec4 {
@@ -79,24 +126,28 @@ pub struct Mat6 {
 }
 
 impl Mat6 {
-    pub const IDENTITY: Mat6 = Mat6 { m: [
-        1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ]};
+    pub const IDENTITY: Mat6 = Mat6 {
+        m: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    };
 
-    fn at(&self, r: usize, c: usize) -> f64 { self.m[r * 6 + c] }
-    fn set(&mut self, r: usize, c: usize, v: f64) { self.m[r * 6 + c] = v; }
+    fn at(&self, r: usize, c: usize) -> f64 {
+        self.m[r * 6 + c]
+    }
+    fn set(&mut self, r: usize, c: usize, v: f64) {
+        self.m[r * 6 + c] = v;
+    }
 
     pub fn multiply(&self, other: &Mat6) -> Mat6 {
         let mut out = Mat6 { m: [0.0; 36] };
         for i in 0..6 {
             for j in 0..6 {
                 let mut s = 0.0;
-                for k in 0..6 { s += self.at(i, k) * other.at(k, j); }
+                for k in 0..6 {
+                    s += self.at(i, k) * other.at(k, j);
+                }
                 out.set(i, j, s);
             }
         }
@@ -107,7 +158,9 @@ impl Mat6 {
         let arr = [v.x, v.y, v.z, v.w, v.v, 1.0];
         let mut out = [0.0f64; 6];
         for i in 0..6 {
-            for j in 0..6 { out[i] += self.at(i, j) * arr[j]; }
+            for j in 0..6 {
+                out[i] += self.at(i, j) * arr[j];
+            }
         }
         let h = if out[5].abs() < 1e-12 { 1.0 } else { out[5] };
         Vec5::new(out[0] / h, out[1] / h, out[2] / h, out[3] / h, out[4] / h)
@@ -115,14 +168,22 @@ impl Mat6 {
 
     pub fn translation(dx: f64, dy: f64, dz: f64, dw: f64, dv: f64) -> Mat6 {
         let mut m = Self::IDENTITY;
-        m.set(0, 5, dx); m.set(1, 5, dy); m.set(2, 5, dz); m.set(3, 5, dw); m.set(4, 5, dv);
+        m.set(0, 5, dx);
+        m.set(1, 5, dy);
+        m.set(2, 5, dz);
+        m.set(3, 5, dw);
+        m.set(4, 5, dv);
         m
     }
 
     pub fn scaling(sx: f64, sy: f64, sz: f64, sw: f64, sv: f64) -> Mat6 {
         let mut m = Mat6 { m: [0.0; 36] };
-        m.set(0, 0, sx); m.set(1, 1, sy); m.set(2, 2, sz);
-        m.set(3, 3, sw); m.set(4, 4, sv); m.set(5, 5, 1.0);
+        m.set(0, 0, sx);
+        m.set(1, 1, sy);
+        m.set(2, 2, sz);
+        m.set(3, 3, sw);
+        m.set(4, 4, sv);
+        m.set(5, 5, 1.0);
         m
     }
 }
@@ -133,9 +194,15 @@ impl Mat6 {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RotationPlane5D {
-    XY, XZ, XW, XV,
-    YZ, YW, YV,
-    ZW, ZV,
+    XY,
+    XZ,
+    XW,
+    XV,
+    YZ,
+    YW,
+    YV,
+    ZW,
+    ZV,
     WV,
 }
 
@@ -143,11 +210,16 @@ impl RotationPlane5D {
     /// Returns the two axis indices (0=x, 1=y, 2=z, 3=w, 4=v).
     pub fn axes(&self) -> (usize, usize) {
         match self {
-            RotationPlane5D::XY => (0, 1), RotationPlane5D::XZ => (0, 2),
-            RotationPlane5D::XW => (0, 3), RotationPlane5D::XV => (0, 4),
-            RotationPlane5D::YZ => (1, 2), RotationPlane5D::YW => (1, 3),
-            RotationPlane5D::YV => (1, 4), RotationPlane5D::ZW => (2, 3),
-            RotationPlane5D::ZV => (2, 4), RotationPlane5D::WV => (3, 4),
+            RotationPlane5D::XY => (0, 1),
+            RotationPlane5D::XZ => (0, 2),
+            RotationPlane5D::XW => (0, 3),
+            RotationPlane5D::XV => (0, 4),
+            RotationPlane5D::YZ => (1, 2),
+            RotationPlane5D::YW => (1, 3),
+            RotationPlane5D::YV => (1, 4),
+            RotationPlane5D::ZW => (2, 3),
+            RotationPlane5D::ZV => (2, 4),
+            RotationPlane5D::WV => (3, 4),
         }
     }
 }
@@ -158,8 +230,10 @@ pub fn rotation_5d(plane: RotationPlane5D, angle: f64) -> Mat6 {
     let s = angle.sin();
     let mut m = Mat6::IDENTITY;
     let (a, b) = plane.axes();
-    m.set(a, a, c); m.set(a, b, -s);
-    m.set(b, a, s); m.set(b, b, c);
+    m.set(a, a, c);
+    m.set(a, b, -s);
+    m.set(b, a, s);
+    m.set(b, b, c);
     m
 }
 
@@ -188,12 +262,18 @@ pub fn penteract(s: f64) -> Mesh5D {
     }
     let mut edges = Vec::new();
     for i in 0..32usize {
-        for j in (i+1)..32usize {
+        for j in (i + 1)..32usize {
             let diff = (i ^ j) as u32;
-            if diff.count_ones() == 1 { edges.push((i, j)); }
+            if diff.count_ones() == 1 {
+                edges.push((i, j));
+            }
         }
     }
-    Mesh5D { vertices, edges, color: Color3::WHITE }
+    Mesh5D {
+        vertices,
+        edges,
+        color: Color3::WHITE,
+    }
 }
 
 /// 5-simplex (6 vertices, 15 edges).
@@ -205,13 +285,19 @@ pub fn simplex_5d(s: f64) -> Mesh5D {
         Vec5::new(0.0, 0.0, s, 0.0, 0.0),
         Vec5::new(0.0, 0.0, 0.0, s, 0.0),
         Vec5::new(0.0, 0.0, 0.0, 0.0, s),
-        Vec5::new(-s/5.0, -s/5.0, -s/5.0, -s/5.0, -s/5.0),
+        Vec5::new(-s / 5.0, -s / 5.0, -s / 5.0, -s / 5.0, -s / 5.0),
     ];
     let mut edges = Vec::new();
     for i in 0..6usize {
-        for j in (i+1)..6usize { edges.push((i, j)); }
+        for j in (i + 1)..6usize {
+            edges.push((i, j));
+        }
     }
-    Mesh5D { vertices, edges, color: Color3::new(0.0, 1.0, 1.0) }
+    Mesh5D {
+        vertices,
+        edges,
+        color: Color3::new(0.0, 1.0, 1.0),
+    }
 }
 
 /// 5D cross-polytope (10 vertices, 40 edges).
@@ -226,11 +312,17 @@ pub fn cross_polytope_5d(s: f64) -> Mesh5D {
     }
     let mut edges = Vec::new();
     for i in 0..10usize {
-        for j in (i+1)..10usize {
-            if i / 2 != j / 2 { edges.push((i, j)); }
+        for j in (i + 1)..10usize {
+            if i / 2 != j / 2 {
+                edges.push((i, j));
+            }
         }
     }
-    Mesh5D { vertices, edges, color: Color3::GREEN }
+    Mesh5D {
+        vertices,
+        edges,
+        color: Color3::GREEN,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -302,7 +394,9 @@ pub fn slice_5d_to_4d(mesh: &Mesh5D, v_plane: f64) -> Vec<(Vec4, Vec4)> {
             continue;
         }
         let t = (v_plane - va.v) / dv;
-        if t < 0.0 || t > 1.0 { continue; }
+        if t < 0.0 || t > 1.0 {
+            continue;
+        }
         let pt = va.lerp(vb, t).to_vec4();
         segments.push((pt, pt));
     }
@@ -316,13 +410,18 @@ pub fn slice_5d_to_3d(mesh: &Mesh5D, v_plane: f64, w_plane: f64) -> Vec<Vec3> {
         let va = &mesh.vertices[a];
         let vb = &mesh.vertices[b];
         let dv = vb.v - va.v;
-        if dv.abs() < 1e-12 { continue; }
+        if dv.abs() < 1e-12 {
+            continue;
+        }
         let t1 = (v_plane - va.v) / dv;
-        if t1 < 0.0 || t1 > 1.0 { continue; }
+        if t1 < 0.0 || t1 > 1.0 {
+            continue;
+        }
         let p4 = va.lerp(vb, t1);
         // Now slice at w = w_plane
         let dw = p4.w - w_plane;
-        if dw.abs() < 0.5 { // Accept points near the w-plane
+        if dw.abs() < 0.5 {
+            // Accept points near the w-plane
             points.push(p4.to_vec3());
         }
     }
@@ -335,7 +434,9 @@ pub fn slice_5d_to_3d(mesh: &Mesh5D, v_plane: f64, w_plane: f64) -> Vec<Vec3> {
 
 /// Maps 5D data points to 3D with color encoding the 4th and 5th dimensions.
 pub fn manifold_to_visual(data: &[Vec5], pipeline: &ProjectionPipeline) -> Vec<(Vec3, Color3)> {
-    if data.is_empty() { return Vec::new(); }
+    if data.is_empty() {
+        return Vec::new();
+    }
     // Find range of w and v for color mapping
     let w_min = data.iter().map(|d| d.w).fold(f64::MAX, f64::min);
     let w_max = data.iter().map(|d| d.w).fold(f64::MIN, f64::max);
@@ -344,18 +445,16 @@ pub fn manifold_to_visual(data: &[Vec5], pipeline: &ProjectionPipeline) -> Vec<(
     let w_range = (w_max - w_min).max(1e-12);
     let v_range = (v_max - v_min).max(1e-12);
 
-    data.iter().map(|pt| {
-        let pos = pipeline.project(pt);
-        let w_norm = (pt.w - w_min) / w_range;
-        let v_norm = (pt.v - v_min) / v_range;
-        // Encode w as red→green hue, v as brightness
-        let color = Color3::new(
-            1.0 - w_norm,
-            w_norm,
-            v_norm,
-        );
-        (pos, color)
-    }).collect()
+    data.iter()
+        .map(|pt| {
+            let pos = pipeline.project(pt);
+            let w_norm = (pt.w - w_min) / w_range;
+            let v_norm = (pt.v - v_min) / v_range;
+            // Encode w as red→green hue, v as brightness
+            let color = Color3::new(1.0 - w_norm, w_norm, v_norm);
+            (pos, color)
+        })
+        .collect()
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -403,7 +502,7 @@ mod tests {
     fn penteract_structure() {
         let p = penteract(1.0);
         assert_eq!(p.vertices.len(), 32); // 2^5
-        assert_eq!(p.edges.len(), 80);    // 5 * 2^4
+        assert_eq!(p.edges.len(), 80); // 5 * 2^4
     }
 
     #[test]
@@ -439,10 +538,12 @@ mod tests {
 
     #[test]
     fn manifold_visualization() {
-        let data: Vec<Vec5> = (0..10).map(|i| {
-            let t = i as f64 / 9.0;
-            Vec5::new(t, t * 2.0, t * 3.0, t, 1.0 - t)
-        }).collect();
+        let data: Vec<Vec5> = (0..10)
+            .map(|i| {
+                let t = i as f64 / 9.0;
+                Vec5::new(t, t * 2.0, t * 3.0, t, 1.0 - t)
+            })
+            .collect();
         let pipe = ProjectionPipeline::orthographic();
         let vis = manifold_to_visual(&data, &pipe);
         assert_eq!(vis.len(), 10);

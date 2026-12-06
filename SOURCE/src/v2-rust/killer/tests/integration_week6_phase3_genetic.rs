@@ -1,14 +1,12 @@
 #![cfg(feature = "legacy-killer-rcore-tests")]
 /// Week 6 Phase 3: Genetic Algorithm Integration Tests
-/// 
+///
 /// Tests the genetic algorithm framework for optimizing loop parameters
 /// across different loops and scenarios
 
 #[cfg(test)]
 mod tests {
-    use killer_rcore::optimization::{
-        OptimizationGene, GeneticOptimizer, PerformanceMetrics,
-    };
+    use killer_rcore::optimization::{GeneticOptimizer, OptimizationGene, PerformanceMetrics};
 
     #[test]
     fn test_genetic_algorithm_creation() {
@@ -22,7 +20,7 @@ mod tests {
     fn test_gene_parameter_space() {
         // Verify parameter space: 6 × 2 × 2 × 2 × 5 = 240 combinations
         // (unroll 6 options × vectorization × inline × prefetch × opt_level)
-        
+
         let unroll_factors = [1u8, 2, 4, 8, 16, 32];
         let mut count = 0;
 
@@ -40,10 +38,7 @@ mod tests {
                             };
 
                             // Verify all combinations are valid
-                            assert!(matches!(
-                                gene.unroll_factor,
-                                1 | 2 | 4 | 8 | 16 | 32
-                            ));
+                            assert!(matches!(gene.unroll_factor, 1 | 2 | 4 | 8 | 16 | 32));
                             assert!(gene.opt_level <= 4);
 
                             count += 1;
@@ -69,7 +64,7 @@ mod tests {
         };
 
         let fitness = metrics.fitness();
-        
+
         // Should be less than 10 due to penalties
         assert!(fitness < 10.0);
         assert!(fitness > 5.0); // But still significant
@@ -88,13 +83,10 @@ mod tests {
         };
 
         let fitness = metrics.fitness();
-        
+
         // Extreme speedup should dominate
         assert!(fitness > 90000.0);
-        println!(
-            "✅ Fitness (100k speedup, +2% size, +5% time): {:.4}",
-            fitness
-        );
+        println!("✅ Fitness (100k speedup, +2% size, +5% time): {:.4}", fitness);
     }
 
     #[test]
@@ -132,8 +124,8 @@ mod tests {
             optimizer.evaluate_population(|gene| {
                 let opt_score = gene.opt_level as f64;
                 let unroll_score = (gene.unroll_factor as f64).log2(); // 0-5 for 1-32
-                let bool_penalty = if gene.vectorization { 0.0 } else { 0.5 }
-                    + if gene.inline_hints { 0.0 } else { 0.5 };
+                let bool_penalty =
+                    if gene.vectorization { 0.0 } else { 0.5 } + if gene.inline_hints { 0.0 } else { 0.5 };
 
                 opt_score + unroll_score - bool_penalty
             });
@@ -144,18 +136,14 @@ mod tests {
         optimizer.evaluate_population(|gene| {
             let opt_score = gene.opt_level as f64;
             let unroll_score = (gene.unroll_factor as f64).log2();
-            let bool_penalty = if gene.vectorization { 0.0 } else { 0.5 }
-                + if gene.inline_hints { 0.0 } else { 0.5 };
+            let bool_penalty = if gene.vectorization { 0.0 } else { 0.5 } + if gene.inline_hints { 0.0 } else { 0.5 };
 
             opt_score + unroll_score - bool_penalty
         });
 
         let best = optimizer.best_individual.as_ref().unwrap();
         assert!(best.get_fitness() > 2.0);
-        println!(
-            "✅ Multiobjective converged: {}",
-            best.gene
-        );
+        println!("✅ Multiobjective converged: {}", best.gene);
     }
 
     #[test]
@@ -163,9 +151,7 @@ mod tests {
         let mut optimizer = GeneticOptimizer::new(30);
 
         for gen in 0..10 {
-            optimizer.evaluate_population(|gene| {
-                (gene.opt_level as f64) * (gene.unroll_factor as f64 / 10.0)
-            });
+            optimizer.evaluate_population(|gene| (gene.opt_level as f64) * (gene.unroll_factor as f64 / 10.0));
 
             let genes_before = optimizer.population.len();
 
@@ -184,7 +170,10 @@ mod tests {
 
         // Should maintain some diversity even with high mutation
         assert!(unique_genes.len() > 5);
-        println!("✅ Population diversity: {} unique genes in pop of 30", unique_genes.len());
+        println!(
+            "✅ Population diversity: {} unique genes in pop of 30",
+            unique_genes.len()
+        );
     }
 
     #[test]
@@ -250,11 +239,11 @@ mod tests {
         });
 
         let best = optimizer.best_individual.as_ref().unwrap();
-        
+
         // Should favor high opt_level and vectorization
         assert!(best.gene.opt_level >= 2);
         assert!(best.gene.vectorization);
-        
+
         println!("✅ CPU workload evolved: {}", best.gene);
     }
 
@@ -291,11 +280,11 @@ mod tests {
         });
 
         let best = optimizer.best_individual.as_ref().unwrap();
-        
+
         // Should prefer smaller code and prefetching
         assert!(best.gene.unroll_factor < 16); // Not too much unrolling
         assert!(best.gene.prefetch); // Should enable prefetch
-        
+
         println!("✅ Memory workload evolved: {}", best.gene);
     }
 
@@ -306,9 +295,7 @@ mod tests {
         let mut best_fitness_history = vec![];
 
         for _gen in 0..15 {
-            optimizer.evaluate_population(|gene| {
-                gene.opt_level as f64 * (1.0 + gene.unroll_factor as f64 / 100.0)
-            });
+            optimizer.evaluate_population(|gene| gene.opt_level as f64 * (1.0 + gene.unroll_factor as f64 / 100.0));
 
             let stats = optimizer.generation_stats();
             best_fitness_history.push(stats.best_fitness);
@@ -343,7 +330,10 @@ mod tests {
         println!("Baseline (O0): {:.2}ms, {} KB\n", baseline_time_ms, baseline_size_kb);
         println!("Evolution Progress:");
         println!("{:-^60}", "Generation");
-        println!("{:<12} {:<15} {:<15} {:<15}", "Gen", "Best Fitness", "Best Gene", "Avg Fitness");
+        println!(
+            "{:<12} {:<15} {:<15} {:<15}",
+            "Gen", "Best Fitness", "Best Gene", "Avg Fitness"
+        );
         println!("{:-^60}", "-");
 
         for gen in 0..20 {
@@ -421,9 +411,7 @@ mod tests {
         let mut prefetch_count = 0;
 
         for ind in &optimizer.population {
-            *opt_levels
-                .entry(ind.gene.opt_level)
-                .or_insert(0usize) += 1;
+            *opt_levels.entry(ind.gene.opt_level).or_insert(0usize) += 1;
 
             if ind.gene.vectorization {
                 vector_count += 1;
@@ -433,9 +421,7 @@ mod tests {
             }
         }
 
-        println!(
-            "✅ Parameter distribution after evolution:"
-        );
+        println!("✅ Parameter distribution after evolution:");
         for level in 0..5 {
             if let Some(count) = opt_levels.get(&level) {
                 println!("  opt_level {}: {} individuals", level, count);

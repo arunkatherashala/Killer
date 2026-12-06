@@ -7,17 +7,12 @@ use std::io::{Read as IoRead, Write as IoWrite};
 use std::path::{Path, PathBuf};
 
 use crate::ghost_vm::{
-    Capsule, GhostError, GhostHost, InteractiveHost, MAX_STACK,
-    PAGE_SIZE, MAX_PAGES, MAX_FILE_READ, sha256_digest,
-    SYS_FILE_READ, SYS_FILE_WRITE, SYS_FILE_APPEND, SYS_FILE_EXISTS,
-    SYS_FILE_SIZE, SYS_FILE_LIST,
-    SYS_HTTP_GET, SYS_HTTP_POST, SYS_DNS_RESOLVE,
-    SYS_TIME_NOW, SYS_TIME_MS, SYS_SLEEP_MS, SYS_ENV_GET, SYS_ARGV, SYS_PLATFORM,
-    SYS_PARSE_INT, SYS_FORMAT_INT, SYS_MEM_COPY, SYS_MEM_FIND, SYS_MEM_FILL, SYS_HASH_RAM,
-    SYS_PAGE_ALLOC, SYS_PAGE_FREE, SYS_PAGE_READ, SYS_PAGE_WRITE, SYS_PAGE_COPY,
-    SYS_ASK, SYS_MATH_EVAL, SYS_STR_LOWER, SYS_STR_EQ,
-    SYS_RANDOM, SYS_FPRINT, SYS_RAND_SEED, SYS_RAND_RANGE, SYS_HTTP_HEADER,
-    SYS_PRINT_NUM, SYS_PRINT_STR,
+    sha256_digest, Capsule, GhostError, GhostHost, InteractiveHost, MAX_FILE_READ, MAX_PAGES, MAX_STACK, PAGE_SIZE,
+    SYS_ARGV, SYS_ASK, SYS_DNS_RESOLVE, SYS_ENV_GET, SYS_FILE_APPEND, SYS_FILE_EXISTS, SYS_FILE_LIST, SYS_FILE_READ,
+    SYS_FILE_SIZE, SYS_FILE_WRITE, SYS_FORMAT_INT, SYS_FPRINT, SYS_HASH_RAM, SYS_HTTP_GET, SYS_HTTP_HEADER,
+    SYS_HTTP_POST, SYS_MATH_EVAL, SYS_MEM_COPY, SYS_MEM_FILL, SYS_MEM_FIND, SYS_PAGE_ALLOC, SYS_PAGE_COPY,
+    SYS_PAGE_FREE, SYS_PAGE_READ, SYS_PAGE_WRITE, SYS_PARSE_INT, SYS_PLATFORM, SYS_PRINT_NUM, SYS_PRINT_STR,
+    SYS_RANDOM, SYS_RAND_RANGE, SYS_RAND_SEED, SYS_SLEEP_MS, SYS_STR_EQ, SYS_STR_LOWER, SYS_TIME_MS, SYS_TIME_NOW,
 };
 
 pub struct WorldHost {
@@ -122,7 +117,9 @@ impl GhostHost for WorldHost {
         match id {
             // --- File I/O ---
             SYS_FILE_READ => {
-                if !self.allow_files { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_files {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let fname_len = Self::pop(capsule)? as usize;
                 let fname_addr = Self::pop(capsule)? as usize;
                 let dest_addr = Self::pop(capsule)? as usize;
@@ -130,7 +127,10 @@ impl GhostHost for WorldHost {
 
                 if let Some(mock) = &self.mock_fs {
                     if let Some(data) = mock.get(&fname) {
-                        let n = data.len().min(MAX_FILE_READ).min(capsule.ram.len().saturating_sub(dest_addr));
+                        let n = data
+                            .len()
+                            .min(MAX_FILE_READ)
+                            .min(capsule.ram.len().saturating_sub(dest_addr));
                         capsule.ram[dest_addr..dest_addr + n].copy_from_slice(&data[..n]);
                         Self::push(capsule, n as i64)?;
                     } else {
@@ -142,7 +142,10 @@ impl GhostHost for WorldHost {
                 let path = self.resolve_path(&fname)?;
                 match std::fs::read(&path) {
                     Ok(data) => {
-                        let n = data.len().min(MAX_FILE_READ).min(capsule.ram.len().saturating_sub(dest_addr));
+                        let n = data
+                            .len()
+                            .min(MAX_FILE_READ)
+                            .min(capsule.ram.len().saturating_sub(dest_addr));
                         if dest_addr + n > capsule.ram.len() {
                             Self::push(capsule, -1)?;
                         } else {
@@ -155,7 +158,9 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_FILE_WRITE | SYS_FILE_APPEND => {
-                if !self.allow_files { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_files {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let fname_len = Self::pop(capsule)? as usize;
                 let fname_addr = Self::pop(capsule)? as usize;
                 let data_len = Self::pop(capsule)? as usize;
@@ -179,7 +184,10 @@ impl GhostHost for WorldHost {
 
                 let path = self.resolve_path(&fname)?;
                 let result = if id == SYS_FILE_APPEND {
-                    std::fs::OpenOptions::new().append(true).create(true).open(&path)
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .create(true)
+                        .open(&path)
                         .and_then(|mut f| f.write_all(data))
                 } else {
                     std::fs::write(&path, data)
@@ -191,7 +199,9 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_FILE_EXISTS => {
-                if !self.allow_files { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_files {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let fname_len = Self::pop(capsule)? as usize;
                 let fname_addr = Self::pop(capsule)? as usize;
                 let fname = Self::read_ram_str(capsule, fname_addr, fname_len)?;
@@ -206,7 +216,9 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_FILE_SIZE => {
-                if !self.allow_files { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_files {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let fname_len = Self::pop(capsule)? as usize;
                 let fname_addr = Self::pop(capsule)? as usize;
                 let fname = Self::read_ram_str(capsule, fname_addr, fname_len)?;
@@ -217,7 +229,8 @@ impl GhostHost for WorldHost {
                     return Ok(true);
                 }
 
-                let sz = self.resolve_path(&fname)
+                let sz = self
+                    .resolve_path(&fname)
                     .ok()
                     .and_then(|p| std::fs::metadata(p).ok())
                     .map(|m| m.len() as i64)
@@ -226,7 +239,9 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_FILE_LIST => {
-                if !self.allow_files { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_files {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let dname_len = Self::pop(capsule)? as usize;
                 let dname_addr = Self::pop(capsule)? as usize;
                 let dest_addr = Self::pop(capsule)? as usize;
@@ -246,7 +261,9 @@ impl GhostHost for WorldHost {
                     Ok(entries) => {
                         let mut listing = String::new();
                         for entry in entries.flatten() {
-                            if !listing.is_empty() { listing.push('\n'); }
+                            if !listing.is_empty() {
+                                listing.push('\n');
+                            }
                             listing.push_str(&entry.file_name().to_string_lossy());
                         }
                         let bytes = listing.as_bytes();
@@ -265,7 +282,9 @@ impl GhostHost for WorldHost {
 
             // --- HTTP ---
             SYS_HTTP_GET => {
-                if !self.allow_http { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_http {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let url_len = Self::pop(capsule)? as usize;
                 let url_addr = Self::pop(capsule)? as usize;
                 let dest_addr = Self::pop(capsule)? as usize;
@@ -273,7 +292,10 @@ impl GhostHost for WorldHost {
 
                 if let Some(mock) = &self.mock_http {
                     if let Some(body) = mock.get(&url) {
-                        let n = body.len().min(MAX_FILE_READ).min(capsule.ram.len().saturating_sub(dest_addr));
+                        let n = body
+                            .len()
+                            .min(MAX_FILE_READ)
+                            .min(capsule.ram.len().saturating_sub(dest_addr));
                         capsule.ram[dest_addr..dest_addr + n].copy_from_slice(&body[..n]);
                         Self::push(capsule, n as i64)?;
                     } else {
@@ -293,7 +315,10 @@ impl GhostHost for WorldHost {
                 let hdrs = std::mem::take(&mut self.http_headers);
                 match http_request_with_headers("GET", &url, &[], self.http_timeout_ms, &hdrs) {
                     Ok(body) => {
-                        let n = body.len().min(MAX_FILE_READ).min(capsule.ram.len().saturating_sub(dest_addr));
+                        let n = body
+                            .len()
+                            .min(MAX_FILE_READ)
+                            .min(capsule.ram.len().saturating_sub(dest_addr));
                         if dest_addr + n <= capsule.ram.len() {
                             capsule.ram[dest_addr..dest_addr + n].copy_from_slice(&body[..n]);
                             Self::push(capsule, n as i64)?;
@@ -306,7 +331,9 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_HTTP_POST => {
-                if !self.allow_http { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_http {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let url_len = Self::pop(capsule)? as usize;
                 let url_addr = Self::pop(capsule)? as usize;
                 let body_len = Self::pop(capsule)? as usize;
@@ -321,7 +348,10 @@ impl GhostHost for WorldHost {
 
                 if let Some(mock) = &self.mock_http {
                     if let Some(resp) = mock.get(&url) {
-                        let n = resp.len().min(MAX_FILE_READ).min(capsule.ram.len().saturating_sub(dest_addr));
+                        let n = resp
+                            .len()
+                            .min(MAX_FILE_READ)
+                            .min(capsule.ram.len().saturating_sub(dest_addr));
                         capsule.ram[dest_addr..dest_addr + n].copy_from_slice(&resp[..n]);
                         Self::push(capsule, n as i64)?;
                     } else {
@@ -333,7 +363,10 @@ impl GhostHost for WorldHost {
                 let hdrs = std::mem::take(&mut self.http_headers);
                 match http_request_with_headers("POST", &url, &req_body, self.http_timeout_ms, &hdrs) {
                     Ok(body) => {
-                        let n = body.len().min(MAX_FILE_READ).min(capsule.ram.len().saturating_sub(dest_addr));
+                        let n = body
+                            .len()
+                            .min(MAX_FILE_READ)
+                            .min(capsule.ram.len().saturating_sub(dest_addr));
                         if dest_addr + n <= capsule.ram.len() {
                             capsule.ram[dest_addr..dest_addr + n].copy_from_slice(&body[..n]);
                             Self::push(capsule, n as i64)?;
@@ -346,7 +379,9 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_DNS_RESOLVE => {
-                if !self.allow_http { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_http {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let host_len = Self::pop(capsule)? as usize;
                 let host_addr = Self::pop(capsule)? as usize;
                 let dest_addr = Self::pop(capsule)? as usize;
@@ -394,7 +429,9 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_ENV_GET => {
-                if !self.allow_env { return Err(GhostError::SyscallDenied(id)); }
+                if !self.allow_env {
+                    return Err(GhostError::SyscallDenied(id));
+                }
                 let name_len = Self::pop(capsule)? as usize;
                 let name_addr = Self::pop(capsule)? as usize;
                 let dest_addr = Self::pop(capsule)? as usize;
@@ -432,10 +469,15 @@ impl GhostHost for WorldHost {
                 Ok(true)
             }
             SYS_PLATFORM => {
-                let code = if cfg!(target_os = "windows") { 1 }
-                    else if cfg!(target_os = "linux") { 2 }
-                    else if cfg!(target_os = "macos") { 3 }
-                    else { 0 };
+                let code = if cfg!(target_os = "windows") {
+                    1
+                } else if cfg!(target_os = "linux") {
+                    2
+                } else if cfg!(target_os = "macos") {
+                    3
+                } else {
+                    0
+                };
                 Self::push(capsule, code)?;
                 Ok(true)
             }
@@ -491,7 +533,8 @@ impl GhostHost for WorldHost {
                 } else {
                     let needle = &capsule.ram[needle_addr..needle_addr + needle_len];
                     let haystack = &capsule.ram[haystack_addr..haystack_addr + haystack_len];
-                    let found = haystack.windows(needle.len())
+                    let found = haystack
+                        .windows(needle.len())
                         .position(|w| w == needle)
                         .map(|p| p as i64)
                         .unwrap_or(-1);
@@ -564,8 +607,14 @@ impl GhostHost for WorldHost {
                 if let Some(data) = page {
                     if offset + 8 <= data.len() {
                         let v = i64::from_le_bytes([
-                            data[offset], data[offset+1], data[offset+2], data[offset+3],
-                            data[offset+4], data[offset+5], data[offset+6], data[offset+7],
+                            data[offset],
+                            data[offset + 1],
+                            data[offset + 2],
+                            data[offset + 3],
+                            data[offset + 4],
+                            data[offset + 5],
+                            data[offset + 6],
+                            data[offset + 7],
                         ]);
                         Self::push(capsule, v)?;
                     } else {
@@ -582,7 +631,7 @@ impl GhostHost for WorldHost {
                 let page_id = Self::pop(capsule)? as usize;
                 if let Some(Some(data)) = capsule.pages.get_mut(page_id) {
                     if offset + 8 <= data.len() {
-                        data[offset..offset+8].copy_from_slice(&value.to_le_bytes());
+                        data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
                     }
                 }
                 Ok(true)
@@ -595,15 +644,13 @@ impl GhostHost for WorldHost {
                 let len = Self::pop(capsule)? as usize;
 
                 // Read source data first
-                let src_data: Option<Vec<u8>> = capsule.pages.get(src_page)
-                    .and_then(|p| p.as_ref())
-                    .and_then(|d| {
-                        if src_off.saturating_add(len) <= d.len() {
-                            Some(d[src_off..src_off + len].to_vec())
-                        } else {
-                            None
-                        }
-                    });
+                let src_data: Option<Vec<u8>> = capsule.pages.get(src_page).and_then(|p| p.as_ref()).and_then(|d| {
+                    if src_off.saturating_add(len) <= d.len() {
+                        Some(d[src_off..src_off + len].to_vec())
+                    } else {
+                        None
+                    }
+                });
 
                 if let Some(data) = src_data {
                     if let Some(Some(dst)) = capsule.pages.get_mut(dst_page) {
@@ -763,10 +810,22 @@ fn knowledge_answer(question: &str) -> String {
     if contains_any(&q, &["who are you", "what are you", "your name", "what is your name"]) {
         return "I am Ghost — a self-evolving capsule VM built by Arun in Rust. I have 20 opcodes, 55 syscalls, and I can read files, talk to the internet, evolve my own code, and now answer your questions.".into();
     }
-    if contains_any(&q, &["who made you", "who built you", "who created you", "your creator", "your maker"]) {
+    if contains_any(
+        &q,
+        &[
+            "who made you",
+            "who built you",
+            "who created you",
+            "your creator",
+            "your maker",
+        ],
+    ) {
         return "Katherashala Sai Arun Kumar from Warangal, India. He built me as part of the Killer programming language. He is also working on P vs NP research.".into();
     }
-    if contains_any(&q, &["what is killer", "what is the killer language", "tell me about killer"]) {
+    if contains_any(
+        &q,
+        &["what is killer", "what is the killer language", "tell me about killer"],
+    ) {
         return "Killer is a programming language built from scratch in Rust by Arun. It has a VM, a compiler, Nova compression (beats Parquet!), and me — Ghost VM — living inside it.".into();
     }
 
@@ -860,7 +919,8 @@ fn contains_any(text: &str, patterns: &[&str]) -> bool {
 /// Try to evaluate simple math expressions like "2 + 3", "what is 10 * 5", "100 / 4"
 fn try_math_eval(q: &str) -> Option<String> {
     // Strip common question prefixes
-    let q = q.replace("what is ", "")
+    let q = q
+        .replace("what is ", "")
         .replace("what's ", "")
         .replace("calculate ", "")
         .replace("compute ", "")
@@ -890,14 +950,16 @@ fn try_math_eval(q: &str) -> Option<String> {
             let left = q[..pos].trim().parse::<i64>().ok()?;
             let right = q[pos + op_str.len()..].trim().parse::<i64>().ok()?;
             let result = op_fn(left, right)?;
-            return Some(format!("{left} {op} {right} = {result}",
-                op = op_str.trim()));
+            return Some(format!("{left} {op} {right} = {result}", op = op_str.trim()));
         }
     }
 
     // Try factorial: "factorial of N" or "N!"
     if q.contains("factorial") || q.ends_with('!') {
-        let num_str = q.replace("factorial of ", "").replace("factorial ", "").replace('!', "");
+        let num_str = q
+            .replace("factorial of ", "")
+            .replace("factorial ", "")
+            .replace('!', "");
         if let Ok(n) = num_str.trim().parse::<u64>() {
             if n <= 20 {
                 let result: u64 = (1..=n).product();
@@ -908,7 +970,10 @@ fn try_math_eval(q: &str) -> Option<String> {
 
     // Try "sqrt N" or "square root of N"
     if q.contains("sqrt") || q.contains("square root") {
-        let num_str = q.replace("square root of ", "").replace("sqrt ", "").replace("sqrt", "");
+        let num_str = q
+            .replace("square root of ", "")
+            .replace("sqrt ", "")
+            .replace("sqrt", "");
         if let Ok(n) = num_str.trim().parse::<f64>() {
             let result = n.sqrt();
             return Some(format!("sqrt({n}) = {result}"));
@@ -944,28 +1009,38 @@ fn parse_url(url: &str) -> Option<ParsedUrl> {
         None => (rest, "/"),
     };
     let (host, port) = match host_port.find(':') {
-        Some(i) => (&host_port[..i], host_port[i+1..].parse::<u16>().ok()?),
+        Some(i) => (&host_port[..i], host_port[i + 1..].parse::<u16>().ok()?),
         None => (host_port, 80),
     };
-    Some(ParsedUrl { host: host.to_string(), port, path: path.to_string() })
+    Some(ParsedUrl {
+        host: host.to_string(),
+        port,
+        path: path.to_string(),
+    })
 }
 
-fn http_request_with_headers(method: &str, url: &str, body: &[u8], timeout_ms: u64, extra_headers: &[(String, String)]) -> Result<Vec<u8>, String> {
+fn http_request_with_headers(
+    method: &str,
+    url: &str,
+    body: &[u8],
+    timeout_ms: u64,
+    extra_headers: &[(String, String)],
+) -> Result<Vec<u8>, String> {
     let parsed = parse_url(url).ok_or_else(|| "invalid URL (http:// only)".to_string())?;
     let addr = format!("{}:{}", parsed.host, parsed.port);
 
     let timeout = std::time::Duration::from_millis(timeout_ms);
     let stream = std::net::TcpStream::connect_timeout(
-        &addr.parse::<std::net::SocketAddr>()
-            .or_else(|_| {
-                use std::net::ToSocketAddrs;
-                addr.to_socket_addrs()
-                    .map_err(|e| e.to_string())?
-                    .next()
-                    .ok_or_else(|| "DNS resolution failed".to_string())
-            })?,
+        &addr.parse::<std::net::SocketAddr>().or_else(|_| {
+            use std::net::ToSocketAddrs;
+            addr.to_socket_addrs()
+                .map_err(|e| e.to_string())?
+                .next()
+                .ok_or_else(|| "DNS resolution failed".to_string())
+        })?,
         timeout,
-    ).map_err(|e| e.to_string())?;
+    )
+    .map_err(|e| e.to_string())?;
 
     stream.set_read_timeout(Some(timeout)).ok();
     stream.set_write_timeout(Some(timeout)).ok();
@@ -983,7 +1058,9 @@ fn http_request_with_headers(method: &str, url: &str, body: &[u8], timeout_ms: u
 
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{hdr_str}Connection: close\r\n\r\n",
-        method = method, path = parsed.path, host = parsed.host,
+        method = method,
+        path = parsed.path,
+        host = parsed.host,
     );
     stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
     if !body.is_empty() {
@@ -1000,10 +1077,13 @@ fn http_request_with_headers(method: &str, url: &str, body: &[u8], timeout_ms: u
             Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => break,
             Err(e) => return Err(e.to_string()),
         }
-        if response.len() > 64 * 1024 { break; }
+        if response.len() > 64 * 1024 {
+            break;
+        }
     }
 
-    let header_end = response.windows(4)
+    let header_end = response
+        .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| i + 4)
         .unwrap_or(response.len());
@@ -1024,19 +1104,24 @@ pub fn decode_chunked(data: &[u8]) -> Vec<u8> {
     let mut pos = 0;
     while pos < data.len() {
         let end_of_size = data[pos..].windows(2).position(|w| w == b"\r\n");
-        let end_of_size = match end_of_size { Some(e) => pos + e, None => break };
+        let end_of_size = match end_of_size {
+            Some(e) => pos + e,
+            None => break,
+        };
         let hex = std::str::from_utf8(&data[pos..end_of_size]).unwrap_or("0").trim();
         let size = usize::from_str_radix(hex, 16).unwrap_or(0);
-        if size == 0 { break; }
+        if size == 0 {
+            break;
+        }
         let data_start = end_of_size + 2;
-        if data_start + size > data.len() { break; }
+        if data_start + size > data.len() {
+            break;
+        }
         result.extend_from_slice(&data[data_start..data_start + size]);
         pos = data_start + size + 2;
     }
     result
 }
-
-
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -1064,9 +1149,18 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..3].copy_from_slice(b"123");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,       // str_addr = 0
-            OP_PUSH, 3, 0, 0, 0,       // str_len = 3
-            OP_SYSCALL, SYS_PARSE_INT,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // str_addr = 0
+            OP_PUSH,
+            3,
+            0,
+            0,
+            0, // str_len = 3
+            OP_SYSCALL,
+            SYS_PARSE_INT,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1079,9 +1173,18 @@ mod tests {
     fn sys_format_int_roundtrip() {
         let mut c = Capsule::default();
         c.code = vec![
-            OP_PUSH, 0, 2, 0, 0,       // dest_addr = 512
-            OP_PUSH, 42, 0, 0, 0,      // value = 42
-            OP_SYSCALL, SYS_FORMAT_INT,
+            OP_PUSH,
+            0,
+            2,
+            0,
+            0, // dest_addr = 512
+            OP_PUSH,
+            42,
+            0,
+            0,
+            0, // value = 42
+            OP_SYSCALL,
+            SYS_FORMAT_INT,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1096,10 +1199,23 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..5].copy_from_slice(b"hello");
         c.code = vec![
-            OP_PUSH, 5, 0, 0, 0,       // length
-            OP_PUSH, 0, 1, 0, 0,       // dest_addr = 256
-            OP_PUSH, 0, 0, 0, 0,       // src_addr = 0
-            OP_SYSCALL, SYS_MEM_COPY,
+            OP_PUSH,
+            5,
+            0,
+            0,
+            0, // length
+            OP_PUSH,
+            0,
+            1,
+            0,
+            0, // dest_addr = 256
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // src_addr = 0
+            OP_SYSCALL,
+            SYS_MEM_COPY,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1115,11 +1231,28 @@ mod tests {
         c.ram[0..11].copy_from_slice(b"hello world");
         c.ram[100..105].copy_from_slice(b"world");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,       // haystack_addr
-            OP_PUSH, 11, 0, 0, 0,      // haystack_len
-            OP_PUSH, 100, 0, 0, 0,     // needle_addr
-            OP_PUSH, 5, 0, 0, 0,       // needle_len
-            OP_SYSCALL, SYS_MEM_FIND,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // haystack_addr
+            OP_PUSH,
+            11,
+            0,
+            0,
+            0, // haystack_len
+            OP_PUSH,
+            100,
+            0,
+            0,
+            0, // needle_addr
+            OP_PUSH,
+            5,
+            0,
+            0,
+            0, // needle_len
+            OP_SYSCALL,
+            SYS_MEM_FIND,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1134,11 +1267,28 @@ mod tests {
         c.ram[0..5].copy_from_slice(b"hello");
         c.ram[100..103].copy_from_slice(b"xyz");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 5, 0, 0, 0,
-            OP_PUSH, 100, 0, 0, 0,
-            OP_PUSH, 3, 0, 0, 0,
-            OP_SYSCALL, SYS_MEM_FIND,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            5,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            100,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            3,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_MEM_FIND,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1151,10 +1301,23 @@ mod tests {
     fn sys_mem_fill() {
         let mut c = Capsule::default();
         c.code = vec![
-            OP_PUSH, 0x41, 0, 0, 0,    // value = 65 ('A')
-            OP_PUSH, 5, 0, 0, 0,       // length = 5
-            OP_PUSH, 0, 1, 0, 0,       // addr = 256
-            OP_SYSCALL, SYS_MEM_FILL,
+            OP_PUSH,
+            0x41,
+            0,
+            0,
+            0, // value = 65 ('A')
+            OP_PUSH,
+            5,
+            0,
+            0,
+            0, // length = 5
+            OP_PUSH,
+            0,
+            1,
+            0,
+            0, // addr = 256
+            OP_SYSCALL,
+            SYS_MEM_FILL,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1169,16 +1332,25 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..5].copy_from_slice(b"hello");
         c.code = vec![
-            OP_PUSH, 5, 0, 0, 0,       // length
-            OP_PUSH, 0, 0, 0, 0,       // addr
-            OP_SYSCALL, SYS_HASH_RAM,
+            OP_PUSH,
+            5,
+            0,
+            0,
+            0, // length
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // addr
+            OP_SYSCALL,
+            SYS_HASH_RAM,
             OP_HALT,
         ];
         let mut h = make_world_host();
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
         assert_eq!(c.stack, vec![32]); // SHA-256 = 32 bytes written
-        // The hash overwrites RAM[0..32]. Verify it's non-zero.
+                                       // The hash overwrites RAM[0..32]. Verify it's non-zero.
         assert_ne!(&c.ram[0..32], &[0u8; 32]);
     }
 
@@ -1192,11 +1364,28 @@ mod tests {
         c.ram[0..8].copy_from_slice(b"test.txt");
         c.ram[100..110].copy_from_slice(b"ghost data");
         c.code = vec![
-            OP_PUSH, 100, 0, 0, 0,     // data_addr
-            OP_PUSH, 10, 0, 0, 0,      // data_len
-            OP_PUSH, 0, 0, 0, 0,       // filename_addr
-            OP_PUSH, 8, 0, 0, 0,       // filename_len
-            OP_SYSCALL, SYS_FILE_WRITE,
+            OP_PUSH,
+            100,
+            0,
+            0,
+            0, // data_addr
+            OP_PUSH,
+            10,
+            0,
+            0,
+            0, // data_len
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // filename_addr
+            OP_PUSH,
+            8,
+            0,
+            0,
+            0, // filename_len
+            OP_SYSCALL,
+            SYS_FILE_WRITE,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1208,10 +1397,23 @@ mod tests {
         c.pc = 0;
         c.stack.clear();
         c.code = vec![
-            OP_PUSH, 0, 2, 0, 0,       // dest_addr = 512
-            OP_PUSH, 0, 0, 0, 0,       // filename_addr
-            OP_PUSH, 8, 0, 0, 0,       // filename_len
-            OP_SYSCALL, SYS_FILE_READ,
+            OP_PUSH,
+            0,
+            2,
+            0,
+            0, // dest_addr = 512
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // filename_addr
+            OP_PUSH,
+            8,
+            0,
+            0,
+            0, // filename_len
+            OP_SYSCALL,
+            SYS_FILE_READ,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1228,12 +1430,30 @@ mod tests {
         c.ram[0..10].copy_from_slice(b"exists.txt");
         c.ram[50..58].copy_from_slice(b"nope.txt");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 10, 0, 0, 0,
-            OP_SYSCALL, SYS_FILE_EXISTS,
-            OP_PUSH, 50, 0, 0, 0,
-            OP_PUSH, 8, 0, 0, 0,
-            OP_SYSCALL, SYS_FILE_EXISTS,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            10,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_FILE_EXISTS,
+            OP_PUSH,
+            50,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            8,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_FILE_EXISTS,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1248,9 +1468,18 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..6].copy_from_slice(b"sz.txt");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 6, 0, 0, 0,
-            OP_SYSCALL, SYS_FILE_SIZE,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            6,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_FILE_SIZE,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1263,17 +1492,31 @@ mod tests {
     #[test]
     fn sys_http_get_mock() {
         let mut h = make_world_host();
-        h.mock_http.as_mut().unwrap().insert(
-            "http://example.com/".into(), b"Hello Ghost!".to_vec(),
-        );
+        h.mock_http
+            .as_mut()
+            .unwrap()
+            .insert("http://example.com/".into(), b"Hello Ghost!".to_vec());
         let mut c = Capsule::default();
         let url = b"http://example.com/";
         c.ram[0..url.len()].copy_from_slice(url);
         c.code = vec![
-            OP_PUSH, 0, 2, 0, 0,                   // dest_addr = 512
-            OP_PUSH, 0, 0, 0, 0,                   // url_addr
-            OP_PUSH, url.len() as u8, 0, 0, 0,     // url_len
-            OP_SYSCALL, SYS_HTTP_GET,
+            OP_PUSH,
+            0,
+            2,
+            0,
+            0, // dest_addr = 512
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // url_addr
+            OP_PUSH,
+            url.len() as u8,
+            0,
+            0,
+            0, // url_len
+            OP_SYSCALL,
+            SYS_HTTP_GET,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1328,16 +1571,31 @@ mod tests {
     fn page_alloc_write_read_roundtrip() {
         let mut c = Capsule::default();
         c.code = vec![
-            OP_SYSCALL, SYS_PAGE_ALLOC,     // → page_id (0)
+            OP_SYSCALL,
+            SYS_PAGE_ALLOC, // → page_id (0)
             OP_DUP,
             OP_DUP,
             // PAGE_WRITE: pop page_id, pop offset, pop value
-            OP_PUSH, 0, 0, 0, 0,            // offset = 0
-            OP_PUSH, 99, 0, 0, 0,           // value = 99
-            OP_SYSCALL, SYS_PAGE_WRITE,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // offset = 0
+            OP_PUSH,
+            99,
+            0,
+            0,
+            0, // value = 99
+            OP_SYSCALL,
+            SYS_PAGE_WRITE,
             // PAGE_READ: pop page_id, pop offset
-            OP_PUSH, 0, 0, 0, 0,            // offset = 0
-            OP_SYSCALL, SYS_PAGE_READ,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // offset = 0
+            OP_SYSCALL,
+            SYS_PAGE_READ,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1351,9 +1609,12 @@ mod tests {
     fn page_alloc_and_free() {
         let mut c = Capsule::default();
         c.code = vec![
-            OP_SYSCALL, SYS_PAGE_ALLOC,     // → page_id 0
-            OP_SYSCALL, SYS_PAGE_FREE,      // free page 0
-            OP_SYSCALL, SYS_PAGE_ALLOC,     // → should reuse slot 0
+            OP_SYSCALL,
+            SYS_PAGE_ALLOC, // → page_id 0
+            OP_SYSCALL,
+            SYS_PAGE_FREE, // free page 0
+            OP_SYSCALL,
+            SYS_PAGE_ALLOC, // → should reuse slot 0
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1367,24 +1628,69 @@ mod tests {
         let mut c = Capsule::default();
         c.code = vec![
             // Alloc page 0 and page 1
-            OP_SYSCALL, SYS_PAGE_ALLOC,     // → 0
-            OP_SYSCALL, SYS_PAGE_ALLOC,     // → 1
+            OP_SYSCALL,
+            SYS_PAGE_ALLOC, // → 0
+            OP_SYSCALL,
+            SYS_PAGE_ALLOC, // → 1
             // Write 42 to page 0 offset 0
-            OP_PUSH, 0, 0, 0, 0,           // page_id = 0
-            OP_PUSH, 0, 0, 0, 0,           // offset = 0
-            OP_PUSH, 42, 0, 0, 0,          // value = 42
-            OP_SYSCALL, SYS_PAGE_WRITE,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // page_id = 0
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // offset = 0
+            OP_PUSH,
+            42,
+            0,
+            0,
+            0, // value = 42
+            OP_SYSCALL,
+            SYS_PAGE_WRITE,
             // Copy 4 bytes from page 0 off 0 to page 1 off 0
-            OP_PUSH, 4, 0, 0, 0,           // len
-            OP_PUSH, 0, 0, 0, 0,           // dst_off
-            OP_PUSH, 1, 0, 0, 0,           // dst_page
-            OP_PUSH, 0, 0, 0, 0,           // src_off
-            OP_PUSH, 0, 0, 0, 0,           // src_page
-            OP_SYSCALL, SYS_PAGE_COPY,
+            OP_PUSH,
+            4,
+            0,
+            0,
+            0, // len
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // dst_off
+            OP_PUSH,
+            1,
+            0,
+            0,
+            0, // dst_page
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // src_off
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // src_page
+            OP_SYSCALL,
+            SYS_PAGE_COPY,
             // Read from page 1 offset 0
-            OP_PUSH, 1, 0, 0, 0,           // page_id = 1
-            OP_PUSH, 0, 0, 0, 0,           // offset = 0
-            OP_SYSCALL, SYS_PAGE_READ,
+            OP_PUSH,
+            1,
+            0,
+            0,
+            0, // page_id = 1
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // offset = 0
+            OP_SYSCALL,
+            SYS_PAGE_READ,
             OP_HALT,
         ];
         let mut h = make_world_host();
@@ -1414,9 +1720,18 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..4].copy_from_slice(b"test");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 4, 0, 0, 0,
-            OP_SYSCALL, SYS_FILE_EXISTS,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            4,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_FILE_EXISTS,
             OP_HALT,
         ];
         let mut h = WorldHost::new(); // allow_files = false
@@ -1429,10 +1744,23 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..19].copy_from_slice(b"http://example.com/");
         c.code = vec![
-            OP_PUSH, 0, 2, 0, 0,
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 19, 0, 0, 0,
-            OP_SYSCALL, SYS_HTTP_GET,
+            OP_PUSH,
+            0,
+            2,
+            0,
+            0,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            19,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_HTTP_GET,
             OP_HALT,
         ];
         let mut h = WorldHost::new(); // allow_http = false
@@ -1445,10 +1773,23 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..4].copy_from_slice(b"PATH");
         c.code = vec![
-            OP_PUSH, 0, 2, 0, 0,
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 4, 0, 0, 0,
-            OP_SYSCALL, SYS_ENV_GET,
+            OP_PUSH,
+            0,
+            2,
+            0,
+            0,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            4,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_ENV_GET,
             OP_HALT,
         ];
         let mut h = WorldHost::new(); // allow_env = false
@@ -1508,10 +1849,9 @@ mod tests {
         h.argv = vec!["ghost_vm".into(), "world".into(), "test.ghst".into()];
         let mut c = Capsule::default();
         c.code = vec![
-            OP_PUSH, 0, 2, 0, 0,       // dest_addr = 512
-            OP_PUSH, 1, 0, 0, 0,       // index = 1
-            OP_SYSCALL, SYS_ARGV,
-            OP_HALT,
+            OP_PUSH, 0, 2, 0, 0, // dest_addr = 512
+            OP_PUSH, 1, 0, 0, 0, // index = 1
+            OP_SYSCALL, SYS_ARGV, OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1525,10 +1865,8 @@ mod tests {
         h.argv = vec!["test".into()];
         let mut c = Capsule::default();
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 99, 0, 0, 0,      // index 99 → out of range
-            OP_SYSCALL, SYS_ARGV,
-            OP_HALT,
+            OP_PUSH, 0, 0, 0, 0, OP_PUSH, 99, 0, 0, 0, // index 99 → out of range
+            OP_SYSCALL, SYS_ARGV, OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(100)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1545,10 +1883,23 @@ mod tests {
         c.ram[0..q.len()].copy_from_slice(q);
         // dest_addr=256, q_addr=0, q_len=12
         c.code = vec![
-            OP_PUSH, 0, 1, 0, 0,       // push 256 (dest_addr)
-            OP_PUSH, 0, 0, 0, 0,       // push 0   (q_addr)
-            OP_PUSH, q.len() as u8, 0, 0, 0,  // push 12  (q_len)
-            OP_SYSCALL, SYS_ASK,
+            OP_PUSH,
+            0,
+            1,
+            0,
+            0, // push 256 (dest_addr)
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // push 0   (q_addr)
+            OP_PUSH,
+            q.len() as u8,
+            0,
+            0,
+            0, // push 12  (q_len)
+            OP_SYSCALL,
+            SYS_ASK,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1566,10 +1917,23 @@ mod tests {
         let q = b"what is 7 + 5";
         c.ram[0..q.len()].copy_from_slice(q);
         c.code = vec![
-            OP_PUSH, 0, 1, 0, 0,
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, q.len() as u8, 0, 0, 0,
-            OP_SYSCALL, SYS_ASK,
+            OP_PUSH,
+            0,
+            1,
+            0,
+            0,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            q.len() as u8,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_ASK,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1586,10 +1950,23 @@ mod tests {
         let q = b"xyzzy nonsense";
         c.ram[0..q.len()].copy_from_slice(q);
         c.code = vec![
-            OP_PUSH, 0, 1, 0, 0,
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, q.len() as u8, 0, 0, 0,
-            OP_SYSCALL, SYS_ASK,
+            OP_PUSH,
+            0,
+            1,
+            0,
+            0,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0,
+            OP_PUSH,
+            q.len() as u8,
+            0,
+            0,
+            0,
+            OP_SYSCALL,
+            SYS_ASK,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1606,9 +1983,18 @@ mod tests {
         let expr = b"10 * 5";
         c.ram[0..expr.len()].copy_from_slice(expr);
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,       // expr_addr=0
-            OP_PUSH, expr.len() as u8, 0, 0, 0, // expr_len
-            OP_SYSCALL, SYS_MATH_EVAL,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // expr_addr=0
+            OP_PUSH,
+            expr.len() as u8,
+            0,
+            0,
+            0, // expr_len
+            OP_SYSCALL,
+            SYS_MATH_EVAL,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1622,9 +2008,18 @@ mod tests {
         let mut c = Capsule::default();
         c.ram[0..5].copy_from_slice(b"HELLO");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,       // addr=0
-            OP_PUSH, 5, 0, 0, 0,       // len=5
-            OP_SYSCALL, SYS_STR_LOWER,
+            OP_PUSH,
+            0,
+            0,
+            0,
+            0, // addr=0
+            OP_PUSH,
+            5,
+            0,
+            0,
+            0, // len=5
+            OP_SYSCALL,
+            SYS_STR_LOWER,
             OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
@@ -1640,12 +2035,11 @@ mod tests {
         c.ram[0..3].copy_from_slice(b"foo");
         c.ram[10..13].copy_from_slice(b"foo");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,       // addr1=0
-            OP_PUSH, 3, 0, 0, 0,       // len1=3
-            OP_PUSH, 10, 0, 0, 0,      // addr2=10
-            OP_PUSH, 3, 0, 0, 0,       // len2=3
-            OP_SYSCALL, SYS_STR_EQ,
-            OP_HALT,
+            OP_PUSH, 0, 0, 0, 0, // addr1=0
+            OP_PUSH, 3, 0, 0, 0, // len1=3
+            OP_PUSH, 10, 0, 0, 0, // addr2=10
+            OP_PUSH, 3, 0, 0, 0, // len2=3
+            OP_SYSCALL, SYS_STR_EQ, OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
         assert_eq!(st, RunStatus::Halted);
@@ -1659,12 +2053,8 @@ mod tests {
         c.ram[0..3].copy_from_slice(b"foo");
         c.ram[10..13].copy_from_slice(b"bar");
         c.code = vec![
-            OP_PUSH, 0, 0, 0, 0,
-            OP_PUSH, 3, 0, 0, 0,
-            OP_PUSH, 10, 0, 0, 0,
-            OP_PUSH, 3, 0, 0, 0,
-            OP_SYSCALL, SYS_STR_EQ,
-            OP_HALT,
+            OP_PUSH, 0, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_PUSH, 10, 0, 0, 0, OP_PUSH, 3, 0, 0, 0, OP_SYSCALL,
+            SYS_STR_EQ, OP_HALT,
         ];
         let st = run(&mut c, &mut h, Some(200)).unwrap();
         assert_eq!(st, RunStatus::Halted);

@@ -5,12 +5,51 @@ use std::collections::HashMap;
 /// ARIA role for a widget.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AriaRole {
-    Button, Link, Checkbox, Radio, Slider, Textbox, Combobox, Listbox,
-    Menu, MenuItem, MenuBar, Tab, TabPanel, TabList, Tree, TreeItem,
-    Dialog, AlertDialog, Alert, Status, Log, Timer, Progressbar,
-    Navigation, Main, Banner, Contentinfo, Complementary, Search, Form,
-    Table, Row, Cell, ColumnHeader, RowHeader, Grid, GridCell,
-    Region, Group, Separator, Img, Figure, Tooltip, Feed, Article,
+    Button,
+    Link,
+    Checkbox,
+    Radio,
+    Slider,
+    Textbox,
+    Combobox,
+    Listbox,
+    Menu,
+    MenuItem,
+    MenuBar,
+    Tab,
+    TabPanel,
+    TabList,
+    Tree,
+    TreeItem,
+    Dialog,
+    AlertDialog,
+    Alert,
+    Status,
+    Log,
+    Timer,
+    Progressbar,
+    Navigation,
+    Main,
+    Banner,
+    Contentinfo,
+    Complementary,
+    Search,
+    Form,
+    Table,
+    Row,
+    Cell,
+    ColumnHeader,
+    RowHeader,
+    Grid,
+    GridCell,
+    Region,
+    Group,
+    Separator,
+    Img,
+    Figure,
+    Tooltip,
+    Feed,
+    Article,
     None,
 }
 
@@ -37,18 +76,39 @@ pub struct AriaProps {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum AriaLive { Off, Polite, Assertive }
+pub enum AriaLive {
+    Off,
+    Polite,
+    Assertive,
+}
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum AriaChecked { False, True, Mixed }
+pub enum AriaChecked {
+    False,
+    True,
+    Mixed,
+}
 
 impl Default for AriaProps {
     fn default() -> Self {
         Self {
-            role: AriaRole::None, label: None, described_by: None, live: None,
-            expanded: None, selected: None, checked: None, disabled: false,
-            hidden: false, value_now: None, value_min: None, value_max: None,
-            value_text: None, level: None, controls: None, owns: None, tab_index: None,
+            role: AriaRole::None,
+            label: None,
+            described_by: None,
+            live: None,
+            expanded: None,
+            selected: None,
+            checked: None,
+            disabled: false,
+            hidden: false,
+            value_now: None,
+            value_min: None,
+            value_max: None,
+            value_text: None,
+            level: None,
+            controls: None,
+            owns: None,
+            tab_index: None,
         }
     }
 }
@@ -65,7 +125,13 @@ pub struct FocusManager {
 }
 
 impl FocusManager {
-    pub fn new() -> Self { Self { tab_order: Vec::new(), focused: None, trap_stack: Vec::new() } }
+    pub fn new() -> Self {
+        Self {
+            tab_order: Vec::new(),
+            focused: None,
+            trap_stack: Vec::new(),
+        }
+    }
 
     pub fn register(&mut self, widget_id: &str, tab_index: i32) {
         if tab_index >= 0 {
@@ -77,20 +143,34 @@ impl FocusManager {
         self.focused = Some(widget_id.to_string());
     }
 
-    pub fn blur(&mut self) { self.focused = None; }
+    pub fn blur(&mut self) {
+        self.focused = None;
+    }
 
     pub fn focus_next(&mut self) {
         let active = self.active_order();
-        if active.is_empty() { return; }
-        let idx = self.focused.as_ref().and_then(|f| active.iter().position(|w| w == f)).unwrap_or(active.len() - 1);
+        if active.is_empty() {
+            return;
+        }
+        let idx = self
+            .focused
+            .as_ref()
+            .and_then(|f| active.iter().position(|w| w == f))
+            .unwrap_or(active.len() - 1);
         let next = (idx + 1) % active.len();
         self.focused = Some(active[next].clone());
     }
 
     pub fn focus_prev(&mut self) {
         let active = self.active_order();
-        if active.is_empty() { return; }
-        let idx = self.focused.as_ref().and_then(|f| active.iter().position(|w| w == f)).unwrap_or(0);
+        if active.is_empty() {
+            return;
+        }
+        let idx = self
+            .focused
+            .as_ref()
+            .and_then(|f| active.iter().position(|w| w == f))
+            .unwrap_or(0);
         let prev = if idx == 0 { active.len() - 1 } else { idx - 1 };
         self.focused = Some(active[prev].clone());
     }
@@ -99,12 +179,16 @@ impl FocusManager {
     pub fn push_trap(&mut self, widget_ids: Vec<String>) {
         self.trap_stack.push(widget_ids);
         if let Some(trap) = self.trap_stack.last() {
-            if let Some(first) = trap.first() { self.focused = Some(first.clone()); }
+            if let Some(first) = trap.first() {
+                self.focused = Some(first.clone());
+            }
         }
     }
 
     /// Pop focus trap, restore previous focus scope.
-    pub fn pop_trap(&mut self) { self.trap_stack.pop(); }
+    pub fn pop_trap(&mut self) {
+        self.trap_stack.pop();
+    }
 
     fn active_order(&self) -> &Vec<String> {
         self.trap_stack.last().unwrap_or(&self.tab_order)
@@ -112,7 +196,9 @@ impl FocusManager {
 }
 
 impl Default for FocusManager {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Accessibility tree for screen reader output.
@@ -122,13 +208,17 @@ pub struct A11yTree {
 }
 
 impl A11yTree {
-    pub fn new() -> Self { Self { nodes: HashMap::new() } }
+    pub fn new() -> Self {
+        Self { nodes: HashMap::new() }
+    }
 
     pub fn set(&mut self, widget_id: &str, props: AriaProps) {
         self.nodes.insert(widget_id.to_string(), props);
     }
 
-    pub fn get(&self, widget_id: &str) -> Option<&AriaProps> { self.nodes.get(widget_id) }
+    pub fn get(&self, widget_id: &str) -> Option<&AriaProps> {
+        self.nodes.get(widget_id)
+    }
 
     /// Generate screen-reader-friendly text summary.
     pub fn announce(&self, widget_id: &str) -> String {
@@ -144,7 +234,8 @@ impl A11yTree {
 
     /// All live region announcements.
     pub fn live_announcements(&self) -> Vec<(String, String)> {
-        self.nodes.iter()
+        self.nodes
+            .iter()
             .filter(|(_, p)| matches!(p.live, Some(AriaLive::Polite) | Some(AriaLive::Assertive)))
             .filter_map(|(id, p)| p.label.as_ref().map(|l| (id.clone(), l.clone())))
             .collect()
@@ -152,7 +243,9 @@ impl A11yTree {
 }
 
 impl Default for A11yTree {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(test)]
@@ -192,7 +285,14 @@ mod tests {
     #[test]
     fn a11y_tree_announce() {
         let mut tree = A11yTree::new();
-        tree.set("btn1", AriaProps { role: AriaRole::Button, label: Some("Submit".into()), ..Default::default() });
+        tree.set(
+            "btn1",
+            AriaProps {
+                role: AriaRole::Button,
+                label: Some("Submit".into()),
+                ..Default::default()
+            },
+        );
         assert!(tree.announce("btn1").contains("button"));
         assert!(tree.announce("btn1").contains("Submit"));
     }

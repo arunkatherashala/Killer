@@ -23,10 +23,18 @@ pub enum SerValue {
 
 impl SerValue {
     pub fn as_str(&self) -> Option<&str> {
-        if let SerValue::Str(s) = self { Some(s) } else { None }
+        if let SerValue::Str(s) = self {
+            Some(s)
+        } else {
+            None
+        }
     }
     pub fn as_int(&self) -> Option<i64> {
-        if let SerValue::Int(n) = self { Some(*n) } else { None }
+        if let SerValue::Int(n) = self {
+            Some(*n)
+        } else {
+            None
+        }
     }
     pub fn as_float(&self) -> Option<f64> {
         match self {
@@ -36,12 +44,18 @@ impl SerValue {
         }
     }
     pub fn as_bool(&self) -> Option<bool> {
-        if let SerValue::Bool(b) = self { Some(*b) } else { None }
+        if let SerValue::Bool(b) = self {
+            Some(*b)
+        } else {
+            None
+        }
     }
     pub fn get(&self, key: &str) -> Option<&SerValue> {
         if let SerValue::Map(entries) = self {
             entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-        } else { None }
+        } else {
+            None
+        }
     }
 }
 
@@ -56,7 +70,9 @@ impl fmt::Display for SerValue {
             SerValue::Array(a) => {
                 write!(f, "[")?;
                 for (i, v) in a.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "{}", v)?;
                 }
                 write!(f, "]")
@@ -64,7 +80,9 @@ impl fmt::Display for SerValue {
             SerValue::Map(m) => {
                 write!(f, "{{")?;
                 for (i, (k, v)) in m.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "\"{}\": {}", k, v)?;
                 }
                 write!(f, "}}")
@@ -85,21 +103,24 @@ pub fn toml_parse(input: &str) -> Result<SerValue, String> {
 
     for (line_no, raw_line) in input.lines().enumerate() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() { continue; }
+        if line.is_empty() {
+            continue;
+        }
 
         // Section header: [section] or [section.subsection]
         if line.starts_with('[') && line.ends_with(']') {
-            let name = line[1..line.len()-1].trim().to_string();
+            let name = line[1..line.len() - 1].trim().to_string();
             current_section = Some(name);
             continue;
         }
 
         // Key = value
-        let eq_pos = line.find('=').ok_or_else(|| format!("line {}: expected key = value", line_no + 1))?;
+        let eq_pos = line
+            .find('=')
+            .ok_or_else(|| format!("line {}: expected key = value", line_no + 1))?;
         let key = line[..eq_pos].trim().to_string();
-        let val_str = line[eq_pos+1..].trim();
-        let value = toml_parse_value(val_str, 0)
-            .map_err(|e| format!("line {}: {}", line_no + 1, e))?;
+        let val_str = line[eq_pos + 1..].trim();
+        let value = toml_parse_value(val_str, 0).map_err(|e| format!("line {}: {}", line_no + 1, e))?;
 
         if let Some(ref section) = current_section {
             sections.entry(section.clone()).or_default().push((key, value));
@@ -127,23 +148,33 @@ pub fn toml_parse(input: &str) -> Result<SerValue, String> {
 const TOML_MAX_DEPTH: usize = 64;
 
 fn toml_parse_value(s: &str, depth: usize) -> Result<SerValue, String> {
-    if depth > TOML_MAX_DEPTH { return Err("array nesting too deep".into()); }
+    if depth > TOML_MAX_DEPTH {
+        return Err("array nesting too deep".into());
+    }
     let s = s.trim();
-    if s.is_empty() { return Err("empty value".into()); }
+    if s.is_empty() {
+        return Err("empty value".into());
+    }
 
     // Boolean
-    if s == "true" { return Ok(SerValue::Bool(true)); }
-    if s == "false" { return Ok(SerValue::Bool(false)); }
+    if s == "true" {
+        return Ok(SerValue::Bool(true));
+    }
+    if s == "false" {
+        return Ok(SerValue::Bool(false));
+    }
 
     // String (quoted)
     if s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))) {
-        return Ok(SerValue::Str(s[1..s.len()-1].to_string()));
+        return Ok(SerValue::Str(s[1..s.len() - 1].to_string()));
     }
 
     // Array: [a, b, c]
     if s.len() >= 2 && s.starts_with('[') && s.ends_with(']') {
-        let inner = s[1..s.len()-1].trim();
-        if inner.is_empty() { return Ok(SerValue::Array(Vec::new())); }
+        let inner = s[1..s.len() - 1].trim();
+        if inner.is_empty() {
+            return Ok(SerValue::Array(Vec::new()));
+        }
         let items: Result<Vec<SerValue>, String> = split_toml_array(inner)
             .iter()
             .map(|item| toml_parse_value(item.trim(), depth + 1))
@@ -152,10 +183,14 @@ fn toml_parse_value(s: &str, depth: usize) -> Result<SerValue, String> {
     }
 
     // Integer
-    if let Ok(n) = s.parse::<i64>() { return Ok(SerValue::Int(n)); }
+    if let Ok(n) = s.parse::<i64>() {
+        return Ok(SerValue::Int(n));
+    }
 
     // Float
-    if let Ok(n) = s.parse::<f64>() { return Ok(SerValue::Float(n)); }
+    if let Ok(n) = s.parse::<f64>() {
+        return Ok(SerValue::Float(n));
+    }
 
     // Unquoted string (TOML spec technically doesn't allow this, but we're lenient)
     Ok(SerValue::Str(s.to_string()))
@@ -168,10 +203,16 @@ fn split_toml_array(s: &str) -> Vec<String> {
     let mut in_string = false;
 
     for ch in s.chars() {
-        if ch == '"' { in_string = !in_string; }
+        if ch == '"' {
+            in_string = !in_string;
+        }
         if !in_string {
-            if ch == '[' { depth += 1; }
-            if ch == ']' { depth -= 1; }
+            if ch == '[' {
+                depth += 1;
+            }
+            if ch == ']' {
+                depth -= 1;
+            }
             if ch == ',' && depth == 0 {
                 result.push(std::mem::take(&mut current));
                 continue;
@@ -179,7 +220,9 @@ fn split_toml_array(s: &str) -> Vec<String> {
         }
         current.push(ch);
     }
-    if !current.trim().is_empty() { result.push(current); }
+    if !current.trim().is_empty() {
+        result.push(current);
+    }
     result
 }
 
@@ -289,7 +332,9 @@ fn msgpack_encode_value(value: &SerValue, buf: &mut Vec<u8>) {
                 buf.push(0xdd);
                 buf.extend_from_slice(&(len as u32).to_be_bytes());
             }
-            for item in arr { msgpack_encode_value(item, buf); }
+            for item in arr {
+                msgpack_encode_value(item, buf);
+            }
         }
         SerValue::Map(entries) => {
             let len = entries.len();
@@ -320,8 +365,12 @@ pub fn msgpack_decode(data: &[u8]) -> Result<SerValue, String> {
 const MSGPACK_MAX_DEPTH: usize = 128;
 
 fn msgpack_decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(SerValue, usize), String> {
-    if depth > MSGPACK_MAX_DEPTH { return Err("msgpack nesting too deep".into()); }
-    if pos >= data.len() { return Err("unexpected end of data".into()); }
+    if depth > MSGPACK_MAX_DEPTH {
+        return Err("msgpack nesting too deep".into());
+    }
+    if pos >= data.len() {
+        return Err("unexpected end of data".into());
+    }
     let byte = data[pos];
 
     // Positive fixint (0x00 - 0x7f)
@@ -338,8 +387,10 @@ fn msgpack_decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(SerVal
     if byte >= 0xa0 && byte <= 0xbf {
         let len = (byte & 0x1f) as usize;
         let end = pos + 1 + len;
-        if end > data.len() { return Err("string truncated".into()); }
-        let s = String::from_utf8_lossy(&data[pos+1..end]).to_string();
+        if end > data.len() {
+            return Err("string truncated".into());
+        }
+        let s = String::from_utf8_lossy(&data[pos + 1..end]).to_string();
         return Ok((SerValue::Str(s), end));
     }
 
@@ -378,49 +429,77 @@ fn msgpack_decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(SerVal
         0xc0 => Ok((SerValue::Null, pos + 1)),
         0xc2 => Ok((SerValue::Bool(false), pos + 1)),
         0xc3 => Ok((SerValue::Bool(true), pos + 1)),
-        0xd0 => { // int8
-            if pos + 2 > data.len() { return Err("truncated".into()); }
-            Ok((SerValue::Int(data[pos+1] as i8 as i64), pos + 2))
+        0xd0 => {
+            // int8
+            if pos + 2 > data.len() {
+                return Err("truncated".into());
+            }
+            Ok((SerValue::Int(data[pos + 1] as i8 as i64), pos + 2))
         }
-        0xd1 => { // int16
-            if pos + 3 > data.len() { return Err("truncated".into()); }
-            let n = i16::from_be_bytes([data[pos+1], data[pos+2]]);
+        0xd1 => {
+            // int16
+            if pos + 3 > data.len() {
+                return Err("truncated".into());
+            }
+            let n = i16::from_be_bytes([data[pos + 1], data[pos + 2]]);
             Ok((SerValue::Int(n as i64), pos + 3))
         }
-        0xd2 => { // int32
-            if pos + 5 > data.len() { return Err("truncated".into()); }
-            let n = i32::from_be_bytes([data[pos+1], data[pos+2], data[pos+3], data[pos+4]]);
+        0xd2 => {
+            // int32
+            if pos + 5 > data.len() {
+                return Err("truncated".into());
+            }
+            let n = i32::from_be_bytes([data[pos + 1], data[pos + 2], data[pos + 3], data[pos + 4]]);
             Ok((SerValue::Int(n as i64), pos + 5))
         }
-        0xd3 => { // int64
-            if pos + 9 > data.len() { return Err("truncated".into()); }
-            let n = i64::from_be_bytes(data[pos+1..pos+9].try_into().unwrap());
+        0xd3 => {
+            // int64
+            if pos + 9 > data.len() {
+                return Err("truncated".into());
+            }
+            let n = i64::from_be_bytes(data[pos + 1..pos + 9].try_into().unwrap());
             Ok((SerValue::Int(n), pos + 9))
         }
-        0xcb => { // float64
-            if pos + 9 > data.len() { return Err("truncated".into()); }
-            let n = f64::from_be_bytes(data[pos+1..pos+9].try_into().unwrap());
+        0xcb => {
+            // float64
+            if pos + 9 > data.len() {
+                return Err("truncated".into());
+            }
+            let n = f64::from_be_bytes(data[pos + 1..pos + 9].try_into().unwrap());
             Ok((SerValue::Float(n), pos + 9))
         }
-        0xd9 => { // str8
-            if pos + 2 > data.len() { return Err("truncated".into()); }
-            let len = data[pos+1] as usize;
+        0xd9 => {
+            // str8
+            if pos + 2 > data.len() {
+                return Err("truncated".into());
+            }
+            let len = data[pos + 1] as usize;
             let end = pos + 2 + len;
-            if end > data.len() { return Err("string truncated".into()); }
-            let s = String::from_utf8_lossy(&data[pos+2..end]).to_string();
+            if end > data.len() {
+                return Err("string truncated".into());
+            }
+            let s = String::from_utf8_lossy(&data[pos + 2..end]).to_string();
             Ok((SerValue::Str(s), end))
         }
-        0xda => { // str16
-            if pos + 3 > data.len() { return Err("truncated".into()); }
-            let len = u16::from_be_bytes([data[pos+1], data[pos+2]]) as usize;
+        0xda => {
+            // str16
+            if pos + 3 > data.len() {
+                return Err("truncated".into());
+            }
+            let len = u16::from_be_bytes([data[pos + 1], data[pos + 2]]) as usize;
             let end = pos + 3 + len;
-            if end > data.len() { return Err("string truncated".into()); }
-            let s = String::from_utf8_lossy(&data[pos+3..end]).to_string();
+            if end > data.len() {
+                return Err("string truncated".into());
+            }
+            let s = String::from_utf8_lossy(&data[pos + 3..end]).to_string();
             Ok((SerValue::Str(s), end))
         }
-        0xdc => { // array16
-            if pos + 3 > data.len() { return Err("truncated".into()); }
-            let len = u16::from_be_bytes([data[pos+1], data[pos+2]]) as usize;
+        0xdc => {
+            // array16
+            if pos + 3 > data.len() {
+                return Err("truncated".into());
+            }
+            let len = u16::from_be_bytes([data[pos + 1], data[pos + 2]]) as usize;
             let mut arr = Vec::with_capacity(len.min(data.len() - pos));
             let mut p = pos + 3;
             for _ in 0..len {
@@ -430,9 +509,12 @@ fn msgpack_decode_value(data: &[u8], pos: usize, depth: usize) -> Result<(SerVal
             }
             Ok((SerValue::Array(arr), p))
         }
-        0xde => { // map16
-            if pos + 3 > data.len() { return Err("truncated".into()); }
-            let len = u16::from_be_bytes([data[pos+1], data[pos+2]]) as usize;
+        0xde => {
+            // map16
+            if pos + 3 > data.len() {
+                return Err("truncated".into());
+            }
+            let len = u16::from_be_bytes([data[pos + 1], data[pos + 2]]) as usize;
             let mut entries = Vec::with_capacity(len.min(data.len() - pos));
             let mut p = pos + 3;
             for _ in 0..len {
@@ -504,10 +586,13 @@ numbers = [1, 2, 3]
         let val = SerValue::Map(vec![
             ("name".into(), SerValue::Str("Killer".into())),
             ("version".into(), SerValue::Int(2)),
-            ("server".into(), SerValue::Map(vec![
-                ("host".into(), SerValue::Str("0.0.0.0".into())),
-                ("port".into(), SerValue::Int(3000)),
-            ])),
+            (
+                "server".into(),
+                SerValue::Map(vec![
+                    ("host".into(), SerValue::Str("0.0.0.0".into())),
+                    ("port".into(), SerValue::Int(3000)),
+                ]),
+            ),
         ]);
         let encoded = toml_encode(&val);
         assert!(encoded.contains("name = \"Killer\""));
@@ -546,7 +631,9 @@ numbers = [1, 2, 3]
         let decoded = msgpack_decode(&bytes).unwrap();
         if let SerValue::Float(f) = decoded {
             assert!((f - 3.14159).abs() < 1e-10);
-        } else { panic!("expected float"); }
+        } else {
+            panic!("expected float");
+        }
     }
 
     #[test]
@@ -579,7 +666,9 @@ numbers = [1, 2, 3]
             assert_eq!(arr[1].as_str(), Some("two"));
             assert_eq!(arr[2].as_bool(), Some(false));
             assert_eq!(arr[3], SerValue::Null);
-        } else { panic!("expected array"); }
+        } else {
+            panic!("expected array");
+        }
     }
 
     #[test]
@@ -587,18 +676,24 @@ numbers = [1, 2, 3]
         let val = SerValue::Map(vec![
             ("name".into(), SerValue::Str("Killer Language".into())),
             ("version".into(), SerValue::Int(2)),
-            ("features".into(), SerValue::Array(vec![
-                SerValue::Str("JIT".into()),
-                SerValue::Str("async".into()),
-                SerValue::Str("UI".into()),
-            ])),
+            (
+                "features".into(),
+                SerValue::Array(vec![
+                    SerValue::Str("JIT".into()),
+                    SerValue::Str("async".into()),
+                    SerValue::Str("UI".into()),
+                ]),
+            ),
         ]);
         let msgpack_bytes = msgpack_encode(&val);
         let json_str = format!("{}", val);
         // MessagePack should be more compact than JSON
-        assert!(msgpack_bytes.len() < json_str.len(),
+        assert!(
+            msgpack_bytes.len() < json_str.len(),
             "msgpack ({} bytes) should be smaller than JSON ({} bytes)",
-            msgpack_bytes.len(), json_str.len());
+            msgpack_bytes.len(),
+            json_str.len()
+        );
     }
 
     #[test]

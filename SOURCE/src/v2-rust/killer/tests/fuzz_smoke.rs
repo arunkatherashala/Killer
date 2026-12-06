@@ -35,13 +35,95 @@ impl Rng {
 
 /// Tokens worth splicing in: structure characters of every format the targets decode.
 const DICT: &[&[u8]] = &[
-    b"{", b"}", b"[", b"]", b"(", b")", b"\"", b"'", b"'''", b"\"\"\"", b"\\", b"\\u", b"\\ud800", b",", b";", b":", b".",
-    b"\n", b"\r\n", b"\r\n\r\n", b"\t", b" ", b"\0", b"\xff", b"\xc3", b"\xe2\x82", b"-", b"+", b"e", b"1e999", b"0x", b"9999999999999999999999",
-    b"-0", b"NaN", b"null", b"true", b"fn ", b"if ", b"else", b"while ", b"for ", b" in ", b"return", b"class ", b"=>", b"|", b"&&", b"**",
-    b"f\"", b"{x}", b"@python {", b"@js(a) {", b"#", b"//", b"/*", b"*/", b"%", b"%zz", b"%4", b"?", b"&", b"=", b"HTTP/1.1", b"GET / ",
-    b"Content-Length: ", b"SELECT ", b"FROM ", b"WHERE ", b"JOIN ", b"GROUP BY ", b"ORDER BY ", b"LIMIT ", b"(SELECT ", b"?",
-    b"\x7f", b"\x7e", b"\x88", b"\x89", b"\x81\xfe", b"\x81\xff\xff\xff\xff\xff\xff\xff\xff", b"GGUF", b"\x09\x00\x00\x00",
-    b"\xff\xff\xff\xff\xff\xff\xff\xff", b"__kpoly_hex__", b"eyJ", b".", b"KILLERSQL 1\n", b"R\t", b"T\t",
+    b"{",
+    b"}",
+    b"[",
+    b"]",
+    b"(",
+    b")",
+    b"\"",
+    b"'",
+    b"'''",
+    b"\"\"\"",
+    b"\\",
+    b"\\u",
+    b"\\ud800",
+    b",",
+    b";",
+    b":",
+    b".",
+    b"\n",
+    b"\r\n",
+    b"\r\n\r\n",
+    b"\t",
+    b" ",
+    b"\0",
+    b"\xff",
+    b"\xc3",
+    b"\xe2\x82",
+    b"-",
+    b"+",
+    b"e",
+    b"1e999",
+    b"0x",
+    b"9999999999999999999999",
+    b"-0",
+    b"NaN",
+    b"null",
+    b"true",
+    b"fn ",
+    b"if ",
+    b"else",
+    b"while ",
+    b"for ",
+    b" in ",
+    b"return",
+    b"class ",
+    b"=>",
+    b"|",
+    b"&&",
+    b"**",
+    b"f\"",
+    b"{x}",
+    b"@python {",
+    b"@js(a) {",
+    b"#",
+    b"//",
+    b"/*",
+    b"*/",
+    b"%",
+    b"%zz",
+    b"%4",
+    b"?",
+    b"&",
+    b"=",
+    b"HTTP/1.1",
+    b"GET / ",
+    b"Content-Length: ",
+    b"SELECT ",
+    b"FROM ",
+    b"WHERE ",
+    b"JOIN ",
+    b"GROUP BY ",
+    b"ORDER BY ",
+    b"LIMIT ",
+    b"(SELECT ",
+    b"?",
+    b"\x7f",
+    b"\x7e",
+    b"\x88",
+    b"\x89",
+    b"\x81\xfe",
+    b"\x81\xff\xff\xff\xff\xff\xff\xff\xff",
+    b"GGUF",
+    b"\x09\x00\x00\x00",
+    b"\xff\xff\xff\xff\xff\xff\xff\xff",
+    b"__kpoly_hex__",
+    b"eyJ",
+    b".",
+    b"KILLERSQL 1\n",
+    b"R\t",
+    b"T\t",
 ];
 
 fn mutate(rng: &mut Rng, seeds: &[Vec<u8>], base: &[u8]) -> Vec<u8> {
@@ -109,22 +191,73 @@ fn mutate(rng: &mut Rng, seeds: &[Vec<u8>], base: &[u8]) -> Vec<u8> {
 /// Inputs that historically break recursive-descent parsers and quadratic loops.
 fn pathological(rng: &mut Rng) -> Vec<Vec<u8>> {
     let mut v = Vec::new();
-    for open in [&b"["[..], b"{", b"(", b"{\"a\":", b"[1,", b"@python {\n", b"if x {\n", b"f(", b"-", b"!", b"\"", b"'''", b"(SELECT "] {
+    for open in [
+        &b"["[..],
+        b"{",
+        b"(",
+        b"{\"a\":",
+        b"[1,",
+        b"@python {\n",
+        b"if x {\n",
+        b"f(",
+        b"-",
+        b"!",
+        b"\"",
+        b"'''",
+        b"(SELECT ",
+    ] {
         v.push(open.repeat(20_000));
     }
-    v.push(b"((((((((((".repeat(5_000).into_iter().chain(b"1".iter().copied()).chain(b"))))))))))".repeat(5_000)).collect());
+    v.push(
+        b"(((((((((("
+            .repeat(5_000)
+            .into_iter()
+            .chain(b"1".iter().copied())
+            .chain(b"))))))))))".repeat(5_000))
+            .collect(),
+    );
     v.push(b"a,".repeat(30_000));
     v.push(b"\"".repeat(30_000));
     v.push(b"\n".repeat(50_000));
     v.push(b"x = 1\n".repeat(5_000));
-    v.push(b"GET /?".iter().copied().chain(b"a=%41&".repeat(10_000)).chain(b" HTTP/1.1\r\n\r\n".iter().copied()).collect());
+    v.push(
+        b"GET /?"
+            .iter()
+            .copied()
+            .chain(b"a=%41&".repeat(10_000))
+            .chain(b" HTTP/1.1\r\n\r\n".iter().copied())
+            .collect(),
+    );
     v.push(b"\x01\x7e\xff\xff".repeat(1000));
     // many distinct names: header / key / column checks must not be quadratic
     let names: Vec<String> = (0..20_000).map(|i| format!("c{i}")).collect();
     v.push(format!("{}\n{}\n", names.join(","), "1,".repeat(20_000)).into_bytes());
-    v.push(format!("{{{}}}", names.iter().map(|n| format!("\"{n}\": 1")).collect::<Vec<_>>().join(", ")).into_bytes());
-    v.push(format!("GET / HTTP/1.1\r\n{}\r\n", names.iter().map(|n| format!("{n}: v\r\n")).collect::<String>()).into_bytes());
-    v.push(format!("CREATE TABLE t ({})\nSELECT {} FROM t\n", names[..2000].join(", "), names[..2000].join(", ")).into_bytes());
+    v.push(
+        format!(
+            "{{{}}}",
+            names
+                .iter()
+                .map(|n| format!("\"{n}\": 1"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .into_bytes(),
+    );
+    v.push(
+        format!(
+            "GET / HTTP/1.1\r\n{}\r\n",
+            names.iter().map(|n| format!("{n}: v\r\n")).collect::<String>()
+        )
+        .into_bytes(),
+    );
+    v.push(
+        format!(
+            "CREATE TABLE t ({})\nSELECT {} FROM t\n",
+            names[..2000].join(", "),
+            names[..2000].join(", ")
+        )
+        .into_bytes(),
+    );
     v.push(format!("SELECT * FROM t WHERE name LIKE '{}'\n", "%a".repeat(5000)).into_bytes());
     v.push((0..50_000).map(|_| rng.next() as u8).collect());
     v.push(Vec::new());
@@ -147,7 +280,10 @@ impl Worker {
             .spawn(move || {
                 while let Ok(data) = job_rx.recv() {
                     let r = catch_unwind(AssertUnwindSafe(|| (t.run)(&data))).map_err(|p| {
-                        p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
+                        p.downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_default()
                     });
                     if out_tx.send(r).is_err() {
                         break;
@@ -164,7 +300,12 @@ fn env_num(k: &str, d: u64) -> u64 {
 }
 
 fn save_repro(name: &str, case: u64, data: &[u8]) -> std::path::PathBuf {
-    let p = std::env::temp_dir().join(format!("killer_fuzz_smoke_{}_{}_{}.bin", name, case, std::process::id()));
+    let p = std::env::temp_dir().join(format!(
+        "killer_fuzz_smoke_{}_{}_{}.bin",
+        name,
+        case,
+        std::process::id()
+    ));
     let _ = std::fs::write(&p, data);
     p
 }
@@ -172,7 +313,11 @@ fn save_repro(name: &str, case: u64, data: &[u8]) -> std::path::PathBuf {
 /// Run `t` over its seeds, the pathological inputs and `iters` mutations. Returns failures.
 fn run_target(t: &'static Target, iters: u64, seed: u64) -> Vec<String> {
     let seeds = (t.seeds)();
-    let mut rng = Rng(seed ^ (t.name.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.name.bytes().fold(0u64, |h, c| h.wrapping_mul(31).wrapping_add(c as u64)));
+    let mut rng = Rng(seed
+        ^ (t.name.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ t.name
+            .bytes()
+            .fold(0u64, |h, c| h.wrapping_mul(31).wrapping_add(c as u64)));
     let mut inputs: Vec<Vec<u8>> = seeds.clone();
     inputs.extend(pathological(&mut rng));
     let mut w = Worker::new(t);
@@ -198,14 +343,31 @@ fn run_target(t: &'static Target, iters: u64, seed: u64) -> Vec<String> {
         match w.rx.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(())) => {
                 if t0.elapsed() > Duration::from_secs(3) {
-                    eprintln!("fuzz_smoke {} case {}: slow ({:.1?}, {} bytes)", t.name, i, t0.elapsed(), data.len());
+                    eprintln!(
+                        "fuzz_smoke {} case {}: slow ({:.1?}, {} bytes)",
+                        t.name,
+                        i,
+                        t0.elapsed(),
+                        data.len()
+                    );
                 }
             }
             Ok(Err(msg)) => {
-                failures.push(format!("{} case {}: panic: {} (input saved to {})", t.name, i, msg, save_repro(t.name, i, &data).display()));
+                failures.push(format!(
+                    "{} case {}: panic: {} (input saved to {})",
+                    t.name,
+                    i,
+                    msg,
+                    save_repro(t.name, i, &data).display()
+                ));
             }
             Err(_) => {
-                failures.push(format!("{} case {}: hang over 30 s (input saved to {})", t.name, i, save_repro(t.name, i, &data).display()));
+                failures.push(format!(
+                    "{} case {}: hang over 30 s (input saved to {})",
+                    t.name,
+                    i,
+                    save_repro(t.name, i, &data).display()
+                ));
                 w = Worker::new(t); // the old thread is stuck; abandon it
             }
         }
@@ -222,7 +384,13 @@ fn selected() -> Vec<&'static Target> {
     TARGETS
         .iter()
         // `.kore` mutation is covered by tests/no_panics_decoders.rs through the same entry point
-        .filter(|t| if only.is_empty() { t.name != "kore" } else { only.split(',').any(|o| o.trim() == t.name) })
+        .filter(|t| {
+            if only.is_empty() {
+                t.name != "kore"
+            } else {
+                only.split(',').any(|o| o.trim() == t.name)
+            }
+        })
         .collect()
 }
 
@@ -230,9 +398,16 @@ fn selected() -> Vec<&'static Target> {
 fn fuzz_smoke_all_targets() {
     let iters = env_num("KILLER_FUZZ_ITERS", 300);
     let seed = env_num("KILLER_FUZZ_SEED", 0x5EED_F00D);
-    let handles: Vec<_> = selected().into_iter().map(|t| std::thread::spawn(move || run_target(t, iters, seed))).collect();
+    let handles: Vec<_> = selected()
+        .into_iter()
+        .map(|t| std::thread::spawn(move || run_target(t, iters, seed)))
+        .collect();
     let failures: Vec<String> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
-    assert!(failures.is_empty(), "fuzzing found problems (seed {seed:#x}):\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "fuzzing found problems (seed {seed:#x}):\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -248,7 +423,9 @@ fn every_target_has_seeds_that_run_clean() {
 
 #[test]
 fn write_seed_corpus_when_asked() {
-    let Ok(dir) = std::env::var("KILLER_FUZZ_WRITE_CORPUS") else { return };
+    let Ok(dir) = std::env::var("KILLER_FUZZ_WRITE_CORPUS") else {
+        return;
+    };
     for t in TARGETS {
         let d = std::path::Path::new(&dir).join(t.name);
         std::fs::create_dir_all(&d).unwrap();
@@ -304,23 +481,42 @@ fn compiler_bounds_recursion_without_brackets() {
     for src in &cases {
         let t = std::time::Instant::now();
         run_on("compiler", src.as_bytes());
-        assert!(t.elapsed() < Duration::from_secs(20), "{:?} took {:?}", &src[..40], t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "{:?} took {:?}",
+            &src[..40],
+            t.elapsed()
+        );
     }
     // a lambda nested 600 deep: refused with a clear error instead of a crash
     let src = format!("x = {}1\n", "|a| x = ".repeat(600));
     let e = std::thread::Builder::new()
         .stack_size(killer_native::fuzz_targets::SCRIPT_STACK)
-        .spawn(move || killer_native::compiler::compile_killer_subset(&src).err().map(|e| e.to_string()))
+        .spawn(move || {
+            killer_native::compiler::compile_killer_subset(&src)
+                .err()
+                .map(|e| e.to_string())
+        })
         .unwrap()
         .join()
         .unwrap()
         .unwrap_or_default();
-    assert!(e.contains("nested too deeply") || e.contains("too long") || e.contains("unsupported"), "{e}");
+    assert!(
+        e.contains("nested too deeply") || e.contains("too long") || e.contains("unsupported"),
+        "{e}"
+    );
     // what real code does still compiles: 199 brackets inside an operator, 150 `not`s
-    for src in [format!("x = {}1{}\n", "1 + (".repeat(199), ")".repeat(199)), format!("x = {}true\n", "not ".repeat(150))] {
+    for src in [
+        format!("x = {}1{}\n", "1 + (".repeat(199), ")".repeat(199)),
+        format!("x = {}true\n", "not ".repeat(150)),
+    ] {
         let ok = std::thread::Builder::new()
             .stack_size(killer_native::fuzz_targets::SCRIPT_STACK)
-            .spawn(move || killer_native::compiler::compile_killer_subset(&src).map(|_| ()).map_err(|e| e.to_string()))
+            .spawn(move || {
+                killer_native::compiler::compile_killer_subset(&src)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
             .unwrap()
             .join()
             .unwrap();
@@ -342,7 +538,11 @@ fn compiler_second_multiline_literal_on_a_joined_line_terminates() {
     let ok = ok.to_string();
     let r = std::thread::Builder::new()
         .stack_size(killer_native::fuzz_targets::SCRIPT_STACK)
-        .spawn(move || killer_native::compiler::compile_killer_subset(&ok).map(|_| ()).map_err(|e| e.to_string()))
+        .spawn(move || {
+            killer_native::compiler::compile_killer_subset(&ok)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
         .unwrap()
         .join()
         .unwrap();

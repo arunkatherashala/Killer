@@ -14,7 +14,11 @@ pub struct Outcome {
 /// Run `killer <args..>` in `cwd`, kill it after `limit`.
 pub fn run_killer(args: &[&std::ffi::OsStr], cwd: &std::path::Path, limit: Duration) -> Outcome {
     let mut child = proc::Proc::spawn(
-        Command::new(env!("CARGO_BIN_EXE_killer")).args(args).current_dir(cwd).stdout(Stdio::piped()).stderr(Stdio::piped()),
+        Command::new(env!("CARGO_BIN_EXE_killer"))
+            .args(args)
+            .current_dir(cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
         "killer",
     );
     let start = Instant::now();
@@ -30,7 +34,11 @@ pub fn run_killer(args: &[&std::ffi::OsStr], cwd: &std::path::Path, limit: Durat
     };
     // bounded even when a process the script started still holds the pipes
     let (_, out, err) = child.finish(Duration::from_secs(5));
-    Outcome { timed_out, code, text: format!("{out}{err}") }
+    Outcome {
+        timed_out,
+        code,
+        text: format!("{out}{err}"),
+    }
 }
 
 /// Why this outcome counts as a crash, if it does.
@@ -38,7 +46,12 @@ pub fn crash_reason(o: &Outcome) -> Option<String> {
     if o.timed_out {
         return Some("hung (watchdog timeout)".to_string());
     }
-    for marker in ["panicked at", "has overflowed its stack", "memory allocation of", "RUST_BACKTRACE"] {
+    for marker in [
+        "panicked at",
+        "has overflowed its stack",
+        "memory allocation of",
+        "RUST_BACKTRACE",
+    ] {
         if o.text.contains(marker) {
             let line = o.text.lines().find(|l| l.contains(marker)).unwrap_or(marker);
             return Some(line.chars().take(200).collect());

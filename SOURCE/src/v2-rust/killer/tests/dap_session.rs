@@ -17,13 +17,26 @@ struct Dap {
 
 impl Dap {
     fn start() -> Dap {
-        let child = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer_dap")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()), "killer_dap");
-        Dap { child, seq: 0, log: Vec::new() }
+        let child = Proc::spawn(
+            Command::new(env!("CARGO_BIN_EXE_killer_dap"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            "killer_dap",
+        );
+        Dap {
+            child,
+            seq: 0,
+            log: Vec::new(),
+        }
     }
 
     fn send(&mut self, command: &str, args: &str) -> i64 {
         self.seq += 1;
-        let body = format!(r#"{{"seq":{},"type":"request","command":"{}","arguments":{}}}"#, self.seq, command, args);
+        let body = format!(
+            r#"{{"seq":{},"type":"request","command":"{}","arguments":{}}}"#,
+            self.seq, command, args
+        );
         let stdin = self.child.stdin();
         write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
         stdin.flush().unwrap();
@@ -36,7 +49,9 @@ impl Dap {
             let line = match self.child.try_line(LIMIT) {
                 Ok(Some(l)) => l,
                 Ok(None) => self.child.fail(&format!("adapter closed; log: {:#?}", self.log)),
-                Err(why) => self.child.fail(&format!("{why} waiting for a message; log: {:#?}", self.log)),
+                Err(why) => self
+                    .child
+                    .fail(&format!("{why} waiting for a message; log: {:#?}", self.log)),
             };
             let t = line.trim();
             if t.is_empty() {
@@ -74,15 +89,24 @@ fn breakpoint_step_variables_continue() {
     let dir = std::env::temp_dir().join(format!("killer_dap_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let prog = dir.join("prog.killer");
-    std::fs::write(&prog, "x = 1\nfn f(a) {\n  b = a + 1\n  return b\n}\ny = f(x)\nprint(\"finished\")\n").unwrap();
+    std::fs::write(
+        &prog,
+        "x = 1\nfn f(a) {\n  b = a + 1\n  return b\n}\ny = f(x)\nprint(\"finished\")\n",
+    )
+    .unwrap();
     let path = prog.display().to_string().replace('\\', "/");
 
     let mut d = Dap::start();
     let r = d.request("initialize", r#"{"adapterID":"killer"}"#);
     assert!(r.contains("supportsConfigurationDoneRequest"), "{r}");
     d.until(&["\"event\":\"initialized\""]);
-    assert!(d.request("launch", &format!(r#"{{"program":"{path}"}}"#)).contains("\"success\":true"));
-    let r = d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}}]}}"#));
+    assert!(d
+        .request("launch", &format!(r#"{{"program":"{path}"}}"#))
+        .contains("\"success\":true"));
+    let r = d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}}]}}"#),
+    );
     assert!(r.contains("\"verified\":true") && r.contains("\"line\":3"), "{r}");
     d.request("configurationDone", "{}");
 
@@ -90,11 +114,17 @@ fn breakpoint_step_variables_continue() {
     assert!(stopped.contains("\"reason\":\"breakpoint\""), "{stopped}");
 
     let st = d.request("stackTrace", r#"{"threadId":1}"#);
-    assert!(st.contains("\"line\":3") && st.contains("\"name\":\"f\"") && st.contains("prog.killer"), "{st}");
+    assert!(
+        st.contains("\"line\":3") && st.contains("\"name\":\"f\"") && st.contains("prog.killer"),
+        "{st}"
+    );
     let sc = d.request("scopes", r#"{"frameId":1}"#);
     assert!(sc.contains("Locals") && sc.contains("Globals"), "{sc}");
     let locals = d.request("variables", r#"{"variablesReference":1}"#);
-    assert!(locals.contains("\"name\":\"a\"") && locals.contains("\"value\":\"1\""), "{locals}");
+    assert!(
+        locals.contains("\"name\":\"a\"") && locals.contains("\"value\":\"1\""),
+        "{locals}"
+    );
     let globals = d.request("variables", r#"{"variablesReference":2}"#);
     assert!(globals.contains("\"name\":\"x\""), "{globals}");
 
@@ -105,7 +135,10 @@ fn breakpoint_step_variables_continue() {
     let st = d.request("stackTrace", r#"{"threadId":1}"#);
     assert!(st.contains("\"line\":4"), "{st}");
     let locals = d.request("variables", r#"{"variablesReference":1}"#);
-    assert!(locals.contains("\"name\":\"b\"") && locals.contains("\"value\":\"2\""), "{locals}");
+    assert!(
+        locals.contains("\"name\":\"b\"") && locals.contains("\"value\":\"2\""),
+        "{locals}"
+    );
 
     d.request("continue", r#"{"threadId":1}"#);
     let out = d.until(&["\"event\":\"output\"", "finished"]);
@@ -126,7 +159,10 @@ fn stop_on_entry_and_step_over_a_call() {
     let mut d = Dap::start();
     d.request("initialize", "{}");
     d.request("launch", &format!(r#"{{"program":"{path}","stopOnEntry":true}}"#));
-    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#));
+    d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#),
+    );
     d.request("configurationDone", "{}");
     d.until(&["\"reason\":\"entry\""]);
     assert!(d.request("stackTrace", "{}").contains("\"line\":4"));
@@ -153,18 +189,27 @@ fn captured_variables_and_lambda_parameters_are_shown_by_name() {
     let mut d = Dap::start();
     d.request("initialize", "{}");
     d.request("launch", &format!(r#"{{"program":"{path}"}}"#));
-    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}},{{"line":10}}]}}"#));
+    d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}},{{"line":10}}]}}"#),
+    );
     d.request("configurationDone", "{}");
 
     d.until(&["\"event\":\"stopped\""]);
     assert!(d.request("stackTrace", "{}").contains("\"line\":3"));
     let locals = d.request("variables", r#"{"variablesReference":1}"#);
     for (name, value) in [("x", "5"), ("base", "10"), ("step", "2")] {
-        assert!(locals.contains(&format!(r#""name":"{name}","value":"{value}""#)), "{name} = {value} in {locals}");
+        assert!(
+            locals.contains(&format!(r#""name":"{name}","value":"{value}""#)),
+            "{name} = {value} in {locals}"
+        );
     }
     assert!(!locals.contains("slot"), "{locals}");
     let globals = d.request("variables", r#"{"variablesReference":2}"#);
-    assert!(!globals.contains(r#""name":"x""#) && !globals.contains(r#""name":"base""#), "{globals}");
+    assert!(
+        !globals.contains(r#""name":"x""#) && !globals.contains(r#""name":"base""#),
+        "{globals}"
+    );
 
     d.request("continue", "{}");
     d.until(&["\"event\":\"stopped\""]);
@@ -211,7 +256,11 @@ fn a_debuggee_that_dies_before_connecting_still_ends_the_session() {
     assert!(exited.contains("\"exitCode\":1"), "{exited}");
     d.until(&["\"event\":\"terminated\""]);
     // its error output is delivered before the exit
-    let before_exit = d.log.iter().position(|m| m.contains("\"event\":\"output\"")).expect("an output event");
+    let before_exit = d
+        .log
+        .iter()
+        .position(|m| m.contains("\"event\":\"output\""))
+        .expect("an output event");
     let exit_pos = d.log.iter().position(|m| m.contains("\"event\":\"exited\"")).unwrap();
     assert!(before_exit < exit_pos, "{:#?}", d.log);
 }
@@ -219,15 +268,28 @@ fn a_debuggee_that_dies_before_connecting_still_ends_the_session() {
 #[test]
 fn set_breakpoints_for_another_file_does_not_replace_the_programs_breakpoints() {
     watchdog(120);
-    let (_p, path) = temp_prog("bps", "x = 1\nfn f(a) {\n  b = a + 1\n  return b\n}\ny = f(x)\nprint(\"finished\")\n");
+    let (_p, path) = temp_prog(
+        "bps",
+        "x = 1\nfn f(a) {\n  b = a + 1\n  return b\n}\ny = f(x)\nprint(\"finished\")\n",
+    );
     let mut d = Dap::start();
     d.request("initialize", "{}");
     d.request("launch", &format!(r#"{{"program":"{path}"}}"#));
-    let r = d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}}]}}"#));
+    let r = d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}}]}}"#),
+    );
     assert!(r.contains("\"verified\":true"), "{r}");
     // another file's breakpoints: reported unverified, and the program's own are kept
-    let other = if cfg!(windows) { "C:/nowhere/other.killer" } else { "/nowhere/other.killer" };
-    let r = d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{other}"}},"breakpoints":[{{"line":7}}]}}"#));
+    let other = if cfg!(windows) {
+        "C:/nowhere/other.killer"
+    } else {
+        "/nowhere/other.killer"
+    };
+    let r = d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{other}"}},"breakpoints":[{{"line":7}}]}}"#),
+    );
     assert!(r.contains("\"verified\":false"), "{r}");
     d.request("configurationDone", "{}");
     let stopped = d.until(&["\"event\":\"stopped\""]);
@@ -269,7 +331,12 @@ fn oversized_and_non_utf8_frames_do_not_close_the_adapter() {
 fn top_line(d: &mut Dap) -> i64 {
     let st = d.request("stackTrace", "{}");
     let at = st.find("\"line\":").expect("a frame line") + 7;
-    st[at..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap()
+    st[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .unwrap()
 }
 
 fn stop_and_line(d: &mut Dap) -> (String, i64) {
@@ -287,13 +354,19 @@ fn callbacks_breakpoints_next_and_step_out() {
     let mut d = Dap::start();
     d.request("initialize", "{}");
     d.request("launch", &format!(r#"{{"program":"{path}"}}"#));
-    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}}]}}"#));
+    d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":3}}]}}"#),
+    );
     d.request("configurationDone", "{}");
 
     // the `return w` line, once per element
     for v in ["3", "4"] {
         let (stopped, line) = stop_and_line(&mut d);
-        assert!(stopped.contains("\"reason\":\"breakpoint\"") && line == 3, "{stopped} at {line}");
+        assert!(
+            stopped.contains("\"reason\":\"breakpoint\"") && line == 3,
+            "{stopped} at {line}"
+        );
         let st = d.request("stackTrace", "{}");
         assert!(st.contains("\"name\":\"<lambda>\""), "{st}");
         let locals = d.request("variables", r#"{"variablesReference":1}"#);
@@ -303,7 +376,10 @@ fn callbacks_breakpoints_next_and_step_out() {
         }
     }
     // stepOut from the callback: the statement after the `map` call, not the filter callback
-    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#));
+    d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#),
+    );
     d.request("stepOut", "{}");
     let (_, line) = stop_and_line(&mut d);
     assert_eq!(line, 5, "stepOut leaves the callback");
@@ -329,16 +405,25 @@ fn next_in_a_recursive_function_stays_in_its_call() {
     let mut d = Dap::start();
     d.request("initialize", "{}");
     d.request("launch", &format!(r#"{{"program":"{path}"}}"#));
-    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":5}}]}}"#));
+    d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[{{"line":5}}]}}"#),
+    );
     d.request("configurationDone", "{}");
     let (_, line) = stop_and_line(&mut d);
     assert_eq!(line, 5);
-    d.request("setBreakpoints", &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#));
+    d.request(
+        "setBreakpoints",
+        &format!(r#"{{"source":{{"path":"{path}"}},"breakpoints":[]}}"#),
+    );
     d.request("next", "{}");
     let (_, line) = stop_and_line(&mut d);
     assert_eq!(line, 6, "next over the recursive call");
     let locals = d.request("variables", r#"{"variablesReference":1}"#);
-    assert!(locals.contains(r#""name":"r","value":"6""#), "the outermost call: {locals}");
+    assert!(
+        locals.contains(r#""name":"r","value":"6""#),
+        "the outermost call: {locals}"
+    );
     d.request("continue", "{}");
     d.until(&["\"event\":\"terminated\""]);
     d.request("disconnect", "{}");

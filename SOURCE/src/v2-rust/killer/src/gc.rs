@@ -20,10 +20,10 @@
 //!
 //! Thread-safety: all state is thread-local; spawned VMs have their own heap.
 
+use crate::value::{ObjectInstance, SharedArray, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use crate::value::{ObjectInstance, SharedArray, Value};
 
 /// Hasher for the collector's address -> node index map: one multiply per key (SipHash was a
 /// visible share of building large lists of lists and dicts).
@@ -128,9 +128,18 @@ impl Node {
         match self {
             Node::Arr(r) => r.try_borrow_mut().ok().map(|mut b| std::mem::take(&mut *b)),
             Node::Dict(r) => r.try_borrow_mut().ok().map(|mut b| b.take_values()),
-            Node::Obj(r) => r.try_borrow_mut().ok().map(|mut b| b.fields.drain().map(|(_, v)| v).collect()),
-            Node::Caps(r) => r.try_borrow_mut().ok().map(|mut b| std::mem::take(&mut *b).into_iter().map(|(_, v)| v).collect()),
-            Node::Cell(r) => r.try_borrow_mut().ok().map(|mut b| vec![std::mem::replace(&mut *b, Value::Null)]),
+            Node::Obj(r) => r
+                .try_borrow_mut()
+                .ok()
+                .map(|mut b| b.fields.drain().map(|(_, v)| v).collect()),
+            Node::Caps(r) => r
+                .try_borrow_mut()
+                .ok()
+                .map(|mut b| std::mem::take(&mut *b).into_iter().map(|(_, v)| v).collect()),
+            Node::Cell(r) => r
+                .try_borrow_mut()
+                .ok()
+                .map(|mut b| vec![std::mem::replace(&mut *b, Value::Null)]),
         }
     }
 }
@@ -293,7 +302,9 @@ where
 /// cap, so the weak boxes it keeps alive are returned to the budget (thread-local destructors run after the thread
 /// left the budget, and their frees would otherwise never be subtracted).
 pub fn release_thread() {
-    let heap = GC_HEAP.try_with(|h| std::mem::take(&mut *h.borrow_mut())).unwrap_or_default();
+    let heap = GC_HEAP
+        .try_with(|h| std::mem::take(&mut *h.borrow_mut()))
+        .unwrap_or_default();
     drop(heap);
 }
 
@@ -307,7 +318,7 @@ pub fn gc_stats() -> (usize, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::{Value, SharedArray};
+    use crate::value::{SharedArray, Value};
 
     /// A self-referential array with no remaining holders other than itself.
     fn garbage_self_cycle() -> Weak<RefCell<Vec<Value>>> {
@@ -424,20 +435,30 @@ mod tests {
         use crate::value::{ObjectInstance, SharedDict, SharedObject};
         let (wd, wo) = {
             let d = SharedDict::empty();
-            let o = SharedObject::new(ObjectInstance { class_name: "N".into(), fields: Default::default() });
+            let o = SharedObject::new(ObjectInstance {
+                class_name: "N".into(),
+                fields: Default::default(),
+            });
             d.insert("o", Value::Object(o.clone()));
             o.set_field("d".into(), Value::Dict(d.clone()));
             (std::rc::Rc::downgrade(d.rc()), std::rc::Rc::downgrade(o.rc()))
         };
         assert_eq!((wd.strong_count(), wo.strong_count()), (1, 1));
         gc_collect(std::iter::empty());
-        assert_eq!((wd.strong_count(), wo.strong_count()), (0, 0), "dict <-> object cycle must be freed");
+        assert_eq!(
+            (wd.strong_count(), wo.strong_count()),
+            (0, 0),
+            "dict <-> object cycle must be freed"
+        );
 
         let held = SharedDict::empty();
         held.insert("self", Value::Dict(held.clone()));
         held.insert("n", Value::Number(3.0));
         gc_collect(std::iter::empty());
-        assert!(matches!(held.get("n"), Some(Value::Number(n)) if n == 3.0), "a held cyclic dict must keep its contents");
+        assert!(
+            matches!(held.get("n"), Some(Value::Number(n)) if n == 3.0),
+            "a held cyclic dict must keep its contents"
+        );
     }
 
     #[test]
@@ -446,10 +467,18 @@ mod tests {
         let w = {
             let cell = new_cell(Value::Null);
             let caps = Captures::from_items(vec![("f".to_string(), Value::Cell(cell.clone()))]);
-            *cell.borrow_mut() = Value::Function { params: std::rc::Rc::from(Vec::<String>::new()), bytecode_start: 0, captured: caps.clone() };
+            *cell.borrow_mut() = Value::Function {
+                params: std::rc::Rc::from(Vec::<String>::new()),
+                bytecode_start: 0,
+                captured: caps.clone(),
+            };
             std::rc::Rc::downgrade(&cell)
         };
-        assert_eq!(w.strong_count(), 1, "only the capture table holds the cell, and only the cell holds the table");
+        assert_eq!(
+            w.strong_count(),
+            1,
+            "only the capture table holds the cell, and only the cell holds the table"
+        );
         gc_collect(std::iter::empty());
         assert_eq!(w.strong_count(), 0, "a closure that captured itself must be freed");
     }
@@ -461,7 +490,10 @@ mod tests {
         let (before, _) = gc_stats();
         let copy = Value::Array(a.clone()).detached();
         let (after, _) = gc_stats();
-        assert_eq!(before, after, "a detached copy leaves this thread, so it must not enter this thread's registry");
+        assert_eq!(
+            before, after,
+            "a detached copy leaves this thread, so it must not enter this thread's registry"
+        );
         drop(copy);
     }
 }

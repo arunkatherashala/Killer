@@ -70,10 +70,8 @@ mod superprocessor_real_world_tests {
 
         for iteration in 1..=2 {
             println!("Iteration {}: Submitting 50,000 operations...", iteration);
-            
-            let ops: Vec<Vec<u8>> = (0..50_000)
-                .map(|i| vec![(i % 256) as u8; 64])
-                .collect();
+
+            let ops: Vec<Vec<u8>> = (0..50_000).map(|i| vec![(i % 256) as u8; 64]).collect();
 
             processor.submit(ops, 1).expect("Submit failed");
             processor.execute_full_pipeline().expect("Pipeline failed");
@@ -143,9 +141,7 @@ mod superprocessor_real_world_tests {
 
         let mut processor = SuperProcessor::new(4).expect("Failed to create SuperProcessor");
 
-        let ops: Vec<Vec<u8>> = (0..100_000)
-            .map(|i| vec![(i % 256) as u8; 64])
-            .collect();
+        let ops: Vec<Vec<u8>> = (0..100_000).map(|i| vec![(i % 256) as u8; 64]).collect();
 
         processor.submit(ops, 1).expect("Submit failed");
         processor.execute_full_pipeline().expect("Pipeline failed");
@@ -154,7 +150,7 @@ mod superprocessor_real_world_tests {
 
         println!("GPU Statistics:");
         println!("  ✓ Operations offloaded: {}", metrics.gpu_offloaded_ops);
-        
+
         if metrics.total_operations > 0 {
             let gpu_percentage = (metrics.gpu_offloaded_ops as f64 / metrics.total_operations as f64) * 100.0;
             println!("  ✓ GPU utilization: {:.1}%", gpu_percentage);
@@ -213,7 +209,7 @@ mod superprocessor_real_world_tests {
         println!("   ✓ Partitioning: No cross-core contention");
         println!("   ✓ Expected throughput: 250K ops/sec");
 
-        // Batch Processing  
+        // Batch Processing
         println!("\n2. Batch Processing Engine");
         println!("   ✓ Batch size: 1,024 operations (optimal for i5-1145G7)");
         println!("   ✓ Cache awareness: Fits in L3 (12MB)");

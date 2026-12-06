@@ -187,7 +187,9 @@ println(\"done\")
 ";
     let err = fail(script);
     assert_runtime_line(&err, 7);
-    let err = fail("k = 3\nswitch k {\n  case 3:\n    println(\"three\")\n  default:\n    println(\"d\")\n}\nq = no_such_var\n");
+    let err = fail(
+        "k = 3\nswitch k {\n  case 3:\n    println(\"three\")\n  default:\n    println(\"d\")\n}\nq = no_such_var\n",
+    );
     assert_runtime_line(&err, 8);
 }
 
@@ -271,7 +273,10 @@ final = missing_after_all
 #[test]
 fn imported_file_errors_name_their_own_file_and_line() {
     let c = Case::new();
-    c.write("lib.killer", "// helper\n\nfn helper(n) {\n  x = 1\n  return 10 / (n - 2)\n}\n");
+    c.write(
+        "lib.killer",
+        "// helper\n\nfn helper(n) {\n  x = 1\n  return 10 / (n - 2)\n}\n",
+    );
     c.write(
         "main.killer",
         "import \"lib.killer\"\nprintln(\"loaded\")\nsq = (x) => x * x\nprintln(helper(sq(1) + 1))\n",
@@ -287,7 +292,10 @@ fn imported_file_errors_name_their_own_file_and_line() {
 fn error_in_main_after_an_import_uses_the_main_file_line() {
     let c = Case::new();
     c.write("lib.killer", "fn a() {\n  return 1\n}\nfn b() {\n  return 2\n}\n");
-    c.write("main.killer", "import \"lib.killer\"\nprintln(a() + b())\nz = missing_name\n");
+    c.write(
+        "main.killer",
+        "import \"lib.killer\"\nprintln(a() + b())\nz = missing_name\n",
+    );
     let (ok, _out, err) = c.run("main.killer");
     assert!(!ok);
     assert!(err.contains("main.killer:3"), "{err}");
@@ -359,7 +367,8 @@ if v == 1 {
 
 #[test]
 fn compile_errors_are_remapped_in_process() {
-    let err = killer_native::compile_killer_subset("f = (a) => a\nmatch 1 {\n  1 => f(1)\n  _ => f(2)\n}\ncontinue\n").unwrap_err();
+    let err = killer_native::compile_killer_subset("f = (a) => a\nmatch 1 {\n  1 => f(1)\n  _ => f(2)\n}\ncontinue\n")
+        .unwrap_err();
     assert!(err.to_string().contains("Line 6:"), "{err}");
 }
 
@@ -368,9 +377,14 @@ fn program_line_table_maps_instructions_to_original_lines() {
     let program = killer_native::compile_killer_subset("f = (a) => a + 1\n\nx = f(1)\ny = x * 2\n").unwrap();
     let table = &program.line_table;
     assert!(!table.entries.is_empty());
-    let lines: Vec<u32> = (0..program.instructions.len()).filter_map(|ip| table.lookup(ip).map(|(_, l)| l)).collect();
+    let lines: Vec<u32> = (0..program.instructions.len())
+        .filter_map(|ip| table.lookup(ip).map(|(_, l)| l))
+        .collect();
     // the lifted lambda comes from line 1, then lines 3 and 4 of the script
-    assert!(lines.contains(&1) && lines.contains(&3) && lines.contains(&4), "{lines:?}");
+    assert!(
+        lines.contains(&1) && lines.contains(&3) && lines.contains(&4),
+        "{lines:?}"
+    );
 }
 
 #[test]

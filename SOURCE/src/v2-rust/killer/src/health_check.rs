@@ -199,17 +199,11 @@ impl HealthChecker {
     }
 
     pub fn register_memory_check(&self, max_memory_mb: u64) {
-        self.register_check(
-            "memory".to_string(),
-            Box::new(MemoryHealthCheck { max_memory_mb }),
-        );
+        self.register_check("memory".to_string(), Box::new(MemoryHealthCheck { max_memory_mb }));
     }
 
     pub fn register_disk_check(&self, min_free_mb: u64) {
-        self.register_check(
-            "disk".to_string(),
-            Box::new(DiskHealthCheck { min_free_mb }),
-        );
+        self.register_check("disk".to_string(), Box::new(DiskHealthCheck { min_free_mb }));
     }
 
     pub fn register_connection_pool_check(&self, min_available: u32) {
@@ -288,10 +282,7 @@ impl HealthChecker {
     }
 
     pub fn get_last_check(&self) -> Option<HealthStatus> {
-        self.last_check_result
-            .lock()
-            .ok()
-            .and_then(|result| result.clone())
+        self.last_check_result.lock().ok().and_then(|result| result.clone())
     }
 }
 

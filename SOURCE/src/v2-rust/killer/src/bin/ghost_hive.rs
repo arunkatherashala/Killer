@@ -7,11 +7,11 @@
 //!   export <file.hive> <out.ghst> — export best agent as a Ghost capsule
 //!   inject <file.hive> <in.ghst>  — inject a capsule into the population
 
+use killer_native::ghost_hive::{FitnessMode, HiveConfig, HiveEngine};
+use killer_native::ghost_vm::{self, Capsule};
 use std::env;
 use std::fs;
 use std::io;
-use killer_native::ghost_hive::{HiveEngine, HiveConfig, FitnessMode};
-use killer_native::ghost_vm::{self, Capsule};
 
 #[derive(Debug, Default)]
 struct Opts {
@@ -113,9 +113,7 @@ fn build_config(opts: &Opts) -> HiveConfig {
 }
 
 fn num_cpus() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
 }
 
 fn print_usage() {
@@ -159,8 +157,7 @@ fn cmd_new(path: &str, opts: &Opts) -> io::Result<()> {
 
     let engine = if let Some(seed_path) = &opts.seed_ghst {
         let seed_bytes = fs::read(seed_path)?;
-        let capsule = Capsule::decode(&seed_bytes)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let capsule = Capsule::decode(&seed_bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         HiveEngine::with_seed(config, capsule.code)
     } else {
         HiveEngine::new(config)
@@ -185,7 +182,9 @@ fn cmd_run(path: &str, opts: &Opts) -> io::Result<()> {
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let r = running.clone();
     // Best-effort Ctrl+C
-    std::thread::spawn(move || { let _ = &r; });
+    std::thread::spawn(move || {
+        let _ = &r;
+    });
 
     let start_gen = engine.generation;
     println!(
@@ -215,13 +214,19 @@ fn cmd_run(path: &str, opts: &Opts) -> io::Result<()> {
         println!();
         let show = engine.hall_of_fame.len().min(5);
         for (i, agent) in engine.hall_of_fame.iter().take(show).enumerate() {
-            let code_hex: String = agent.code.iter().take(16)
+            let code_hex: String = agent
+                .code
+                .iter()
+                .take(16)
                 .map(|b| format!("{b:02x}"))
-                .collect::<Vec<_>>().join(" ");
+                .collect::<Vec<_>>()
+                .join(" ");
             let suffix = if agent.code.len() > 16 { "..." } else { "" };
             println!(
                 "[HALL OF FAME] #{}: fitness={}, age={}, code=[{code_hex}{suffix}]",
-                i + 1, agent.fitness, agent.age,
+                i + 1,
+                agent.fitness,
+                agent.age,
             );
         }
     }
@@ -254,9 +259,13 @@ fn cmd_status(path: &str) -> io::Result<()> {
     println!("elite_ratio: {:.2}%", engine.config.elite_ratio * 100.0);
 
     if let Some(best) = engine.best_agent() {
-        let code_hex: String = best.code.iter().take(20)
+        let code_hex: String = best
+            .code
+            .iter()
+            .take(20)
             .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>().join(" ");
+            .collect::<Vec<_>>()
+            .join(" ");
         let suffix = if best.code.len() > 20 { "..." } else { "" };
         println!("\nbest agent:");
         println!("  fitness: {}", best.fitness);
@@ -279,10 +288,11 @@ fn cmd_status(path: &str) -> io::Result<()> {
 
 fn cmd_export(hive_path: &str, out_path: &str) -> io::Result<()> {
     let engine = load_hive(hive_path)?;
-    let capsule = engine.export_best().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "no agents in hive")
-    })?;
-    let bytes = capsule.encode()
+    let capsule = engine
+        .export_best()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no agents in hive"))?;
+    let bytes = capsule
+        .encode()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     fs::write(out_path, bytes)?;
     println!("Exported best agent to {out_path} (code {} bytes)", capsule.code.len());
@@ -292,8 +302,7 @@ fn cmd_export(hive_path: &str, out_path: &str) -> io::Result<()> {
 fn cmd_inject(hive_path: &str, ghst_path: &str) -> io::Result<()> {
     let mut engine = load_hive(hive_path)?;
     let bytes = fs::read(ghst_path)?;
-    let capsule = Capsule::decode(&bytes)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let capsule = Capsule::decode(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     engine.inject(capsule.code);
     save_hive(hive_path, &engine)?;
     println!("Injected capsule from {ghst_path} into {hive_path}");

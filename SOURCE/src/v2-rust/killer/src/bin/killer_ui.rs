@@ -85,11 +85,7 @@ fn run_demo_text() -> Result<(), Box<dyn std::error::Error>> {
     println!("  cook: {}", summary);
     let frame = engine.tick_headless();
     println!("  headless frame floats: {:?}", frame.cooked_floats);
-    let line = format!(
-        "{} | workspace panels: {}",
-        summary,
-        engine.workspace.panels.len()
-    );
+    let line = format!("{} | workspace panels: {}", summary, engine.workspace.panels.len());
     runtime_native::run_demo_window(line)?;
     Ok(())
 }
@@ -97,11 +93,7 @@ fn run_demo_text() -> Result<(), Box<dyn std::error::Error>> {
 fn run_window() -> Result<(), Box<dyn std::error::Error>> {
     let engine = KillerUiEngine::example_parallel();
     let summary = runtime_native::cook_summary(&engine.graph);
-    let line = format!(
-        "{} | workspace panels: {}",
-        summary,
-        engine.workspace.panels.len()
-    );
+    let line = format!("{} | workspace panels: {}", summary, engine.workspace.panels.len());
     runtime_native::run_demo_window(line)?;
     Ok(())
 }

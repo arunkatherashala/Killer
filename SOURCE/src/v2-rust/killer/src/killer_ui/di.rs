@@ -28,13 +28,25 @@ pub enum ServiceValue {
 
 impl ServiceValue {
     pub fn as_str(&self) -> Option<&str> {
-        if let ServiceValue::Str(s) = self { Some(s) } else { None }
+        if let ServiceValue::Str(s) = self {
+            Some(s)
+        } else {
+            None
+        }
     }
     pub fn as_int(&self) -> Option<i64> {
-        if let ServiceValue::Int(n) = self { Some(*n) } else { None }
+        if let ServiceValue::Int(n) = self {
+            Some(*n)
+        } else {
+            None
+        }
     }
     pub fn as_bool(&self) -> Option<bool> {
-        if let ServiceValue::Bool(b) = self { Some(*b) } else { None }
+        if let ServiceValue::Bool(b) = self {
+            Some(*b)
+        } else {
+            None
+        }
     }
 }
 
@@ -120,35 +132,48 @@ impl Container {
     pub fn register_value(&self, name: &str, value: ServiceValue) {
         let stored = value.clone();
         let mut providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
-        providers.insert(name.to_string(), Provider {
-            scope: Scope::Singleton,
-            factory: Arc::new(move |_| stored.clone()),
-            instance: Some(value),
-        });
+        providers.insert(
+            name.to_string(),
+            Provider {
+                scope: Scope::Singleton,
+                factory: Arc::new(move |_| stored.clone()),
+                instance: Some(value),
+            },
+        );
     }
 
     /// Register a singleton factory (created once, reused).
     pub fn register_singleton<F: Fn(&Container) -> ServiceValue + Send + Sync + 'static>(
-        &self, name: &str, factory: F
+        &self,
+        name: &str,
+        factory: F,
     ) {
         let mut providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
-        providers.insert(name.to_string(), Provider {
-            scope: Scope::Singleton,
-            factory: Arc::new(factory),
-            instance: None,
-        });
+        providers.insert(
+            name.to_string(),
+            Provider {
+                scope: Scope::Singleton,
+                factory: Arc::new(factory),
+                instance: None,
+            },
+        );
     }
 
     /// Register a transient factory (new instance each resolve).
     pub fn register_transient<F: Fn(&Container) -> ServiceValue + Send + Sync + 'static>(
-        &self, name: &str, factory: F
+        &self,
+        name: &str,
+        factory: F,
     ) {
         let mut providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
-        providers.insert(name.to_string(), Provider {
-            scope: Scope::Transient,
-            factory: Arc::new(factory),
-            instance: None,
-        });
+        providers.insert(
+            name.to_string(),
+            Provider {
+                scope: Scope::Transient,
+                factory: Arc::new(factory),
+                instance: None,
+            },
+        );
     }
 
     /// Resolve a service by name.
@@ -185,20 +210,40 @@ impl Container {
 
     /// Check if a service is registered (locally or in parent).
     pub fn has(&self, name: &str) -> bool {
-        if self.providers.lock().unwrap_or_else(|e| e.into_inner()).contains_key(name) { return true; }
-        if let Some(ref parent) = self.parent { parent.has(name) } else { false }
+        if self
+            .providers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(name)
+        {
+            return true;
+        }
+        if let Some(ref parent) = self.parent {
+            parent.has(name)
+        } else {
+            false
+        }
     }
 
     /// List all registered service names.
     pub fn service_names(&self) -> Vec<String> {
-        self.providers.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
+        self.providers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect()
     }
 
-    pub fn name(&self) -> &str { &self.name }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Default for Container {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -213,11 +258,17 @@ pub struct Module {
 
 impl Module {
     pub fn new(name: &str) -> Self {
-        Module { name: name.to_string(), registrations: Vec::new() }
+        Module {
+            name: name.to_string(),
+            registrations: Vec::new(),
+        }
     }
 
     pub fn provide<F: Fn(&Container) -> ServiceValue + Send + Sync + 'static>(
-        mut self, name: &str, scope: Scope, factory: F
+        mut self,
+        name: &str,
+        scope: Scope,
+        factory: F,
     ) -> Self {
         self.registrations.push((name.to_string(), scope, Arc::new(factory)));
         self
@@ -227,11 +278,14 @@ impl Module {
     pub fn apply_to(self, container: &Container) {
         for (name, scope, factory) in self.registrations {
             let mut providers = container.providers.lock().unwrap_or_else(|e| e.into_inner());
-            providers.insert(name, Provider {
-                scope,
-                factory,
-                instance: None,
-            });
+            providers.insert(
+                name,
+                Provider {
+                    scope,
+                    factory,
+                    instance: None,
+                },
+            );
         }
     }
 }
@@ -314,9 +368,7 @@ mod tests {
             .provide("jwt_secret", Scope::Singleton, |_| {
                 ServiceValue::Str("my-secret-key".into())
             })
-            .provide("token_ttl", Scope::Singleton, |_| {
-                ServiceValue::Int(3600)
-            });
+            .provide("token_ttl", Scope::Singleton, |_| ServiceValue::Int(3600));
 
         let c = Container::new();
         auth_module.apply_to(&c);
@@ -332,8 +384,11 @@ mod tests {
         c.register_singleton("db_url", |container| {
             let host = container.resolve("db_host").unwrap();
             let port = container.resolve("db_port").unwrap();
-            ServiceValue::Str(format!("postgres://{}:{}/app",
-                host.as_str().unwrap_or("?"), port.as_int().unwrap_or(0)))
+            ServiceValue::Str(format!(
+                "postgres://{}:{}/app",
+                host.as_str().unwrap_or("?"),
+                port.as_int().unwrap_or(0)
+            ))
         });
         let url = c.resolve("db_url").unwrap();
         assert_eq!(url.as_str(), Some("postgres://localhost:5432/app"));

@@ -13,14 +13,24 @@ fn main() {
 
 fn display_dashboard() {
     println!("📈 KILLER REAL-TIME PERFORMANCE DASHBOARD\n");
-    
+
     let metrics = vec![
         ("Phase 1: LTO", 11.52, "M ops/sec", "█████░░░░░░░░░░░░░░ 100%"),
         ("Phase 2: SIMD+Cache", 262.25, "M ops/sec", "████████████████████ 2280%"),
         ("Phase 3: Multi-core", 213.07, "M ops/sec", "████████████████░░░░ 1850%"),
         ("Phase 4: Spill-to-Disk", 1000.0, "M ops/sec", "████████████████████ ∞"),
-        ("Phase 5: GPU", 39370078.74, "M ops/sec", "████████████████████ PETAFLOP"),
-        ("Phase 6: Distributed", 13600000.0, "M ops/sec", "████████████████████ TRILLION"),
+        (
+            "Phase 5: GPU",
+            39370078.74,
+            "M ops/sec",
+            "████████████████████ PETAFLOP",
+        ),
+        (
+            "Phase 6: Distributed",
+            13600000.0,
+            "M ops/sec",
+            "████████████████████ TRILLION",
+        ),
     ];
 
     println!("+- THROUGHPUT METRICS -----------------------------------------+");
@@ -40,7 +50,7 @@ fn display_dashboard() {
         ("64 Nodes", 114080.0),
         ("64 GPU Nodes", 2304000.0),
     ];
-    
+
     for (config, throughput) in &scales {
         let bar_len = ((*throughput / 50000.0) as f64).min(60.0) as usize;
         let bar: String = "█".repeat(bar_len) + &"░".repeat((60 - bar_len).max(0));
@@ -79,7 +89,13 @@ fn display_dashboard() {
     for (resource, usage) in &resources {
         let bar_len = ((*usage / 2.0) as f64).min(50.0) as usize;
         let bar: String = "██".repeat(bar_len) + &"  ".repeat((50 - bar_len).max(0));
-        let color = if *usage > 80.0 { "🔴" } else if *usage > 60.0 { "🟡" } else { "🟢" };
+        let color = if *usage > 80.0 {
+            "🔴"
+        } else if *usage > 60.0 {
+            "🟡"
+        } else {
+            "🟢"
+        };
         println!("| {:<35} {} {:>5.1}% {}", resource, color, usage, bar);
     }
     println!("+----------------------------------------------------------------+\n");

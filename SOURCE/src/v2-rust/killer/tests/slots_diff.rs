@@ -9,7 +9,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run_with(src: &str, legacy: bool) -> String {
-    let path = std::env::temp_dir().join(format!("killer_sd_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_sd_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer_super"));
     cmd.arg(&path).arg("--run");
@@ -20,7 +24,11 @@ fn run_with(src: &str, legacy: bool) -> String {
     }
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_file(&path);
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let name = path.file_name().unwrap().to_string_lossy().to_string();
     let text = text.replace("\r\n", "\n").replace(&name, "<file>");
     // the instruction number in a runtime error may legitimately differ
@@ -219,7 +227,12 @@ for w in ws {
 }
 ";
     same(src);
-    assert_eq!(same("fs = []\nfor i in range(3) {\n  push(fs, fn() { return i * 10 })\n}\nprintln(fs[0]())\nprintln(fs[2]())\n"), "0\n20");
+    assert_eq!(
+        same(
+            "fs = []\nfor i in range(3) {\n  push(fs, fn() { return i * 10 })\n}\nprintln(fs[0]())\nprintln(fs[2]())\n"
+        ),
+        "0\n20"
+    );
 }
 
 #[test]
@@ -364,7 +377,10 @@ fn top(a) {
 top(7)
 ";
     let out = same(src);
-    assert!(out.contains("caught") && out.contains("finally 1") && out.contains("big 5"), "{out}");
+    assert!(
+        out.contains("caught") && out.contains("finally 1") && out.contains("big 5"),
+        "{out}"
+    );
 }
 
 #[test]

@@ -4,11 +4,11 @@
 #[cfg(test)]
 mod pipeline_conformance {
     use killer_native::ast::{Expr, Stmt};
-    use killer_native::{
-        compile_killer_ast, compile_killer_default, parse_killer_program, run_killer_ast,
-        run_killer_parsed, run_killer_source,
-    };
     use killer_native::vm::VirtualMachine;
+    use killer_native::{
+        compile_killer_ast, compile_killer_default, parse_killer_program, run_killer_ast, run_killer_parsed,
+        run_killer_source,
+    };
 
     #[test]
     fn default_pipeline_top_level_print() {
@@ -161,15 +161,15 @@ mod pipeline_conformance {
 
     #[test]
     fn stmt_parser_parses_class() {
-        let stmts = parse_killer_program("class A {\n  fn greet() {\n    print(1)\n  }\n}\n")
-            .expect("class should parse");
+        let stmts =
+            parse_killer_program("class A {\n  fn greet() {\n    print(1)\n  }\n}\n").expect("class should parse");
         assert!(!stmts.is_empty(), "expected class statement");
     }
 
     #[test]
     fn stmt_parser_parses_try_catch() {
-        let stmts = parse_killer_program("try {\n  print(1)\n} catch e {\n  print(e)\n}\n")
-            .expect("try/catch should parse");
+        let stmts =
+            parse_killer_program("try {\n  print(1)\n} catch e {\n  print(e)\n}\n").expect("try/catch should parse");
         assert!(!stmts.is_empty(), "expected try statement");
     }
 

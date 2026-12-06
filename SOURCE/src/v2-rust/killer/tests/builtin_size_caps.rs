@@ -75,7 +75,10 @@ static ALLOC: PeakAlloc = PeakAlloc;
 const MB: i64 = 1024 * 1024;
 
 fn opts(mb: i64) -> Value {
-    Value::Dict(SharedDict::new(HashMap::from([("max_memory_mb".to_string(), Value::Integer(mb))])))
+    Value::Dict(SharedDict::new(HashMap::from([(
+        "max_memory_mb".to_string(),
+        Value::Integer(mb),
+    )])))
 }
 
 /// Evaluate `code` with a memory cap of `mb` MB; (result, peak MB allocated on this thread meanwhile).
@@ -87,7 +90,9 @@ fn measured(code: &str, mb: Option<i64>) -> (Result<String, String>, i64) {
     LIVE.with(|l| l.set(0));
     PEAK.with(|p| p.set(0));
     TRACK.with(|t| t.set(true));
-    let r = BuiltinFunctions::call("eval", &args).map(|v| format!("{v}")).map_err(|e| format!("{e}"));
+    let r = BuiltinFunctions::call("eval", &args)
+        .map(|v| format!("{v}"))
+        .map_err(|e| format!("{e}"));
     TRACK.with(|t| t.set(false));
     (r, PEAK.with(|p| p.get()) / MB)
 }
@@ -101,17 +106,27 @@ fn measured_exec(code: &str, mb: Option<i64>) -> (Result<String, String>, i64) {
     LIVE.with(|l| l.set(0));
     PEAK.with(|p| p.set(0));
     TRACK.with(|t| t.set(true));
-    let r = BuiltinFunctions::call("exec", &args).map_err(|e| format!("{e}")).and_then(|v| match v {
-        Value::Dict(d) => d.get("out").map(|v| format!("{v}")).ok_or_else(|| format!("no `out` in {d:?}")),
-        other => Err(format!("exec returned {other}")),
-    });
+    let r = BuiltinFunctions::call("exec", &args)
+        .map_err(|e| format!("{e}"))
+        .and_then(|v| match v {
+            Value::Dict(d) => d
+                .get("out")
+                .map(|v| format!("{v}"))
+                .ok_or_else(|| format!("no `out` in {d:?}")),
+            other => Err(format!("exec returned {other}")),
+        });
     TRACK.with(|t| t.set(false));
     (r, PEAK.with(|p| p.get()) / MB)
 }
 
 /// Run on a thread with a large stack, like the interpreter's own main thread.
 fn big<F: FnOnce() + Send + 'static>(f: F) {
-    std::thread::Builder::new().stack_size(256 * 1024 * 1024).spawn(f).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 /// `code` must fail with the memory-limit error of a `cap` MB eval without first allocating far
@@ -123,7 +138,10 @@ fn refused_up_front(code: &'static str, cap: i64, input_mb: i64) {
             matches!(&r, Err(m) if m.contains("memory limit exceeded") || m.contains("too large")),
             "{code}: expected a size error, got {r:?}"
         );
-        assert!(peak <= cap + input_mb + 8, "{code}: allocated {peak} MB under a {cap} MB cap before failing");
+        assert!(
+            peak <= cap + input_mb + 8,
+            "{code}: allocated {peak} MB under a {cap} MB cap before failing"
+        );
     });
 }
 
@@ -131,7 +149,10 @@ fn refused_up_front(code: &'static str, cap: i64, input_mb: i64) {
 fn too_large(code: &'static str) {
     big(move || {
         let (r, peak) = measured(code, Some(2048));
-        assert!(matches!(&r, Err(m) if m.contains("too large")), "{code}: expected a too-large error, got {r:?}");
+        assert!(
+            matches!(&r, Err(m) if m.contains("too large")),
+            "{code}: expected a too-large error, got {r:?}"
+        );
         assert!(peak < 200, "{code}: allocated {peak} MB before failing");
     });
 }
@@ -217,7 +238,10 @@ fn doubling_a_list_stops_at_the_joined_list_limit() {
             let r = r.unwrap_or_else(|e| panic!("{step}: {e}"));
             assert!(r.contains("too large"), "{step}: {r}");
             let len: usize = r.split(' ').next().unwrap().parse().unwrap();
-            assert!(len <= 1 << 22, "{step}: built a list of {len} elements before refusing: {r}");
+            assert!(
+                len <= 1 << 22,
+                "{step}: built a list of {len} elements before refusing: {r}"
+            );
             assert!(peak < 700, "{step}: allocated {peak} MB before refusing");
         });
     }
@@ -239,9 +263,15 @@ fn concat_counts_the_copied_text_and_the_eval_cap() {
 #[test]
 fn concat_of_millions_of_numbers_still_works() {
     big(|| {
-        let (r, _) = measured_exec("a = range(3000000)\nb = concat(a, a)\nout = str(len(b)) + ' ' + str(b[5999999])", Some(2048));
+        let (r, _) = measured_exec(
+            "a = range(3000000)\nb = concat(a, a)\nout = str(len(b)) + ' ' + str(b[5999999])",
+            Some(2048),
+        );
         assert_eq!(r.as_deref(), Ok("6000000 2999999"));
-        let (r, _) = measured_exec("a = range(3000000)\nout = str(len(a + a)) + ' ' + str(len(a.concat(range(3500000))))", Some(2048));
+        let (r, _) = measured_exec(
+            "a = range(3000000)\nout = str(len(a + a)) + ' ' + str(len(a.concat(range(3500000))))",
+            Some(2048),
+        );
         assert_eq!(r.as_deref(), Ok("6000000 6500000"));
     });
 }
@@ -281,7 +311,12 @@ fn deeply_nested_math_eval_is_an_error_not_a_stack_overflow() {
     .unwrap();
     let o = common::run_killer(&[script.as_os_str()], &dir, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(common::crash_reason(&o).is_none(), "crashed: {:?}\n{}", common::crash_reason(&o), o.text);
+    assert!(
+        common::crash_reason(&o).is_none(),
+        "crashed: {:?}\n{}",
+        common::crash_reason(&o),
+        o.text
+    );
     assert_eq!(o.text.matches("caught").count(), 3, "{}", o.text);
     assert!(o.text.contains("81"), "{}", o.text);
 }
@@ -318,7 +353,10 @@ fn repeating_a_list_of_strings_counts_the_copied_text() {
 fn modest_printed_forms_are_unchanged() {
     big(|| {
         for (code, want) in [
-            ("str([1, 'a', [2.5, {'k': 3}], true, null])", "[1, a, [2.5, {k: 3}], true, null]"),
+            (
+                "str([1, 'a', [2.5, {'k': 3}], true, null])",
+                "[1, a, [2.5, {k: 3}], true, null]",
+            ),
             ("len(str([[1] * 1000] * 100))", "300200"),
             ("len(str(['ab' * 1000] * 1000))", "2002000"),
             ("join([[1, 2], [3]], ';')", "[1, 2];[3]"),
@@ -346,7 +384,10 @@ fn printed_form_of_huge_shared_structures_fails_fast() {
         ("join", "s = join([[1] * 1000000] * 200, \",\")"),
         ("dict", "s = str([{\"k\": [1] * 1000000}] * 2000)"),
         ("nested", "s = str([[[1] * 1000] * 1000] * 2000)"),
-        ("evalcap", "s = eval(\"len(str(['x' * 1000000] * 2000))\", null, {\"max_memory_mb\": 400})"),
+        (
+            "evalcap",
+            "s = eval(\"len(str(['x' * 1000000] * 2000))\", null, {\"max_memory_mb\": 400})",
+        ),
     ];
     let mut src = String::from("big = [[1] * 1000000] * 2000\n");
     for (label, stmt) in blocks {
@@ -359,9 +400,18 @@ fn printed_form_of_huge_shared_structures_fails_fast() {
     std::fs::write(&script, src).unwrap();
     let o = common::run_killer(&[script.as_os_str()], &dir, std::time::Duration::from_secs(30));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(common::crash_reason(&o).is_none(), "crashed: {:?}\n{}", common::crash_reason(&o), o.text);
+    assert!(
+        common::crash_reason(&o).is_none(),
+        "crashed: {:?}\n{}",
+        common::crash_reason(&o),
+        o.text
+    );
     for (label, _) in blocks {
-        let caught = o.text.lines().find(|l| l.starts_with(&format!("{label}: "))).unwrap_or("");
+        let caught = o
+            .text
+            .lines()
+            .find(|l| l.starts_with(&format!("{label}: ")))
+            .unwrap_or("");
         assert!(
             caught.contains("caught") && (caught.contains("too large") || caught.contains("memory limit")),
             "{label}: {caught}\n{}",

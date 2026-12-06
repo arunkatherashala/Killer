@@ -187,7 +187,11 @@ impl<'a> Parser<'a> {
                     return Err(format!("JSON nested deeper than {MAX_DEPTH} levels"));
                 }
                 self.depth += 1;
-                let r = if self.peek() == Some(b'{') { self.parse_object() } else { self.parse_array() };
+                let r = if self.peek() == Some(b'{') {
+                    self.parse_object()
+                } else {
+                    self.parse_array()
+                };
                 self.depth -= 1;
                 r
             }
@@ -291,7 +295,9 @@ impl<'a> Parser<'a> {
                             let cp = match cp {
                                 // a high surrogate must be followed by `\uXXXX` holding a low surrogate: the pair is one code point
                                 0xD800..=0xDBFF => {
-                                    if self.bytes.get(self.i) != Some(&b'\\') || self.bytes.get(self.i + 1) != Some(&b'u') {
+                                    if self.bytes.get(self.i) != Some(&b'\\')
+                                        || self.bytes.get(self.i + 1) != Some(&b'u')
+                                    {
                                         return Err("lone high surrogate in \\u escape".into());
                                     }
                                     self.i += 2;
@@ -373,7 +379,16 @@ mod tests {
     /// A lone surrogate is an error (never silently U+FFFD), so a malformed request is reported, not altered.
     #[test]
     fn lone_or_malformed_surrogates_are_errors() {
-        for bad in [r#"\ud83d"#, r#"\ud83dx"#, r#"\ud83d\u0041"#, r#"\ud83d\ud83d"#, r#"\ude00"#, r#"\ude00\ud83d"#, r#"\ud83d\n"#, r#"\ud83d\ude0"#] {
+        for bad in [
+            r#"\ud83d"#,
+            r#"\ud83dx"#,
+            r#"\ud83d\u0041"#,
+            r#"\ud83d\ud83d"#,
+            r#"\ude00"#,
+            r#"\ude00\ud83d"#,
+            r#"\ud83d\n"#,
+            r#"\ud83d\ude0"#,
+        ] {
             let src = format!("{}{bad}{}", '"', '"');
             assert!(s(&src).is_err(), "{src}");
         }

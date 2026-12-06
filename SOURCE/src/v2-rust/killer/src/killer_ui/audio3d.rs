@@ -22,16 +22,11 @@ impl DistanceModel {
     pub fn gain(&self, distance: f64, ref_distance: f64, max_distance: f64, rolloff: f64) -> f64 {
         let d = distance.max(ref_distance);
         match self {
-            DistanceModel::Linear => {
-                1.0 - rolloff * (d - ref_distance) / (max_distance - ref_distance)
-            }
-            DistanceModel::Inverse => {
-                ref_distance / (ref_distance + rolloff * (d - ref_distance))
-            }
-            DistanceModel::Exponential => {
-                (d / ref_distance).powf(-rolloff)
-            }
-        }.clamp(0.0, 1.0)
+            DistanceModel::Linear => 1.0 - rolloff * (d - ref_distance) / (max_distance - ref_distance),
+            DistanceModel::Inverse => ref_distance / (ref_distance + rolloff * (d - ref_distance)),
+            DistanceModel::Exponential => (d / ref_distance).powf(-rolloff),
+        }
+        .clamp(0.0, 1.0)
     }
 }
 
@@ -60,17 +55,23 @@ impl AudioListener {
         }
     }
 
-    pub fn set_position(&mut self, pos: Vec3) { self.position = pos; }
+    pub fn set_position(&mut self, pos: Vec3) {
+        self.position = pos;
+    }
     pub fn set_orientation(&mut self, forward: Vec3, up: Vec3) {
         self.forward = forward.normalize();
         self.up = up.normalize();
     }
 
-    pub fn right(&self) -> Vec3 { self.forward.cross(&self.up).normalize() }
+    pub fn right(&self) -> Vec3 {
+        self.forward.cross(&self.up).normalize()
+    }
 }
 
 impl Default for AudioListener {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -91,8 +92,8 @@ pub struct PositionalAudio {
     pub ref_distance: f64,
     pub max_distance: f64,
     pub rolloff_factor: f64,
-    pub cone_inner: f64,   // degrees
-    pub cone_outer: f64,   // degrees
+    pub cone_inner: f64, // degrees
+    pub cone_outer: f64, // degrees
     pub cone_outer_gain: f64,
     pub direction: Option<Vec3>,
 }
@@ -100,24 +101,43 @@ pub struct PositionalAudio {
 impl PositionalAudio {
     pub fn new(id: &str, position: Vec3) -> Self {
         PositionalAudio {
-            id: id.into(), position, velocity: Vec3::ZERO,
-            volume: 1.0, pitch: 1.0, looping: false, playing: false,
+            id: id.into(),
+            position,
+            velocity: Vec3::ZERO,
+            volume: 1.0,
+            pitch: 1.0,
+            looping: false,
+            playing: false,
             distance_model: DistanceModel::Inverse,
-            ref_distance: 1.0, max_distance: 100.0, rolloff_factor: 1.0,
-            cone_inner: 360.0, cone_outer: 360.0, cone_outer_gain: 0.0,
+            ref_distance: 1.0,
+            max_distance: 100.0,
+            rolloff_factor: 1.0,
+            cone_inner: 360.0,
+            cone_outer: 360.0,
+            cone_outer_gain: 0.0,
             direction: None,
         }
     }
 
-    pub fn play(&mut self) { self.playing = true; }
-    pub fn stop(&mut self) { self.playing = false; }
-    pub fn pause(&mut self) { self.playing = false; }
+    pub fn play(&mut self) {
+        self.playing = true;
+    }
+    pub fn stop(&mut self) {
+        self.playing = false;
+    }
+    pub fn pause(&mut self) {
+        self.playing = false;
+    }
 
     /// Compute the effective volume at the listener position.
     pub fn effective_volume(&self, listener: &AudioListener) -> f64 {
-        if !self.playing { return 0.0; }
+        if !self.playing {
+            return 0.0;
+        }
         let dist = self.position.sub(&listener.position).length();
-        let dist_gain = self.distance_model.gain(dist, self.ref_distance, self.max_distance, self.rolloff_factor);
+        let dist_gain = self
+            .distance_model
+            .gain(dist, self.ref_distance, self.max_distance, self.rolloff_factor);
         let cone_gain = self.cone_gain(listener);
         self.volume * dist_gain * cone_gain * listener.master_volume
     }
@@ -135,7 +155,9 @@ impl PositionalAudio {
         let v_listener = listener.velocity.dot(&to_listener);
         let v_source = self.velocity.dot(&to_listener);
         let denom = speed_of_sound - v_source;
-        if denom.abs() < 0.001 { return self.pitch; }
+        if denom.abs() < 0.001 {
+            return self.pitch;
+        }
         self.pitch * (speed_of_sound - v_listener) / denom
     }
 
@@ -148,9 +170,11 @@ impl PositionalAudio {
         let angle = dir.normalize().dot(&to_listener).acos().to_degrees();
         let half_inner = self.cone_inner / 2.0;
         let half_outer = self.cone_outer / 2.0;
-        if angle <= half_inner { 1.0 }
-        else if angle >= half_outer { self.cone_outer_gain }
-        else {
+        if angle <= half_inner {
+            1.0
+        } else if angle >= half_outer {
+            self.cone_outer_gain
+        } else {
             let t = (angle - half_inner) / (half_outer - half_inner);
             1.0 + (self.cone_outer_gain - 1.0) * t
         }
@@ -171,7 +195,11 @@ pub struct AudioScene {
 
 impl AudioScene {
     pub fn new() -> Self {
-        AudioScene { listener: AudioListener::new(), sources: Vec::new(), speed_of_sound: 343.0 }
+        AudioScene {
+            listener: AudioListener::new(),
+            sources: Vec::new(),
+            speed_of_sound: 343.0,
+        }
     }
 
     pub fn add_source(&mut self, source: PositionalAudio) {
@@ -180,14 +208,16 @@ impl AudioScene {
 
     /// Compute audio mix for all playing sources.
     pub fn compute_mix(&self) -> Vec<AudioMixEntry> {
-        self.sources.iter().filter(|s| s.playing).map(|s| {
-            AudioMixEntry {
+        self.sources
+            .iter()
+            .filter(|s| s.playing)
+            .map(|s| AudioMixEntry {
                 source_id: s.id.clone(),
                 volume: s.effective_volume(&self.listener),
                 pan: s.stereo_pan(&self.listener),
                 pitch: s.doppler_pitch(&self.listener, self.speed_of_sound),
-            }
-        }).collect()
+            })
+            .collect()
     }
 
     pub fn playing_count(&self) -> usize {
@@ -196,7 +226,9 @@ impl AudioScene {
 }
 
 impl Default for AudioScene {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone)]

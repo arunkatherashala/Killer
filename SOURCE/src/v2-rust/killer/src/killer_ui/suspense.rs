@@ -29,7 +29,11 @@ pub struct SuspenseResource {
 
 impl SuspenseResource {
     pub fn new(id: &str) -> Self {
-        SuspenseResource { id: id.into(), status: SuspenseStatus::Pending, cached_value: None }
+        SuspenseResource {
+            id: id.into(),
+            status: SuspenseStatus::Pending,
+            cached_value: None,
+        }
     }
 
     pub fn resolve(&mut self, value: String) {
@@ -41,8 +45,12 @@ impl SuspenseResource {
         self.status = SuspenseStatus::Error(error);
     }
 
-    pub fn is_pending(&self) -> bool { self.status == SuspenseStatus::Pending }
-    pub fn is_resolved(&self) -> bool { matches!(self.status, SuspenseStatus::Resolved(_)) }
+    pub fn is_pending(&self) -> bool {
+        self.status == SuspenseStatus::Pending
+    }
+    pub fn is_resolved(&self) -> bool {
+        matches!(self.status, SuspenseStatus::Resolved(_))
+    }
 
     /// Read the resource — returns value if resolved, None if pending.
     pub fn read(&self) -> Option<&str> {
@@ -56,7 +64,7 @@ pub struct SuspenseBoundary {
     pub id: WidgetId,
     pub fallback: Vec<Widget>,
     pub children: Vec<Widget>,
-    pub resources: Vec<String>,  // resource IDs this boundary tracks
+    pub resources: Vec<String>, // resource IDs this boundary tracks
     pub timeout_ms: u64,
 }
 
@@ -64,7 +72,10 @@ impl SuspenseBoundary {
     pub fn new(id: &str) -> Self {
         SuspenseBoundary {
             id: id.into(),
-            fallback: vec![Widget::Spinner { id: format!("{id}-spinner"), size: 24.0 }],
+            fallback: vec![Widget::Spinner {
+                id: format!("{id}-spinner"),
+                size: 24.0,
+            }],
             children: Vec::new(),
             resources: Vec::new(),
             timeout_ms: 3000,
@@ -72,27 +83,36 @@ impl SuspenseBoundary {
     }
 
     pub fn with_fallback(mut self, fallback: Vec<Widget>) -> Self {
-        self.fallback = fallback; self
+        self.fallback = fallback;
+        self
     }
 
     pub fn with_children(mut self, children: Vec<Widget>) -> Self {
-        self.children = children; self
+        self.children = children;
+        self
     }
 
     pub fn track_resource(mut self, resource_id: &str) -> Self {
-        self.resources.push(resource_id.into()); self
+        self.resources.push(resource_id.into());
+        self
     }
 
     pub fn with_timeout(mut self, ms: u64) -> Self {
-        self.timeout_ms = ms; self
+        self.timeout_ms = ms;
+        self
     }
 
     /// Resolve what to render: children if all resources ready, fallback otherwise.
     pub fn render(&self, resource_store: &ResourceStore) -> Vec<Widget> {
-        let all_ready = self.resources.iter().all(|rid| {
-            resource_store.get(rid).map(|r| r.is_resolved()).unwrap_or(false)
-        });
-        if all_ready { self.children.clone() } else { self.fallback.clone() }
+        let all_ready = self
+            .resources
+            .iter()
+            .all(|rid| resource_store.get(rid).map(|r| r.is_resolved()).unwrap_or(false));
+        if all_ready {
+            self.children.clone()
+        } else {
+            self.fallback.clone()
+        }
     }
 }
 
@@ -102,31 +122,47 @@ pub struct ResourceStore {
 }
 
 impl ResourceStore {
-    pub fn new() -> Self { ResourceStore { resources: HashMap::new() } }
-
-    pub fn create(&mut self, id: &str) -> &mut SuspenseResource {
-        self.resources.entry(id.into()).or_insert_with(|| SuspenseResource::new(id))
+    pub fn new() -> Self {
+        ResourceStore {
+            resources: HashMap::new(),
+        }
     }
 
-    pub fn get(&self, id: &str) -> Option<&SuspenseResource> { self.resources.get(id) }
+    pub fn create(&mut self, id: &str) -> &mut SuspenseResource {
+        self.resources
+            .entry(id.into())
+            .or_insert_with(|| SuspenseResource::new(id))
+    }
+
+    pub fn get(&self, id: &str) -> Option<&SuspenseResource> {
+        self.resources.get(id)
+    }
 
     pub fn resolve(&mut self, id: &str, value: String) {
-        if let Some(r) = self.resources.get_mut(id) { r.resolve(value); }
+        if let Some(r) = self.resources.get_mut(id) {
+            r.resolve(value);
+        }
     }
 
     pub fn reject(&mut self, id: &str, error: String) {
-        if let Some(r) = self.resources.get_mut(id) { r.reject(error); }
+        if let Some(r) = self.resources.get_mut(id) {
+            r.reject(error);
+        }
     }
 
     pub fn pending_count(&self) -> usize {
         self.resources.values().filter(|r| r.is_pending()).count()
     }
 
-    pub fn all_resolved(&self) -> bool { self.pending_count() == 0 }
+    pub fn all_resolved(&self) -> bool {
+        self.pending_count() == 0
+    }
 }
 
 impl Default for ResourceStore {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -161,12 +197,23 @@ impl LazyComponent {
         }
     }
 
-    pub fn with_preload(mut self) -> Self { self.preload = true; self }
+    pub fn with_preload(mut self) -> Self {
+        self.preload = true;
+        self
+    }
 
-    pub fn start_loading(&mut self) { self.status = LazyStatus::Loading; }
-    pub fn mark_loaded(&mut self) { self.status = LazyStatus::Loaded; }
-    pub fn mark_failed(&mut self, err: &str) { self.status = LazyStatus::Failed(err.into()); }
-    pub fn is_ready(&self) -> bool { self.status == LazyStatus::Loaded }
+    pub fn start_loading(&mut self) {
+        self.status = LazyStatus::Loading;
+    }
+    pub fn mark_loaded(&mut self) {
+        self.status = LazyStatus::Loaded;
+    }
+    pub fn mark_failed(&mut self, err: &str) {
+        self.status = LazyStatus::Failed(err.into());
+    }
+    pub fn is_ready(&self) -> bool {
+        self.status == LazyStatus::Loaded
+    }
 }
 
 /// Registry of lazy components.
@@ -175,14 +222,22 @@ pub struct LazyRegistry {
 }
 
 impl LazyRegistry {
-    pub fn new() -> Self { LazyRegistry { components: HashMap::new() } }
+    pub fn new() -> Self {
+        LazyRegistry {
+            components: HashMap::new(),
+        }
+    }
 
     pub fn register(&mut self, lazy: LazyComponent) {
         self.components.insert(lazy.component_name.clone(), lazy);
     }
 
-    pub fn get(&self, name: &str) -> Option<&LazyComponent> { self.components.get(name) }
-    pub fn get_mut(&mut self, name: &str) -> Option<&mut LazyComponent> { self.components.get_mut(name) }
+    pub fn get(&self, name: &str) -> Option<&LazyComponent> {
+        self.components.get(name)
+    }
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut LazyComponent> {
+        self.components.get_mut(name)
+    }
 
     pub fn preload_all(&mut self) {
         for c in self.components.values_mut() {
@@ -196,11 +251,15 @@ impl LazyRegistry {
         self.components.values().filter(|c| c.is_ready()).count()
     }
 
-    pub fn total(&self) -> usize { self.components.len() }
+    pub fn total(&self) -> usize {
+        self.components.len()
+    }
 }
 
 impl Default for LazyRegistry {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -210,11 +269,11 @@ impl Default for LazyRegistry {
 /// Priority lanes for work scheduling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RenderPriority {
-    Immediate,   // User input responses
+    Immediate,    // User input responses
     UserBlocking, // Transitions that block UI
-    Normal,      // Regular state updates
-    Low,         // Background precomputation
-    Idle,        // Deferred / offscreen
+    Normal,       // Regular state updates
+    Low,          // Background precomputation
+    Idle,         // Deferred / offscreen
 }
 
 /// Unit of render work.
@@ -243,23 +302,39 @@ impl ConcurrentScheduler {
             tasks: VecDeque::new(),
             completed: Vec::new(),
             next_id: 1,
-            time_slice_ms: 5.0,  // 5ms time slices (React uses ~5ms)
+            time_slice_ms: 5.0, // 5ms time slices (React uses ~5ms)
             pending_transitions: Vec::new(),
         }
     }
 
-    pub fn set_time_slice(&mut self, ms: f64) { self.time_slice_ms = ms; }
+    pub fn set_time_slice(&mut self, ms: f64) {
+        self.time_slice_ms = ms;
+    }
 
     /// Schedule a render task.
-    pub fn schedule(&mut self, priority: RenderPriority, component_id: &str, description: &str, estimated_ms: f64) -> u64 {
+    pub fn schedule(
+        &mut self,
+        priority: RenderPriority,
+        component_id: &str,
+        description: &str,
+        estimated_ms: f64,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let task = RenderTask {
-            id, priority, component_id: component_id.into(),
-            description: description.into(), completed: false, estimated_ms,
+            id,
+            priority,
+            component_id: component_id.into(),
+            description: description.into(),
+            completed: false,
+            estimated_ms,
         };
         // Insert in priority order
-        let pos = self.tasks.iter().position(|t| t.priority > priority).unwrap_or(self.tasks.len());
+        let pos = self
+            .tasks
+            .iter()
+            .position(|t| t.priority > priority)
+            .unwrap_or(self.tasks.len());
         self.tasks.insert(pos, task);
         id
     }
@@ -299,13 +374,21 @@ impl ConcurrentScheduler {
     }
 
     /// Check if there are pending tasks.
-    pub fn is_pending(&self) -> bool { !self.tasks.is_empty() }
+    pub fn is_pending(&self) -> bool {
+        !self.tasks.is_empty()
+    }
 
     /// Check if we're inside a transition.
-    pub fn is_transitioning(&self) -> bool { !self.pending_transitions.is_empty() }
+    pub fn is_transitioning(&self) -> bool {
+        !self.pending_transitions.is_empty()
+    }
 
-    pub fn pending_count(&self) -> usize { self.tasks.len() }
-    pub fn completed_count(&self) -> usize { self.completed.len() }
+    pub fn pending_count(&self) -> usize {
+        self.tasks.len()
+    }
+    pub fn completed_count(&self) -> usize {
+        self.completed.len()
+    }
 
     /// Cancel a scheduled task.
     pub fn cancel(&mut self, task_id: u64) -> bool {
@@ -316,9 +399,10 @@ impl ConcurrentScheduler {
 
     /// Use Transition — wraps update in lower priority (React's useTransition).
     pub fn use_transition(&mut self, component_id: &str, updates: Vec<(&str, f64)>) -> Vec<u64> {
-        updates.iter().map(|(desc, _est)| {
-            self.start_transition(component_id, desc)
-        }).collect()
+        updates
+            .iter()
+            .map(|(desc, _est)| self.start_transition(component_id, desc))
+            .collect()
     }
 
     /// useDeferredValue — schedule at Idle priority.
@@ -328,7 +412,9 @@ impl ConcurrentScheduler {
 }
 
 impl Default for ConcurrentScheduler {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -355,7 +441,10 @@ mod tests {
         let store = ResourceStore::new();
         let boundary = SuspenseBoundary::new("sb1")
             .track_resource("data")
-            .with_children(vec![Widget::Label { id: "content".into(), text: "Loaded!".into() }]);
+            .with_children(vec![Widget::Label {
+                id: "content".into(),
+                text: "Loaded!".into(),
+            }]);
         let rendered = boundary.render(&store);
         // Resource doesn't exist → fallback
         assert!(matches!(rendered[0], Widget::Spinner { .. }));
@@ -368,7 +457,10 @@ mod tests {
         store.resolve("data", "done".into());
         let boundary = SuspenseBoundary::new("sb2")
             .track_resource("data")
-            .with_children(vec![Widget::Label { id: "ok".into(), text: "Done".into() }]);
+            .with_children(vec![Widget::Label {
+                id: "ok".into(),
+                text: "Done".into(),
+            }]);
         let rendered = boundary.render(&store);
         assert!(matches!(rendered[0], Widget::Label { .. }));
     }
@@ -382,7 +474,10 @@ mod tests {
         assert_eq!(registry.loaded_count(), 0);
         registry.preload_all();
         assert!(matches!(registry.get("Dashboard").unwrap().status, LazyStatus::Loading));
-        assert!(matches!(registry.get("Settings").unwrap().status, LazyStatus::NotLoaded));
+        assert!(matches!(
+            registry.get("Settings").unwrap().status,
+            LazyStatus::NotLoaded
+        ));
         registry.get_mut("Dashboard").unwrap().mark_loaded();
         assert_eq!(registry.loaded_count(), 1);
     }

@@ -5,11 +5,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_lb_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_lb_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
@@ -52,7 +67,8 @@ fn defaults_can_be_expressions_use_earlier_parameters_and_contain_commas() {
 
 #[test]
 fn defaults_work_with_type_annotations() {
-    let src = "fn area(w: number, h: number = 10) -> number {\n  return w * h\n}\nprintln(area(3))\nprintln(area(3, 4))\n";
+    let src =
+        "fn area(w: number, h: number = 10) -> number {\n  return w * h\n}\nprintln(area(3))\nprintln(area(3, 4))\n";
     assert_eq!(run(src), "30\n12");
 }
 
@@ -84,7 +100,10 @@ fn subclass_without_init_inherits_the_parents_constructor() {
 
 #[test]
 fn constructor_is_inherited_through_several_levels() {
-    let src = format!("{}class Dog extends Animal {{\n}}\nclass Puppy extends Dog {{\n}}\np = new Puppy(\"Bit\")\nprintln(p.name)\n", ANIMAL);
+    let src = format!(
+        "{}class Dog extends Animal {{\n}}\nclass Puppy extends Dog {{\n}}\np = new Puppy(\"Bit\")\nprintln(p.name)\n",
+        ANIMAL
+    );
     assert_eq!(run(&src), "Bit");
 }
 
@@ -162,7 +181,8 @@ fn a_function_without_return_yields_null_and_does_not_underflow() {
 #[test]
 fn falling_off_the_end_of_an_if_does_not_run_on_into_later_code() {
     // the last instruction of f is the Ret inside the if; the false branch used to continue into main code
-    let src = "fn f(x) {\n  if x > 0 {\n    return \"pos\"\n  }\n}\nprintln(f(1))\nprintln(f(-1))\nprintln(\"after\")\n";
+    let src =
+        "fn f(x) {\n  if x > 0 {\n    return \"pos\"\n  }\n}\nprintln(f(1))\nprintln(f(-1))\nprintln(\"after\")\n";
     assert_eq!(run(src), "pos\nnull\nafter");
 }
 
@@ -335,7 +355,10 @@ fn not_binds_looser_than_comparison_but_tighter_than_and_or() {
 #[test]
 fn comprehensions_can_use_local_and_top_level_variables() {
     let src = "xs = [1, 2, 3, 4]\nprintln([y for y in xs])\nprintln([y * 2 for y in xs if y > 1])\nn = 10\nprintln([y + n for y in xs])\nfn evens(limit) {\n  base = 2\n  return [i * base for i in range(limit) if i % 2 == 0]\n}\nprintln(evens(10))\nwords = [\"ab\", \"c\", \"def\"]\nprintln([len(w) for w in words])\nprintln(len([w for w in words if len(w) > 1]))\n";
-    assert_eq!(run(src), "[1, 2, 3, 4]\n[4, 6, 8]\n[11, 12, 13, 14]\n[0, 4, 8, 12, 16]\n[2, 1, 3]\n2");
+    assert_eq!(
+        run(src),
+        "[1, 2, 3, 4]\n[4, 6, 8]\n[11, 12, 13, 14]\n[0, 4, 8, 12, 16]\n[2, 1, 3]\n2"
+    );
 }
 
 #[test]
@@ -347,13 +370,19 @@ fn comprehension_variable_does_not_leak_over_an_outer_variable() {
 #[test]
 fn comprehensions_support_destructuring_and_several_clauses() {
     let src = "pairs = [[1, 2], [3, 4]]\nprintln([a + b for a, b in pairs])\nprintln([[a, b] for a in range(2) for b in range(3) if a < b])\nm = [[1, 2], [3, 4], [5, 6]]\nprintln([c for row in m for c in row])\nprintln([c * 2 for row in m if len(row) == 2 for c in row if c > 2])\nprintln([i for i in range(10) if i % 2 == 0 if i > 3])\nprintln([[c * 2 for c in row] for row in m])\n";
-    assert_eq!(run(src), "[3, 7]\n[[0, 1], [0, 2], [1, 2]]\n[1, 2, 3, 4, 5, 6]\n[6, 8, 10, 12]\n[4, 6, 8]\n[[2, 4], [6, 8], [10, 12]]");
+    assert_eq!(
+        run(src),
+        "[3, 7]\n[[0, 1], [0, 2], [1, 2]]\n[1, 2, 3, 4, 5, 6]\n[6, 8, 10, 12]\n[4, 6, 8]\n[[2, 4], [6, 8], [10, 12]]"
+    );
 }
 
 #[test]
 fn everyday_builtins_are_callable_from_scripts() {
     let src = "println(ord(\"a\"))\nprintln(chr(66))\nprintln(pad_left(\"7\", 3, \"0\"))\nprintln(gcd(12, 18))\nprintln(lcm(4, 6))\nprintln(mean([1, 2, 3, 4]))\nprintln(median([3, 1, 2]))\nprintln(log2(8))\nprintln(bool(\"\"))\nprintln(base64_encode(\"foobar\"))\nprintln(base64_decode(\"Zm9vYmFy\"))\nprintln(len(set([1, 2, 2, 3])))\nprintln(float(\"2.5\"))\nxs = [1, 2, 3]\ninsert(xs, 0, 9)\nprintln(xs)\n";
-    assert_eq!(run(src), "97\nB\n007\n6\n12\n2.5\n2\n3\nfalse\nZm9vYmFy\nfoobar\n3\n2.5\n[9, 1, 2, 3]");
+    assert_eq!(
+        run(src),
+        "97\nB\n007\n6\n12\n2.5\n2\n3\nfalse\nZm9vYmFy\nfoobar\n3\n2.5\n[9, 1, 2, 3]"
+    );
 }
 
 #[test]
@@ -365,7 +394,10 @@ fn strings_index_slice_reverse_and_compare() {
 #[test]
 fn lists_slice_concat_repeat_and_sets_contain() {
     let src = "a = [1, 2, 3, 4, 5]\nprintln(a[1:3])\nprintln(a[-2:])\nprintln(a[:])\nprintln(a[1 > 0 ? 1 : 2])\nprintln([1, 2] + [3])\nprintln([0] * 3)\nb = a[:2]\nb[0] = 99\nprintln(a[0])\nst = set([1, 2, 2])\nprintln(2 in st)\nprintln(contains(st, 7))\nprintln(type(gc_stats()))\n";
-    assert_eq!(run(src), "[2, 3]\n[4, 5]\n[1, 2, 3, 4, 5]\n2\n[1, 2, 3]\n[0, 0, 0]\n1\ntrue\nfalse\ndict");
+    assert_eq!(
+        run(src),
+        "[2, 3]\n[4, 5]\n[1, 2, 3, 4, 5]\n2\n[1, 2, 3]\n[0, 0, 0]\n1\ntrue\nfalse\ndict"
+    );
 }
 
 #[test]
@@ -485,12 +517,21 @@ fn import_includes_another_file_relative_to_the_script() {
     let dir = std::env::temp_dir().join(format!("killer_imp_e2e_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("lib")).unwrap();
-    std::fs::write(dir.join("lib/math2.killer"), "import \"consts.killer\"\nfn twice(x) {\n  return x * FACTOR\n}\n").unwrap();
+    std::fs::write(
+        dir.join("lib/math2.killer"),
+        "import \"consts.killer\"\nfn twice(x) {\n  return x * FACTOR\n}\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("lib/consts.killer"), "FACTOR = 2\n").unwrap();
     let main = dir.join("main.killer");
     std::fs::write(&main, "import \"lib/math2.killer\"\nprintln(twice(21))\n").unwrap();
     // run from a different working directory: imports resolve against the script, not the cwd
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&main).arg("--run").current_dir(std::env::temp_dir()).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&main)
+        .arg("--run")
+        .current_dir(std::env::temp_dir())
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(text.trim(), "42", "{}", String::from_utf8_lossy(&out.stderr));

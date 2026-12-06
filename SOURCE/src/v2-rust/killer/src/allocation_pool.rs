@@ -1,16 +1,15 @@
 /// Stack Allocation Pool - Reduce malloc/free overhead
-/// 
+///
 /// This module implements a simple allocation pool for the value stack,
 /// reducing garbage collector pressure and malloc/free overhead.
-/// 
+///
 /// Expected improvement: 2-3% speedup for allocation-heavy loops
-/// 
+///
 /// How it works:
 /// 1. Pre-allocate a pool of fixed-size buffers
 /// 2. Reuse buffers instead of freeing and reallocating
 /// 3. Return buffers to pool when done
 /// 4. Reduces GC pressure significantly
-
 use crate::value::Value;
 
 /// Simple value buffer pool
@@ -40,7 +39,7 @@ impl ValueBufferPool {
     /// Get a buffer from the pool or allocate a new one
     pub fn get_buffer(&mut self) -> Vec<Value> {
         self.allocations += 1;
-        
+
         if let Some(mut buf) = self.buffers.pop() {
             buf.clear();
             self.pool_hits += 1;
@@ -54,7 +53,7 @@ impl ValueBufferPool {
     /// Return a buffer to the pool for reuse
     pub fn return_buffer(&mut self, buffer: Vec<Value>) {
         self.deallocations += 1;
-        
+
         // Only keep buffer if it doesn't use too much memory
         if buffer.capacity() <= self.buffer_capacity * 2 {
             self.buffers.push(buffer);
@@ -70,7 +69,7 @@ impl ValueBufferPool {
     pub fn statistics(&self) -> PoolStatistics {
         let total_ops = self.allocations.max(1);
         let hit_rate = (self.pool_hits as f64 / total_ops as f64) * 100.0;
-        
+
         PoolStatistics {
             allocations: self.allocations,
             deallocations: self.deallocations,
@@ -110,16 +109,16 @@ pub struct PoolStatistics {
 }
 
 /// Scope variable cache - Fast lookup for local variables
-/// 
+///
 /// Instead of walking the entire scope stack, cache recent variable accesses
 #[derive(Debug)]
 pub struct ScopeVariableCache {
     // Last scope level accessed
     last_scope: usize,
-    
+
     // Hottest variable names in current scope
     hot_vars: Vec<String>,
-    
+
     // Statistics
     lookups: usize,
     hits: usize,
@@ -139,7 +138,7 @@ impl ScopeVariableCache {
     /// Record a variable access
     pub fn access(&mut self, var_name: &str, scope_depth: usize) {
         self.lookups += 1;
-        
+
         // Update scope if changed
         if scope_depth != self.last_scope {
             self.last_scope = scope_depth;
@@ -197,19 +196,19 @@ mod tests {
     #[test]
     fn test_buffer_pool_reuse() {
         let mut pool = ValueBufferPool::new(4, 256);
-        
+
         // Get first buffer
         let buf1 = pool.get_buffer();
         assert_eq!(pool.pool_size(), 0);
-        
+
         // Return it
         pool.return_buffer(buf1);
         assert_eq!(pool.pool_size(), 1);
-        
+
         // Get again - should be reused
         let _buf2 = pool.get_buffer();
         assert_eq!(pool.pool_size(), 0);
-        
+
         let stats = pool.statistics();
         assert_eq!(stats.pool_hits, 1);
     }
@@ -217,13 +216,13 @@ mod tests {
     #[test]
     fn test_buffer_pool_statistics() {
         let mut pool = ValueBufferPool::new(4, 256);
-        
+
         // Do some allocations/deallocations
         for _ in 0..10 {
             let buf = pool.get_buffer();
             pool.return_buffer(buf);
         }
-        
+
         let stats = pool.statistics();
         assert_eq!(stats.allocations, 10);
         assert_eq!(stats.deallocations, 10);
@@ -233,12 +232,12 @@ mod tests {
     #[test]
     fn test_scope_variable_cache() {
         let mut cache = ScopeVariableCache::new();
-        
+
         // Record some accesses
         cache.access("x", 0);
         cache.access("y", 0);
-        cache.access("x", 0);  // Second access to x
-        
+        cache.access("x", 0); // Second access to x
+
         assert!(cache.is_likely_local("x"));
         assert!(cache.is_likely_local("y"));
         assert!(!cache.is_likely_local("z"));
@@ -247,13 +246,13 @@ mod tests {
     #[test]
     fn test_scope_reset() {
         let mut cache = ScopeVariableCache::new();
-        
+
         cache.access("x", 0);
         cache.access("y", 0);
-        
+
         // Enter new scope
         cache.reset_scope(1);
-        
+
         assert!(!cache.is_likely_local("x"));
         assert!(!cache.is_likely_local("y"));
     }

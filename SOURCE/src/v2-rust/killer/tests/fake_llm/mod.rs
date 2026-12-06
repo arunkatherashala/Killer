@@ -43,19 +43,44 @@ pub struct Reply {
 
 impl Reply {
     pub fn json(status: u16, body: &str) -> Reply {
-        Reply { status, content_type: "application/json", parts: vec![body.to_string()], delay_ms: 0, chunked: false, raw: None, hang_ms: 0 }
+        Reply {
+            status,
+            content_type: "application/json",
+            parts: vec![body.to_string()],
+            delay_ms: 0,
+            chunked: false,
+            raw: None,
+            hang_ms: 0,
+        }
     }
     pub fn text(status: u16, content_type: &'static str, body: &str) -> Reply {
-        Reply { content_type, ..Reply::json(status, body) }
+        Reply {
+            content_type,
+            ..Reply::json(status, body)
+        }
     }
     pub fn sse(parts: Vec<String>) -> Reply {
-        Reply { status: 200, content_type: "text/event-stream", parts, delay_ms: 20, chunked: false, raw: None, hang_ms: 0 }
+        Reply {
+            status: 200,
+            content_type: "text/event-stream",
+            parts,
+            delay_ms: 20,
+            chunked: false,
+            raw: None,
+            hang_ms: 0,
+        }
     }
     pub fn raw(bytes: &[u8]) -> Reply {
-        Reply { raw: Some(bytes.to_vec()), ..Reply::json(200, "") }
+        Reply {
+            raw: Some(bytes.to_vec()),
+            ..Reply::json(200, "")
+        }
     }
     pub fn hang(ms: u64) -> Reply {
-        Reply { hang_ms: ms, ..Reply::json(200, "") }
+        Reply {
+            hang_ms: ms,
+            ..Reply::json(200, "")
+        }
     }
 }
 
@@ -80,7 +105,11 @@ impl Fake {
                 std::thread::spawn(move || serve(conn, &*handler, &seen));
             }
         });
-        Fake { base: format!("http://127.0.0.1:{}", port), port, seen }
+        Fake {
+            base: format!("http://127.0.0.1:{}", port),
+            port,
+            seen,
+        }
     }
 
     pub fn requests(&self) -> Vec<Req> {
@@ -133,7 +162,12 @@ fn read_request(conn: &mut TcpStream) -> Option<Req> {
         }
         body.extend_from_slice(&tmp[..n]);
     }
-    Some(Req { method, path, headers, body: String::from_utf8_lossy(&body).to_string() })
+    Some(Req {
+        method,
+        path,
+        headers,
+        body: String::from_utf8_lossy(&body).to_string(),
+    })
 }
 
 fn serve(mut conn: TcpStream, handler: &(dyn Fn(&Req) -> Reply + Send + Sync), seen: &Mutex<Vec<Req>>) {
@@ -159,7 +193,10 @@ fn serve(mut conn: TcpStream, handler: &(dyn Fn(&Req) -> Reply + Send + Sync), s
         502 => "Bad Gateway",
         _ => "Status",
     };
-    let mut head = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: close\r\n", r.status, reason, r.content_type);
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: close\r\n",
+        r.status, reason, r.content_type
+    );
     if r.chunked {
         head.push_str("Transfer-Encoding: chunked\r\n");
     } else if r.parts.len() == 1 {

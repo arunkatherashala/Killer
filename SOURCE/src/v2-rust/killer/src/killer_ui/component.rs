@@ -59,8 +59,19 @@ impl std::fmt::Display for PropValue {
             PropValue::Bool(b) => write!(f, "{}", b),
             PropValue::Number(n) => write!(f, "{}", n),
             PropValue::Str(s) => write!(f, "{}", s),
-            PropValue::Array(a) => write!(f, "[{}]", a.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(", ")),
-            PropValue::Dict(d) => write!(f, "{{{}}}", d.iter().map(|(k, v)| format!("{}: {}", k, v)).collect::<Vec<_>>().join(", ")),
+            PropValue::Array(a) => write!(
+                f,
+                "[{}]",
+                a.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(", ")
+            ),
+            PropValue::Dict(d) => write!(
+                f,
+                "{{{}}}",
+                d.iter()
+                    .map(|(k, v)| format!("{}: {}", k, v))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             PropValue::SignalRef(id) => write!(f, "signal({})", id),
         }
     }
@@ -107,7 +118,9 @@ pub struct ComponentRegistry {
 }
 
 impl ComponentRegistry {
-    pub fn new() -> Self { Self { defs: HashMap::new() } }
+    pub fn new() -> Self {
+        Self { defs: HashMap::new() }
+    }
 
     pub fn register(&mut self, def: ComponentDef) {
         self.defs.insert(def.name.clone(), def);
@@ -160,7 +173,8 @@ impl ComponentTree {
         props: HashMap<String, PropValue>,
         parent_id: Option<InstanceId>,
     ) -> Result<InstanceId, ComponentError> {
-        let def = registry.get(def_name)
+        let def = registry
+            .get(def_name)
             .ok_or_else(|| ComponentError::UnknownComponent(def_name.to_string()))?;
 
         // Validate required props
@@ -228,8 +242,7 @@ impl ComponentTree {
         id: InstanceId,
         new_props: HashMap<String, PropValue>,
     ) -> Result<Vec<String>, ComponentError> {
-        let instance = self.instances.get_mut(&id)
-            .ok_or(ComponentError::UnknownInstance(id))?;
+        let instance = self.instances.get_mut(&id).ok_or(ComponentError::UnknownInstance(id))?;
         let mut changed = Vec::new();
         for (k, v) in &new_props {
             let old = instance.props.get(k);
@@ -325,7 +338,9 @@ impl ComponentTree {
         ids.sort();
         for (i, id) in ids.iter().enumerate() {
             let inst = &self.instances[id];
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!(
                 "    {{\"id\": {}, \"def\": \"{}\", \"parent\": {:?}, \"children\": {:?}, \"mounted\": {}, \"ref\": {:?}}}",
                 inst.id, inst.def_name, inst.parent_id, inst.children_ids, inst.mounted, inst.ref_tag
@@ -337,7 +352,9 @@ impl ComponentTree {
 }
 
 impl Default for ComponentTree {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ── Slot projection ──────────────────────────────────────────────────────────
@@ -353,7 +370,9 @@ pub struct SlotProjection {
 }
 
 impl SlotProjection {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Project content into a named slot.
     pub fn project(&mut self, slot_name: &str, widget_ids: Vec<String>) {
@@ -368,7 +387,9 @@ impl SlotProjection {
     /// Resolve a slot: returns projected content, or fallback if none projected.
     pub fn resolve(&self, slot_name: &str, fallback: &[String]) -> Vec<String> {
         if let Some(content) = self.slots.get(slot_name) {
-            if !content.is_empty() { return content.clone(); }
+            if !content.is_empty() {
+                return content.clone();
+            }
         }
         fallback.to_vec()
     }
@@ -465,7 +486,9 @@ impl ErrorBoundary {
     }
 
     /// Check if this boundary is in error state.
-    pub fn has_error(&self) -> bool { self.error.is_some() }
+    pub fn has_error(&self) -> bool {
+        self.error.is_some()
+    }
 
     /// Reset the boundary (retry rendering).
     pub fn reset(&mut self) {
@@ -497,7 +520,9 @@ impl std::fmt::Display for ComponentError {
         match self {
             ComponentError::UnknownComponent(name) => write!(f, "unknown component '{}'", name),
             ComponentError::UnknownInstance(id) => write!(f, "unknown instance {}", id),
-            ComponentError::MissingProp(comp, prop) => write!(f, "component '{}' missing required prop '{}'", comp, prop),
+            ComponentError::MissingProp(comp, prop) => {
+                write!(f, "component '{}' missing required prop '{}'", comp, prop)
+            }
         }
     }
 }
@@ -512,9 +537,21 @@ mod tests {
         ComponentDef {
             name: "Button".to_string(),
             prop_defs: vec![
-                PropDef { name: "label".into(), required: true, default_value: None },
-                PropDef { name: "variant".into(), required: false, default_value: Some(PropValue::Str("primary".into())) },
-                PropDef { name: "disabled".into(), required: false, default_value: Some(PropValue::Bool(false)) },
+                PropDef {
+                    name: "label".into(),
+                    required: true,
+                    default_value: None,
+                },
+                PropDef {
+                    name: "variant".into(),
+                    required: false,
+                    default_value: Some(PropValue::Str("primary".into())),
+                },
+                PropDef {
+                    name: "disabled".into(),
+                    required: false,
+                    default_value: Some(PropValue::Bool(false)),
+                },
             ],
             on_mount: Some("button_mounted".into()),
             on_update: Some("button_updated".into()),
@@ -528,8 +565,16 @@ mod tests {
         ComponentDef {
             name: "Card".to_string(),
             prop_defs: vec![
-                PropDef { name: "title".into(), required: true, default_value: None },
-                PropDef { name: "elevated".into(), required: false, default_value: Some(PropValue::Bool(false)) },
+                PropDef {
+                    name: "title".into(),
+                    required: true,
+                    default_value: None,
+                },
+                PropDef {
+                    name: "elevated".into(),
+                    required: false,
+                    default_value: Some(PropValue::Bool(false)),
+                },
             ],
             on_mount: None,
             on_update: None,
@@ -568,8 +613,22 @@ mod tests {
         reg.register(make_card_def());
         reg.register(make_button_def());
         let mut tree = ComponentTree::new();
-        let card_id = tree.create(&reg, "Card", HashMap::from([("title".into(), PropValue::Str("Hi".into()))]), None).unwrap();
-        let btn_id = tree.create(&reg, "Button", HashMap::from([("label".into(), PropValue::Str("OK".into()))]), Some(card_id)).unwrap();
+        let card_id = tree
+            .create(
+                &reg,
+                "Card",
+                HashMap::from([("title".into(), PropValue::Str("Hi".into()))]),
+                None,
+            )
+            .unwrap();
+        let btn_id = tree
+            .create(
+                &reg,
+                "Button",
+                HashMap::from([("label".into(), PropValue::Str("OK".into()))]),
+                Some(card_id),
+            )
+            .unwrap();
         let card = tree.get(card_id).unwrap();
         assert!(card.children_ids.contains(&btn_id));
         let btn = tree.get(btn_id).unwrap();
@@ -581,9 +640,17 @@ mod tests {
         let mut reg = ComponentRegistry::new();
         reg.register(make_button_def());
         let mut tree = ComponentTree::new();
-        let id = tree.create(&reg, "Button", HashMap::from([("label".into(), PropValue::Str("A".into()))]), None).unwrap();
+        let id = tree
+            .create(
+                &reg,
+                "Button",
+                HashMap::from([("label".into(), PropValue::Str("A".into()))]),
+                None,
+            )
+            .unwrap();
         tree.take_lifecycle_events(); // drain mount
-        tree.update_props(id, HashMap::from([("label".into(), PropValue::Str("B".into()))])).unwrap();
+        tree.update_props(id, HashMap::from([("label".into(), PropValue::Str("B".into()))]))
+            .unwrap();
         let events = tree.take_lifecycle_events();
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0], LifecycleEvent::Update(_, changed) if changed == &["label"]));
@@ -595,8 +662,22 @@ mod tests {
         reg.register(make_card_def());
         reg.register(make_button_def());
         let mut tree = ComponentTree::new();
-        let card = tree.create(&reg, "Card", HashMap::from([("title".into(), PropValue::Str("Hi".into()))]), None).unwrap();
-        let _btn = tree.create(&reg, "Button", HashMap::from([("label".into(), PropValue::Str("OK".into()))]), Some(card)).unwrap();
+        let card = tree
+            .create(
+                &reg,
+                "Card",
+                HashMap::from([("title".into(), PropValue::Str("Hi".into()))]),
+                None,
+            )
+            .unwrap();
+        let _btn = tree
+            .create(
+                &reg,
+                "Button",
+                HashMap::from([("label".into(), PropValue::Str("OK".into()))]),
+                Some(card),
+            )
+            .unwrap();
         assert_eq!(tree.instance_count(), 2);
         tree.unmount(card).unwrap();
         assert_eq!(tree.instance_count(), 0);
@@ -607,7 +688,14 @@ mod tests {
         let mut reg = ComponentRegistry::new();
         reg.register(make_button_def());
         let mut tree = ComponentTree::new();
-        let id = tree.create(&reg, "Button", HashMap::from([("label".into(), PropValue::Str("X".into()))]), None).unwrap();
+        let id = tree
+            .create(
+                &reg,
+                "Button",
+                HashMap::from([("label".into(), PropValue::Str("X".into()))]),
+                None,
+            )
+            .unwrap();
         tree.set_ref(id, "submit_btn").unwrap();
         let found = tree.get_by_ref("submit_btn").unwrap();
         assert_eq!(found.id, id);
@@ -618,9 +706,18 @@ mod tests {
         let mut reg = ComponentRegistry::new();
         reg.register(make_card_def());
         let mut tree = ComponentTree::new();
-        let card_id = tree.create(&reg, "Card", HashMap::from([("title".into(), PropValue::Str("Card".into()))]), None).unwrap();
-        tree.set_slot_content(card_id, "header", vec!["logo_widget".into(), "nav_widget".into()]).unwrap();
-        tree.set_slot_content(card_id, "footer", vec!["copyright_widget".into()]).unwrap();
+        let card_id = tree
+            .create(
+                &reg,
+                "Card",
+                HashMap::from([("title".into(), PropValue::Str("Card".into()))]),
+                None,
+            )
+            .unwrap();
+        tree.set_slot_content(card_id, "header", vec!["logo_widget".into(), "nav_widget".into()])
+            .unwrap();
+        tree.set_slot_content(card_id, "footer", vec!["copyright_widget".into()])
+            .unwrap();
         let proj = tree.slot_projection(card_id).unwrap();
         assert_eq!(proj.resolve("header", &[]), vec!["logo_widget", "nav_widget"]);
         assert_eq!(proj.resolve("footer", &[]), vec!["copyright_widget"]);

@@ -5,7 +5,6 @@
 //! Windows-only (`#[cfg(target_os = "windows")]`).
 
 #![allow(unsafe_code)]
-
 #![allow(non_snake_case)]
 #![allow(clippy::upper_case_acronyms)]
 
@@ -21,12 +20,12 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::framebuffer::Framebuffer;
-use crate::win32_sys::{BOOL, HCURSOR, HINSTANCE, HWND, IDC_ARROW, LPARAM, LRESULT, MSG, WPARAM};
 #[cfg(target_os = "windows")]
 use crate::win32_sys::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetModuleHandleW, LoadCursorW, PeekMessageW, ShowWindow,
-    TranslateMessage,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetModuleHandleW, LoadCursorW, PeekMessageW,
+    ShowWindow, TranslateMessage,
 };
+use crate::win32_sys::{BOOL, HCURSOR, HINSTANCE, HWND, IDC_ARROW, LPARAM, LRESULT, MSG, WPARAM};
 
 // ── Win32 type aliases ───────────────────────────────────────────────────────
 
@@ -146,9 +145,19 @@ extern "system" {
     fn SetTimer(hWnd: HWND, nIDEvent: usize, uElapse: UINT, lpTimerFunc: *const c_void) -> usize;
     fn KillTimer(hWnd: HWND, uIDEvent: usize) -> BOOL;
     fn StretchDIBits(
-        hdc: HDC, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32,
-        xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32,
-        lpBits: *const u8, lpbmi: *const BITMAPINFOHEADER, iUsage: UINT, rop: DWORD,
+        hdc: HDC,
+        xDest: i32,
+        yDest: i32,
+        DestWidth: i32,
+        DestHeight: i32,
+        xSrc: i32,
+        ySrc: i32,
+        SrcWidth: i32,
+        SrcHeight: i32,
+        lpBits: *const u8,
+        lpbmi: *const BITMAPINFOHEADER,
+        iUsage: UINT,
+        rop: DWORD,
     ) -> i32;
 }
 
@@ -157,25 +166,88 @@ mod ffi_stub {
     #![allow(unused)]
     use super::*;
     use crate::win32_sys::HMENU;
-    pub unsafe fn GetModuleHandleW(_: *const u16) -> HINSTANCE { std::ptr::null_mut() }
-    pub unsafe fn RegisterClassExW(_: *const WNDCLASSEXW) -> ATOM { 0 }
-    pub unsafe fn CreateWindowExW(_:DWORD,_:*const u16,_:*const u16,_:DWORD,_:i32,_:i32,_:i32,_:i32,_:HWND,_:HMENU,_:HINSTANCE,_:*mut c_void) -> HWND { std::ptr::null_mut() }
-    pub unsafe fn ShowWindow(_: HWND, _: i32) -> BOOL { 0 }
-    pub unsafe fn UpdateWindow(_: HWND) -> BOOL { 0 }
-    pub unsafe fn PeekMessageW(_:*mut MSG,_:HWND,_:UINT,_:UINT,_:UINT) -> BOOL { 0 }
-    pub unsafe fn TranslateMessage(_: *const MSG) -> BOOL { 0 }
-    pub unsafe fn DispatchMessageW(_: *const MSG) -> LRESULT { 0 }
-    pub unsafe fn DefWindowProcW(_:HWND,_:UINT,_:WPARAM,_:LPARAM) -> LRESULT { 0 }
+    pub unsafe fn GetModuleHandleW(_: *const u16) -> HINSTANCE {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn RegisterClassExW(_: *const WNDCLASSEXW) -> ATOM {
+        0
+    }
+    pub unsafe fn CreateWindowExW(
+        _: DWORD,
+        _: *const u16,
+        _: *const u16,
+        _: DWORD,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: HWND,
+        _: HMENU,
+        _: HINSTANCE,
+        _: *mut c_void,
+    ) -> HWND {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn ShowWindow(_: HWND, _: i32) -> BOOL {
+        0
+    }
+    pub unsafe fn UpdateWindow(_: HWND) -> BOOL {
+        0
+    }
+    pub unsafe fn PeekMessageW(_: *mut MSG, _: HWND, _: UINT, _: UINT, _: UINT) -> BOOL {
+        0
+    }
+    pub unsafe fn TranslateMessage(_: *const MSG) -> BOOL {
+        0
+    }
+    pub unsafe fn DispatchMessageW(_: *const MSG) -> LRESULT {
+        0
+    }
+    pub unsafe fn DefWindowProcW(_: HWND, _: UINT, _: WPARAM, _: LPARAM) -> LRESULT {
+        0
+    }
     pub unsafe fn PostQuitMessage(_: i32) {}
-    pub unsafe fn BeginPaint(_:HWND,_:*mut PAINTSTRUCT) -> HDC { std::ptr::null_mut() }
-    pub unsafe fn EndPaint(_:HWND,_:*const PAINTSTRUCT) -> BOOL { 0 }
-    pub unsafe fn InvalidateRect(_:HWND,_:*const RECT,_:BOOL) -> BOOL { 0 }
-    pub unsafe fn GetClientRect(_:HWND,_:*mut RECT) -> BOOL { 0 }
-    pub unsafe fn LoadCursorW(_:HINSTANCE,_:*const u16) -> HCURSOR { std::ptr::null_mut() }
-    pub unsafe fn SetTimer(_:HWND,_:usize,_:UINT,_:*const c_void) -> usize { 0 }
-    pub unsafe fn KillTimer(_:HWND,_:usize) -> BOOL { 0 }
-    pub unsafe fn StretchDIBits(_:HDC,_:i32,_:i32,_:i32,_:i32,_:i32,_:i32,_:i32,_:i32,_:*const u8,_:*const BITMAPINFOHEADER,_:UINT,_:DWORD) -> i32 { 0 }
-    pub unsafe fn DestroyWindow(_: HWND) -> BOOL { 0 }
+    pub unsafe fn BeginPaint(_: HWND, _: *mut PAINTSTRUCT) -> HDC {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn EndPaint(_: HWND, _: *const PAINTSTRUCT) -> BOOL {
+        0
+    }
+    pub unsafe fn InvalidateRect(_: HWND, _: *const RECT, _: BOOL) -> BOOL {
+        0
+    }
+    pub unsafe fn GetClientRect(_: HWND, _: *mut RECT) -> BOOL {
+        0
+    }
+    pub unsafe fn LoadCursorW(_: HINSTANCE, _: *const u16) -> HCURSOR {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SetTimer(_: HWND, _: usize, _: UINT, _: *const c_void) -> usize {
+        0
+    }
+    pub unsafe fn KillTimer(_: HWND, _: usize) -> BOOL {
+        0
+    }
+    pub unsafe fn StretchDIBits(
+        _: HDC,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: *const u8,
+        _: *const BITMAPINFOHEADER,
+        _: UINT,
+        _: DWORD,
+    ) -> i32 {
+        0
+    }
+    pub unsafe fn DestroyWindow(_: HWND) -> BOOL {
+        0
+    }
 }
 #[cfg(not(target_os = "windows"))]
 use ffi_stub::*;
@@ -186,8 +258,12 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn loword(l: LPARAM) -> i32 { (l & 0xFFFF) as i16 as i32 }
-fn hiword(l: LPARAM) -> i32 { ((l >> 16) & 0xFFFF) as i16 as i32 }
+fn loword(l: LPARAM) -> i32 {
+    (l & 0xFFFF) as i16 as i32
+}
+fn hiword(l: LPARAM) -> i32 {
+    ((l >> 16) & 0xFFFF) as i16 as i32
+}
 
 // ── Global state for WndProc callback ────────────────────────────────────────
 // Win32 WndProc is a bare function pointer; we use thread-local state.
@@ -199,10 +275,10 @@ static WINDOW_ALIVE: AtomicBool = AtomicBool::new(false);
 pub enum WinEvent {
     MouseMove { x: i32, y: i32 },
     MouseDown { x: i32, y: i32, button: u8 },
-    MouseUp   { x: i32, y: i32, button: u8 },
+    MouseUp { x: i32, y: i32, button: u8 },
     MouseWheel { x: i32, y: i32, delta: i32 },
     KeyDown { vk: u32 },
-    KeyUp   { vk: u32 },
+    KeyUp { vk: u32 },
     CharInput { ch: char },
     Resize { width: u32, height: u32 },
     Close,
@@ -269,24 +345,42 @@ unsafe fn wnd_proc_body(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT 
             let h_new = hiword(l) as u32;
             if w_new > 0 && h_new > 0 {
                 WIN_SIZE.with(|s| *s.borrow_mut() = (w_new, h_new));
-                push_event(WinEvent::Resize { width: w_new, height: h_new });
+                push_event(WinEvent::Resize {
+                    width: w_new,
+                    height: h_new,
+                });
             }
             0
         }
         WM_MOUSEMOVE => {
-            push_event(WinEvent::MouseMove { x: loword(l), y: hiword(l) });
+            push_event(WinEvent::MouseMove {
+                x: loword(l),
+                y: hiword(l),
+            });
             0
         }
         WM_LBUTTONDOWN => {
-            push_event(WinEvent::MouseDown { x: loword(l), y: hiword(l), button: 0 });
+            push_event(WinEvent::MouseDown {
+                x: loword(l),
+                y: hiword(l),
+                button: 0,
+            });
             0
         }
         WM_LBUTTONUP => {
-            push_event(WinEvent::MouseUp { x: loword(l), y: hiword(l), button: 0 });
+            push_event(WinEvent::MouseUp {
+                x: loword(l),
+                y: hiword(l),
+                button: 0,
+            });
             0
         }
         WM_RBUTTONDOWN => {
-            push_event(WinEvent::MouseDown { x: loword(l), y: hiword(l), button: 1 });
+            push_event(WinEvent::MouseDown {
+                x: loword(l),
+                y: hiword(l),
+                button: 1,
+            });
             0
         }
         WM_KEYDOWN => {
@@ -305,7 +399,11 @@ unsafe fn wnd_proc_body(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT 
         }
         WM_MOUSEWHEEL => {
             let delta = hiword(w as isize);
-            push_event(WinEvent::MouseWheel { x: loword(l), y: hiword(l), delta });
+            push_event(WinEvent::MouseWheel {
+                x: loword(l),
+                y: hiword(l),
+                delta,
+            });
             0
         }
         WM_TIMER => {
@@ -346,8 +444,10 @@ pub fn create_window(title: &str, width: u32, height: u32) -> Result<HWND, Strin
             class_name.as_ptr(),
             title_wide.as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT,
-            width as i32, height as i32,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            width as i32,
+            height as i32,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinstance,
@@ -374,7 +474,9 @@ pub fn pump_messages() -> bool {
     unsafe {
         let mut msg = std::mem::zeroed::<MSG>();
         while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-            if msg.message == 0x0012 /* WM_QUIT */ {
+            if msg.message == 0x0012
+            /* WM_QUIT */
+            {
                 return false;
             }
             TranslateMessage(&msg);
@@ -414,9 +516,13 @@ pub unsafe fn blit_with_getdc(hwnd: HWND, fb: &Framebuffer) {
         fn ReleaseDC(hWnd: HWND, hDC: HDC) -> i32;
     }
     #[cfg(not(target_os = "windows"))]
-    unsafe fn GetDC(_: HWND) -> HDC { std::ptr::null_mut() }
+    unsafe fn GetDC(_: HWND) -> HDC {
+        std::ptr::null_mut()
+    }
     #[cfg(not(target_os = "windows"))]
-    unsafe fn ReleaseDC(_: HWND, _: HDC) -> i32 { 0 }
+    unsafe fn ReleaseDC(_: HWND, _: HDC) -> i32 {
+        0
+    }
 
     unsafe {
         let hdc = GetDC(hwnd);
@@ -445,8 +551,14 @@ unsafe fn blit_to_dc(hdc: HDC, fb: &Framebuffer) {
     let (cw, ch) = window_size();
     StretchDIBits(
         hdc,
-        0, 0, cw as i32, ch as i32,
-        0, 0, fb.width as i32, fb.height as i32,
+        0,
+        0,
+        cw as i32,
+        ch as i32,
+        0,
+        0,
+        fb.width as i32,
+        fb.height as i32,
         bgr.as_ptr(),
         &bmi,
         DIB_RGB_COLORS,

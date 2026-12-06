@@ -22,10 +22,16 @@ impl Vec3 {
     pub const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
     pub const ONE: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 };
     pub const UP: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 };
-    pub const FORWARD: Vec3 = Vec3 { x: 0.0, y: 0.0, z: -1.0 };
+    pub const FORWARD: Vec3 = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: -1.0,
+    };
     pub const RIGHT: Vec3 = Vec3 { x: 1.0, y: 0.0, z: 0.0 };
 
-    pub fn new(x: f64, y: f64, z: f64) -> Self { Vec3 { x, y, z } }
+    pub fn new(x: f64, y: f64, z: f64) -> Self {
+        Vec3 { x, y, z }
+    }
 
     pub fn length(&self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()
@@ -33,8 +39,14 @@ impl Vec3 {
 
     pub fn normalize(&self) -> Vec3 {
         let len = self.length();
-        if len < 1e-12 { return Vec3::ZERO; }
-        Vec3 { x: self.x / len, y: self.y / len, z: self.z / len }
+        if len < 1e-12 {
+            return Vec3::ZERO;
+        }
+        Vec3 {
+            x: self.x / len,
+            y: self.y / len,
+            z: self.z / len,
+        }
     }
 
     pub fn dot(&self, other: &Vec3) -> f64 {
@@ -50,15 +62,27 @@ impl Vec3 {
     }
 
     pub fn add(&self, other: &Vec3) -> Vec3 {
-        Vec3 { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+        Vec3 {
+            x: self.x + other.x,
+            y: self.y + other.y,
+            z: self.z + other.z,
+        }
     }
 
     pub fn sub(&self, other: &Vec3) -> Vec3 {
-        Vec3 { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+        Vec3 {
+            x: self.x - other.x,
+            y: self.y - other.y,
+            z: self.z - other.z,
+        }
     }
 
     pub fn scale(&self, s: f64) -> Vec3 {
-        Vec3 { x: self.x * s, y: self.y * s, z: self.z * s }
+        Vec3 {
+            x: self.x * s,
+            y: self.y * s,
+            z: self.z * s,
+        }
     }
 
     pub fn lerp(&self, other: &Vec3, t: f64) -> Vec3 {
@@ -84,13 +108,23 @@ pub struct Quat {
 }
 
 impl Quat {
-    pub const IDENTITY: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    pub const IDENTITY: Quat = Quat {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
 
     pub fn from_axis_angle(axis: &Vec3, angle_rad: f64) -> Self {
         let half = angle_rad * 0.5;
         let s = half.sin();
         let n = axis.normalize();
-        Quat { x: n.x * s, y: n.y * s, z: n.z * s, w: half.cos() }
+        Quat {
+            x: n.x * s,
+            y: n.y * s,
+            z: n.z * s,
+            w: half.cos(),
+        }
     }
 
     pub fn from_euler(x: f64, y: f64, z: f64) -> Self {
@@ -119,9 +153,7 @@ impl Quat {
         let s = self.w;
         let d = u.dot(v);
         let c = u.cross(v);
-        u.scale(2.0 * d)
-            .add(&v.scale(s * s - u.dot(&u)))
-            .add(&c.scale(2.0 * s))
+        u.scale(2.0 * d).add(&v.scale(s * s - u.dot(&u))).add(&c.scale(2.0 * s))
     }
 
     pub fn slerp(&self, other: &Quat, t: f64) -> Quat {
@@ -160,22 +192,25 @@ pub struct Mat4 {
 }
 
 impl Mat4 {
-    pub const IDENTITY: Mat4 = Mat4 { m: [
-        1.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 1.0,
-    ]};
+    pub const IDENTITY: Mat4 = Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+    };
 
     pub fn translation(x: f64, y: f64, z: f64) -> Self {
         let mut m = Self::IDENTITY;
-        m.m[12] = x; m.m[13] = y; m.m[14] = z;
+        m.m[12] = x;
+        m.m[13] = y;
+        m.m[14] = z;
         m
     }
 
     pub fn scaling(x: f64, y: f64, z: f64) -> Self {
         let mut m = Self::IDENTITY;
-        m.m[0] = x; m.m[5] = y; m.m[10] = z;
+        m.m[0] = x;
+        m.m[5] = y;
+        m.m[10] = z;
         m
     }
 
@@ -183,47 +218,103 @@ impl Mat4 {
         let (xx, yy, zz) = (q.x * q.x, q.y * q.y, q.z * q.z);
         let (xy, xz, yz) = (q.x * q.y, q.x * q.z, q.y * q.z);
         let (wx, wy, wz) = (q.w * q.x, q.w * q.y, q.w * q.z);
-        Mat4 { m: [
-            1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy), 0.0,
-            2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx), 0.0,
-            2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy), 0.0,
-            0.0, 0.0, 0.0, 1.0,
-        ]}
+        Mat4 {
+            m: [
+                1.0 - 2.0 * (yy + zz),
+                2.0 * (xy + wz),
+                2.0 * (xz - wy),
+                0.0,
+                2.0 * (xy - wz),
+                1.0 - 2.0 * (xx + zz),
+                2.0 * (yz + wx),
+                0.0,
+                2.0 * (xz + wy),
+                2.0 * (yz - wx),
+                1.0 - 2.0 * (xx + yy),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+            ],
+        }
     }
 
     pub fn perspective(fov_rad: f64, aspect: f64, near: f64, far: f64) -> Self {
         let f = 1.0 / (fov_rad * 0.5).tan();
         let range_inv = 1.0 / (near - far);
-        Mat4 { m: [
-            f / aspect, 0.0, 0.0, 0.0,
-            0.0, f, 0.0, 0.0,
-            0.0, 0.0, (far + near) * range_inv, -1.0,
-            0.0, 0.0, 2.0 * far * near * range_inv, 0.0,
-        ]}
+        Mat4 {
+            m: [
+                f / aspect,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                f,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                (far + near) * range_inv,
+                -1.0,
+                0.0,
+                0.0,
+                2.0 * far * near * range_inv,
+                0.0,
+            ],
+        }
     }
 
     pub fn orthographic(left: f64, right: f64, bottom: f64, top: f64, near: f64, far: f64) -> Self {
         let w = right - left;
         let h = top - bottom;
         let d = far - near;
-        Mat4 { m: [
-            2.0 / w, 0.0, 0.0, 0.0,
-            0.0, 2.0 / h, 0.0, 0.0,
-            0.0, 0.0, -2.0 / d, 0.0,
-            -(right + left) / w, -(top + bottom) / h, -(far + near) / d, 1.0,
-        ]}
+        Mat4 {
+            m: [
+                2.0 / w,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                2.0 / h,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -2.0 / d,
+                0.0,
+                -(right + left) / w,
+                -(top + bottom) / h,
+                -(far + near) / d,
+                1.0,
+            ],
+        }
     }
 
     pub fn look_at(eye: &Vec3, target: &Vec3, up: &Vec3) -> Self {
         let z = eye.sub(target).normalize();
         let x = up.cross(&z).normalize();
         let y = z.cross(&x);
-        Mat4 { m: [
-            x.x, y.x, z.x, 0.0,
-            x.y, y.y, z.y, 0.0,
-            x.z, y.z, z.z, 0.0,
-            -x.dot(eye), -y.dot(eye), -z.dot(eye), 1.0,
-        ]}
+        Mat4 {
+            m: [
+                x.x,
+                y.x,
+                z.x,
+                0.0,
+                x.y,
+                y.y,
+                z.y,
+                0.0,
+                x.z,
+                y.z,
+                z.z,
+                0.0,
+                -x.dot(eye),
+                -y.dot(eye),
+                -z.dot(eye),
+                1.0,
+            ],
+        }
     }
 
     pub fn multiply(&self, other: &Mat4) -> Mat4 {
@@ -272,22 +363,40 @@ impl Color3 {
     pub const GREEN: Color3 = Color3 { r: 0.0, g: 1.0, b: 0.0 };
     pub const BLUE: Color3 = Color3 { r: 0.0, g: 0.0, b: 1.0 };
 
-    pub fn new(r: f64, g: f64, b: f64) -> Self { Color3 { r, g, b } }
+    pub fn new(r: f64, g: f64, b: f64) -> Self {
+        Color3 { r, g, b }
+    }
 
     pub fn scale(&self, s: f64) -> Color3 {
-        Color3 { r: self.r * s, g: self.g * s, b: self.b * s }
+        Color3 {
+            r: self.r * s,
+            g: self.g * s,
+            b: self.b * s,
+        }
     }
 
     pub fn add(&self, other: &Color3) -> Color3 {
-        Color3 { r: self.r + other.r, g: self.g + other.g, b: self.b + other.b }
+        Color3 {
+            r: self.r + other.r,
+            g: self.g + other.g,
+            b: self.b + other.b,
+        }
     }
 
     pub fn multiply(&self, other: &Color3) -> Color3 {
-        Color3 { r: self.r * other.r, g: self.g * other.g, b: self.b * other.b }
+        Color3 {
+            r: self.r * other.r,
+            g: self.g * other.g,
+            b: self.b * other.b,
+        }
     }
 
     pub fn clamp(&self) -> Color3 {
-        Color3 { r: self.r.clamp(0.0, 1.0), g: self.g.clamp(0.0, 1.0), b: self.b.clamp(0.0, 1.0) }
+        Color3 {
+            r: self.r.clamp(0.0, 1.0),
+            g: self.g.clamp(0.0, 1.0),
+            b: self.b.clamp(0.0, 1.0),
+        }
     }
 
     pub fn to_rgb8(&self) -> (u8, u8, u8) {
@@ -330,26 +439,64 @@ pub enum Object3DKind {
 /// Camera projection types.
 #[derive(Debug, Clone)]
 pub enum CameraProjection {
-    Perspective { fov: f64, aspect: f64, near: f64, far: f64 },
-    Orthographic { left: f64, right: f64, top: f64, bottom: f64, near: f64, far: f64 },
+    Perspective {
+        fov: f64,
+        aspect: f64,
+        near: f64,
+        far: f64,
+    },
+    Orthographic {
+        left: f64,
+        right: f64,
+        top: f64,
+        bottom: f64,
+        near: f64,
+        far: f64,
+    },
 }
 
 /// Light types.
 #[derive(Debug, Clone)]
 pub enum LightKind {
-    Ambient { color: Color3, intensity: f64 },
-    Directional { color: Color3, intensity: f64, direction: Vec3 },
-    Point { color: Color3, intensity: f64, range: f64 },
-    Spot { color: Color3, intensity: f64, direction: Vec3, angle: f64, penumbra: f64 },
-    Hemisphere { sky_color: Color3, ground_color: Color3, intensity: f64 },
+    Ambient {
+        color: Color3,
+        intensity: f64,
+    },
+    Directional {
+        color: Color3,
+        intensity: f64,
+        direction: Vec3,
+    },
+    Point {
+        color: Color3,
+        intensity: f64,
+        range: f64,
+    },
+    Spot {
+        color: Color3,
+        intensity: f64,
+        direction: Vec3,
+        angle: f64,
+        penumbra: f64,
+    },
+    Hemisphere {
+        sky_color: Color3,
+        ground_color: Color3,
+        intensity: f64,
+    },
 }
 
 impl Object3D {
     pub fn new(id: NodeId3D, name: &str) -> Self {
         Object3D {
-            id, name: name.into(),
-            position: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE,
-            visible: true, parent: None, children: Vec::new(),
+            id,
+            name: name.into(),
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            visible: true,
+            parent: None,
+            children: Vec::new(),
             kind: Object3DKind::Empty,
         }
     }
@@ -429,7 +576,10 @@ impl Scene {
     pub fn add_mesh(&mut self, name: &str, geometry_id: u64, material_id: u64) -> NodeId3D {
         let id = self.alloc_id();
         let mut obj = Object3D::new(id, name);
-        obj.kind = Object3DKind::Mesh { geometry_id, material_id };
+        obj.kind = Object3DKind::Mesh {
+            geometry_id,
+            material_id,
+        };
         self.objects.insert(id, obj);
         id
     }
@@ -440,15 +590,33 @@ impl Scene {
         let mut obj = Object3D::new(id, name);
         obj.kind = Object3DKind::Camera(CameraProjection::Perspective { fov, aspect, near, far });
         self.objects.insert(id, obj);
-        if self.active_camera.is_none() { self.active_camera = Some(id); }
+        if self.active_camera.is_none() {
+            self.active_camera = Some(id);
+        }
         id
     }
 
     /// Add an orthographic camera.
-    pub fn add_ortho_camera(&mut self, name: &str, left: f64, right: f64, top: f64, bottom: f64, near: f64, far: f64) -> NodeId3D {
+    pub fn add_ortho_camera(
+        &mut self,
+        name: &str,
+        left: f64,
+        right: f64,
+        top: f64,
+        bottom: f64,
+        near: f64,
+        far: f64,
+    ) -> NodeId3D {
         let id = self.alloc_id();
         let mut obj = Object3D::new(id, name);
-        obj.kind = Object3DKind::Camera(CameraProjection::Orthographic { left, right, top, bottom, near, far });
+        obj.kind = Object3DKind::Camera(CameraProjection::Orthographic {
+            left,
+            right,
+            top,
+            bottom,
+            near,
+            far,
+        });
         self.objects.insert(id, obj);
         id
     }
@@ -480,13 +648,22 @@ impl Scene {
         }
     }
 
-    pub fn get(&self, id: NodeId3D) -> Option<&Object3D> { self.objects.get(&id) }
-    pub fn get_mut(&mut self, id: NodeId3D) -> Option<&mut Object3D> { self.objects.get_mut(&id) }
-    pub fn object_count(&self) -> usize { self.objects.len() }
+    pub fn get(&self, id: NodeId3D) -> Option<&Object3D> {
+        self.objects.get(&id)
+    }
+    pub fn get_mut(&mut self, id: NodeId3D) -> Option<&mut Object3D> {
+        self.objects.get_mut(&id)
+    }
+    pub fn object_count(&self) -> usize {
+        self.objects.len()
+    }
 
     /// Get all lights in the scene.
     pub fn lights(&self) -> Vec<&Object3D> {
-        self.objects.values().filter(|o| matches!(o.kind, Object3DKind::Light(_))).collect()
+        self.objects
+            .values()
+            .filter(|o| matches!(o.kind, Object3DKind::Light(_)))
+            .collect()
     }
 
     /// Get the active camera.
@@ -496,7 +673,10 @@ impl Scene {
 
     /// Get all meshes.
     pub fn meshes(&self) -> Vec<&Object3D> {
-        self.objects.values().filter(|o| matches!(o.kind, Object3DKind::Mesh { .. })).collect()
+        self.objects
+            .values()
+            .filter(|o| matches!(o.kind, Object3DKind::Mesh { .. }))
+            .collect()
     }
 
     /// Compute world matrix for an object (traversing parent chain).
@@ -532,9 +712,14 @@ impl Scene {
                 Object3DKind::Camera(CameraProjection::Perspective { fov, aspect, near, far }) => {
                     Mat4::perspective(*fov, *aspect, *near, *far)
                 }
-                Object3DKind::Camera(CameraProjection::Orthographic { left, right, top, bottom, near, far }) => {
-                    Mat4::orthographic(*left, *right, *bottom, *top, *near, *far)
-                }
+                Object3DKind::Camera(CameraProjection::Orthographic {
+                    left,
+                    right,
+                    top,
+                    bottom,
+                    near,
+                    far,
+                }) => Mat4::orthographic(*left, *right, *bottom, *top, *near, *far),
                 _ => Mat4::IDENTITY,
             }
         } else {
@@ -585,9 +770,12 @@ pub struct OrbitControls {
 impl OrbitControls {
     pub fn new(target: Vec3, distance: f64) -> Self {
         OrbitControls {
-            target, distance,
-            azimuth: 0.0, elevation: 0.4,
-            min_distance: 0.1, max_distance: 1000.0,
+            target,
+            distance,
+            azimuth: 0.0,
+            elevation: 0.4,
+            min_distance: 0.1,
+            max_distance: 1000.0,
             min_elevation: -std::f64::consts::FRAC_PI_2 + 0.01,
             max_elevation: std::f64::consts::FRAC_PI_2 - 0.01,
         }
@@ -676,9 +864,14 @@ mod tests {
         let mut scene = Scene::new("test");
         let cam = scene.add_perspective_camera("cam", 1.0, 1.5, 0.1, 100.0);
         let mesh = scene.add_mesh("cube", 0, 0);
-        let light = scene.add_light("sun", LightKind::Directional {
-            color: Color3::WHITE, intensity: 1.0, direction: Vec3::new(0.0, -1.0, 0.0),
-        });
+        let light = scene.add_light(
+            "sun",
+            LightKind::Directional {
+                color: Color3::WHITE,
+                intensity: 1.0,
+                direction: Vec3::new(0.0, -1.0, 0.0),
+            },
+        );
         assert_eq!(scene.object_count(), 3);
         assert!(scene.camera().is_some());
         assert_eq!(scene.lights().len(), 1);
@@ -770,8 +963,15 @@ mod tests {
     #[test]
     fn fog_and_background() {
         let mut scene = Scene::new("test");
-        scene.fog = Fog::Linear { color: Color3::WHITE, near: 10.0, far: 100.0 };
-        scene.background = Background::Gradient { top: Color3::BLUE, bottom: Color3::WHITE };
+        scene.fog = Fog::Linear {
+            color: Color3::WHITE,
+            near: 10.0,
+            far: 100.0,
+        };
+        scene.background = Background::Gradient {
+            top: Color3::BLUE,
+            bottom: Color3::WHITE,
+        };
         if let Fog::Linear { near, far, .. } = &scene.fog {
             assert_eq!(*near, 10.0);
             assert_eq!(*far, 100.0);

@@ -26,8 +26,8 @@
 
 #![allow(unsafe_code)]
 
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -87,7 +87,8 @@ fn secure_random(buf: &mut [u8]) -> Result<(), VmError> {
 /// Decrypt data written by the OLD scheme (SHA-256 keystream with a SHA-256 tag; not AES, never reviewed).
 /// Kept only so existing data stays readable; `secure_encrypt` no longer produces this format.
 fn legacy_decrypt(encrypted: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
-    if encrypted.len() < 44 { // 12 nonce + 0 data + 32 tag minimum
+    if encrypted.len() < 44 {
+        // 12 nonce + 0 data + 32 tag minimum
         return Err("encrypted data too short".to_string());
     }
 
@@ -145,8 +146,16 @@ fn base64_encode(data: &[u8]) -> String {
         let triple = (b0 << 16) | (b1 << 8) | b2;
         result.push(CHARS[((triple >> 18) & 0x3F) as usize] as char);
         result.push(CHARS[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 { CHARS[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
-        result.push(if chunk.len() > 2 { CHARS[(triple & 0x3F) as usize] as char } else { '=' });
+        result.push(if chunk.len() > 1 {
+            CHARS[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        result.push(if chunk.len() > 2 {
+            CHARS[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
     }
     result
 }
@@ -164,7 +173,10 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    let bytes: Vec<u8> = input.bytes().filter(|&b| b != b'\n' && b != b'\r' && b != b' ').collect();
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|&b| b != b'\n' && b != b'\r' && b != b' ')
+        .collect();
     if bytes.len() % 4 != 0 {
         return Err("invalid base64 length".to_string());
     }
@@ -177,33 +189,39 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         let d = char_to_val(chunk[3])? as u32;
         let triple = (a << 18) | (b << 12) | (c << 6) | d;
         result.push(((triple >> 16) & 0xFF) as u8);
-        if chunk[2] != b'=' { result.push(((triple >> 8) & 0xFF) as u8); }
-        if chunk[3] != b'=' { result.push((triple & 0xFF) as u8); }
+        if chunk[2] != b'=' {
+            result.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if chunk[3] != b'=' {
+            result.push((triple & 0xFF) as u8);
+        }
     }
     Ok(result)
 }
 
 // ── Security state ────────────────────────────────────────────
 struct SecurityState {
-    pin_hash: Option<String>,  // PBKDF2-HMAC-SHA256 of the PIN (hex), with `pin_salt`
+    pin_hash: Option<String>, // PBKDF2-HMAC-SHA256 of the PIN (hex), with `pin_salt`
     pin_salt: [u8; 16],
     is_locked: bool,
     failed_attempts: u32,
     lockout_until_ms: u64,
-    evidence_chain: Vec<String>,  // Chain of evidence hashes
+    evidence_chain: Vec<String>, // Chain of evidence hashes
 }
 
 static SECURITY: OnceLock<Mutex<SecurityState>> = OnceLock::new();
 
 fn security_state() -> &'static Mutex<SecurityState> {
-    SECURITY.get_or_init(|| Mutex::new(SecurityState {
-        pin_hash: None,
-        pin_salt: [0; 16],
-        is_locked: false,
-        failed_attempts: 0,
-        lockout_until_ms: 0,
-        evidence_chain: Vec::new(),
-    }))
+    SECURITY.get_or_init(|| {
+        Mutex::new(SecurityState {
+            pin_hash: None,
+            pin_salt: [0; 16],
+            is_locked: false,
+            failed_attempts: 0,
+            lockout_until_ms: 0,
+            evidence_chain: Vec::new(),
+        })
+    })
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -224,7 +242,9 @@ pub fn builtin_secure_encrypt(args: &[Value]) -> Result<Value, VmError> {
         _ => return Err(VmError::runtime_error("secure_encrypt: password must be string")),
     };
 
-    Ok(Value::Str(base64_encode(&encrypt_bytes(&data, password.as_bytes(), ENCRYPT_ITERATIONS)?).into()))
+    Ok(Value::Str(
+        base64_encode(&encrypt_bytes(&data, password.as_bytes(), ENCRYPT_ITERATIONS)?).into(),
+    ))
 }
 
 /// Seal `data` as format 3 with the given PBKDF2 round count.
@@ -280,7 +300,8 @@ fn decrypt_bytes(raw: &[u8], password: &[u8]) -> Result<Vec<u8>, VmError> {
     } else {
         // data from the older scheme
         let mut key = pbkdf2_sha256(password, &raw[..16], LEGACY_ITERATIONS);
-        let out = legacy_decrypt(&raw[16..], &key).map_err(|e| VmError::runtime_error(format!("secure_decrypt: {}", e)));
+        let out =
+            legacy_decrypt(&raw[16..], &key).map_err(|e| VmError::runtime_error(format!("secure_decrypt: {}", e)));
         crate::encryption::wipe(&mut key);
         out
     }
@@ -288,7 +309,9 @@ fn decrypt_bytes(raw: &[u8], password: &[u8]) -> Result<Vec<u8>, VmError> {
 
 /// True when `raw` (decoded `secure_encrypt` output) is not in the current format.
 pub fn needs_rewrap(raw: &[u8]) -> bool {
-    !(raw.starts_with(FORMAT_MAGIC) && raw.len() >= HEADER_LEN_V3 + 12 + 16 && raw[4..8] >= ENCRYPT_ITERATIONS.to_be_bytes()[..])
+    !(raw.starts_with(FORMAT_MAGIC)
+        && raw.len() >= HEADER_LEN_V3 + 12 + 16
+        && raw[4..8] >= ENCRYPT_ITERATIONS.to_be_bytes()[..])
 }
 
 /// Rehash-on-read for stored ciphertexts: decrypt with the password and, if the data is in an older format (or fewer
@@ -296,7 +319,15 @@ pub fn needs_rewrap(raw: &[u8]) -> bool {
 pub fn rewrap(encrypted_b64: &str, password: &str) -> Result<Option<String>, VmError> {
     let raw = base64_decode(encrypted_b64).map_err(|e| VmError::runtime_error(format!("secure_decrypt: {}", e)))?;
     let mut plain = decrypt_bytes(&raw, password.as_bytes())?;
-    let out = if needs_rewrap(&raw) { Some(base64_encode(&encrypt_bytes(&plain, password.as_bytes(), ENCRYPT_ITERATIONS)?)) } else { None };
+    let out = if needs_rewrap(&raw) {
+        Some(base64_encode(&encrypt_bytes(
+            &plain,
+            password.as_bytes(),
+            ENCRYPT_ITERATIONS,
+        )?))
+    } else {
+        None
+    };
     crate::encryption::wipe(&mut plain);
     Ok(out)
 }
@@ -315,8 +346,7 @@ pub fn builtin_secure_decrypt(args: &[Value]) -> Result<Value, VmError> {
         _ => return Err(VmError::runtime_error("secure_decrypt: password must be string")),
     };
 
-    let raw = base64_decode(&encrypted_b64)
-        .map_err(|e| VmError::runtime_error(format!("secure_decrypt: {}", e)))?;
+    let raw = base64_decode(&encrypted_b64).map_err(|e| VmError::runtime_error(format!("secure_decrypt: {}", e)))?;
 
     let plaintext = decrypt_bytes(&raw, password.as_bytes())?;
 
@@ -349,8 +379,8 @@ pub fn builtin_secure_hash_file(args: &[Value]) -> Result<Value, VmError> {
         Value::Str(s) => s.clone(),
         _ => return Err(VmError::runtime_error("secure_hash_file: path must be string")),
     };
-    let data = std::fs::read(&path)
-        .map_err(|e| VmError::runtime_error(format!("secure_hash_file: {}: {}", path, e)))?;
+    let data =
+        std::fs::read(&path).map_err(|e| VmError::runtime_error(format!("secure_hash_file: {}: {}", path, e)))?;
     let hash = sha256(&data);
     Ok(Value::Str(hex_encode(&hash).into()))
 }
@@ -377,7 +407,9 @@ pub fn builtin_secure_pin_set(args: &[Value]) -> Result<Value, VmError> {
         _ => return Err(VmError::runtime_error("secure_pin_set: PIN must be string or number")),
     };
     if pin.len() < 4 {
-        return Err(VmError::runtime_error("secure_pin_set: PIN must be at least 4 characters"));
+        return Err(VmError::runtime_error(
+            "secure_pin_set: PIN must be at least 4 characters",
+        ));
     }
 
     // A random salt and a slow hash: a bare SHA-256 of a 4-digit PIN falls to a 10,000-entry table.
@@ -385,7 +417,8 @@ pub fn builtin_secure_pin_set(args: &[Value]) -> Result<Value, VmError> {
     secure_random(&mut salt)?;
     let hash_hex = hex_encode(&pbkdf2_sha256(pin.as_bytes(), &salt, PIN_ITERATIONS));
 
-    let mut state = security_state().lock()
+    let mut state = security_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     state.pin_hash = Some(hash_hex);
     state.pin_salt = salt;
@@ -404,7 +437,8 @@ pub fn builtin_secure_pin_verify(args: &[Value]) -> Result<Value, VmError> {
         _ => return Err(VmError::runtime_error("PIN must be string or number")),
     };
 
-    let mut state = security_state().lock()
+    let mut state = security_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
 
     // Check lockout
@@ -444,7 +478,8 @@ pub fn builtin_secure_pin_verify(args: &[Value]) -> Result<Value, VmError> {
 /// secure_pin_is_set() → bool
 pub fn builtin_secure_pin_is_set(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let state = security_state().lock()
+    let state = security_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     Ok(Value::Bool(state.pin_hash.is_some()))
 }
@@ -452,7 +487,8 @@ pub fn builtin_secure_pin_is_set(args: &[Value]) -> Result<Value, VmError> {
 /// secure_lock() → null
 pub fn builtin_secure_lock(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mut state = security_state().lock()
+    let mut state = security_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     state.is_locked = true;
     Ok(Value::Null)
@@ -461,7 +497,8 @@ pub fn builtin_secure_lock(args: &[Value]) -> Result<Value, VmError> {
 /// secure_is_locked() → bool
 pub fn builtin_secure_is_locked(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let state = security_state().lock()
+    let state = security_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     Ok(Value::Bool(state.is_locked))
 }
@@ -479,8 +516,13 @@ pub fn builtin_secure_check_integrity(args: &[Value]) -> Result<Value, VmError> 
     #[cfg(target_os = "android")]
     {
         // Check common root indicators
-        let root_paths = ["/system/bin/su", "/system/xbin/su", "/sbin/su",
-                          "/system/app/Superuser.apk", "/data/local/xbin/su"];
+        let root_paths = [
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/sbin/su",
+            "/system/app/Superuser.apk",
+            "/data/local/xbin/su",
+        ];
         let rooted = root_paths.iter().any(|p| std::path::Path::new(p).exists());
         dict.insert("rooted".into(), Value::Bool(rooted));
 
@@ -523,7 +565,8 @@ pub fn builtin_evidence_hash(args: &[Value]) -> Result<Value, VmError> {
     let data_hash_hex = hex_encode(&data_hash);
 
     // Chain: hash of (previous_chain_hash + current_hash + timestamp)
-    let mut state = security_state().lock()
+    let mut state = security_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
 
     let prev_hash = state.evidence_chain.last().cloned().unwrap_or_default();
@@ -598,13 +641,26 @@ mod tests {
 
     #[test]
     fn sha256_and_pbkdf2_match_python_hashlib() {
-        assert_eq!(hex_encode(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            hex_encode(&sha256(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         let h = |iters| hex_encode(&pbkdf2_sha256(b"password", b"salt", iters));
         assert_eq!(h(1), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
-        assert_eq!(h(1000), "632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb3");
-        assert_eq!(h(4096), "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
+        assert_eq!(
+            h(1000),
+            "632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb3"
+        );
+        assert_eq!(
+            h(4096),
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        );
         // a key longer than the HMAC block size is hashed first
-        let long = hex_encode(&pbkdf2_sha256(b"passwordPASSWORDpassword", b"saltSALTsaltSALTsaltSALTsaltSALTsalt", 100));
+        let long = hex_encode(&pbkdf2_sha256(
+            b"passwordPASSWORDpassword",
+            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            100,
+        ));
         assert_eq!(long, "642ea3cc424c6e709af485b1e51692f0a7557aa922c0dddc7561830ed30fd4e9");
     }
 
@@ -616,13 +672,20 @@ mod tests {
         assert_eq!(text(builtin_secure_decrypt(&[s(&a), s("pw")])), "secret data \u{1F512}");
         let raw = base64_decode(&a).unwrap();
         assert!(raw.starts_with(b"KSE3"), "new data carries the version prefix");
-        assert_eq!(u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]), 600_000, "the round count is stored in the header");
+        assert_eq!(
+            u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]),
+            600_000,
+            "the round count is stored in the header"
+        );
         assert!(!needs_rewrap(&raw));
         let x = encrypt_bytes(b"same", b"pw", MIN_DECRYPT_ITERATIONS).unwrap();
         let y = encrypt_bytes(b"same", b"pw", MIN_DECRYPT_ITERATIONS).unwrap();
         assert_ne!(x, y, "salt and nonce must be fresh every time");
         assert_eq!(decrypt_bytes(&x, b"pw").unwrap(), b"same".to_vec());
-        assert_eq!(decrypt_bytes(&encrypt_bytes(b"", b"pw", MIN_DECRYPT_ITERATIONS).unwrap(), b"pw").unwrap(), Vec::<u8>::new());
+        assert_eq!(
+            decrypt_bytes(&encrypt_bytes(b"", b"pw", MIN_DECRYPT_ITERATIONS).unwrap(), b"pw").unwrap(),
+            Vec::<u8>::new()
+        );
     }
 
     #[test]
@@ -659,16 +722,28 @@ mod tests {
             let mut raw = base.clone();
             raw[4..8].copy_from_slice(&bad.to_be_bytes());
             let err = decrypt_bytes(&raw, b"pw").unwrap_err();
-            assert!(format!("{:?}", err).contains("iteration count"), "{} rounds: {:?}", bad, err);
+            assert!(
+                format!("{:?}", err).contains("iteration count"),
+                "{} rounds: {:?}",
+                bad,
+                err
+            );
         }
-        assert!(t.elapsed().as_secs() < 5, "rejection must be immediate, took {:?}", t.elapsed());
+        assert!(
+            t.elapsed().as_secs() < 5,
+            "rejection must be immediate, took {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
     fn data_from_the_old_schemes_can_still_be_read_and_is_rewrapped() {
         // produced by an independent Python implementation of the old format (salt 0..15, nonce 100..111)
         let old = "AAECAwQFBgcICQoLDA0OD2RlZmdoaWprbG1ubzeAv02U9Y6yTAuHh9ABFeh7Hr8WCd5IMyCcnvZoRO4jCdg+B21M8OAwQQPzSEaLxqyV3Cad5K5PnYEm/vQKBA==";
-        assert_eq!(text(builtin_secure_decrypt(&[s(old), s("pw")])), "legacy data from the old scheme");
+        assert_eq!(
+            text(builtin_secure_decrypt(&[s(old), s("pw")])),
+            "legacy data from the old scheme"
+        );
         assert!(builtin_secure_decrypt(&[s(old), s("nope")]).is_err());
         // format 2 (KSE2, 100,000 rounds, magic-only AAD), from tests/data/crypto_reference.py kse2-encrypt
         let kse2 = "S1NFMgABAgMEBQYHCAkKCwwNDg9kZWZnaGlqa2xtbm/aWzkv7684zVaiKLo8f811CohvrIpQlzCXnxoONsGZpd8=";
@@ -687,6 +762,12 @@ mod tests {
         let kse3 = "S1NFMwAJJ8AAAQIDBAUGBwgJCgsMDQ4PZGVmZ2hpamtsbW5vZGJA1bUQg2VarXEecTcaXj+ENEaKsiop/yCZwA==";
         assert_eq!(text(builtin_secure_decrypt(&[s(kse3), s("pw")])), "kse3 fixture");
         assert!(rewrap(kse3, "pw").unwrap().is_none());
-        assert_eq!(text(builtin_secure_decrypt(&[s(&rewrap(old, "pw").unwrap().unwrap()), s("pw")])), "legacy data from the old scheme");
+        assert_eq!(
+            text(builtin_secure_decrypt(&[
+                s(&rewrap(old, "pw").unwrap().unwrap()),
+                s("pw")
+            ])),
+            "legacy data from the old scheme"
+        );
     }
 }

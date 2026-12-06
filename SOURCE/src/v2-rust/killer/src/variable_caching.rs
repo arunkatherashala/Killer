@@ -1,5 +1,5 @@
 /// Variable Caching Optimization for Loops
-/// 
+///
 /// This module implements register-like caching for loop variables.
 /// Instead of repeatedly looking up variables in the HashMap (40% of execution time),
 /// we pre-load them into fast local storage and sync back after the loop.
@@ -11,21 +11,20 @@
 /// - Write back to scope at loop exit
 ///
 /// Expected Impact: 1.5-2x speedup (eliminates 40% of LoadVar/StoreVar overhead)
-
 use std::collections::HashMap;
 
 /// A fast variable slot for loop caching
-/// 
+///
 /// Instead of HashMap lookups, we cache loop variables here for direct access.
 #[derive(Debug, Clone)]
 pub struct CachedVariable {
     pub name: String,
     pub value: f64,  // Assume arithmetic types (Numbers)
-    pub dirty: bool,  // Needs writeback to scope
+    pub dirty: bool, // Needs writeback to scope
 }
 
 /// Register-like cache for loop variables
-/// 
+///
 /// Provides fast access to commonly used loop variables without HashMap overhead.
 /// Acts like CPU registers but in a Rust struct.
 pub struct VariableCache {
@@ -36,7 +35,7 @@ pub struct VariableCache {
 
 impl VariableCache {
     /// Create a new variable cache with specified number of slots
-    /// 
+    ///
     /// Typical loop has ~3-5 primary variables (i, sum, temp, limit, etc)
     /// Standard allocation: 8 slots (covers most loops)
     pub fn new(max_slots: usize) -> Self {
@@ -48,11 +47,11 @@ impl VariableCache {
     }
 
     /// Allocate a slot for a loop variable
-    /// 
+    ///
     /// Returns the slot index for fast access during loop execution
     pub fn allocate(&mut self, var_name: &str, initial_value: f64) -> Option<usize> {
         if self.slots.len() >= self.max_slots {
-            return None;  // Cache full
+            return None; // Cache full
         }
 
         let index = self.slots.len();
@@ -124,12 +123,12 @@ pub struct VariableCacheStats {
 
 impl VariableCacheStats {
     /// Estimate performance improvement from variable caching
-    /// 
+    ///
     /// Based on Week 4 analysis:
     /// - LoadVar: 40% of execution time (HashMap lookups)
     /// - StoreVar: 15% of execution time  
     /// - Cached access: O(1) direct array access
-    /// 
+    ///
     /// Removing HashMap overhead saves ~30% per variable access
     /// With 3-5 primary loop variables, that's ~30% total speedup
     /// Conservative estimate: 1.3-1.5x (accounting for other factors)
@@ -142,7 +141,7 @@ impl VariableCacheStats {
         // Caching eliminates HashMap lookup per access
         // Estimated savings: ~30% of those operations
         let load_store_overhead = 0.55_f64;
-        let cache_efficiency = 0.30_f64;  // Percentage eliminated by caching
+        let cache_efficiency = 0.30_f64; // Percentage eliminated by caching
         let estimated_savings = load_store_overhead * cache_efficiency;
 
         (1.0_f64 / (1.0_f64 - estimated_savings)).min(1.5_f64)
@@ -166,23 +165,21 @@ impl LoopVariableAnalyzer {
     }
 
     /// Analyze a loop to identify cacheable variables
-    /// 
+    ///
     /// Priority: Variables with high access count
     /// Exclude: External scope variables (only cache loop-local ones)
     pub fn find_cacheable_vars(&self, max_vars: usize) -> Vec<String> {
-        let mut candidates: Vec<_> = self.read_count
+        let mut candidates: Vec<_> = self
+            .read_count
             .iter()
             .map(|(var, count)| {
                 let writes = self.write_count.get(var).unwrap_or(&0);
-                (var.clone(), count + writes, count + writes)  // (name, access_count, sort_key)
+                (var.clone(), count + writes, count + writes) // (name, access_count, sort_key)
             })
             .collect();
 
         candidates.sort_by_key(|b| std::cmp::Reverse(b.2));
-        candidates.into_iter()
-            .take(max_vars)
-            .map(|(var, _, _)| var)
-            .collect()
+        candidates.into_iter().take(max_vars).map(|(var, _, _)| var).collect()
     }
 
     /// Record a read access to a variable
@@ -213,7 +210,7 @@ impl LoopOptimization {
     /// Create optimization strategy for a loop
     pub fn new() -> Self {
         Self {
-            cache: VariableCache::new(8),  // Standard: 8 variable slots
+            cache: VariableCache::new(8), // Standard: 8 variable slots
             analyzer: LoopVariableAnalyzer::new(),
             estimated_speedup: 1.0,
         }
@@ -257,7 +254,7 @@ mod tests {
         assert!(cache.allocate("sum", 0.0).is_some());
         assert!(cache.allocate("temp", 1.0).is_some());
         assert!(cache.allocate("limit", 100.0).is_some());
-        assert!(cache.allocate("extra", 5.0).is_none());  // Cache full
+        assert!(cache.allocate("extra", 5.0).is_none()); // Cache full
     }
 
     #[test]
@@ -319,7 +316,7 @@ mod tests {
             analyzer.record_write("sum");
         }
 
-        analyzer.record_read("temp");  // Less frequently accessed
+        analyzer.record_read("temp"); // Less frequently accessed
 
         let candidates = analyzer.find_cacheable_vars(3);
         assert!(candidates.len() <= 3);

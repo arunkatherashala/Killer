@@ -6,9 +6,10 @@
 //!
 //! Parallelism: `std::thread::scope` splits evaluation across CPU cores.
 
-use crate::ghost_vm::{self, Capsule, NullHost, MAX_RAM, OP_HALT, OP_PUSH, OP_DUP,
-                       OP_MUL, OP_ADD, OP_NOP, CAPABILITIES_ALL,
-                       CAPABILITY_SELF_MODIFY};
+use crate::ghost_vm::{
+    self, Capsule, NullHost, CAPABILITIES_ALL, CAPABILITY_SELF_MODIFY, MAX_RAM, OP_ADD, OP_DUP, OP_HALT, OP_MUL,
+    OP_NOP, OP_PUSH,
+};
 
 // ---------------------------------------------------------------------------
 // Data types
@@ -25,7 +26,13 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(code: Vec<u8>) -> Self {
-        Self { code, fitness: i64::MIN, age: 0, lineage: 0, mutations: 0 }
+        Self {
+            code,
+            fitness: i64::MIN,
+            age: 0,
+            lineage: 0,
+            mutations: 0,
+        }
     }
 }
 
@@ -104,7 +111,9 @@ fn mutate_code(code: &[u8], rate: f64, max_len: usize, rng: &mut u64) -> Vec<u8>
 
     for _ in 0..num_mutations {
         let roll = (splitmix64(rng) % 100) as u32;
-        if out.is_empty() { break; }
+        if out.is_empty() {
+            break;
+        }
 
         match roll {
             0..=39 => {
@@ -202,23 +211,15 @@ fn lineage_hash(parent_lineage: u64, mutation_count: u32) -> u64 {
 
 fn eval_agent(code: &[u8], config: &HiveConfig) -> i64 {
     match &config.fitness_fn {
-        FitnessMode::MaxOutput => {
-            eval_single(code, 0, config.fuel_per_eval)
-        }
+        FitnessMode::MaxOutput => eval_single(code, 0, config.fuel_per_eval),
         FitnessMode::Target(target) => {
             let result = eval_single(code, 0, config.fuel_per_eval);
             let diff = (result as i64 - *target as i64).abs();
             -(diff) // closer to target = higher fitness (less negative)
         }
-        FitnessMode::Longevity => {
-            eval_longevity(code, config.fuel_per_eval)
-        }
-        FitnessMode::Diversity => {
-            eval_diversity(code, config.fuel_per_eval)
-        }
-        FitnessMode::TestSuite { inputs, expected } => {
-            eval_test_suite(code, inputs, expected, config.fuel_per_eval)
-        }
+        FitnessMode::Longevity => eval_longevity(code, config.fuel_per_eval),
+        FitnessMode::Diversity => eval_diversity(code, config.fuel_per_eval),
+        FitnessMode::TestSuite { inputs, expected } => eval_test_suite(code, inputs, expected, config.fuel_per_eval),
     }
 }
 
@@ -290,7 +291,9 @@ fn generate_seed_population(size: usize, max_code_len: usize, rng: &mut u64) -> 
     ];
 
     for t in &templates {
-        if pop.len() >= size { break; }
+        if pop.len() >= size {
+            break;
+        }
         pop.push(Agent::new(t.clone()));
     }
 
@@ -315,9 +318,7 @@ fn generate_seed_population(size: usize, max_code_len: usize, rng: &mut u64) -> 
 impl HiveEngine {
     pub fn new(config: HiveConfig) -> Self {
         let mut rng_state: u64 = 0xDEAD_BEEF_CAFE_BABE;
-        let population = generate_seed_population(
-            config.population_size, config.max_code_len, &mut rng_state,
-        );
+        let population = generate_seed_population(config.population_size, config.max_code_len, &mut rng_state);
         Self {
             population,
             hall_of_fame: Vec::new(),
@@ -379,8 +380,16 @@ impl HiveEngine {
         }
 
         let best = self.population.iter().map(|a| a.fitness).max().unwrap_or(i64::MIN);
-        let sum: i64 = self.population.iter().map(|a| a.fitness).fold(0i64, |acc, v| acc.saturating_add(v));
-        let avg = if self.population.is_empty() { 0 } else { sum / self.population.len() as i64 };
+        let sum: i64 = self
+            .population
+            .iter()
+            .map(|a| a.fitness)
+            .fold(0i64, |acc, v| acc.saturating_add(v));
+        let avg = if self.population.is_empty() {
+            0
+        } else {
+            sum / self.population.len() as i64
+        };
         (best, avg)
     }
 
@@ -429,7 +438,12 @@ impl HiveEngine {
                 self.population[p].code.clone()
             };
 
-            let mutated = mutate_code(&child_code, self.config.mutation_rate, self.config.max_code_len, &mut self.rng_state);
+            let mutated = mutate_code(
+                &child_code,
+                self.config.mutation_rate,
+                self.config.max_code_len,
+                &mut self.rng_state,
+            );
             let parent_idx = self.next_rng() as usize % parent_pool_size.min(self.population.len());
             let parent = &self.population[parent_idx];
             next_gen.push(Agent {
@@ -473,9 +487,9 @@ impl HiveEngine {
     }
 
     pub fn best_agent(&self) -> Option<&Agent> {
-        self.hall_of_fame.first().or_else(|| {
-            self.population.iter().max_by_key(|a| a.fitness)
-        })
+        self.hall_of_fame
+            .first()
+            .or_else(|| self.population.iter().max_by_key(|a| a.fitness))
     }
 
     /// Inject an external capsule into the population (replaces worst agent).
@@ -511,9 +525,12 @@ impl std::fmt::Display for GenerationReport {
         write!(
             f,
             "Gen {} | Pop {} | Best: {} | Avg: {} | Age: {} | Mutations: {}",
-            self.generation, self.population_size,
-            self.best_fitness, self.avg_fitness,
-            self.best_age, self.best_mutations,
+            self.generation,
+            self.population_size,
+            self.best_fitness,
+            self.avg_fitness,
+            self.best_age,
+            self.best_mutations,
         )
     }
 }
@@ -556,18 +573,28 @@ impl HiveEngine {
 
         // Fitness mode
         match &self.config.fitness_fn {
-            FitnessMode::MaxOutput => { out.push(0); }
+            FitnessMode::MaxOutput => {
+                out.push(0);
+            }
             FitnessMode::Target(v) => {
                 out.push(1);
                 out.extend_from_slice(&v.to_le_bytes());
             }
-            FitnessMode::Longevity => { out.push(2); }
-            FitnessMode::Diversity => { out.push(3); }
+            FitnessMode::Longevity => {
+                out.push(2);
+            }
+            FitnessMode::Diversity => {
+                out.push(3);
+            }
             FitnessMode::TestSuite { inputs, expected } => {
                 out.push(4);
                 out.extend_from_slice(&(inputs.len() as u32).to_le_bytes());
-                for v in inputs { out.extend_from_slice(&v.to_le_bytes()); }
-                for v in expected { out.extend_from_slice(&v.to_le_bytes()); }
+                for v in inputs {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                for v in expected {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
             }
         }
 
@@ -590,12 +617,18 @@ impl HiveEngine {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 4 { return Err("truncated".into()); }
-        if &bytes[0..4] != HIVE_MAGIC { return Err("bad magic".into()); }
+        if bytes.len() < 4 {
+            return Err("truncated".into());
+        }
+        if &bytes[0..4] != HIVE_MAGIC {
+            return Err("bad magic".into());
+        }
         let mut i = 4;
 
         let version = read_u16(bytes, &mut i)?;
-        if version != HIVE_VERSION { return Err(format!("unsupported hive version {version}")); }
+        if version != HIVE_VERSION {
+            return Err(format!("unsupported hive version {version}"));
+        }
 
         let population_size = read_u32(bytes, &mut i)? as usize;
         let elite_ratio = read_f64(bytes, &mut i)?;
@@ -617,9 +650,13 @@ impl HiveEngine {
             4 => {
                 let count = read_u32(bytes, &mut i)? as usize;
                 let mut inputs = Vec::with_capacity(count);
-                for _ in 0..count { inputs.push(read_i32(bytes, &mut i)?); }
+                for _ in 0..count {
+                    inputs.push(read_i32(bytes, &mut i)?);
+                }
                 let mut expected = Vec::with_capacity(count);
-                for _ in 0..count { expected.push(read_i32(bytes, &mut i)?); }
+                for _ in 0..count {
+                    expected.push(read_i32(bytes, &mut i)?);
+                }
                 FitnessMode::TestSuite { inputs, expected }
             }
             _ => return Err(format!("unknown fitness mode {mode_tag}")),
@@ -641,11 +678,23 @@ impl HiveEngine {
         }
 
         let config = HiveConfig {
-            population_size, elite_ratio, mutation_rate, crossover_rate,
-            max_code_len, fuel_per_eval, fitness_fn, num_threads,
+            population_size,
+            elite_ratio,
+            mutation_rate,
+            crossover_rate,
+            max_code_len,
+            fuel_per_eval,
+            fitness_fn,
+            num_threads,
         };
 
-        Ok(HiveEngine { population, hall_of_fame, generation, config, rng_state })
+        Ok(HiveEngine {
+            population,
+            hall_of_fame,
+            generation,
+            config,
+            rng_state,
+        })
     }
 }
 
@@ -660,71 +709,111 @@ fn encode_agent(out: &mut Vec<u8>, agent: &Agent) {
 
 fn decode_agent(bytes: &[u8], i: &mut usize) -> Result<Agent, String> {
     let code_len = read_u16(bytes, i)? as usize;
-    if *i + code_len > bytes.len() { return Err("truncated agent code".into()); }
+    if *i + code_len > bytes.len() {
+        return Err("truncated agent code".into());
+    }
     let code = bytes[*i..*i + code_len].to_vec();
     *i += code_len;
     let fitness = read_i64(bytes, i)?;
     let age = read_u64(bytes, i)?;
     let lineage = read_u64(bytes, i)?;
     let mutations = read_u32(bytes, i)?;
-    Ok(Agent { code, fitness, age, lineage, mutations })
+    Ok(Agent {
+        code,
+        fitness,
+        age,
+        lineage,
+        mutations,
+    })
 }
 
 // --- Binary helpers ---
 
 fn read_u8(b: &[u8], i: &mut usize) -> Result<u8, String> {
-    if *i >= b.len() { return Err("truncated u8".into()); }
+    if *i >= b.len() {
+        return Err("truncated u8".into());
+    }
     let v = b[*i];
     *i += 1;
     Ok(v)
 }
 
 fn read_u16(b: &[u8], i: &mut usize) -> Result<u16, String> {
-    if *i + 2 > b.len() { return Err("truncated u16".into()); }
-    let v = u16::from_le_bytes([b[*i], b[*i+1]]);
+    if *i + 2 > b.len() {
+        return Err("truncated u16".into());
+    }
+    let v = u16::from_le_bytes([b[*i], b[*i + 1]]);
     *i += 2;
     Ok(v)
 }
 
 fn read_u32(b: &[u8], i: &mut usize) -> Result<u32, String> {
-    if *i + 4 > b.len() { return Err("truncated u32".into()); }
-    let v = u32::from_le_bytes([b[*i], b[*i+1], b[*i+2], b[*i+3]]);
+    if *i + 4 > b.len() {
+        return Err("truncated u32".into());
+    }
+    let v = u32::from_le_bytes([b[*i], b[*i + 1], b[*i + 2], b[*i + 3]]);
     *i += 4;
     Ok(v)
 }
 
 fn read_i32(b: &[u8], i: &mut usize) -> Result<i32, String> {
-    if *i + 4 > b.len() { return Err("truncated i32".into()); }
-    let v = i32::from_le_bytes([b[*i], b[*i+1], b[*i+2], b[*i+3]]);
+    if *i + 4 > b.len() {
+        return Err("truncated i32".into());
+    }
+    let v = i32::from_le_bytes([b[*i], b[*i + 1], b[*i + 2], b[*i + 3]]);
     *i += 4;
     Ok(v)
 }
 
 fn read_u64(b: &[u8], i: &mut usize) -> Result<u64, String> {
-    if *i + 8 > b.len() { return Err("truncated u64".into()); }
+    if *i + 8 > b.len() {
+        return Err("truncated u64".into());
+    }
     let v = u64::from_le_bytes([
-        b[*i], b[*i+1], b[*i+2], b[*i+3],
-        b[*i+4], b[*i+5], b[*i+6], b[*i+7],
+        b[*i],
+        b[*i + 1],
+        b[*i + 2],
+        b[*i + 3],
+        b[*i + 4],
+        b[*i + 5],
+        b[*i + 6],
+        b[*i + 7],
     ]);
     *i += 8;
     Ok(v)
 }
 
 fn read_i64(b: &[u8], i: &mut usize) -> Result<i64, String> {
-    if *i + 8 > b.len() { return Err("truncated i64".into()); }
+    if *i + 8 > b.len() {
+        return Err("truncated i64".into());
+    }
     let v = i64::from_le_bytes([
-        b[*i], b[*i+1], b[*i+2], b[*i+3],
-        b[*i+4], b[*i+5], b[*i+6], b[*i+7],
+        b[*i],
+        b[*i + 1],
+        b[*i + 2],
+        b[*i + 3],
+        b[*i + 4],
+        b[*i + 5],
+        b[*i + 6],
+        b[*i + 7],
     ]);
     *i += 8;
     Ok(v)
 }
 
 fn read_f64(b: &[u8], i: &mut usize) -> Result<f64, String> {
-    if *i + 8 > b.len() { return Err("truncated f64".into()); }
+    if *i + 8 > b.len() {
+        return Err("truncated f64".into());
+    }
     let v = f64::from_le_bytes([
-        b[*i], b[*i+1], b[*i+2], b[*i+3],
-        b[*i+4], b[*i+5], b[*i+6], b[*i+7],
+        b[*i],
+        b[*i + 1],
+        b[*i + 2],
+        b[*i + 3],
+        b[*i + 4],
+        b[*i + 5],
+        b[*i + 6],
+        b[*i + 7],
     ]);
     *i += 8;
     Ok(v)
@@ -740,7 +829,10 @@ mod tests {
 
     #[test]
     fn new_creates_valid_population() {
-        let config = HiveConfig { population_size: 50, ..Default::default() };
+        let config = HiveConfig {
+            population_size: 50,
+            ..Default::default()
+        };
         let engine = HiveEngine::new(config);
         assert_eq!(engine.population.len(), 50);
         for agent in &engine.population {
@@ -926,13 +1018,17 @@ mod tests {
 
         for gen in 0..200 {
             let report = engine.evolve_generation();
-            if gen == 0 { first_best = report.best_fitness; }
+            if gen == 0 {
+                first_best = report.best_fitness;
+            }
             last_best = report.best_fitness;
         }
 
         // After 200 generations the best should improve (or at minimum not regress)
-        assert!(last_best >= first_best,
-            "Expected improvement: first={first_best}, last={last_best}");
+        assert!(
+            last_best >= first_best,
+            "Expected improvement: first={first_best}, last={last_best}"
+        );
     }
 
     #[test]
@@ -1004,7 +1100,7 @@ mod tests {
     #[test]
     fn target_mode_rewards_closer() {
         let close = vec![OP_PUSH, 41, 0, 0, 0, OP_HALT]; // 41, target 42 → diff 1
-        let far = vec![OP_PUSH, 10, 0, 0, 0, OP_HALT];   // 10, target 42 → diff 32
+        let far = vec![OP_PUSH, 10, 0, 0, 0, OP_HALT]; // 10, target 42 → diff 32
         let config = HiveConfig {
             fitness_fn: FitnessMode::Target(42),
             fuel_per_eval: 100,

@@ -1,6 +1,6 @@
 /// KILLER SECURITY ARCHITECTURE
 /// "PADMAVYUHA DEFENSE PROTOCOL"
-/// 
+///
 /// Inspired by Hindu mythology - multiple chakra layers of defense
 /// Each layer eliminates threats progressively
 /// Brahma Astra & Rudra Astra counter-attack without trace
@@ -12,7 +12,7 @@ fn main() {
     println!("+================================================================+\n");
 
     println!("🔯 SECURITY ARCHITECTURE (7 CHAKRA LAYERS + 3 COUNTER-ATTACKS):\n");
-    
+
     println!("+-------------------------------------------------------------+");
     println!("|            🔴 SUDARSHANA CHAKRA - Ultimate Weapon 🔴       |");
     println!("|       (Divine Discus: Total Annihilation & Purification)    |");
@@ -109,21 +109,29 @@ fn show_threat_elimination() {
     println!("⚔️  THREAT ELIMINATION MATRIX:\n");
 
     let threats = vec![
-        ("SQL Injection", "CHAKRA 3 + 4", "Input validation + parameterized queries"),
+        (
+            "SQL Injection",
+            "CHAKRA 3 + 4",
+            "Input validation + parameterized queries",
+        ),
         ("XSS Attack", "CHAKRA 3 + 5", "Output encoding + CSP headers"),
         ("DDoS", "CHAKRA 2", "Rate limiting + traffic filtering"),
         ("Brute Force", "CHAKRA 4 + 6", "MFA + behavior analysis"),
         ("Privilege Escalation", "CHAKRA 4", "RBAC + capability restrictions"),
         ("Man-in-Middle", "CHAKRA 3", "TLS + certificate pinning"),
         ("Malware Injection", "CHAKRA 7", "Quarantine + memory wipe"),
-        ("Lateral Movement", "CHAKRA 5 + 6", "Network segmentation + anomaly detection"),
+        (
+            "Lateral Movement",
+            "CHAKRA 5 + 6",
+            "Network segmentation + anomaly detection",
+        ),
         ("Data Exfiltration", "CHAKRA 3 + 7", "DLP + process termination"),
         ("Zero-Day Exploit", "CHAKRA 6 + 7", "Heuristic detection + containment"),
     ];
 
     println!("Threat Type              Defense Layer(s)    Elimination Method");
     println!("-------------------------------------------------------------");
-    
+
     for (threat, layer, method) in threats {
         println!("{:<24} {:<20} {}", threat, layer, method);
     }

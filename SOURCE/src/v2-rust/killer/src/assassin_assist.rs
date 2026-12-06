@@ -27,10 +27,10 @@
 // Token estimation: 1 token ≈ 4 characters (GPT-4 calibration)
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH, Duration};
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // --- Global Singleton ---------------------------------------------------------
 
@@ -44,16 +44,18 @@ pub fn layer() -> &'static Mutex<AssassinAssistLayer> {
 
 /// Cost per 1M output tokens in USD cents (integer arithmetic, no floats in table)
 #[allow(dead_code)]
-struct CostEntry { per_1m_usd_cents: u64 }
+struct CostEntry {
+    per_1m_usd_cents: u64,
+}
 
 fn ai_cost_cents_per_1m(backend: &str) -> u64 {
     match backend.to_lowercase().as_str() {
-        "ollama"    => 0,
-        "khlm"      => 0,
-        "groq"      => 0,
-        "openai"    => 60,   // GPT-4o-mini: $0.60 / 1M
-        "anthropic" => 125,  // Claude Haiku: $1.25 / 1M
-        _           => 0,
+        "ollama" => 0,
+        "khlm" => 0,
+        "groq" => 0,
+        "openai" => 60,     // GPT-4o-mini: $0.60 / 1M
+        "anthropic" => 125, // Claude Haiku: $1.25 / 1M
+        _ => 0,
     }
 }
 
@@ -61,14 +63,19 @@ fn ai_cost_cents_per_1m(backend: &str) -> u64 {
 
 /// Severity of an execution event.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Severity { Info, Warn, Error, Critical }
+pub enum Severity {
+    Info,
+    Warn,
+    Error,
+    Critical,
+}
 
 impl Severity {
     fn label(&self) -> &'static str {
         match self {
-            Severity::Info     => "INFO",
-            Severity::Warn     => "WARN",
-            Severity::Error    => "ERR ",
+            Severity::Info => "INFO",
+            Severity::Warn => "WARN",
+            Severity::Error => "ERR ",
             Severity::Critical => "CRIT",
         }
     }
@@ -109,10 +116,10 @@ pub struct AssistEntry {
 #[derive(Debug, Clone, Default)]
 pub struct AssistStats {
     pub total_executions: u64,
-    pub total_errors:     u64,
-    pub total_warnings:   u64,
-    pub total_tokens:     u64,
-    pub total_cost_usd:   f64,
+    pub total_errors: u64,
+    pub total_warnings: u64,
+    pub total_tokens: u64,
+    pub total_cost_usd: f64,
     /// Executions by language
     pub by_lang: HashMap<String, u64>,
     /// Errors by language
@@ -125,8 +132,12 @@ pub struct AssistStats {
 impl AssistStats {
     fn record(&mut self, entry: &AssistEntry) {
         self.total_executions += 1;
-        if entry.exit_code != 0 { self.total_errors += 1; }
-        if matches!(entry.severity, Severity::Warn) { self.total_warnings += 1; }
+        if entry.exit_code != 0 {
+            self.total_errors += 1;
+        }
+        if matches!(entry.severity, Severity::Warn) {
+            self.total_warnings += 1;
+        }
         self.total_tokens += entry.tokens_used;
         self.total_cost_usd += entry.cost_usd;
         *self.by_lang.entry(entry.lang.clone()).or_insert(0) += 1;
@@ -189,17 +200,17 @@ pub struct AssassinAssistLayer {
 impl AssassinAssistLayer {
     pub fn new() -> Self {
         AssassinAssistLayer {
-            enabled:           true,
-            ai_tier:           AiTier::KhLmDeterministic,
-            token_budget:      100_000,
+            enabled: true,
+            ai_tier: AiTier::KhLmDeterministic,
+            token_budget: 100_000,
             tokens_used_total: 0,
-            log:               VecDeque::new(),
-            max_log_entries:   200,
-            next_id:           1,
-            stats:             AssistStats::default(),
-            suggestion_cache:  HashMap::new(),
-            disk_log_path:     None,
-            local_model_path:  String::new(),
+            log: VecDeque::new(),
+            max_log_entries: 200,
+            next_id: 1,
+            stats: AssistStats::default(),
+            suggestion_cache: HashMap::new(),
+            disk_log_path: None,
+            local_model_path: String::new(),
         }
     }
 
@@ -249,7 +260,7 @@ impl AssassinAssistLayer {
     fn write_disk_log(&self, entry: &AssistEntry) {
         let path = match &self.disk_log_path {
             Some(p) => p.clone(),
-            None    => return,
+            None => return,
         };
         let line = format!(
             "[{}] id={} lang={} exit={} ms={} tokens={} cost=${:.6} sev={}\n  code: {}\n  out:  {}\n  err:  {}\n  ai:   {}\n\n",
@@ -270,14 +281,10 @@ impl AssassinAssistLayer {
 
     /// Debug an error using the KhLM-Polyglot 5-tier router.
     /// Returns (suggestion_text, backend_name, tokens_used).
-    fn ai_debug_error(
-        &mut self,
-        lang: &str,
-        code: &str,
-        stderr: &str,
-        exit_code: i32,
-    ) -> (String, String, u64) {
-        if self.ai_tier == AiTier::Off { return (String::new(), "off".into(), 0); }
+    fn ai_debug_error(&mut self, lang: &str, code: &str, stderr: &str, exit_code: i32) -> (String, String, u64) {
+        if self.ai_tier == AiTier::Off {
+            return (String::new(), "off".into(), 0);
+        }
         AI_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
         let key = Self::code_hash(lang, &format!("{}:{}:{}", lang, code, stderr));
@@ -289,40 +296,44 @@ impl AssassinAssistLayer {
         let estimated_tokens = (code.len() as u64 + stderr.len() as u64) / 4 * 3;
         if !self.budget_ok(estimated_tokens) {
             return (
-                format!("⚠ Token budget exhausted ({}/{}). AI debug skipped.",
-                    self.tokens_used_total, self.token_budget),
-                "budget".into(), 0
+                format!(
+                    "⚠ Token budget exhausted ({}/{}). AI debug skipped.",
+                    self.tokens_used_total, self.token_budget
+                ),
+                "budget".into(),
+                0,
             );
         }
 
         // Route through KhLM-Polyglot 5-tier: CAG → LLM → RLM → Ghost-108
         let error_ctx = format!("exit code {}\n{}", exit_code, truncate(stderr, 400));
-        let (answer, tier_name, _ms) = crate::khlm_polyglot::khlm_polyglot_ask(
-            "debug", lang, truncate(code, 600), &error_ctx
-        );
+        let (answer, tier_name, _ms) =
+            crate::khlm_polyglot::khlm_polyglot_ask("debug", lang, truncate(code, 600), &error_ctx);
 
         let tokens = Self::estimate_tokens(&answer) + estimated_tokens;
         self.tokens_used_total += tokens;
 
         // Infer cost from tier name
-        let backend_key = if tier_name.contains("openai") { "openai" }
-            else if tier_name.contains("anthropic") { "anthropic" }
-            else if tier_name.contains("groq") { "groq" }
-            else { "khlm" };
-        let _cost_usd = (tokens as f64 / 1_000_000.0)
-            * (ai_cost_cents_per_1m(backend_key) as f64 / 100.0);
+        let backend_key = if tier_name.contains("openai") {
+            "openai"
+        } else if tier_name.contains("anthropic") {
+            "anthropic"
+        } else if tier_name.contains("groq") {
+            "groq"
+        } else {
+            "khlm"
+        };
+        let _cost_usd = (tokens as f64 / 1_000_000.0) * (ai_cost_cents_per_1m(backend_key) as f64 / 100.0);
 
         self.suggestion_cache.insert(key, answer.clone());
         (answer, tier_name.to_string(), tokens)
     }
 
     /// Ask KhLM-Polyglot for optimization suggestions (5-tier routed).
-    pub fn ai_optimize(
-        &mut self,
-        lang: &str,
-        code: &str,
-    ) -> (String, String, u64) {
-        if self.ai_tier == AiTier::Off { return (String::new(), "off".into(), 0); }
+    pub fn ai_optimize(&mut self, lang: &str, code: &str) -> (String, String, u64) {
+        if self.ai_tier == AiTier::Off {
+            return (String::new(), "off".into(), 0);
+        }
 
         let key = Self::code_hash(lang, &format!("opt:{}:{}", lang, code));
         if let Some(cached) = self.suggestion_cache.get(&key) {
@@ -331,13 +342,16 @@ impl AssassinAssistLayer {
 
         let estimated = (code.len() as u64 / 4) * 3;
         if !self.budget_ok(estimated) {
-            return ("⚠ Token budget exhausted. Optimization skipped.".into(), "budget".into(), 0);
+            return (
+                "⚠ Token budget exhausted. Optimization skipped.".into(),
+                "budget".into(),
+                0,
+            );
         }
 
         // Route through KhLM-Polyglot 5-tier
-        let (answer, tier_name, _ms) = crate::khlm_polyglot::khlm_polyglot_ask(
-            "suggest", lang, truncate(code, 800), ""
-        );
+        let (answer, tier_name, _ms) =
+            crate::khlm_polyglot::khlm_polyglot_ask("suggest", lang, truncate(code, 800), "");
 
         let tokens = Self::estimate_tokens(&answer) + estimated;
         self.tokens_used_total += tokens;
@@ -362,7 +376,7 @@ impl AssassinAssistLayer {
     ) -> (String, Option<String>) {
         let (stdout, stderr, exit_code, severity) = match result {
             Ok(out) => (out.clone(), String::new(), 0i32, Severity::Info),
-            Err(e)  => {
+            Err(e) => {
                 // Try to extract exit code from error message
                 let code_num = extract_exit_code(e).unwrap_or(1);
                 let sev = if e.to_lowercase().contains("warn") {
@@ -377,35 +391,38 @@ impl AssassinAssistLayer {
         };
 
         let mut ai_suggestion = None;
-        let mut ai_backend    = None;
-        let mut tokens_used   = 0u64;
-        let mut cost_usd      = 0.0f64;
+        let mut ai_backend = None;
+        let mut tokens_used = 0u64;
+        let mut cost_usd = 0.0f64;
 
         // Auto-debug on error (if AI enabled and budget available)
         // only when the caller allows it (KILLER_POLYGLOT_AI=1 plus the LLM and network capabilities)
         if exit_code != 0 && allow_ai && self.enabled && self.ai_tier != AiTier::Off {
             let (sug, backend, tok) = self.ai_debug_error(lang, code, &stderr, exit_code);
             if !sug.is_empty() && sug != "off" {
-                let backend_key = if backend.to_lowercase().contains("openai") { "openai" }
-                    else if backend.to_lowercase().contains("anthropic") { "anthropic" }
-                    else { "khlm" };
-                let c = (tok as f64 / 1_000_000.0)
-                    * (ai_cost_cents_per_1m(backend_key) as f64 / 100.0);
+                let backend_key = if backend.to_lowercase().contains("openai") {
+                    "openai"
+                } else if backend.to_lowercase().contains("anthropic") {
+                    "anthropic"
+                } else {
+                    "khlm"
+                };
+                let c = (tok as f64 / 1_000_000.0) * (ai_cost_cents_per_1m(backend_key) as f64 / 100.0);
                 ai_suggestion = Some(sug);
-                ai_backend    = Some(backend);
-                tokens_used   = tok;
-                cost_usd      = c;
+                ai_backend = Some(backend);
+                tokens_used = tok;
+                cost_usd = c;
             }
         }
 
         let id = self.next_id();
         let entry = AssistEntry {
             id,
-            timestamp:    Self::now_secs(),
-            lang:         lang.to_string(),
+            timestamp: Self::now_secs(),
+            lang: lang.to_string(),
             code_preview: code_fingerprint(code),
-            stdout:       stdout.clone(),
-            stderr:       stderr.clone(),
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
             exit_code,
             duration_ms,
             severity,
@@ -425,14 +442,20 @@ impl AssassinAssistLayer {
 // --- Helper Functions ---------------------------------------------------------
 
 fn truncate(s: &str, max: usize) -> &str {
-    if s.len() <= max { s }
-    else { &s[..s.floor_char_boundary(max)] }
+    if s.len() <= max {
+        s
+    } else {
+        &s[..s.floor_char_boundary(max)]
+    }
 }
 
 fn extract_exit_code(err: &str) -> Option<i32> {
     // POLYGLOT_E_EXIT messages say "exit code N"
     if let Some(i) = err.find("exit code ") {
-        let digits: String = err[i + 10..].chars().take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+        let digits: String = err[i + 10..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '-')
+            .collect();
         if let Ok(n) = digits.parse::<i32>() {
             return Some(n);
         }
@@ -440,7 +463,9 @@ fn extract_exit_code(err: &str) -> Option<i32> {
     // Look for "status: exit code N" or "exit code N" in error string
     for part in err.split_whitespace() {
         if let Ok(n) = part.trim_end_matches(|c: char| !c.is_numeric()).parse::<i32>() {
-            if n != 0 { return Some(n); }
+            if n != 0 {
+                return Some(n);
+            }
         }
     }
     None
@@ -475,7 +500,7 @@ pub fn builtin_assist_log(args: &[crate::value::Value]) -> Result<crate::value::
     } else {
         match &args[0] {
             crate::value::Value::Number(i) => (*i as i64).max(1) as usize,
-            _                             => 10,
+            _ => 10,
         }
     };
 
@@ -519,13 +544,24 @@ pub fn builtin_assist_status(_args: &[crate::value::Value]) -> Result<crate::val
     by_lang.sort_by_key(|(k, _)| k.as_str());
 
     let mut out = String::from("Nova Assassin Assist -- Status\n");
-    out.push_str(&format!("  AI Layer    : {}\n", if layer.enabled { "ENABLED" } else { "DISABLED" }));
+    out.push_str(&format!(
+        "  AI Layer    : {}\n",
+        if layer.enabled { "ENABLED" } else { "DISABLED" }
+    ));
     out.push_str(&format!("  AI Tier     : {:?}\n", layer.ai_tier));
-    out.push_str(&format!("  Token Budget: {}/{}\n", layer.tokens_used_total, layer.token_budget));
-    out.push_str(&format!("  Executions  : {}   Errors: {}   Warnings: {}\n",
-        s.total_executions, s.total_errors, s.total_warnings));
+    out.push_str(&format!(
+        "  Token Budget: {}/{}\n",
+        layer.tokens_used_total, layer.token_budget
+    ));
+    out.push_str(&format!(
+        "  Executions  : {}   Errors: {}   Warnings: {}\n",
+        s.total_executions, s.total_errors, s.total_warnings
+    ));
     out.push_str(&format!("  Avg Duration: {:.1}ms\n", s.avg_duration_ms));
-    out.push_str(&format!("  Total Tokens: {}   Cost: ${:.6}\n", s.total_tokens, s.total_cost_usd));
+    out.push_str(&format!(
+        "  Total Tokens: {}   Cost: ${:.6}\n",
+        s.total_tokens, s.total_cost_usd
+    ));
     out.push_str("  By Language:\n");
     for (lang, count) in &by_lang {
         let errs = s.errors_by_lang.get(*lang).copied().unwrap_or(0);
@@ -539,15 +575,15 @@ pub fn builtin_assist_debug(args: &[crate::value::Value]) -> Result<crate::value
     let (code, lang) = match args {
         [crate::value::Value::Str(c), crate::value::Value::Str(l)] => (c.clone(), l.clone()),
         [crate::value::Value::Str(c)] => (c.clone(), "unknown".into()),
-        _ => return Err(crate::error::VmError::runtime_error(
-            "nova_assist_debug(code, lang) expects 1-2 String arguments"
-        )),
+        _ => {
+            return Err(crate::error::VmError::runtime_error(
+                "nova_assist_debug(code, lang) expects 1-2 String arguments",
+            ))
+        }
     };
 
     // Route through KhLM-Polyglot 5-tier router (CAG → LLM → RLM → Ghost-108)
-    let (answer, tier_name, _ms) = crate::khlm_polyglot::khlm_polyglot_ask(
-        "debug", &lang, truncate(&code, 800), ""
-    );
+    let (answer, tier_name, _ms) = crate::khlm_polyglot::khlm_polyglot_ask("debug", &lang, truncate(&code, 800), "");
 
     let mut lyr = layer().lock().unwrap_or_else(|e| e.into_inner());
     let tokens = AssassinAssistLayer::estimate_tokens(&answer);
@@ -562,9 +598,11 @@ pub fn builtin_assist_optimize(args: &[crate::value::Value]) -> Result<crate::va
     let (code, lang) = match args {
         [crate::value::Value::Str(c), crate::value::Value::Str(l)] => (c.clone(), l.clone()),
         [crate::value::Value::Str(c)] => (c.clone(), "unknown".into()),
-        _ => return Err(crate::error::VmError::runtime_error(
-            "nova_assist_optimize(code, lang) expects 1-2 String arguments"
-        )),
+        _ => {
+            return Err(crate::error::VmError::runtime_error(
+                "nova_assist_optimize(code, lang) expects 1-2 String arguments",
+            ))
+        }
     };
 
     let mut lyr = layer().lock().unwrap_or_else(|e| e.into_inner());
@@ -581,7 +619,9 @@ pub fn builtin_assist_enable(_args: &[crate::value::Value]) -> Result<crate::val
 /// `nova_assist_disable()` → turn off AI layer (still logs, no AI calls).
 pub fn builtin_assist_disable(_args: &[crate::value::Value]) -> Result<crate::value::Value, crate::error::VmError> {
     layer().lock().unwrap_or_else(|e| e.into_inner()).enabled = false;
-    Ok(crate::value::Value::Str("Nova Assassin Assist: DISABLED (logging still active)".into()))
+    Ok(crate::value::Value::Str(
+        "Nova Assassin Assist: DISABLED (logging still active)".into(),
+    ))
 }
 
 /// `nova_assist_set_budget(n)` → set token budget for this session.
@@ -593,7 +633,7 @@ pub fn builtin_assist_set_budget(args: &[crate::value::Value]) -> Result<crate::
             Ok(crate::value::Value::Str(format!("Token budget set to {}", n).into()))
         }
         _ => Err(crate::error::VmError::runtime_error(
-            "nova_assist_set_budget(n) expects an Int"
+            "nova_assist_set_budget(n) expects an Int",
         )),
     }
 }
@@ -608,7 +648,7 @@ pub fn builtin_assist_set_log(args: &[crate::value::Value]) -> Result<crate::val
             Ok(crate::value::Value::Str(format!("Disk log enabled → {}", p).into()))
         }
         _ => Err(crate::error::VmError::runtime_error(
-            "nova_assist_set_log(path) expects a String path"
+            "nova_assist_set_log(path) expects a String path",
         )),
     }
 }

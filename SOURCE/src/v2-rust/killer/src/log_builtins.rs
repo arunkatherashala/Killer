@@ -45,7 +45,10 @@ fn min_level() -> i8 {
     if o >= 0 {
         return o;
     }
-    std::env::var("KILLER_LOG").ok().and_then(|v| parse_level(&v)).unwrap_or(INFO)
+    std::env::var("KILLER_LOG")
+        .ok()
+        .and_then(|v| parse_level(&v))
+        .unwrap_or(INFO)
 }
 
 fn level_name(l: i8) -> &'static str {
@@ -105,14 +108,28 @@ pub fn format_line(ts: &str, level: i8, msg: &str, fields: &[(String, Value)], j
             ("msg".to_string(), Value::Str(msg.to_string().into())),
         ];
         for (k, v) in fields {
-            let key = if matches!(k.as_str(), "ts" | "level" | "msg") { format!("{}_", k) } else { k.clone() };
+            let key = if matches!(k.as_str(), "ts" | "level" | "msg") {
+                format!("{}_", k)
+            } else {
+                k.clone()
+            };
             pairs.push((key, v.clone()));
         }
-        crate::json_lang::stringify(&Value::Dict(SharedDict::from_pairs(pairs)), 0)
-            .unwrap_or_else(|_| format!("{{\"ts\":\"{}\",\"level\":\"{}\",\"msg\":\"(unserializable)\"}}", ts, level_name(level)))
+        crate::json_lang::stringify(&Value::Dict(SharedDict::from_pairs(pairs)), 0).unwrap_or_else(|_| {
+            format!(
+                "{{\"ts\":\"{}\",\"level\":\"{}\",\"msg\":\"(unserializable)\"}}",
+                ts,
+                level_name(level)
+            )
+        })
     } else {
         // keep the log one line per record even if the message has newlines
-        let mut line = format!("{} {:<5} {}", ts, level_name(level).to_ascii_uppercase(), msg.replace('\n', "\\n"));
+        let mut line = format!(
+            "{} {:<5} {}",
+            ts,
+            level_name(level).to_ascii_uppercase(),
+            msg.replace('\n', "\\n")
+        );
         for (k, v) in fields {
             line.push(' ');
             line.push_str(k);
@@ -133,7 +150,9 @@ fn log(level: i8, args: &[Value], who: &str) -> Result<Value, VmError> {
     if level < min_level() {
         return Ok(Value::Null);
     }
-    let json = std::env::var("KILLER_LOG_FORMAT").map(|v| v.eq_ignore_ascii_case("json")).unwrap_or(false);
+    let json = std::env::var("KILLER_LOG_FORMAT")
+        .map(|v| v.eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
     let line = format_line(&timestamp(SystemTime::now()), level, &msg, &fields, json);
     let _ = writeln!(std::io::stderr().lock(), "{}", line);
     Ok(Value::Null)
@@ -152,7 +171,10 @@ pub fn parse_env(text: &str) -> Vec<(String, String)> {
         let line = line.strip_prefix("export ").map(|s| s.trim_start()).unwrap_or(line);
         let Some(eq) = line.find('=') else { continue };
         let key = line[..eq].trim();
-        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.chars().next().unwrap().is_ascii_digit() {
+        if key.is_empty()
+            || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || key.chars().next().unwrap().is_ascii_digit()
+        {
             continue;
         }
         let rest = line[eq + 1..].trim_start();
@@ -206,7 +228,8 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 crate::security::require_file_read()?;
                 // this mutates the process environment, so it needs the same capability as env_set
                 crate::security::require_process_spawn()?;
-                let text = std::fs::read_to_string(path).map_err(|e| VmError::runtime_error(format!("load_env: cannot read {}: {}", path, e)))?;
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| VmError::runtime_error(format!("load_env: cannot read {}: {}", path, e)))?;
                 let mut set = Vec::new();
                 crate::tool_path::freeze_environment(); // helpers and polyglot blocks keep the startup values
                 for (k, v) in parse_env(&text) {
@@ -223,7 +246,14 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     })
 }
 
-pub const NAMES: &[&str] = &["log_debug", "log_info", "log_warn", "log_error", "log_set_level", "load_env"];
+pub const NAMES: &[&str] = &[
+    "log_debug",
+    "log_info",
+    "log_warn",
+    "log_error",
+    "log_set_level",
+    "load_env",
+];
 
 #[cfg(test)]
 mod tests {
@@ -240,19 +270,37 @@ mod tests {
     #[test]
     fn timestamps_are_correct_civil_dates() {
         assert_eq!(timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
-        assert_eq!(timestamp(UNIX_EPOCH + std::time::Duration::from_millis(1_709_210_096_789)), "2024-02-29T12:34:56.789Z");
-        assert_eq!(timestamp(UNIX_EPOCH + std::time::Duration::from_secs(4_102_444_800)), "2100-01-01T00:00:00.000Z");
+        assert_eq!(
+            timestamp(UNIX_EPOCH + std::time::Duration::from_millis(1_709_210_096_789)),
+            "2024-02-29T12:34:56.789Z"
+        );
+        assert_eq!(
+            timestamp(UNIX_EPOCH + std::time::Duration::from_secs(4_102_444_800)),
+            "2100-01-01T00:00:00.000Z"
+        );
     }
 
     #[test]
     fn text_and_json_formats() {
-        let fields = vec![("user".to_string(), Value::Str("a b".to_string().into())), ("n".to_string(), Value::Number(3.0))];
+        let fields = vec![
+            ("user".to_string(), Value::Str("a b".to_string().into())),
+            ("n".to_string(), Value::Number(3.0)),
+        ];
         let t = format_line("T", INFO, "hello", &fields, false);
         assert_eq!(t, "T INFO  hello user=\"a b\" n=3");
         let j = format_line("T", WARN, "hi \"x\"", &fields, true);
-        assert_eq!(j, "{\"ts\":\"T\",\"level\":\"warn\",\"msg\":\"hi \\\"x\\\"\",\"user\":\"a b\",\"n\":3}");
+        assert_eq!(
+            j,
+            "{\"ts\":\"T\",\"level\":\"warn\",\"msg\":\"hi \\\"x\\\"\",\"user\":\"a b\",\"n\":3}"
+        );
         // reserved keys cannot overwrite the envelope
-        let j = format_line("T", INFO, "m", &[("level".to_string(), Value::Str("x".to_string().into()))], true);
+        let j = format_line(
+            "T",
+            INFO,
+            "m",
+            &[("level".to_string(), Value::Str("x".to_string().into()))],
+            true,
+        );
         assert!(j.contains("\"level\":\"info\"") && j.contains("\"level_\":\"x\""));
         // multi-line messages stay on one line
         assert!(!format_line("T", INFO, "a\nb", &[], false).contains('\n'));

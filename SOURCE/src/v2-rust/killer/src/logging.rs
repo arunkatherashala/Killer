@@ -51,10 +51,7 @@ impl LogEntry {
             .map(|d| format!("{}", d.as_secs()))
             .unwrap_or_else(|_| "unknown".to_string());
 
-        let mut parts = vec![
-            format!("[{}]", time_str),
-            format!("[{}]", self.level),
-        ];
+        let mut parts = vec![format!("[{}]", time_str), format!("[{}]", self.level)];
 
         if !self.request_id.is_empty() {
             parts.push(format!("[req-{}]", &self.request_id[..8.min(self.request_id.len())]));
@@ -291,7 +288,13 @@ impl StructuredLogger {
         });
     }
 
-    pub fn log_with_context(&self, level: LogLevel, message: &str, context: &LoggerContext, extra_context: HashMap<String, String>) {
+    pub fn log_with_context(
+        &self,
+        level: LogLevel,
+        message: &str,
+        context: &LoggerContext,
+        extra_context: HashMap<String, String>,
+    ) {
         self.log(LogEntry {
             timestamp: SystemTime::now(),
             level,
@@ -305,11 +308,7 @@ impl StructuredLogger {
     }
 
     pub fn get_entries(&self) -> Vec<LogEntry> {
-        self.entries
-            .lock()
-            .ok()
-            .map(|e| e.clone())
-            .unwrap_or_default()
+        self.entries.lock().ok().map(|e| e.clone()).unwrap_or_default()
     }
 
     pub fn get_entries_by_level(&self, level: LogLevel) -> Vec<LogEntry> {
@@ -324,13 +323,7 @@ impl StructuredLogger {
         self.entries
             .lock()
             .ok()
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter(|e| e.request_id == request_id)
-                    .cloned()
-                    .collect()
-            })
+            .map(|entries| entries.iter().filter(|e| e.request_id == request_id).cloned().collect())
             .unwrap_or_default()
     }
 
@@ -377,8 +370,7 @@ mod tests {
 
     #[test]
     fn test_log_entry_formatting() {
-        let ctx = LoggerContext::new("req-abc-123".to_string())
-            .with_user_id("user-xyz-789".to_string());
+        let ctx = LoggerContext::new("req-abc-123".to_string()).with_user_id("user-xyz-789".to_string());
 
         let entry = LogEntry {
             timestamp: SystemTime::now(),
@@ -467,8 +459,7 @@ mod tests {
 
     #[test]
     fn test_log_entry_to_json() {
-        let ctx = LoggerContext::new("req-123".to_string())
-            .with_user_id("user-456".to_string());
+        let ctx = LoggerContext::new("req-123".to_string()).with_user_id("user-456".to_string());
 
         let entry = LogEntry {
             timestamp: SystemTime::now(),

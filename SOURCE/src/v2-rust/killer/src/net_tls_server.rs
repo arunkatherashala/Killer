@@ -30,7 +30,10 @@ pub fn dbg_on() -> bool {
 }
 
 fn t_ms() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() % 1_000_000)
+        .unwrap_or(0)
 }
 
 macro_rules! tdbg {
@@ -42,7 +45,8 @@ fn fail<T>(msg: String) -> Result<T, VmError> {
 }
 
 fn openssl_path(who: &str) -> Result<std::path::PathBuf, VmError> {
-    crate::tool_path::openssl().map_err(|e| VmError::runtime_error(format!("{}(): TLS needs the `openssl` command-line tool: {}", who, e)))
+    crate::tool_path::openssl()
+        .map_err(|e| VmError::runtime_error(format!("{}(): TLS needs the `openssl` command-line tool: {}", who, e)))
 }
 
 #[cfg_attr(feature = "tls-rustls", allow(dead_code))]
@@ -59,7 +63,10 @@ fn run_openssl_env(args: &[&str], envs: &[(&str, &str)], who: &str) -> Result<st
     }
     match c.output() {
         Ok(o) => Ok(o),
-        Err(e) => fail(format!("{}(): TLS cannot start the `openssl` command-line tool ({})", who, e)),
+        Err(e) => fail(format!(
+            "{}(): TLS cannot start the `openssl` command-line tool ({})",
+            who, e
+        )),
     }
 }
 
@@ -82,21 +89,40 @@ fn check_credentials_openssl(cert: &str, key: &str, who: &str) -> Result<(), VmE
     }
     let c = run_openssl(&["x509", "-in", cert, "-noout", "-pubkey"], who)?;
     if !c.status.success() {
-        return fail(format!("{}(): '{}' is not a valid PEM certificate: {}", who, cert, last_line(&c.stderr)));
+        return fail(format!(
+            "{}(): '{}' is not a valid PEM certificate: {}",
+            who,
+            cert,
+            last_line(&c.stderr)
+        ));
     }
     let k = run_openssl(&["pkey", "-in", key, "-pubout"], who)?;
     if !k.status.success() {
-        return fail(format!("{}(): '{}' is not a valid unencrypted PEM private key: {}", who, key, last_line(&k.stderr)));
+        return fail(format!(
+            "{}(): '{}' is not a valid unencrypted PEM private key: {}",
+            who,
+            key,
+            last_line(&k.stderr)
+        ));
     }
     let norm = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").trim().to_string();
     if norm(&c.stdout) != norm(&k.stdout) {
-        return fail(format!("{}(): the private key '{}' does not match the certificate '{}'", who, key, cert));
+        return fail(format!(
+            "{}(): the private key '{}' does not match the certificate '{}'",
+            who, key, cert
+        ));
     }
     Ok(())
 }
 
 fn last_line(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").trim().to_string()
+    String::from_utf8_lossy(b)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .last()
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 /// Held while a TLS helper's port is picked and the helper is started (see [`terminate`]).
@@ -148,15 +174,29 @@ fn pump(mut from: TcpStream, mut to: TcpStream, tag: &str) {
 #[cfg(not(windows))]
 fn terminator_command(port: u16, cert: &str, key: &str, _who: &str) -> Result<Command, VmError> {
     let mut cmd = Command::new(openssl_path(_who)?);
-    cmd.arg("s_server").arg("-quiet").arg("-no_ign_eof").arg("-naccept").arg("1");
-    cmd.arg("-accept").arg(format!("127.0.0.1:{}", port)).arg("-cert").arg(cert).arg("-key").arg(key);
+    cmd.arg("s_server")
+        .arg("-quiet")
+        .arg("-no_ign_eof")
+        .arg("-naccept")
+        .arg("1");
+    cmd.arg("-accept")
+        .arg(format!("127.0.0.1:{}", port))
+        .arg("-cert")
+        .arg(cert)
+        .arg("-key")
+        .arg(key);
     Ok(cmd)
 }
 
 /// Which certificate and key files a cached PKCS#12 bundle was made from: the paths plus each file's length and
 /// modification time, so that a replaced or edited file makes a new bundle.
 #[cfg(windows)]
-type PfxKey = (String, String, Option<(u64, std::time::SystemTime)>, Option<(u64, std::time::SystemTime)>);
+type PfxKey = (
+    String,
+    String,
+    Option<(u64, std::time::SystemTime)>,
+    Option<(u64, std::time::SystemTime)>,
+);
 
 /// A PKCS#12 bundle and the password it is encrypted with.
 #[cfg(windows)]
@@ -183,7 +223,12 @@ fn pkcs12_bundle(cert: &str, key: &str, who: &str) -> Result<Pfx, VmError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let id: PfxKey = (cert.to_string(), key.to_string(), file_stamp(cert), file_stamp(key));
-    if let Some((_, b)) = PFX_CACHE.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(k, _)| *k == id) {
+    if let Some((_, b)) = PFX_CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(k, _)| *k == id)
+    {
         tdbg!("PKCS#12 bundle from the cache");
         return Ok(b.clone());
     }
@@ -191,18 +236,45 @@ fn pkcs12_bundle(cert: &str, key: &str, who: &str) -> Result<Pfx, VmError> {
     let pfx = std::env::temp_dir().join(format!("killer_tls_mk_{}_{}.pfx", std::process::id(), n));
     let pfx_s = pfx.to_string_lossy().to_string();
     // password for the PKCS#12 data, handed over through the environment (not argv)
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let pw = format!("k{}-{}-{}", std::process::id(), nanos, n);
-    let made = run_openssl_env(&["pkcs12", "-export", "-inkey", key, "-in", cert, "-out", &pfx_s, "-passout", "env:KILLER_PFX_PW"], &[("KILLER_PFX_PW", &pw)], who);
+    let made = run_openssl_env(
+        &[
+            "pkcs12",
+            "-export",
+            "-inkey",
+            key,
+            "-in",
+            cert,
+            "-out",
+            &pfx_s,
+            "-passout",
+            "env:KILLER_PFX_PW",
+        ],
+        &[("KILLER_PFX_PW", &pw)],
+        who,
+    );
     let bytes = std::fs::read(&pfx);
     let _ = std::fs::remove_file(&pfx);
     let made = made?;
     if !made.status.success() {
-        return fail(format!("{}(): cannot prepare the certificate for TLS: {}", who, last_line(&made.stderr)));
+        return fail(format!(
+            "{}(): cannot prepare the certificate for TLS: {}",
+            who,
+            last_line(&made.stderr)
+        ));
     }
     let bytes = match bytes {
         Ok(b) if !b.is_empty() => b,
-        _ => return fail(format!("{}(): cannot prepare the certificate for TLS: openssl wrote no PKCS#12 data", who)),
+        _ => {
+            return fail(format!(
+                "{}(): cannot prepare the certificate for TLS: openssl wrote no PKCS#12 data",
+                who
+            ))
+        }
     };
     tdbg!("PKCS#12 bundle made ({} bytes)", bytes.len());
     let bundle: Pfx = std::sync::Arc::new((bytes, pw));
@@ -222,7 +294,11 @@ fn terminator_command(cert: &str, key: &str, who: &str) -> Result<Command, VmErr
     let bundle = pkcs12_bundle(cert, key, who)?;
     let (pfx_bytes, pw) = (&bundle.0, &bundle.1);
     // one file per connection (the script deletes it once loaded), so concurrent helpers never share one
-    let pfx = std::env::temp_dir().join(format!("killer_tls_{}_{}.pfx", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
+    let pfx = std::env::temp_dir().join(format!(
+        "killer_tls_{}_{}.pfx",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
     let pfx_s = pfx.to_string_lossy().to_string();
     if let Err(e) = std::fs::write(&pfx, pfx_bytes) {
         let _ = std::fs::remove_file(&pfx);
@@ -275,7 +351,8 @@ $c.Close()
     for u in script.encode_utf16() {
         utf16.extend_from_slice(&u.to_le_bytes());
     }
-    let ps = crate::tool_path::powershell().map_err(|e| VmError::runtime_error(format!("{}(): cannot find PowerShell for TLS: {}", who, e)))?;
+    let ps = crate::tool_path::powershell()
+        .map_err(|e| VmError::runtime_error(format!("{}(): cannot find PowerShell for TLS: {}", who, e)))?;
     let mut cmd = Command::new(ps);
     cmd.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &base64(&utf16)]);
     cmd.env("KILLER_PFX_PW", pw);
@@ -287,11 +364,20 @@ fn base64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        let n =
+            (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -350,7 +436,10 @@ fn port_from_stderr(mut err: std::process::ChildStderr) -> (std::sync::mpsc::Rec
             while let Some(i) = pending.iter().position(|c| *c == b'\n') {
                 let line: Vec<u8> = pending.drain(..=i).collect();
                 let text = String::from_utf8_lossy(&line);
-                let port = text.trim().strip_prefix(PORT_LINE).and_then(|p| p.trim().parse::<u16>().ok());
+                let port = text
+                    .trim()
+                    .strip_prefix(PORT_LINE)
+                    .and_then(|p| p.trim().parse::<u16>().ok());
                 match (port, port_tx.as_ref()) {
                     (Some(p), Some(ptx)) => {
                         tdbg!("helper listens on port {}", p);
@@ -370,7 +459,14 @@ fn port_from_stderr(mut err: std::process::ChildStderr) -> (std::sync::mpsc::Rec
             let _ = tx.send(pending);
         }
     });
-    (port_rx, Box::new(ChanReader { rx, buf: Vec::new(), pos: 0 }))
+    (
+        port_rx,
+        Box::new(ChanReader {
+            rx,
+            buf: Vec::new(),
+            pos: 0,
+        }),
+    )
 }
 
 /// Start TLS termination for an accepted connection. Returns at once; the handshake happens in the background and the
@@ -384,7 +480,13 @@ type OnReady = Box<dyn FnOnce() + Send>;
 
 /// [`terminate`], calling `on_ready` once the helper took over the connection: until then nothing reads the client's
 /// handshake, so a handshake deadline must not run while the helper is still starting.
-fn terminate_with(raw: TcpStream, cert: &str, key: &str, who: &str, on_ready: Option<OnReady>) -> Result<Terminated, VmError> {
+fn terminate_with(
+    raw: TcpStream,
+    cert: &str,
+    key: &str,
+    who: &str,
+    on_ready: Option<OnReady>,
+) -> Result<Terminated, VmError> {
     // Picking the port and starting the helper happen under one lock (Unix). Where a new socket gets its
     // close-on-exec flag only after it was created (macOS: no SOCK_CLOEXEC), a helper started by another thread
     // at that moment inherits the listening probe socket of `free_loopback_port`. That copy keeps listening on
@@ -415,7 +517,11 @@ fn terminate_with(raw: TcpStream, cert: &str, key: &str, who: &str, on_ready: Op
     };
     #[cfg(not(windows))]
     drop(spawn_guard);
-    let (stdin, stdout, stderr) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (stdin, stdout, stderr) = (
+        child.stdin.take().unwrap(),
+        child.stdout.take().unwrap(),
+        child.stderr.take().unwrap(),
+    );
     #[cfg(windows)]
     let (port_rx, stderr) = port_from_stderr(stderr);
     #[cfg(not(windows))]
@@ -471,16 +577,21 @@ fn terminate_with(raw: TcpStream, cert: &str, key: &str, who: &str, on_ready: Op
             let _ = done_tx.send(());
         });
         pump(inner, r1, "helper->client"); // openssl -> client; ends with a FIN (shutdown Write) towards the client
-        // Closing a TCP socket that still has unread incoming data makes the stack send RST, and an RST discards the
-        // reply the client has not read yet (curl exit 56). So only half-close towards the client and wait for the
-        // client's own FIN (it sends it after reading the reply and its close_notify) before closing for good.
+                                           // Closing a TCP socket that still has unread incoming data makes the stack send RST, and an RST discards the
+                                           // reply the client has not read yet (curl exit 56). So only half-close towards the client and wait for the
+                                           // client's own FIN (it sends it after reading the reply and its close_notify) before closing for good.
         let waited = done_rx.recv_timeout(Duration::from_secs(10));
         if let Ok(r) = r1b {
             tdbg!("bridge closing client socket (client finished: {})", waited.is_ok());
             let _ = r.shutdown(Shutdown::Both);
         }
     });
-    Ok(Terminated { child, stdin, stdout, stderr })
+    Ok(Terminated {
+        child,
+        stdin,
+        stdout,
+        stderr,
+    })
 }
 
 /// Give a child that was told to finish (its stdin closed) a moment to flush and exit, then kill it.
@@ -523,7 +634,12 @@ fn open_front_tls(raw: TcpStream, cert: &str, key: &str, on_ready: OnReady) -> O
             return None;
         }
     };
-    let Terminated { child, stdin, stdout, stderr } = t;
+    let Terminated {
+        child,
+        stdin,
+        stdout,
+        stderr,
+    } = t;
     if dbg_on() {
         std::thread::spawn(move || {
             let mut e = stderr;
@@ -554,10 +670,16 @@ struct SharedWriter(std::sync::Arc<std::sync::Mutex<crate::net_rustls::WriteHalf
 #[cfg(feature = "tls-rustls")]
 impl Write for SharedWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().map_err(|_| std::io::Error::other("TLS state lost"))?.write(buf)
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("TLS state lost"))?
+            .write(buf)
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.lock().map_err(|_| std::io::Error::other("TLS state lost"))?.flush()
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("TLS state lost"))?
+            .flush()
     }
 }
 
@@ -585,13 +707,28 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Reserve a connection slot; false when `max` are already in use.
 pub fn admit(active: &std::sync::atomic::AtomicUsize, max: usize) -> bool {
     use std::sync::atomic::Ordering;
-    active.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| if n >= max { None } else { Some(n + 1) }).is_ok()
+    active
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            if n >= max {
+                None
+            } else {
+                Some(n + 1)
+            }
+        })
+        .is_ok()
 }
 
 /// A TLS front for plain-text servers: listens on `front`, and for every connection terminates TLS and forwards the
 /// plain text to `backend` (a loopback address). Used by `serve(..., {tls: {cert, key}})`. Stops when `stop` is set;
 /// `active` counts the connections still being served, so the caller can let them finish before it exits.
-pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: String, key: String, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, active: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+pub fn spawn_front(
+    front: TcpListener,
+    backend: std::net::SocketAddr,
+    cert: String,
+    key: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    active: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
     use std::sync::atomic::Ordering;
     let _ = front.set_nonblocking(true);
     std::thread::spawn(move || {
@@ -622,7 +759,8 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                     let born = Instant::now();
                     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                     if let Ok(wd) = raw.try_clone() {
-                        let (last, got_first, finished, helper_ready) = (last.clone(), got_first.clone(), finished.clone(), helper_ready.clone());
+                        let (last, got_first, finished, helper_ready) =
+                            (last.clone(), got_first.clone(), finished.clone(), helper_ready.clone());
                         std::thread::spawn(move || {
                             while !finished.load(Ordering::SeqCst) {
                                 std::thread::sleep(Duration::from_millis(500));
@@ -631,7 +769,11 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                                 }
                                 let now = born.elapsed();
                                 let quiet = now.saturating_sub(Duration::from_millis(last.load(Ordering::SeqCst)));
-                                let limit = if got_first.load(Ordering::SeqCst) { IDLE_TIMEOUT } else { HANDSHAKE_TIMEOUT };
+                                let limit = if got_first.load(Ordering::SeqCst) {
+                                    IDLE_TIMEOUT
+                                } else {
+                                    HANDSHAKE_TIMEOUT
+                                };
                                 if quiet > limit {
                                     let _ = wd.shutdown(Shutdown::Both);
                                     return;
@@ -655,7 +797,10 @@ pub fn spawn_front(front: TcpListener, backend: std::net::SocketAddr, cert: Stri
                             r_last.store(born.elapsed().as_millis() as u64, Ordering::SeqCst);
                             r_ready.store(true, Ordering::SeqCst);
                         });
-                        let Some((mut stdin, mut stdout, mut finish)) = open_front_tls(raw, &cert, &key, on_ready) else { return };
+                        let Some((mut stdin, mut stdout, mut finish)) = open_front_tls(raw, &cert, &key, on_ready)
+                        else {
+                            return;
+                        };
                         // Wait for the first plain-text bytes before touching the backend: the helper start-up and the
                         // handshake can take seconds under load, and a backend connection that sits idle meanwhile holds
                         // up the (single-threaded) HTTP loop and runs into its request timeout (408).
@@ -744,7 +889,15 @@ mod b64_rfc4648_vectors {
     /// RFC 4648 section 10 test vectors, plus high bytes and padding, for this module's own encoder.
     #[test]
     fn encoder_matches_rfc_4648() {
-        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(super::base64(plain.as_bytes()), enc);
         }
         assert_eq!(super::base64(&[0xfb, 0xff, 0xfe]), "+//+");
@@ -760,7 +913,17 @@ mod pkcs12_cache {
     fn make_pair(dir: &std::path::Path, cn: &str) -> bool {
         Command::new("openssl")
             .env("MSYS_NO_PATHCONV", "1")
-            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", &format!("/CN={}", cn)])
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "2",
+                "-subj",
+                &format!("/CN={}", cn),
+            ])
             .arg("-keyout")
             .arg(dir.join("key.pem"))
             .arg("-out")
@@ -783,7 +946,10 @@ mod pkcs12_cache {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
-        let (cert, key) = (dir.join("cert.pem").to_string_lossy().to_string(), dir.join("key.pem").to_string_lossy().to_string());
+        let (cert, key) = (
+            dir.join("cert.pem").to_string_lossy().to_string(),
+            dir.join("key.pem").to_string_lossy().to_string(),
+        );
         let a = super::pkcs12_bundle(&cert, &key, "test").unwrap();
         let b = super::pkcs12_bundle(&cert, &key, "test").unwrap();
         assert!(std::sync::Arc::ptr_eq(&a, &b), "the second call must reuse the bundle");
@@ -792,19 +958,41 @@ mod pkcs12_cache {
         assert!(make_pair(&dir, "two"));
         let c = super::pkcs12_bundle(&cert, &key, "test").unwrap();
         assert!(!std::sync::Arc::ptr_eq(&a, &c), "a changed file must make a new bundle");
-        let same_paths = super::PFX_CACHE.lock().unwrap().iter().filter(|(k, _)| k.0 == cert && k.1 == key).count();
+        let same_paths = super::PFX_CACHE
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.0 == cert && k.1 == key)
+            .count();
         assert_eq!(same_paths, 1);
         // every helper gets its own file with the cached bytes
         let cmd = super::terminator_command(&cert, &key, "test").unwrap();
-        let pw = cmd.get_envs().find(|(k, _)| *k == "KILLER_PFX_PW").and_then(|(_, v)| v).map(|v| v.to_string_lossy().to_string());
+        let pw = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "KILLER_PFX_PW")
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().to_string());
         assert_eq!(pw.as_deref(), Some(c.1.as_str()));
         let written: Vec<_> = std::fs::read_dir(std::env::temp_dir())
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.path())
-            .filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with(&format!("killer_tls_{}_", std::process::id()))).unwrap_or(false))
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| {
+                        n.to_string_lossy()
+                            .starts_with(&format!("killer_tls_{}_", std::process::id()))
+                    })
+                    .unwrap_or(false)
+            })
             .collect();
-        assert!(written.iter().any(|p| std::fs::read(p).map(|b| b == c.0).unwrap_or(false)), "{:?}", written);
+        assert!(
+            written
+                .iter()
+                .any(|p| std::fs::read(p).map(|b| b == c.0).unwrap_or(false)),
+            "{:?}",
+            written
+        );
         for p in written {
             let _ = std::fs::remove_file(p);
         }

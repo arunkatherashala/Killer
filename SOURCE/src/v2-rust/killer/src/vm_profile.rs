@@ -132,7 +132,12 @@ impl Profiler {
             fn_names: program.function_names.clone(),
             lines: program.line_table.clone(),
             flat: vec![FnStat::default()],
-            nodes: vec![Node { fn_id: 0, calls: 1, self_ns: 0, total_ns: 0 }],
+            nodes: vec![Node {
+                fn_id: 0,
+                calls: 1,
+                self_ns: 0,
+                total_ns: 0,
+            }],
             children: HashMap::new(),
             frames: Vec::new(),
             entry_at,
@@ -146,7 +151,16 @@ impl Profiler {
         };
         p.flat[0].calls = 1;
         p.flat[0].active = 1;
-        p.frames.push(Frame { depth: 0, fn_id: 0, node: 0, own_node: true, recursive: false, start: now, child_ns: 0, caller_line: None });
+        p.frames.push(Frame {
+            depth: 0,
+            fn_id: 0,
+            node: 0,
+            own_node: true,
+            recursive: false,
+            start: now,
+            child_ns: 0,
+            caller_line: None,
+        });
         p
     }
 
@@ -186,7 +200,12 @@ impl Profiler {
             let n = match self.children.get(&key) {
                 Some(n) => *n,
                 None => {
-                    self.nodes.push(Node { fn_id: id, calls: 0, self_ns: 0, total_ns: 0 });
+                    self.nodes.push(Node {
+                        fn_id: id,
+                        calls: 0,
+                        self_ns: 0,
+                        total_ns: 0,
+                    });
                     let n = (self.nodes.len() - 1) as u32;
                     self.children.insert(key, n);
                     n
@@ -200,7 +219,16 @@ impl Profiler {
         let recursive = st.active > 0;
         st.active += 1;
         let caller_line = self.cur_line.map(|l| l.0);
-        self.frames.push(Frame { depth, fn_id: id, node, own_node: own, recursive, start: now, child_ns: 0, caller_line });
+        self.frames.push(Frame {
+            depth,
+            fn_id: id,
+            node,
+            own_node: own,
+            recursive,
+            start: now,
+            child_ns: 0,
+            caller_line,
+        });
     }
 
     /// A return: close every frame entered at call depth `depth` or deeper (`depth` is
@@ -298,7 +326,11 @@ impl Profiler {
 
     /// Wall time since profiling started, in ms.
     pub fn elapsed_ms(&self) -> f64 {
-        ms(self.stopped.unwrap_or_else(Instant::now).duration_since(self.started).as_nanos() as u64)
+        ms(self
+            .stopped
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.started)
+            .as_nanos() as u64)
     }
 
     /// Snapshot with the still-open frames closed at "now" (the profiler stays usable).
@@ -341,10 +373,19 @@ impl Profiler {
                 calls: s.calls,
                 self_ms: ms(s.self_ns),
                 total_ms: ms(s.total_ns),
-                self_pct: if total_self == 0 { 0.0 } else { s.self_ns as f64 * 100.0 / total_self as f64 },
+                self_pct: if total_self == 0 {
+                    0.0
+                } else {
+                    s.self_ns as f64 * 100.0 / total_self as f64
+                },
             })
             .collect();
-        rows.sort_by(|a, b| b.self_ms.partial_cmp(&a.self_ms).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.name.cmp(&b.name)));
+        rows.sort_by(|a, b| {
+            b.self_ms
+                .partial_cmp(&a.self_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         rows
     }
 
@@ -361,9 +402,19 @@ impl Profiler {
         }
         let mut rows: Vec<LineRow> = acc
             .into_iter()
-            .map(|((f, l), (h, ns))| LineRow { file: self.lines.files.get(f as usize).cloned().unwrap_or_default(), line: l, hits: h, ms: ms(ns) })
+            .map(|((f, l), (h, ns))| LineRow {
+                file: self.lines.files.get(f as usize).cloned().unwrap_or_default(),
+                line: l,
+                hits: h,
+                ms: ms(ns),
+            })
             .collect();
-        rows.sort_by(|a, b| b.ms.partial_cmp(&a.ms).unwrap_or(std::cmp::Ordering::Equal).then(b.hits.cmp(&a.hits)).then(a.line.cmp(&b.line)));
+        rows.sort_by(|a, b| {
+            b.ms.partial_cmp(&a.ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.hits.cmp(&a.hits))
+                .then(a.line.cmp(&b.line))
+        });
         rows
     }
 
@@ -376,9 +427,18 @@ impl Profiler {
         }
         fn build(i: u32, nodes: &[Node], names: &[String], kids: &HashMap<u32, Vec<u32>>) -> TreeNode {
             let n = &nodes[i as usize];
-            let mut ch: Vec<TreeNode> = kids.get(&i).map(|v| v.iter().map(|c| build(*c, nodes, names, kids)).collect()).unwrap_or_default();
+            let mut ch: Vec<TreeNode> = kids
+                .get(&i)
+                .map(|v| v.iter().map(|c| build(*c, nodes, names, kids)).collect())
+                .unwrap_or_default();
             ch.sort_by(|a, b| a.name.cmp(&b.name));
-            TreeNode { name: names[n.fn_id as usize].clone(), calls: n.calls, total_ms: ms(n.total_ns), self_ms: ms(n.self_ns), children: ch }
+            TreeNode {
+                name: names[n.fn_id as usize].clone(),
+                calls: n.calls,
+                total_ms: ms(n.total_ns),
+                self_ms: ms(n.self_ns),
+                children: ch,
+            }
         }
         build(0, &nodes, &self.names, &kids)
     }
@@ -386,12 +446,38 @@ impl Profiler {
     pub fn render_text(&self, top_fns: usize, top_lines: usize) -> String {
         let rows = self.functions();
         let total_calls: u64 = rows.iter().map(|r| r.calls).sum();
-        let mut out = format!("Profile: {:.2} ms wall, {} function calls\n\n", self.elapsed_ms(), total_calls.saturating_sub(1));
-        let w = rows.iter().take(top_fns).map(|r| r.name.chars().count()).max().unwrap_or(8).clamp(8, 48);
-        out.push_str(&format!("{:<w$}  {:>10}  {:>10}  {:>10}  {:>6}\n", "function", "calls", "self ms", "total ms", "self %", w = w));
+        let mut out = format!(
+            "Profile: {:.2} ms wall, {} function calls\n\n",
+            self.elapsed_ms(),
+            total_calls.saturating_sub(1)
+        );
+        let w = rows
+            .iter()
+            .take(top_fns)
+            .map(|r| r.name.chars().count())
+            .max()
+            .unwrap_or(8)
+            .clamp(8, 48);
+        out.push_str(&format!(
+            "{:<w$}  {:>10}  {:>10}  {:>10}  {:>6}\n",
+            "function",
+            "calls",
+            "self ms",
+            "total ms",
+            "self %",
+            w = w
+        ));
         for r in rows.iter().take(top_fns) {
             let name: String = r.name.chars().take(48).collect();
-            out.push_str(&format!("{:<w$}  {:>10}  {:>10.3}  {:>10.3}  {:>5.1}%\n", name, r.calls, r.self_ms, r.total_ms, r.self_pct, w = w));
+            out.push_str(&format!(
+                "{:<w$}  {:>10}  {:>10.3}  {:>10.3}  {:>5.1}%\n",
+                name,
+                r.calls,
+                r.self_ms,
+                r.total_ms,
+                r.self_pct,
+                w = w
+            ));
         }
         if rows.len() > top_fns {
             out.push_str(&format!("... {} more functions\n", rows.len() - top_fns));
@@ -402,7 +488,12 @@ impl Profiler {
             out.push_str(&format!("{:<28}  {:>10}  {:>10}\n", "line", "hits", "ms"));
             for l in lines.iter().take(top_lines) {
                 let file = l.file.rsplit(['/', '\\']).next().unwrap_or(&l.file);
-                out.push_str(&format!("{:<28}  {:>10}  {:>10.3}\n", format!("{}:{}", file, l.line), l.hits, l.ms));
+                out.push_str(&format!(
+                    "{:<28}  {:>10}  {:>10.3}\n",
+                    format!("{}:{}", file, l.line),
+                    l.hits,
+                    l.ms
+                ));
             }
         }
         out
@@ -429,7 +520,13 @@ impl Profiler {
             o
         }
         fn node_json(n: &TreeNode, out: &mut String) {
-            out.push_str(&format!("{{\"n\":{},\"c\":{},\"t\":{:.4},\"s\":{:.4},\"k\":[", json_str(&n.name), n.calls, n.total_ms, n.self_ms));
+            out.push_str(&format!(
+                "{{\"n\":{},\"c\":{},\"t\":{:.4},\"s\":{:.4},\"k\":[",
+                json_str(&n.name),
+                n.calls,
+                n.total_ms,
+                n.self_ms
+            ));
             for (i, c) in n.children.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
@@ -439,7 +536,10 @@ impl Profiler {
             out.push_str("]}");
         }
         fn esc(s: &str) -> String {
-            s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
         }
         let mut tree = String::new();
         node_json(&self.tree(), &mut tree);
@@ -447,13 +547,23 @@ impl Profiler {
         for r in self.functions() {
             table.push_str(&format!(
                 "<tr><td>{}</td><td>{}</td><td>{:.3}</td><td>{:.3}</td><td>{:.1}%</td></tr>\n",
-                esc(&r.name), r.calls, r.self_ms, r.total_ms, r.self_pct
+                esc(&r.name),
+                r.calls,
+                r.self_ms,
+                r.total_ms,
+                r.self_pct
             ));
         }
         let mut lines = String::new();
         for l in self.lines().iter().take(50) {
             let file = l.file.rsplit(['/', '\\']).next().unwrap_or(&l.file);
-            lines.push_str(&format!("<tr><td>{}:{}</td><td>{}</td><td>{:.3}</td></tr>\n", esc(file), l.line, l.hits, l.ms));
+            lines.push_str(&format!(
+                "<tr><td>{}:{}</td><td>{}</td><td>{:.3}</td></tr>\n",
+                esc(file),
+                l.line,
+                l.hits,
+                l.ms
+            ));
         }
         format!(
             r##"<!DOCTYPE html>
@@ -529,7 +639,9 @@ impl VirtualMachine {
 pub const NAMES: &[&str] = &["profile_start", "profile_stop", "profile_report"];
 
 fn row_dict(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Dict(SharedDict::from_pairs(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
+    Value::Dict(SharedDict::from_pairs(
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+    ))
 }
 
 /// VM-level builtins: `profile_start()`, `profile_stop()`, `profile_report([format])` where format is
@@ -537,7 +649,12 @@ fn row_dict(pairs: Vec<(&str, Value)>) -> Value {
 /// graph page), "functions" (array of `{name, calls, self_ms, total_ms, self_pct}`) or "lines"
 /// (array of `{file, line, hits, ms}`). `profile_report` works while profiling or after
 /// `profile_stop()`; `profile_start()` begins a fresh profile.
-pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Program) -> Option<Result<Value, VmError>> {
+pub fn vm_call(
+    vm: &mut VirtualMachine,
+    name: &str,
+    args: &[Value],
+    program: &Program,
+) -> Option<Result<Value, VmError>> {
     match name {
         "profile_start" => {
             vm.start_profiling(program);
@@ -551,11 +668,17 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
             Some(Ok(Value::Null))
         }
         "profile_report" => Some((|| {
-            let p = vm.profiler.as_ref().ok_or_else(|| VmError::runtime_error("profile_report(): no profile; call profile_start() first".to_string()))?;
+            let p = vm.profiler.as_ref().ok_or_else(|| {
+                VmError::runtime_error("profile_report(): no profile; call profile_start() first".to_string())
+            })?;
             let fmt = match args.first() {
                 None | Some(Value::Null) => "text".to_string(),
                 Some(Value::Str(s)) => s.to_lowercase(),
-                Some(_) => return Err(VmError::runtime_error("profile_report(format) expects a string".to_string())),
+                Some(_) => {
+                    return Err(VmError::runtime_error(
+                        "profile_report(format) expects a string".to_string(),
+                    ))
+                }
             };
             match fmt.as_str() {
                 "text" => Ok(Value::Str(p.render_text(30, 15).into())),
@@ -587,7 +710,10 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
                         })
                         .collect(),
                 ))),
-                other => Err(VmError::runtime_error(format!("profile_report: unknown format {} (text, html, functions, lines)", other))),
+                other => Err(VmError::runtime_error(format!(
+                    "profile_report: unknown format {} (text, html, functions, lines)",
+                    other
+                ))),
             }
         })()),
         _ => None,

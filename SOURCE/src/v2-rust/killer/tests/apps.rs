@@ -14,7 +14,6 @@ fn net_cmd(bin: &str) -> Command {
     c
 }
 
-
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// Longest any single spawned process may run before the harness kills it (a hung server or client
@@ -77,7 +76,12 @@ fn killer_pkg(cwd: &Path, args: &[&str]) -> Output {
 struct Tmp(PathBuf);
 impl Tmp {
     fn new(tag: &str) -> Tmp {
-        let p = std::env::temp_dir().join(format!("killer_apps_{}_{}_{}", tag, std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+        let p = std::env::temp_dir().join(format!(
+            "killer_apps_{}_{}_{}",
+            tag,
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Tmp(p)
@@ -122,14 +126,22 @@ println(k"k\n{x}")
 "#,
     );
     let out = killer(&t.0, &["run", f.to_str().unwrap()]);
-    assert_eq!(norm(&out.stdout), "a\nb 5\nt\tq \"5\" \\\n{lit} 5\nk\n5\n", "{}", norm(&out.stderr));
+    assert_eq!(
+        norm(&out.stdout),
+        "a\nb 5\nt\tq \"5\" \\\n{lit} 5\nk\n5\n",
+        "{}",
+        norm(&out.stderr)
+    );
 }
 
 #[test]
 fn killer_run_resolves_imports_relative_to_the_script() {
     let t = Tmp::new("imp");
     t.write("src/helper.killer", "fn helper_twice(x) {\n  return x * 2\n}\n");
-    t.write("src/main.killer", "import \"helper.killer\"\nprintln(helper_twice(21))\n");
+    t.write(
+        "src/main.killer",
+        "import \"helper.killer\"\nprintln(helper_twice(21))\n",
+    );
     let elsewhere = Tmp::new("cwd");
     let out = killer(&elsewhere.0, &["run", t.0.join("src/main.killer").to_str().unwrap()]);
     assert_eq!(norm(&out.stdout).trim(), "42", "{}", norm(&out.stderr));
@@ -139,7 +151,10 @@ fn killer_run_resolves_imports_relative_to_the_script() {
 fn killer_test_resolves_imports_relative_to_the_test_file() {
     let t = Tmp::new("timp");
     t.write("src/lib.killer", "fn lib_inc(x) {\n  return x + 1\n}\n");
-    t.write("tests/test_lib.killer", "import \"../src/lib.killer\"\ntest \"inc\" {\n  assert_eq(lib_inc(1), 2)\n}\n");
+    t.write(
+        "tests/test_lib.killer",
+        "import \"../src/lib.killer\"\ntest \"inc\" {\n  assert_eq(lib_inc(1), 2)\n}\n",
+    );
     let out = killer(&t.0, &["test"]);
     assert!(out.status.success(), "{}{}", norm(&out.stdout), norm(&out.stderr));
     assert!(norm(&out.stdout).contains("ok"), "{}", norm(&out.stdout));
@@ -169,7 +184,10 @@ fn killer_test_finds_test_blocks_in_any_file_of_a_tests_folder() {
 #[test]
 fn eprintln_writes_to_stderr_only() {
     let t = Tmp::new("eprint");
-    let f = t.write("e.killer", "println(\"out\")\neprintln(\"bad\", 1, [2])\neprint(\"x\")\n");
+    let f = t.write(
+        "e.killer",
+        "println(\"out\")\neprintln(\"bad\", 1, [2])\neprint(\"x\")\n",
+    );
     let out = killer(&t.0, &["run", f.to_str().unwrap()]);
     assert_eq!(norm(&out.stdout).trim(), "out");
     assert_eq!(norm(&out.stderr).trim(), "bad 1 [2]\nx");
@@ -292,7 +310,11 @@ fn kx_numbers_match_the_python_mirror() {
     let expected = norm(&std::fs::read(app_dir("kx").join("programs/numbers.expected")).unwrap());
     assert_eq!(got, expected, "{}", norm(&out.stderr));
     if let Some(py) = python() {
-        let live = Command::new(py).arg("-I").arg(app_dir("kx").join("tests/mirror.py")).output().unwrap();
+        let live = Command::new(py)
+            .arg("-I")
+            .arg(app_dir("kx").join("tests/mirror.py"))
+            .output()
+            .unwrap();
         assert_eq!(got, norm(&live.stdout));
     }
 }
@@ -304,8 +326,16 @@ fn kx_closures_program_and_error_exit_codes() {
     assert_eq!(norm(&out.stdout), expected);
     let out = run_app_main("kx", &["programs/errors.kx"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(norm(&out.stderr).contains("SyntaxError at 1:16: unexpected ')'"), "{}", norm(&out.stderr));
-    assert!(norm(&out.stderr).contains("               ^"), "caret line: {}", norm(&out.stderr));
+    assert!(
+        norm(&out.stderr).contains("SyntaxError at 1:16: unexpected ')'"),
+        "{}",
+        norm(&out.stderr)
+    );
+    assert!(
+        norm(&out.stderr).contains("               ^"),
+        "caret line: {}",
+        norm(&out.stderr)
+    );
     let out = run_app_main("kx", &["programs/runtime_error.kx"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(norm(&out.stderr).contains("RuntimeError at 3:3: undefined variable 'undefined_name'"));
@@ -360,20 +390,49 @@ fn csvtool_unit_tests_pass() {
 
 #[test]
 fn csvtool_summary_table_and_json_match_the_python_mirror() {
-    let out = run_app_main("csvtool", &["summary", "data/sales.csv", "--group-by", "region", "--value", "amount", "--top", "3"]);
+    let out = run_app_main(
+        "csvtool",
+        &[
+            "summary",
+            "data/sales.csv",
+            "--group-by",
+            "region",
+            "--value",
+            "amount",
+            "--top",
+            "3",
+        ],
+    );
     let text = norm(&out.stdout);
     assert!(out.status.success(), "{}", norm(&out.stderr));
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "data/sales.csv: 240 rows, 6 groups by region, total amount 117351.23");
+    assert_eq!(
+        lines[0],
+        "data/sales.csv: 240 rows, 6 groups by region, total amount 117351.23"
+    );
     assert_eq!(lines[1], "region | count |      sum |    avg |   min |    max");
     assert_eq!(lines[2], "-------+-------+----------+--------+-------+-------");
     assert_eq!(lines[3], "Zürich |    44 | 22510.86 | 511.61 | 19.66 | 983.59");
     assert_eq!(lines.len(), 6);
     let t = Tmp::new("csvjson");
     let report = t.0.join("report.json");
-    let out = run_app_main("csvtool", &["summary", "data/sales.csv", "--group-by", "region", "--value", "amount", "--json", report.to_str().unwrap()]);
+    let out = run_app_main(
+        "csvtool",
+        &[
+            "summary",
+            "data/sales.csv",
+            "--group-by",
+            "region",
+            "--value",
+            "amount",
+            "--json",
+            report.to_str().unwrap(),
+        ],
+    );
     assert!(out.status.success(), "{}", norm(&out.stderr));
-    assert!(std::fs::read_to_string(&report).unwrap().contains("\"group\": \"Zürich\""));
+    assert!(std::fs::read_to_string(&report)
+        .unwrap()
+        .contains("\"group\": \"Zürich\""));
     if let Some(py) = python() {
         let live = Command::new(py)
             .arg("-I")
@@ -403,14 +462,32 @@ fn csvtool_exit_codes_and_messages() {
     assert!(e.contains("cannot read no_such.csv"), "{e}");
     let (c, e) = code(&["summary", "data/sales.csv", "--group-by", "nope", "--value", "amount"]);
     assert_eq!(c, Some(1));
-    assert!(e.contains("group-by column 'nope' not found (columns: id, region, product, units, amount)"), "{e}");
+    assert!(
+        e.contains("group-by column 'nope' not found (columns: id, region, product, units, amount)"),
+        "{e}"
+    );
     let (c, e) = code(&["summary", "data/bad.csv", "--group-by", "region", "--value", "amount"]);
     assert_eq!(c, Some(1));
-    assert!(e.contains("line 3: value 'abc' in column 'amount' is not a number"), "{e}");
+    assert!(
+        e.contains("line 3: value 'abc' in column 'amount' is not a number"),
+        "{e}"
+    );
     let (c, e) = code(&["describe", "data/empty.csv"]);
     assert_eq!(c, Some(1));
     assert!(e.contains("is empty"), "{e}");
-    assert_eq!(code(&["summary", "data/bad.csv", "--group-by", "region", "--value", "amount", "--skip-bad"]).0, Some(0));
+    assert_eq!(
+        code(&[
+            "summary",
+            "data/bad.csv",
+            "--group-by",
+            "region",
+            "--value",
+            "amount",
+            "--skip-bad"
+        ])
+        .0,
+        Some(0)
+    );
     // nothing but errors goes to stderr; stdout stays clean for data
     let o = run_app_main("csvtool", &["describe", "no_such.csv"]);
     assert!(norm(&o.stdout).is_empty());
@@ -425,14 +502,37 @@ fn csvtool_handles_a_large_file() {
         let r = (i * 7 + 3) % 4;
         let cents = (i * 37) % 10000;
         sums[r as usize] += cents;
-        text.push_str(&format!("{},{},{}.{:02}\n", i, ["A", "B", "C", "Zü"][r as usize], cents / 100, cents % 100));
+        text.push_str(&format!(
+            "{},{},{}.{:02}\n",
+            i,
+            ["A", "B", "C", "Zü"][r as usize],
+            cents / 100,
+            cents % 100
+        ));
     }
     let f = t.write("big.csv", &text);
-    let o = run_app_main("csvtool", &["summary", f.to_str().unwrap(), "--group-by", "region", "--value", "amount"]);
+    let o = run_app_main(
+        "csvtool",
+        &[
+            "summary",
+            f.to_str().unwrap(),
+            "--group-by",
+            "region",
+            "--value",
+            "amount",
+        ],
+    );
     let out = norm(&o.stdout);
     assert!(o.status.success(), "{}", norm(&o.stderr));
     let total: i64 = sums.iter().sum();
-    assert!(out.contains(&format!("6,000 rows, 4 groups by region, total amount {}.{:02}", total / 100, total % 100)), "{out}");
+    assert!(
+        out.contains(&format!(
+            "6,000 rows, 4 groups by region, total amount {}.{:02}",
+            total / 100,
+            total % 100
+        )),
+        "{out}"
+    );
 }
 
 #[test]
@@ -503,7 +603,10 @@ fn is_five(o) {
 }
 println(is_five(r), r == 5, r != 5)
 "#;
-    assert_eq!(run_src(src), "R15\nR8\nR5\nR2\ntrue true true false false\nN-4\nfalse false true");
+    assert_eq!(
+        run_src(src),
+        "R15\nR8\nR5\nR2\ntrue true true false false\nN-4\nfalse false true"
+    );
 }
 
 #[test]
@@ -529,7 +632,10 @@ println(any(g(3)))
 println(list(map(g(3), fn(v) { return v + 1 })))
 println(list([1, 2]))
 "#;
-    assert_eq!(run_src(src), "[0, 2, 4, 6]\n12\n[0, 2, 4]\n8\n0-2-4\n[h, é, y]\n[a, b]\n[2, 4]\ntrue\n[1, 3, 5]\n[1, 2]");
+    assert_eq!(
+        run_src(src),
+        "[0, 2, 4, 6]\n12\n[0, 2, 4]\n8\n0-2-4\n[h, é, y]\n[a, b]\n[2, 4]\ntrue\n[1, 3, 5]\n[1, 2]"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -556,7 +662,12 @@ fn dungeon_fights_match_the_python_mirror_for_many_seeds() {
     let Some(py) = python() else { return };
     for seed in ["1", "7", "42", "12345", "-5", "0", "2147483647", "99999999999"] {
         let k = run_app_main("dungeon", &["fights", seed]);
-        let p = Command::new(&py).arg("-I").arg(app_dir("dungeon").join("tests/mirror.py")).arg(seed).output().unwrap();
+        let p = Command::new(&py)
+            .arg("-I")
+            .arg(app_dir("dungeon").join("tests/mirror.py"))
+            .arg(seed)
+            .output()
+            .unwrap();
         assert_eq!(norm(&k.stdout), norm(&p.stdout), "seed {seed}");
     }
 }
@@ -566,14 +677,30 @@ fn dungeon_save_and_resume_continue_exactly_like_an_uninterrupted_game() {
     let t = Tmp::new("save");
     let save = t.0.join("mid.json");
     let full = norm(&run_app_main("dungeon", &["play", "data/walkthrough.txt", "--seed", "1"]).stdout);
-    let first = run_app_main("dungeon", &["play", "data/part1.txt", "--seed", "1", "--save", save.to_str().unwrap()]);
+    let first = run_app_main(
+        "dungeon",
+        &[
+            "play",
+            "data/part1.txt",
+            "--seed",
+            "1",
+            "--save",
+            save.to_str().unwrap(),
+        ],
+    );
     assert!(first.status.success(), "{}", norm(&first.stderr));
     let text = std::fs::read_to_string(&save).unwrap();
-    assert!(text.contains("\"state\": \"combat\"") && text.contains("\"version\": 1"), "{text}");
+    assert!(
+        text.contains("\"state\": \"combat\"") && text.contains("\"version\": 1"),
+        "{text}"
+    );
     let second = run_app_main("dungeon", &["resume", save.to_str().unwrap(), "data/part2.txt"]);
     let second = norm(&second.stdout);
     // the fight lines after the save point are identical in both runs
-    for line in second.lines().filter(|l| l.starts_with("Round ") || l.starts_with("You take the crown")) {
+    for line in second
+        .lines()
+        .filter(|l| l.starts_with("Round ") || l.starts_with("You take the crown"))
+    {
         assert!(full.contains(line), "resumed line not in the full run: {line}");
     }
     assert!(second.ends_with("state: won, turns: 30, hp: 4, kills: 3\n"), "{second}");
@@ -709,7 +836,16 @@ fn free_port() -> u16 {
 fn start_todo_server(port: u16, data: &Path, max_requests: u32) -> std::process::Child {
     net_cmd(env!("CARGO_BIN_EXE_killer"))
         .current_dir(app_dir("todo"))
-        .args(["run", "src/main.killer", "--port", &port.to_string(), "--data", data.to_str().unwrap(), "--max-requests", &max_requests.to_string()])
+        .args([
+            "run",
+            "src/main.killer",
+            "--port",
+            &port.to_string(),
+            "--data",
+            data.to_str().unwrap(),
+            "--max-requests",
+            &max_requests.to_string(),
+        ])
         .stdin(Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -736,10 +872,17 @@ fn todo_client_script_against_the_server_matches_the_golden_transcript_and_persi
     let expected = norm(&std::fs::read(app_dir("todo").join("tests/client.expected")).unwrap());
     assert_eq!(norm(&client.stdout), expected);
     let server_out = norm(&out.stdout);
-    assert!(server_out.contains("served 22 requests"), "{server_out}{}", norm(&out.stderr));
+    assert!(
+        server_out.contains("served 22 requests"),
+        "{server_out}{}",
+        norm(&out.stderr)
+    );
     // the file holds the two surviving todos and the id counter
     let saved = std::fs::read_to_string(&data).unwrap();
-    assert!(saved.contains("\"next_id\": 4") && saved.contains("Write the final report") && !saved.contains("Buy milk"), "{saved}");
+    assert!(
+        saved.contains("\"next_id\": 4") && saved.contains("Write the final report") && !saved.contains("Buy milk"),
+        "{saved}"
+    );
     assert!(!t.0.join("todos.json.tmp").exists());
     // restart on the same file: the data is still there and ids keep counting
     let port2 = free_port();
@@ -755,11 +898,21 @@ fn todo_client_script_against_the_server_matches_the_golden_transcript_and_persi
         let f = t.write("probe.killer", &src);
         norm(&killer(&t.0, &["run", f.to_str().unwrap()]).stdout)
     };
-    assert_eq!(probe("GET", "/health", None).trim(), "200 {\"status\":\"ok\",\"todos\":2}");
+    assert_eq!(
+        probe("GET", "/health", None).trim(),
+        "200 {\"status\":\"ok\",\"todos\":2}"
+    );
     let created = probe("POST", "/todos", Some("{\"title\": \"after restart\"}"));
-    assert!(created.starts_with("201 {\"id\":4,\"title\":\"after restart\""), "{created}");
+    assert!(
+        created.starts_with("201 {\"id\":4,\"title\":\"after restart\""),
+        "{created}"
+    );
     let out2 = finish(server2, PROCESS_LIMIT_SECS);
-    assert!(norm(&out2.stdout).contains("(2 todos loaded)"), "{}", norm(&out2.stdout));
+    assert!(
+        norm(&out2.stdout).contains("(2 todos loaded)"),
+        "{}",
+        norm(&out2.stdout)
+    );
 }
 
 #[test]
@@ -772,7 +925,11 @@ fn todo_server_startup_errors_and_storage_failures() {
     };
     let o = run(&["--port", "abc"]);
     assert_eq!(o.status.code(), Some(2));
-    assert!(norm(&o.stderr).contains("--port needs a whole number"), "{}", norm(&o.stderr));
+    assert!(
+        norm(&o.stderr).contains("--port needs a whole number"),
+        "{}",
+        norm(&o.stderr)
+    );
     let o = run(&["--port", "70000"]);
     assert_eq!(o.status.code(), Some(2));
     let corrupt = t.write("bad.json", "{broken");
@@ -792,7 +949,13 @@ fn todo_server_startup_errors_and_storage_failures() {
     let f = t.write("probe2.killer", &src);
     let out = norm(&killer(&t.0, &["run", f.to_str().unwrap()]).stdout);
     let s = finish(server, PROCESS_LIMIT_SECS);
-    assert_eq!(out.trim(), "500 true\n{\"status\":\"ok\",\"todos\":0}", "server: {}{}", norm(&s.stdout), norm(&s.stderr));
+    assert_eq!(
+        out.trim(),
+        "500 true\n{\"status\":\"ok\",\"todos\":0}",
+        "server: {}{}",
+        norm(&s.stdout),
+        norm(&s.stderr)
+    );
 }
 
 #[test]
@@ -800,9 +963,17 @@ fn todo_date_validation_agrees_with_python_datetime() {
     let Some(py) = python() else { return };
     let t = Tmp::new("dates");
     let cases = t.0.join("cases.tsv");
-    let g = Command::new(py).arg("-I").arg(app_dir("todo").join("tests/dates.py")).arg(&cases).output().unwrap();
+    let g = Command::new(py)
+        .arg("-I")
+        .arg(app_dir("todo").join("tests/dates.py"))
+        .arg(&cases)
+        .output()
+        .unwrap();
     assert!(g.status.success(), "{}", norm(&g.stderr));
-    let out = killer(&app_dir("todo"), &["run", "tests/check_dates.killer", cases.to_str().unwrap()]);
+    let out = killer(
+        &app_dir("todo"),
+        &["run", "tests/check_dates.killer", cases.to_str().unwrap()],
+    );
     let text = norm(&out.stdout);
     assert!(text.trim_end().ends_with("mismatches 0"), "{text}{}", norm(&out.stderr));
 }
@@ -844,15 +1015,40 @@ fn rag_ingest_ask_and_persistence_through_the_cli() {
     assert!(out.starts_with("indexed 8 files into 27 chunks"), "{out}");
     assert!(out.contains("skipped empty.txt (empty)"), "{out}");
     // a new process loads the saved index
-    let o = rag(&["ask", "How do I reset my password?", "--index", index.to_str().unwrap(), "--k", "2"]);
+    let o = rag(&[
+        "ask",
+        "How do I reset my password?",
+        "--index",
+        index.to_str().unwrap(),
+        "--k",
+        "2",
+    ]);
     let out = norm(&o.stdout);
-    assert!(out.starts_with("(stub, no OPENAI_API_KEY) Resetting your password"), "{out}");
+    assert!(
+        out.starts_with("(stub, no OPENAI_API_KEY) Resetting your password"),
+        "{out}"
+    );
     assert!(out.contains("password-reset.txt#0"), "{out}");
     assert_eq!(out.lines().filter(|l| l.starts_with("  [")).count(), 2, "{out}");
-    let o = rag(&["ask", "quantum chromodynamics lattice", "--index", index.to_str().unwrap()]);
-    assert_eq!(norm(&o.stdout).trim(), "I do not know: nothing in the documents matches.");
+    let o = rag(&[
+        "ask",
+        "quantum chromodynamics lattice",
+        "--index",
+        index.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        norm(&o.stdout).trim(),
+        "I do not know: nothing in the documents matches."
+    );
     // unicode question and answer
-    let o = rag(&["ask", "München office hours", "--index", index.to_str().unwrap(), "--k", "1"]);
+    let o = rag(&[
+        "ask",
+        "München office hours",
+        "--index",
+        index.to_str().unwrap(),
+        "--k",
+        "1",
+    ]);
     assert!(norm(&o.stdout).contains("Königsstraße"), "{}", norm(&o.stdout));
 }
 
@@ -861,11 +1057,27 @@ fn rag_ranking_matches_the_python_mirror() {
     let Some(py) = python() else { return };
     let t = Tmp::new("ragmirror");
     let index = t.0.join("docs");
-    assert!(rag(&["ingest", "data/docs", "--index", index.to_str().unwrap()]).status.success());
-    let o = rag(&["dump", "when is my invoice generated", "can I delete my data", "How do I reset my password?", "München", "quantum", "--index", index.to_str().unwrap()]);
+    assert!(rag(&["ingest", "data/docs", "--index", index.to_str().unwrap()])
+        .status
+        .success());
+    let o = rag(&[
+        "dump",
+        "when is my invoice generated",
+        "can I delete my data",
+        "How do I reset my password?",
+        "München",
+        "quantum",
+        "--index",
+        index.to_str().unwrap(),
+    ]);
     assert!(o.status.success(), "{}", norm(&o.stderr));
     let dump = t.write("dump.json", &norm(&o.stdout));
-    let m = Command::new(py).arg("-I").arg(app_dir("rag").join("tests/mirror.py")).arg(&dump).output().unwrap();
+    let m = Command::new(py)
+        .arg("-I")
+        .arg(app_dir("rag").join("tests/mirror.py"))
+        .arg(&dump)
+        .output()
+        .unwrap();
     assert_eq!(norm(&m.stdout).trim(), "MATCH", "{}", norm(&m.stderr));
 }
 
@@ -885,7 +1097,10 @@ fn rag_exit_codes() {
     assert_eq!(o.status.code(), Some(1));
     assert!(norm(&o.stderr).contains("not a folder"), "{}", norm(&o.stderr));
     assert!(rag(&["ingest", "data/docs", "--index", idx]).status.success());
-    assert_eq!(rag(&["ask", "reset", "--index", idx, "--k", "x"]).status.code(), Some(2));
+    assert_eq!(
+        rag(&["ask", "reset", "--index", idx, "--k", "x"]).status.code(),
+        Some(2)
+    );
     assert_eq!(rag(&["ask", "", "--index", idx]).status.code(), Some(2));
     assert_eq!(rag(&["serve", "--index", idx, "--port", "99x"]).status.code(), Some(2));
 }
@@ -894,11 +1109,23 @@ fn rag_exit_codes() {
 fn rag_service_answers_http_requests() {
     let t = Tmp::new("ragsrv");
     let index = t.0.join("docs");
-    assert!(rag(&["ingest", "data/docs", "--index", index.to_str().unwrap()]).status.success());
+    assert!(rag(&["ingest", "data/docs", "--index", index.to_str().unwrap()])
+        .status
+        .success());
     let port = free_port();
     let server = net_cmd(env!("CARGO_BIN_EXE_killer"))
         .current_dir(app_dir("rag"))
-        .args(["run", "src/main.killer", "serve", "--index", index.to_str().unwrap(), "--port", &port.to_string(), "--max-requests", "5"])
+        .args([
+            "run",
+            "src/main.killer",
+            "serve",
+            "--index",
+            index.to_str().unwrap(),
+            "--port",
+            &port.to_string(),
+            "--max-requests",
+            "5",
+        ])
         .stdin(Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -966,7 +1193,12 @@ fn fmt_indents_a_dict_argument_one_level_and_lint_knows_the_library_builtins() {
         "fn f(out) {\n  push(out, {\n    \"a\": 1,\n    \"b\": [\n      1,\n      2\n    ]\n  })\n  return out\n}\nprintln(f([]))\nprintln(mock_embed(\"x\", 4))\nprintln(vec_new(4))\nprintln(isDir(\".\"))\nprintln(eprintln(\"\"))\nprintln(csv_columns(\"a\"))\nprintln(list([1]))\n",
     );
     let out = killer(&t.0, &["fmt", "--check", f.to_str().unwrap()]);
-    assert!(out.status.success(), "fmt wants to change it: {}{}", norm(&out.stdout), norm(&out.stderr));
+    assert!(
+        out.status.success(),
+        "fmt wants to change it: {}{}",
+        norm(&out.stdout),
+        norm(&out.stderr)
+    );
     let out = killer(&t.0, &["lint", f.to_str().unwrap()]);
     let text = norm(&out.stdout);
     assert!(!text.contains("undefined-function"), "{text}");

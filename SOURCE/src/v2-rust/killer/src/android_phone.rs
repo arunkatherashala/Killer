@@ -14,8 +14,8 @@
 
 #![allow(unsafe_code)]
 
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -24,13 +24,13 @@ use std::sync::{Mutex, OnceLock};
 pub enum PhoneState {
     Idle = 0,
     Ringing = 1,
-    Offhook = 2,  // In call
+    Offhook = 2, // In call
 }
 
 impl PhoneState {
     pub fn name(&self) -> &'static str {
         match self {
-            PhoneState::Idle    => "idle",
+            PhoneState::Idle => "idle",
             PhoneState::Ringing => "ringing",
             PhoneState::Offhook => "offhook",
         }
@@ -52,17 +52,17 @@ pub enum CallType {
     Incoming,
     Outgoing,
     Missed,
-    VoIP,  // WhatsApp, Telegram, etc.
+    VoIP, // WhatsApp, Telegram, etc.
 }
 
 impl CallType {
     pub fn name(&self) -> &'static str {
         match self {
-            CallType::Unknown  => "unknown",
+            CallType::Unknown => "unknown",
             CallType::Incoming => "incoming",
             CallType::Outgoing => "outgoing",
-            CallType::Missed   => "missed",
-            CallType::VoIP     => "voip",
+            CallType::Missed => "missed",
+            CallType::VoIP => "voip",
         }
     }
 }
@@ -74,7 +74,7 @@ struct CallInfo {
     call_type: CallType,
     phone_number: String,
     start_time_ms: u64,
-    app_name: String,  // For VoIP calls: "whatsapp", "telegram", etc.
+    app_name: String, // For VoIP calls: "whatsapp", "telegram", etc.
 }
 
 fn time_ms() -> u64 {
@@ -89,7 +89,7 @@ fn time_ms() -> u64 {
 struct PhoneListener {
     id: u64,
     running: bool,
-    callback_fn: Option<String>,  // Name of Killer function to call on state change
+    callback_fn: Option<String>, // Name of Killer function to call on state change
 }
 
 struct PhoneManager {
@@ -97,7 +97,7 @@ struct PhoneManager {
     current_call: Option<CallInfo>,
     listeners: HashMap<u64, PhoneListener>,
     next_id: u64,
-    state_history: Vec<(u64, PhoneState)>,  // (timestamp, state)
+    state_history: Vec<(u64, PhoneState)>, // (timestamp, state)
     monitoring_active: bool,
     auto_record: bool,
     voip_apps: Vec<String>,
@@ -106,25 +106,27 @@ struct PhoneManager {
 static PHONE: OnceLock<Mutex<PhoneManager>> = OnceLock::new();
 
 fn phone_mgr() -> &'static Mutex<PhoneManager> {
-    PHONE.get_or_init(|| Mutex::new(PhoneManager {
-        current_state: PhoneState::Idle,
-        current_call: None,
-        listeners: HashMap::new(),
-        next_id: 1,
-        state_history: Vec::new(),
-        monitoring_active: false,
-        auto_record: true,
-        voip_apps: vec![
-            "com.whatsapp".into(),
-            "org.telegram.messenger".into(),
-            "com.viber.voip".into(),
-            "com.skype.raider".into(),
-            "us.zoom.videomeetings".into(),
-            "com.discord".into(),
-            "com.facebook.orca".into(),
-            "com.google.android.apps.meetings".into(),
-        ],
-    }))
+    PHONE.get_or_init(|| {
+        Mutex::new(PhoneManager {
+            current_state: PhoneState::Idle,
+            current_call: None,
+            listeners: HashMap::new(),
+            next_id: 1,
+            state_history: Vec::new(),
+            monitoring_active: false,
+            auto_record: true,
+            voip_apps: vec![
+                "com.whatsapp".into(),
+                "org.telegram.messenger".into(),
+                "com.viber.voip".into(),
+                "com.skype.raider".into(),
+                "us.zoom.videomeetings".into(),
+                "com.discord".into(),
+                "com.facebook.orca".into(),
+                "com.google.android.apps.meetings".into(),
+            ],
+        })
+    })
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -180,7 +182,11 @@ mod android_phone_jni {
         app_name_ptr: JString,
         is_active: JInt,
     ) {
-        let state = if is_active != 0 { PhoneState::Offhook } else { PhoneState::Idle };
+        let state = if is_active != 0 {
+            PhoneState::Offhook
+        } else {
+            PhoneState::Idle
+        };
         update_phone_state(state, "");
     }
 }
@@ -264,28 +270,37 @@ mod desktop_phone {
 /// phone_get_state() → string ("idle"/"ringing"/"offhook")
 pub fn builtin_phone_get_state(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     Ok(Value::Str(mgr.current_state.name().into()))
 }
 
 /// phone_is_in_call() → bool
 pub fn builtin_phone_is_in_call(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     Ok(Value::Bool(mgr.current_state == PhoneState::Offhook))
 }
 
 /// phone_listen_calls() → listener_id (Number)
 pub fn builtin_phone_listen_calls(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mut mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mut mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     let id = mgr.next_id;
     mgr.next_id += 1;
-    mgr.listeners.insert(id, PhoneListener {
+    mgr.listeners.insert(
         id,
-        running: true,
-        callback_fn: None,
-    });
+        PhoneListener {
+            id,
+            running: true,
+            callback_fn: None,
+        },
+    );
     mgr.monitoring_active = true;
     Ok(Value::Number(id as f64))
 }
@@ -299,7 +314,9 @@ pub fn builtin_phone_stop_listening(args: &[Value]) -> Result<Value, VmError> {
         Value::Number(n) => *n as u64,
         _ => return Err(VmError::runtime_error("phone_stop_listening: id must be number")),
     };
-    let mut mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mut mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     mgr.listeners.remove(&id);
     if mgr.listeners.is_empty() {
         mgr.monitoring_active = false;
@@ -310,7 +327,9 @@ pub fn builtin_phone_stop_listening(args: &[Value]) -> Result<Value, VmError> {
 /// phone_get_call_info() → dict {state, type, number, duration_ms, app}
 pub fn builtin_phone_get_call_info(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
 
     let mut dict = HashMap::new();
     dict.insert("state".into(), Value::Str(mgr.current_state.name().into()));
@@ -344,7 +363,9 @@ pub fn builtin_phone_set_auto_record(args: &[Value]) -> Result<Value, VmError> {
         Value::Bool(b) => *b,
         _ => return Err(VmError::runtime_error("phone_set_auto_record: requires bool")),
     };
-    let mut mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mut mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     mgr.auto_record = enabled;
     Ok(Value::Null)
 }
@@ -352,7 +373,9 @@ pub fn builtin_phone_set_auto_record(args: &[Value]) -> Result<Value, VmError> {
 /// phone_get_auto_record() → bool
 pub fn builtin_phone_get_auto_record(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     Ok(Value::Bool(mgr.auto_record))
 }
 
@@ -375,7 +398,9 @@ pub fn builtin_phone_simulate(args: &[Value]) -> Result<Value, VmError> {
 /// phone_get_voip_apps() → array of package names
 pub fn builtin_phone_get_voip_apps(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = phone_mgr()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     let arr: Vec<Value> = mgr.voip_apps.iter().map(|s| Value::Str(s.clone().into())).collect();
     Ok(Value::Array(arr.into()))
 }
@@ -383,7 +408,9 @@ pub fn builtin_phone_get_voip_apps(args: &[Value]) -> Result<Value, VmError> {
 /// phone_add_voip_app(package_name) → null
 pub fn builtin_phone_add_voip_app(args: &[Value]) -> Result<Value, VmError> {
     if let Some(Value::Str(pkg)) = args.first() {
-        let mut mgr = phone_mgr().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+        let mut mgr = phone_mgr()
+            .lock()
+            .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         if !mgr.voip_apps.contains(&pkg.to_string()) {
             mgr.voip_apps.push(pkg.clone().into_string());
         }

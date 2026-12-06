@@ -28,14 +28,27 @@ sql_exec(db, "INSERT INTO asg VALUES (1,10,5),(1,11,3),(2,10,8),(3,12,4),(5,12,N
 "#;
 
 fn run(body: &str) -> (bool, String, String) {
-    let dir: PathBuf = std::env::temp_dir().join(format!("killer_sqljoin_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "killer_sqljoin_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, format!("{}{}", PRELUDE, body)).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).current_dir(&dir).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let s = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
-    (out.status.success(), s(&out.stdout).trim_end_matches('\n').to_string(), s(&out.stderr))
+    (
+        out.status.success(),
+        s(&out.stdout).trim_end_matches('\n').to_string(),
+        s(&out.stderr),
+    )
 }
 
 /// One query: (sql, columns to print, expected lines joined by newline).
@@ -53,7 +66,13 @@ fn check_err(cases: &[(&str, &str)]) {
     for (sql, msg) in cases {
         let (ok, stdout, stderr) = run(&format!("sql_query(db, \"{}\")\n", sql));
         assert!(!ok, "expected an error from: {}\n(stdout {:?})", sql, stdout);
-        assert!(stderr.contains(msg), "query: {}\nexpected the error to mention {:?}, got: {}", sql, msg, stderr);
+        assert!(
+            stderr.contains(msg),
+            "query: {}\nexpected the error to mention {:?}, got: {}",
+            sql,
+            msg,
+            stderr
+        );
     }
 }
 
@@ -81,10 +100,22 @@ fn cross_joins_and_comma_joins() {
 #[test]
 fn star_with_qualifiers_and_duplicate_names() {
     check(&[
-        ("SELECT e.* FROM emp e JOIN dept d ON e.dept_id = d.id WHERE d.name = 'Sales'", &["id", "name", "dept_id", "salary", "boss_id"], "5|Ed|3|60|3"),
-        ("SELECT d.*, e.name AS emp FROM dept d JOIN emp e ON e.dept_id = d.id WHERE e.id = 1", &["id", "name", "emp"], "1|Eng|Ann"),
+        (
+            "SELECT e.* FROM emp e JOIN dept d ON e.dept_id = d.id WHERE d.name = 'Sales'",
+            &["id", "name", "dept_id", "salary", "boss_id"],
+            "5|Ed|3|60|3",
+        ),
+        (
+            "SELECT d.*, e.name AS emp FROM dept d JOIN emp e ON e.dept_id = d.id WHERE e.id = 1",
+            &["id", "name", "emp"],
+            "1|Eng|Ann",
+        ),
         // columns that share a name come out as alias.column so that neither is lost
-        ("SELECT * FROM dept d JOIN proj p ON p.dept_id = d.id WHERE p.id = 12", &["d.id", "name", "p.id", "title", "dept_id"], "2|Ops|12|Gamma|2"),
+        (
+            "SELECT * FROM dept d JOIN proj p ON p.dept_id = d.id WHERE p.id = 12",
+            &["d.id", "name", "p.id", "title", "dept_id"],
+            "2|Ops|12|Gamma|2",
+        ),
     ]);
 }
 
@@ -144,7 +175,8 @@ fn distinct_between_like_case_and_functions() {
 
 #[test]
 fn dml_with_subqueries_and_insert_select() {
-    let (ok, out, err) = run(r#"println(sql_exec(db, "UPDATE emp SET salary = salary + 1 WHERE dept_id IN (SELECT id FROM dept WHERE name = 'Ops')"))
+    let (ok, out, err) = run(
+        r#"println(sql_exec(db, "UPDATE emp SET salary = salary + 1 WHERE dept_id IN (SELECT id FROM dept WHERE name = 'Ops')"))
 println(sql_exec(db, "DELETE FROM asg WHERE emp_id NOT IN (SELECT id FROM emp WHERE dept_id = 1)"))
 sql_exec(db, "CREATE TABLE names (n TEXT)")
 println(sql_exec(db, "INSERT INTO names SELECT name FROM emp WHERE dept_id = 1"))
@@ -152,7 +184,8 @@ println(sql_exec(db, "INSERT INTO names (n) VALUES ((SELECT MAX(name) FROM dept)
 show(db, "SELECT n FROM names", ["n"])
 show(db, "SELECT name, salary FROM emp WHERE id IN (3, 4)", ["name", "salary"])
 show(db, "SELECT COUNT(*) AS n FROM asg", ["n"])
-"#);
+"#,
+    );
     assert!(ok, "{}", err);
     assert_eq!(out, "2\n2\n3\n1\nAnn\nBo\nGus\nSales\nCy|71\nDi|null\n4");
 }
@@ -163,11 +196,20 @@ fn clear_error_messages() {
         ("SELECT nope FROM emp", "no column named nope"),
         ("SELECT e.nope FROM emp e", "no column named nope in e"),
         ("SELECT x.name FROM emp e", "no table or alias named x"),
-        ("SELECT name FROM emp e JOIN dept d ON e.dept_id = d.id", "ambiguous column name name"),
+        (
+            "SELECT name FROM emp e JOIN dept d ON e.dept_id = d.id",
+            "ambiguous column name name",
+        ),
         ("SELECT * FROM nosuch", "no table named nosuch"),
-        ("SELECT * FROM emp JOIN dept ON emp.nope = dept.id", "no column named nope in emp"),
+        (
+            "SELECT * FROM emp JOIN dept ON emp.nope = dept.id",
+            "no column named nope in emp",
+        ),
         ("SELECT 1 FROM emp JOIN emp ON 1", "used twice in FROM"),
-        ("SELECT name FROM emp WHERE id IN (SELECT id, name FROM dept)", "must return one column"),
+        (
+            "SELECT name FROM emp WHERE id IN (SELECT id, name FROM dept)",
+            "must return one column",
+        ),
         ("SELECT name FROM emp WHERE COUNT(*) > 1", "not allowed in WHERE"),
         ("SELECT * FROM emp RIGHT JOIN dept ON 1", "RIGHT JOIN is not supported"),
         ("SELECT * FROM emp LEFT JOIN dept", "needs an ON condition"),
@@ -192,5 +234,8 @@ sql_close(d2)
 println(readFile(f))
 "#);
     assert!(ok, "{}", err);
-    assert_eq!(out, "1|x|null\n2|y|Y\nKILLERSQL 1\nT\ta\tk\tv\nR\tn1.0\tsx\nR\tn2.0\tsy\nT\tb\tk\tw\nR\tn2.0\tsY");
+    assert_eq!(
+        out,
+        "1|x|null\n2|y|Y\nKILLERSQL 1\nT\ta\tk\tv\nR\tn1.0\tsx\nR\tn2.0\tsy\nT\tb\tk\tw\nR\tn2.0\tsY"
+    );
 }

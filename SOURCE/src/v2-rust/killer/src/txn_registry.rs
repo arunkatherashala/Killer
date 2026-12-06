@@ -6,10 +6,10 @@
 // Killer scripts can call kore_txn_begin() and later kore_txn_commit(id) or
 // kore_txn_abort(id) without holding a Rust reference across builtin calls.
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicI64, Ordering};
 use crate::kore_txn::KoreTxn;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 static REGISTRY: OnceLock<Mutex<HashMap<i64, KoreTxn>>> = OnceLock::new();
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);

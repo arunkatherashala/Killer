@@ -1,12 +1,11 @@
 /// Distributed Queue Hierarchy for Killer V2.1
 /// Multi-tier queue system: Input → Shard → Batch → Execution
-/// 
+///
 /// Enables: 100K concurrent operations without OS thread overhead
 /// Pattern: Pyramid queuing reduces lock contention at each level
-/// 
+///
 /// Throughput: 250K-300K ops/sec sustained
-
-use std::collections::{HashMap, VecDeque, BTreeMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Queue depth information
 #[derive(Debug, Clone)]
@@ -54,7 +53,7 @@ impl InputQueue {
 
     pub fn dequeue_batch(&mut self, batch_size: usize) -> Vec<QueuedOperation> {
         let mut batch = Vec::with_capacity(batch_size);
-        
+
         for _ in 0..batch_size {
             if let Some(op) = self.operations.pop_front() {
                 batch.push(op);
@@ -247,7 +246,7 @@ pub struct QueueHierarchy {
 impl QueueHierarchy {
     pub fn new(shard_count: usize, max_queue_size: usize) -> Self {
         let mut shard_queues = HashMap::new();
-        
+
         for i in 0..shard_count {
             shard_queues.insert(i, ShardQueue::new(i, max_queue_size));
         }
@@ -268,7 +267,7 @@ impl QueueHierarchy {
 
         for data in ops {
             let shard_id = (self.operation_counter as usize) % self.shard_count;
-            
+
             let op = QueuedOperation {
                 op_id: self.operation_counter,
                 shard_id,
@@ -306,7 +305,7 @@ impl QueueHierarchy {
         // Round-robin collect from shards
         for i in 0..self.shard_count {
             let shard_id = i;
-            
+
             if let Some(shard_queue) = self.shard_queues.get_mut(&shard_id) {
                 while batch_ops.len() < batch_size {
                     if let Some(op) = shard_queue.next_operation() {
@@ -348,7 +347,7 @@ impl QueueHierarchy {
     /// Get current queue depths
     pub fn queue_depths(&self) -> QueueDepths {
         let mut shard_depths = HashMap::new();
-        
+
         for (shard_id, queue) in &self.shard_queues {
             shard_depths.insert(*shard_id, queue.size());
         }
@@ -357,14 +356,18 @@ impl QueueHierarchy {
             input_queue: self.input_queue.size(),
             shard_queues: shard_depths,
             batch_queues: self.batch_queue.pending_batches(),
-            execution_queue: if self.execution_queue.active_batch.is_some() { 1 } else { 0 },
+            execution_queue: if self.execution_queue.active_batch.is_some() {
+                1
+            } else {
+                0
+            },
         }
     }
 
     /// Get statistics
     pub fn stats(&self) -> HierarchyStats {
         let mut shard_sizes = HashMap::new();
-        
+
         for (shard_id, queue) in &self.shard_queues {
             shard_sizes.insert(*shard_id, queue.size());
         }
@@ -391,7 +394,7 @@ mod tests {
     #[test]
     fn test_input_queue() {
         let mut queue = InputQueue::new(100);
-        
+
         let op = QueuedOperation {
             op_id: 0,
             shard_id: 0,
@@ -406,7 +409,7 @@ mod tests {
     #[test]
     fn test_shard_queue() {
         let mut queue = ShardQueue::new(0, 100);
-        
+
         let op = QueuedOperation {
             op_id: 0,
             shard_id: 0,
@@ -422,13 +425,16 @@ mod tests {
     #[test]
     fn test_batch_queue() {
         let mut queue = BatchQueue::new();
-        
-        let ops = vec![QueuedOperation {
-            op_id: 0,
-            shard_id: 0,
-            data: vec![42; 100],
-            priority: 1,
-        }; 10];
+
+        let ops = vec![
+            QueuedOperation {
+                op_id: 0,
+                shard_id: 0,
+                data: vec![42; 100],
+                priority: 1,
+            };
+            10
+        ];
 
         queue.enqueue_batch(0, ops);
         assert_eq!(queue.pending_batches(), 1);
@@ -438,10 +444,10 @@ mod tests {
     #[test]
     fn test_queue_hierarchy() {
         let mut hierarchy = QueueHierarchy::new(4, 10000);
-        
+
         let ops = (0..100).map(|_| vec![42; 100]).collect();
         let submitted = hierarchy.submit(ops, 1).unwrap();
-        
+
         assert_eq!(submitted, 100);
         assert!(hierarchy.queue_depths().input_queue > 0);
     }
@@ -449,13 +455,13 @@ mod tests {
     #[test]
     fn test_hierarchy_distribution() {
         let mut hierarchy = QueueHierarchy::new(4, 10000);
-        
+
         let ops = (0..100).map(|_| vec![42; 100]).collect();
         hierarchy.submit(ops, 1).unwrap();
-        
+
         let distributed = hierarchy.distribute_input(50);
         assert!(distributed > 0);
-        
+
         let depths = hierarchy.queue_depths();
         assert!(depths.shard_queues.values().sum::<usize>() > 0);
     }
@@ -463,11 +469,11 @@ mod tests {
     #[test]
     fn test_hierarchy_batch_building() {
         let mut hierarchy = QueueHierarchy::new(4, 10000);
-        
+
         let ops = (0..100).map(|_| vec![42; 100]).collect();
         hierarchy.submit(ops, 1).unwrap();
         hierarchy.distribute_input(100);
-        
+
         let batch_id = hierarchy.build_next_batch(25);
         assert!(batch_id.is_some());
     }
@@ -475,12 +481,12 @@ mod tests {
     #[test]
     fn test_hierarchy_execution() {
         let mut hierarchy = QueueHierarchy::new(4, 10000);
-        
+
         let ops = (0..50).map(|_| vec![42; 100]).collect();
         hierarchy.submit(ops, 1).unwrap();
         hierarchy.distribute_input(50);
         hierarchy.build_next_batch(25);
-        
+
         if let Some(_batch) = hierarchy.next_executable_batch() {
             let results = hierarchy.execute_active();
             assert!(results.len() > 0);
@@ -490,10 +496,10 @@ mod tests {
     #[test]
     fn test_hierarchy_stats() {
         let mut hierarchy = QueueHierarchy::new(4, 10000);
-        
+
         let ops = (0..100).map(|_| vec![42; 100]).collect();
         hierarchy.submit(ops, 1).unwrap();
-        
+
         let stats = hierarchy.stats();
         assert_eq!(stats.level_0_size, 100);
     }

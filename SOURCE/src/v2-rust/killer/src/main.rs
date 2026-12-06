@@ -5,8 +5,8 @@ use std::io::{self, BufRead, Write};
 use std::process;
 
 use killer_native::error::VmError;
-use killer_native::security::{SecurityConfig, read_file_safe};
-use killer_native::inference::{resolve_model_path, list_models, install_model, migrate_local_models};
+use killer_native::inference::{install_model, list_models, migrate_local_models, resolve_model_path};
+use killer_native::security::{read_file_safe, SecurityConfig};
 
 // The eval memory cap needs the counting allocator. The library does not install it (an embedder may have its own);
 // this binary does, unless the `mem-cap` feature already makes the library install it (two would not compile).
@@ -30,10 +30,11 @@ fn run_cli() -> Result<(), VmError> {
         Some("--supernova") => killer_native::supernova::run(),
 
         Some("--version") | Some("-v") => {
-            println!("Killer Language Runtime {} + Supernova Engine (native)",
-                     killer_native::version::VERSION);
-            println!("Min compatible: {}",
-                     killer_native::version::MIN_COMPATIBLE_VERSION);
+            println!(
+                "Killer Language Runtime {} + Supernova Engine (native)",
+                killer_native::version::VERSION
+            );
+            println!("Min compatible: {}", killer_native::version::MIN_COMPATIBLE_VERSION);
             Ok(())
         }
 
@@ -49,10 +50,9 @@ fn run_cli() -> Result<(), VmError> {
         }
 
         Some("--model-install") => {
-            let src = args.get(2)
-                .ok_or_else(|| VmError::runtime_error(
-                    "Usage: killer-native --model-install <path-to-file.gguf>"
-                ))?;
+            let src = args
+                .get(2)
+                .ok_or_else(|| VmError::runtime_error("Usage: killer-native --model-install <path-to-file.gguf>"))?;
             install_model(src)
                 .map(|msg| println!("{}", msg))
                 .map_err(|e| VmError::runtime_error(e))
@@ -88,16 +88,15 @@ fn run_cli() -> Result<(), VmError> {
             let question = args.get(3).map(|s| s.as_str()).unwrap_or("Hello!");
 
             killer_native::inference::killer_chat_auto(&model_path, question, None, 512)
-                .map(|_answer| ())  // answer already streamed token-by-token to stderr
+                .map(|_answer| ()) // answer already streamed token-by-token to stderr
                 .map_err(|e| VmError::runtime_error(e))
         }
 
         // -- Model info (no weight loading) -----------------------------------
         Some("--model-info") => {
-            let name = args.get(2)
-                .ok_or_else(|| VmError::runtime_error(
-                    "Usage: killer-native --model-info <model>"
-                ))?;
+            let name = args
+                .get(2)
+                .ok_or_else(|| VmError::runtime_error("Usage: killer-native --model-info <model>"))?;
             let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
 
             killer_native::inference::killer_model_info(&model_path)
@@ -107,16 +106,15 @@ fn run_cli() -> Result<(), VmError> {
 
         // -- RLM reasoning mode -----------------------------------------------
         Some("--think") => {
-            let name = args.get(2)
-                .ok_or_else(|| VmError::runtime_error(
-                    "Usage: killer-native --think <model> \"question\" [max-tokens]"
-                ))?;
+            let name = args.get(2).ok_or_else(|| {
+                VmError::runtime_error("Usage: killer-native --think <model> \"question\" [max-tokens]")
+            })?;
             let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
-            let question = args.get(3).map(|s| s.as_str())
+            let question = args
+                .get(3)
+                .map(|s| s.as_str())
                 .unwrap_or("Explain step by step: what is 17 × 23?");
-            let max_tokens: usize = args.get(4)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(2048);
+            let max_tokens: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(2048);
 
             killer_native::inference::killer_think(&model_path, question, max_tokens)
                 .map(|resp| println!("{}", resp.display()))
@@ -125,10 +123,9 @@ fn run_cli() -> Result<(), VmError> {
 
         // -- Embed text → vector ----------------------------------------------
         Some("--embed") => {
-            let name = args.get(2)
-                .ok_or_else(|| VmError::runtime_error(
-                    "Usage: killer-native --embed <model> \"text\""
-                ))?;
+            let name = args
+                .get(2)
+                .ok_or_else(|| VmError::runtime_error("Usage: killer-native --embed <model> \"text\""))?;
             let model_path = resolve_model_path(name).map_err(|e| VmError::runtime_error(e))?;
             let text = args.get(3).map(|s| s.as_str()).unwrap_or("Hello world");
 
@@ -136,19 +133,20 @@ fn run_cli() -> Result<(), VmError> {
                 .map(|vec| {
                     println!("Dims: {}", vec.len());
                     let preview: Vec<String> = vec.iter().take(8).map(|v| format!("{:.4}", v)).collect();
-                    println!("Vector (first 8): [{}{}]",
-                             preview.join(", "),
-                             if vec.len() > 8 { ", ..." } else { "" });
+                    println!(
+                        "Vector (first 8): [{}{}]",
+                        preview.join(", "),
+                        if vec.len() > 8 { ", ..." } else { "" }
+                    );
                 })
                 .map_err(|e| VmError::runtime_error(e))
         }
 
         // -- Format -----------------------------------------------------------
         Some("--format") => {
-            let path = args.get(2)
-                .ok_or_else(|| VmError::runtime_error(
-                    "Usage: killer-native --format <file.killer>".to_string()
-                ))?;
+            let path = args
+                .get(2)
+                .ok_or_else(|| VmError::runtime_error("Usage: killer-native --format <file.killer>".to_string()))?;
             let security = SecurityConfig::default();
             let source = read_file_safe(path, &security)?;
             let mut fmt = killer_native::formatter::Formatter::new();
@@ -171,9 +169,9 @@ fn run_cli() -> Result<(), VmError> {
 
         // -- Re-run on file change (poll; Ctrl+C to exit) ---------------------
         Some("--watch") => {
-            let path = args.get(2).ok_or_else(|| {
-                VmError::runtime_error("Usage: killer-native --watch <file.killer>")
-            })?;
+            let path = args
+                .get(2)
+                .ok_or_else(|| VmError::runtime_error("Usage: killer-native --watch <file.killer>"))?;
             run_watch_loop(path)
         }
 

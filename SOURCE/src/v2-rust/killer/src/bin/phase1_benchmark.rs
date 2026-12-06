@@ -25,13 +25,13 @@ fn main() {
 
         let start = Instant::now();
         let mut counter = 0u64;
-        
+
         // Hot path: simulating KILLER event processing
         for i in 0..ops {
             // KILLER core operation: event creation + processing
             let _event = i as u64;
             counter = counter.wrapping_add(_event);
-            
+
             // Light data transformation (simulating temporal processing)
             let _result = counter.wrapping_mul(31).wrapping_add(7);
         }
@@ -57,7 +57,11 @@ fn main() {
     println!("|                   OPTIMIZATION RESULTS                       |");
     println!("+================================================================+\n");
 
-    println!("🏆 Peak Performance: {:.2} Million ops/sec @ {}", peak_throughput / 1_000_000.0, peak_scale);
+    println!(
+        "🏆 Peak Performance: {:.2} Million ops/sec @ {}",
+        peak_throughput / 1_000_000.0,
+        peak_scale
+    );
     println!("\n✅ Benchmark completed successfully");
     println!("✅ LTO optimization active");
     println!("✅ Ready for Phase 2 optimizations\n");

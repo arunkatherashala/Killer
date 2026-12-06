@@ -5,11 +5,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_lf_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_lf_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
@@ -164,12 +179,15 @@ for x in b { println(x) }
 println(b(2), b ** 2, -b, b % 2, bool(b))
 if not b { println("small bag") }
 "#;
-    assert_eq!(run(src), "3 25 true false
+    assert_eq!(
+        run(src),
+        "3 25 true false
 10
 25
 30
 6 9 negated 1 false
-small bag");
+small bag"
+    );
 }
 
 #[test]
@@ -231,7 +249,9 @@ class Bag2 {
   fn __contains__(x) { return x == 7 }
 }
 "#;
-    assert_eq!(run(src), "4
+    assert_eq!(
+        run(src),
+        "4
 5
 6
 10
@@ -247,7 +267,8 @@ class Bag2 {
 [6, 7]
 3
 empty falsy
-true");
+true"
+    );
 }
 
 #[test]
@@ -255,8 +276,11 @@ fn objects_without_the_dunder_method_give_clear_errors() {
     let cases = [
         ("println(len(new P()))", "does not define __len__"),
         ("println(new P()[1])", "does not define __getitem__"),
-        ("q = new P()
-q[1] = 2", "does not define __setitem__"),
+        (
+            "q = new P()
+q[1] = 2",
+            "does not define __setitem__",
+        ),
         ("println(1 in new P())", "does not define __contains__"),
         ("for z in new P() { println(z) }", "define __iter__"),
         ("println(new P()(1))", "does not define __call__"),
@@ -265,20 +289,26 @@ q[1] = 2", "does not define __setitem__"),
         ("println(new P() % 2)", "does not define __mod__"),
     ];
     for (body, want) in cases {
-        let out = run(&format!("class P {{
+        let out = run(&format!(
+            "class P {{
   fn init() {{ this.a = 1 }}
 }}
 {}
-", body));
+",
+            body
+        ));
         assert!(out.contains(want) && out.contains("class P"), "{body}: {out}");
     }
     // plain field assignment and reads are untouched
-    assert_eq!(run("class P {
+    assert_eq!(
+        run("class P {
   fn init() { this.a = 1 }
 }
 p = new P()
 p.a = 3
 p[\"a\"] = 4
 println(p.a, p[\"a\"])
-"), "4 4");
+"),
+        "4 4"
+    );
 }

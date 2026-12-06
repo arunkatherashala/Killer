@@ -14,16 +14,16 @@ pub enum CachedInstruction {
     Mul,
     Div,
     Mod,
-    
+
     // Jump operations
     Jump(usize),
     JumpIfFalse(usize),
-    
+
     // Stack operations
     Pop,
     Ret,
     Halt,
-    
+
     // Comparison operations (combined)
     Eq,
     Ne,
@@ -31,7 +31,7 @@ pub enum CachedInstruction {
     Ge,
     Lt,
     Le,
-    
+
     // Other instructions (fallback to original)
     Other(Instruction),
 }
@@ -97,29 +97,22 @@ impl InstructionCache {
     /// Get hot paths (frequently executed code sections) for JIT compilation
     pub fn get_hot_paths(&self, threshold: usize) -> Vec<(usize, usize)> {
         let mut hot_paths = Vec::new();
-        
+
         for (&index, &frequency) in &self.execution_frequency {
             if frequency >= threshold {
                 // Try to find a contiguous hot region
-                let start = if index > 0 {
-                    index.saturating_sub(2)
-                } else {
-                    0
-                };
-                
-                let end = std::cmp::min(
-                    index + 10,
-                    self.cached_instructions.len().saturating_sub(1),
-                );
-                
+                let start = if index > 0 { index.saturating_sub(2) } else { 0 };
+
+                let end = std::cmp::min(index + 10, self.cached_instructions.len().saturating_sub(1));
+
                 hot_paths.push((start, end));
             }
         }
-        
+
         // Merge overlapping hot paths
         hot_paths.sort_by_key(|p| p.0);
         let mut merged = Vec::new();
-        
+
         for (start, end) in hot_paths {
             if let Some((_last_start, last_end)) = merged.last_mut() {
                 if start <= *last_end + 2 {
@@ -129,7 +122,7 @@ impl InstructionCache {
             }
             merged.push((start, end));
         }
-        
+
         merged
     }
 

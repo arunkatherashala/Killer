@@ -104,7 +104,10 @@ impl EventKind {
 
     /// Events that bubble: most do, except mouseenter/mouseleave/focus/blur.
     pub fn bubbles(&self) -> bool {
-        !matches!(self, EventKind::MouseEnter | EventKind::MouseLeave | EventKind::Focus | EventKind::Blur)
+        !matches!(
+            self,
+            EventKind::MouseEnter | EventKind::MouseLeave | EventKind::Focus | EventKind::Blur
+        )
     }
 }
 
@@ -289,13 +292,17 @@ impl EventDispatcher {
         if path.len() > 1 {
             event.phase = EventPhase::Capture;
             for node_id in &path[..path.len() - 1] {
-                if event.propagation_stopped { break; }
+                if event.propagation_stopped {
+                    break;
+                }
                 event.current_target_id = node_id.clone();
                 let key = (node_id.clone(), event.kind.clone(), EventPhase::Capture);
                 if let Some(handlers) = self.handlers.get(&key).cloned() {
                     for h in &handlers {
                         fired.push(h.id);
-                        if h.once { once_to_remove.push(h.id); }
+                        if h.once {
+                            once_to_remove.push(h.id);
+                        }
                     }
                 }
             }
@@ -311,7 +318,9 @@ impl EventDispatcher {
                 if let Some(handlers) = self.handlers.get(&key).cloned() {
                     for h in &handlers {
                         fired.push(h.id);
-                        if h.once { once_to_remove.push(h.id); }
+                        if h.once {
+                            once_to_remove.push(h.id);
+                        }
                     }
                 }
             }
@@ -321,13 +330,17 @@ impl EventDispatcher {
         if event.kind.bubbles() && path.len() > 1 && !event.propagation_stopped {
             event.phase = EventPhase::Bubble;
             for node_id in path[..path.len() - 1].iter().rev() {
-                if event.propagation_stopped { break; }
+                if event.propagation_stopped {
+                    break;
+                }
                 event.current_target_id = node_id.clone();
                 let key = (node_id.clone(), event.kind.clone(), EventPhase::Bubble);
                 if let Some(handlers) = self.handlers.get(&key).cloned() {
                     for h in &handlers {
                         fired.push(h.id);
-                        if h.once { once_to_remove.push(h.id); }
+                        if h.once {
+                            once_to_remove.push(h.id);
+                        }
                     }
                 }
             }
@@ -359,7 +372,9 @@ impl EventDispatcher {
     pub fn log_json(&self) -> String {
         let mut s = String::from("[\n");
         for (i, rec) in self.log.iter().enumerate() {
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!(
                 "  {{\"event\": \"{}\", \"target\": \"{}\", \"handlers_fired\": {:?}, \"stopped\": {}, \"prevented\": {}}}",
                 rec.event_kind, rec.target_id, rec.handlers_fired, rec.propagation_stopped, rec.default_prevented
@@ -418,12 +433,18 @@ impl EventDispatcher {
         let ancestors = self.ancestor_path(target);
         let mut results = Vec::new();
         for rule in &self.delegation_rules {
-            if rule.kind != event.kind { continue; }
+            if rule.kind != event.kind {
+                continue;
+            }
             // Check if rule's parent is an ancestor of target
-            if !ancestors.contains(&rule.parent_id) { continue; }
+            if !ancestors.contains(&rule.parent_id) {
+                continue;
+            }
             // Check selector filter
             if let Some(ref sel) = rule.selector {
-                if !target.contains(sel) { continue; }
+                if !target.contains(sel) {
+                    continue;
+                }
             }
             results.push((rule.id, rule.action.clone()));
         }
@@ -587,7 +608,11 @@ mod tests {
     #[test]
     fn delegation_with_selector_filter() {
         let mut disp = EventDispatcher::new();
-        disp.set_tree(&[("btn_save", "toolbar"), ("btn_cancel", "toolbar"), ("lbl_title", "toolbar")]);
+        disp.set_tree(&[
+            ("btn_save", "toolbar"),
+            ("btn_cancel", "toolbar"),
+            ("lbl_title", "toolbar"),
+        ]);
         let del_id = disp.delegate("toolbar", EventKind::Click, "handle_btn".into(), Some("btn_".into()));
         // btn_save matches selector
         let mut ev1 = EventData::new(EventKind::Click, "btn_save".into());

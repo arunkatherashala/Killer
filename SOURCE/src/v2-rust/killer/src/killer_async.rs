@@ -4,7 +4,10 @@
 //! Supports: spawn, await, timeout, select (first-of-n), sleep, interval.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, Condvar, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex,
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -88,7 +91,13 @@ impl TaskHandle {
 type BoxedTask = Box<dyn FnOnce() -> TaskResult + Send + 'static>;
 
 struct ExecutorInner {
-    queue: VecDeque<(TaskId, BoxedTask, Arc<Mutex<TaskState>>, Arc<Mutex<Option<TaskResult>>>, Arc<(Mutex<bool>, Condvar)>)>,
+    queue: VecDeque<(
+        TaskId,
+        BoxedTask,
+        Arc<Mutex<TaskState>>,
+        Arc<Mutex<Option<TaskResult>>>,
+        Arc<(Mutex<bool>, Condvar)>,
+    )>,
     next_id: TaskId,
     active_count: usize,
     shutdown: bool,
@@ -124,12 +133,19 @@ impl Executor {
             workers.push(handle);
         }
 
-        Self { inner, notify, workers, max_workers: num_workers }
+        Self {
+            inner,
+            notify,
+            workers,
+            max_workers: num_workers,
+        }
     }
 
     /// Spawn a task. Returns a handle for awaiting the result.
     pub fn spawn<F>(&self, f: F) -> TaskHandle
-    where F: FnOnce() -> TaskResult + Send + 'static {
+    where
+        F: FnOnce() -> TaskResult + Send + 'static,
+    {
         let state = Arc::new(Mutex::new(TaskState::Pending));
         let result = Arc::new(Mutex::new(None));
         let done_notify = Arc::new((Mutex::new(false), Condvar::new()));
@@ -138,23 +154,38 @@ impl Executor {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let id = guard.next_id;
             guard.next_id += 1;
-            guard.queue.push_back((id, Box::new(f), Arc::clone(&state), Arc::clone(&result), Arc::clone(&done_notify)));
+            guard.queue.push_back((
+                id,
+                Box::new(f),
+                Arc::clone(&state),
+                Arc::clone(&result),
+                Arc::clone(&done_notify),
+            ));
             id
         };
         self.notify.notify_one();
 
-        TaskHandle { id, state, result, notify: done_notify }
+        TaskHandle {
+            id,
+            state,
+            result,
+            notify: done_notify,
+        }
     }
 
     /// Spawn a task that returns a string.
     pub fn spawn_value<F>(&self, f: F) -> TaskHandle
-    where F: FnOnce() -> String + Send + 'static {
+    where
+        F: FnOnce() -> String + Send + 'static,
+    {
         self.spawn(move || TaskResult::Value(f()))
     }
 
     /// Spawn a task that returns a number.
     pub fn spawn_compute<F>(&self, f: F) -> TaskHandle
-    where F: FnOnce() -> f64 + Send + 'static {
+    where
+        F: FnOnce() -> f64 + Send + 'static,
+    {
         self.spawn(move || TaskResult::Number(f()))
     }
 
@@ -164,7 +195,9 @@ impl Executor {
     }
 
     /// Number of worker threads.
-    pub fn worker_count(&self) -> usize { self.max_workers }
+    pub fn worker_count(&self) -> usize {
+        self.max_workers
+    }
 
     /// Shutdown the executor, waiting for all tasks to finish.
     pub fn shutdown(self) {
@@ -326,10 +359,14 @@ impl<T> AsyncChannel<T> {
 
     /// Send a value. Blocks if the channel is full.
     pub fn send(&self, value: T) -> Result<(), &'static str> {
-        if self.inner.closed.load(Ordering::Relaxed) { return Err("channel closed"); }
+        if self.inner.closed.load(Ordering::Relaxed) {
+            return Err("channel closed");
+        }
         let mut buf = self.inner.buf.lock().unwrap_or_else(|e| e.into_inner());
         while buf.len() >= self.inner.capacity {
-            if self.inner.closed.load(Ordering::Relaxed) { return Err("channel closed"); }
+            if self.inner.closed.load(Ordering::Relaxed) {
+                return Err("channel closed");
+            }
             buf = self.inner.not_full.wait(buf).unwrap();
         }
         buf.push_back(value);
@@ -339,9 +376,13 @@ impl<T> AsyncChannel<T> {
 
     /// Try send without blocking. Returns Err if full.
     pub fn try_send(&self, value: T) -> Result<(), &'static str> {
-        if self.inner.closed.load(Ordering::Relaxed) { return Err("channel closed"); }
+        if self.inner.closed.load(Ordering::Relaxed) {
+            return Err("channel closed");
+        }
         let mut buf = self.inner.buf.lock().unwrap_or_else(|e| e.into_inner());
-        if buf.len() >= self.inner.capacity { return Err("channel full"); }
+        if buf.len() >= self.inner.capacity {
+            return Err("channel full");
+        }
         buf.push_back(value);
         self.inner.not_empty.notify_one();
         Ok(())
@@ -355,7 +396,9 @@ impl<T> AsyncChannel<T> {
                 self.inner.not_full.notify_one();
                 return Ok(val);
             }
-            if self.inner.closed.load(Ordering::Relaxed) { return Err("channel closed"); }
+            if self.inner.closed.load(Ordering::Relaxed) {
+                return Err("channel closed");
+            }
             buf = self.inner.not_empty.wait(buf).unwrap();
         }
     }
@@ -383,14 +426,22 @@ impl<T> AsyncChannel<T> {
         self.inner.not_full.notify_all();
     }
 
-    pub fn len(&self) -> usize { self.inner.buf.lock().unwrap_or_else(|e| e.into_inner()).len() }
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
-    pub fn is_closed(&self) -> bool { self.inner.closed.load(Ordering::Relaxed) }
+    pub fn len(&self) -> usize {
+        self.inner.buf.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::Relaxed)
+    }
 }
 
 impl<T> Clone for AsyncChannel<T> {
     fn clone(&self) -> Self {
-        Self { inner: Arc::clone(&self.inner) }
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
     }
 }
 
@@ -411,7 +462,9 @@ mod tests {
         assert_eq!(exec.worker_count(), 1);
         let h = exec.spawn_compute(|| 7.0);
         let (tx, rx) = std::sync::mpsc::channel();
-        thread::spawn(move || { let _ = tx.send(h.join()); });
+        thread::spawn(move || {
+            let _ = tx.send(h.join());
+        });
         let st = rx.recv_timeout(Duration::from_secs(10)).expect("task never ran");
         assert!(matches!(st, TaskState::Completed(TaskResult::Number(_))));
         exec.shutdown();
@@ -423,9 +476,13 @@ mod tests {
             let ch: AsyncChannel<i32> = AsyncChannel::new(1);
             let rx = ch.clone();
             let (tx, done) = std::sync::mpsc::channel();
-            thread::spawn(move || { let _ = tx.send(rx.recv()); });
+            thread::spawn(move || {
+                let _ = tx.send(rx.recv());
+            });
             ch.close();
-            let r = done.recv_timeout(Duration::from_secs(10)).expect("receiver missed the close wakeup");
+            let r = done
+                .recv_timeout(Duration::from_secs(10))
+                .expect("receiver missed the close wakeup");
             assert!(r.is_err());
         }
     }
@@ -442,9 +499,7 @@ mod tests {
     #[test]
     fn executor_multiple_tasks() {
         let exec = Executor::new(4);
-        let handles: Vec<TaskHandle> = (0..10)
-            .map(|i| exec.spawn_compute(move || i as f64 * 2.0))
-            .collect();
+        let handles: Vec<TaskHandle> = (0..10).map(|i| exec.spawn_compute(move || i as f64 * 2.0)).collect();
         let results = join_all(&handles);
         assert_eq!(results.len(), 10);
         for r in &results {
@@ -500,7 +555,10 @@ mod tests {
         // The task may already be running; check that cancel sets state
         let state = h.state.lock().unwrap().clone();
         // It might be Running or Cancelled depending on timing
-        assert!(matches!(state, TaskState::Cancelled | TaskState::Running | TaskState::Pending));
+        assert!(matches!(
+            state,
+            TaskState::Cancelled | TaskState::Running | TaskState::Pending
+        ));
         exec.shutdown();
     }
 

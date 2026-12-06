@@ -3,8 +3,8 @@
 //! Parse .obj files (vertices, normals, UVs, faces) and basic .gltf JSON
 //! (meshes, nodes, materials) into BufferGeometry and scene nodes.
 
-use super::scene3d::{Vec3, Color3};
-use super::geometry3d::{BufferGeometry, Vertex, Triangle};
+use super::geometry3d::{BufferGeometry, Triangle, Vertex};
+use super::scene3d::{Color3, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // OBJ Loader
@@ -39,26 +39,47 @@ pub fn parse_obj(content: &str) -> ObjModel {
 
     for line in content.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') { continue; }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.is_empty() { continue; }
+        if parts.is_empty() {
+            continue;
+        }
 
         match parts[0] {
             "o" => {
-                if parts.len() > 1 { model_name = parts[1].into(); }
+                if parts.len() > 1 {
+                    model_name = parts[1].into();
+                }
             }
             "g" => {
                 if !vertices.is_empty() {
-                    let mut geo = BufferGeometry { vertices: vertices.clone(), indices: indices.clone(), bounding_box: None, bounding_sphere: None };
+                    let mut geo = BufferGeometry {
+                        vertices: vertices.clone(),
+                        indices: indices.clone(),
+                        bounding_box: None,
+                        bounding_sphere: None,
+                    };
                     geo.compute_bounds();
-                    groups.push(ObjGroup { name: current_group.clone(), material_name: current_material.clone(), geometry: geo });
+                    groups.push(ObjGroup {
+                        name: current_group.clone(),
+                        material_name: current_material.clone(),
+                        geometry: geo,
+                    });
                     vertices.clear();
                     indices.clear();
                 }
-                current_group = if parts.len() > 1 { parts[1].into() } else { "default".into() };
+                current_group = if parts.len() > 1 {
+                    parts[1].into()
+                } else {
+                    "default".into()
+                };
             }
             "usemtl" => {
-                if parts.len() > 1 { current_material = Some(parts[1].into()); }
+                if parts.len() > 1 {
+                    current_material = Some(parts[1].into());
+                }
             }
             "v" if parts.len() >= 4 => {
                 let x = parts[1].parse::<f64>().unwrap_or(0.0);
@@ -79,20 +100,29 @@ pub fn parse_obj(content: &str) -> ObjModel {
             }
             "f" if parts.len() >= 4 => {
                 // Triangulate faces (fan triangulation for polygons)
-                let face_verts: Vec<u32> = parts[1..].iter().map(|face_str| {
-                    let idx = vertices.len() as u32;
-                    let components: Vec<&str> = face_str.split('/').collect();
-                    let pos_idx = components[0].parse::<usize>().unwrap_or(1) - 1;
-                    let uv_idx = components.get(1).and_then(|s| if s.is_empty() { None } else { s.parse::<usize>().ok() }).map(|i| i - 1);
-                    let norm_idx = components.get(2).and_then(|s| s.parse::<usize>().ok()).map(|i| i - 1);
+                let face_verts: Vec<u32> = parts[1..]
+                    .iter()
+                    .map(|face_str| {
+                        let idx = vertices.len() as u32;
+                        let components: Vec<&str> = face_str.split('/').collect();
+                        let pos_idx = components[0].parse::<usize>().unwrap_or(1) - 1;
+                        let uv_idx = components
+                            .get(1)
+                            .and_then(|s| if s.is_empty() { None } else { s.parse::<usize>().ok() })
+                            .map(|i| i - 1);
+                        let norm_idx = components.get(2).and_then(|s| s.parse::<usize>().ok()).map(|i| i - 1);
 
-                    let position = positions.get(pos_idx).copied().unwrap_or(Vec3::ZERO);
-                    let normal = norm_idx.and_then(|i| normals.get(i)).copied().unwrap_or(Vec3::new(0.0, 1.0, 0.0));
-                    let uv = uv_idx.and_then(|i| uvs.get(i)).copied().unwrap_or([0.0, 0.0]);
+                        let position = positions.get(pos_idx).copied().unwrap_or(Vec3::ZERO);
+                        let normal = norm_idx
+                            .and_then(|i| normals.get(i))
+                            .copied()
+                            .unwrap_or(Vec3::new(0.0, 1.0, 0.0));
+                        let uv = uv_idx.and_then(|i| uvs.get(i)).copied().unwrap_or([0.0, 0.0]);
 
-                    vertices.push(Vertex { position, normal, uv });
-                    idx
-                }).collect();
+                        vertices.push(Vertex { position, normal, uv });
+                        idx
+                    })
+                    .collect();
 
                 // Fan triangulation
                 for i in 1..face_verts.len() - 1 {
@@ -105,12 +135,24 @@ pub fn parse_obj(content: &str) -> ObjModel {
 
     // Flush remaining
     if !vertices.is_empty() {
-        let mut geo = BufferGeometry { vertices, indices, bounding_box: None, bounding_sphere: None };
+        let mut geo = BufferGeometry {
+            vertices,
+            indices,
+            bounding_box: None,
+            bounding_sphere: None,
+        };
         geo.compute_bounds();
-        groups.push(ObjGroup { name: current_group, material_name: current_material, geometry: geo });
+        groups.push(ObjGroup {
+            name: current_group,
+            material_name: current_material,
+            geometry: geo,
+        });
     }
 
-    ObjModel { name: model_name, geometries: groups }
+    ObjModel {
+        name: model_name,
+        geometries: groups,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -136,13 +178,19 @@ pub fn parse_mtl(content: &str) -> Vec<ObjMaterial> {
 
     for line in content.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') { continue; }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.is_empty() { continue; }
+        if parts.is_empty() {
+            continue;
+        }
 
         match parts[0] {
             "newmtl" => {
-                if let Some(m) = current.take() { materials.push(m); }
+                if let Some(m) = current.take() {
+                    materials.push(m);
+                }
                 current = Some(ObjMaterial {
                     name: parts.get(1).unwrap_or(&"unnamed").to_string(),
                     ambient: Color3::new(0.2, 0.2, 0.2),
@@ -198,7 +246,9 @@ pub fn parse_mtl(content: &str) -> Vec<ObjMaterial> {
             _ => {}
         }
     }
-    if let Some(m) = current { materials.push(m); }
+    if let Some(m) = current {
+        materials.push(m);
+    }
     materials
 }
 
@@ -291,7 +341,10 @@ pub fn parse_gltf_json(json: &str) -> GltfScene {
             for ch in arr.chars() {
                 match ch {
                     '[' if depth == 0 => depth = 1,
-                    '{' if depth == 1 => { depth = 2; node_count += 1; }
+                    '{' if depth == 1 => {
+                        depth = 2;
+                        node_count += 1;
+                    }
                     '{' => depth += 1,
                     '}' if depth > 1 => depth -= 1,
                     ']' if depth == 1 => break,
@@ -320,7 +373,10 @@ pub fn parse_gltf_json(json: &str) -> GltfScene {
         for ch in after.chars() {
             match ch {
                 '[' if depth == 0 => depth = 1,
-                '{' if depth == 1 => { depth = 2; mat_count += 1; }
+                '{' if depth == 1 => {
+                    depth = 2;
+                    mat_count += 1;
+                }
                 '{' => depth += 1,
                 '}' if depth > 1 => depth -= 1,
                 ']' if depth == 1 => break,

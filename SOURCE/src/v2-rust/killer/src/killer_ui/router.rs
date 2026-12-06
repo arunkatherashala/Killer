@@ -34,7 +34,8 @@ enum RouteSegment {
 }
 
 fn parse_segments(pattern: &str) -> Vec<RouteSegment> {
-    pattern.trim_matches('/')
+    pattern
+        .trim_matches('/')
         .split('/')
         .filter(|s| !s.is_empty())
         .map(|seg| {
@@ -219,7 +220,11 @@ impl Router {
     /// Supports query parameters: `/path?key=val&key2=val2`.
     pub fn match_path(&self, path: &str) -> Option<RouteMatch> {
         let (path_part, query) = parse_path_and_query(path);
-        let path_segs: Vec<&str> = path_part.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        let path_segs: Vec<&str> = path_part
+            .trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
 
         for route in &self.routes {
             if let Some(mut m) = try_match(route, &path_segs) {
@@ -367,7 +372,9 @@ impl Router {
     pub fn routes_json(&self) -> String {
         let mut s = String::from("[\n");
         for (i, r) in self.routes.iter().enumerate() {
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!(
                 "  {{\"id\": {}, \"pattern\": \"{}\", \"action\": \"{}\", \"guards\": {:?}}}",
                 r.id, r.pattern, r.action, r.guards
@@ -379,7 +386,9 @@ impl Router {
 }
 
 impl Default for Router {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn normalize_path(path: &str) -> String {
@@ -390,9 +399,15 @@ fn normalize_path(path: &str) -> String {
         (path, None)
     };
     let mut p = path_part.to_string();
-    if !p.starts_with('/') { p.insert(0, '/'); }
-    if p.len() > 1 && p.ends_with('/') { p.pop(); }
-    if let Some(q) = query_part { p.push_str(q); }
+    if !p.starts_with('/') {
+        p.insert(0, '/');
+    }
+    if p.len() > 1 && p.ends_with('/') {
+        p.pop();
+    }
+    if let Some(q) = query_part {
+        p.push_str(q);
+    }
     p
 }
 
@@ -403,7 +418,9 @@ fn parse_path_and_query(full_path: &str) -> (String, HashMap<String, String>) {
         let query_str = &full_path[idx + 1..];
         let mut query = HashMap::new();
         for pair in query_str.split('&') {
-            if pair.is_empty() { continue; }
+            if pair.is_empty() {
+                continue;
+            }
             if let Some(eq) = pair.find('=') {
                 let key = &pair[..eq];
                 let val = &pair[eq + 1..];
@@ -581,10 +598,13 @@ mod tests {
     fn real_guard_block_all() {
         let mut router = Router::new();
         let id = router.add_route("/admin", "admin");
-        router.add_route_guard(id, RouteGuard {
-            name: "auth".into(),
-            kind: GuardKind::BlockAll,
-        });
+        router.add_route_guard(
+            id,
+            RouteGuard {
+                name: "auth".into(),
+                kind: GuardKind::BlockAll,
+            },
+        );
         let ev = router.navigate("/admin");
         assert!(ev.blocked_by.is_some());
         assert!(ev.blocked_by.unwrap().contains("blocks all"));
@@ -594,10 +614,13 @@ mod tests {
     fn real_guard_require_query() {
         let mut router = Router::new();
         let id = router.add_route("/export", "export");
-        router.add_route_guard(id, RouteGuard {
-            name: "needs_token".into(),
-            kind: GuardKind::RequireQuery("token".into()),
-        });
+        router.add_route_guard(
+            id,
+            RouteGuard {
+                name: "needs_token".into(),
+                kind: GuardKind::RequireQuery("token".into()),
+            },
+        );
         // Without token — blocked
         let ev = router.navigate("/export");
         assert!(ev.blocked_by.is_some());

@@ -27,7 +27,11 @@ fn src_files() -> Vec<(String, String)> {
     files
         .into_iter()
         .map(|p| {
-            let rel = p.strip_prefix(crate_dir()).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = p
+                .strip_prefix(crate_dir())
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             (rel, std::fs::read_to_string(&p).unwrap())
         })
         .collect()
@@ -39,7 +43,9 @@ fn switch_literals(text: &str, out: &mut BTreeSet<String>) {
         let mut rest = text;
         while let Some(i) = rest.find(prefix) {
             let tail = &rest[i + 1..];
-            let end = tail.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(tail.len());
+            let end = tail
+                .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                .unwrap_or(tail.len());
             if tail[end..].starts_with('"') {
                 out.insert(tail[..end].to_string());
             }
@@ -55,10 +61,18 @@ fn compiler_switches_in_operations_md_match_the_code() {
         switch_literals(&text, &mut in_code);
     }
     let temporary: Vec<&String> = in_code.iter().filter(|s| s.starts_with("KILLER_X_")).collect();
-    assert!(temporary.is_empty(), "temporary A/B switches left in src/: {:?}", temporary);
+    assert!(
+        temporary.is_empty(),
+        "temporary A/B switches left in src/: {:?}",
+        temporary
+    );
 
-    let ops = std::fs::read_to_string(crate_dir().join("docs/OPERATIONS.md")).unwrap().replace("\r\n", "\n");
-    let start = ops.find("### Compiler switches").expect("docs/OPERATIONS.md has a 'Compiler switches' section");
+    let ops = std::fs::read_to_string(crate_dir().join("docs/OPERATIONS.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let start = ops
+        .find("### Compiler switches")
+        .expect("docs/OPERATIONS.md has a 'Compiler switches' section");
     let section = &ops[start..];
     let section = &section[..section[3..].find("\n### ").map(|i| i + 3).unwrap_or(section.len())];
     let mut documented = BTreeSet::new();
@@ -67,7 +81,10 @@ fn compiler_switches_in_operations_md_match_the_code() {
             documented.insert(part.to_string());
         }
     }
-    assert_eq!(documented, in_code, "docs/OPERATIONS.md 'Compiler switches' must list exactly the switches src/ reads");
+    assert_eq!(
+        documented, in_code,
+        "docs/OPERATIONS.md 'Compiler switches' must list exactly the switches src/ reads"
+    );
 }
 
 /// `(name, signature with the parameter names and spaces removed)` of every function declared in an
@@ -80,7 +97,10 @@ fn extern_fns(text: &str) -> Vec<(String, String)> {
     for line in text.lines() {
         let t = line.trim();
         if !in_block {
-            if (t.starts_with("extern \"system\"") || t.starts_with("extern \"C\"") || t.starts_with("unsafe extern \"system\"") || t.starts_with("unsafe extern \"C\""))
+            if (t.starts_with("extern \"system\"")
+                || t.starts_with("extern \"C\"")
+                || t.starts_with("unsafe extern \"system\"")
+                || t.starts_with("unsafe extern \"C\""))
                 && t.ends_with('{')
                 && !t.contains("fn ")
             {
@@ -91,7 +111,11 @@ fn extern_fns(text: &str) -> Vec<(String, String)> {
         }
         let code = t.split("//").next().unwrap_or("");
         if pending.is_none() {
-            if let Some(rest) = code.strip_prefix("pub fn ").or_else(|| code.strip_prefix("fn ")).or_else(|| code.strip_prefix("pub(crate) fn ")) {
+            if let Some(rest) = code
+                .strip_prefix("pub fn ")
+                .or_else(|| code.strip_prefix("fn "))
+                .or_else(|| code.strip_prefix("pub(crate) fn "))
+            {
                 pending = Some(rest.to_string());
             }
         } else if let Some(p) = pending.as_mut() {
@@ -158,7 +182,9 @@ fn no_foreign_function_is_declared_twice_with_different_types() {
         clashes.is_empty(),
         "foreign functions declared more than once with different types (declare them once, e.g. in src/win32_sys.rs):
 {}",
-        clashes.join("
-")
+        clashes.join(
+            "
+"
+        )
     );
 }

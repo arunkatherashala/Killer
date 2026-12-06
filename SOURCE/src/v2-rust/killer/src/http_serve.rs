@@ -106,7 +106,11 @@ fn adopt_published_routes() {
         let mut local = r.borrow_mut();
         if local.is_empty() {
             for route in published().iter() {
-                local.push(Route { method: route.method.clone(), segments: route.segments.clone(), handler: route.handler.detached() });
+                local.push(Route {
+                    method: route.method.clone(),
+                    segments: route.segments.clone(),
+                    handler: route.handler.detached(),
+                });
             }
         }
     });
@@ -148,7 +152,9 @@ pub fn percent_decode(s: &str, plus_is_space: bool) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                let h = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                let h = std::str::from_utf8(&b[i + 1..i + 3])
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
                 match h {
                     Some(v) => {
                         out.push(v);
@@ -209,7 +215,13 @@ pub fn parse_head(head: &str) -> Result<Req, String> {
             headers.push((line[..i].trim().to_ascii_lowercase(), line[i + 1..].trim().to_string()));
         }
     }
-    Ok(Req { method, path: percent_decode(raw_path, false), query, headers, body: String::new() })
+    Ok(Req {
+        method,
+        path: percent_decode(raw_path, false),
+        query,
+        headers,
+        body: String::new(),
+    })
 }
 
 /// One read bounded by an overall `deadline` (not per read, so a client dribbling bytes cannot
@@ -227,7 +239,14 @@ fn read_some(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant, closing:
         let _ = stream.set_read_timeout(Some((deadline - now).min(Duration::from_millis(200))));
         match stream.read(buf) {
             Ok(n) => return Ok(n),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue
+            }
             Err(e) => return Err(format!("read: {}", e)),
         }
     }
@@ -298,7 +317,11 @@ pub fn match_path(pattern: &[String], path: &[String]) -> Option<Vec<(String, St
             return None;
         }
     }
-    if pattern.len() == path.len() { Some(params) } else { None }
+    if pattern.len() == path.len() {
+        Some(params)
+    } else {
+        None
+    }
 }
 
 fn find_route(routes: &[Route], method: &str, path: &str) -> Option<(Value, Vec<(String, String)>)> {
@@ -317,9 +340,18 @@ fn find_route(routes: &[Route], method: &str, path: &str) -> Option<(Value, Vec<
 /// The seed of one worker: a detached snapshot of the VM state plus copies of the catch-all
 /// handler and of this thread's routes, all copied in one walk so that route closures sharing a
 /// captured object (a store, a cache) still share it inside the worker.
-fn seed_worker(vm: &mut VirtualMachine, program: &Program, handler: &Option<Value>, hook: &Option<Value>) -> (crate::vm::WorkerSeed, Handlers) {
-    let (meta, mut extra): (Vec<(String, Vec<String>)>, Vec<Value>) =
-        ROUTES.with(|r| r.borrow().iter().map(|route| ((route.method.clone(), route.segments.clone()), route.handler.clone())).unzip());
+fn seed_worker(
+    vm: &mut VirtualMachine,
+    program: &Program,
+    handler: &Option<Value>,
+    hook: &Option<Value>,
+) -> (crate::vm::WorkerSeed, Handlers) {
+    let (meta, mut extra): (Vec<(String, Vec<String>)>, Vec<Value>) = ROUTES.with(|r| {
+        r.borrow()
+            .iter()
+            .map(|route| ((route.method.clone(), route.segments.clone()), route.handler.clone()))
+            .unzip()
+    });
     extra.insert(0, hook.clone().unwrap_or(Value::Null));
     extra.insert(0, handler.clone().unwrap_or(Value::Null));
     let (seed, mut copies) = vm.worker_seed(program, &extra);
@@ -327,7 +359,15 @@ fn seed_worker(vm: &mut VirtualMachine, program: &Program, handler: &Option<Valu
     let mut firsts = copies.into_iter();
     let handler = handler.as_ref().and(firsts.next());
     let hook = hook.as_ref().and(firsts.next());
-    let routes = meta.into_iter().zip(rest).map(|((method, segments), handler)| Route { method, segments, handler }).collect();
+    let routes = meta
+        .into_iter()
+        .zip(rest)
+        .map(|((method, segments), handler)| Route {
+            method,
+            segments,
+            handler,
+        })
+        .collect();
     (seed, Handlers { routes, handler, hook })
 }
 
@@ -367,7 +407,11 @@ struct Resp {
 }
 
 fn text_resp(status: u16, ctype: &str, body: String) -> Resp {
-    Resp { status, headers: vec![("Content-Type".to_string(), ctype.to_string())], body }
+    Resp {
+        status,
+        headers: vec![("Content-Type".to_string(), ctype.to_string())],
+        body,
+    }
 }
 
 /// A handler failure: the real error goes to the log (stderr, level error) with the request line;
@@ -378,13 +422,20 @@ fn internal_error(req: &Req, e: &VmError, debug: bool) -> Resp {
         ("path".to_string(), Value::Str(req.path.clone().into())),
         ("error".to_string(), Value::Str(format!("{}", e).into())),
     ]);
-    let _ = crate::log_builtins::call("log_error", &[Value::Str("handler error".to_string().into()), Value::Dict(fields)]);
+    let _ = crate::log_builtins::call(
+        "log_error",
+        &[Value::Str("handler error".to_string().into()), Value::Dict(fields)],
+    );
     let body = if debug {
         let d = SharedDict::from_pairs(vec![
-            ("error".to_string(), Value::Str("internal server error".to_string().into())),
+            (
+                "error".to_string(),
+                Value::Str("internal server error".to_string().into()),
+            ),
             ("message".to_string(), Value::Str(format!("{}", e).into())),
         ]);
-        crate::json_lang::stringify(&Value::Dict(d), 0).unwrap_or_else(|_| "{\"error\":\"internal server error\"}".to_string())
+        crate::json_lang::stringify(&Value::Dict(d), 0)
+            .unwrap_or_else(|_| "{\"error\":\"internal server error\"}".to_string())
     } else {
         "{\"error\":\"internal server error\"}".to_string()
     };
@@ -405,14 +456,19 @@ fn to_json(v: &Value) -> Result<String, VmError> {
 fn value_to_resp(v: &Value) -> Result<Resp, VmError> {
     match v {
         Value::Str(s) => Ok(text_resp(200, "text/plain; charset=utf-8", s.clone().into_string())),
-        Value::Null => Ok(Resp { status: 204, headers: vec![], body: String::new() }),
+        Value::Null => Ok(Resp {
+            status: 204,
+            headers: vec![],
+            body: String::new(),
+        }),
         Value::Dict(d) => {
             let status = match d.get("status") {
                 Some(Value::Number(n)) if (100.0..600.0).contains(&n) => Some(n as u16),
                 Some(Value::Integer(n)) if (100..600).contains(&n) => Some(n as u16),
                 _ => None,
             };
-            let is_response = status.is_some() && d.keys().iter().all(|k| k == "status" || k == "headers" || k == "body");
+            let is_response =
+                status.is_some() && d.keys().iter().all(|k| k == "status" || k == "headers" || k == "body");
             if !is_response {
                 return Ok(text_resp(200, "application/json", to_json(v)?));
             }
@@ -439,7 +495,11 @@ fn value_to_resp(v: &Value) -> Result<Resp, VmError> {
                 }
                 Some(other) => display(&other),
             };
-            Ok(Resp { status: status.unwrap_or(200), headers, body })
+            Ok(Resp {
+                status: status.unwrap_or(200),
+                headers,
+                body,
+            })
         }
         Value::Array(_) => Ok(text_resp(200, "application/json", to_json(v)?)),
         other => Ok(text_resp(200, "text/plain; charset=utf-8", display(other))),
@@ -454,7 +514,10 @@ fn write_resp(stream: &mut TcpStream, head_only: bool, r: &Resp) {
         let v: String = v.chars().filter(|c| *c != '\r' && *c != '\n').collect();
         out.push_str(&format!("{}: {}\r\n", k, v));
     }
-    out.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", r.body.len()));
+    out.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        r.body.len()
+    ));
     let mut bytes = out.into_bytes();
     if !head_only {
         bytes.extend_from_slice(r.body.as_bytes());
@@ -466,7 +529,11 @@ fn write_resp(stream: &mut TcpStream, head_only: bool, r: &Resp) {
 // --- request -> Killer value ---------------------------------------------------
 
 fn pairs_to_dict(p: &[(String, String)]) -> Value {
-    Value::Dict(SharedDict::from_pairs(p.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone().into()))).collect()))
+    Value::Dict(SharedDict::from_pairs(
+        p.iter()
+            .map(|(k, v)| (k.clone(), Value::Str(v.clone().into())))
+            .collect(),
+    ))
 }
 
 fn req_to_value(r: &Req, params: &[(String, String)]) -> Value {
@@ -562,7 +629,11 @@ fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
     }
     if probes.metrics.as_deref() == Some(req.path.as_str()) {
         crate::panic_guard::test_panic_in("http", "metrics");
-        let mut r = text_resp(200, "text/plain; version=0.0.4; charset=utf-8", crate::http_metrics::render());
+        let mut r = text_resp(
+            200,
+            "text/plain; version=0.0.4; charset=utf-8",
+            crate::http_metrics::render(),
+        );
         r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
         return Some(r);
     }
@@ -585,7 +656,10 @@ fn probe_reply(req: &Req, probes: &Probes, pool: &Pool) -> Option<Resp> {
             }
             let waiting = pool.metrics.queued();
             if waiting >= probes.ready_queue {
-                return Some(plain(503, format!("not ready: {} requests are waiting for a worker", waiting)));
+                return Some(plain(
+                    503,
+                    format!("not ready: {} requests are waiting for a worker", waiting),
+                ));
             }
             if probes.hook {
                 None
@@ -605,7 +679,10 @@ struct PendingGuard {
 }
 impl PendingGuard {
     fn new(pool: &Arc<Pool>) -> Self {
-        PendingGuard { pool: Arc::clone(pool), holds_place: true }
+        PendingGuard {
+            pool: Arc::clone(pool),
+            holds_place: true,
+        }
     }
     /// Give the connection's place back (once). Called before the last write on the connection: the
     /// client can only see its reply after this, so its next connection finds the place free.
@@ -623,7 +700,11 @@ impl Drop for PendingGuard {
 }
 
 fn unavailable(why: &str) -> Resp {
-    let mut r = text_resp(503, "text/plain; charset=utf-8", format!("Service Unavailable: {}", why));
+    let mut r = text_resp(
+        503,
+        "text/plain; charset=utf-8",
+        format!("Service Unavailable: {}", why),
+    );
     r.headers.push(("Retry-After".to_string(), "1".to_string()));
     r
 }
@@ -702,7 +783,13 @@ const READER_STACK_BYTES: usize = 256 * 1024;
 
 /// A reader thread: take accepted connections, read each request in full (bounded by
 /// `read_timeout`) and pass it to the workers; answer `408`/`400` itself.
-fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiver<TcpStream>>, work: &std::sync::mpsc::Sender<Ready>) {
+fn reader_loop(
+    pool: &Arc<Pool>,
+    lim: Limits,
+    probes: &Probes,
+    rx: &Mutex<Receiver<TcpStream>>,
+    work: &std::sync::mpsc::Sender<Ready>,
+) {
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
         let Ok(stream) = next else { break };
@@ -716,13 +803,29 @@ fn reader_loop(pool: &Arc<Pool>, lim: Limits, probes: &Probes, rx: &Mutex<Receiv
 
 /// Log (level error) a panic caught on one of the server's own threads; only that connection was lost.
 fn connection_dropped(place: &str, message: &str) {
-    let fields = SharedDict::from_pairs(vec![("thread".to_string(), Value::Str(place.to_string().into())), ("error".to_string(), Value::Str(message.to_string().into()))]);
-    let _ = crate::log_builtins::call("log_error", &[Value::Str("serve: internal error, connection dropped".to_string().into()), Value::Dict(fields)]);
+    let fields = SharedDict::from_pairs(vec![
+        ("thread".to_string(), Value::Str(place.to_string().into())),
+        ("error".to_string(), Value::Str(message.to_string().into())),
+    ]);
+    let _ = crate::log_builtins::call(
+        "log_error",
+        &[
+            Value::Str("serve: internal error, connection dropped".to_string().into()),
+            Value::Dict(fields),
+        ],
+    );
 }
 
 /// One connection on a reader: read the request in full, answer the built-in endpoints and errors, pass
 /// the rest to the workers.
-fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mpsc::Sender<Ready>, mut stream: TcpStream, mut done: PendingGuard) {
+fn read_one(
+    pool: &Arc<Pool>,
+    lim: Limits,
+    probes: &Probes,
+    work: &std::sync::mpsc::Sender<Ready>,
+    mut stream: TcpStream,
+    mut done: PendingGuard,
+) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
@@ -742,19 +845,35 @@ fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mp
             let probe = probes.hook && probes.health && is_get(&req) && req.path == "/readyz";
             pool.metrics.queue_add(1);
             // when the workers are gone the request is dropped (and the connection closed)
-            if work.send(Ready { stream, req, probe, done }).is_err() {
+            if work
+                .send(Ready {
+                    stream,
+                    req,
+                    probe,
+                    done,
+                })
+                .is_err()
+            {
                 pool.metrics.queue_add(-1);
             }
         }
         Err(e) => {
             done.release();
             if e == "timeout" {
-                write_resp(&mut stream, false, &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()));
+                write_resp(
+                    &mut stream,
+                    false,
+                    &text_resp(408, "text/plain; charset=utf-8", "Request Timeout".to_string()),
+                );
                 if lim.metrics {
                     pool.metrics.record("OTHER", 408, None);
                 }
             } else if e != "connection closed" && e != "server stopping" {
-                write_resp(&mut stream, false, &text_resp(400, "text/plain; charset=utf-8", format!("Bad Request: {}", e)));
+                write_resp(
+                    &mut stream,
+                    false,
+                    &text_resp(400, "text/plain; charset=utf-8", format!("Bad Request: {}", e)),
+                );
                 if lim.metrics {
                     pool.metrics.record("OTHER", 400, None);
                 }
@@ -765,7 +884,17 @@ fn read_one(pool: &Arc<Pool>, lim: Limits, probes: &Probes, work: &std::sync::mp
 
 /// One request on a worker, counted in the gauges and (with `metrics` on) in the request counter and
 /// the duration histogram.
-fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req, done: &mut PendingGuard) {
+fn handle_req(
+    vm: &mut VirtualMachine,
+    program: &Program,
+    routes: &[Route],
+    handler: &Option<Value>,
+    lim: Limits,
+    pool: &Pool,
+    mut stream: TcpStream,
+    req: &Req,
+    done: &mut PendingGuard,
+) {
     let started = if lim.metrics { Some(Instant::now()) } else { None };
     let busy = crate::http_metrics::InFlight::enter(&pool.metrics);
     let status = handle_req_inner(vm, program, routes, handler, lim, pool, &mut stream, req, done);
@@ -779,16 +908,33 @@ fn handle_req(vm: &mut VirtualMachine, program: &Program, routes: &[Route], hand
 
 /// A `/readyz` probe that reached a worker: call the `health_check` hook (at most 5 s) and answer
 /// `200` when it returns a truthy value, `503` otherwise. Not counted as a request.
-fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>, lim: Limits, pool: &Pool, mut stream: TcpStream, req: &Req, done: &mut PendingGuard) {
+fn handle_probe(
+    vm: &mut VirtualMachine,
+    program: &Program,
+    hook: &Option<Value>,
+    lim: Limits,
+    pool: &Pool,
+    mut stream: TcpStream,
+    req: &Req,
+    done: &mut PendingGuard,
+) {
     let ok = match hook {
         Some(f) => {
             let _busy = crate::http_metrics::InFlight::enter(&pool.metrics);
-            let ms = if lim.request_ms == 0 { 5000 } else { lim.request_ms.min(5000) };
+            let ms = if lim.request_ms == 0 {
+                5000
+            } else {
+                lim.request_ms.min(5000)
+            };
             matches!(vm.call_value_nested_with_deadline(f, Vec::new(), program, ms), Ok(v) if v.truthy())
         }
         None => true,
     };
-    let (status, body) = if ok { (200, "ready") } else { (503, "not ready: health_check failed") };
+    let (status, body) = if ok {
+        (200, "ready")
+    } else {
+        (503, "not ready: health_check failed")
+    };
     let mut r = text_resp(status, "text/plain; charset=utf-8", body.to_string());
     r.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
     done.release();
@@ -798,7 +944,17 @@ fn handle_probe(vm: &mut VirtualMachine, program: &Program, hook: &Option<Value>
 /// One request on a worker: admit it against `max_requests`, call the handler on this worker's VM
 /// and write the reply. Returns the status sent. The connection's place is given back just before a
 /// reply is written (a stream keeps it until it ends).
-fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route], handler: &Option<Value>, lim: Limits, pool: &Pool, stream: &mut TcpStream, req: &Req, done: &mut PendingGuard) -> u16 {
+fn handle_req_inner(
+    vm: &mut VirtualMachine,
+    program: &Program,
+    routes: &[Route],
+    handler: &Option<Value>,
+    lim: Limits,
+    pool: &Pool,
+    stream: &mut TcpStream,
+    req: &Req,
+    done: &mut PendingGuard,
+) -> u16 {
     if stop_requested() {
         done.release();
         write_resp(stream, req.method == "HEAD", &unavailable("the server is stopping"));
@@ -808,7 +964,11 @@ fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route]
     if let Some(m) = pool.max_requests {
         if n > m {
             done.release();
-            write_resp(stream, req.method == "HEAD", &unavailable("the server is finishing its last requests"));
+            write_resp(
+                stream,
+                req.method == "HEAD",
+                &unavailable("the server is finishing its last requests"),
+            );
             return 503;
         }
         if n == m {
@@ -825,22 +985,31 @@ fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route]
     // back where it was, so the request is answered 500 and the worker serves the next one.
     let cp = vm.checkpoint();
     let outcome = crate::panic_guard::catch(|| match target {
-        None => Some(text_resp(404, "text/plain; charset=utf-8", format!("Not Found: {} {}", req.method, req.path))),
-        Some(f) => match vm.call_value_nested_with_deadline(&f, vec![req_to_value(&req, &params)], program, lim.request_ms) {
-            Ok(v) => match crate::http_sse::stream_reply(&v) {
-                Some(reply) => {
-                    crate::http_sse::write_stream(stream, vm, program, &reply, lim.stream_limit);
-                    None
-                }
-                None => Some(value_to_resp(&v).unwrap_or_else(|e| internal_error(&req, &e, lim.debug))),
-            },
-            Err(VmError::SecurityError { ref message, .. }) if message.contains("time limit") => Some(text_resp(
-                503,
-                "text/plain; charset=utf-8",
-                format!("Service Unavailable: the handler exceeded the {} s request deadline", lim.request_ms as f64 / 1000.0),
-            )),
-            Err(e) => Some(internal_error(&req, &e, lim.debug)),
-        },
+        None => Some(text_resp(
+            404,
+            "text/plain; charset=utf-8",
+            format!("Not Found: {} {}", req.method, req.path),
+        )),
+        Some(f) => {
+            match vm.call_value_nested_with_deadline(&f, vec![req_to_value(&req, &params)], program, lim.request_ms) {
+                Ok(v) => match crate::http_sse::stream_reply(&v) {
+                    Some(reply) => {
+                        crate::http_sse::write_stream(stream, vm, program, &reply, lim.stream_limit);
+                        None
+                    }
+                    None => Some(value_to_resp(&v).unwrap_or_else(|e| internal_error(&req, &e, lim.debug))),
+                },
+                Err(VmError::SecurityError { ref message, .. }) if message.contains("time limit") => Some(text_resp(
+                    503,
+                    "text/plain; charset=utf-8",
+                    format!(
+                        "Service Unavailable: the handler exceeded the {} s request deadline",
+                        lim.request_ms as f64 / 1000.0
+                    ),
+                )),
+                Err(e) => Some(internal_error(&req, &e, lim.debug)),
+            }
+        }
     });
     let resp = match outcome {
         Ok(r) => r,
@@ -855,7 +1024,8 @@ fn handle_req_inner(vm: &mut VirtualMachine, program: &Program, routes: &[Route]
         write_resp(stream, req.method == "HEAD", &resp);
     }
     pool.completed.fetch_add(1, Ordering::SeqCst);
-    pool.last_done_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
+    pool.last_done_ms
+        .store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
     status
 }
 
@@ -867,10 +1037,25 @@ struct Handlers {
 }
 
 /// A worker thread: take read requests from the readers until every reader has finished.
-fn worker_loop(vm: &mut VirtualMachine, program: &Program, h: &Handlers, lim: Limits, pool: &Pool, rx: &Mutex<Receiver<Ready>>) {
+fn worker_loop(
+    vm: &mut VirtualMachine,
+    program: &Program,
+    h: &Handlers,
+    lim: Limits,
+    pool: &Pool,
+    rx: &Mutex<Receiver<Ready>>,
+) {
     loop {
         let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
-        let Ok(Ready { stream, req, probe, mut done }) = next else { break };
+        let Ok(Ready {
+            stream,
+            req,
+            probe,
+            mut done,
+        }) = next
+        else {
+            break;
+        };
         pool.metrics.queue_add(-1);
         if probe {
             handle_probe(vm, program, &h.hook, lim, pool, stream, &req, &mut done);
@@ -881,12 +1066,22 @@ fn worker_loop(vm: &mut VirtualMachine, program: &Program, h: &Handlers, lim: Li
 }
 
 /// A whole-number option in `lo..=hi`, or the default when absent.
-fn opt_count(opts: Option<&SharedDict>, key: &str, default: usize, lo: usize, hi: usize, who: &str) -> Result<usize, VmError> {
+fn opt_count(
+    opts: Option<&SharedDict>,
+    key: &str,
+    default: usize,
+    lo: usize,
+    hi: usize,
+    who: &str,
+) -> Result<usize, VmError> {
     match opts.and_then(|o| o.get(key)) {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Integer(i)) if i >= lo as i64 && i <= hi as i64 => Ok(i as usize),
         Some(Value::Number(n)) if n.fract() == 0.0 && n >= lo as f64 && n <= hi as f64 => Ok(n as usize),
-        Some(_) => err(format!("{}(): {} must be a whole number from {} to {}", who, key, lo, hi)),
+        Some(_) => err(format!(
+            "{}(): {} must be a whole number from {} to {}",
+            who, key, lo, hi
+        )),
     }
 }
 
@@ -901,7 +1096,13 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let handler = match args.get(1) {
         None | Some(Value::Null) => None,
         Some(f @ Value::Function { .. }) => Some(f.clone()),
-        Some(other) => return err(format!("{}() handler must be a function, got {}", who, other.type_name())),
+        Some(other) => {
+            return err(format!(
+                "{}() handler must be a function, got {}",
+                who,
+                other.type_name()
+            ))
+        }
     };
     let opts = match args.get(2) {
         Some(Value::Dict(d)) => Some(d.clone()),
@@ -912,20 +1113,46 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         Some(Value::Str(h)) => h,
         _ => "127.0.0.1".to_string().into(),
     };
-    let max_requests = if once { Some(1) } else { opt_num(opts.as_ref(), "max_requests").map(|n| n.max(0.0) as u64) };
+    let max_requests = if once {
+        Some(1)
+    } else {
+        opt_num(opts.as_ref(), "max_requests").map(|n| n.max(0.0) as u64)
+    };
     let idle = opt_num(opts.as_ref(), "idle_timeout").map(|s| Duration::from_secs_f64(s.max(0.0)));
-    let default_workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    let workers = if once { 1 } else { opt_count(opts.as_ref(), "workers", default_workers, 1, MAX_WORKERS, who)? };
+    let default_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8);
+    let workers = if once {
+        1
+    } else {
+        opt_count(opts.as_ref(), "workers", default_workers, 1, MAX_WORKERS, who)?
+    };
     let queue = opt_count(opts.as_ref(), "queue", DEFAULT_QUEUE, 0, MAX_QUEUE, who)?;
     // how long server_stop() waits for handlers still running before serve returns anyway
-    let drain = Duration::from_secs_f64(opt_num(opts.as_ref(), "drain_timeout").unwrap_or(30.0).clamp(0.0, 86400.0));
+    let drain = Duration::from_secs_f64(
+        opt_num(opts.as_ref(), "drain_timeout")
+            .unwrap_or(30.0)
+            .clamp(0.0, 86400.0),
+    );
     let mut lim = Limits {
         // overall time a client gets to send its request (head and body); 0 or less is not allowed
-        read_limit: Duration::from_secs_f64(opt_num(opts.as_ref(), "read_timeout").unwrap_or(10.0).clamp(0.05, 3600.0)),
+        read_limit: Duration::from_secs_f64(
+            opt_num(opts.as_ref(), "read_timeout")
+                .unwrap_or(10.0)
+                .clamp(0.05, 3600.0),
+        ),
         // wall-clock deadline for one handler call (checked on loop back-edges); 0 turns it off
-        request_ms: (opt_num(opts.as_ref(), "request_timeout").unwrap_or(60.0).clamp(0.0, 86400.0) * 1000.0) as u64,
+        request_ms: (opt_num(opts.as_ref(), "request_timeout")
+            .unwrap_or(60.0)
+            .clamp(0.0, 86400.0)
+            * 1000.0) as u64,
         debug: matches!(opts.as_ref().and_then(|o| o.get("debug")), Some(Value::Bool(true))),
-        stream_limit: Duration::from_secs_f64(opt_num(opts.as_ref(), "stream_timeout").unwrap_or(300.0).clamp(0.1, 86400.0)),
+        stream_limit: Duration::from_secs_f64(
+            opt_num(opts.as_ref(), "stream_timeout")
+                .unwrap_or(300.0)
+                .clamp(0.1, 86400.0),
+        ),
         metrics: false,
     };
     // `metrics: true` (or a path) serves the Prometheus text format; off by default
@@ -933,13 +1160,24 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         None | Some(Value::Null) | Some(Value::Bool(false)) => None,
         Some(Value::Bool(true)) => Some("/metrics".to_string()),
         Some(Value::Str(p)) if p.starts_with('/') && !p.contains(['?', '#', ' ']) => Some(p).map(Into::into),
-        Some(_) => return err(format!("{}(): metrics must be true, false or a path starting with /", who)),
+        Some(_) => {
+            return err(format!(
+                "{}(): metrics must be true, false or a path starting with /",
+                who
+            ))
+        }
     };
     lim.metrics = metrics_path.is_some();
     let hook = match opts.as_ref().and_then(|o| o.get("health_check")) {
         None | Some(Value::Null) => None,
         Some(f @ Value::Function { .. }) => Some(f),
-        Some(other) => return err(format!("{}(): health_check must be a function, got {}", who, other.type_name())),
+        Some(other) => {
+            return err(format!(
+                "{}(): health_check must be a function, got {}",
+                who,
+                other.type_name()
+            ))
+        }
     };
     let health = match opts.as_ref().and_then(|o| o.get("health")) {
         None | Some(Value::Null) => hook.is_some(),
@@ -952,14 +1190,29 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         Some(Value::Bool(b)) => b,
         Some(_) => return err(format!("{}(): handle_signals must be true or false", who)),
     };
-    let ready_queue = opt_count(opts.as_ref(), "ready_queue", queue.div_ceil(2).max(1), 1, MAX_QUEUE + 1, who)?;
-    let probes = Arc::new(Probes { metrics: metrics_path, health, ready_queue: ready_queue as i64, hook: hook.is_some() });
+    let ready_queue = opt_count(
+        opts.as_ref(),
+        "ready_queue",
+        queue.div_ceil(2).max(1),
+        1,
+        MAX_QUEUE + 1,
+        who,
+    )?;
+    let probes = Arc::new(Probes {
+        metrics: metrics_path,
+        health,
+        ready_queue: ready_queue as i64,
+        hook: hook.is_some(),
+    });
     if lim.metrics || health {
         crate::http_metrics::mark_process_start();
     }
     adopt_published_routes();
     if handler.is_none() && ROUTES.with(|r| r.borrow().is_empty()) {
-        return err(format!("{}(): pass a handler function or register routes with route() first", who));
+        return err(format!(
+            "{}(): pass a handler function or register routes with route() first",
+            who
+        ));
     }
     // `tls: {cert, key}` serves HTTPS: a TLS front (openssl) listens on host:port and forwards plain text to a private
     // loopback listener, which the loop below serves as usual.
@@ -967,9 +1220,19 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         None | Some(Value::Null) => None,
         Some(Value::Dict(t)) => match (t.get("cert"), t.get("key")) {
             (Some(Value::Str(c)), Some(Value::Str(k))) => Some((c.into_string(), k.into_string())),
-            _ => return err(format!("{}(): tls must be a dict {{\"cert\": file, \"key\": file}}", who)),
+            _ => {
+                return err(format!(
+                    "{}(): tls must be a dict {{\"cert\": file, \"key\": file}}",
+                    who
+                ))
+            }
         },
-        Some(_) => return err(format!("{}(): tls must be a dict {{\"cert\": file, \"key\": file}}", who)),
+        Some(_) => {
+            return err(format!(
+                "{}(): tls must be a dict {{\"cert\": file, \"key\": file}}",
+                who
+            ))
+        }
     };
     let tls_stop = Arc::new(AtomicBool::new(false));
     let tls_active = Arc::new(AtomicUsize::new(0));
@@ -991,21 +1254,34 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let name = match opts.as_ref().and_then(|o| o.get("name")) {
         None | Some(Value::Null) => None,
         Some(Value::Str(n)) if !n.is_empty() && n.len() <= crate::http_metrics::MAX_SERVER_NAME => Some(n),
-        Some(_) => return err(format!("{}(): name must be a string of 1 to {} bytes", who, crate::http_metrics::MAX_SERVER_NAME)),
+        Some(_) => {
+            return err(format!(
+                "{}(): name must be a string of 1 to {} bytes",
+                who,
+                crate::http_metrics::MAX_SERVER_NAME
+            ))
+        }
     };
     let mut public_port = port;
     let listener = if let Some((cert, key)) = tls_files {
         crate::net_tls_server::check_credentials(&cert, &key, who)?;
-        let front = TcpListener::bind((host.as_str(), port)).map_err(|e| VmError::runtime_error(format!("{}: cannot bind {}:{}: {}", who, host, port, e)))?;
+        let front = TcpListener::bind((host.as_str(), port))
+            .map_err(|e| VmError::runtime_error(format!("{}: cannot bind {}:{}: {}", who, host, port, e)))?;
         public_port = front.local_addr().map_or(port, |a| a.port());
-        let inner = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
-        let backend = inner.local_addr().map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
+        let inner =
+            TcpListener::bind(("127.0.0.1", 0)).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
+        let backend = inner
+            .local_addr()
+            .map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
         crate::net_tls_server::spawn_front(front, backend, cert, key, tls_stop.clone(), tls_active.clone());
         inner
     } else {
-        TcpListener::bind((host.as_str(), port)).map_err(|e| VmError::runtime_error(format!("{}: cannot bind {}:{}: {}", who, host, port, e)))?
+        TcpListener::bind((host.as_str(), port))
+            .map_err(|e| VmError::runtime_error(format!("{}: cannot bind {}:{}: {}", who, host, port, e)))?
     };
-    listener.set_nonblocking(true).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
     if public_port == 0 {
         public_port = listener.local_addr().map_or(0, |a| a.port());
     }
@@ -1043,7 +1319,11 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let (work_tx, work_rx) = std::sync::mpsc::channel::<Ready>();
     let work_rx = Arc::new(Mutex::new(work_rx));
     let limit = workers + queue;
-    let readers = if once { 1 } else { limit.min(MAX_READERS.max(workers * 2)) };
+    let readers = if once {
+        1
+    } else {
+        limit.min(MAX_READERS.max(workers * 2))
+    };
     for i in 0..readers {
         let (rx, pool, work, probes) = (Arc::clone(&rx), Arc::clone(&pool), work_tx.clone(), Arc::clone(&probes));
         std::thread::Builder::new()
@@ -1059,23 +1339,25 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     let (reject_tx, reject_rx) = sync_channel::<(TcpStream, bool)>(REJECT_BACKLOG);
     let reject_probes = Arc::clone(&probes);
     let reject_metrics = Arc::clone(&pool.metrics);
-    let _ = std::thread::Builder::new().name("killer-http-reject".to_string()).spawn(move || {
-        let busy = unavailable("the server is busy (request queue full)");
-        for (s, full) in reject_rx {
-            // a panic drops this connection; the rejecter goes on with the next one
-            let answered = crate::panic_guard::catch(|| {
-                crate::panic_guard::test_panic_in("http", "reject");
-                if full {
-                    refuse_busy(s, &reject_probes, &reject_metrics, &busy);
-                } else {
-                    refuse(s, &busy);
+    let _ = std::thread::Builder::new()
+        .name("killer-http-reject".to_string())
+        .spawn(move || {
+            let busy = unavailable("the server is busy (request queue full)");
+            for (s, full) in reject_rx {
+                // a panic drops this connection; the rejecter goes on with the next one
+                let answered = crate::panic_guard::catch(|| {
+                    crate::panic_guard::test_panic_in("http", "reject");
+                    if full {
+                        refuse_busy(s, &reject_probes, &reject_metrics, &busy);
+                    } else {
+                        refuse(s, &busy);
+                    }
+                });
+                if let Err(e) = answered {
+                    connection_dropped("rejecter", &e);
                 }
-            });
-            if let Err(e) = answered {
-                connection_dropped("rejecter", &e);
             }
-        }
-    });
+        });
 
     if workers == 1 {
         // One worker: the handler runs on this VM, on the script's own data, as before the pool (a
@@ -1088,8 +1370,16 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
             .name("killer-http-accept".to_string())
             .spawn(move || accept_loop(listener, tx, reject_tx, &acc_pool, idle, limit))
             .map_err(|e| VmError::runtime_error(format!("{}: cannot start the accept thread: {}", who, e)))?;
-        let routes: Vec<Route> =
-            ROUTES.with(|r| r.borrow().iter().map(|route| Route { method: route.method.clone(), segments: route.segments.clone(), handler: route.handler.clone() }).collect());
+        let routes: Vec<Route> = ROUTES.with(|r| {
+            r.borrow()
+                .iter()
+                .map(|route| Route {
+                    method: route.method.clone(),
+                    segments: route.segments.clone(),
+                    handler: route.handler.clone(),
+                })
+                .collect()
+        });
         let h = Handlers { routes, handler, hook };
         worker_loop(vm, program, &h, lim, &pool, &work_rx);
         pool.closing.store(true, Ordering::SeqCst);
@@ -1106,8 +1396,10 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
         // every worker gets its own detached copy of the globals, the routes and the handler
         let (seed, h) = seed_worker(vm, program, &handler, &hook);
         let (rx, pool) = (Arc::clone(&work_rx), Arc::clone(&pool));
-        seed.spawn(format!("killer-http-{}", i), move |wvm, prog| worker_loop(wvm, prog, &h, lim, &pool, &rx))
-            .map_err(|e| VmError::runtime_error(format!("{}: cannot start worker thread: {}", who, e)))?;
+        seed.spawn(format!("killer-http-{}", i), move |wvm, prog| {
+            worker_loop(wvm, prog, &h, lim, &pool, &rx)
+        })
+        .map_err(|e| VmError::runtime_error(format!("{}: cannot start worker thread: {}", who, e)))?;
     }
     if let Err(e) = accept_loop(listener, tx, reject_tx, &pool, idle, limit) {
         return err(format!("{}: {}", who, e));
@@ -1115,7 +1407,11 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
     note_signal(handle_signals, drain);
     // Drain. After max_requests the admitted requests are always answered (each is bounded by its own
     // request/stream timeout); after server_stop() handlers still running get `drain_timeout`.
-    let mut deadline = if stop_requested() { Some(Instant::now() + drain) } else { None };
+    let mut deadline = if stop_requested() {
+        Some(Instant::now() + drain)
+    } else {
+        None
+    };
     while pool.open.load(Ordering::SeqCst) > 0 {
         if deadline.is_none() && stop_requested() {
             deadline = Some(Instant::now() + drain);
@@ -1132,7 +1428,13 @@ fn serve_loop(vm: &mut VirtualMachine, args: &[Value], program: &Program, once: 
 fn note_signal(handled: bool, drain: Duration) {
     if handled && crate::http_signals::received() {
         let fields = SharedDict::from_pairs(vec![("drain_timeout".to_string(), Value::Number(drain.as_secs_f64()))]);
-        let _ = crate::log_builtins::call("log_info", &[Value::Str("serve: shutdown signal received, draining".to_string().into()), Value::Dict(fields)]);
+        let _ = crate::log_builtins::call(
+            "log_info",
+            &[
+                Value::Str("serve: shutdown signal received, draining".to_string().into()),
+                Value::Dict(fields),
+            ],
+        );
     }
 }
 
@@ -1148,12 +1450,25 @@ const WATCH_EVERY: Duration = Duration::from_millis(20);
 /// put a sleep, 2-3.5 ms on Windows, on every request of a busy server). A small watchdog thread
 /// wakes the loop when it has to end: it sees `server_stop()`, the pool closing or the idle timeout
 /// within about `WATCH_EVERY` and then connects to the listener itself.
-fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, reject_tx: SyncSender<(TcpStream, bool)>, pool: &Arc<Pool>, idle: Option<Duration>, limit: usize) -> Result<(), String> {
+fn accept_loop(
+    listener: TcpListener,
+    tx: std::sync::mpsc::Sender<TcpStream>,
+    reject_tx: SyncSender<(TcpStream, bool)>,
+    pool: &Arc<Pool>,
+    idle: Option<Duration>,
+    limit: usize,
+) -> Result<(), String> {
     let mut wake = listener.local_addr().map_err(|e| format!("accept failed: {}", e))?;
     if wake.ip().is_unspecified() {
-        wake.set_ip(if wake.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() });
+        wake.set_ip(if wake.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
     }
-    listener.set_nonblocking(false).map_err(|e| format!("accept failed: {}", e))?;
+    listener
+        .set_nonblocking(false)
+        .map_err(|e| format!("accept failed: {}", e))?;
     let done = Arc::new(AtomicBool::new(false));
     {
         let (pool, done) = (Arc::clone(pool), Arc::clone(&done));
@@ -1191,7 +1506,8 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
                 // a panic drops this connection and the loop keeps accepting
                 let handed = crate::panic_guard::catch(|| {
                     crate::panic_guard::test_panic_in("http", "accept");
-                    pool.last_accept_ms.store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
+                    pool.last_accept_ms
+                        .store(pool.born.elapsed().as_millis() as u64, Ordering::SeqCst);
                     // only this thread adds to `pending`, so the check and the add cannot race past `limit`
                     if pool.pending.load(Ordering::SeqCst) >= limit {
                         // the rejecter is backed up too: just close the connection (counted as rejected)
@@ -1211,7 +1527,14 @@ fn accept_loop(listener: TcpListener, tx: std::sync::mpsc::Sender<TcpStream>, re
                     connection_dropped("accept", &e);
                 }
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::ConnectionReset
+                ) => {}
             Err(e) => break Err(format!("accept failed: {}", e)),
         }
     };
@@ -1241,7 +1564,12 @@ fn announce_listening(port: u16) {
 fn announce_listening(_port: u16) {}
 
 /// VM-level entry: handles `serve` and `serve_once` (they need to call back into bytecode).
-pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Program) -> Option<Result<Value, VmError>> {
+pub fn vm_call(
+    vm: &mut VirtualMachine,
+    name: &str,
+    args: &[Value],
+    program: &Program,
+) -> Option<Result<Value, VmError>> {
     match name {
         "serve" => Some(serve_loop(vm, args, program, false)),
         "serve_once" => Some(serve_loop(vm, args, program, true)),
@@ -1252,19 +1580,27 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
 /// Plain builtins: `route`, `routes_clear`, `server_stop`, `free_port`.
 pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     match name {
-        "route" => Some((|| {
-            match args {
-                [Value::Str(m), Value::Str(p), f @ Value::Function { .. }] => {
-                    if !p.starts_with('/') {
-                        return err("route(): path must start with /");
-                    }
-                    let (method, segments) = (m.to_ascii_uppercase(), split_path(p));
-                    published().push(Route { method: method.clone(), segments: segments.clone(), handler: f.detached() });
-                    ROUTES.with(|r| r.borrow_mut().push(Route { method, segments, handler: f.clone() }));
-                    Ok(Value::Null)
+        "route" => Some((|| match args {
+            [Value::Str(m), Value::Str(p), f @ Value::Function { .. }] => {
+                if !p.starts_with('/') {
+                    return err("route(): path must start with /");
                 }
-                _ => err("route(method, path, fn) expects two strings and a function"),
+                let (method, segments) = (m.to_ascii_uppercase(), split_path(p));
+                published().push(Route {
+                    method: method.clone(),
+                    segments: segments.clone(),
+                    handler: f.detached(),
+                });
+                ROUTES.with(|r| {
+                    r.borrow_mut().push(Route {
+                        method,
+                        segments,
+                        handler: f.clone(),
+                    })
+                });
+                Ok(Value::Null)
             }
+            _ => err("route(method, path, fn) expects two strings and a function"),
         })()),
         "routes_clear" => Some({
             ROUTES.with(|r| r.borrow_mut().clear());
@@ -1285,7 +1621,14 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     }
 }
 
-pub const NAMES: &[&str] = &["serve", "serve_once", "route", "routes_clear", "server_stop", "free_port"];
+pub const NAMES: &[&str] = &[
+    "serve",
+    "serve_once",
+    "route",
+    "routes_clear",
+    "server_stop",
+    "free_port",
+];
 
 #[cfg(test)]
 mod tests {
@@ -1296,7 +1639,14 @@ mod tests {
         let r = parse_head("GET /a%20b/c?x=1&y=hello+world&z HTTP/1.1\r\nHost: h\r\nX-Key: V").unwrap();
         assert_eq!(r.method, "GET");
         assert_eq!(r.path, "/a b/c");
-        assert_eq!(r.query, vec![("x".into(), "1".into()), ("y".into(), "hello world".into()), ("z".into(), "".into())]);
+        assert_eq!(
+            r.query,
+            vec![
+                ("x".into(), "1".into()),
+                ("y".into(), "hello world".into()),
+                ("z".into(), "".into())
+            ]
+        );
         assert_eq!(r.headers[1], ("x-key".to_string(), "V".to_string()));
     }
 
@@ -1309,11 +1659,17 @@ mod tests {
     #[test]
     fn route_matching_with_params_and_wildcard() {
         let pat = split_path("/users/:id/posts");
-        assert_eq!(match_path(&pat, &split_path("/users/42/posts")), Some(vec![("id".into(), "42".into())]));
+        assert_eq!(
+            match_path(&pat, &split_path("/users/42/posts")),
+            Some(vec![("id".into(), "42".into())])
+        );
         assert_eq!(match_path(&pat, &split_path("/users/42")), None);
         assert_eq!(match_path(&pat, &split_path("/users/42/posts/9")), None);
         let wild = split_path("/static/*");
-        assert_eq!(match_path(&wild, &split_path("/static/a/b.css")), Some(vec![("*".into(), "a/b.css".into())]));
+        assert_eq!(
+            match_path(&wild, &split_path("/static/a/b.css")),
+            Some(vec![("*".into(), "a/b.css".into())])
+        );
         assert_eq!(match_path(&split_path("/"), &split_path("/")), Some(vec![]));
     }
 

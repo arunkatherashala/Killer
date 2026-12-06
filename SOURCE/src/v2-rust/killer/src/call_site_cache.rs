@@ -1,15 +1,14 @@
 /// Call Site Caching - Inline method/function call optimization
-/// 
+///
 /// This module implements inline caching for method and function calls,
 /// eliminating repeated HashMap lookups for the same call sites.
-/// 
+///
 /// Expected improvement: 3-5% speedup for call-heavy workloads
-/// 
+///
 /// How it works:
 /// 1. First call to method: Do full lookup, record in cache
 /// 2. Subsequent calls: Check cache first (O(1) instead of O(log n))
 /// 3. Cache invalidation: On class redefinition (rare)
-
 use std::collections::HashMap;
 
 /// Cached method information
@@ -77,7 +76,12 @@ impl CallSiteCache {
     /// Look up a cached method resolution.
     /// Returns `Some((bytecode_start, param_names))` on a full cache hit,
     /// or `None` on miss (the VM should do the full walk and call `store_method_resolution`).
-    pub fn lookup_method(&mut self, class_name: &str, method_name: &str, arg_count: usize) -> Option<(usize, &[String])> {
+    pub fn lookup_method(
+        &mut self,
+        class_name: &str,
+        method_name: &str,
+        arg_count: usize,
+    ) -> Option<(usize, &[String])> {
         self.total_method_calls += 1;
 
         // Fast path: same method as the previous successful lookup.
@@ -117,15 +121,18 @@ impl CallSiteCache {
     pub fn record_method(&mut self, class_name: String, method_name: String, arg_count: usize) {
         self.last_method = None;
         let key = (class_name.clone(), method_name.clone());
-        self.method_cache.insert(key, CachedMethod {
-            class_name,
-            method_name,
-            argument_count: arg_count,
-            bytecode_start: None,
-            param_count: 0,
-            param_names: None,
-            hits: 1,
-        });
+        self.method_cache.insert(
+            key,
+            CachedMethod {
+                class_name,
+                method_name,
+                argument_count: arg_count,
+                bytecode_start: None,
+                param_count: 0,
+                param_names: None,
+                hits: 1,
+            },
+        );
     }
 
     /// Store a fully resolved method so subsequent lookups skip the method walk.
@@ -140,15 +147,18 @@ impl CallSiteCache {
         self.last_method = None;
         let key = (class_name.to_string(), method_name.to_string());
         let arg_count = params.len();
-        self.method_cache.insert(key, CachedMethod {
-            class_name: class_name.to_string(),
-            method_name: method_name.to_string(),
-            argument_count: arg_count,
-            bytecode_start: Some(bytecode_start),
-            param_count: arg_count,
-            param_names: Some(params),
-            hits: 1,
-        });
+        self.method_cache.insert(
+            key,
+            CachedMethod {
+                class_name: class_name.to_string(),
+                method_name: method_name.to_string(),
+                argument_count: arg_count,
+                bytecode_start: Some(bytecode_start),
+                param_count: arg_count,
+                param_names: Some(params),
+                hits: 1,
+            },
+        );
     }
 
     /// Store a resolved method lookup (bytecode entry and parameter count only).
@@ -162,24 +172,27 @@ impl CallSiteCache {
     ) {
         self.last_method = None;
         let key = (class_name.to_string(), method_name.to_string());
-        self.method_cache.insert(key, CachedMethod {
-            class_name: class_name.to_string(),
-            method_name: method_name.to_string(),
-            argument_count: param_count,
-            bytecode_start: Some(bytecode_start),
-            param_count,
-            param_names: None,
-            hits: 1,
-        });
+        self.method_cache.insert(
+            key,
+            CachedMethod {
+                class_name: class_name.to_string(),
+                method_name: method_name.to_string(),
+                argument_count: param_count,
+                bytecode_start: Some(bytecode_start),
+                param_count,
+                param_names: None,
+                hits: 1,
+            },
+        );
     }
 
     /// Fast path: return `(bytecode_start, param_count)` if this call site was resolved.
     /// Does not update statistics; use `lookup_method` when profiling cache behavior.
     pub fn try_cached_method(&self, class_name: &str, method_name: &str) -> Option<(usize, usize)> {
         let key = (class_name.to_string(), method_name.to_string());
-        self.method_cache.get(&key).and_then(|cached| {
-            cached.bytecode_start.map(|start| (start, cached.param_count))
-        })
+        self.method_cache
+            .get(&key)
+            .and_then(|cached| cached.bytecode_start.map(|start| (start, cached.param_count)))
     }
 
     /// Remove all cached entries for a given class (needed when classes are redefined).
@@ -191,27 +204,30 @@ impl CallSiteCache {
     /// Look up a function, recording cache statistics
     pub fn lookup_function(&mut self, function_name: &str, arg_count: usize) -> bool {
         self.total_function_calls += 1;
-        
+
         if let Some(cached) = self.function_cache.get_mut(function_name) {
             if cached.argument_count == arg_count {
                 cached.hits += 1;
                 self.function_cache_hits += 1;
-                return true;  // Cache hit
+                return true; // Cache hit
             }
         }
-        
-        false  // Cache miss
+
+        false // Cache miss
     }
 
     /// Record a new function
     pub fn record_function(&mut self, function_name: String, arg_count: usize) {
-        self.function_cache.insert(function_name.clone(), CachedFunction {
-            function_name,
-            argument_count: arg_count,
-            target: None,
-            arity: arg_count,
-            hits: 1,
-        });
+        self.function_cache.insert(
+            function_name.clone(),
+            CachedFunction {
+                function_name,
+                argument_count: arg_count,
+                target: None,
+                arity: arg_count,
+                hits: 1,
+            },
+        );
     }
 
     /// Get method cache hit rate (percentage)
@@ -304,9 +320,7 @@ mod tests {
         assert_eq!(cache.method_cache_hits, 0);
 
         // Store resolved method
-        cache.store_method_resolution(
-            "site_1".to_string(), "String", "length", 42, vec![],
-        );
+        cache.store_method_resolution("site_1".to_string(), "String", "length", 42, vec![]);
 
         // Next lookup should hit and return resolution
         let result = cache.lookup_method("String", "length", 0);
@@ -321,15 +335,15 @@ mod tests {
     #[test]
     fn test_function_cache_basic() {
         let mut cache = CallSiteCache::new();
-        
+
         // First lookup misses
         assert!(!cache.lookup_function("print", 1));
         cache.record_function("print".to_string(), 1);
-        
+
         // Subsequent lookups hit
         assert!(cache.lookup_function("print", 1));
         assert!(cache.lookup_function("print", 1));
-        
+
         let stats = cache.statistics();
         assert_eq!(stats.function_cache_hits, 2);
         assert!(stats.function_hit_rate > 66.0);
@@ -366,12 +380,12 @@ mod tests {
     #[test]
     fn test_cache_clear() {
         let mut cache = CallSiteCache::new();
-        
+
         cache.record_function("print".to_string(), 1);
         assert!(cache.lookup_function("print", 1));
-        
+
         cache.clear();
-        
+
         assert!(!cache.lookup_function("print", 1));
         assert_eq!(cache.total_function_calls, 1);
         assert_eq!(cache.function_cache_hits, 0);

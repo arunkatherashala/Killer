@@ -1,6 +1,6 @@
 /// KILLER V2 - ULTIMATE COMPLETE SYSTEM
 /// All Mythological Weapons + All Performance Tiers + All Features
-/// 
+///
 /// The Complete Arsenal of Divine Power
 
 fn main() {

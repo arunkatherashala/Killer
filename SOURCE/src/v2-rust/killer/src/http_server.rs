@@ -1,21 +1,19 @@
 // HTTP Server Implementation - Real TCP/HTTP networking
 // Bridges web_framework types with actual TCP sockets and HTTP protocol handling
 
+use crate::web_framework::{HttpMethod, HttpRequest, HttpResponse, Router, StatusCode};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::thread;
 use std::sync::{Arc, Mutex};
-use std::collections::HashMap;
-use crate::web_framework::{HttpRequest, HttpResponse, HttpMethod, Router, StatusCode};
+use std::thread;
 
 /// Parse HTTP request from raw bytes
 pub fn parse_http_request(raw_request: &str) -> Result<HttpRequest, String> {
     let mut lines = raw_request.lines();
 
     // Parse request line (GET /path HTTP/1.1)
-    let request_line = lines
-        .next()
-        .ok_or("Empty request")?;
+    let request_line = lines.next().ok_or("Empty request")?;
 
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 3 {
@@ -154,9 +152,8 @@ impl HttpServer {
     /// Start listening on the configured host:port
     pub fn listen(&mut self) -> Result<(), String> {
         let addr = format!("{}:{}", self.host, self.port);
-        let listener = TcpListener::bind(&addr)
-            .map_err(|e| format!("Failed to bind to {}: {}", addr, e))?;
-        
+        let listener = TcpListener::bind(&addr).map_err(|e| format!("Failed to bind to {}: {}", addr, e))?;
+
         self.listener = Some(listener);
         Ok(())
     }
@@ -196,8 +193,7 @@ impl HttpServer {
             Ok(req) => req,
             Err(e) => {
                 eprintln!("Failed to parse request: {}", e);
-                let response = HttpResponse::new(StatusCode::BadRequest)
-                    .set_body("Bad Request".to_string());
+                let response = HttpResponse::new(StatusCode::BadRequest).set_body("Bad Request".to_string());
                 self.write_response(&mut stream, &response)?;
                 return Ok(());
             }
@@ -215,30 +211,31 @@ impl HttpServer {
     /// Route HTTP request to appropriate handler
     fn route_request(&self, request: &HttpRequest) -> HttpResponse {
         let router = self.router.lock().unwrap_or_else(|e| e.into_inner());
-        
+
         // Try to match route
         if let Some(route) = router.match_route(&request.method, &request.path) {
             let handler_key = &route.handler;
             let handlers = self.request_handlers.lock().unwrap_or_else(|e| e.into_inner());
-            
+
             if let Some(handler) = handlers.get(handler_key) {
                 return handler(request);
             }
         }
 
         // Route not found
-        HttpResponse::new(StatusCode::NotFound)
-            .set_body(format!("Not Found: {} {}", 
-                match &request.method {
-                    HttpMethod::GET => "GET",
-                    HttpMethod::POST => "POST",
-                    HttpMethod::PUT => "PUT",
-                    HttpMethod::DELETE => "DELETE",
-                    HttpMethod::PATCH => "PATCH",
-                    HttpMethod::OPTIONS => "OPTIONS",
-                    HttpMethod::HEAD => "HEAD",
-                },
-                request.path))
+        HttpResponse::new(StatusCode::NotFound).set_body(format!(
+            "Not Found: {} {}",
+            match &request.method {
+                HttpMethod::GET => "GET",
+                HttpMethod::POST => "POST",
+                HttpMethod::PUT => "PUT",
+                HttpMethod::DELETE => "DELETE",
+                HttpMethod::PATCH => "PATCH",
+                HttpMethod::OPTIONS => "OPTIONS",
+                HttpMethod::HEAD => "HEAD",
+            },
+            request.path
+        ))
     }
 
     /// Write HTTP response to socket
@@ -247,10 +244,8 @@ impl HttpServer {
         stream
             .write_all(response_text.as_bytes())
             .map_err(|e| format!("Failed to write response: {}", e))?;
-        
-        stream
-            .flush()
-            .map_err(|e| format!("Failed to flush response: {}", e))?;
+
+        stream.flush().map_err(|e| format!("Failed to flush response: {}", e))?;
 
         Ok(())
     }
@@ -265,7 +260,7 @@ impl HttpServer {
                 match listener.accept() {
                     Ok((stream, addr)) => {
                         eprintln!("Connection from: {}", addr);
-                        
+
                         // Clone data for thread
                         let router = Arc::clone(&self.router);
                         let handlers = Arc::clone(&self.request_handlers);
@@ -295,9 +290,7 @@ impl HttpServer {
     ) -> Result<(), String> {
         // Read request
         let mut buffer = [0; 8192];
-        let bytes_read = stream
-            .read(&mut buffer)
-            .map_err(|e| format!("Read error: {}", e))?;
+        let bytes_read = stream.read(&mut buffer).map_err(|e| format!("Read error: {}", e))?;
 
         if bytes_read == 0 {
             return Ok(());
@@ -309,8 +302,7 @@ impl HttpServer {
         let request = match parse_http_request(&request_str) {
             Ok(req) => req,
             Err(_) => {
-                let response = HttpResponse::new(StatusCode::BadRequest)
-                    .set_body("Bad Request".to_string());
+                let response = HttpResponse::new(StatusCode::BadRequest).set_body("Bad Request".to_string());
                 let _ = stream.write_all(response.format().as_bytes());
                 let _ = stream.flush();
                 return Ok(());
@@ -322,16 +314,14 @@ impl HttpServer {
         let response = if let Some(route) = router_guard.match_route(&request.method, &request.path) {
             let handler_key = &route.handler;
             let handlers_guard = handlers.lock().unwrap_or_else(|e| e.into_inner());
-            
+
             if let Some(handler) = handlers_guard.get(handler_key) {
                 handler(&request)
             } else {
-                HttpResponse::new(StatusCode::InternalError)
-                    .set_body("Handler not found".to_string())
+                HttpResponse::new(StatusCode::InternalError).set_body("Handler not found".to_string())
             }
         } else {
-            HttpResponse::new(StatusCode::NotFound)
-                .set_body(format!("Not Found: {}", request.path))
+            HttpResponse::new(StatusCode::NotFound).set_body(format!("Not Found: {}", request.path))
         };
 
         drop(router_guard); // Release lock before writing
@@ -340,9 +330,7 @@ impl HttpServer {
         stream
             .write_all(response.format().as_bytes())
             .map_err(|e| format!("Write error: {}", e))?;
-        stream
-            .flush()
-            .map_err(|e| format!("Flush error: {}", e))?;
+        stream.flush().map_err(|e| format!("Flush error: {}", e))?;
 
         Ok(())
     }
@@ -388,8 +376,7 @@ mod tests {
 
     #[test]
     fn test_response_formatting() {
-        let response = HttpResponse::new(StatusCode::OK)
-            .set_body("Hello World".to_string());
+        let response = HttpResponse::new(StatusCode::OK).set_body("Hello World".to_string());
         let formatted = response.format();
         assert!(formatted.contains("200 OK"));
         assert!(formatted.contains("Hello World"));

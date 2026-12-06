@@ -197,9 +197,17 @@ fn spawn(exe: &Resolved, s: &Settings) -> Result<Worker, String> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
         // the CPU limit is set per block from inside the worker
-        apply_rlimits(&mut cmd, Limits { memory_mb: s.max_memory_mb, cpu: None });
+        apply_rlimits(
+            &mut cmd,
+            Limits {
+                memory_mb: s.max_memory_mb,
+                cpu: None,
+            },
+        );
     }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start the python worker: {}", e))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start the python worker: {}", e))?;
     STARTS.fetch_add(1, Ordering::SeqCst);
     let job = job::Job::for_child(&child, s.run_limits());
     let app_alias = exe.app_alias;
@@ -213,7 +221,15 @@ fn spawn(exe: &Resolved, s: &Settings) -> Result<Worker, String> {
     };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || reader(stdout, tx));
-    let mut w = Worker { child, stdin, rx, job, app_alias, path: exe.path.clone(), _home: home };
+    let mut w = Worker {
+        child,
+        stdin,
+        rx,
+        job,
+        app_alias,
+        path: exe.path.clone(),
+        _home: home,
+    };
     match w.rx.recv_timeout(Duration::from_secs(30)) {
         Ok(Msg::Ready) => Ok(w),
         _ => {
@@ -224,7 +240,8 @@ fn spawn(exe: &Resolved, s: &Settings) -> Result<Worker, String> {
 }
 
 fn send(w: &mut Worker, payload: &[u8]) -> std::io::Result<()> {
-    let n = u32::try_from(payload.len()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "request too large"))?;
+    let n = u32::try_from(payload.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "request too large"))?;
     w.stdin.write_all(&n.to_be_bytes())?;
     w.stdin.write_all(payload)?;
     w.stdin.flush()
@@ -237,11 +254,21 @@ fn file_len(p: &Path) -> usize {
 /// Run the block in `file` (inside its private directory `dir`) in the worker. Same contract as
 /// [`run_limited`]: `Err` for a timeout or the output cap (the worker is killed), `Captured::limit`
 /// when a memory or CPU limit ended it.
-pub(super) fn run(exe: &Resolved, s: &Settings, dir: &Path, file: &Path, env: &[(String, String)]) -> Result<Captured, LimitFail> {
+pub(super) fn run(
+    exe: &Resolved,
+    s: &Settings,
+    dir: &Path,
+    file: &Path,
+    env: &[(String, String)],
+) -> Result<Captured, LimitFail> {
     let limits = s.run_limits();
     let out = dir.join("killer_worker_stdout");
     let err = dir.join("killer_worker_stderr");
-    let env_json = env.iter().map(|(k, v)| format!("{}:{}", js(k), js(v))).collect::<Vec<_>>().join(",");
+    let env_json = env
+        .iter()
+        .map(|(k, v)| format!("{}:{}", js(k), js(v)))
+        .collect::<Vec<_>>()
+        .join(",");
     let req = format!(
         "{{\"dir\":{},\"file\":{},\"out\":{},\"err\":{},\"cpu\":{},\"env\":{{{}}}}}",
         js(&dir.to_string_lossy()),
@@ -282,7 +309,10 @@ pub(super) fn run(exe: &Resolved, s: &Settings, dir: &Path, file: &Path, env: &[
         }
     }
     let Some(mut w) = w else {
-        return Err(LimitFail::Spawn(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the python worker does not accept blocks")));
+        return Err(LimitFail::Spawn(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "the python worker does not accept blocks",
+        )));
     };
     #[cfg(windows)]
     let cpu_base = w.job.as_ref().map_or(0, |j| j.cpu_used());
@@ -294,11 +324,17 @@ pub(super) fn run(exe: &Resolved, s: &Settings, dir: &Path, file: &Path, env: &[
             Ok(Msg::Ready) | Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if file_len(&out) + file_len(&err) > s.max_output {
-            return Err(LimitFail::Overflow(s.max_output, kill_tree(&mut w.child, w.job.as_ref(), w.app_alias)));
+            return Err(LimitFail::Overflow(
+                s.max_output,
+                kill_tree(&mut w.child, w.job.as_ref(), w.app_alias),
+            ));
         }
         if let Some(t) = s.timeout {
             if start.elapsed() >= t {
-                return Err(LimitFail::Timeout(t, kill_tree(&mut w.child, w.job.as_ref(), w.app_alias)));
+                return Err(LimitFail::Timeout(
+                    t,
+                    kill_tree(&mut w.child, w.job.as_ref(), w.app_alias),
+                ));
             }
         }
     };
@@ -313,7 +349,9 @@ pub(super) fn run(exe: &Resolved, s: &Settings, dir: &Path, file: &Path, env: &[
             let st = loop {
                 match w.child.try_wait() {
                     Ok(Some(st)) => break Some(st),
-                    Ok(None) if grace.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(5)),
+                    Ok(None) if grace.elapsed() < Duration::from_secs(5) => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
                     _ => {
                         kill_tree(&mut w.child, w.job.as_ref(), w.app_alias);
                         break None;
@@ -324,11 +362,20 @@ pub(super) fn run(exe: &Resolved, s: &Settings, dir: &Path, file: &Path, env: &[
         }
     };
     #[cfg(windows)]
-    let limit = if code == Some(0) { None } else { w.job.as_ref().and_then(|j| j.hit(code, cpu_base)) };
+    let limit = if code == Some(0) {
+        None
+    } else {
+        w.job.as_ref().and_then(|j| j.hit(code, cpu_base))
+    };
     #[cfg(unix)]
     let limit = match status {
         Some(st) => unix_limit_hit(Some(st), &stderr, limits),
-        None if code != Some(0) && limits.memory_mb.is_some() && looks_out_of_memory(&String::from_utf8_lossy(&stderr)) => limits.memory_mb.map(Resource::Memory),
+        None if code != Some(0)
+            && limits.memory_mb.is_some()
+            && looks_out_of_memory(&String::from_utf8_lossy(&stderr)) =>
+        {
+            limits.memory_mb.map(Resource::Memory)
+        }
         None => None,
     };
     #[cfg(not(any(windows, unix)))]
@@ -341,12 +388,23 @@ pub(super) fn run(exe: &Resolved, s: &Settings, dir: &Path, file: &Path, env: &[
         if alive {
             *slot = Some(w);
         }
-        return Err(LimitFail::Overflow(s.max_output, Killed { tree: true, app_alias: false }));
+        return Err(LimitFail::Overflow(
+            s.max_output,
+            Killed {
+                tree: true,
+                app_alias: false,
+            },
+        ));
     }
     if alive {
         *slot = Some(w);
     } else {
         kill_tree(&mut w.child, w.job.as_ref(), w.app_alias);
     }
-    Ok(Captured { code, stdout, stderr, limit })
+    Ok(Captured {
+        code,
+        stdout,
+        stderr,
+        limit,
+    })
 }

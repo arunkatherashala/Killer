@@ -27,11 +27,11 @@
 //   khlm_set_llm(provider, key, model) - configure LLM for Tier 2
 //   khlm_set_rlm(model_path)           - configure RLM model for Tier 3
 
-use std::collections::HashMap;
-use std::sync::{OnceLock, Mutex};
-use std::time::Instant;
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 // Global Config Singleton
 
@@ -43,13 +43,13 @@ pub fn config() -> &'static Mutex<KhLmPolyglotConfig> {
 
 // ── Conversation context (set by kala_ui per request, used by khlm_ask_expert) ──
 static CONV_CONTEXT: OnceLock<Mutex<String>> = OnceLock::new();
-static CONV_HISTORY: OnceLock<Mutex<Vec<(String,String)>>> = OnceLock::new();
-static CONV_UNAME:   OnceLock<Mutex<String>> = OnceLock::new();
+static CONV_HISTORY: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
+static CONV_UNAME: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn conv_context_store() -> &'static Mutex<String> {
     CONV_CONTEXT.get_or_init(|| Mutex::new(String::new()))
 }
-fn conv_history_store() -> &'static Mutex<Vec<(String,String)>> {
+fn conv_history_store() -> &'static Mutex<Vec<(String, String)>> {
     CONV_HISTORY.get_or_init(|| Mutex::new(Vec::new()))
 }
 fn conv_uname_store() -> &'static Mutex<String> {
@@ -65,16 +65,26 @@ pub fn set_conversation_context(ctx: String) {
 }
 
 /// Store the full structured history and username for multi-turn LLM calls.
-pub fn set_conversation_history(history: Vec<(String,String)>, uname: String) {
-    if let Ok(mut lock) = conv_history_store().lock() { *lock = history; }
-    if let Ok(mut lock) = conv_uname_store().lock()   { *lock = uname;   }
+pub fn set_conversation_history(history: Vec<(String, String)>, uname: String) {
+    if let Ok(mut lock) = conv_history_store().lock() {
+        *lock = history;
+    }
+    if let Ok(mut lock) = conv_uname_store().lock() {
+        *lock = uname;
+    }
 }
 
 /// Clear in-process conversation buffers (e.g. new chat in UI). Next request should pass fresh `history`.
 pub fn clear_conversation_session() {
-    if let Ok(mut lock) = conv_history_store().lock() { lock.clear(); }
-    if let Ok(mut lock) = conv_context_store().lock() { lock.clear(); }
-    if let Ok(mut lock) = conv_uname_store().lock()   { lock.clear(); }
+    if let Ok(mut lock) = conv_history_store().lock() {
+        lock.clear();
+    }
+    if let Ok(mut lock) = conv_context_store().lock() {
+        lock.clear();
+    }
+    if let Ok(mut lock) = conv_uname_store().lock() {
+        lock.clear();
+    }
 }
 
 /// Max prior messages (user+assistant pairs count as 2) included in LLM `build_messages`.
@@ -97,7 +107,7 @@ fn get_conversation_context() -> String {
     conv_context_store().lock().map(|l| l.clone()).unwrap_or_default()
 }
 
-fn get_conversation_history() -> Vec<(String,String)> {
+fn get_conversation_history() -> Vec<(String, String)> {
     conv_history_store().lock().map(|l| l.clone()).unwrap_or_default()
 }
 
@@ -106,7 +116,7 @@ fn get_uname() -> String {
 }
 
 /// Public accessors for conversational intelligence (used by builtin.rs Tier 0.5)
-pub fn get_conversation_history_pub() -> Vec<(String,String)> {
+pub fn get_conversation_history_pub() -> Vec<(String, String)> {
     get_conversation_history()
 }
 
@@ -118,26 +128,38 @@ pub fn get_uname_pub() -> String {
 /// History is passed as proper user/assistant turns (not a text blob).
 fn build_messages(system: &str, question: &str) -> Vec<crate::llm::LlmMessage> {
     let history = get_conversation_history();
-    let uname   = get_uname();
+    let uname = get_uname();
 
     // Inject user name into system prompt if known
     let sys = if uname.is_empty() {
         system.to_string()
     } else {
-        format!("{}\n\nThe user's name is **{}**. Address them by name naturally.", system, uname)
+        format!(
+            "{}\n\nThe user's name is **{}**. Address them by name naturally.",
+            system, uname
+        )
     };
 
-    let mut msgs = vec![crate::llm::LlmMessage { role: "system".into(), content: sys }];
+    let mut msgs = vec![crate::llm::LlmMessage {
+        role: "system".into(),
+        content: sys,
+    }];
 
     // Include a long tail of the session so follow-ups ("expand that", "fix the bug") work.
     let start = history.len().saturating_sub(MAX_HISTORY_MESSAGES);
     for (role, content) in &history[start..] {
         let r = if role == "user" { "user" } else { "assistant" };
         let c = truncate_history_content(content, MAX_HISTORY_CONTENT_CHARS);
-        msgs.push(crate::llm::LlmMessage { role: r.into(), content: c });
+        msgs.push(crate::llm::LlmMessage {
+            role: r.into(),
+            content: c,
+        });
     }
 
-    msgs.push(crate::llm::LlmMessage { role: "user".into(), content: question.to_string() });
+    msgs.push(crate::llm::LlmMessage {
+        role: "user".into(),
+        content: question.to_string(),
+    });
     msgs
 }
 
@@ -164,18 +186,18 @@ pub struct KhLmPolyglotConfig {
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 struct CachedAnswer {
-    text:  String,
-    tier:  u8,
-    ms:    u128,
+    text: String,
+    tier: u8,
+    ms: u128,
 }
 
 fn default_model_for(provider: &str) -> String {
     match provider.to_lowercase().as_str() {
-        "ollama"    => "llama3".into(),
-        "groq"      => "llama3-70b-8192".into(),
-        "openai"    => "gpt-4o-mini".into(),
+        "ollama" => "llama3".into(),
+        "groq" => "llama3-70b-8192".into(),
+        "openai" => "gpt-4o-mini".into(),
         "anthropic" => "claude-opus-4-5".into(),
-        _           => String::new(),
+        _ => String::new(),
     }
 }
 
@@ -191,13 +213,13 @@ impl KhLmPolyglotConfig {
     pub fn new() -> Self {
         let mut c = KhLmPolyglotConfig {
             llm_provider: String::new(),
-            llm_api_key:  String::new(),
-            llm_model:    String::new(),
-            rlm_model:    String::new(),
-            max_tokens:   512,
+            llm_api_key: String::new(),
+            llm_model: String::new(),
+            rlm_model: String::new(),
+            max_tokens: 512,
             llm_temperature: 0.7,
-            cag_enabled:  true,
-            cache:        HashMap::new(),
+            cag_enabled: true,
+            cache: HashMap::new(),
         };
         if let Ok(p) = std::env::var("KILLER_KHLM_LLM_PROVIDER") {
             let p = p.trim().to_lowercase();
@@ -234,8 +256,7 @@ impl KhLmPolyglotConfig {
         if let Ok(r) = std::env::var("KILLER_KHLM_RLM") {
             let r = r.trim();
             if !r.is_empty() {
-                c.rlm_model = crate::inference::resolve_model_path(r)
-                    .unwrap_or_else(|_| r.to_string());
+                c.rlm_model = crate::inference::resolve_model_path(r).unwrap_or_else(|_| r.to_string());
             }
         } else if let Ok(r) = std::env::var("KILLER_KHLM_GGUF") {
             let r = r.trim();
@@ -264,9 +285,9 @@ impl KhLmPolyglotConfig {
 // Zero network, zero tokens, sub-millisecond.
 
 struct CagEntry {
-    lang:    &'static str,  // "" = all languages
+    lang: &'static str, // "" = all languages
     keyword: &'static str,
-    answer:  &'static str,
+    answer: &'static str,
 }
 
 static CAG_KB: &[CagEntry] = &[
@@ -331,7 +352,9 @@ fn cag_lookup(query: &str, lang: &str) -> Option<String> {
     // Score each entry: lang-specific beats generic, more keyword matches = higher score
     let mut best: Option<(&str, u8)> = None; // (answer, score)
     for entry in CAG_KB {
-        if !entry.lang.is_empty() && entry.lang != lang_lower { continue; }
+        if !entry.lang.is_empty() && entry.lang != lang_lower {
+            continue;
+        }
         if q_lower.contains(entry.keyword) {
             let score: u8 = if entry.lang == lang_lower { 10 } else { 5 };
             if best.map_or(true, |(_, s)| score > s) {
@@ -346,18 +369,23 @@ fn cag_lookup(query: &str, lang: &str) -> Option<String> {
 
 fn quick_hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in s.bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
     h
 }
 
 // Tier 2: LLM call (Ollama / Groq / OpenAI / Anthropic)
 
 fn llm_call(prompt: &str, cfg: &KhLmPolyglotConfig) -> Option<String> {
-    if cfg.llm_provider.is_empty() { return None; }
+    if cfg.llm_provider.is_empty() {
+        return None;
+    }
 
     let mut llm_cfg = match cfg.llm_provider.to_lowercase().as_str() {
         "ollama" => crate::llm::LlmConfig::ollama(&cfg.llm_model),
-        "groq"   => crate::llm::LlmConfig::groq(&cfg.llm_api_key, &cfg.llm_model),
+        "groq" => crate::llm::LlmConfig::groq(&cfg.llm_api_key, &cfg.llm_model),
         "openai" => crate::llm::LlmConfig::openai(&cfg.llm_api_key, &cfg.llm_model),
         "anthropic" => crate::llm::LlmConfig::anthropic(&cfg.llm_api_key, &cfg.llm_model),
         _ => return None,
@@ -365,8 +393,14 @@ fn llm_call(prompt: &str, cfg: &KhLmPolyglotConfig) -> Option<String> {
     llm_cfg.temperature = cfg.llm_temperature;
 
     let messages = vec![
-        crate::llm::LlmMessage { role: "system".into(), content: SYSTEM_PROMPT.into() },
-        crate::llm::LlmMessage { role: "user".into(),   content: prompt.to_string()  },
+        crate::llm::LlmMessage {
+            role: "system".into(),
+            content: SYSTEM_PROMPT.into(),
+        },
+        crate::llm::LlmMessage {
+            role: "user".into(),
+            content: prompt.to_string(),
+        },
     ];
 
     match crate::llm::complete(&llm_cfg, &messages) {
@@ -476,7 +510,11 @@ Be rigorous, precise, and intellectually honest.";
 pub fn khlm_ask_expert(question: &str) -> String {
     let cfg_opt = {
         let lock = config().lock().unwrap_or_else(|e| e.into_inner());
-        if lock.llm_available() { Some(lock.clone()) } else { None }
+        if lock.llm_available() {
+            Some(lock.clone())
+        } else {
+            None
+        }
     };
     if let Some(cfg) = cfg_opt {
         // Use proper multi-turn messages with full conversation history
@@ -543,36 +581,66 @@ Behave like an IDE copilot (Cursor-style): deliver a **coherent, runnable** code
 If the user named a framework (React, FastAPI, Next.js, …), honour it and use current idioms.";
 
 /// Appended to LLM code replies so users always verify output (models can still err).
-const KALA_CODE_POSTSCRIPT: &str = "\n\n---\n*Always run compile/lint/tests on generated code before trusting it in production.*";
+const KALA_CODE_POSTSCRIPT: &str =
+    "\n\n---\n*Always run compile/lint/tests on generated code before trusting it in production.*";
 
 /// When templates miss and the expert/web pipeline answers instead (non-test builds).
 #[cfg(not(test))]
-const KALA_CODE_EXPERT_FALLBACK_NOTE: &str = "\n\n---\n*Produced via Kala expert + research path — review and run locally.*";
+const KALA_CODE_EXPERT_FALLBACK_NOTE: &str =
+    "\n\n---\n*Produced via Kala expert + research path — review and run locally.*";
 
 fn is_programming_lang(w: &str) -> bool {
-    matches!(w, "python"|"rust"|"javascript"|"java"|"typescript"|"go"|"golang"|"c"|"cpp"|
-        "csharp"|"ruby"|"php"|"swift"|"kotlin"|"scala"|"dart"|"bash"|"shell"|"sql"|"html"|"css")
+    matches!(
+        w,
+        "python"
+            | "rust"
+            | "javascript"
+            | "java"
+            | "typescript"
+            | "go"
+            | "golang"
+            | "c"
+            | "cpp"
+            | "csharp"
+            | "ruby"
+            | "php"
+            | "swift"
+            | "kotlin"
+            | "scala"
+            | "dart"
+            | "bash"
+            | "shell"
+            | "sql"
+            | "html"
+            | "css"
+    )
 }
 
 fn extract_number_from_query(q: &str) -> Option<usize> {
     for word in q.split_whitespace() {
         if let Ok(n) = word.parse::<usize>() {
-            if n > 0 && n <= 10000 { return Some(n); }
+            if n > 0 && n <= 10000 {
+                return Some(n);
+            }
         }
     }
     None
 }
 
 fn extract_name_from_query(q: &str) -> Option<String> {
-    let skip = ["write","a","program","with","name","named","it","has","and","the",
-        "loop","loops","agent","agents","in","on","for","killer","code","create",
-        "build","make","function","class","that","using","example","generate","show",
-        "me","my","called","100","200","500","1000","50","10","20","basic","simple"];
+    let skip = [
+        "write", "a", "program", "with", "name", "named", "it", "has", "and", "the", "loop", "loops", "agent",
+        "agents", "in", "on", "for", "killer", "code", "create", "build", "make", "function", "class", "that", "using",
+        "example", "generate", "show", "me", "my", "called", "100", "200", "500", "1000", "50", "10", "20", "basic",
+        "simple",
+    ];
     for word in q.split_whitespace() {
         let w = word.to_lowercase();
         let w = w.trim_matches(|c: char| !c.is_alphanumeric());
-        if w.len() >= 2 && w.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false)
-            && !skip.contains(&w) && !is_programming_lang(w)
+        if w.len() >= 2
+            && w.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false)
+            && !skip.contains(&w)
+            && !is_programming_lang(w)
             && w.parse::<usize>().is_err()
         {
             return Some(w.to_string());
@@ -592,8 +660,12 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
 
     let mut code = String::new();
     code += &format!("# ══════════════════════════════════════════════\n");
-    code += &format!("# Program: {} — {} loops{}\n", cap_name, loop_count,
-        if with_agents { " + agents" } else { "" });
+    code += &format!(
+        "# Program: {} — {} loops{}\n",
+        cap_name,
+        loop_count,
+        if with_agents { " + agents" } else { "" }
+    );
     code += &format!("# ══════════════════════════════════════════════\n\n");
 
     if with_agents {
@@ -609,7 +681,9 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
 
         code += &format!("kfn agent_work(agent, task_id) {{\n");
         code += &format!("  agent[\"status\"] = \"working\"\n");
-        code += &format!("  print(K\"  [Agent {{agent[\\\"id\\\"]}}] ({{agent[\\\"role\\\"]}}) → processing task #{{task_id}}\")\n");
+        code += &format!(
+            "  print(K\"  [Agent {{agent[\\\"id\\\"]}}] ({{agent[\\\"role\\\"]}}) → processing task #{{task_id}}\")\n"
+        );
         code += &format!("  agent[\"tasks_done\"] = agent[\"tasks_done\"] + 1\n");
         code += &format!("  agent[\"status\"] = \"done\"\n");
         code += &format!("  return agent\n");
@@ -621,14 +695,21 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
         code += &format!("agents = []\n");
         let mut idx = 0;
         while idx < agent_count {
-            code += &format!("agents = agents + [create_agent(\"{}-{}\", \"{}\")]\n",
-                name, idx + 1, roles[idx % roles.len()]);
+            code += &format!(
+                "agents = agents + [create_agent(\"{}-{}\", \"{}\")]\n",
+                name,
+                idx + 1,
+                roles[idx % roles.len()]
+            );
             idx += 1;
         }
         code += &format!("\n");
 
         code += &format!("# Run {} loops — distribute tasks across agents\n", loop_count);
-        code += &format!("print(K\"\\n🚀 Starting {{{}}} — {{{}}} loops with {{len(agents)}} agents\\n\")\n", cap_name, loop_count);
+        code += &format!(
+            "print(K\"\\n🚀 Starting {{{}}} — {{{}}} loops with {{len(agents)}} agents\\n\")\n",
+            cap_name, loop_count
+        );
         code += &format!("i = 0\n");
         code += &format!("while i < {} {{\n", loop_count);
         code += &format!("  agent_idx = i % len(agents)\n");
@@ -643,7 +724,9 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
         code += &format!("j = 0\n");
         code += &format!("while j < len(agents) {{\n");
         code += &format!("  a = agents[j]\n");
-        code += &format!("  print(K\"  Agent {{a[\\\"id\\\"]}} ({{a[\\\"role\\\"]}}) completed {{a[\\\"tasks_done\\\"]}} tasks\")\n");
+        code += &format!(
+            "  print(K\"  Agent {{a[\\\"id\\\"]}} ({{a[\\\"role\\\"]}}) completed {{a[\\\"tasks_done\\\"]}} tasks\")\n"
+        );
         code += &format!("  j = j + 1\n");
         code += &format!("}}\n");
         code += &format!("print(K\"Total loops executed: {}\")\n", loop_count);
@@ -657,7 +740,10 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
         code += &format!("  print(K\"Loop {{i}}/{}: result = {{result}}\")\n", loop_count);
         code += &format!("  i = i + 1\n");
         code += &format!("}}\n\n");
-        code += &format!("print(K\"\\n✅ {} done — {{len(results)}} results collected\")\n", cap_name);
+        code += &format!(
+            "print(K\"\\n✅ {} done — {{len(results)}} results collected\")\n",
+            cap_name
+        );
     }
 
     code
@@ -665,9 +751,7 @@ fn compose_killer_program(name: &str, loop_count: usize, with_agents: bool) -> S
 
 #[cfg(not(test))]
 fn is_offline_generic_stub(s: &str) -> bool {
-    s.contains("Connect an LLM")
-        || s.contains("full code generation")
-        || s.contains("ready to write your function")
+    s.contains("Connect an LLM") || s.contains("full code generation") || s.contains("ready to write your function")
 }
 
 /// True when the user is asking for a repo / app / scaffold (multi-file), not a one-off snippet.
@@ -698,7 +782,11 @@ pub(crate) fn wants_multi_file_project(question: &str) -> bool {
         || l.contains("folder structure")
         || l.contains("directory structure")
         || l.contains("file layout")
-        || ((l.contains("create") || l.contains("build") || l.contains("generate") || l.contains("make") || l.starts_with("new "))
+        || ((l.contains("create")
+            || l.contains("build")
+            || l.contains("generate")
+            || l.contains("make")
+            || l.starts_with("new "))
             && l.contains(" project"))
 }
 
@@ -723,7 +811,11 @@ pub fn khlm_generate_code(question: &str) -> String {
 
     let cfg_opt = {
         let lock = config().lock().unwrap_or_else(|e| e.into_inner());
-        if lock.llm_available() { Some(lock.clone()) } else { None }
+        if lock.llm_available() {
+            Some(lock.clone())
+        } else {
+            None
+        }
     };
     if let Some(cfg) = cfg_opt {
         let sys_prompt = code_generation_system_prompt(q);
@@ -772,28 +864,64 @@ fn kala_code_offline(question: &str) -> String {
     let q = question.to_lowercase();
 
     // ── Detect target language ──────────────────────────────────────────────
-    let lang = if q.contains("killer") { "killer" }
-               else if q.contains("rust") { "rust" }
-               else if q.contains("typescript") { "typescript" }
-               else if q.contains("javascript") || q.contains(" js ") || q.ends_with(" js")
-                    || q.contains("three.js") || q.contains("threejs") || q.contains("webgl") { "javascript" }
-               else if q.contains("sql") || q.contains("tsql") || q.contains("t-sql")
-                    || q.contains("create table") || q.contains("table for ") || q.contains("table schema") { "sql" }
-               else if q.contains("html") { "html" }
-               else if q.contains("css") { "css" }
-               else if q.contains("kotlin") { "kotlin" }
-               else if q.contains("swift") { "swift" }
-               else if q.contains("golang") || q.contains(" go ") || q.starts_with("go ") || q.ends_with(" go") || q.ends_with(" golang") { "go" }
-               else if q.contains("csharp") || q.contains("c#") || q.contains("c sharp") { "csharp" }
-               else if q.contains("ruby") { "ruby" }
-               else if q.contains("php") { "php" }
-               else if q.contains("scala") { "scala" }
-               else if q.contains("dart") { "dart" }
-               else if q.contains(" java") || q.starts_with("java ") { "java" }
-               else if q.contains("c++") || q.contains("cpp") { "cpp" }
-               else if q.contains("c language") || q.contains(" in c") && !q.contains("in css") { "c" }
-               else if q.contains("bash") || q.contains("shell") { "bash" }
-               else { "python" }; // safe default
+    let lang = if q.contains("killer") {
+        "killer"
+    } else if q.contains("rust") {
+        "rust"
+    } else if q.contains("typescript") {
+        "typescript"
+    } else if q.contains("javascript")
+        || q.contains(" js ")
+        || q.ends_with(" js")
+        || q.contains("three.js")
+        || q.contains("threejs")
+        || q.contains("webgl")
+    {
+        "javascript"
+    } else if q.contains("sql")
+        || q.contains("tsql")
+        || q.contains("t-sql")
+        || q.contains("create table")
+        || q.contains("table for ")
+        || q.contains("table schema")
+    {
+        "sql"
+    } else if q.contains("html") {
+        "html"
+    } else if q.contains("css") {
+        "css"
+    } else if q.contains("kotlin") {
+        "kotlin"
+    } else if q.contains("swift") {
+        "swift"
+    } else if q.contains("golang")
+        || q.contains(" go ")
+        || q.starts_with("go ")
+        || q.ends_with(" go")
+        || q.ends_with(" golang")
+    {
+        "go"
+    } else if q.contains("csharp") || q.contains("c#") || q.contains("c sharp") {
+        "csharp"
+    } else if q.contains("ruby") {
+        "ruby"
+    } else if q.contains("php") {
+        "php"
+    } else if q.contains("scala") {
+        "scala"
+    } else if q.contains("dart") {
+        "dart"
+    } else if q.contains(" java") || q.starts_with("java ") {
+        "java"
+    } else if q.contains("c++") || q.contains("cpp") {
+        "cpp"
+    } else if q.contains("c language") || q.contains(" in c") && !q.contains("in css") {
+        "c"
+    } else if q.contains("bash") || q.contains("shell") {
+        "bash"
+    } else {
+        "python"
+    }; // safe default
 
     // ═══════════════════════════════════════════════════════════════════════════
     // PROJECT SCAFFOLDING — checked FIRST (before single-file templates)
@@ -812,11 +940,52 @@ fn kala_code_offline(question: &str) -> String {
                 let wl = w.to_lowercase();
                 wl.len() > 2
                     && wl.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false)
-                    && !["write","program","with","name","has","loop","loops","and","agents",
-                         "agent","the","for","code","create","build","make","killer","function",
-                         "class","that","this","using","example","basic","simple","it","its",
-                         "100","200","500","1000","50","10","20","are","can","generate","show",
-                         "how","what","implement","script","project"].contains(&wl.as_str())
+                    && ![
+                        "write",
+                        "program",
+                        "with",
+                        "name",
+                        "has",
+                        "loop",
+                        "loops",
+                        "and",
+                        "agents",
+                        "agent",
+                        "the",
+                        "for",
+                        "code",
+                        "create",
+                        "build",
+                        "make",
+                        "killer",
+                        "function",
+                        "class",
+                        "that",
+                        "this",
+                        "using",
+                        "example",
+                        "basic",
+                        "simple",
+                        "it",
+                        "its",
+                        "100",
+                        "200",
+                        "500",
+                        "1000",
+                        "50",
+                        "10",
+                        "20",
+                        "are",
+                        "can",
+                        "generate",
+                        "show",
+                        "how",
+                        "what",
+                        "implement",
+                        "script",
+                        "project",
+                    ]
+                    .contains(&wl.as_str())
                     && !is_programming_lang(&wl)
             })
         };
@@ -831,21 +1000,43 @@ fn kala_code_offline(question: &str) -> String {
             return format!(
                 "```killer\n{}\n```\n\n*Killer program \"{}\" — {} loops{}.*\n\n---\n\
                 💡 **Try next:** *\"Add error handling\"* · *\"Add more agent types\"* · *\"Make agents communicate\"*",
-                code, name, count,
+                code,
+                name,
+                count,
                 if has_agent { " with agents" } else { "" }
             );
         }
     }
 
     // ── ML / LLM-style agent (Python — runs offline; swap in real LLM when configured) ──
-    let wants_implementation = q.contains("write ") || q.contains("write a") || q.starts_with("write ")
-        || q.contains("create ") || q.contains("build ") || q.contains("make ")
-        || q.contains("program") || q.contains("code") || q.contains("script")
-        || q.contains("implement") || q.contains("generate ") || q.contains("scaffold");
-    let is_ml_agent_ask = (q.contains("ml agent") || q.contains("machine learning agent") || q.contains("llm agent")
-        || q.contains(" ai agent") || q.contains("ai agent")
-        || (q.contains("agent") && (q.contains("ml") || q.contains("machine learning") || q.contains("llm") || q.contains("gpt") || q.contains("openai") || q.contains("langchain") || q.contains("tool use") || q.contains("tool-calling")))
-        || q.contains("langchain") || q.contains("autogpt"))
+    let wants_implementation = q.contains("write ")
+        || q.contains("write a")
+        || q.starts_with("write ")
+        || q.contains("create ")
+        || q.contains("build ")
+        || q.contains("make ")
+        || q.contains("program")
+        || q.contains("code")
+        || q.contains("script")
+        || q.contains("implement")
+        || q.contains("generate ")
+        || q.contains("scaffold");
+    let is_ml_agent_ask = (q.contains("ml agent")
+        || q.contains("machine learning agent")
+        || q.contains("llm agent")
+        || q.contains(" ai agent")
+        || q.contains("ai agent")
+        || (q.contains("agent")
+            && (q.contains("ml")
+                || q.contains("machine learning")
+                || q.contains("llm")
+                || q.contains("gpt")
+                || q.contains("openai")
+                || q.contains("langchain")
+                || q.contains("tool use")
+                || q.contains("tool-calling")))
+        || q.contains("langchain")
+        || q.contains("autogpt"))
         && (lang == "python" || q.contains("python"));
     let not_pure_definitional = !q.starts_with("what is ") && !q.starts_with("what are ") && !q.starts_with("explain ");
     if is_ml_agent_ask && wants_implementation && not_pure_definitional {
@@ -857,8 +1048,11 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Hello World (with typo tolerance: "hellow", "helo", "hallo") ────────
-    let is_hello_world = q.contains("hello world") || q.contains("helloworld")
-        || q.contains("hellow world") || q.contains("helo world") || q.contains("hallo world")
+    let is_hello_world = q.contains("hello world")
+        || q.contains("helloworld")
+        || q.contains("hellow world")
+        || q.contains("helo world")
+        || q.contains("hallo world")
         || (q.contains("hello") && q.contains("world"))
         || (q.contains("helo") && q.contains("world"))
         || (q.contains("hellow") && q.contains("world"));
@@ -887,10 +1081,20 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── For loop / While loop / basic loops ──────────────────────────────────
-    let is_loop_req = q.contains("for loop") || q.contains("for-loop") || q.contains("forloop")
-        || q.contains("while loop") || q.contains("while-loop") || q.contains("whileloop")
-        || (q.contains("loop") && (q.contains("program") || q.contains("example") || q.contains("code") || q.contains("write") || q.contains("basic")))
-        || q.contains("iterate") || q.contains("iteration");
+    let is_loop_req = q.contains("for loop")
+        || q.contains("for-loop")
+        || q.contains("forloop")
+        || q.contains("while loop")
+        || q.contains("while-loop")
+        || q.contains("whileloop")
+        || (q.contains("loop")
+            && (q.contains("program")
+                || q.contains("example")
+                || q.contains("code")
+                || q.contains("write")
+                || q.contains("basic")))
+        || q.contains("iterate")
+        || q.contains("iteration");
     if is_loop_req {
         let (code, note) = match lang {
             "killer" => ("# For loop — iterate 1 to 10\ni = 1\nwhile i <= 10 {\n  print(i)\n  i = i + 1\n}\n\n# Loop over an array\narr = [10, 20, 30, 40, 50]\nidx = 0\nwhile idx < len(arr) {\n  print(K\"Item {idx}: {arr[idx]}\")\n  idx = idx + 1\n}\n\n# Nested loop — multiplication table\nrow = 1\nwhile row <= 5 {\n  col = 1\n  while col <= 5 {\n    print(K\"{row} x {col} = {row * col}\")\n    col = col + 1\n  }\n  row = row + 1\n}", "Killer loops — while-based iteration, array traversal, nested loops."),
@@ -912,9 +1116,15 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── If-else / conditionals / switch-case ─────────────────────────────────
-    let is_conditional_req = q.contains("if else") || q.contains("if-else") || q.contains("ifelse")
-        || q.contains("switch case") || q.contains("switch-case") || q.contains("conditional")
-        || (q.contains("if ") && q.contains("else") && (q.contains("program") || q.contains("example") || q.contains("code") || q.contains("write")));
+    let is_conditional_req = q.contains("if else")
+        || q.contains("if-else")
+        || q.contains("ifelse")
+        || q.contains("switch case")
+        || q.contains("switch-case")
+        || q.contains("conditional")
+        || (q.contains("if ")
+            && q.contains("else")
+            && (q.contains("program") || q.contains("example") || q.contains("code") || q.contains("write")));
     if is_conditional_req {
         let (code, note) = match lang {
             "java" => ("public class IfElseDemo {\n    public static void main(String[] args) {\n        int score = 85;\n\n        // If-else if-else\n        if (score >= 90) {\n            System.out.println(\"Grade: A\");\n        } else if (score >= 80) {\n            System.out.println(\"Grade: B\");\n        } else if (score >= 70) {\n            System.out.println(\"Grade: C\");\n        } else {\n            System.out.println(\"Grade: F\");\n        }\n\n        // Ternary operator\n        String result = score >= 60 ? \"Pass\" : \"Fail\";\n        System.out.println(result);\n\n        // Switch-case\n        String day = \"Monday\";\n        switch (day) {\n            case \"Monday\":\n            case \"Tuesday\":\n            case \"Wednesday\":\n            case \"Thursday\":\n            case \"Friday\":\n                System.out.println(\"Weekday\");\n                break;\n            case \"Saturday\":\n            case \"Sunday\":\n                System.out.println(\"Weekend\");\n                break;\n            default:\n                System.out.println(\"Unknown\");\n        }\n\n        // Switch expression (Java 14+)\n        int numDay = 3;\n        String name = switch (numDay) {\n            case 1 -> \"Monday\";\n            case 2 -> \"Tuesday\";\n            case 3 -> \"Wednesday\";\n            default -> \"Other\";\n        };\n        System.out.println(name);\n    }\n}", "Java conditionals — if-else, ternary, switch-case, switch expression."),
@@ -925,8 +1135,15 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Arrays / Lists / Collections ─────────────────────────────────────────
-    let is_array_req = q.contains("array") || q.contains("arraylist")
-        || (q.contains("list") && !q.contains("linked list") && (q.contains("program") || q.contains("example") || q.contains("code") || q.contains("write") || q.contains("basic")));
+    let is_array_req = q.contains("array")
+        || q.contains("arraylist")
+        || (q.contains("list")
+            && !q.contains("linked list")
+            && (q.contains("program")
+                || q.contains("example")
+                || q.contains("code")
+                || q.contains("write")
+                || q.contains("basic")));
     if is_array_req {
         let (code, note) = match lang {
             "java" => ("import java.util.ArrayList;\nimport java.util.Arrays;\nimport java.util.Collections;\n\npublic class ArrayDemo {\n    public static void main(String[] args) {\n        // Array declaration and initialization\n        int[] numbers = {10, 20, 30, 40, 50};\n        String[] fruits = new String[3];\n        fruits[0] = \"apple\";\n        fruits[1] = \"banana\";\n        fruits[2] = \"cherry\";\n\n        // Access and iterate\n        System.out.println(\"First: \" + numbers[0]);\n        System.out.println(\"Length: \" + numbers.length);\n        for (int num : numbers) {\n            System.out.println(num);\n        }\n\n        // ArrayList (dynamic)\n        ArrayList<String> list = new ArrayList<>(Arrays.asList(\"dog\", \"cat\", \"bird\"));\n        list.add(\"fish\");\n        list.remove(\"cat\");\n        System.out.println(\"Size: \" + list.size());\n        System.out.println(\"Contains dog: \" + list.contains(\"dog\"));\n\n        // Sort\n        Collections.sort(list);\n        System.out.println(\"Sorted: \" + list);\n\n        // Array to ArrayList and back\n        ArrayList<Integer> numList = new ArrayList<>(Arrays.asList(5, 3, 8, 1));\n        Collections.sort(numList);\n        System.out.println(\"Sorted numbers: \" + numList);\n\n        // 2D array\n        int[][] matrix = {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}};\n        for (int[] row : matrix) {\n            System.out.println(Arrays.toString(row));\n        }\n    }\n}", "Java arrays — static arrays, ArrayList, sort, 2D array."),
@@ -936,11 +1153,25 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Games (tic-tac-toe, guessing, hangman, snake, quiz) ─────────────────
-    let is_game_req = q.contains("tic tac toe") || q.contains("tic-tac-toe") || q.contains("tictactoe")
-        || q.contains("guessing game") || q.contains("guess the number") || q.contains("number guess")
-        || q.contains("hangman") || q.contains("snake game") || q.contains("quiz game")
-        || q.contains("rock paper") || q.contains("dice game") || q.contains("coin flip")
-        || (q.contains("game") && (q.contains("program") || q.contains("code") || q.contains("write") || q.contains("build") || q.contains("create") || q.contains("simple")));
+    let is_game_req = q.contains("tic tac toe")
+        || q.contains("tic-tac-toe")
+        || q.contains("tictactoe")
+        || q.contains("guessing game")
+        || q.contains("guess the number")
+        || q.contains("number guess")
+        || q.contains("hangman")
+        || q.contains("snake game")
+        || q.contains("quiz game")
+        || q.contains("rock paper")
+        || q.contains("dice game")
+        || q.contains("coin flip")
+        || (q.contains("game")
+            && (q.contains("program")
+                || q.contains("code")
+                || q.contains("write")
+                || q.contains("build")
+                || q.contains("create")
+                || q.contains("simple")));
     if is_game_req {
         let is_ttt = q.contains("tic tac") || q.contains("tic-tac") || q.contains("tictac");
         let is_rps = q.contains("rock paper") || q.contains("rock-paper");
@@ -968,12 +1199,24 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Star / number patterns (pyramid, diamond, triangle) ──────────────────
-    let is_pattern_req = q.contains("star pattern") || q.contains("pattern program")
-        || q.contains("pyramid") || q.contains("diamond pattern") || q.contains("triangle pattern")
-        || q.contains("triangle loop") || q.contains("triangle program") || q.contains("print triangle")
-        || (q.contains("triangle") && (q.contains("loop") || q.contains("print") || q.contains("star") || q.contains("draw") || q.contains("create")))
-        || q.contains("number pattern") || q.contains("print pattern")
-        || (q.contains("pattern") && (q.contains("program") || q.contains("code") || q.contains("write") || q.contains("print")));
+    let is_pattern_req = q.contains("star pattern")
+        || q.contains("pattern program")
+        || q.contains("pyramid")
+        || q.contains("diamond pattern")
+        || q.contains("triangle pattern")
+        || q.contains("triangle loop")
+        || q.contains("triangle program")
+        || q.contains("print triangle")
+        || (q.contains("triangle")
+            && (q.contains("loop")
+                || q.contains("print")
+                || q.contains("star")
+                || q.contains("draw")
+                || q.contains("create")))
+        || q.contains("number pattern")
+        || q.contains("print pattern")
+        || (q.contains("pattern")
+            && (q.contains("program") || q.contains("code") || q.contains("write") || q.contains("print")));
     if is_pattern_req {
         let (code, note) = match lang {
             "java" => ("public class StarPatterns {\n    public static void main(String[] args) {\n        int n = 5;\n\n        // Right triangle\n        System.out.println(\"Right triangle:\");\n        for (int i = 1; i <= n; i++) {\n            for (int j = 1; j <= i; j++) System.out.print(\"* \");\n            System.out.println();\n        }\n\n        // Inverted triangle\n        System.out.println(\"\\nInverted triangle:\");\n        for (int i = n; i >= 1; i--) {\n            for (int j = 1; j <= i; j++) System.out.print(\"* \");\n            System.out.println();\n        }\n\n        // Pyramid\n        System.out.println(\"\\nPyramid:\");\n        for (int i = 1; i <= n; i++) {\n            for (int s = 0; s < n - i; s++) System.out.print(\" \");\n            for (int j = 0; j < 2 * i - 1; j++) System.out.print(\"*\");\n            System.out.println();\n        }\n\n        // Diamond\n        System.out.println(\"\\nDiamond:\");\n        for (int i = 1; i <= n; i++) {\n            for (int s = 0; s < n - i; s++) System.out.print(\" \");\n            for (int j = 0; j < 2 * i - 1; j++) System.out.print(\"*\");\n            System.out.println();\n        }\n        for (int i = n - 1; i >= 1; i--) {\n            for (int s = 0; s < n - i; s++) System.out.print(\" \");\n            for (int j = 0; j < 2 * i - 1; j++) System.out.print(\"*\");\n            System.out.println();\n        }\n\n        // Number triangle\n        System.out.println(\"\\nNumber triangle:\");\n        for (int i = 1; i <= n; i++) {\n            for (int j = 1; j <= i; j++) System.out.print(j + \" \");\n            System.out.println();\n        }\n    }\n}", "Java star patterns — triangle, pyramid, diamond, number triangle."),
@@ -983,9 +1226,15 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Matrix operations (multiply, transpose, add) ─────────────────────────
-    let is_matrix_req = q.contains("matrix") && (q.contains("multi") || q.contains("transpose")
-        || q.contains("add") || q.contains("program") || q.contains("code") || q.contains("example")
-        || q.contains("operation") || q.contains("write"));
+    let is_matrix_req = q.contains("matrix")
+        && (q.contains("multi")
+            || q.contains("transpose")
+            || q.contains("add")
+            || q.contains("program")
+            || q.contains("code")
+            || q.contains("example")
+            || q.contains("operation")
+            || q.contains("write"));
     if is_matrix_req {
         let (code, note) = match lang {
             "java" => ("public class MatrixOps {\n    static void printMatrix(int[][] m) {\n        for (int[] row : m) {\n            for (int v : row) System.out.printf(\"%4d\", v);\n            System.out.println();\n        }\n    }\n\n    static int[][] multiply(int[][] a, int[][] b) {\n        int rows = a.length, cols = b[0].length, inner = b.length;\n        int[][] result = new int[rows][cols];\n        for (int i = 0; i < rows; i++)\n            for (int j = 0; j < cols; j++)\n                for (int k = 0; k < inner; k++)\n                    result[i][j] += a[i][k] * b[k][j];\n        return result;\n    }\n\n    static int[][] transpose(int[][] m) {\n        int rows = m.length, cols = m[0].length;\n        int[][] t = new int[cols][rows];\n        for (int i = 0; i < rows; i++)\n            for (int j = 0; j < cols; j++)\n                t[j][i] = m[i][j];\n        return t;\n    }\n\n    public static void main(String[] args) {\n        int[][] a = {{1, 2, 3}, {4, 5, 6}};\n        int[][] b = {{7, 8}, {9, 10}, {11, 12}};\n\n        System.out.println(\"Matrix A:\");\n        printMatrix(a);\n        System.out.println(\"\\nMatrix B:\");\n        printMatrix(b);\n        System.out.println(\"\\nA x B:\");\n        printMatrix(multiply(a, b));\n        System.out.println(\"\\nTranspose of A:\");\n        printMatrix(transpose(a));\n    }\n}", "Java matrix — multiply, transpose, print."),
@@ -1027,10 +1276,17 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── API / HTTP request ───────────────────────────────────────────────────
-    let is_http_req = q.contains("api") || q.contains("http request") || q.contains("http call")
-        || q.contains("fetch url") || q.contains("get request") || q.contains("post request")
-        || q.contains("rest api") || q.contains("web request") || q.contains("urllib");
-    if is_http_req && !q.contains("server") && !q.contains("flask") && !q.contains("express") && !q.contains("fastapi") {
+    let is_http_req = q.contains("api")
+        || q.contains("http request")
+        || q.contains("http call")
+        || q.contains("fetch url")
+        || q.contains("get request")
+        || q.contains("post request")
+        || q.contains("rest api")
+        || q.contains("web request")
+        || q.contains("urllib");
+    if is_http_req && !q.contains("server") && !q.contains("flask") && !q.contains("express") && !q.contains("fastapi")
+    {
         let (code, note) = match lang {
             "java" => ("import java.net.http.HttpClient;\nimport java.net.http.HttpRequest;\nimport java.net.http.HttpResponse;\nimport java.net.URI;\n\npublic class ApiRequest {\n    public static void main(String[] args) throws Exception {\n        HttpClient client = HttpClient.newHttpClient();\n\n        // GET request\n        HttpRequest getReq = HttpRequest.newBuilder()\n            .uri(URI.create(\"https://jsonplaceholder.typicode.com/posts/1\"))\n            .GET()\n            .build();\n        HttpResponse<String> getResp = client.send(getReq, HttpResponse.BodyHandlers.ofString());\n        System.out.println(\"GET Status: \" + getResp.statusCode());\n        System.out.println(\"Body: \" + getResp.body().substring(0, 100) + \"...\");\n\n        // POST request\n        String json = \"{\\\"title\\\":\\\"Hello\\\",\\\"body\\\":\\\"World\\\",\\\"userId\\\":1}\";\n        HttpRequest postReq = HttpRequest.newBuilder()\n            .uri(URI.create(\"https://jsonplaceholder.typicode.com/posts\"))\n            .header(\"Content-Type\", \"application/json\")\n            .POST(HttpRequest.BodyPublishers.ofString(json))\n            .build();\n        HttpResponse<String> postResp = client.send(postReq, HttpResponse.BodyHandlers.ofString());\n        System.out.println(\"\\nPOST Status: \" + postResp.statusCode());\n        System.out.println(\"Response: \" + postResp.body());\n    }\n}", "Java HTTP client (java.net.http) — GET + POST, JSON."),
             "javascript" | "typescript" => ("// Node.js / Browser fetch API\nasync function apiDemo() {\n    // GET request\n    const getResp = await fetch('https://jsonplaceholder.typicode.com/posts/1');\n    const post = await getResp.json();\n    console.log('GET:', post.title);\n\n    // POST request\n    const postResp = await fetch('https://jsonplaceholder.typicode.com/posts', {\n        method: 'POST',\n        headers: { 'Content-Type': 'application/json' },\n        body: JSON.stringify({ title: 'Hello', body: 'World', userId: 1 }),\n    });\n    const created = await postResp.json();\n    console.log('POST:', created);\n\n    // Error handling\n    try {\n        const resp = await fetch('https://jsonplaceholder.typicode.com/posts/9999');\n        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);\n        const data = await resp.json();\n    } catch (err) {\n        console.error('Error:', err.message);\n    }\n}\n\napiDemo();", "JavaScript fetch API — GET, POST, error handling."),
@@ -1040,8 +1296,11 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Multithreading / concurrency / async ─────────────────────────────────
-    let is_thread_req = q.contains("thread") || q.contains("threading") || q.contains("multithread")
-        || q.contains("concurren") || q.contains("parallel")
+    let is_thread_req = q.contains("thread")
+        || q.contains("threading")
+        || q.contains("multithread")
+        || q.contains("concurren")
+        || q.contains("parallel")
         || (q.contains("async") && (q.contains("program") || q.contains("example") || q.contains("code")));
     if is_thread_req {
         let (code, note) = match lang {
@@ -1053,8 +1312,14 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── File I/O (read, write, file handling) ────────────────────────────────
-    let is_file_io = (q.contains("file") && (q.contains("read") || q.contains("write") || q.contains("handling") || q.contains("i/o") || q.contains("io")))
-        || q.contains("read file") || q.contains("write file");
+    let is_file_io = (q.contains("file")
+        && (q.contains("read")
+            || q.contains("write")
+            || q.contains("handling")
+            || q.contains("i/o")
+            || q.contains("io")))
+        || q.contains("read file")
+        || q.contains("write file");
     if is_file_io {
         let (code, note) = match lang {
             "java" => ("import java.io.*;\nimport java.nio.file.*;\nimport java.util.List;\n\npublic class FileIODemo {\n    public static void main(String[] args) throws IOException {\n        String filename = \"demo.txt\";\n\n        // Write to file\n        Files.writeString(Path.of(filename), \"Hello, World!\\nLine 2\\nLine 3\\n\");\n        System.out.println(\"File written.\");\n\n        // Read entire file\n        String content = Files.readString(Path.of(filename));\n        System.out.println(\"Content:\\n\" + content);\n\n        // Read line by line\n        List<String> lines = Files.readAllLines(Path.of(filename));\n        for (int i = 0; i < lines.size(); i++) {\n            System.out.println((i + 1) + \": \" + lines.get(i));\n        }\n\n        // Append to file\n        Files.writeString(Path.of(filename), \"Appended line\\n\",\n            StandardOpenOption.APPEND);\n\n        // BufferedReader (for large files)\n        try (BufferedReader br = new BufferedReader(new FileReader(filename))) {\n            String line;\n            while ((line = br.readLine()) != null) {\n                System.out.println(\">> \" + line);\n            }\n        }\n\n        // Check file exists, size, delete\n        Path path = Path.of(filename);\n        System.out.println(\"Exists: \" + Files.exists(path));\n        System.out.println(\"Size: \" + Files.size(path) + \" bytes\");\n        Files.delete(path);\n        System.out.println(\"Deleted.\");\n    }\n}", "Java file I/O — read, write, append, BufferedReader, NIO."),
@@ -1064,8 +1329,13 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Dictionary / HashMap / Map ───────────────────────────────────────────
-    let is_dict_req = q.contains("dictionary") || q.contains("hashmap") || q.contains("hash map")
-        || (q.contains("map") && (q.contains("program") || q.contains("example")) && !q.contains("map filter") && !q.contains("map reduce"));
+    let is_dict_req = q.contains("dictionary")
+        || q.contains("hashmap")
+        || q.contains("hash map")
+        || (q.contains("map")
+            && (q.contains("program") || q.contains("example"))
+            && !q.contains("map filter")
+            && !q.contains("map reduce"));
     if is_dict_req {
         let (code, note) = match lang {
             "java" => ("import java.util.*;\n\npublic class HashMapDemo {\n    public static void main(String[] args) {\n        // Create and populate\n        HashMap<String, Integer> scores = new HashMap<>();\n        scores.put(\"Arun\", 95);\n        scores.put(\"Kala\", 88);\n        scores.put(\"Dev\", 92);\n\n        // Access\n        System.out.println(\"Arun: \" + scores.get(\"Arun\"));\n        System.out.println(\"Contains Dev: \" + scores.containsKey(\"Dev\"));\n        System.out.println(\"Default: \" + scores.getOrDefault(\"Unknown\", 0));\n\n        // Iterate\n        for (Map.Entry<String, Integer> e : scores.entrySet()) {\n            System.out.println(e.getKey() + \" -> \" + e.getValue());\n        }\n\n        // Modify\n        scores.put(\"Arun\", 97);  // update\n        scores.remove(\"Dev\");    // remove\n        scores.putIfAbsent(\"New\", 80);\n\n        // Size and clear\n        System.out.println(\"Size: \" + scores.size());\n        System.out.println(\"Keys: \" + scores.keySet());\n        System.out.println(\"Values: \" + scores.values());\n    }\n}", "Java HashMap — put, get, iterate, modify, keys/values."),
@@ -1076,7 +1346,9 @@ fn kala_code_offline(question: &str) -> String {
 
     // ── String manipulation (general) — reverse/palindrome handled separately below
     let has_reverse = q.contains("reverse");
-    let is_string_req = !has_reverse && (q.contains("string") && (q.contains("program") || q.contains("example") || q.contains("manipulat") || q.contains("operation")));
+    let is_string_req = !has_reverse
+        && (q.contains("string")
+            && (q.contains("program") || q.contains("example") || q.contains("manipulat") || q.contains("operation")));
     if is_string_req {
         let (code, note) = match lang {
             "java" => ("public class StringDemo {\n    public static void main(String[] args) {\n        String s = \"Hello, World!\";\n\n        // Basic operations\n        System.out.println(\"Length: \" + s.length());\n        System.out.println(\"Upper: \" + s.toUpperCase());\n        System.out.println(\"Lower: \" + s.toLowerCase());\n        System.out.println(\"Char at 0: \" + s.charAt(0));\n        System.out.println(\"Substring: \" + s.substring(0, 5));\n        System.out.println(\"Contains 'World': \" + s.contains(\"World\"));\n        System.out.println(\"Replace: \" + s.replace(\"World\", \"Java\"));\n        System.out.println(\"Trim: \" + \"  hello  \".trim());\n\n        // Reverse a string\n        String reversed = new StringBuilder(s).reverse().toString();\n        System.out.println(\"Reversed: \" + reversed);\n\n        // Check palindrome\n        String word = \"racecar\";\n        boolean isPalindrome = word.equals(new StringBuilder(word).reverse().toString());\n        System.out.println(word + \" is palindrome: \" + isPalindrome);\n\n        // Split and join\n        String csv = \"apple,banana,cherry\";\n        String[] parts = csv.split(\",\");\n        String joined = String.join(\" | \", parts);\n        System.out.println(\"Joined: \" + joined);\n\n        // StringBuilder for concatenation\n        StringBuilder sb = new StringBuilder();\n        for (int i = 1; i <= 5; i++) sb.append(i).append(\" \");\n        System.out.println(\"Built: \" + sb.toString().trim());\n    }\n}", "Java strings — reverse, palindrome, split, join, StringBuilder."),
@@ -1086,7 +1358,8 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Calculator / basic math program ──────────────────────────────────────
-    let is_calc_req = q.contains("calculator") || q.contains("calc program")
+    let is_calc_req = q.contains("calculator")
+        || q.contains("calc program")
         || (q.contains("math") && (q.contains("program") || q.contains("basic")))
         || (q.contains("add subtract") || q.contains("arithmetic"));
     if is_calc_req {
@@ -1108,8 +1381,11 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Regex / validation ───────────────────────────────────────────────────
-    let is_regex_req = q.contains("regex") || q.contains("regular expression") || q.contains("validation")
-        || q.contains("validate email") || q.contains("validate phone");
+    let is_regex_req = q.contains("regex")
+        || q.contains("regular expression")
+        || q.contains("validation")
+        || q.contains("validate email")
+        || q.contains("validate phone");
     if is_regex_req {
         let (code, note) = match lang {
             "java" => ("import java.util.regex.*;\n\npublic class RegexDemo {\n    static boolean isValidEmail(String email) {\n        return email.matches(\"^[\\\\w.+-]+@[\\\\w-]+\\\\.[a-zA-Z]{2,}$\");\n    }\n    static boolean isValidPhone(String phone) {\n        return phone.matches(\"^\\\\+?\\\\d{1,3}[-.\\\\s]?\\\\(?\\\\d{1,4}\\\\)?[-.\\\\s]?\\\\d{3,4}[-.\\\\s]?\\\\d{3,4}$\");\n    }\n\n    public static void main(String[] args) {\n        // Match & validate\n        System.out.println(isValidEmail(\"user@example.com\"));  // true\n        System.out.println(isValidEmail(\"bad@\"));              // false\n        System.out.println(isValidPhone(\"+1-555-123-4567\"));   // true\n\n        // Find all matches\n        String text = \"Call 555-1234 or 555-5678 today\";\n        Matcher m = Pattern.compile(\"\\\\d{3}-\\\\d{4}\").matcher(text);\n        while (m.find()) System.out.println(\"Found: \" + m.group());\n\n        // Replace\n        String cleaned = text.replaceAll(\"\\\\d{3}-\\\\d{4}\", \"XXX-XXXX\");\n        System.out.println(cleaned);\n\n        // Groups\n        Matcher dateMatcher = Pattern.compile(\"(\\\\d{4})-(\\\\d{2})-(\\\\d{2})\")\n            .matcher(\"Today is 2025-01-15\");\n        if (dateMatcher.find()) {\n            System.out.printf(\"Year: %s, Month: %s, Day: %s%n\",\n                dateMatcher.group(1), dateMatcher.group(2), dateMatcher.group(3));\n        }\n    }\n}", "Java regex — validate, find, replace, groups."),
@@ -1119,12 +1395,23 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Basic math programs (even/odd, swap, armstrong, area, temp, leap, power, random, gcd/lcm) ──
-    let is_basic_math = q.contains("even odd") || q.contains("even or odd") || q.contains("odd even")
-        || q.contains("swap") || q.contains("armstrong") || q.contains("area of")
-        || q.contains("temperature") || q.contains("celsius") || q.contains("fahrenheit")
-        || q.contains("leap year") || q.contains("power of") || q.contains("exponent")
-        || q.contains("random number") || q.contains("gcd") || q.contains("lcm")
-        || q.contains("greatest common") || q.contains("least common");
+    let is_basic_math = q.contains("even odd")
+        || q.contains("even or odd")
+        || q.contains("odd even")
+        || q.contains("swap")
+        || q.contains("armstrong")
+        || q.contains("area of")
+        || q.contains("temperature")
+        || q.contains("celsius")
+        || q.contains("fahrenheit")
+        || q.contains("leap year")
+        || q.contains("power of")
+        || q.contains("exponent")
+        || q.contains("random number")
+        || q.contains("gcd")
+        || q.contains("lcm")
+        || q.contains("greatest common")
+        || q.contains("least common");
     if is_basic_math {
         if q.contains("gcd") || q.contains("lcm") || q.contains("greatest common") || q.contains("least common") {
             let (code, note) = match lang {
@@ -1191,9 +1478,14 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── OOP extras (encapsulation, getter/setter, overloading, overriding, generics, constructor) ──
-    let is_oop_extra = q.contains("encapsulation") || q.contains("getter") || q.contains("setter")
-        || q.contains("overloading") || q.contains("overriding") || q.contains("generic")
-        || q.contains("constructor") || q.contains("trait");
+    let is_oop_extra = q.contains("encapsulation")
+        || q.contains("getter")
+        || q.contains("setter")
+        || q.contains("overloading")
+        || q.contains("overriding")
+        || q.contains("generic")
+        || q.contains("constructor")
+        || q.contains("trait");
     if is_oop_extra {
         if q.contains("constructor") {
             let (code, note) = match lang {
@@ -1239,9 +1531,14 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── String extras (anagram, vowels, remove duplicates) ───────────────────
-    let is_string_extra = q.contains("anagram") || q.contains("vowel") || q.contains("consonant")
-        || q.contains("remove duplicate") || q.contains("count character")
-        || q.contains("count word") || q.contains("uppercase") || q.contains("lowercase");
+    let is_string_extra = q.contains("anagram")
+        || q.contains("vowel")
+        || q.contains("consonant")
+        || q.contains("remove duplicate")
+        || q.contains("count character")
+        || q.contains("count word")
+        || q.contains("uppercase")
+        || q.contains("lowercase");
     if is_string_extra {
         if q.contains("anagram") {
             let (code, note) = match lang {
@@ -1266,8 +1563,10 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Algo extras (selection sort, insertion sort, recursion) ───────────────
-    let is_algo_extra = q.contains("selection sort") || q.contains("insertion sort")
-        || q.contains("recursion") || q.contains("recursive");
+    let is_algo_extra = q.contains("selection sort")
+        || q.contains("insertion sort")
+        || q.contains("recursion")
+        || q.contains("recursive");
     if is_algo_extra {
         if q.contains("selection sort") {
             let (code, note) = match lang {
@@ -1285,10 +1584,19 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Misc programs (set, csv, todo, student mgmt, bank, datetime, casting, I/O, collections) ──
-    let is_misc = q.contains("set ") || q.contains("csv") || q.contains("todo")
-        || q.contains("student") || q.contains("bank account") || q.contains("date") || q.contains("time")
-        || q.contains("type cast") || q.contains("casting") || q.contains("input output")
-        || q.contains("basic input") || q.contains("collection") || q.contains("simple") && !q.contains("three");
+    let is_misc = q.contains("set ")
+        || q.contains("csv")
+        || q.contains("todo")
+        || q.contains("student")
+        || q.contains("bank account")
+        || q.contains("date")
+        || q.contains("time")
+        || q.contains("type cast")
+        || q.contains("casting")
+        || q.contains("input output")
+        || q.contains("basic input")
+        || q.contains("collection")
+        || q.contains("simple") && !q.contains("three");
     if is_misc {
         if q.contains("csv") {
             let code = "import csv\nfrom pathlib import Path\n\n# Write CSV\nheaders = ['name', 'age', 'city']\nrows = [['Arun', 28, 'Hyderabad'], ['Kala', 1, 'Cloud'], ['Dev', 25, 'Mumbai']]\n\nwith open('people.csv', 'w', newline='') as f:\n    writer = csv.writer(f)\n    writer.writerow(headers)\n    writer.writerows(rows)\nprint('CSV written.')\n\n# Read CSV\nwith open('people.csv') as f:\n    reader = csv.DictReader(f)\n    for row in reader:\n        print(f\"{row['name']} (age {row['age']}) from {row['city']}\")\n\n# Read into list of dicts\nwith open('people.csv') as f:\n    data = list(csv.DictReader(f))\nprint(f'\\nTotal rows: {len(data)}')\nprint(f'Names: {[d[\"name\"] for d in data]}')\n\nPath('people.csv').unlink()  # cleanup";
@@ -1345,7 +1653,10 @@ fn kala_code_offline(question: &str) -> String {
         }
         if q.contains("collection") {
             let code = "import java.util.*;\nimport java.util.stream.Collectors;\n\npublic class CollectionsDemo {\n    public static void main(String[] args) {\n        // List\n        List<String> list = new ArrayList<>(Arrays.asList(\"banana\", \"apple\", \"cherry\"));\n        list.add(\"date\");\n        Collections.sort(list);\n        System.out.println(\"List: \" + list);\n\n        // Set\n        Set<Integer> set = new TreeSet<>(Arrays.asList(5, 3, 1, 4, 2, 3));\n        System.out.println(\"Set: \" + set);\n\n        // Map\n        Map<String, Integer> map = new HashMap<>();\n        map.put(\"Arun\", 95); map.put(\"Kala\", 88); map.put(\"Dev\", 92);\n        System.out.println(\"Map: \" + map);\n        map.forEach((k, v) -> System.out.println(\"  \" + k + \": \" + v));\n\n        // Queue\n        Queue<String> queue = new LinkedList<>();\n        queue.offer(\"first\"); queue.offer(\"second\"); queue.offer(\"third\");\n        System.out.println(\"Queue poll: \" + queue.poll());\n\n        // Stack\n        Deque<Integer> stack = new ArrayDeque<>();\n        stack.push(1); stack.push(2); stack.push(3);\n        System.out.println(\"Stack pop: \" + stack.pop());\n\n        // Stream operations\n        List<Integer> nums = Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);\n        int sum = nums.stream().filter(n -> n % 2 == 0).mapToInt(Integer::intValue).sum();\n        System.out.println(\"Sum of evens: \" + sum);\n    }\n}";
-            return format!("```java\n{}\n```\n\n*Java Collections — List, Set, Map, Queue, Stack, Streams.*", code);
+            return format!(
+                "```java\n{}\n```\n\n*Java Collections — List, Set, Map, Queue, Stack, Streams.*",
+                code
+            );
         }
         // "simple java program" or "simple python program"
         let (code, note) = match lang {
@@ -1356,12 +1667,19 @@ fn kala_code_offline(question: &str) -> String {
     }
 
     // ── Three.js + camera / gesture starter (offline template) ───────────────
-    let mentions_three = q.contains("three.js") || q.contains("threejs")
+    let mentions_three = q.contains("three.js")
+        || q.contains("threejs")
         || (q.contains("three") && q.contains(".js"))
         || q.contains("threee"); // typo tolerance
     if (mentions_three || q.contains("webgl"))
-        && (q.contains("face") || q.contains("gesture") || q.contains("gestor") || q.contains("gester")
-            || q.contains("head") || q.contains("mesh") || q.contains("camera") || q.contains("track")
+        && (q.contains("face")
+            || q.contains("gesture")
+            || q.contains("gestor")
+            || q.contains("gester")
+            || q.contains("head")
+            || q.contains("mesh")
+            || q.contains("camera")
+            || q.contains("track")
             || q.contains("interactive"))
     {
         let code = r#"// index.html — open via local static server (gesture needs webcam + HTTPS or localhost)
@@ -1452,7 +1770,8 @@ addEventListener("resize", () => {
 
     // ── Binary Search (NOT binary search tree — that's handled later) ─────────
     if (q.contains("binary search") || (q.contains("binary") && q.contains("search")))
-        && !q.contains("tree") && !q.contains("bst")
+        && !q.contains("tree")
+        && !q.contains("bst")
     {
         let (code, note) = match lang {
             "killer" => ("# O(log n) time, O(1) space\nkfn binary_search(arr, target) {\n  lo = 0\n  hi = len(arr) - 1\n  while lo <= hi {\n    mid = (lo + hi) / 2\n    if arr[mid] == target { mid }\n    else if arr[mid] < target { lo = mid + 1 }\n    else { hi = mid - 1 }\n  }\n  -1\n}\n\nsorted = [1, 3, 5, 7, 9, 11, 13]\nprint(binary_search(sorted, 7))   # 3\nprint(binary_search(sorted, 6))   # -1", "Binary search in Killer — returns index or -1."),
@@ -1529,21 +1848,37 @@ addEventListener("resize", () => {
     }
 
     // ── Stack ─────────────────────────────────────────────────────────────────
-    if q.contains(" stack") || q.starts_with("stack") || q.contains("push") && q.contains("pop") && !q.contains("linked") {
+    if q.contains(" stack")
+        || q.starts_with("stack")
+        || q.contains("push") && q.contains("pop") && !q.contains("linked")
+    {
         let code = "class Stack:\n    \"\"\"LIFO stack with O(1) push, pop, peek.\"\"\"\n    def __init__(self):\n        self._data = []\n\n    def push(self, item):\n        self._data.append(item)\n\n    def pop(self):\n        if self.is_empty():\n            raise IndexError('pop from empty stack')\n        return self._data.pop()\n\n    def peek(self):\n        if self.is_empty():\n            raise IndexError('peek from empty stack')\n        return self._data[-1]\n\n    def is_empty(self) -> bool: return len(self._data) == 0\n    def __len__(self):          return len(self._data)\n    def __repr__(self):         return f'Stack({self._data})'\n\n# Usage\ns = Stack()\ns.push(1); s.push(2); s.push(3)\nprint(s.peek())  # 3\nprint(s.pop())   # 3\nprint(len(s))    # 2";
-        return format!("```python\n{}\n```\n\n*Stack class in Python — O(1) push/pop/peek.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Stack class in Python — O(1) push/pop/peek.*",
+            code
+        );
     }
 
     // ── Queue ─────────────────────────────────────────────────────────────────
     if q.contains(" queue") || q.starts_with("queue") || q.contains("enqueue") || q.contains("dequeue") {
         let code = "from collections import deque\n\nclass Queue:\n    \"\"\"FIFO queue with O(1) enqueue and dequeue.\"\"\"\n    def __init__(self):\n        self._data = deque()\n\n    def enqueue(self, item):\n        self._data.append(item)\n\n    def dequeue(self):\n        if self.is_empty():\n            raise IndexError('dequeue from empty queue')\n        return self._data.popleft()\n\n    def peek(self):           return self._data[0] if self._data else None\n    def is_empty(self) -> bool: return len(self._data) == 0\n    def __len__(self):          return len(self._data)\n    def __repr__(self):         return f'Queue({list(self._data)})'\n\n# Usage\nq = Queue()\nq.enqueue('a'); q.enqueue('b'); q.enqueue('c')\nprint(q.dequeue())  # a\nprint(q.peek())     # b\nprint(len(q))       # 2";
-        return format!("```python\n{}\n```\n\n*Queue class in Python — O(1) enqueue/dequeue using deque.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Queue class in Python — O(1) enqueue/dequeue using deque.*",
+            code
+        );
     }
 
     // ── Calculator class / OOP ─────────────────────────────────────────────────
     // Guard: don't match "calculator" if it's a unit-test request
-    let is_test_req = q.contains("unit test") || q.contains("unittest") || q.contains("pytest") || q.contains("test case") || q.contains("write test");
-    if !is_test_req && (q.contains("calculator") || (q.contains("class") && (q.contains("add") || q.contains("multiply") || q.contains("divide")))) {
+    let is_test_req = q.contains("unit test")
+        || q.contains("unittest")
+        || q.contains("pytest")
+        || q.contains("test case")
+        || q.contains("write test");
+    if !is_test_req
+        && (q.contains("calculator")
+            || (q.contains("class") && (q.contains("add") || q.contains("multiply") || q.contains("divide"))))
+    {
         let (code, note) = match lang {
             "killer" => ("kfn make_calculator() {\n  # Return a calculator object as a closure map\n  {\n    add:      kfn(a, b) { a + b },\n    subtract: kfn(a, b) { a - b },\n    multiply: kfn(a, b) { a * b },\n    divide:   kfn(a, b) {\n      if b == 0 { print(K\"Error: division by zero\"); 0 }\n      else { a / b }\n    }\n  }\n}\n\ncalc = make_calculator()\nprint(calc.add(10, 5))       # 15\nprint(calc.subtract(10, 5))  # 5\nprint(calc.multiply(10, 5))  # 50\nprint(calc.divide(10, 5))    # 2.0\nprint(calc.divide(10, 0))    # Error: division by zero", "Calculator in Killer using closures."),
             _ => ("class Calculator:\n    \"\"\"Basic four-operation calculator.\"\"\"\n\n    def __init__(self):\n        self.history = []\n\n    def add(self, a: float, b: float) -> float:\n        result = a + b\n        self.history.append(f\"{a} + {b} = {result}\")\n        return result\n\n    def subtract(self, a: float, b: float) -> float:\n        result = a - b\n        self.history.append(f\"{a} - {b} = {result}\")\n        return result\n\n    def multiply(self, a: float, b: float) -> float:\n        result = a * b\n        self.history.append(f\"{a} * {b} = {result}\")\n        return result\n\n    def divide(self, a: float, b: float) -> float:\n        if b == 0:\n            raise ZeroDivisionError(\"Cannot divide by zero\")\n        result = a / b\n        self.history.append(f\"{a} / {b} = {result}\")\n        return result\n\n    def show_history(self):\n        for entry in self.history:\n            print(entry)\n\n# Usage\ncalc = Calculator()\nprint(calc.add(10, 5))       # 15.0\nprint(calc.subtract(10, 3))  # 7.0\nprint(calc.multiply(4, 6))   # 24.0\nprint(calc.divide(15, 4))    # 3.75\ncalc.show_history()", "Calculator class in Python with history tracking."),
@@ -1552,7 +1887,12 @@ addEventListener("resize", () => {
     }
 
     // ── Unit Tests / Pytest ────────────────────────────────────────────────────
-    if q.contains("unit test") || q.contains("unittest") || q.contains("pytest") || q.contains("write test") || q.contains("test case") {
+    if q.contains("unit test")
+        || q.contains("unittest")
+        || q.contains("pytest")
+        || q.contains("write test")
+        || q.contains("test case")
+    {
         let code = "import unittest\n\n# ── Class under test ─────────────────────────────────────────────────────────\nclass Calculator:\n    def add(self, a, b):      return a + b\n    def subtract(self, a, b): return a - b\n    def multiply(self, a, b): return a * b\n    def divide(self, a, b):\n        if b == 0: raise ZeroDivisionError\n        return a / b\n\n# ── Test suite ────────────────────────────────────────────────────────────────\nclass TestCalculator(unittest.TestCase):\n\n    def setUp(self):\n        self.calc = Calculator()\n\n    def test_add_positive(self):\n        self.assertEqual(self.calc.add(3, 4), 7)\n\n    def test_add_negative(self):\n        self.assertEqual(self.calc.add(-2, -3), -5)\n\n    def test_subtract(self):\n        self.assertEqual(self.calc.subtract(10, 3), 7)\n\n    def test_multiply(self):\n        self.assertEqual(self.calc.multiply(4, 6), 24)\n\n    def test_divide(self):\n        self.assertAlmostEqual(self.calc.divide(10, 3), 3.333, places=3)\n\n    def test_divide_by_zero(self):\n        with self.assertRaises(ZeroDivisionError):\n            self.calc.divide(5, 0)\n\nif __name__ == '__main__':\n    unittest.main(verbosity=2)";
         return format!("```python\n{}\n```\n\n*Python unittest suite for a Calculator class — run: `python -m pytest test_calc.py -v`*", code);
     }
@@ -1560,11 +1900,17 @@ addEventListener("resize", () => {
     // ── Regex / Email validation ───────────────────────────────────────────────
     if q.contains("regex") || q.contains("validate email") || (q.contains("email") && q.contains("valid")) {
         let code = "import re\n\n# RFC-5321 simplified email pattern\nEMAIL_PATTERN = re.compile(\n    r'^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$'\n)\n\ndef is_valid_email(email: str) -> bool:\n    \"\"\"Returns True if email has valid format.\"\"\"\n    return bool(EMAIL_PATTERN.match(email.strip()))\n\ndef validate_emails(emails: list[str]) -> dict:\n    \"\"\"Returns a dict of email -> bool for a list.\"\"\"\n    return {e: is_valid_email(e) for e in emails}\n\n# Usage\ntest_cases = [\n    'user@example.com',       # True\n    'first.last@domain.co',   # True\n    'invalid-email',          # False\n    '@nodomain.com',          # False\n    'spaces @bad.com',        # False\n    'ok+tag@gmail.com',       # True\n]\nfor email, valid in validate_emails(test_cases).items():\n    print(f\"{email!r:35} -> {valid}\")";
-        return format!("```python\n{}\n```\n\n*Email validation with compiled regex in Python — O(n) per check.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Email validation with compiled regex in Python — O(n) per check.*",
+            code
+        );
     }
 
     // ── HTTP Server ───────────────────────────────────────────────────────────
-    if q.contains("http server") || q.contains("web server") || (q.contains("server") && (q.contains("port") || q.contains("listen") || q.contains("request"))) {
+    if q.contains("http server")
+        || q.contains("web server")
+        || (q.contains("server") && (q.contains("port") || q.contains("listen") || q.contains("request")))
+    {
         let (code, note) = match lang {
             "killer" => ("# Kala/Killer TCP HTTP server\nkfn handle_request(conn) {\n  req  = conn.read()\n  body = K\"<h1>Hello from Killer!</h1><p>Time: {now()}</p>\"\n  resp = K\"HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\nContent-Length: {len(body)}\\r\\n\\r\\n{body}\"\n  conn.write(resp)\n  conn.close()\n}\n\nserver = tcp_listen(\"0.0.0.0\", 8080)\nprint(K\"Server running on http://localhost:8080\")\nwhile true {\n  conn = server.accept()\n  spawn handle_request(conn)\n}", "Minimal HTTP server in Killer using actors."),
             "javascript" => ("const http = require('http');\n\nconst server = http.createServer((req, res) => {\n    if (req.url === '/health') {\n        res.writeHead(200, { 'Content-Type': 'application/json' });\n        res.end(JSON.stringify({ status: 'ok', ts: Date.now() }));\n        return;\n    }\n    res.writeHead(200, { 'Content-Type': 'text/html' });\n    res.end('<h1>Hello from Node.js!</h1>');\n});\n\nserver.listen(3000, () => {\n    console.log('Server running at http://localhost:3000/');\n});", "HTTP server in Node.js — GET / and GET /health"),
@@ -1574,9 +1920,15 @@ addEventListener("resize", () => {
     }
 
     // ── File Read / Write ─────────────────────────────────────────────────────
-    if (q.contains("file") && (q.contains("read") || q.contains("write") || q.contains("io"))) || q.contains("read a file") || q.contains("write to file") {
+    if (q.contains("file") && (q.contains("read") || q.contains("write") || q.contains("io")))
+        || q.contains("read a file")
+        || q.contains("write to file")
+    {
         let code = "from pathlib import Path\nimport json\n\n# ── Read a text file ─────────────────────────────────────────────────────────\ndef read_text(path: str) -> str:\n    \"\"\"Read entire file as string.\"\"\"\n    return Path(path).read_text(encoding='utf-8')\n\n# ── Write a text file ────────────────────────────────────────────────────────\ndef write_text(path: str, content: str):\n    \"\"\"Write string to file (creates or overwrites).\"\"\"\n    Path(path).write_text(content, encoding='utf-8')\n\n# ── Read lines ───────────────────────────────────────────────────────────────\ndef read_lines(path: str) -> list[str]:\n    \"\"\"Read file as list of lines (strips newlines).\"\"\"\n    return Path(path).read_text(encoding='utf-8').splitlines()\n\n# ── Read JSON ────────────────────────────────────────────────────────────────\ndef read_json(path: str) -> dict:\n    with open(path, 'r', encoding='utf-8') as f:\n        return json.load(f)\n\n# ── Write JSON ───────────────────────────────────────────────────────────────\ndef write_json(path: str, data, indent: int = 2):\n    with open(path, 'w', encoding='utf-8') as f:\n        json.dump(data, f, indent=indent, ensure_ascii=False)\n\n# ── Usage ────────────────────────────────────────────────────────────────────\nwrite_text('hello.txt', 'Hello, World!\\nLine 2')\nprint(read_text('hello.txt'))\n\nwrite_json('data.json', {'name': 'Kala', 'version': 2})\nprint(read_json('data.json'))";
-        return format!("```python\n{}\n```\n\n*File read/write utilities in Python — text, lines, and JSON.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*File read/write utilities in Python — text, lines, and JSON.*",
+            code
+        );
     }
 
     // ── Async / Fetch (JavaScript) ─────────────────────────────────────────────
@@ -1597,16 +1949,22 @@ addEventListener("resize", () => {
 
     // ── SQL: CREATE TABLE ──────────────────────────────────────────────────────
     if (lang == "sql" || q.contains("sql") || q.contains("tsql") || q.contains("t-sql"))
-       && (q.contains("create table") || q.contains("create a table") || q.contains("table for")
-           || q.contains("create tsql") || q.contains("table script") || q.contains("table schema")) {
+        && (q.contains("create table")
+            || q.contains("create a table")
+            || q.contains("table for")
+            || q.contains("create tsql")
+            || q.contains("table script")
+            || q.contains("table schema"))
+    {
         // Extract entity name from query: "create table for X company" -> X
         let entity = {
             let mut name = String::from("company");
             if let Some(pos) = q.find(" for ") {
                 let after = q[pos + 5..].trim();
                 // Take words until "company"/"database"/"table"
-                let words: Vec<&str> = after.split_whitespace()
-                    .take_while(|w| !matches!(*w, "company"|"database"|"table"|"schema"|"script"))
+                let words: Vec<&str> = after
+                    .split_whitespace()
+                    .take_while(|w| !matches!(*w, "company" | "database" | "table" | "schema" | "script"))
                     .collect();
                 if !words.is_empty() {
                     name = words.join("_");
@@ -1655,7 +2013,11 @@ addEventListener("resize", () => {
     }
 
     // ── SQL: SELECT queries (generic) ─────────────────────────────────────────
-    if lang == "sql" || q.contains("sql query") || q.contains("select query") || (q.contains("join") && q.contains("table")) {
+    if lang == "sql"
+        || q.contains("sql query")
+        || q.contains("select query")
+        || (q.contains("join") && q.contains("table"))
+    {
         let code = "-- Top 10 customers by total purchase amount\nSELECT\n    c.customer_id,\n    c.name,\n    c.email,\n    COUNT(o.order_id)        AS total_orders,\n    SUM(o.amount)            AS total_spent,\n    AVG(o.amount)            AS avg_order_value,\n    MAX(o.created_at)        AS last_order_date\nFROM customers c\nJOIN orders o ON o.customer_id = c.customer_id\nWHERE o.status = 'completed'\n  AND o.created_at >= DATE_SUB(NOW(), INTERVAL 1 YEAR)\nGROUP BY c.customer_id, c.name, c.email\nHAVING total_orders >= 2\nORDER BY total_spent DESC\nLIMIT 10;\n\n-- Find duplicate emails\nSELECT email, COUNT(*) AS cnt\nFROM users\nGROUP BY email\nHAVING cnt > 1\nORDER BY cnt DESC;\n\n-- Running total (window function)\nSELECT\n    order_id,\n    amount,\n    SUM(amount) OVER (ORDER BY created_at) AS running_total\nFROM orders\nORDER BY created_at;";
         return format!("```sql\n{}\n```\n\n*SQL examples: top customers JOIN, duplicate detection, running total window function.*", code);
     }
@@ -1663,19 +2025,28 @@ addEventListener("resize", () => {
     // ── Palindrome ────────────────────────────────────────────────────────────
     if q.contains("palindrome") {
         let code = "def is_palindrome(s: str) -> bool:\n    \"\"\"Check if string is a palindrome (ignores case and non-alpha chars).\"\"\"\n    clean = ''.join(c.lower() for c in s if c.isalnum())\n    return clean == clean[::-1]\n\ndef is_palindrome_number(n: int) -> bool:\n    \"\"\"Check if integer is a palindrome without converting to string.\"\"\"\n    if n < 0 or (n % 10 == 0 and n != 0):\n        return False\n    rev = 0\n    while n > rev:\n        rev = rev * 10 + n % 10\n        n //= 10\n    return n == rev or n == rev // 10\n\n# Usage\nprint(is_palindrome('A man a plan a canal Panama'))  # True\nprint(is_palindrome('race a car'))                   # False\nprint(is_palindrome_number(121))   # True\nprint(is_palindrome_number(10))    # False";
-        return format!("```python\n{}\n```\n\n*Palindrome check in Python — strings and integers.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Palindrome check in Python — strings and integers.*",
+            code
+        );
     }
 
     // ── Two Sum (LeetCode-style) ───────────────────────────────────────────────
     if q.contains("two sum") || (q.contains("two") && q.contains("sum") && q.contains("target")) {
         let code = "# O(n) time, O(n) space — hash map approach\ndef two_sum(nums: list[int], target: int) -> list[int]:\n    \"\"\"\n    Returns indices [i, j] where nums[i] + nums[j] == target.\n    Returns [] if no solution exists.\n    \"\"\"\n    seen = {}  # value -> index\n    for i, num in enumerate(nums):\n        complement = target - num\n        if complement in seen:\n            return [seen[complement], i]\n        seen[num] = i\n    return []\n\n# Usage\nprint(two_sum([2, 7, 11, 15], 9))   # [0, 1]\nprint(two_sum([3, 2, 4], 6))        # [1, 2]\nprint(two_sum([3, 3], 6))           # [0, 1]\nprint(two_sum([1, 2, 3], 10))       # []";
-        return format!("```python\n{}\n```\n\n*Two Sum in Python — O(n) hash map solution.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Two Sum in Python — O(n) hash map solution.*",
+            code
+        );
     }
 
     // ── Prime / Sieve of Eratosthenes ─────────────────────────────────────────
     if q.contains("prime") || q.contains("sieve") {
         let code = "def sieve_of_eratosthenes(n: int) -> list[int]:\n    \"\"\"Return all primes up to n using Sieve of Eratosthenes. O(n log log n).\"\"\"\n    is_prime = [True] * (n + 1)\n    is_prime[0] = is_prime[1] = False\n    for i in range(2, int(n**0.5) + 1):\n        if is_prime[i]:\n            for j in range(i*i, n + 1, i):\n                is_prime[j] = False\n    return [i for i, p in enumerate(is_prime) if p]\n\ndef is_prime(n: int) -> bool:\n    \"\"\"Check if n is prime. O(sqrt(n)).\"\"\"\n    if n < 2: return False\n    if n == 2: return True\n    if n % 2 == 0: return False\n    for i in range(3, int(n**0.5) + 1, 2):\n        if n % i == 0: return False\n    return True\n\n# Usage\nprint(sieve_of_eratosthenes(50))  # [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]\nprint(is_prime(97))  # True\nprint(is_prime(100)) # False";
-        return format!("```python\n{}\n```\n\n*Sieve of Eratosthenes + primality test in Python.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Sieve of Eratosthenes + primality test in Python.*",
+            code
+        );
     }
 
     // ── Reverse string / array ─────────────────────────────────────────────────
@@ -1683,34 +2054,47 @@ addEventListener("resize", () => {
         let wants_func = q.contains("function") || q.contains("method") || q.contains("def ");
         let target_is_string = q.contains("string");
         let (code, note) = match lang {
-            "rust" => if target_is_string {
-                ("fn reverse_string(s: &str) -> String {\n    s.chars().rev().collect()\n}\n\nfn main() {\n    println!(\"{}\", reverse_string(\"Hello, World!\")); // !dlroW ,olleH\n    println!(\"{}\", reverse_string(\"racecar\"));        // racecar (palindrome)\n}", "Reverse a string in Rust — chars().rev().collect().")
-            } else {
-                ("fn reverse_array<T: Clone>(arr: &[T]) -> Vec<T> {\n    arr.iter().rev().cloned().collect()\n}\n\nfn reverse_in_place<T>(arr: &mut [T]) {\n    arr.reverse();\n}\n\nfn main() {\n    let nums = vec![1, 2, 3, 4, 5];\n    println!(\"{:?}\", reverse_array(&nums)); // [5, 4, 3, 2, 1]\n\n    let mut v = vec![10, 20, 30];\n    reverse_in_place(&mut v);\n    println!(\"{:?}\", v); // [30, 20, 10]\n}", "Reverse array in Rust — iter().rev() and in-place .reverse().")
-            },
-            "javascript" | "typescript" => if target_is_string {
-                ("function reverseString(s) {\n    return s.split('').reverse().join('');\n}\n\nconsole.log(reverseString('Hello, World!')); // !dlroW ,olleH\nconsole.log(reverseString('racecar'));        // racecar (palindrome)", "Reverse a string in JavaScript — split/reverse/join.")
-            } else {
-                ("function reverseArray(arr) {\n    return [...arr].reverse();\n}\n\nconst nums = [1, 2, 3, 4, 5];\nconsole.log(reverseArray(nums)); // [5, 4, 3, 2, 1]\nconsole.log(nums);               // [1, 2, 3, 4, 5] — original unchanged", "Reverse array in JavaScript — spread + .reverse().")
-            },
-            "java" => if target_is_string {
-                ("public class ReverseString {\n    public static String reverse(String s) {\n        return new StringBuilder(s).reverse().toString();\n    }\n\n    public static void main(String[] args) {\n        System.out.println(reverse(\"Hello, World!\")); // !dlroW ,olleH\n        System.out.println(reverse(\"racecar\"));        // racecar\n    }\n}", "Reverse a string in Java — StringBuilder.reverse().")
-            } else {
-                ("import java.util.*;\n\npublic class ReverseArray {\n    public static <T> List<T> reverse(List<T> list) {\n        List<T> copy = new ArrayList<>(list);\n        Collections.reverse(copy);\n        return copy;\n    }\n\n    public static void main(String[] args) {\n        var nums = List.of(1, 2, 3, 4, 5);\n        System.out.println(reverse(nums)); // [5, 4, 3, 2, 1]\n    }\n}", "Reverse a list in Java — Collections.reverse().")
-            },
-            _ => if target_is_string && wants_func {
-                ("def reverse_string(s: str) -> str:\n    \"\"\"Reverse a string.\"\"\"\n    return s[::-1]\n\n\n# Usage\nprint(reverse_string('Hello, World!'))  # !dlroW ,olleH\nprint(reverse_string('racecar'))        # racecar (palindrome)\nprint(reverse_string(''))               # '' (empty string)", "Reverse a string in Python — clean function using slicing.")
-            } else if target_is_string {
-                ("def reverse_string(s: str) -> str:\n    \"\"\"Reverse a string — 3 approaches.\"\"\"\n    return s[::-1]\n\n# Alternative: using reversed()\ndef reverse_string_v2(s: str) -> str:\n    return ''.join(reversed(s))\n\n# Alternative: manual loop (interview style)\ndef reverse_string_v3(s: str) -> str:\n    chars = list(s)\n    lo, hi = 0, len(chars) - 1\n    while lo < hi:\n        chars[lo], chars[hi] = chars[hi], chars[lo]\n        lo += 1; hi -= 1\n    return ''.join(chars)\n\nprint(reverse_string('Hello, World!'))    # !dlroW ,olleH\nprint(reverse_string_v2('racecar'))       # racecar\nprint(reverse_string_v3('Python'))        # nohtyP", "Reverse a string in Python — 3 approaches: slicing, reversed(), manual swap.")
-            } else {
-                ("def reverse_list(arr: list) -> list:\n    \"\"\"Return a reversed copy (original unchanged).\"\"\"\n    return arr[::-1]\n\ndef reverse_in_place(arr: list) -> list:\n    \"\"\"Reverse in place — O(1) extra space.\"\"\"\n    lo, hi = 0, len(arr) - 1\n    while lo < hi:\n        arr[lo], arr[hi] = arr[hi], arr[lo]\n        lo += 1; hi -= 1\n    return arr\n\nnums = [1, 2, 3, 4, 5]\nprint(reverse_list(nums))       # [5, 4, 3, 2, 1]\nprint(nums)                     # [1, 2, 3, 4, 5] unchanged\nprint(reverse_in_place(nums))   # [5, 4, 3, 2, 1] in-place", "Reverse list in Python — copy vs in-place approaches.")
-            },
+            "rust" => {
+                if target_is_string {
+                    ("fn reverse_string(s: &str) -> String {\n    s.chars().rev().collect()\n}\n\nfn main() {\n    println!(\"{}\", reverse_string(\"Hello, World!\")); // !dlroW ,olleH\n    println!(\"{}\", reverse_string(\"racecar\"));        // racecar (palindrome)\n}", "Reverse a string in Rust — chars().rev().collect().")
+                } else {
+                    ("fn reverse_array<T: Clone>(arr: &[T]) -> Vec<T> {\n    arr.iter().rev().cloned().collect()\n}\n\nfn reverse_in_place<T>(arr: &mut [T]) {\n    arr.reverse();\n}\n\nfn main() {\n    let nums = vec![1, 2, 3, 4, 5];\n    println!(\"{:?}\", reverse_array(&nums)); // [5, 4, 3, 2, 1]\n\n    let mut v = vec![10, 20, 30];\n    reverse_in_place(&mut v);\n    println!(\"{:?}\", v); // [30, 20, 10]\n}", "Reverse array in Rust — iter().rev() and in-place .reverse().")
+                }
+            }
+            "javascript" | "typescript" => {
+                if target_is_string {
+                    ("function reverseString(s) {\n    return s.split('').reverse().join('');\n}\n\nconsole.log(reverseString('Hello, World!')); // !dlroW ,olleH\nconsole.log(reverseString('racecar'));        // racecar (palindrome)", "Reverse a string in JavaScript — split/reverse/join.")
+                } else {
+                    ("function reverseArray(arr) {\n    return [...arr].reverse();\n}\n\nconst nums = [1, 2, 3, 4, 5];\nconsole.log(reverseArray(nums)); // [5, 4, 3, 2, 1]\nconsole.log(nums);               // [1, 2, 3, 4, 5] — original unchanged", "Reverse array in JavaScript — spread + .reverse().")
+                }
+            }
+            "java" => {
+                if target_is_string {
+                    ("public class ReverseString {\n    public static String reverse(String s) {\n        return new StringBuilder(s).reverse().toString();\n    }\n\n    public static void main(String[] args) {\n        System.out.println(reverse(\"Hello, World!\")); // !dlroW ,olleH\n        System.out.println(reverse(\"racecar\"));        // racecar\n    }\n}", "Reverse a string in Java — StringBuilder.reverse().")
+                } else {
+                    ("import java.util.*;\n\npublic class ReverseArray {\n    public static <T> List<T> reverse(List<T> list) {\n        List<T> copy = new ArrayList<>(list);\n        Collections.reverse(copy);\n        return copy;\n    }\n\n    public static void main(String[] args) {\n        var nums = List.of(1, 2, 3, 4, 5);\n        System.out.println(reverse(nums)); // [5, 4, 3, 2, 1]\n    }\n}", "Reverse a list in Java — Collections.reverse().")
+                }
+            }
+            _ => {
+                if target_is_string && wants_func {
+                    ("def reverse_string(s: str) -> str:\n    \"\"\"Reverse a string.\"\"\"\n    return s[::-1]\n\n\n# Usage\nprint(reverse_string('Hello, World!'))  # !dlroW ,olleH\nprint(reverse_string('racecar'))        # racecar (palindrome)\nprint(reverse_string(''))               # '' (empty string)", "Reverse a string in Python — clean function using slicing.")
+                } else if target_is_string {
+                    ("def reverse_string(s: str) -> str:\n    \"\"\"Reverse a string — 3 approaches.\"\"\"\n    return s[::-1]\n\n# Alternative: using reversed()\ndef reverse_string_v2(s: str) -> str:\n    return ''.join(reversed(s))\n\n# Alternative: manual loop (interview style)\ndef reverse_string_v3(s: str) -> str:\n    chars = list(s)\n    lo, hi = 0, len(chars) - 1\n    while lo < hi:\n        chars[lo], chars[hi] = chars[hi], chars[lo]\n        lo += 1; hi -= 1\n    return ''.join(chars)\n\nprint(reverse_string('Hello, World!'))    # !dlroW ,olleH\nprint(reverse_string_v2('racecar'))       # racecar\nprint(reverse_string_v3('Python'))        # nohtyP", "Reverse a string in Python — 3 approaches: slicing, reversed(), manual swap.")
+                } else {
+                    ("def reverse_list(arr: list) -> list:\n    \"\"\"Return a reversed copy (original unchanged).\"\"\"\n    return arr[::-1]\n\ndef reverse_in_place(arr: list) -> list:\n    \"\"\"Reverse in place — O(1) extra space.\"\"\"\n    lo, hi = 0, len(arr) - 1\n    while lo < hi:\n        arr[lo], arr[hi] = arr[hi], arr[lo]\n        lo += 1; hi -= 1\n    return arr\n\nnums = [1, 2, 3, 4, 5]\nprint(reverse_list(nums))       # [5, 4, 3, 2, 1]\nprint(nums)                     # [1, 2, 3, 4, 5] unchanged\nprint(reverse_in_place(nums))   # [5, 4, 3, 2, 1] in-place", "Reverse list in Python — copy vs in-place approaches.")
+                }
+            }
         };
         return format!("```{}\n{}\n```\n\n*{}*\n\n---\n💡 **Try next:** *\"Add error handling\"* · *\"Write unit tests for this\"* · *\"Optimize this code\"*", lang, code, note);
     }
 
     // ── Sort a list ─────────────────────────────────────────────────────────────
-    if q.contains("sort") && (q.contains("list") || q.contains("array")) && !q.contains("quicksort") && !q.contains("merge") && !q.contains("bubble") {
+    if q.contains("sort")
+        && (q.contains("list") || q.contains("array"))
+        && !q.contains("quicksort")
+        && !q.contains("merge")
+        && !q.contains("bubble")
+    {
         let (code, note) = match lang {
             "killer" => ("# Built-in sort\narr = [3, 1, 4, 1, 5, 9, 2, 6]\nsorted_arr = sort(arr)       # ascending, returns new list\nprint(sorted_arr)\n\n# Sort descending\nreversed_arr = sort_desc(arr)\nprint(reversed_arr)\n\n# Sort objects by field\npeople = [{\"name\": \"Bob\", \"age\": 30}, {\"name\": \"Alice\", \"age\": 25}]\nsorted_people = sort_by(people, \"age\")\nprint(sorted_people)", "Sorting in Killer — built-in sort functions."),
             "rust"   => ("fn main() {\n    let mut nums = vec![3, 1, 4, 1, 5, 9, 2, 6];\n    nums.sort();                                 // ascending in-place\n    println!(\"{:?}\", nums);\n\n    nums.sort_by(|a, b| b.cmp(a));               // descending\n    println!(\"{:?}\", nums);\n\n    let mut words = vec![\"banana\", \"apple\", \"cherry\"];\n    words.sort();                                // lexicographic\n    println!(\"{:?}\", words);\n\n    // Sort structs\n    let mut scores = vec![(\"Alice\", 90), (\"Bob\", 75), (\"Carol\", 85)];\n    scores.sort_by_key(|&(_, score)| std::cmp::Reverse(score)); // highest first\n    println!(\"{:?}\", scores);\n}", "Sorting in Rust — vec.sort(), custom comparators, struct sorting."),
@@ -1722,11 +2106,20 @@ addEventListener("resize", () => {
     // ── Rust struct ───────────────────────────────────────────────────────────
     if lang == "rust" && (q.contains("struct") || q.contains("class") || q.contains("impl")) {
         let code = "use std::fmt;\n\n#[derive(Debug, Clone)]\nstruct Person {\n    name: String,\n    age:  u32,\n}\n\nimpl Person {\n    /// Constructor\n    fn new(name: impl Into<String>, age: u32) -> Self {\n        Person { name: name.into(), age }\n    }\n\n    fn greet(&self) -> String {\n        format!(\"Hi, I'm {} and I'm {} years old.\", self.name, self.age)\n    }\n\n    fn is_adult(&self) -> bool {\n        self.age >= 18\n    }\n\n    fn birthday(&mut self) {\n        self.age += 1;\n    }\n}\n\nimpl fmt::Display for Person {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"{}({})\", self.name, self.age)\n    }\n}\n\nfn main() {\n    let mut p = Person::new(\"Alice\", 30);\n    println!(\"{}\", p.greet());\n    println!(\"Adult: {}\", p.is_adult());\n    p.birthday();\n    println!(\"After birthday: {}\", p);\n}";
-        return format!("```rust\n{}\n```\n\n*Rust struct with impl, Display, and methods — idiomatic pattern.*", code);
+        return format!(
+            "```rust\n{}\n```\n\n*Rust struct with impl, Display, and methods — idiomatic pattern.*",
+            code
+        );
     }
 
     // ── Hash Map / Dictionary ──────────────────────────────────────────────────
-    if q.contains("hash map") || q.contains("hashmap") || q.contains("dictionary") || q.contains(" dict") || q.contains("hash table") || q.contains("hashtable") {
+    if q.contains("hash map")
+        || q.contains("hashmap")
+        || q.contains("dictionary")
+        || q.contains(" dict")
+        || q.contains("hash table")
+        || q.contains("hashtable")
+    {
         let (code, note) = match lang {
             "killer" => ("# Killer dictionary (hash map)\nuser = {\"name\": \"Arun\", \"age\": 28, \"role\": \"engineer\"}\nprint(user[\"name\"])    # Arun\n\n# Add / update\nuser[\"city\"] = \"Hyderabad\"\nuser[\"age\"] = 29\n\n# Iterate keys\nkeys = dict_keys(user)\ni = 0\nwhile i < len(keys) {\n  k = keys[i]\n  print(K\"{k}: {user[k]}\")\n  i = i + 1\n}\n\n# Nested dict\nconfig = {\"db\": {\"host\": \"localhost\", \"port\": 5432}, \"debug\": true}\nprint(config[\"db\"][\"host\"])  # localhost", "Hash map (dictionary) in Killer."),
             "rust"   => ("use std::collections::HashMap;\n\nfn main() {\n    let mut scores: HashMap<&str, i32> = HashMap::new();\n\n    // Insert\n    scores.insert(\"Alice\", 95);\n    scores.insert(\"Bob\", 87);\n    scores.insert(\"Carol\", 92);\n\n    // Get\n    if let Some(s) = scores.get(\"Alice\") {\n        println!(\"Alice: {}\", s);\n    }\n\n    // Update - entry API\n    scores.entry(\"Dave\").or_insert(80);\n    *scores.entry(\"Bob\").or_insert(0) += 5;\n\n    // Iterate\n    for (name, score) in &scores {\n        println!(\"{}: {}\", name, score);\n    }\n\n    // Check existence\n    println!(\"Has Alice? {}\", scores.contains_key(\"Alice\"));\n\n    // Word frequency counter\n    let text = \"hello world hello rust world\";\n    let mut freq: HashMap<&str, usize> = HashMap::new();\n    for word in text.split_whitespace() {\n        *freq.entry(word).or_insert(0) += 1;\n    }\n    println!(\"{:?}\", freq);\n}", "HashMap in Rust — insert, get, entry API, word counter."),
@@ -1739,7 +2132,14 @@ addEventListener("resize", () => {
     }
 
     // ── Tree / Binary Tree / BST ──────────────────────────────────────────────
-    if q.contains("binary tree") || q.contains("binary search tree") || q.contains("bst") || q.contains("tree traversal") || q.contains("inorder") || q.contains("preorder") || q.contains("postorder") {
+    if q.contains("binary tree")
+        || q.contains("binary search tree")
+        || q.contains("bst")
+        || q.contains("tree traversal")
+        || q.contains("inorder")
+        || q.contains("preorder")
+        || q.contains("postorder")
+    {
         let (code, note) = match lang {
             "rust"   => ("use std::boxed::Box;\n\n#[derive(Debug)]\nstruct TreeNode {\n    val: i32,\n    left: Option<Box<TreeNode>>,\n    right: Option<Box<TreeNode>>,\n}\n\nimpl TreeNode {\n    fn new(val: i32) -> Self {\n        TreeNode { val, left: None, right: None }\n    }\n\n    fn insert(&mut self, val: i32) {\n        if val < self.val {\n            match &mut self.left {\n                Some(node) => node.insert(val),\n                None => self.left = Some(Box::new(TreeNode::new(val))),\n            }\n        } else {\n            match &mut self.right {\n                Some(node) => node.insert(val),\n                None => self.right = Some(Box::new(TreeNode::new(val))),\n            }\n        }\n    }\n\n    fn inorder(&self) -> Vec<i32> {\n        let mut result = Vec::new();\n        if let Some(l) = &self.left { result.extend(l.inorder()); }\n        result.push(self.val);\n        if let Some(r) = &self.right { result.extend(r.inorder()); }\n        result\n    }\n\n    fn search(&self, val: i32) -> bool {\n        if val == self.val { true }\n        else if val < self.val { self.left.as_ref().map_or(false, |n| n.search(val)) }\n        else { self.right.as_ref().map_or(false, |n| n.search(val)) }\n    }\n}\n\nfn main() {\n    let mut root = TreeNode::new(50);\n    for v in [30, 70, 20, 40, 60, 80] { root.insert(v); }\n    println!(\"Inorder: {:?}\", root.inorder());  // [20, 30, 40, 50, 60, 70, 80]\n    println!(\"Found 40? {}\", root.search(40));   // true\n    println!(\"Found 45? {}\", root.search(45));   // false\n}", "Binary Search Tree in Rust — insert, search, inorder traversal."),
             _ => ("class TreeNode:\n    def __init__(self, val):\n        self.val = val\n        self.left = None\n        self.right = None\n\nclass BST:\n    \"\"\"Binary Search Tree — O(log n) avg insert/search.\"\"\"\n    def __init__(self):\n        self.root = None\n\n    def insert(self, val):\n        if not self.root:\n            self.root = TreeNode(val)\n        else:\n            self._insert(self.root, val)\n\n    def _insert(self, node, val):\n        if val < node.val:\n            if node.left: self._insert(node.left, val)\n            else: node.left = TreeNode(val)\n        else:\n            if node.right: self._insert(node.right, val)\n            else: node.right = TreeNode(val)\n\n    def search(self, val) -> bool:\n        return self._search(self.root, val)\n\n    def _search(self, node, val) -> bool:\n        if not node: return False\n        if val == node.val: return True\n        return self._search(node.left if val < node.val else node.right, val)\n\n    def inorder(self) -> list:\n        result = []\n        self._inorder(self.root, result)\n        return result\n\n    def _inorder(self, node, result):\n        if node:\n            self._inorder(node.left, result)\n            result.append(node.val)\n            self._inorder(node.right, result)\n\n# Usage\ntree = BST()\nfor v in [50, 30, 70, 20, 40, 60, 80]:\n    tree.insert(v)\nprint(tree.inorder())    # [20, 30, 40, 50, 60, 70, 80]\nprint(tree.search(40))   # True\nprint(tree.search(45))   # False", "Binary Search Tree in Python — insert, search, inorder."),
@@ -1748,7 +2148,12 @@ addEventListener("resize", () => {
     }
 
     // ── Graph BFS / DFS ────────────────────────────────────────────────────────
-    if q.contains("bfs") || q.contains("dfs") || q.contains("breadth first") || q.contains("depth first") || (q.contains("graph") && (q.contains("search") || q.contains("traversal"))) {
+    if q.contains("bfs")
+        || q.contains("dfs")
+        || q.contains("breadth first")
+        || q.contains("depth first")
+        || (q.contains("graph") && (q.contains("search") || q.contains("traversal")))
+    {
         let (code, note) = match lang {
             "rust" => ("use std::collections::{HashMap, HashSet, VecDeque};\n\ntype Graph = HashMap<&'static str, Vec<&'static str>>;\n\n/// BFS — O(V + E) time, O(V) space\nfn bfs(graph: &Graph, start: &str) -> Vec<String> {\n    let mut visited = HashSet::new();\n    let mut queue = VecDeque::new();\n    let mut order = Vec::new();\n    visited.insert(start.to_string());\n    queue.push_back(start.to_string());\n    while let Some(node) = queue.pop_front() {\n        order.push(node.clone());\n        if let Some(neighbors) = graph.get(node.as_str()) {\n            for &n in neighbors {\n                if visited.insert(n.to_string()) {\n                    queue.push_back(n.to_string());\n                }\n            }\n        }\n    }\n    order\n}\n\n/// DFS — O(V + E) time, O(V) space\nfn dfs(graph: &Graph, start: &str) -> Vec<String> {\n    let mut visited = HashSet::new();\n    let mut stack = vec![start.to_string()];\n    let mut order = Vec::new();\n    while let Some(node) = stack.pop() {\n        if visited.insert(node.clone()) {\n            order.push(node.clone());\n            if let Some(neighbors) = graph.get(node.as_str()) {\n                for &n in neighbors.iter().rev() {\n                    if !visited.contains(n) {\n                        stack.push(n.to_string());\n                    }\n                }\n            }\n        }\n    }\n    order\n}\n\nfn main() {\n    let mut g: Graph = HashMap::new();\n    g.insert(\"A\", vec![\"B\", \"C\"]);\n    g.insert(\"B\", vec![\"A\", \"D\", \"E\"]);\n    g.insert(\"C\", vec![\"A\", \"F\"]);\n    g.insert(\"D\", vec![\"B\"]);\n    g.insert(\"E\", vec![\"B\", \"F\"]);\n    g.insert(\"F\", vec![\"C\", \"E\"]);\n    println!(\"BFS: {:?}\", bfs(&g, \"A\"));\n    println!(\"DFS: {:?}\", dfs(&g, \"A\"));\n}", "Graph BFS & DFS in Rust — adjacency list."),
             _ => ("from collections import deque\n\ndef bfs(graph: dict, start: str) -> list:\n    \"\"\"Breadth-First Search — O(V + E).\"\"\"\n    visited = {start}\n    queue = deque([start])\n    order = []\n    while queue:\n        node = queue.popleft()\n        order.append(node)\n        for neighbor in graph.get(node, []):\n            if neighbor not in visited:\n                visited.add(neighbor)\n                queue.append(neighbor)\n    return order\n\ndef dfs(graph: dict, start: str) -> list:\n    \"\"\"Depth-First Search — O(V + E).\"\"\"\n    visited = set()\n    stack = [start]\n    order = []\n    while stack:\n        node = stack.pop()\n        if node not in visited:\n            visited.add(node)\n            order.append(node)\n            for neighbor in reversed(graph.get(node, [])):\n                if neighbor not in visited:\n                    stack.append(neighbor)\n    return order\n\ndef has_path(graph: dict, src: str, dst: str) -> bool:\n    \"\"\"Check if path exists between src and dst.\"\"\"\n    return dst in bfs(graph, src)\n\n# Usage\ngraph = {\n    'A': ['B', 'C'],\n    'B': ['A', 'D', 'E'],\n    'C': ['A', 'F'],\n    'D': ['B'],\n    'E': ['B', 'F'],\n    'F': ['C', 'E'],\n}\nprint('BFS:', bfs(graph, 'A'))  # ['A', 'B', 'C', 'D', 'E', 'F']\nprint('DFS:', dfs(graph, 'A'))  # ['A', 'B', 'D', 'E', 'F', 'C']\nprint('Path A→F:', has_path(graph, 'A', 'F'))  # True", "Graph BFS & DFS in Python — adjacency list, path check."),
@@ -1757,7 +2162,13 @@ addEventListener("resize", () => {
     }
 
     // ── REST API / Express / Flask / FastAPI ──────────────────────────────────
-    if q.contains("rest api") || q.contains("api endpoint") || q.contains("flask") || q.contains("fastapi") || q.contains("express") || (q.contains("api") && (q.contains("crud") || q.contains("get") || q.contains("post"))) {
+    if q.contains("rest api")
+        || q.contains("api endpoint")
+        || q.contains("flask")
+        || q.contains("fastapi")
+        || q.contains("express")
+        || (q.contains("api") && (q.contains("crud") || q.contains("get") || q.contains("post")))
+    {
         let (code, note) = match lang {
             "javascript" | "typescript" => ("const express = require('express');\nconst app = express();\napp.use(express.json());\n\n// In-memory store\nlet items = [\n    { id: 1, name: 'Item 1', price: 9.99 },\n    { id: 2, name: 'Item 2', price: 19.99 },\n];\nlet nextId = 3;\n\n// GET all items\napp.get('/api/items', (req, res) => {\n    res.json(items);\n});\n\n// GET single item\napp.get('/api/items/:id', (req, res) => {\n    const item = items.find(i => i.id === parseInt(req.params.id));\n    if (!item) return res.status(404).json({ error: 'Not found' });\n    res.json(item);\n});\n\n// POST create item\napp.post('/api/items', (req, res) => {\n    const { name, price } = req.body;\n    if (!name) return res.status(400).json({ error: 'Name required' });\n    const item = { id: nextId++, name, price: price || 0 };\n    items.push(item);\n    res.status(201).json(item);\n});\n\n// PUT update item\napp.put('/api/items/:id', (req, res) => {\n    const item = items.find(i => i.id === parseInt(req.params.id));\n    if (!item) return res.status(404).json({ error: 'Not found' });\n    if (req.body.name) item.name = req.body.name;\n    if (req.body.price !== undefined) item.price = req.body.price;\n    res.json(item);\n});\n\n// DELETE item\napp.delete('/api/items/:id', (req, res) => {\n    const idx = items.findIndex(i => i.id === parseInt(req.params.id));\n    if (idx === -1) return res.status(404).json({ error: 'Not found' });\n    items.splice(idx, 1);\n    res.status(204).send();\n});\n\napp.listen(3000, () => console.log('API running on http://localhost:3000'));", "Express.js REST API — full CRUD with validation."),
             _ => ("from fastapi import FastAPI, HTTPException\nfrom pydantic import BaseModel\nfrom typing import Optional\n\napp = FastAPI(title='Items API')\n\nclass Item(BaseModel):\n    name: str\n    price: float = 0.0\n    description: Optional[str] = None\n\n# In-memory store\nitems_db: dict[int, dict] = {\n    1: {'id': 1, 'name': 'Item 1', 'price': 9.99},\n    2: {'id': 2, 'name': 'Item 2', 'price': 19.99},\n}\nnext_id = 3\n\n@app.get('/api/items')\ndef list_items():\n    return list(items_db.values())\n\n@app.get('/api/items/{item_id}')\ndef get_item(item_id: int):\n    if item_id not in items_db:\n        raise HTTPException(404, 'Item not found')\n    return items_db[item_id]\n\n@app.post('/api/items', status_code=201)\ndef create_item(item: Item):\n    global next_id\n    new = {'id': next_id, **item.dict()}\n    items_db[next_id] = new\n    next_id += 1\n    return new\n\n@app.put('/api/items/{item_id}')\ndef update_item(item_id: int, item: Item):\n    if item_id not in items_db:\n        raise HTTPException(404, 'Item not found')\n    items_db[item_id].update(item.dict(exclude_unset=True))\n    return items_db[item_id]\n\n@app.delete('/api/items/{item_id}', status_code=204)\ndef delete_item(item_id: int):\n    if item_id not in items_db:\n        raise HTTPException(404, 'Item not found')\n    del items_db[item_id]\n\n# Run: uvicorn main:app --reload\n# Docs: http://localhost:8000/docs", "FastAPI REST API — full CRUD with Pydantic validation and auto-docs."),
@@ -1766,7 +2177,12 @@ addEventListener("resize", () => {
     }
 
     // ── Try-Catch / Error Handling ──────────────────────────────────────────────
-    if q.contains("try catch") || q.contains("try-catch") || q.contains("error handling") || q.contains("exception") || q.contains("try except") {
+    if q.contains("try catch")
+        || q.contains("try-catch")
+        || q.contains("error handling")
+        || q.contains("exception")
+        || q.contains("try except")
+    {
         let (code, note) = match lang {
             "killer" => ("kfn safe_divide(a, b) {\n  if b == 0 {\n    print(K\"Error: division by zero\")\n    0\n  } else {\n    a / b\n  }\n}\n\nkfn safe_parse(s) {\n  result = to_number(s)\n  if result == nil {\n    print(K\"Error: '{s}' is not a number\")\n    0\n  } else {\n    result\n  }\n}\n\nprint(safe_divide(10, 3))    # 3.333...\nprint(safe_divide(10, 0))    # Error: division by zero\nprint(safe_parse(\"42\"))      # 42\nprint(safe_parse(\"abc\"))     # Error: 'abc' is not a number", "Error handling in Killer — guard-style."),
             "rust" => ("use std::num::ParseIntError;\nuse std::io;\n\n// Custom error type\n#[derive(Debug)]\nenum AppError {\n    Io(io::Error),\n    Parse(ParseIntError),\n    Custom(String),\n}\n\nimpl std::fmt::Display for AppError {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        match self {\n            AppError::Io(e) => write!(f, \"IO error: {}\", e),\n            AppError::Parse(e) => write!(f, \"Parse error: {}\", e),\n            AppError::Custom(s) => write!(f, \"{}\", s),\n        }\n    }\n}\n\nimpl From<io::Error> for AppError {\n    fn from(e: io::Error) -> Self { AppError::Io(e) }\n}\nimpl From<ParseIntError> for AppError {\n    fn from(e: ParseIntError) -> Self { AppError::Parse(e) }\n}\n\nfn divide(a: f64, b: f64) -> Result<f64, AppError> {\n    if b == 0.0 {\n        Err(AppError::Custom(\"Division by zero\".into()))\n    } else {\n        Ok(a / b)\n    }\n}\n\nfn main() {\n    // Result-based error handling\n    match divide(10.0, 3.0) {\n        Ok(val) => println!(\"10/3 = {:.4}\", val),\n        Err(e) => eprintln!(\"Error: {}\", e),\n    }\n\n    // ? operator\n    let result: Result<f64, AppError> = (|| {\n        let a = \"42\".parse::<f64>().map_err(|e| AppError::Parse(e.to_string().parse().unwrap()))?;\n        divide(a, 7.0)\n    })();\n    println!(\"{:?}\", result);\n}", "Error handling in Rust — Result, custom error, From, ? operator."),
@@ -1778,7 +2194,12 @@ addEventListener("resize", () => {
     }
 
     // ── Class / OOP / Inheritance ──────────────────────────────────────────────
-    if (q.contains("class") && !q.contains("calculator")) || q.contains("inheritance") || q.contains("oop") || q.contains("object oriented") || q.contains("polymorphism") {
+    if (q.contains("class") && !q.contains("calculator"))
+        || q.contains("inheritance")
+        || q.contains("oop")
+        || q.contains("object oriented")
+        || q.contains("polymorphism")
+    {
         let (code, note) = match lang {
             "killer" => ("# Killer OOP using closures\nkfn Animal(name, sound) {\n  {\n    name: name,\n    sound: sound,\n    speak: kfn() { print(K\"{name} says {sound}!\") },\n    info: kfn() { K\"{name} (sound: {sound})\" }\n  }\n}\n\nkfn Dog(name) {\n  base = Animal(name, \"Woof\")\n  base[\"fetch\"] = kfn(item) { print(K\"{name} fetches the {item}!\") }\n  base\n}\n\nkfn Cat(name) {\n  base = Animal(name, \"Meow\")\n  base[\"purr\"] = kfn() { print(K\"{name} purrs softly...\") }\n  base\n}\n\ndog = Dog(\"Rex\")\ndog.speak()           # Rex says Woof!\ndog.fetch(\"ball\")     # Rex fetches the ball!\n\ncat = Cat(\"Whiskers\")\ncat.speak()           # Whiskers says Meow!\ncat.purr()            # Whiskers purrs softly...", "OOP in Killer using closures and dict composition."),
             "typescript" => ("// TypeScript class with interfaces\ninterface Speakable {\n    speak(): string;\n}\n\nabstract class Animal implements Speakable {\n    constructor(\n        protected name: string,\n        protected age: number\n    ) {}\n\n    abstract speak(): string;\n\n    info(): string {\n        return `${this.name} (age: ${this.age})`;\n    }\n}\n\nclass Dog extends Animal {\n    constructor(name: string, age: number, private breed: string) {\n        super(name, age);\n    }\n\n    speak(): string {\n        return `${this.name} says Woof!`;\n    }\n\n    fetch(item: string): string {\n        return `${this.name} fetches the ${item}!`;\n    }\n}\n\nclass Cat extends Animal {\n    speak(): string {\n        return `${this.name} says Meow!`;\n    }\n\n    purr(): string {\n        return `${this.name} purrs softly...`;\n    }\n}\n\nconst dog = new Dog('Rex', 3, 'Labrador');\nconst cat = new Cat('Whiskers', 5);\n\n// Polymorphism\nconst animals: Animal[] = [dog, cat];\nfor (const a of animals) {\n    console.log(a.speak());\n}", "TypeScript OOP — abstract class, interface, polymorphism."),
@@ -1789,7 +2210,12 @@ addEventListener("resize", () => {
     }
 
     // ── Decorator / Design Pattern ──────────────────────────────────────────────
-    if q.contains("decorator") || q.contains("singleton") || q.contains("observer") || q.contains("design pattern") || q.contains("factory pattern") {
+    if q.contains("decorator")
+        || q.contains("singleton")
+        || q.contains("observer")
+        || q.contains("design pattern")
+        || q.contains("factory pattern")
+    {
         if q.contains("singleton") {
             let (code, note) = match lang {
                 "rust" => ("use std::sync::OnceLock;\n\nstatic INSTANCE: OnceLock<Config> = OnceLock::new();\n\n#[derive(Debug)]\nstruct Config {\n    db_url: String,\n    max_connections: u32,\n}\n\nimpl Config {\n    fn get() -> &'static Config {\n        INSTANCE.get_or_init(|| Config {\n            db_url: \"postgres://localhost/mydb\".into(),\n            max_connections: 10,\n        })\n    }\n}\n\nfn main() {\n    let c1 = Config::get();\n    let c2 = Config::get();\n    println!(\"{:?}\", c1);\n    println!(\"Same instance: {}\", std::ptr::eq(c1, c2));  // true\n}", "Singleton in Rust — OnceLock (thread-safe)."),
@@ -1799,15 +2225,26 @@ addEventListener("resize", () => {
         }
         if q.contains("observer") {
             let code = "from abc import ABC, abstractmethod\nfrom typing import Any\n\nclass Observer(ABC):\n    @abstractmethod\n    def update(self, event: str, data: Any) -> None:\n        pass\n\nclass EventEmitter:\n    \"\"\"Observable — publish/subscribe pattern.\"\"\"\n    def __init__(self):\n        self._listeners: dict[str, list[Observer]] = {}\n\n    def on(self, event: str, observer: Observer):\n        self._listeners.setdefault(event, []).append(observer)\n\n    def off(self, event: str, observer: Observer):\n        if event in self._listeners:\n            self._listeners[event].remove(observer)\n\n    def emit(self, event: str, data: Any = None):\n        for observer in self._listeners.get(event, []):\n            observer.update(event, data)\n\n# Concrete observers\nclass Logger(Observer):\n    def update(self, event: str, data):\n        print(f'[LOG] {event}: {data}')\n\nclass EmailNotifier(Observer):\n    def update(self, event: str, data):\n        print(f'[EMAIL] Sending notification about {event}')\n\n# Usage\nemitter = EventEmitter()\nlogger = Logger()\nemail = EmailNotifier()\n\nemitter.on('user_created', logger)\nemitter.on('user_created', email)\nemitter.on('error', logger)\n\nemitter.emit('user_created', {'name': 'Arun', 'email': 'arun@killer.dev'})\nemitter.emit('error', 'Database connection failed')";
-            return format!("```python\n{}\n```\n\n*Observer pattern in Python — EventEmitter with typed observers.*", code);
+            return format!(
+                "```python\n{}\n```\n\n*Observer pattern in Python — EventEmitter with typed observers.*",
+                code
+            );
         }
         // Default: decorator pattern
         let code = "from functools import wraps\nimport time\n\n# Timer decorator\ndef timer(func):\n    @wraps(func)\n    def wrapper(*args, **kwargs):\n        start = time.perf_counter()\n        result = func(*args, **kwargs)\n        elapsed = time.perf_counter() - start\n        print(f'{func.__name__} took {elapsed:.4f}s')\n        return result\n    return wrapper\n\n# Retry decorator with parameters\ndef retry(max_attempts=3, exceptions=(Exception,)):\n    def decorator(func):\n        @wraps(func)\n        def wrapper(*args, **kwargs):\n            for attempt in range(max_attempts):\n                try:\n                    return func(*args, **kwargs)\n                except exceptions as e:\n                    if attempt == max_attempts - 1:\n                        raise\n                    print(f'Retry {attempt + 1}/{max_attempts}: {e}')\n        return wrapper\n    return decorator\n\n# Cache decorator (simple memoization)\ndef memoize(func):\n    cache = {}\n    @wraps(func)\n    def wrapper(*args):\n        if args not in cache:\n            cache[args] = func(*args)\n        return cache[args]\n    return wrapper\n\n# Auth decorator\ndef require_auth(role='user'):\n    def decorator(func):\n        @wraps(func)\n        def wrapper(user, *args, **kwargs):\n            if not user.get('authenticated'):\n                raise PermissionError('Not authenticated')\n            if user.get('role') != role and role != 'user':\n                raise PermissionError(f'Requires {role} role')\n            return func(user, *args, **kwargs)\n        return wrapper\n    return decorator\n\n# Usage\n@timer\n@memoize\ndef fibonacci(n: int) -> int:\n    if n <= 1: return n\n    return fibonacci(n - 1) + fibonacci(n - 2)\n\n@retry(max_attempts=3)\ndef fetch_data():\n    import random\n    if random.random() < 0.5:\n        raise ConnectionError('Timeout')\n    return {'data': [1, 2, 3]}\n\n@require_auth(role='admin')\ndef delete_user(user, user_id):\n    return f'Deleted user {user_id}'\n\nprint(fibonacci(30))  # 832040\ntry:\n    print(delete_user({'authenticated': True, 'role': 'admin'}, 42))\nexcept PermissionError as e:\n    print(e)";
-        return format!("```python\n{}\n```\n\n*Python decorators — timer, retry, memoize, auth — production-ready patterns.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Python decorators — timer, retry, memoize, auth — production-ready patterns.*",
+            code
+        );
     }
 
     // ── List comprehension / Map / Filter / Reduce ──────────────────────────────
-    if q.contains("comprehension") || q.contains("map filter") || q.contains("map reduce") || q.contains("lambda") || q.contains("functional") {
+    if q.contains("comprehension")
+        || q.contains("map filter")
+        || q.contains("map reduce")
+        || q.contains("lambda")
+        || q.contains("functional")
+    {
         let (code, note) = match lang {
             "javascript" | "typescript" => ("// Array methods — map, filter, reduce\nconst nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];\n\n// Map: transform each element\nconst doubled = nums.map(n => n * 2);\nconsole.log(doubled);  // [2, 4, 6, 8, 10, 12, 14, 16, 18, 20]\n\n// Filter: keep elements matching condition\nconst evens = nums.filter(n => n % 2 === 0);\nconsole.log(evens);  // [2, 4, 6, 8, 10]\n\n// Reduce: accumulate to single value\nconst sum = nums.reduce((acc, n) => acc + n, 0);\nconsole.log(sum);  // 55\n\n// Chaining\nconst result = nums\n    .filter(n => n % 2 === 0)\n    .map(n => n * n)\n    .reduce((acc, n) => acc + n, 0);\nconsole.log(result);  // 220 (4+16+36+64+100)\n\n// Find / Some / Every\nconsole.log(nums.find(n => n > 5));    // 6\nconsole.log(nums.some(n => n > 9));    // true\nconsole.log(nums.every(n => n > 0));   // true\n\n// FlatMap\nconst nested = [[1, 2], [3, 4], [5]];\nconsole.log(nested.flatMap(x => x));  // [1, 2, 3, 4, 5]", "JavaScript functional — map, filter, reduce, chaining."),
             "rust" => ("fn main() {\n    let nums: Vec<i32> = (1..=10).collect();\n\n    // Map\n    let doubled: Vec<i32> = nums.iter().map(|&n| n * 2).collect();\n    println!(\"{:?}\", doubled);\n\n    // Filter\n    let evens: Vec<i32> = nums.iter().filter(|&&n| n % 2 == 0).copied().collect();\n    println!(\"{:?}\", evens);\n\n    // Fold (reduce)\n    let sum: i32 = nums.iter().sum();\n    println!(\"Sum: {}\", sum);\n\n    // Chaining\n    let result: i32 = nums.iter()\n        .filter(|&&n| n % 2 == 0)\n        .map(|&n| n * n)\n        .sum();\n    println!(\"Sum of even squares: {}\", result);\n\n    // Find / Any / All\n    let first_gt5 = nums.iter().find(|&&n| n > 5);\n    println!(\"First > 5: {:?}\", first_gt5);\n    println!(\"Any > 9: {}\", nums.iter().any(|&n| n > 9));\n    println!(\"All > 0: {}\", nums.iter().all(|&n| n > 0));\n\n    // Enumerate + zip\n    for (i, &v) in nums.iter().enumerate().take(3) {\n        println!(\"[{}] = {}\", i, v);\n    }\n}", "Rust iterators — map, filter, fold, chaining, find."),
@@ -1828,17 +2265,29 @@ addEventListener("resize", () => {
     // ── Database / CRUD / SQLite / ORM ────────────────────────────────────────
     if (q.contains("database") || q.contains("sqlite") || q.contains("crud")) && !q.contains("create table") {
         let code = "import sqlite3\nfrom contextlib import contextmanager\nfrom dataclasses import dataclass\nfrom typing import Optional\n\n@dataclass\nclass User:\n    id: Optional[int] = None\n    name: str = ''\n    email: str = ''\n    age: int = 0\n\n@contextmanager\ndef get_db(db_path: str = ':memory:'):\n    conn = sqlite3.connect(db_path)\n    conn.row_factory = sqlite3.Row\n    try:\n        yield conn\n        conn.commit()\n    except Exception:\n        conn.rollback()\n        raise\n    finally:\n        conn.close()\n\ndef init_db(conn):\n    conn.execute('''\n        CREATE TABLE IF NOT EXISTS users (\n            id    INTEGER PRIMARY KEY AUTOINCREMENT,\n            name  TEXT NOT NULL,\n            email TEXT UNIQUE NOT NULL,\n            age   INTEGER DEFAULT 0\n        )\n    ''')\n\n# CRUD operations\ndef create_user(conn, user: User) -> int:\n    cur = conn.execute(\n        'INSERT INTO users (name, email, age) VALUES (?, ?, ?)',\n        (user.name, user.email, user.age)\n    )\n    return cur.lastrowid\n\ndef get_user(conn, user_id: int) -> Optional[User]:\n    row = conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()\n    return User(**dict(row)) if row else None\n\ndef list_users(conn) -> list[User]:\n    rows = conn.execute('SELECT * FROM users ORDER BY name').fetchall()\n    return [User(**dict(r)) for r in rows]\n\ndef update_user(conn, user_id: int, **fields):\n    sets = ', '.join(f'{k} = ?' for k in fields)\n    conn.execute(f'UPDATE users SET {sets} WHERE id = ?', (*fields.values(), user_id))\n\ndef delete_user(conn, user_id: int):\n    conn.execute('DELETE FROM users WHERE id = ?', (user_id,))\n\n# Usage\nwith get_db() as db:\n    init_db(db)\n    uid = create_user(db, User(name='Arun', email='arun@killer.dev', age=28))\n    create_user(db, User(name='Kala', email='kala@ai.dev', age=1))\n    print(f'Created user id={uid}')\n    print(f'Get: {get_user(db, uid)}')\n    update_user(db, uid, age=29)\n    print(f'All: {list_users(db)}')\n    delete_user(db, uid)\n    print(f'After delete: {list_users(db)}')";
-        return format!("```python\n{}\n```\n\n*SQLite CRUD in Python — dataclass, context manager, parameterized queries.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*SQLite CRUD in Python — dataclass, context manager, parameterized queries.*",
+            code
+        );
     }
 
     // ── Dijkstra / Shortest Path ──────────────────────────────────────────────
     if q.contains("dijkstra") || q.contains("shortest path") {
         let code = "import heapq\nfrom collections import defaultdict\n\ndef dijkstra(graph: dict, start: str) -> tuple[dict, dict]:\n    \"\"\"Dijkstra's shortest path — O((V + E) log V).\n    Returns (distances, predecessors) dicts.\"\"\"\n    dist = {start: 0}\n    prev = {start: None}\n    pq = [(0, start)]  # (distance, node)\n\n    while pq:\n        d, u = heapq.heappop(pq)\n        if d > dist.get(u, float('inf')):\n            continue\n        for v, weight in graph.get(u, []):\n            new_dist = d + weight\n            if new_dist < dist.get(v, float('inf')):\n                dist[v] = new_dist\n                prev[v] = u\n                heapq.heappush(pq, (new_dist, v))\n    return dist, prev\n\ndef shortest_path(prev: dict, end: str) -> list:\n    path = []\n    node = end\n    while node is not None:\n        path.append(node)\n        node = prev.get(node)\n    return path[::-1]\n\n# Usage — weighted adjacency list (node -> [(neighbor, weight)])\ngraph = {\n    'A': [('B', 4), ('C', 2)],\n    'B': [('D', 3), ('C', 1)],\n    'C': [('B', 1), ('D', 5)],\n    'D': [('E', 2)],\n    'E': [],\n}\n\ndist, prev = dijkstra(graph, 'A')\nprint('Distances from A:', dist)\nprint('Path A→E:', shortest_path(prev, 'E'))  # ['A', 'C', 'B', 'D', 'E']\nprint('Cost A→E:', dist['E'])                  # 8";
-        return format!("```python\n{}\n```\n\n*Dijkstra's shortest path — O((V+E) log V), priority queue, path reconstruction.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Dijkstra's shortest path — O((V+E) log V), priority queue, path reconstruction.*",
+            code
+        );
     }
 
     // ── JSON parsing / handling ────────────────────────────────────────────────
-    if q.contains("json") && (q.contains("parse") || q.contains("read") || q.contains("write") || q.contains("handle") || q.contains("work with")) {
+    if q.contains("json")
+        && (q.contains("parse")
+            || q.contains("read")
+            || q.contains("write")
+            || q.contains("handle")
+            || q.contains("work with"))
+    {
         let (code, note) = match lang {
             "javascript" | "typescript" => ("// Parse JSON string\nconst jsonStr = '{\"name\": \"Kala\", \"version\": 2, \"features\": [\"AI\", \"code gen\"]}';\nconst data = JSON.parse(jsonStr);\nconsole.log(data.name);        // Kala\nconsole.log(data.features[0]); // AI\n\n// Stringify with formatting\nconst obj = { user: 'Arun', scores: [95, 87, 92], active: true };\nconsole.log(JSON.stringify(obj, null, 2));\n\n// Safe parse\nfunction safeParse(str) {\n    try {\n        return { ok: true, data: JSON.parse(str) };\n    } catch (e) {\n        return { ok: false, error: e.message };\n    }\n}\nconsole.log(safeParse('{invalid}'));  // { ok: false, error: ... }\n\n// Deep clone\nconst clone = JSON.parse(JSON.stringify(obj));\n\n// Fetch JSON from API\nasync function getJson(url) {\n    const res = await fetch(url);\n    if (!res.ok) throw new Error(`HTTP ${res.status}`);\n    return res.json();\n}", "JavaScript JSON — parse, stringify, safe parse, fetch."),
             "rust" => ("// Rust JSON with serde (Cargo.toml: serde = { version = \"1\", features = [\"derive\"] }, serde_json = \"1\")\nuse serde::{Deserialize, Serialize};\nuse serde_json;\n\n#[derive(Debug, Serialize, Deserialize)]\nstruct User {\n    name: String,\n    age: u32,\n    #[serde(default)]\n    active: bool,\n}\n\nfn main() {\n    // Parse JSON string → struct\n    let json_str = r#\"{\"name\": \"Kala\", \"age\": 2, \"active\": true}\"#;\n    let user: User = serde_json::from_str(json_str).unwrap();\n    println!(\"{:?}\", user);\n\n    // Struct → JSON string\n    let json_out = serde_json::to_string_pretty(&user).unwrap();\n    println!(\"{}\", json_out);\n\n    // Dynamic JSON (serde_json::Value)\n    let v: serde_json::Value = serde_json::from_str(json_str).unwrap();\n    println!(\"Name: {}\", v[\"name\"]);\n}", "Rust JSON with serde — typed deserialization and dynamic Value."),
@@ -1848,7 +2297,11 @@ addEventListener("resize", () => {
     }
 
     // ── Websocket ──────────────────────────────────────────────────────────────
-    if q.contains("websocket") || q.contains("web socket") || q.contains("real time") || q.contains("realtime") && q.contains("chat") {
+    if q.contains("websocket")
+        || q.contains("web socket")
+        || q.contains("real time")
+        || q.contains("realtime") && q.contains("chat")
+    {
         let (code, note) = match lang {
             "javascript" | "typescript" => ("// WebSocket server (Node.js + ws library)\n// npm install ws\nconst { WebSocketServer } = require('ws');\n\nconst wss = new WebSocketServer({ port: 8080 });\nconst clients = new Set();\n\nwss.on('connection', (ws) => {\n    clients.add(ws);\n    console.log(`Client connected (${clients.size} total)`);\n\n    ws.on('message', (data) => {\n        const msg = data.toString();\n        console.log('Received:', msg);\n        // Broadcast to all other clients\n        for (const client of clients) {\n            if (client !== ws && client.readyState === 1) {\n                client.send(msg);\n            }\n        }\n    });\n\n    ws.on('close', () => {\n        clients.delete(ws);\n        console.log(`Client disconnected (${clients.size} remaining)`);\n    });\n\n    ws.send('Welcome to the chat!');\n});\n\nconsole.log('WebSocket server on ws://localhost:8080');\n\n// --- Client (browser) ---\n// const ws = new WebSocket('ws://localhost:8080');\n// ws.onmessage = (e) => console.log(e.data);\n// ws.send('Hello!');", "WebSocket chat server in Node.js — broadcast to all clients."),
             _ => ("import asyncio\nimport websockets\nimport json\n\nCLIENTS = set()\n\nasync def handler(websocket):\n    CLIENTS.add(websocket)\n    try:\n        async for message in websocket:\n            data = json.loads(message)\n            print(f\"Received: {data}\")\n            # Broadcast to all other clients\n            for client in CLIENTS:\n                if client != websocket:\n                    await client.send(json.dumps(data))\n    finally:\n        CLIENTS.discard(websocket)\n\nasync def main():\n    async with websockets.serve(handler, 'localhost', 8080):\n        print('WebSocket server on ws://localhost:8080')\n        await asyncio.Future()  # run forever\n\nif __name__ == '__main__':\n    asyncio.run(main())\n\n# pip install websockets\n# Client: python -c \"\n# import asyncio, websockets\n# async def chat():\n#     async with websockets.connect('ws://localhost:8080') as ws:\n#         await ws.send('{\\\"msg\\\": \\\"Hello!\\\"}');\n#         print(await ws.recv())\n# asyncio.run(chat())\"", "WebSocket server in Python — broadcast chat with asyncio."),
@@ -1857,15 +2310,27 @@ addEventListener("resize", () => {
     }
 
     // ── Login / Auth / JWT ──────────────────────────────────────────────────────
-    if q.contains("login") || q.contains("authentication") || q.contains("jwt") || q.contains("auth system") || q.contains("sign in") || q.contains("signup") {
+    if q.contains("login")
+        || q.contains("authentication")
+        || q.contains("jwt")
+        || q.contains("auth system")
+        || q.contains("sign in")
+        || q.contains("signup")
+    {
         let code = "import hashlib\nimport hmac\nimport json\nimport base64\nimport time\nimport secrets\nfrom typing import Optional, Tuple, Dict, Any\n\n# --- Password Hashing (never store plaintext!) ---\ndef hash_password(password: str, salt: Optional[str] = None) -> Tuple[str, str]:\n    salt = salt or secrets.token_hex(16)\n    hashed = hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 100_000)\n    return hashed.hex(), salt\n\ndef verify_password(password: str, stored_hash: str, salt: str) -> bool:\n    computed, _ = hash_password(password, salt)\n    return hmac.compare_digest(computed, stored_hash)\n\n# --- JWT (simplified, production: use PyJWT) ---\ndef base64url_encode(data: bytes) -> str:\n    return base64.urlsafe_b64encode(data).rstrip(b'=').decode()\n\ndef create_jwt(payload: dict, secret: str, exp_hours: int = 24) -> str:\n    header = {'alg': 'HS256', 'typ': 'JWT'}\n    payload['exp'] = int(time.time()) + exp_hours * 3600\n    payload['iat'] = int(time.time())\n    h = base64url_encode(json.dumps(header).encode())\n    p = base64url_encode(json.dumps(payload).encode())\n    sig = hmac.new(secret.encode(), f'{h}.{p}'.encode(), hashlib.sha256).digest()\n    return f'{h}.{p}.{base64url_encode(sig)}'\n\ndef verify_jwt(token: str, secret: str) -> Optional[Dict[str, Any]]:\n    try:\n        h, p, s = token.split('.')\n        expected_sig = hmac.new(secret.encode(), f'{h}.{p}'.encode(), hashlib.sha256).digest()\n        if not hmac.compare_digest(base64url_encode(expected_sig), s):\n            return None\n        padding = 4 - len(p) % 4\n        payload = json.loads(base64.urlsafe_b64decode(p + '=' * padding))\n        if payload.get('exp', 0) < time.time():\n            return None\n        return payload\n    except Exception:\n        return None\n\n# --- User Store ---\nusers_db = {}  # email -> {hash, salt, name}\n\ndef signup(email: str, password: str, name: str) -> str:\n    if email in users_db:\n        return 'Email already registered'\n    pw_hash, salt = hash_password(password)\n    users_db[email] = {'hash': pw_hash, 'salt': salt, 'name': name}\n    return f'User {name} registered successfully'\n\ndef login(email: str, password: str) -> Optional[str]:\n    user = users_db.get(email)\n    if not user or not verify_password(password, user['hash'], user['salt']):\n        return None\n    return create_jwt({'sub': email, 'name': user['name']}, SECRET)\n\n# Usage\nSECRET = secrets.token_hex(32)\nprint(signup('arun@killer.dev', 'MyP@ss123', 'Arun'))\ntoken = login('arun@killer.dev', 'MyP@ss123')\nprint(f'JWT: {token[:50]}...')\npayload = verify_jwt(token, SECRET)\nprint(f'Verified: {payload}')";
-        return format!("```python\n{}\n```\n\n*Auth system — password hashing (PBKDF2), JWT creation/verification, signup/login.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Auth system — password hashing (PBKDF2), JWT creation/verification, signup/login.*",
+            code
+        );
     }
 
     // ── Web scraping / BeautifulSoup ──────────────────────────────────────────
     if q.contains("scraping") || q.contains("scrape") || q.contains("beautifulsoup") || q.contains("crawl") {
         let code = "import urllib.request\nimport re\nfrom html.parser import HTMLParser\n\nclass SimpleParser(HTMLParser):\n    \"\"\"Lightweight HTML parser — no external dependencies.\"\"\"\n    def __init__(self):\n        super().__init__()\n        self.links = []\n        self.texts = []\n        self.in_body = False\n        self._tag_stack = []\n        self._skip_tags = {'script', 'style', 'noscript'}\n\n    def handle_starttag(self, tag, attrs):\n        self._tag_stack.append(tag)\n        if tag == 'body':\n            self.in_body = True\n        if tag == 'a':\n            for name, val in attrs:\n                if name == 'href' and val:\n                    self.links.append(val)\n\n    def handle_endtag(self, tag):\n        if self._tag_stack and self._tag_stack[-1] == tag:\n            self._tag_stack.pop()\n\n    def handle_data(self, data):\n        if self.in_body and not any(t in self._skip_tags for t in self._tag_stack):\n            text = data.strip()\n            if text:\n                self.texts.append(text)\n\ndef fetch_page(url: str) -> str:\n    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})\n    with urllib.request.urlopen(req, timeout=10) as resp:\n        return resp.read().decode('utf-8', errors='replace')\n\ndef scrape(url: str) -> dict:\n    html = fetch_page(url)\n    parser = SimpleParser()\n    parser.feed(html)\n    # Extract title\n    title_match = re.search(r'<title>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)\n    title = title_match.group(1).strip() if title_match else ''\n    return {\n        'title': title,\n        'links': parser.links[:20],\n        'text': ' '.join(parser.texts[:50])[:500],\n    }\n\n# Usage\nresult = scrape('https://example.com')\nprint(f\"Title: {result['title']}\")\nprint(f\"Links: {len(result['links'])}\")\nprint(f\"Text preview: {result['text'][:200]}...\")";
-        return format!("```python\n{}\n```\n\n*Web scraper in Python — zero external deps, HTML parser, link/text extraction.*", code);
+        return format!(
+            "```python\n{}\n```\n\n*Web scraper in Python — zero external deps, HTML parser, link/text extraction.*",
+            code
+        );
     }
     // Very short "write code" style prompts — ship a runnable starter instead of only LLM hints
     let wc_short = q.split_whitespace().count();
@@ -1910,20 +2375,35 @@ addEventListener("resize", () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 fn kala_project_scaffold(q: &str) -> Option<String> {
-    let is_project = q.contains("project") || q.contains("scaffold") || q.contains("boilerplate")
-        || q.contains("starter") || q.contains("full stack") || q.contains("full-stack")
-        || q.contains("fullstack") || q.contains("app ") || q.ends_with(" app")
-        || q.contains("application") || q.contains("website") || q.contains("web app")
-        || q.contains("webapp") || q.contains("setup");
+    let is_project = q.contains("project")
+        || q.contains("scaffold")
+        || q.contains("boilerplate")
+        || q.contains("starter")
+        || q.contains("full stack")
+        || q.contains("full-stack")
+        || q.contains("fullstack")
+        || q.contains("app ")
+        || q.ends_with(" app")
+        || q.contains("application")
+        || q.contains("website")
+        || q.contains("web app")
+        || q.contains("webapp")
+        || q.contains("setup");
 
-    if !is_project { return None; }
+    if !is_project {
+        return None;
+    }
 
     // ── React App ───────────────────────────────────────────────────────────
     if (q.contains("react") && !q.contains("native")) && !q.contains("vue") && !q.contains("angular") {
         if q.contains("django") {
             return Some(scaffold_django_react_fullstack());
         }
-        if q.contains("full stack") || q.contains("full-stack") || q.contains("fullstack") || (q.contains("express") || q.contains("node") || q.contains("backend")) {
+        if q.contains("full stack")
+            || q.contains("full-stack")
+            || q.contains("fullstack")
+            || (q.contains("express") || q.contains("node") || q.contains("backend"))
+        {
             return Some(scaffold_react_express_fullstack());
         }
         return Some(scaffold_react_app());
@@ -1991,12 +2471,17 @@ fn kala_project_scaffold(q: &str) -> Option<String> {
     }
 
     // ── Node CLI tool ────────────────────────────────────────────────────────
-    if (q.contains("node") || q.contains("npm")) && (q.contains("cli") || q.contains("command line") || q.contains("tool")) {
+    if (q.contains("node") || q.contains("npm"))
+        && (q.contains("cli") || q.contains("command line") || q.contains("tool"))
+    {
         return Some(scaffold_node_cli());
     }
 
     // ── HTML/CSS/JS website ──────────────────────────────────────────────────
-    if q.contains("html") || q.contains("static") || (q.contains("website") && !q.contains("react") && !q.contains("vue") && !q.contains("angular")) {
+    if q.contains("html")
+        || q.contains("static")
+        || (q.contains("website") && !q.contains("react") && !q.contains("vue") && !q.contains("angular"))
+    {
         return Some(scaffold_html_website());
     }
 
@@ -2024,7 +2509,10 @@ fn file_block(path: &str, lang: &str, code: &str) -> String {
 }
 
 fn project_header(name: &str, desc: &str, tree: &str) -> String {
-    format!("## {} Project: {}\n\n{}\n\n```\n{}\n```\n\n---\n\n", "\u{1F4C1}", name, desc, tree)
+    format!(
+        "## {} Project: {}\n\n{}\n\n```\n{}\n```\n\n---\n\n",
+        "\u{1F4C1}", name, desc, tree
+    )
 }
 
 fn project_footer(run_cmd: &str) -> String {
@@ -2037,7 +2525,10 @@ fn project_footer(run_cmd: &str) -> String {
 fn scaffold_react_app() -> String {
     let mut out = project_header("React", "Modern React app with hooks, routing, and CSS modules.",
         "my-react-app/\n├── package.json\n├── public/\n│   └── index.html\n├── src/\n│   ├── index.jsx\n│   ├── App.jsx\n│   ├── App.css\n│   ├── components/\n│   │   ├── Header.jsx\n│   │   └── Footer.jsx\n│   └── pages/\n│       ├── Home.jsx\n│       └── About.jsx\n└── .gitignore");
-    out += &file_block("package.json", "json", r#"{
+    out += &file_block(
+        "package.json",
+        "json",
+        r#"{
   "name": "my-react-app",
   "version": "1.0.0",
   "private": true,
@@ -2053,8 +2544,12 @@ fn scaffold_react_app() -> String {
     "test": "react-scripts test"
   },
   "browserslist": { "production": [">0.2%"], "development": ["last 1 chrome version"] }
-}"#);
-    out += &file_block("public/index.html", "html", r#"<!DOCTYPE html>
+}"#,
+    );
+    out += &file_block(
+        "public/index.html",
+        "html",
+        r#"<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -2064,8 +2559,12 @@ fn scaffold_react_app() -> String {
 <body>
   <div id="root"></div>
 </body>
-</html>"#);
-    out += &file_block("src/index.jsx", "jsx", r#"import React from 'react';
+</html>"#,
+    );
+    out += &file_block(
+        "src/index.jsx",
+        "jsx",
+        r#"import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
@@ -2073,8 +2572,12 @@ import './App.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <BrowserRouter><App /></BrowserRouter>
-);"#);
-    out += &file_block("src/App.jsx", "jsx", r#"import { Routes, Route, Link } from 'react-router-dom';
+);"#,
+    );
+    out += &file_block(
+        "src/App.jsx",
+        "jsx",
+        r#"import { Routes, Route, Link } from 'react-router-dom';
 import Header from './components/Header';
 import Footer from './components/Footer';
 import Home from './pages/Home';
@@ -2093,8 +2596,12 @@ export default function App() {
       <Footer />
     </div>
   );
-}"#);
-    out += &file_block("src/App.css", "css", r#"* { margin: 0; padding: 0; box-sizing: border-box; }
+}"#,
+    );
+    out += &file_block(
+        "src/App.css",
+        "css",
+        r#"* { margin: 0; padding: 0; box-sizing: border-box; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #333; }
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 .container { max-width: 960px; margin: 0 auto; padding: 2rem; flex: 1; }
@@ -2104,8 +2611,12 @@ nav a:hover { color: #00d4ff; }
 nav .brand { font-size: 1.4rem; font-weight: 700; color: #00d4ff; }
 footer { background: #1a1a2e; color: #aaa; text-align: center; padding: 1rem; margin-top: auto; }
 h1 { margin-bottom: 1rem; color: #1a1a2e; }
-.card { background: #fff; border-radius: 12px; padding: 1.5rem; margin: 1rem 0; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }"#);
-    out += &file_block("src/components/Header.jsx", "jsx", r#"import { Link } from 'react-router-dom';
+.card { background: #fff; border-radius: 12px; padding: 1.5rem; margin: 1rem 0; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }"#,
+    );
+    out += &file_block(
+        "src/components/Header.jsx",
+        "jsx",
+        r#"import { Link } from 'react-router-dom';
 
 export default function Header() {
   return (
@@ -2115,11 +2626,19 @@ export default function Header() {
       <Link to="/about">About</Link>
     </nav>
   );
-}"#);
-    out += &file_block("src/components/Footer.jsx", "jsx", r#"export default function Footer() {
+}"#,
+    );
+    out += &file_block(
+        "src/components/Footer.jsx",
+        "jsx",
+        r#"export default function Footer() {
   return <footer>&copy; {new Date().getFullYear()} MyApp. Built with Kala.</footer>;
-}"#);
-    out += &file_block("src/pages/Home.jsx", "jsx", r#"import { useState } from 'react';
+}"#,
+    );
+    out += &file_block(
+        "src/pages/Home.jsx",
+        "jsx",
+        r#"import { useState } from 'react';
 
 export default function Home() {
   const [count, setCount] = useState(0);
@@ -2133,8 +2652,12 @@ export default function Home() {
       </div>
     </div>
   );
-}"#);
-    out += &file_block("src/pages/About.jsx", "jsx", r#"export default function About() {
+}"#,
+    );
+    out += &file_block(
+        "src/pages/About.jsx",
+        "jsx",
+        r#"export default function About() {
   return (
     <div>
       <h1>About</h1>
@@ -2143,7 +2666,8 @@ export default function Home() {
       </div>
     </div>
   );
-}"#);
+}"#,
+    );
     out += &file_block(".gitignore", "text", "node_modules/\nbuild/\n.env\n.DS_Store");
     out += &project_footer("npx create-react-app my-react-app   # or paste these files\ncd my-react-app\nnpm start");
     out
@@ -2155,23 +2679,42 @@ export default function Home() {
 fn scaffold_nextjs_app() -> String {
     let mut out = project_header("Next.js", "Next.js 14 app with App Router, API routes, and Tailwind CSS.",
         "my-nextjs-app/\n├── package.json\n├── next.config.js\n├── tailwind.config.js\n├── app/\n│   ├── layout.js\n│   ├── page.js\n│   ├── globals.css\n│   ├── about/\n│   │   └── page.js\n│   └── api/\n│       └── hello/\n│           └── route.js\n└── .gitignore");
-    out += &file_block("package.json", "json", r#"{
+    out += &file_block(
+        "package.json",
+        "json",
+        r#"{
   "name": "my-nextjs-app",
   "version": "1.0.0",
   "private": true,
   "scripts": { "dev": "next dev", "build": "next build", "start": "next start" },
   "dependencies": { "next": "^14.0.0", "react": "^18.2.0", "react-dom": "^18.2.0" },
   "devDependencies": { "tailwindcss": "^3.4.0", "autoprefixer": "^10.4.0", "postcss": "^8.4.0" }
-}"#);
-    out += &file_block("next.config.js", "javascript", "/** @type {import('next').NextConfig} */\nmodule.exports = { reactStrictMode: true };");
-    out += &file_block("tailwind.config.js", "javascript", r#"/** @type {import('tailwindcss').Config} */
+}"#,
+    );
+    out += &file_block(
+        "next.config.js",
+        "javascript",
+        "/** @type {import('next').NextConfig} */\nmodule.exports = { reactStrictMode: true };",
+    );
+    out += &file_block(
+        "tailwind.config.js",
+        "javascript",
+        r#"/** @type {import('tailwindcss').Config} */
 module.exports = {
   content: ['./app/**/*.{js,jsx}', './components/**/*.{js,jsx}'],
   theme: { extend: {} },
   plugins: [],
-};"#);
-    out += &file_block("app/globals.css", "css", "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\nbody { @apply bg-gray-50 text-gray-900; }");
-    out += &file_block("app/layout.js", "jsx", r#"import './globals.css';
+};"#,
+    );
+    out += &file_block(
+        "app/globals.css",
+        "css",
+        "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\nbody { @apply bg-gray-50 text-gray-900; }",
+    );
+    out += &file_block(
+        "app/layout.js",
+        "jsx",
+        r#"import './globals.css';
 import Link from 'next/link';
 
 export const metadata = { title: 'My Next.js App', description: 'Scaffolded by Kala AI' };
@@ -2192,8 +2735,12 @@ export default function RootLayout({ children }) {
       </body>
     </html>
   );
-}"#);
-    out += &file_block("app/page.js", "jsx", r#"'use client';
+}"#,
+    );
+    out += &file_block(
+        "app/page.js",
+        "jsx",
+        r#"'use client';
 import { useState } from 'react';
 
 export default function Home() {
@@ -2208,8 +2755,12 @@ export default function Home() {
       </div>
     </div>
   );
-}"#);
-    out += &file_block("app/about/page.js", "jsx", r#"export default function About() {
+}"#,
+    );
+    out += &file_block(
+        "app/about/page.js",
+        "jsx",
+        r#"export default function About() {
   return (
     <div>
       <h1 className="text-3xl font-bold mb-4">About</h1>
@@ -2218,8 +2769,12 @@ export default function Home() {
       </div>
     </div>
   );
-}"#);
-    out += &file_block("app/api/hello/route.js", "javascript", r#"import { NextResponse } from 'next/server';
+}"#,
+    );
+    out += &file_block(
+        "app/api/hello/route.js",
+        "javascript",
+        r#"import { NextResponse } from 'next/server';
 
 export async function GET() {
   return NextResponse.json({ message: 'Hello from Kala API!', timestamp: new Date().toISOString() });
@@ -2228,9 +2783,11 @@ export async function GET() {
 export async function POST(request) {
   const body = await request.json();
   return NextResponse.json({ received: body, status: 'ok' });
-}"#);
+}"#,
+    );
     out += &file_block(".gitignore", "text", "node_modules/\n.next/\n.env\n.DS_Store");
-    out += &project_footer("npx create-next-app@latest my-nextjs-app   # or paste files\ncd my-nextjs-app\nnpm run dev");
+    out +=
+        &project_footer("npx create-next-app@latest my-nextjs-app   # or paste files\ncd my-nextjs-app\nnpm run dev");
     out
 }
 
@@ -2240,14 +2797,18 @@ export async function POST(request) {
 fn scaffold_vue_app() -> String {
     let mut out = project_header("Vue.js", "Vue 3 app with Composition API, Vue Router, and scoped styles.",
         "my-vue-app/\n├── package.json\n├── vite.config.js\n├── index.html\n├── src/\n│   ├── main.js\n│   ├── App.vue\n│   ├── router.js\n│   ├── views/\n│   │   ├── Home.vue\n│   │   └── About.vue\n│   └── components/\n│       └── NavBar.vue\n└── .gitignore");
-    out += &file_block("package.json", "json", r#"{
+    out += &file_block(
+        "package.json",
+        "json",
+        r#"{
   "name": "my-vue-app",
   "version": "1.0.0",
   "private": true,
   "scripts": { "dev": "vite", "build": "vite build", "preview": "vite preview" },
   "dependencies": { "vue": "^3.4.0", "vue-router": "^4.2.0" },
   "devDependencies": { "@vitejs/plugin-vue": "^5.0.0", "vite": "^5.0.0" }
-}"#);
+}"#,
+    );
     out += &file_block("vite.config.js", "javascript", "import { defineConfig } from 'vite';\nimport vue from '@vitejs/plugin-vue';\n\nexport default defineConfig({ plugins: [vue()] });");
     out += &file_block("index.html", "html", "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"UTF-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\"/><title>My Vue App</title></head>\n<body><div id=\"app\"></div><script type=\"module\" src=\"/src/main.js\"></script></body>\n</html>");
     out += &file_block("src/main.js", "javascript", "import { createApp } from 'vue';\nimport App from './App.vue';\nimport router from './router';\n\ncreateApp(App).use(router).mount('#app');");
@@ -2267,7 +2828,10 @@ fn scaffold_vue_app() -> String {
 fn scaffold_angular_app() -> String {
     let mut out = project_header("Angular", "Angular 17 standalone app with routing and components.",
         "my-angular-app/\n├── package.json\n├── tsconfig.json\n├── angular.json\n├── src/\n│   ├── main.ts\n│   ├── index.html\n│   ├── styles.css\n│   └── app/\n│       ├── app.component.ts\n│       ├── app.routes.ts\n│       ├── home/\n│       │   └── home.component.ts\n│       └── about/\n│           └── about.component.ts\n└── .gitignore");
-    out += &file_block("src/app/app.component.ts", "typescript", r#"import { Component } from '@angular/core';
+    out += &file_block(
+        "src/app/app.component.ts",
+        "typescript",
+        r#"import { Component } from '@angular/core';
 import { RouterOutlet, RouterLink } from '@angular/router';
 
 @Component({
@@ -2291,7 +2855,8 @@ import { RouterOutlet, RouterLink } from '@angular/router';
     footer { background: #1a1a2e; color: #aaa; text-align: center; padding: 1rem; }
   `]
 })
-export class AppComponent {}"#);
+export class AppComponent {}"#,
+    );
     out += &file_block("src/app/app.routes.ts", "typescript", "import { Routes } from '@angular/router';\nimport { HomeComponent } from './home/home.component';\nimport { AboutComponent } from './about/about.component';\n\nexport const routes: Routes = [\n  { path: '', component: HomeComponent },\n  { path: 'about', component: AboutComponent },\n];");
     out += &file_block("src/app/home/home.component.ts", "typescript", "import { Component } from '@angular/core';\n\n@Component({\n  selector: 'app-home',\n  standalone: true,\n  template: `\n    <h1>Welcome to Angular</h1>\n    <div class=\"card\">\n      <p>Count: {{ count }}</p>\n      <button (click)=\"count = count + 1\">+1</button>\n      <button (click)=\"count = 0\">Reset</button>\n    </div>\n  `,\n  styles: [`.card { background: #fff; border-radius: 12px; padding: 1.5rem; margin-top: 1rem; box-shadow: 0 2px 8px rgba(0,0,0,.08); } button { padding: .5rem 1rem; margin-right: .5rem; border: none; border-radius: 6px; cursor: pointer; background: #00d4ff; color: #fff; }`]\n})\nexport class HomeComponent { count = 0; }");
     out += &file_block("src/app/about/about.component.ts", "typescript", "import { Component } from '@angular/core';\n\n@Component({\n  selector: 'app-about',\n  standalone: true,\n  template: `<h1>About</h1><div class=\"card\"><p>Scaffolded by <strong>Kala AI</strong>.</p></div>`,\n  styles: [`.card { background: #fff; border-radius: 12px; padding: 1.5rem; margin-top: 1rem; box-shadow: 0 2px 8px rgba(0,0,0,.08); }`]\n})\nexport class AboutComponent {}");
@@ -2334,7 +2899,11 @@ fn scaffold_django_app() -> String {
     out += &file_block("app/templates/app/base.html", "html", "<!DOCTYPE html>\n<html><head><meta charset=\"UTF-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/>\n<title>{% block title %}MyApp{% endblock %}</title>\n<style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:sans-serif;background:#f5f5f5}\nnav{background:#1a1a2e;padding:1rem 2rem;color:#fff}nav a{color:#00d4ff;text-decoration:none;margin-right:1.5rem}\n.container{max-width:960px;margin:0 auto;padding:2rem}\n.card{background:#fff;border-radius:12px;padding:1.5rem;margin:1rem 0;box-shadow:0 2px 8px rgba(0,0,0,.08)}\nfooter{background:#1a1a2e;color:#aaa;text-align:center;padding:1rem}</style>\n</head><body>\n<nav><a href=\"/\"><strong>MyApp</strong></a><a href=\"/\">Home</a><a href=\"/admin/\">Admin</a></nav>\n<div class=\"container\">{% block content %}{% endblock %}</div>\n<footer>&copy; 2025 Built with Kala AI</footer>\n</body></html>");
     out += &file_block("app/templates/app/home.html", "html", "{% extends 'app/base.html' %}\n{% block title %}Home{% endblock %}\n{% block content %}\n<h1>Items</h1>\n{% for item in items %}\n  <div class=\"card\"><h3>{{ item.name }}</h3><p>${{ item.price }}</p><small>{{ item.created_at|date:'M d, Y' }}</small></div>\n{% empty %}\n  <p>No items yet. <a href=\"/admin/\">Add some in admin</a>.</p>\n{% endfor %}\n{% endblock %}");
     out += &file_block("Dockerfile", "dockerfile", "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\nRUN python manage.py collectstatic --noinput 2>/dev/null || true\nEXPOSE 8000\nCMD [\"gunicorn\", \"myproject.wsgi:application\", \"--bind\", \"0.0.0.0:8000\"]");
-    out += &file_block(".gitignore", "text", "db.sqlite3\n*.pyc\n__pycache__/\n.env\n.DS_Store\nstaticfiles/");
+    out += &file_block(
+        ".gitignore",
+        "text",
+        "db.sqlite3\n*.pyc\n__pycache__/\n.env\n.DS_Store\nstaticfiles/",
+    );
     out += &project_footer("pip install -r requirements.txt\npython manage.py migrate\npython manage.py createsuperuser\npython manage.py runserver");
     out
 }
@@ -2345,7 +2914,11 @@ fn scaffold_django_app() -> String {
 fn scaffold_fastapi_app() -> String {
     let mut out = project_header("FastAPI", "FastAPI app with SQLite, Pydantic models, CORS, and auto-docs.",
         "my-fastapi-app/\n├── requirements.txt\n├── main.py\n├── models.py\n├── database.py\n├── Dockerfile\n└── .gitignore");
-    out += &file_block("requirements.txt", "text", "fastapi>=0.109.0\nuvicorn[standard]>=0.27.0\nsqlalchemy>=2.0.0\npydantic>=2.5.0");
+    out += &file_block(
+        "requirements.txt",
+        "text",
+        "fastapi>=0.109.0\nuvicorn[standard]>=0.27.0\nsqlalchemy>=2.0.0\npydantic>=2.5.0",
+    );
     out += &file_block("database.py", "python", "from sqlalchemy import create_engine\nfrom sqlalchemy.orm import sessionmaker, DeclarativeBase\n\nDATABASE_URL = 'sqlite:///./app.db'\nengine = create_engine(DATABASE_URL, connect_args={'check_same_thread': False})\nSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)\n\nclass Base(DeclarativeBase): pass\n\ndef get_db():\n    db = SessionLocal()\n    try: yield db\n    finally: db.close()");
     out += &file_block("models.py", "python", "from sqlalchemy import Column, Integer, String, Float, DateTime\nfrom datetime import datetime\nfrom database import Base\n\nclass Item(Base):\n    __tablename__ = 'items'\n    id = Column(Integer, primary_key=True, index=True)\n    name = Column(String, nullable=False)\n    description = Column(String, default='')\n    price = Column(Float, default=0.0)\n    created_at = Column(DateTime, default=datetime.utcnow)");
     out += &file_block("main.py", "python", "from fastapi import FastAPI, Depends, HTTPException\nfrom fastapi.middleware.cors import CORSMiddleware\nfrom sqlalchemy.orm import Session\nfrom pydantic import BaseModel\nfrom typing import Optional\nfrom database import engine, get_db, Base\nfrom models import Item\n\nBase.metadata.create_all(bind=engine)\napp = FastAPI(title='My API', description='Scaffolded by Kala AI')\napp.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], allow_headers=['*'])\n\nclass ItemCreate(BaseModel):\n    name: str\n    description: Optional[str] = ''\n    price: float = 0.0\n\nclass ItemOut(ItemCreate):\n    id: int\n    class Config: from_attributes = True\n\n@app.get('/')\ndef root(): return {'status': 'ok', 'docs': '/docs'}\n\n@app.get('/api/items', response_model=list[ItemOut])\ndef list_items(db: Session = Depends(get_db)):\n    return db.query(Item).order_by(Item.id.desc()).limit(50).all()\n\n@app.post('/api/items', response_model=ItemOut, status_code=201)\ndef create_item(data: ItemCreate, db: Session = Depends(get_db)):\n    item = Item(**data.dict())\n    db.add(item); db.commit(); db.refresh(item)\n    return item\n\n@app.get('/api/items/{item_id}', response_model=ItemOut)\ndef get_item(item_id: int, db: Session = Depends(get_db)):\n    item = db.query(Item).filter(Item.id == item_id).first()\n    if not item: raise HTTPException(404, 'Not found')\n    return item\n\n@app.delete('/api/items/{item_id}', status_code=204)\ndef delete_item(item_id: int, db: Session = Depends(get_db)):\n    item = db.query(Item).filter(Item.id == item_id).first()\n    if not item: raise HTTPException(404, 'Not found')\n    db.delete(item); db.commit()");
@@ -2408,8 +2981,11 @@ fn scaffold_rust_project() -> String {
 }
 
 fn scaffold_rust_web_project() -> String {
-    let mut out = project_header("Rust Web (Actix)", "Rust web API with Actix-web, Serde, and CORS.",
-        "my-rust-api/\n├── Cargo.toml\n├── src/\n│   └── main.rs\n├── Dockerfile\n└── .gitignore");
+    let mut out = project_header(
+        "Rust Web (Actix)",
+        "Rust web API with Actix-web, Serde, and CORS.",
+        "my-rust-api/\n├── Cargo.toml\n├── src/\n│   └── main.rs\n├── Dockerfile\n└── .gitignore",
+    );
     out += &file_block("Cargo.toml", "toml", "[package]\nname = \"my-rust-api\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nactix-web = \"4\"\nactix-cors = \"0.7\"\nserde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\ntokio = { version = \"1\", features = [\"full\"] }");
     out += &file_block("src/main.rs", "rust", "use actix_web::{web, App, HttpServer, HttpResponse, middleware};\nuse actix_cors::Cors;\nuse serde::{Deserialize, Serialize};\nuse std::sync::Mutex;\n\n#[derive(Debug, Clone, Serialize, Deserialize)]\nstruct Item { id: u64, name: String, price: f64 }\n\n#[derive(Deserialize)]\nstruct CreateItem { name: String, price: f64 }\n\nstruct AppState { items: Mutex<Vec<Item>>, next_id: Mutex<u64> }\n\nasync fn list_items(data: web::Data<AppState>) -> HttpResponse {\n    let items = data.items.lock().unwrap();\n    HttpResponse::Ok().json(&*items)\n}\n\nasync fn create_item(data: web::Data<AppState>, body: web::Json<CreateItem>) -> HttpResponse {\n    let mut items = data.items.lock().unwrap();\n    let mut next_id = data.next_id.lock().unwrap();\n    let item = Item { id: *next_id, name: body.name.clone(), price: body.price };\n    *next_id += 1;\n    items.push(item.clone());\n    HttpResponse::Created().json(item)\n}\n\n#[actix_web::main]\nasync fn main() -> std::io::Result<()> {\n    let state = web::Data::new(AppState {\n        items: Mutex::new(vec![Item { id: 1, name: \"Widget\".into(), price: 9.99 }]),\n        next_id: Mutex::new(2),\n    });\n    println!(\"Server at http://localhost:8080\");\n    HttpServer::new(move || {\n        App::new()\n            .wrap(Cors::permissive())\n            .app_data(state.clone())\n            .route(\"/\", web::get().to(|| async { HttpResponse::Ok().json(serde_json::json!({\"status\": \"ok\"})) }))\n            .route(\"/api/items\", web::get().to(list_items))\n            .route(\"/api/items\", web::post().to(create_item))\n    }).bind(\"0.0.0.0:8080\")?.run().await\n}");
     out += &file_block("Dockerfile", "dockerfile", "FROM rust:1.75-slim AS build\nWORKDIR /app\nCOPY . .\nRUN cargo build --release\n\nFROM debian:bookworm-slim\nCOPY --from=build /app/target/release/my-rust-api /usr/local/bin/\nEXPOSE 8080\nCMD [\"my-rust-api\"]");
@@ -2422,8 +2998,11 @@ fn scaffold_rust_web_project() -> String {
 // GO PROJECT
 // ─────────────────────────────────────────────────────────────────────────────
 fn scaffold_go_project() -> String {
-    let mut out = project_header("Go", "Go REST API with standard library net/http, JSON, and middleware.",
-        "my-go-api/\n├── go.mod\n├── main.go\n├── handler/\n│   └── items.go\n├── Dockerfile\n└── .gitignore");
+    let mut out = project_header(
+        "Go",
+        "Go REST API with standard library net/http, JSON, and middleware.",
+        "my-go-api/\n├── go.mod\n├── main.go\n├── handler/\n│   └── items.go\n├── Dockerfile\n└── .gitignore",
+    );
     out += &file_block("go.mod", "text", "module my-go-api\n\ngo 1.21");
     out += &file_block("main.go", "go", "package main\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"net/http\"\n\t\"my-go-api/handler\"\n)\n\nfunc logger(next http.Handler) http.Handler {\n\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n\t\tlog.Printf(\"%s %s\", r.Method, r.URL.Path)\n\t\tnext.ServeHTTP(w, r)\n\t})\n}\n\nfunc main() {\n\tmux := http.NewServeMux()\n\th := handler.NewItemHandler()\n\n\tmux.HandleFunc(\"GET /api/items\", h.List)\n\tmux.HandleFunc(\"POST /api/items\", h.Create)\n\tmux.HandleFunc(\"GET /\", func(w http.ResponseWriter, r *http.Request) {\n\t\tfmt.Fprintf(w, `{\"status\":\"ok\"}`)\n\t})\n\n\taddr := \":8080\"\n\tlog.Printf(\"Server at http://localhost%s\", addr)\n\tlog.Fatal(http.ListenAndServe(addr, logger(mux)))\n}");
     out += &file_block("handler/items.go", "go", "package handler\n\nimport (\n\t\"encoding/json\"\n\t\"net/http\"\n\t\"sync\"\n)\n\ntype Item struct {\n\tID    int     `json:\"id\"`\n\tName  string  `json:\"name\"`\n\tPrice float64 `json:\"price\"`\n}\n\ntype ItemHandler struct {\n\tmu     sync.Mutex\n\titems  []Item\n\tnextID int\n}\n\nfunc NewItemHandler() *ItemHandler {\n\treturn &ItemHandler{\n\t\titems:  []Item{{ID: 1, Name: \"Widget\", Price: 9.99}},\n\t\tnextID: 2,\n\t}\n}\n\nfunc (h *ItemHandler) List(w http.ResponseWriter, r *http.Request) {\n\th.mu.Lock()\n\tdefer h.mu.Unlock()\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tjson.NewEncoder(w).Encode(h.items)\n}\n\nfunc (h *ItemHandler) Create(w http.ResponseWriter, r *http.Request) {\n\tvar input struct {\n\t\tName  string  `json:\"name\"`\n\t\tPrice float64 `json:\"price\"`\n\t}\n\tif err := json.NewDecoder(r.Body).Decode(&input); err != nil {\n\t\thttp.Error(w, `{\"error\":\"invalid json\"}`, 400)\n\t\treturn\n\t}\n\th.mu.Lock()\n\titem := Item{ID: h.nextID, Name: input.Name, Price: input.Price}\n\th.nextID++\n\th.items = append(h.items, item)\n\th.mu.Unlock()\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tw.WriteHeader(201)\n\tjson.NewEncoder(w).Encode(item)\n}");
@@ -2440,11 +3019,19 @@ fn scaffold_python_package() -> String {
     let mut out = project_header("Python Package", "Python package with pyproject.toml, tests, and CLI entry point.",
         "my-python-pkg/\n├── pyproject.toml\n├── README.md\n├── src/\n│   └── mypkg/\n│       ├── __init__.py\n│       ├── core.py\n│       └── cli.py\n├── tests/\n│   ├── __init__.py\n│   └── test_core.py\n└── .gitignore");
     out += &file_block("pyproject.toml", "toml", "[build-system]\nrequires = [\"setuptools>=68.0\", \"wheel\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"mypkg\"\nversion = \"0.1.0\"\ndescription = \"A Python package scaffolded by Kala AI\"\nrequires-python = \">=3.9\"\n\n[project.scripts]\nmypkg = \"mypkg.cli:main\"\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]");
-    out += &file_block("src/mypkg/__init__.py", "python", "from .core import greet, add, fibonacci\n\n__version__ = '0.1.0'");
+    out += &file_block(
+        "src/mypkg/__init__.py",
+        "python",
+        "from .core import greet, add, fibonacci\n\n__version__ = '0.1.0'",
+    );
     out += &file_block("src/mypkg/core.py", "python", "def greet(name: str) -> str:\n    return f'Hello, {name}!'\n\ndef add(a: float, b: float) -> float:\n    return a + b\n\ndef fibonacci(n: int) -> list[int]:\n    if n <= 0: return []\n    if n == 1: return [0]\n    fibs = [0, 1]\n    while len(fibs) < n:\n        fibs.append(fibs[-1] + fibs[-2])\n    return fibs");
     out += &file_block("src/mypkg/cli.py", "python", "import argparse\nfrom . import greet, fibonacci\n\ndef main():\n    parser = argparse.ArgumentParser(description='mypkg CLI')\n    sub = parser.add_subparsers(dest='command')\n\n    hello = sub.add_parser('hello')\n    hello.add_argument('name', help='Your name')\n\n    fib = sub.add_parser('fib')\n    fib.add_argument('n', type=int, help='How many numbers')\n\n    args = parser.parse_args()\n    if args.command == 'hello': print(greet(args.name))\n    elif args.command == 'fib': print(fibonacci(args.n))\n    else: parser.print_help()\n\nif __name__ == '__main__': main()");
     out += &file_block("tests/test_core.py", "python", "from mypkg import greet, add, fibonacci\n\ndef test_greet():\n    assert greet('Kala') == 'Hello, Kala!'\n\ndef test_add():\n    assert add(2, 3) == 5\n    assert add(-1, 1) == 0\n\ndef test_fibonacci():\n    assert fibonacci(0) == []\n    assert fibonacci(1) == [0]\n    assert fibonacci(7) == [0, 1, 1, 2, 3, 5, 8]");
-    out += &file_block(".gitignore", "text", "dist/\n*.egg-info/\n__pycache__/\n*.pyc\n.env\n.venv/");
+    out += &file_block(
+        ".gitignore",
+        "text",
+        "dist/\n*.egg-info/\n__pycache__/\n*.pyc\n.env\n.venv/",
+    );
     out += &project_footer("pip install -e .\nmypkg hello World\nmypkg fib 10\npytest tests/");
     out
 }
@@ -2487,13 +3074,19 @@ fn scaffold_docker_compose() -> String {
     let mut out = project_header("Docker Compose", "Multi-service setup with app, database, and reverse proxy.",
         "my-docker-project/\n├── docker-compose.yml\n├── app/\n│   ├── Dockerfile\n│   ├── requirements.txt\n│   └── main.py\n├── nginx/\n│   └── nginx.conf\n├── .env.example\n└── .gitignore");
     out += &file_block("docker-compose.yml", "yaml", "version: '3.9'\n\nservices:\n  app:\n    build: ./app\n    ports:\n      - '${APP_PORT:-8000}:8000'\n    environment:\n      - DATABASE_URL=postgresql://user:pass@db:5432/mydb\n    depends_on:\n      db:\n        condition: service_healthy\n    restart: unless-stopped\n\n  db:\n    image: postgres:16-alpine\n    environment:\n      POSTGRES_USER: user\n      POSTGRES_PASSWORD: pass\n      POSTGRES_DB: mydb\n    volumes:\n      - pgdata:/var/lib/postgresql/data\n    healthcheck:\n      test: ['CMD-SHELL', 'pg_isready -U user -d mydb']\n      interval: 5s\n      retries: 5\n    restart: unless-stopped\n\n  nginx:\n    image: nginx:alpine\n    ports:\n      - '80:80'\n    volumes:\n      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf\n    depends_on:\n      - app\n    restart: unless-stopped\n\nvolumes:\n  pgdata:");
-    out += &file_block("app/requirements.txt", "text", "fastapi>=0.109.0\nuvicorn[standard]>=0.27.0\npsycopg2-binary>=2.9.0\nsqlalchemy>=2.0.0");
+    out += &file_block(
+        "app/requirements.txt",
+        "text",
+        "fastapi>=0.109.0\nuvicorn[standard]>=0.27.0\npsycopg2-binary>=2.9.0\nsqlalchemy>=2.0.0",
+    );
     out += &file_block("app/main.py", "python", "from fastapi import FastAPI\nimport os\n\napp = FastAPI(title='My Docker App')\nDB_URL = os.getenv('DATABASE_URL', 'sqlite:///./app.db')\n\n@app.get('/')\ndef root(): return {'status': 'ok', 'database': DB_URL.split('@')[-1] if '@' in DB_URL else 'sqlite'}\n\n@app.get('/health')\ndef health(): return {'healthy': True}");
     out += &file_block("app/Dockerfile", "dockerfile", "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\nEXPOSE 8000\nCMD [\"uvicorn\", \"main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"]");
     out += &file_block("nginx/nginx.conf", "nginx", "upstream app {\n    server app:8000;\n}\n\nserver {\n    listen 80;\n    server_name localhost;\n\n    location / {\n        proxy_pass http://app;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    }\n}");
     out += &file_block(".env.example", "text", "APP_PORT=8000\nPOSTGRES_PASSWORD=change_me");
     out += &file_block(".gitignore", "text", ".env\n*.pyc\n__pycache__/");
-    out += &project_footer("cp .env.example .env\ndocker compose up -d\n# App:  http://localhost:8000\n# Nginx: http://localhost");
+    out += &project_footer(
+        "cp .env.example .env\ndocker compose up -d\n# App:  http://localhost:8000\n# Nginx: http://localhost",
+    );
     out
 }
 
@@ -2524,7 +3117,11 @@ fn scaffold_react_express_fullstack() -> String {
 fn scaffold_django_react_fullstack() -> String {
     let mut out = project_header("Django + React Full Stack", "Django REST API backend + React frontend.",
         "my-django-react/\n├── backend/\n│   ├── requirements.txt\n│   ├── manage.py\n│   ├── config/\n│   │   ├── settings.py\n│   │   └── urls.py\n│   └── api/\n│       ├── models.py\n│       ├── serializers.py\n│       ├── views.py\n│       └── urls.py\n├── frontend/\n│   ├── package.json\n│   └── src/\n│       ├── App.jsx\n│       └── index.jsx\n├── docker-compose.yml\n└── .gitignore");
-    out += &file_block("backend/requirements.txt", "text", "django>=5.0\ndjango-rest-framework>=3.14\ndjango-cors-headers>=4.3");
+    out += &file_block(
+        "backend/requirements.txt",
+        "text",
+        "django>=5.0\ndjango-rest-framework>=3.14\ndjango-cors-headers>=4.3",
+    );
     out += &file_block("backend/config/settings.py", "python", "from pathlib import Path\nBASE_DIR = Path(__file__).resolve().parent.parent\nSECRET_KEY = 'change-me'\nDEBUG = True\nALLOWED_HOSTS = ['*']\nINSTALLED_APPS = ['django.contrib.admin','django.contrib.auth','django.contrib.contenttypes','django.contrib.sessions','django.contrib.messages','django.contrib.staticfiles','rest_framework','corsheaders','api']\nMIDDLEWARE = ['corsheaders.middleware.CorsMiddleware','django.middleware.common.CommonMiddleware','django.middleware.csrf.CsrfViewMiddleware','django.contrib.sessions.middleware.SessionMiddleware','django.contrib.auth.middleware.AuthenticationMiddleware','django.contrib.messages.middleware.MessageMiddleware']\nCORS_ALLOW_ALL_ORIGINS = True\nROOT_URLCONF = 'config.urls'\nDATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': BASE_DIR / 'db.sqlite3'}}\nSTATIC_URL = '/static/'\nREST_FRAMEWORK = {'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination', 'PAGE_SIZE': 20}\nTEMPLATES = [{'BACKEND':'django.template.backends.django.DjangoTemplates','DIRS':[],'APP_DIRS':True,'OPTIONS':{'context_processors':['django.template.context_processors.request','django.contrib.auth.context_processors.auth','django.contrib.messages.context_processors.messages']}}]");
     out += &file_block("backend/config/urls.py", "python", "from django.contrib import admin\nfrom django.urls import path, include\nurlpatterns = [path('admin/', admin.site.urls), path('api/', include('api.urls'))]");
     out += &file_block("backend/api/models.py", "python", "from django.db import models\n\nclass Item(models.Model):\n    name = models.CharField(max_length=200)\n    done = models.BooleanField(default=False)\n    created_at = models.DateTimeField(auto_now_add=True)\n    def __str__(self): return self.name");
@@ -2533,7 +3130,11 @@ fn scaffold_django_react_fullstack() -> String {
     out += &file_block("backend/api/urls.py", "python", "from rest_framework.routers import DefaultRouter\nfrom .views import ItemViewSet\n\nrouter = DefaultRouter()\nrouter.register('items', ItemViewSet)\nurlpatterns = router.urls");
     out += &file_block("frontend/package.json", "json", "{\n  \"name\": \"frontend\",\n  \"proxy\": \"http://localhost:8000\",\n  \"dependencies\": { \"react\": \"^18.2.0\", \"react-dom\": \"^18.2.0\", \"react-scripts\": \"5.0.1\" },\n  \"scripts\": { \"start\": \"react-scripts start\", \"build\": \"react-scripts build\" }\n}");
     out += &file_block("frontend/src/App.jsx", "jsx", "import { useState, useEffect } from 'react';\n\nexport default function App() {\n  const [items, setItems] = useState([]);\n  const [text, setText] = useState('');\n\n  useEffect(() => { fetch('/api/items/').then(r => r.json()).then(d => setItems(d.results || d)); }, []);\n\n  const add = async () => {\n    if (!text) return;\n    const r = await fetch('/api/items/', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({name: text}) });\n    setItems([await r.json(), ...items]); setText('');\n  };\n\n  return (\n    <div style={{maxWidth:600,margin:'2rem auto',fontFamily:'sans-serif'}}>\n      <h1>Django + React</h1>\n      <div style={{display:'flex',gap:8,margin:'1rem 0'}}>\n        <input value={text} onChange={e=>setText(e.target.value)} placeholder=\"New item\" style={{flex:1,padding:8,borderRadius:8,border:'1px solid #ddd'}} onKeyDown={e=>e.key==='Enter'&&add()}/>\n        <button onClick={add} style={{padding:'8px 16px',background:'#00d4ff',color:'#fff',border:'none',borderRadius:8}}>Add</button>\n      </div>\n      {items.map(i => <div key={i.id} style={{background:'#fff',padding:12,margin:8,borderRadius:8,boxShadow:'0 1px 4px rgba(0,0,0,.06)'}}>{i.name}</div>)}\n    </div>\n  );\n}");
-    out += &file_block(".gitignore", "text", "node_modules/\ndb.sqlite3\n*.pyc\n__pycache__/\nbuild/\n.env");
+    out += &file_block(
+        ".gitignore",
+        "text",
+        "node_modules/\ndb.sqlite3\n*.pyc\n__pycache__/\nbuild/\n.env",
+    );
     out += &project_footer("# Backend:\ncd backend && pip install -r requirements.txt\npython manage.py migrate && python manage.py runserver\n\n# Frontend (new terminal):\ncd frontend && npm install && npm start");
     out
 }
@@ -2542,7 +3143,11 @@ fn scaffold_django_react_fullstack() -> String {
 pub fn khlm_think_expert(question: &str) -> String {
     let cfg_opt = {
         let lock = config().lock().unwrap_or_else(|e| e.into_inner());
-        if lock.llm_available() { Some(lock.clone()) } else { None }
+        if lock.llm_available() {
+            Some(lock.clone())
+        } else {
+            None
+        }
     };
     if let Some(cfg) = cfg_opt {
         // Multi-turn history + upgraded 7-step reasoning protocol
@@ -2582,7 +3187,11 @@ Use storytelling, metaphors, and thought experiments where they illuminate — n
 pub fn khlm_imagine_expert(question: &str) -> String {
     let cfg_opt = {
         let lock = config().lock().unwrap_or_else(|e| e.into_inner());
-        if lock.llm_available() { Some(lock.clone()) } else { None }
+        if lock.llm_available() {
+            Some(lock.clone())
+        } else {
+            None
+        }
     };
     if let Some(cfg) = cfg_opt {
         let messages = build_messages(KALA_IMAGINE_SYSTEM_PROMPT, question);
@@ -2596,9 +3205,9 @@ pub fn khlm_imagine_expert(question: &str) -> String {
 /// Internal: call LLM with pre-built messages vector.
 fn llm_call_messages(messages: &[crate::llm::LlmMessage], cfg: &KhLmPolyglotConfig) -> Option<String> {
     let mut llm_cfg = match cfg.llm_provider.to_lowercase().as_str() {
-        "ollama"    => crate::llm::LlmConfig::ollama(&cfg.llm_model),
-        "groq"      => crate::llm::LlmConfig::groq(&cfg.llm_api_key, &cfg.llm_model),
-        "openai"    => crate::llm::LlmConfig::openai(&cfg.llm_api_key, &cfg.llm_model),
+        "ollama" => crate::llm::LlmConfig::ollama(&cfg.llm_model),
+        "groq" => crate::llm::LlmConfig::groq(&cfg.llm_api_key, &cfg.llm_model),
+        "openai" => crate::llm::LlmConfig::openai(&cfg.llm_api_key, &cfg.llm_model),
         "anthropic" => crate::llm::LlmConfig::anthropic(&cfg.llm_api_key, &cfg.llm_model),
         _ => return None,
     };
@@ -2617,57 +3226,148 @@ fn llm_call_messages(messages: &[crate::llm::LlmMessage], cfg: &KhLmPolyglotConf
 pub fn khlm_ai_lab(question: &str) -> String {
     let q = question.trim().to_lowercase();
     let llm_ans = ai_lab_llm(question);
-    if !llm_ans.is_empty() { return llm_ans; }
+    if !llm_ans.is_empty() {
+        return llm_ans;
+    }
 
     // ── AI topic routing (existing) ─────────────────────────────────────
-    if q.contains("multi-agent") || q.contains("multi agent") || q.contains("agent team")
-    || q.contains("swarm") || q.contains("consensus") { return lab_multi_agent(); }
-    if q.contains("agent") || (q.contains("memory") && q.contains("agent"))
-    || q.contains("tool call") || q.contains("autonomous") { return lab_agents(); }
-    if q.contains("agi") || q.contains("artificial general") { return lab_agi(); }
-    if q.contains("asi") || q.contains("artificial super") || q.contains("superintelligen") { return lab_asi(); }
-    if q.contains("ai os") || (q.contains("operating system") && q.contains("ai")) { return lab_aios(); }
-    if q.contains("gan") || q.contains("generative adversarial") || q.contains("diffusion")
-    || q.contains("vae") || q.contains("generative ai") { return lab_genai(); }
-    if q.contains("llm") || q.contains("large language") || q.contains("transformer")
-    || q.contains("attention") || q.contains("gpt") || q.contains("bert") { return lab_llm(); }
-    if q.contains("nlp") || q.contains("natural language") || q.contains("tokeniz")
-    || q.contains("tfidf") || q.contains("word2vec") || q.contains("embedding") { return lab_nlp(); }
-    if q.starts_with("rl ") || q.ends_with(" rl") || q.contains(" rl ")
-    || q.contains("reinforcement") || q.contains("q-learning") || q.contains("dqn")
-    || q.contains("reward") || q.contains("bellman") { return lab_rl(); }
-    if q.starts_with("dl ") || q.ends_with(" dl") || q.contains("deep learning")
-    || q.contains("neural net") || q.contains("lstm") || q.contains("gru")
-    || q.contains("backprop") { return lab_dl(); }
-    if q.starts_with("ml ") || q.ends_with(" ml") || q.contains("machine learning")
-    || q.contains("linear regression") || q.contains("decision tree")
-    || q.contains("random forest") || q.contains("k-means") || q.contains("gradient boost")
-    || q.contains("logistic") || q.contains("knn") || q.contains("pca")
-    || q.contains("dbscan") || q.contains("clustering") { return lab_ml(); }
-    if q.contains("math") || q.contains("gradient") || q.contains("calculus")
-    || q.contains("statistic") || q.contains("derivative") || q.contains("linear algebra") { return lab_math(); }
-    if q.contains("programming") || q.contains("algorithm") || q.contains("data structure")
-    || q.contains("complexity") { return lab_programming(); }
-    if q.contains("ai system") || q.contains("pipeline") || q.contains("mlops") { return lab_ai_systems(); }
+    if q.contains("multi-agent")
+        || q.contains("multi agent")
+        || q.contains("agent team")
+        || q.contains("swarm")
+        || q.contains("consensus")
+    {
+        return lab_multi_agent();
+    }
+    if q.contains("agent")
+        || (q.contains("memory") && q.contains("agent"))
+        || q.contains("tool call")
+        || q.contains("autonomous")
+    {
+        return lab_agents();
+    }
+    if q.contains("agi") || q.contains("artificial general") {
+        return lab_agi();
+    }
+    if q.contains("asi") || q.contains("artificial super") || q.contains("superintelligen") {
+        return lab_asi();
+    }
+    if q.contains("ai os") || (q.contains("operating system") && q.contains("ai")) {
+        return lab_aios();
+    }
+    if q.contains("gan")
+        || q.contains("generative adversarial")
+        || q.contains("diffusion")
+        || q.contains("vae")
+        || q.contains("generative ai")
+    {
+        return lab_genai();
+    }
+    if q.contains("llm")
+        || q.contains("large language")
+        || q.contains("transformer")
+        || q.contains("attention")
+        || q.contains("gpt")
+        || q.contains("bert")
+    {
+        return lab_llm();
+    }
+    if q.contains("nlp")
+        || q.contains("natural language")
+        || q.contains("tokeniz")
+        || q.contains("tfidf")
+        || q.contains("word2vec")
+        || q.contains("embedding")
+    {
+        return lab_nlp();
+    }
+    if q.starts_with("rl ")
+        || q.ends_with(" rl")
+        || q.contains(" rl ")
+        || q.contains("reinforcement")
+        || q.contains("q-learning")
+        || q.contains("dqn")
+        || q.contains("reward")
+        || q.contains("bellman")
+    {
+        return lab_rl();
+    }
+    if q.starts_with("dl ")
+        || q.ends_with(" dl")
+        || q.contains("deep learning")
+        || q.contains("neural net")
+        || q.contains("lstm")
+        || q.contains("gru")
+        || q.contains("backprop")
+    {
+        return lab_dl();
+    }
+    if q.starts_with("ml ")
+        || q.ends_with(" ml")
+        || q.contains("machine learning")
+        || q.contains("linear regression")
+        || q.contains("decision tree")
+        || q.contains("random forest")
+        || q.contains("k-means")
+        || q.contains("gradient boost")
+        || q.contains("logistic")
+        || q.contains("knn")
+        || q.contains("pca")
+        || q.contains("dbscan")
+        || q.contains("clustering")
+    {
+        return lab_ml();
+    }
+    if q.contains("math")
+        || q.contains("gradient")
+        || q.contains("calculus")
+        || q.contains("statistic")
+        || q.contains("derivative")
+        || q.contains("linear algebra")
+    {
+        return lab_math();
+    }
+    if q.contains("programming") || q.contains("algorithm") || q.contains("data structure") || q.contains("complexity")
+    {
+        return lab_programming();
+    }
+    if q.contains("ai system") || q.contains("pipeline") || q.contains("mlops") {
+        return lab_ai_systems();
+    }
 
     // ── Smart fallback: detect intent before showing overview ────────────
 
     // Explicit overview requests — show overview when asked "what is AI lab" etc.
-    let wants_overview = q.contains("what is ai lab") || q.contains("what is the ai lab")
-        || q.contains("ai lab capabilities") || q.contains("show capabilities")
-        || q.contains("what can you do") || q.contains("show me everything")
-        || q.contains("lab overview") || q.contains("what's available")
-        || q.contains("whats available") || q.contains("list features")
-        || q.contains("what features") || q == "ai lab" || q == "lab"
-        || q == "ai" || q == "help";
-    if wants_overview { return lab_overview(); }
+    let wants_overview = q.contains("what is ai lab")
+        || q.contains("what is the ai lab")
+        || q.contains("ai lab capabilities")
+        || q.contains("show capabilities")
+        || q.contains("what can you do")
+        || q.contains("show me everything")
+        || q.contains("lab overview")
+        || q.contains("what's available")
+        || q.contains("whats available")
+        || q.contains("list features")
+        || q.contains("what features")
+        || q == "ai lab"
+        || q == "lab"
+        || q == "ai"
+        || q == "help";
+    if wants_overview {
+        return lab_overview();
+    }
 
     // Code generation requests → route to code engine
-    let is_code_req = q.contains("write code") || q.contains("write a code")
-        || q.contains("code for me") || q.contains("write me")
-        || q.contains("write a function") || q.contains("write a program")
-        || q.contains("generate code") || q.contains("create code")
-        || q.starts_with("code ") || q.starts_with("write ")
+    let is_code_req = q.contains("write code")
+        || q.contains("write a code")
+        || q.contains("code for me")
+        || q.contains("write me")
+        || q.contains("write a function")
+        || q.contains("write a program")
+        || q.contains("generate code")
+        || q.contains("create code")
+        || q.starts_with("code ")
+        || q.starts_with("write ")
         || q.starts_with("implement ");
     if is_code_req {
         return format!(
@@ -2682,10 +3382,14 @@ pub fn khlm_ai_lab(question: &str) -> String {
     }
 
     // Image/video/audio generation requests → tell user to switch mode or be specific
-    let is_gen_req = q.contains("generate image") || q.contains("create image")
-        || q.contains("make image") || q.contains("image of")
-        || q.contains("generate video") || q.contains("generate audio")
-        || q.contains("generate music") || q.contains("draw ");
+    let is_gen_req = q.contains("generate image")
+        || q.contains("create image")
+        || q.contains("make image")
+        || q.contains("image of")
+        || q.contains("generate video")
+        || q.contains("generate audio")
+        || q.contains("generate music")
+        || q.contains("draw ");
     if is_gen_req {
         return format!(
             "I can generate that for you! 🎨\n\n\
@@ -2699,9 +3403,12 @@ pub fn khlm_ai_lab(question: &str) -> String {
     }
 
     // Vague "help me with AI" requests → guide them interactively
-    let is_vague_help = q.contains("help me") || q.contains("can you help")
-        || q.contains("help with") || q.contains("ai solution")
-        || q.contains("ai help") || (q.contains("help") && q.split_whitespace().count() <= 8);
+    let is_vague_help = q.contains("help me")
+        || q.contains("can you help")
+        || q.contains("help with")
+        || q.contains("ai solution")
+        || q.contains("ai help")
+        || (q.contains("help") && q.split_whitespace().count() <= 8);
     if is_vague_help {
         return format!(
             "Of course I can help! 🤝 What kind of AI work are you interested in?\n\n\
@@ -2720,11 +3427,20 @@ pub fn khlm_ai_lab(question: &str) -> String {
 
     // General question — try expert ask (web + LLM) instead of static table
     let wc = q.split_whitespace().count();
-    let is_question = q.starts_with("what ") || q.starts_with("who ") || q.starts_with("where ")
-        || q.starts_with("when ") || q.starts_with("why ") || q.starts_with("how ")
-        || q.starts_with("is ") || q.starts_with("are ") || q.starts_with("do ")
-        || q.starts_with("does ") || q.starts_with("can ") || q.starts_with("could ")
-        || q.starts_with("explain ") || q.starts_with("describe ")
+    let is_question = q.starts_with("what ")
+        || q.starts_with("who ")
+        || q.starts_with("where ")
+        || q.starts_with("when ")
+        || q.starts_with("why ")
+        || q.starts_with("how ")
+        || q.starts_with("is ")
+        || q.starts_with("are ")
+        || q.starts_with("do ")
+        || q.starts_with("does ")
+        || q.starts_with("can ")
+        || q.starts_with("could ")
+        || q.starts_with("explain ")
+        || q.starts_with("describe ")
         || q.starts_with("tell me");
     if is_question && wc >= 3 {
         return crate::builtin::BuiltinFunctions::kala_expert_ask(question);
@@ -2760,18 +3476,18 @@ Earlier messages in this session are real prior turns — continue threads, reus
 
 fn ai_lab_llm(question: &str) -> String {
     let cfg = config().lock().unwrap_or_else(|e| e.into_inner());
-    let api_key  = cfg.llm_api_key.clone();
+    let api_key = cfg.llm_api_key.clone();
     let provider = cfg.llm_provider.clone();
-    let model    = cfg.llm_model.clone();
+    let model = cfg.llm_model.clone();
     drop(cfg);
-    if api_key.is_empty() && !matches!(provider.as_str(), "ollama"|"lmstudio") {
+    if api_key.is_empty() && !matches!(provider.as_str(), "ollama" | "lmstudio") {
         return String::new();
     }
     let llm_cfg = match provider.to_lowercase().as_str() {
-        "openai"    => crate::llm::LlmConfig::openai(&api_key, &model),
+        "openai" => crate::llm::LlmConfig::openai(&api_key, &model),
         "anthropic" => crate::llm::LlmConfig::anthropic(&api_key, &model),
-        "groq"      => crate::llm::LlmConfig::groq(&api_key, &model),
-        _           => crate::llm::LlmConfig::ollama(&model),
+        "groq" => crate::llm::LlmConfig::groq(&api_key, &model),
+        _ => crate::llm::LlmConfig::ollama(&model),
     };
     let msgs = build_messages(KALA_AI_LAB_SYSTEM_PROMPT, question);
     match crate::llm::complete(&llm_cfg, &msgs) {
@@ -2781,11 +3497,11 @@ fn ai_lab_llm(question: &str) -> String {
 }
 
 fn lab_math() -> String {
-    use crate::ml_module::{Stats, Gradient};
+    use crate::ml_module::{Gradient, Stats};
     let data = vec![2.0f64, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
     let mean = Stats::mean(&data);
-    let var  = Stats::variance(&data);
-    let std  = Stats::std_dev(&data);
+    let var = Stats::variance(&data);
+    let std = Stats::std_dev(&data);
     let grad = Gradient::derivative(&|x: f64| x * x * x, 2.0);
     format!("## ✨ Kala AI Lab — Mathematics Engine\n\n\
 **Live computation on `[2,4,4,4,5,5,7,9]`:**\n\
@@ -2804,7 +3520,7 @@ fn lab_math() -> String {
 }
 
 fn lab_ml() -> String {
-    use crate::ml_module::{LinearRegression, KMeans, Vector};
+    use crate::ml_module::{KMeans, LinearRegression, Vector};
     // Live: linear regression
     let x: Vec<Vector> = (1..=5).map(|i| Vector::new(vec![i as f64])).collect();
     let y = vec![2.0f64, 4.0, 5.0, 4.0, 5.0];
@@ -2813,15 +3529,18 @@ fn lab_ml() -> String {
     let pred = lr.predict(&[Vector::new(vec![6.0])]);
     // Live: k-means
     let pts: Vec<Vector> = vec![
-        Vector::new(vec![1.0,1.0]), Vector::new(vec![1.5,2.0]),
-        Vector::new(vec![3.0,4.0]), Vector::new(vec![5.0,7.0]),
-        Vector::new(vec![3.5,5.0]),
+        Vector::new(vec![1.0, 1.0]),
+        Vector::new(vec![1.5, 2.0]),
+        Vector::new(vec![3.0, 4.0]),
+        Vector::new(vec![5.0, 7.0]),
+        Vector::new(vec![3.5, 5.0]),
     ];
     let mut km = KMeans::new(2);
     let _ = km.fit(&pts, 50);
     let c0 = km.predict(&Vector::new(vec![1.2, 1.1])).unwrap_or(0);
     let c1 = km.predict(&Vector::new(vec![4.0, 6.0])).unwrap_or(1);
-    format!("## \u{1f916} Kala AI Lab — Machine Learning Engine\n\nLive models trained:\n\n\
+    format!(
+        "## \u{1f916} Kala AI Lab — Machine Learning Engine\n\nLive models trained:\n\n\
 **Linear Regression** — trained on x=[1..5], y=[2,4,5,4,5]\n\
 → Prediction for x=6: **`{:.4}`**\n\n\
 **K-Means (k=2)** — 5 points clustered:\n\
@@ -2839,7 +3558,8 @@ fn lab_ml() -> String {
 | `PCA` | Dimensionality reduction |\n\n\
 ```killer\nmodel = RandomForest::new(n_trees=100, max_depth=5)\nmodel.fit(X_train, y_train)\n```\n\
 *Ask: \"explain gradient boosting\" · \"show DL\" · \"run NLP\"*",
-        pred[0], c0, c1)
+        pred[0], c0, c1
+    )
 }
 
 fn lab_dl() -> String {
@@ -2867,11 +3587,13 @@ fn lab_dl() -> String {
 }
 
 fn lab_nlp() -> String {
-    use crate::ml_module::{Tokenizer, TfIdf};
+    use crate::ml_module::{TfIdf, Tokenizer};
     let mut tfidf = TfIdf::new();
-    let docs = vec!["killer language is fast and powerful",
-                    "kala ai runs inside killer natively",
-                    "machine learning models need data"];
+    let docs = vec![
+        "killer language is fast and powerful",
+        "kala ai runs inside killer natively",
+        "machine learning models need data",
+    ];
     tfidf.fit(&docs);
     let vec_ = tfidf.transform("killer ai language");
     let tokens = Tokenizer::tokenize("Kala is an amazing AI system");
@@ -2958,8 +3680,14 @@ fn lab_genai() -> String {
 fn lab_agents() -> String {
     use crate::ml_module::{ReasoningAgent, Tool};
     let mut agent = ReasoningAgent::new("Kala", "helpful AI assistant", 20);
-    agent.register_tool(Tool { name: "calculator".into(), description: "compute math".into() });
-    agent.register_tool(Tool { name: "search".into(), description: "search knowledge".into() });
+    agent.register_tool(Tool {
+        name: "calculator".into(),
+        description: "compute math".into(),
+    });
+    agent.register_tool(Tool {
+        name: "search".into(),
+        description: "search knowledge".into(),
+    });
     agent.add_message("user", "hello");
     format!("## \u{1f916} Kala AI Lab — AI Agents Engine\n\n\
 **Live agent initialized:**\nAgent **\"Kala\"** · tools: [calculator, search] · 1 message in context\n\n\
@@ -2981,8 +3709,8 @@ fn lab_multi_agent() -> String {
     use crate::ml_module::{AgentTeam, ReasoningAgent};
     let mut team = AgentTeam::new();
     team.add_agent(ReasoningAgent::new("Researcher", "finds information", 20));
-    team.add_agent(ReasoningAgent::new("Analyst",    "analyzes data",      20));
-    team.add_agent(ReasoningAgent::new("Writer",     "synthesizes reports", 20));
+    team.add_agent(ReasoningAgent::new("Analyst", "analyzes data", 20));
+    team.add_agent(ReasoningAgent::new("Writer", "synthesizes reports", 20));
     let (decision, yes, no) = team.consensus_vote("should we proceed?");
     let resps = team.broadcast("new task: summarize the AI landscape", vec![0.1f64; 8]);
     format!("## \u{1f465} Kala AI Lab — Multi-Agent System\n\n\
@@ -3098,7 +3826,8 @@ Say: `write python hello world` · `write html page` · `write rust fibonacci`\n
 }
 
 fn lab_overview() -> String {
-    format!("## 🧪 Kala AI Lab — What is real vs curriculum\n\n\
+    format!(
+        "## 🧪 Kala AI Lab — What is real vs curriculum\n\n\
 ### A) Native Rust engines (runs in this binary)\n\
 | Topic | Try saying | What you get |\n|---|---|---|\n\
 | **Math** | `math gradient descent` | Live stats / gradients (see Math lab) |\n\
@@ -3118,16 +3847,15 @@ fn lab_overview() -> String {
 | **AI Systems** | `ai systems pipeline` | Architecture patterns + native modules |\n\n\
 ### Media (when generation paths are enabled)\n\
 - Image / video / audio prompts may route to Nova / Ask / Imagine — timing depends on build and host.\n\n\
-*Pick a row from (A) for hands-on Rust demos, or (B) for honest conceptual depth.*")
+*Pick a row from (A) for hands-on Rust demos, or (B) for honest conceptual depth.*"
+    )
 }
 
 // Unified 5-Tier Router
 
 /// Core routing function.
 /// Returns (answer, tier_name, latency_ms).
-pub fn khlm_polyglot_ask(operation: &str, lang: &str, code: &str, extra: &str)
-    -> (String, &'static str, u128)
-{
+pub fn khlm_polyglot_ask(operation: &str, lang: &str, code: &str, extra: &str) -> (String, &'static str, u128) {
     let start = Instant::now();
     let cache_key = quick_hash(&format!("{}:{}:{}:{}", operation, lang, code, extra));
 
@@ -3173,7 +3901,12 @@ pub fn khlm_polyglot_ask(operation: &str, lang: &str, code: &str, extra: &str)
             drop(cfg);
             if let Some(answer) = llm_call(&prompt, &cfg_clone) {
                 let ms = start.elapsed().as_millis();
-                let formatted = format_answer(&answer, &format!("KhLM-Polyglot/LLM({})", cfg_clone.llm_provider), 2, ms);
+                let formatted = format_answer(
+                    &answer,
+                    &format!("KhLM-Polyglot/LLM({})", cfg_clone.llm_provider),
+                    2,
+                    ms,
+                );
                 cache_result(cache_key, &formatted, 2, ms);
                 return (formatted, "Tier2/LLM", ms);
             }
@@ -3227,7 +3960,14 @@ pub fn khlm_polyglot_ask(operation: &str, lang: &str, code: &str, extra: &str)
 
 fn cache_result(key: u64, text: &str, tier: u8, ms: u128) {
     if let Ok(mut cfg) = config().lock() {
-        cfg.cache.insert(key, CachedAnswer { text: text.to_string(), tier, ms });
+        cfg.cache.insert(
+            key,
+            CachedAnswer {
+                text: text.to_string(),
+                tier,
+                ms,
+            },
+        );
     }
 }
 
@@ -3267,7 +4007,7 @@ fn get_str_arg(args: &[Value], idx: usize, name: &str) -> Result<String, VmError
     match args.get(idx) {
         Some(Value::Str(s)) => Ok(s.clone().into_string()),
         Some(_) => Err(VmError::runtime_error(format!("{} must be a String", name))),
-        None    => Err(VmError::runtime_error(format!("Missing argument: {}", name))),
+        None => Err(VmError::runtime_error(format!("Missing argument: {}", name))),
     }
 }
 
@@ -3302,9 +4042,9 @@ pub fn builtin_khlm_explain(args: &[Value]) -> Result<Value, VmError> {
 /// khlm_fix(code, error, lang) - return corrected code given an error message.
 pub fn builtin_khlm_fix(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
-    let code  = get_str_arg(args, 0, "code")?;
+    let code = get_str_arg(args, 0, "code")?;
     let error = get_str_arg(args, 1, "error")?;
-    let lang  = get_str_arg(args, 2, "lang").unwrap_or_else(|_| "unknown".into());
+    let lang = get_str_arg(args, 2, "lang").unwrap_or_else(|_| "unknown".into());
     let (answer, _, _) = khlm_polyglot_ask("fix", &lang, &code, &error);
     Ok(Value::Str(answer.into()))
 }
@@ -3312,9 +4052,9 @@ pub fn builtin_khlm_fix(args: &[Value]) -> Result<Value, VmError> {
 /// khlm_translate(code, from_lang, to_lang) - translate between languages.
 pub fn builtin_khlm_translate(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
-    let code      = get_str_arg(args, 0, "code")?;
+    let code = get_str_arg(args, 0, "code")?;
     let from_lang = get_str_arg(args, 1, "from_lang")?;
-    let to_lang   = get_str_arg(args, 2, "to_lang")?;
+    let to_lang = get_str_arg(args, 2, "to_lang")?;
     let (answer, _, _) = khlm_polyglot_ask("translate", &from_lang, &code, &to_lang);
     Ok(Value::Str(answer.into()))
 }
@@ -3365,7 +4105,8 @@ pub fn builtin_khlm_status(_args: &[Value]) -> Result<Value, VmError> {
            khlm_set_rlm(\"/path/to/deepseek-r1.gguf\")\n",
         ask_route,
         if cfg.cag_enabled { "ACTIVE " } else { "DISABLED" },
-        llm_status, rlm_status,
+        llm_status,
+        rlm_status,
         cache_size,
     );
     Ok(Value::Str(out.into()))
@@ -3376,25 +4117,26 @@ pub fn builtin_khlm_status(_args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_khlm_set_llm(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let provider = get_str_arg(args, 0, "provider")?;
-    let api_key  = get_str_arg(args, 1, "api_key").unwrap_or_default();
-    let model    = get_str_arg(args, 2, "model")
-        .unwrap_or_else(|_| default_model_for(&provider));
+    let api_key = get_str_arg(args, 1, "api_key").unwrap_or_default();
+    let model = get_str_arg(args, 2, "model").unwrap_or_else(|_| default_model_for(&provider));
 
-    let valid = matches!(provider.to_lowercase().as_str(),
-        "ollama" | "groq" | "openai" | "anthropic");
+    let valid = matches!(
+        provider.to_lowercase().as_str(),
+        "ollama" | "groq" | "openai" | "anthropic"
+    );
     if !valid {
         return Err(VmError::runtime_error(
-            "khlm_set_llm: provider must be 'ollama', 'groq', 'openai', or 'anthropic'"
+            "khlm_set_llm: provider must be 'ollama', 'groq', 'openai', or 'anthropic'",
         ));
     }
 
     let mut cfg = config().lock().unwrap_or_else(|e| e.into_inner());
     cfg.llm_provider = provider.clone();
-    cfg.llm_api_key  = api_key;
-    cfg.llm_model    = model.clone();
-    Ok(Value::Str(format!(
-        "KhLM Tier 2 LLM configured: {} / {}", provider, model
-    ).into()))
+    cfg.llm_api_key = api_key;
+    cfg.llm_model = model.clone();
+    Ok(Value::Str(
+        format!("KhLM Tier 2 LLM configured: {} / {}", provider, model).into(),
+    ))
 }
 
 /// khlm_set_rlm(model_path) - configure local RLM model for Tier 3.
@@ -3422,9 +4164,9 @@ pub fn clear_all_khlm_caches() -> (usize, usize) {
 /// khlm_cache_clear() / kala_clear_cache() — clear all KhLM answer caches (Polyglot + inference).
 pub fn builtin_khlm_cache_clear(_args: &[Value]) -> Result<Value, VmError> {
     let (poly_n, llm_n) = clear_all_khlm_caches();
-    Ok(Value::Str(format!(
-        "Caches cleared: KhLM-Polyglot={poly_n} entries, inference/LLM={llm_n} entries."
-    ).into()))
+    Ok(Value::Str(
+        format!("Caches cleared: KhLM-Polyglot={poly_n} entries, inference/LLM={llm_n} entries.").into(),
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3481,33 +4223,79 @@ pub fn builtin_khlm_write(args: &[Value]) -> Result<Value, VmError> {
 fn topic_is_code_or_implementation_request(topic: &str) -> bool {
     let q = topic.to_lowercase();
     let wc = q.split_whitespace().count();
-    let langish = q.contains("javascript") || q.contains("typescript") || q.contains("python")
-        || q.contains("rust") || q.contains("kotlin") || q.contains("swift") || q.contains("go ")
-        || q.contains("java") || q.contains("c++") || q.contains("cpp") || q.contains("csharp")
-        || q.contains("ruby") || q.contains("php") || q.contains("sql") || q.contains("html")
-        || q.contains("css") || q.contains("bash") || q.contains("shell")
-        || q.contains("three.js") || q.contains("threejs") || q.contains("webgl") || q.contains("wgpu")
-        || q.contains("react") || q.contains("node.js") || q.contains("nodejs");
-    let codewords = q.contains("function") || q.contains(" class ") || q.starts_with("class ")
-        || q.contains("algorithm") || q.contains("implement") || q.contains("snippet")
-        || q.contains("debug") || q.contains("refactor") || q.contains("unit test")
-        || q.contains("gesture") || q.contains("gestor") || q.contains("gester")
-        || q.contains("facemesh") || q.contains("landmark") || q.contains("import ")
-        || q.contains("api ") || q.contains("endpoint") || q.contains("websocket")
-        || q.contains(".js") || q.contains("jsx") || q.contains("json ");
-    let not_definitional = !q.starts_with("what is ") && !q.starts_with("what are ")
-        && !q.starts_with("why ") && !q.starts_with("explain ") && !q.starts_with("describe ")
-        && !q.starts_with("define ") && !q.starts_with("how does ") && !q.starts_with("how do ");
-    let short_code_ask = q.contains("code") && not_definitional
-        && (q.contains("write") || q.contains("generat") || q.contains("creat") || q.contains("make ")
-            || q.contains("give me") || q.contains("show me") || q.contains("need ")
+    let langish = q.contains("javascript")
+        || q.contains("typescript")
+        || q.contains("python")
+        || q.contains("rust")
+        || q.contains("kotlin")
+        || q.contains("swift")
+        || q.contains("go ")
+        || q.contains("java")
+        || q.contains("c++")
+        || q.contains("cpp")
+        || q.contains("csharp")
+        || q.contains("ruby")
+        || q.contains("php")
+        || q.contains("sql")
+        || q.contains("html")
+        || q.contains("css")
+        || q.contains("bash")
+        || q.contains("shell")
+        || q.contains("three.js")
+        || q.contains("threejs")
+        || q.contains("webgl")
+        || q.contains("wgpu")
+        || q.contains("react")
+        || q.contains("node.js")
+        || q.contains("nodejs");
+    let codewords = q.contains("function")
+        || q.contains(" class ")
+        || q.starts_with("class ")
+        || q.contains("algorithm")
+        || q.contains("implement")
+        || q.contains("snippet")
+        || q.contains("debug")
+        || q.contains("refactor")
+        || q.contains("unit test")
+        || q.contains("gesture")
+        || q.contains("gestor")
+        || q.contains("gester")
+        || q.contains("facemesh")
+        || q.contains("landmark")
+        || q.contains("import ")
+        || q.contains("api ")
+        || q.contains("endpoint")
+        || q.contains("websocket")
+        || q.contains(".js")
+        || q.contains("jsx")
+        || q.contains("json ");
+    let not_definitional = !q.starts_with("what is ")
+        && !q.starts_with("what are ")
+        && !q.starts_with("why ")
+        && !q.starts_with("explain ")
+        && !q.starts_with("describe ")
+        && !q.starts_with("define ")
+        && !q.starts_with("how does ")
+        && !q.starts_with("how do ");
+    let short_code_ask = q.contains("code")
+        && not_definitional
+        && (q.contains("write")
+            || q.contains("generat")
+            || q.contains("creat")
+            || q.contains("make ")
+            || q.contains("give me")
+            || q.contains("show me")
+            || q.contains("need ")
             || (wc <= 6 && !q.starts_with("what") && !q.starts_with("how ")));
     langish || codewords || short_code_ask
 }
 
 /// When the user says only "tell me a story" (no subject), the topic must not be pasted into templates verbatim.
 fn normalize_story_topic_for_prose(topic: &str) -> String {
-    let s = topic.trim().trim_end_matches(|c: char| matches!(c, '.' | '!' | '?')).trim();
+    let s = topic
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?'))
+        .trim();
     let low = s.to_lowercase();
     let meta_only = matches!(
         low.as_ref(),
@@ -3539,11 +4327,7 @@ fn normalize_story_topic_for_prose(topic: &str) -> String {
         }
     }
     let stripped = rest.trim();
-    if stripped.is_empty()
-        || stripped == "a story"
-        || stripped == "story"
-        || stripped == "me a story"
-    {
+    if stripped.is_empty() || stripped == "a story" || stripped == "story" || stripped == "me a story" {
         return "two friends who build a machine that dreams in color".to_string();
     }
     stripped.to_string()
@@ -3555,44 +4339,93 @@ fn native_prose(topic: &str, style: &str) -> String {
         return khlm_generate_code(topic);
     }
     match style.to_lowercase().as_str() {
-        "summary"   => prose_summary(topic),
+        "summary" => prose_summary(topic),
         "technical" => prose_technical(topic),
-        "story"     => prose_story(&normalize_story_topic_for_prose(topic)),
-        "formal"    => prose_formal(topic),
-        "casual"    => prose_casual(topic),
-        "explain"   => prose_explain(topic),
-        _           => prose_essay(topic),
+        "story" => prose_story(&normalize_story_topic_for_prose(topic)),
+        "formal" => prose_formal(topic),
+        "casual" => prose_casual(topic),
+        "explain" => prose_explain(topic),
+        _ => prose_essay(topic),
     }
 }
 
 /// Detect broad domain from topic text for richer context words
 fn topic_domain(topic: &str) -> &'static str {
     let t = topic.to_lowercase();
-    if t.contains("ai") || t.contains("machine learning") || t.contains("neural")
-       || t.contains("language model") || t.contains("killer") || t.contains("software")
-       || t.contains("computer") || t.contains("code") || t.contains("program")
-       || t.contains("algorithm") || t.contains("technology") || t.contains("robot")
-       || t.contains("artificial") || t.contains("deep learning") || t.contains("data science")
-       || t.contains("blockchain") || t.contains("cloud") || t.contains("api")
-    { return "technology"; }
-    if t.contains("climate") || t.contains("environment") || t.contains("carbon")
-       || t.contains("ocean") || t.contains("ecosystem") || t.contains("nature")
-    { return "environment"; }
-    if t.contains("history") || t.contains("war") || t.contains("empire")
-       || t.contains("ancient") || t.contains("revolution") || t.contains("century")
-    { return "history"; }
-    if t.contains("brain") || t.contains("science") || t.contains("physics")
-       || t.contains("biology") || t.contains("chemistry") || t.contains("quantum")
-       || t.contains("space") || t.contains("universe")
-    { return "science"; }
-    if t.contains("economy") || t.contains("market") || t.contains("invest")
-       || t.contains("finance") || t.contains("business") || t.contains("startup")
-    { return "business"; }
-    if t.contains("art ") || t.contains(" art") || t.starts_with("art") && !t.contains("artific")
-       || t.contains("music") || t.contains("film") || t.contains("cinema")
-       || t.contains("literature") || t.contains("culture") || t.contains("creative")
-       || t.contains("painting") || t.contains("sculpture") || t.contains("poetry")
-    { return "arts"; }
+    if t.contains("ai")
+        || t.contains("machine learning")
+        || t.contains("neural")
+        || t.contains("language model")
+        || t.contains("killer")
+        || t.contains("software")
+        || t.contains("computer")
+        || t.contains("code")
+        || t.contains("program")
+        || t.contains("algorithm")
+        || t.contains("technology")
+        || t.contains("robot")
+        || t.contains("artificial")
+        || t.contains("deep learning")
+        || t.contains("data science")
+        || t.contains("blockchain")
+        || t.contains("cloud")
+        || t.contains("api")
+    {
+        return "technology";
+    }
+    if t.contains("climate")
+        || t.contains("environment")
+        || t.contains("carbon")
+        || t.contains("ocean")
+        || t.contains("ecosystem")
+        || t.contains("nature")
+    {
+        return "environment";
+    }
+    if t.contains("history")
+        || t.contains("war")
+        || t.contains("empire")
+        || t.contains("ancient")
+        || t.contains("revolution")
+        || t.contains("century")
+    {
+        return "history";
+    }
+    if t.contains("brain")
+        || t.contains("science")
+        || t.contains("physics")
+        || t.contains("biology")
+        || t.contains("chemistry")
+        || t.contains("quantum")
+        || t.contains("space")
+        || t.contains("universe")
+    {
+        return "science";
+    }
+    if t.contains("economy")
+        || t.contains("market")
+        || t.contains("invest")
+        || t.contains("finance")
+        || t.contains("business")
+        || t.contains("startup")
+    {
+        return "business";
+    }
+    if t.contains("art ")
+        || t.contains(" art")
+        || t.starts_with("art") && !t.contains("artific")
+        || t.contains("music")
+        || t.contains("film")
+        || t.contains("cinema")
+        || t.contains("literature")
+        || t.contains("culture")
+        || t.contains("creative")
+        || t.contains("painting")
+        || t.contains("sculpture")
+        || t.contains("poetry")
+    {
+        return "arts";
+    }
     "general"
 }
 
@@ -3600,13 +4433,25 @@ fn topic_domain(topic: &str) -> &'static str {
 fn domain_vocab(domain: &str) -> (&'static str, &'static str, &'static str) {
     // returns (transition_word, evidence_word, impact_word)
     match domain {
-        "technology"   => ("Furthermore,",  "empirical benchmarks demonstrate", "transformative potential"),
-        "environment"  => ("Moreover,",     "ecological data reveals",          "long-term sustainability"),
-        "history"      => ("In addition,",  "historical records show",          "lasting legacy"),
-        "science"      => ("Subsequently,", "experimental evidence confirms",   "paradigm-shifting implications"),
-        "business"     => ("Additionally,", "market analysis indicates",        "competitive advantage"),
-        "arts"         => ("Beyond this,",  "critical examination reveals",     "profound cultural impact"),
-        _              => ("Furthermore,",  "careful analysis shows",           "significant consequences"),
+        "technology" => (
+            "Furthermore,",
+            "empirical benchmarks demonstrate",
+            "transformative potential",
+        ),
+        "environment" => ("Moreover,", "ecological data reveals", "long-term sustainability"),
+        "history" => ("In addition,", "historical records show", "lasting legacy"),
+        "science" => (
+            "Subsequently,",
+            "experimental evidence confirms",
+            "paradigm-shifting implications",
+        ),
+        "business" => ("Additionally,", "market analysis indicates", "competitive advantage"),
+        "arts" => (
+            "Beyond this,",
+            "critical examination reveals",
+            "profound cultural impact",
+        ),
+        _ => ("Furthermore,", "careful analysis shows", "significant consequences"),
     }
 }
 
@@ -3642,8 +4487,10 @@ fn prose_essay(topic: &str) -> String {
          of those who shape it. The most important investment any individual \
          or organisation can make is not simply to adopt {topic}, but to \
          understand it deeply enough to wield it wisely.",
-        topic = topic, evidence = evidence,
-        transition = transition, impact = impact
+        topic = topic,
+        evidence = evidence,
+        transition = transition,
+        impact = impact
     )
 }
 
@@ -3665,8 +4512,10 @@ fn prose_summary(topic: &str) -> String {
            sustainability remain active areas of debate.\n\n\
          Bottom line: {topic} is significant, consequential, and best \
          understood through direct engagement rather than passive observation.",
-        topic = topic, domain = domain,
-        evidence = evidence, impact = impact
+        topic = topic,
+        domain = domain,
+        evidence = evidence,
+        impact = impact
     )
 }
 
@@ -3777,8 +4626,11 @@ fn prose_formal(topic: &str) -> String {
          between the two outcomes rests principally on the quality, timeliness, \
          and strategic coherence of the response. Prompt, informed action is \
          strongly advised.",
-        topic = topic, domain = domain,
-        transition = transition, evidence = evidence, impact = impact
+        topic = topic,
+        domain = domain,
+        transition = transition,
+        evidence = evidence,
+        impact = impact
     )
 }
 
@@ -3842,4 +4694,3 @@ fn prose_explain(topic: &str) -> String {
         topic = topic
     )
 }
-

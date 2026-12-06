@@ -22,7 +22,9 @@ pub struct ProcessResult {
 
 impl ProcessResult {
     /// Check if stdout contains a substring.
-    pub fn stdout_contains(&self, s: &str) -> bool { self.stdout.contains(s) }
+    pub fn stdout_contains(&self, s: &str) -> bool {
+        self.stdout.contains(s)
+    }
 
     /// Get stdout lines.
     pub fn stdout_lines(&self) -> Vec<&str> {
@@ -30,7 +32,9 @@ impl ProcessResult {
     }
 
     /// Trim stdout.
-    pub fn stdout_trimmed(&self) -> &str { self.stdout.trim() }
+    pub fn stdout_trimmed(&self) -> &str {
+        self.stdout.trim()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -127,7 +131,9 @@ impl ProcessBuilder {
             cmd.stdin(Stdio::piped());
         }
 
-        let mut child = cmd.spawn().map_err(|e| format!("failed to spawn '{}': {}", self.program, e))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn '{}': {}", self.program, e))?;
 
         // Write stdin if provided
         if let Some(ref data) = self.stdin_data {
@@ -156,7 +162,11 @@ impl ProcessBuilder {
         if result.success {
             Ok(result.stdout.trim().to_string())
         } else {
-            Err(format!("process exited with code {}: {}", result.exit_code, result.stderr.trim()))
+            Err(format!(
+                "process exited with code {}: {}",
+                result.exit_code,
+                result.stderr.trim()
+            ))
         }
     }
 
@@ -211,7 +221,9 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    pub fn new() -> Self { Self { stages: Vec::new() } }
+    pub fn new() -> Self {
+        Self { stages: Vec::new() }
+    }
 
     /// Add a stage to the pipeline.
     pub fn pipe(mut self, builder: ProcessBuilder) -> Self {
@@ -242,7 +254,9 @@ impl Pipeline {
 }
 
 impl Default for Pipeline {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

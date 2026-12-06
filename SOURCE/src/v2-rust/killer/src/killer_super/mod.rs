@@ -2,22 +2,22 @@
 // Killer Super v4.0 - Unified compiler with 16-stage pipeline
 // Consolidates: Phase 1-5 + Custom Optimization + Full Advanced Stages
 
-pub mod config;
-pub mod pipeline;
 pub mod compiler_api;
+pub mod config;
 pub mod diagnostics;
-pub mod stages;
-pub mod llvm_ir;
 pub mod gpu_backend;
+pub mod llvm_ir;
 pub mod perf_profiling;
+pub mod pipeline;
+pub mod stages;
 
-pub use config::{KillerSuperConfig, OptimizationLevel, CompilerMode, TargetArch};
-pub use compiler_api::{KillerSuper, CompilationResult, CompilerStats};
-pub use pipeline::CompilationPipeline;
+pub use compiler_api::{CompilationResult, CompilerStats, KillerSuper};
+pub use config::{CompilerMode, KillerSuperConfig, OptimizationLevel, TargetArch};
 pub use diagnostics::{Diagnostic, DiagnosticLevel, DiagnosticsCollector};
-pub use llvm_ir::{LLVMModule, LLVMFunction, LLVMInstruction};
-pub use gpu_backend::{GpuDevice, GpuKernel, GpuExecutionPlan, GpuDeviceType};
-pub use perf_profiling::{CompilationProfile, StageProfiler, CacheAnalyzer, MemoryAccessAnalyzer};
+pub use gpu_backend::{GpuDevice, GpuDeviceType, GpuExecutionPlan, GpuKernel};
+pub use llvm_ir::{LLVMFunction, LLVMInstruction, LLVMModule};
+pub use perf_profiling::{CacheAnalyzer, CompilationProfile, MemoryAccessAnalyzer, StageProfiler};
+pub use pipeline::CompilationPipeline;
 
 /// Version string for Killer Super
 pub const KILLER_SUPER_VERSION: &str = "4.0.0";

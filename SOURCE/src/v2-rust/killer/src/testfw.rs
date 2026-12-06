@@ -41,7 +41,11 @@ fn fnv(s: &str) -> u32 {
 }
 
 fn func_name_for(name: &str, occurrence: usize) -> String {
-    let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(40).collect();
+    let slug: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(40)
+        .collect();
     if occurrence == 0 {
         format!("__ktest_{slug}_{:08x}", fnv(name))
     } else {
@@ -90,7 +94,8 @@ pub fn parse_test_header(line: &str) -> Option<(String, usize, usize)> {
 
 /// Rewrite `test "name" {` headers into function headers (one output line per input line).
 pub fn lower(source: &str) -> String {
-    let needs_prelude = crate::linemask::has(source, "assert_throws(") && !crate::linemask::has(source, "fn assert_throws");
+    let needs_prelude =
+        crate::linemask::has(source, "assert_throws(") && !crate::linemask::has(source, "fn assert_throws");
     if !crate::linemask::has(source, "test") && !needs_prelude {
         return source.to_string();
     }
@@ -129,16 +134,28 @@ pub fn discover(source: &str) -> Vec<TestCase> {
         if let Some((name, _, _)) = parse_test_header(line) {
             let occ = seen.iter().filter(|n| **n == name).count();
             seen.push(name.clone());
-            tests.push(TestCase { func: func_name_for(&name, occ), name, line: i + 1 });
+            tests.push(TestCase {
+                func: func_name_for(&name, occ),
+                name,
+                line: i + 1,
+            });
         } else if depth == 0 {
             let t = masked.trim();
             let t = t.strip_prefix("async ").unwrap_or(t);
             for kw in ["fn ", "kfn "] {
                 if let Some(rest) = t.strip_prefix(kw) {
-                    let name: String = rest.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    let name: String = rest
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
                     let after = rest.trim_start()[name.len()..].trim_start();
                     if name.starts_with("test_") && after.starts_with("()") {
-                        tests.push(TestCase { func: name.clone(), name, line: i + 1 });
+                        tests.push(TestCase {
+                            func: name.clone(),
+                            name,
+                            line: i + 1,
+                        });
                     }
                 }
             }
@@ -159,9 +176,18 @@ pub fn discover(source: &str) -> Vec<TestCase> {
 
 fn repr(v: &Value) -> String {
     match v {
-        Value::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")),
+        Value::Str(s) => format!(
+            "\"{}\"",
+            s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+        ),
         Value::Array(a) => format!("[{}]", a.to_vec().iter().map(repr).collect::<Vec<_>>().join(", ")),
-        Value::Dict(d) => format!("{{{}}}", d.iter().map(|(k, v)| format!("\"{}\": {}", k, repr(&v))).collect::<Vec<_>>().join(", ")),
+        Value::Dict(d) => format!(
+            "{{{}}}",
+            d.iter()
+                .map(|(k, v)| format!("\"{}\": {}", k, repr(&v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         other => format!("{other}"),
     }
 }
@@ -183,17 +209,29 @@ pub fn assert_eq_message(a: &Value, b: &Value) -> String {
         (Value::Array(x), Value::Array(y)) => {
             let (xs, ys) = (x.to_vec(), y.to_vec());
             if let Some(i) = (0..xs.len().min(ys.len())).find(|&i| xs[i] != ys[i]) {
-                msg.push_str(&format!("\n  diff:  index {i}: left {}, right {}", repr(&xs[i]), repr(&ys[i])));
+                msg.push_str(&format!(
+                    "\n  diff:  index {i}: left {}, right {}",
+                    repr(&xs[i]),
+                    repr(&ys[i])
+                ));
             }
             if xs.len() != ys.len() {
-                msg.push_str(&format!("\n  diff:  lengths differ: left {}, right {}", xs.len(), ys.len()));
+                msg.push_str(&format!(
+                    "\n  diff:  lengths differ: left {}, right {}",
+                    xs.len(),
+                    ys.len()
+                ));
             }
         }
         (Value::Dict(x), Value::Dict(y)) => {
             for (k, v) in x.iter() {
                 match y.get(&k) {
                     None => msg.push_str(&format!("\n  diff:  key \"{k}\" only on the left")),
-                    Some(w) if w != v => msg.push_str(&format!("\n  diff:  key \"{k}\": left {}, right {}", repr(&v), repr(&w))),
+                    Some(w) if w != v => msg.push_str(&format!(
+                        "\n  diff:  key \"{k}\": left {}, right {}",
+                        repr(&v),
+                        repr(&w)
+                    )),
                     _ => {}
                 }
             }
@@ -241,7 +279,10 @@ fn assert_throws(f, expected = "") {
 "#;
 
 fn kstr(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+    )
 }
 
 /// Run the selected tests of one source text; `Err` when the file itself fails to compile or its
@@ -290,7 +331,8 @@ pub fn run_source(source: &str, selected: &[TestCase]) -> Result<Vec<(String, bo
 
 fn is_legacy_test_file(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).map_or(false, |name| {
-        name.ends_with(".killer") && (name.starts_with("test_") || name.starts_with("_test_") || name.ends_with("_test.killer"))
+        name.ends_with(".killer")
+            && (name.starts_with("test_") || name.starts_with("_test_") || name.ends_with("_test.killer"))
     })
 }
 
@@ -325,7 +367,15 @@ pub fn run_file(path: &Path, filter: Option<&str>) -> Vec<TestResult> {
     let file = path.display().to_string();
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
-        Err(e) => return vec![TestResult { file: file.clone(), name: "(read)".into(), ok: false, error: format!("cannot read {file}: {e}"), millis: 0 }],
+        Err(e) => {
+            return vec![TestResult {
+                file: file.clone(),
+                name: "(read)".into(),
+                ok: false,
+                error: format!("cannot read {file}: {e}"),
+                millis: 0,
+            }]
+        }
     };
     crate::cli_tools::prepare_script(path);
     let tests = discover(&source);
@@ -342,7 +392,13 @@ pub fn run_file(path: &Path, filter: Option<&str>) -> Vec<TestResult> {
             Ok(()) => (true, String::new()),
             Err(e) => (false, e.to_string()),
         };
-        return vec![TestResult { file, name, ok, error, millis: started.elapsed().as_millis() as u64 }];
+        return vec![TestResult {
+            file,
+            name,
+            ok,
+            error,
+            millis: started.elapsed().as_millis() as u64,
+        }];
     }
     let selected: Vec<TestCase> = tests.into_iter().filter(|t| matches(&t.name)).collect();
     if selected.is_empty() {
@@ -351,15 +407,33 @@ pub fn run_file(path: &Path, filter: Option<&str>) -> Vec<TestResult> {
     match run_source(&source, &selected) {
         Ok(results) => results
             .into_iter()
-            .map(|(name, ok, error, millis)| TestResult { file: file.clone(), name, ok, error, millis })
+            .map(|(name, ok, error, millis)| TestResult {
+                file: file.clone(),
+                name,
+                ok,
+                error,
+                millis,
+            })
             .collect(),
-        Err(e) => vec![TestResult { file, name: "(file)".into(), ok: false, error: e, millis: started.elapsed().as_millis() as u64 }],
+        Err(e) => vec![TestResult {
+            file,
+            name: "(file)".into(),
+            ok: false,
+            error: e,
+            millis: started.elapsed().as_millis() as u64,
+        }],
     }
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
-        .chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect()
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        .collect()
 }
 
 /// JUnit XML for a run.
@@ -373,22 +447,39 @@ pub fn junit_xml(results: &[TestResult]) -> String {
     let total_fail = results.iter().filter(|r| !r.ok).count();
     let total_ms: u64 = results.iter().map(|r| r.millis).sum();
     let mut x = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    x.push_str(&format!("<testsuites tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n", results.len(), total_fail, total_ms as f64 / 1000.0));
+    x.push_str(&format!(
+        "<testsuites tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n",
+        results.len(),
+        total_fail,
+        total_ms as f64 / 1000.0
+    ));
     for f in files {
         let rs: Vec<&TestResult> = results.iter().filter(|r| r.file == f).collect();
         let fails = rs.iter().filter(|r| !r.ok).count();
         let ms: u64 = rs.iter().map(|r| r.millis).sum();
         x.push_str(&format!(
             "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n",
-            xml_escape(f), rs.len(), fails, ms as f64 / 1000.0
+            xml_escape(f),
+            rs.len(),
+            fails,
+            ms as f64 / 1000.0
         ));
         for r in rs {
-            x.push_str(&format!("    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"", xml_escape(&r.file), xml_escape(&r.name), r.millis as f64 / 1000.0));
+            x.push_str(&format!(
+                "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"",
+                xml_escape(&r.file),
+                xml_escape(&r.name),
+                r.millis as f64 / 1000.0
+            ));
             if r.ok {
                 x.push_str("/>\n");
             } else {
                 let first = r.error.lines().next().unwrap_or("");
-                x.push_str(&format!(">\n      <failure message=\"{}\">{}</failure>\n    </testcase>\n", xml_escape(first), xml_escape(&r.error)));
+                x.push_str(&format!(
+                    ">\n      <failure message=\"{}\">{}</failure>\n    </testcase>\n",
+                    xml_escape(first),
+                    xml_escape(&r.error)
+                ));
             }
         }
         x.push_str("  </testsuite>\n");
@@ -425,7 +516,12 @@ pub fn cmd_test(args: &[String]) -> i32 {
                 let p = Path::new(a);
                 if p.exists() {
                     paths.push(p.to_path_buf());
-                } else if a.contains('/') || a.contains('\\') || a.ends_with(".killer") || a.starts_with('.') || a.starts_with('~') {
+                } else if a.contains('/')
+                    || a.contains('\\')
+                    || a.ends_with(".killer")
+                    || a.starts_with('.')
+                    || a.starts_with('~')
+                {
                     // written like a path but absent: an error, not a filter matching nothing
                     eprintln!("killer test: path '{a}' does not exist");
                     return 2;
@@ -499,7 +595,11 @@ pub fn cmd_test(args: &[String]) -> i32 {
             return 2;
         }
     }
-    if failed > 0 || none_found { 1 } else { 0 }
+    if failed > 0 || none_found {
+        1
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
@@ -544,13 +644,22 @@ mod tests {
     fn discovers_blocks_and_functions() {
         let src = "fn helper(x) {\n  return x\n}\nfn test_one() {\n  assert_eq(1, 1)\n}\ntest \"two\" {\n  assert_eq(2, 2)\n}\n";
         let t = discover(src);
-        assert_eq!(t.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["test_one", "two"]);
+        assert_eq!(
+            t.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["test_one", "two"]
+        );
     }
 
     #[test]
     fn assert_eq_diff_is_readable() {
-        let m = assert_eq_message(&Value::from(vec![Value::Number(1.0), Value::Number(2.0)]), &Value::from(vec![Value::Number(1.0), Value::Number(3.0)]));
-        assert!(m.contains("left:  [1, 2]") && m.contains("right: [1, 3]") && m.contains("index 1"), "{m}");
+        let m = assert_eq_message(
+            &Value::from(vec![Value::Number(1.0), Value::Number(2.0)]),
+            &Value::from(vec![Value::Number(1.0), Value::Number(3.0)]),
+        );
+        assert!(
+            m.contains("left:  [1, 2]") && m.contains("right: [1, 3]") && m.contains("index 1"),
+            "{m}"
+        );
         let m = assert_eq_message(&Value::Str("hello".into()), &Value::Str("help".into()));
         assert!(m.contains("character 3"), "{m}");
     }
@@ -569,16 +678,37 @@ test \"throws\" {\n  assert_throws(thrower, \"boom\")\n}\nfn test_plain() {\n  a
         assert_eq!(by["fails"], false);
         assert_eq!(by["throws"], true);
         assert_eq!(by["test_plain"], true);
-        assert!(results.iter().find(|r| r.0 == "fails").unwrap().2.contains("assert_eq failed"));
+        assert!(results
+            .iter()
+            .find(|r| r.0 == "fails")
+            .unwrap()
+            .2
+            .contains("assert_eq failed"));
     }
 
     #[test]
     fn junit_is_escaped() {
         let x = junit_xml(&[
-            TestResult { file: "a.killer".into(), name: "x<y".into(), ok: true, error: String::new(), millis: 5 },
-            TestResult { file: "a.killer".into(), name: "bad".into(), ok: false, error: "oops & \"more\"\nline2".into(), millis: 1 },
+            TestResult {
+                file: "a.killer".into(),
+                name: "x<y".into(),
+                ok: true,
+                error: String::new(),
+                millis: 5,
+            },
+            TestResult {
+                file: "a.killer".into(),
+                name: "bad".into(),
+                ok: false,
+                error: "oops & \"more\"\nline2".into(),
+                millis: 1,
+            },
         ]);
         assert!(x.contains("tests=\"2\" failures=\"1\""));
-        assert!(x.contains("name=\"x&lt;y\"") && x.contains("&amp;") && x.contains("<failure message=\"oops &amp; &quot;more&quot;\">"));
+        assert!(
+            x.contains("name=\"x&lt;y\"")
+                && x.contains("&amp;")
+                && x.contains("<failure message=\"oops &amp; &quot;more&quot;\">")
+        );
     }
 }

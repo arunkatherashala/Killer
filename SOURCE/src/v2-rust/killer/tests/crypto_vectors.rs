@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn unhex(s: &str) -> Vec<u8> {
     assert!(s.len() % 2 == 0, "odd hex");
-    (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
+    (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -26,14 +28,27 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// Run a Killer program; returns (success, stdout lines, stderr).
 fn killer(src: &str) -> (bool, Vec<String>, String) {
-    let dir: PathBuf = std::env::temp_dir().join(format!("killer_crypto_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "killer_crypto_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).current_dir(&dir).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let s = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
-    let lines = s(&out.stdout).trim_end_matches('\n').split('\n').map(|l| l.to_string()).collect();
+    let lines = s(&out.stdout)
+        .trim_end_matches('\n')
+        .split('\n')
+        .map(|l| l.to_string())
+        .collect();
     (out.status.success(), lines, s(&out.stderr))
 }
 
@@ -58,7 +73,11 @@ fn reference(args: &[&str]) -> Option<String> {
     let py = python()?;
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/crypto_reference.py");
     let out = Command::new(py).arg(script).args(args).output().unwrap();
-    assert!(out.status.success(), "python reference failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "python reference failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     Some(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"))
 }
 
@@ -67,7 +86,8 @@ fn reference(args: &[&str]) -> Option<String> {
 
 const ABC: &[u8] = b"abc";
 const M448: &[u8] = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-const M896: &[u8] = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+const M896: &[u8] =
+    b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
 
 const SHA256_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const SHA256_EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -112,12 +132,29 @@ fn sha256_fips_180_in_every_implementation() {
     for (msg, want) in &cases {
         let label = format!("length {}", msg.len());
         assert_eq!(hex(&encryption::sha256(msg)), *want, "encryption::sha256, {}", label);
-        assert_eq!(hex(&android_security::sha256(msg)), *want, "android_security::sha256, {}", label);
-        assert_eq!(hex(&ghost_vm::sha256_digest(msg)), *want, "ghost_vm::sha256_digest, {}", label);
-        assert_eq!(pkg_files::sha256_hex(msg), *want, "pkg_files::sha256_hex, {}", label);
-        assert_eq!(hex(&cryptography_solver::sha256(msg)), *want, "cryptography_solver::sha256, {}", label);
         assert_eq!(
-            hex(&encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA256).hash(msg).unwrap()),
+            hex(&android_security::sha256(msg)),
+            *want,
+            "android_security::sha256, {}",
+            label
+        );
+        assert_eq!(
+            hex(&ghost_vm::sha256_digest(msg)),
+            *want,
+            "ghost_vm::sha256_digest, {}",
+            label
+        );
+        assert_eq!(pkg_files::sha256_hex(msg), *want, "pkg_files::sha256_hex, {}", label);
+        assert_eq!(
+            hex(&cryptography_solver::sha256(msg)),
+            *want,
+            "cryptography_solver::sha256, {}",
+            label
+        );
+        assert_eq!(
+            hex(&encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA256)
+                .hash(msg)
+                .unwrap()),
             *want,
             "HashingEngine, {}",
             label
@@ -138,12 +175,18 @@ fn sha512_fips_180() {
     }
     for (msg, want) in &cases {
         assert_eq!(hex(&encryption::sha512(msg)), *want, "sha512, length {}", msg.len());
-        let via_engine = encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA512).hash(msg).unwrap();
+        let via_engine = encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA512)
+            .hash(msg)
+            .unwrap();
         assert_eq!(hex(&via_engine), *want);
-        assert!(encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA512).verify(msg, &via_engine).unwrap());
+        assert!(encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA512)
+            .verify(msg, &via_engine)
+            .unwrap());
     }
     // SHA-3 is not implemented and says so
-    assert!(encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA3_256).hash(b"x").is_err());
+    assert!(encryption::HashingEngine::new(encryption::HashingAlgorithm::SHA3_256)
+        .hash(b"x")
+        .is_err());
 }
 
 #[test]
@@ -155,7 +198,10 @@ fn sha1_fips_180_and_websocket_accept_key() {
     assert_eq!(h(M896), "a49b2446a02c645bf419f995b67091253a04a259");
     assert_eq!(h(&vec![b'a'; 1_000_000]), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
     // RFC 6455 section 1.3
-    assert_eq!(net_sock::accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    assert_eq!(
+        net_sock::accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
 }
 
 #[test]
@@ -187,10 +233,25 @@ println(len(sha256_bytes("abc")))
     ));
     let a = |n: usize| A_RUNS.iter().find(|r| r.0 == n).unwrap().1;
     let want = vec![
-        SHA256_ABC, SHA256_EMPTY, SHA256_448, SHA256_896, SHA256_1M, SHA256_1M, SHA256_ABC, SHA256_448, SHA256_1M,
-        a(55), a(56), a(64), a(65), a(128),
+        SHA256_ABC,
+        SHA256_EMPTY,
+        SHA256_448,
+        SHA256_896,
+        SHA256_1M,
+        SHA256_1M,
+        SHA256_ABC,
+        SHA256_448,
+        SHA256_1M,
+        a(55),
+        a(56),
+        a(64),
+        a(65),
+        a(128),
     ];
-    assert_eq!(out[..want.len()], want.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]);
+    assert_eq!(
+        out[..want.len()],
+        want.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..]
+    );
     // base64 of the 32 raw digest bytes of "abc"
     assert_eq!(out[want.len()], "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
     assert_eq!(out[want.len() + 1], "32");
@@ -223,7 +284,10 @@ fn hmac_sha256_rfc_4231_cases_1_to_7() {
         assert!(got.starts_with(want), "RFC 4231 case {}: got {}", i + 1, got);
     }
     // key exactly 64 bytes (block size), 65 bytes (hashed first), and empty key/data, against Python's hmac module
-    assert_eq!(hex(&encryption::hmac_sha256(b"", b"")), "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad");
+    assert_eq!(
+        hex(&encryption::hmac_sha256(b"", b"")),
+        "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+    );
 }
 
 #[test]
@@ -249,9 +313,17 @@ println(hmac_sha256("", ""))
 "#,
     );
     for (i, (_, _, want)) in rfc4231().iter().enumerate() {
-        assert!(out[i].starts_with(want), "RFC 4231 case {} via killer: got {}", i + 1, out[i]);
+        assert!(
+            out[i].starts_with(want),
+            "RFC 4231 case {} via killer: got {}",
+            i + 1,
+            out[i]
+        );
     }
-    assert_eq!(out[7], "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad");
+    assert_eq!(
+        out[7],
+        "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -278,11 +350,23 @@ fn pbkdf2_vectors() -> Vec<(&'static [u8], &'static [u8], u32, usize, &'static s
 fn pbkdf2_hmac_sha256_known_answers() {
     for (pw, salt, iters, len, want) in pbkdf2_vectors() {
         let got = encryption::pbkdf2_hmac_sha256(pw, salt, iters, len);
-        assert_eq!(hex(&got), want, "pbkdf2_hmac_sha256 {:?}/{:?}/{}/{}", String::from_utf8_lossy(pw), String::from_utf8_lossy(salt), iters, len);
+        assert_eq!(
+            hex(&got),
+            want,
+            "pbkdf2_hmac_sha256 {:?}/{:?}/{}/{}",
+            String::from_utf8_lossy(pw),
+            String::from_utf8_lossy(salt),
+            iters,
+            len
+        );
         // the single-block function used by secure_encrypt must agree on the first 32 bytes
         if iters <= 4096 {
             let first = android_security::pbkdf2_sha256(pw, salt, iters);
-            assert!(hex(&first).starts_with(&want[..want.len().min(64)]), "android pbkdf2_sha256, {} iterations", iters);
+            assert!(
+                hex(&first).starts_with(&want[..want.len().min(64)]),
+                "android pbkdf2_sha256, {} iterations",
+                iters
+            );
         }
     }
     let long_pw = vec![b'k'; 100];
@@ -295,19 +379,48 @@ fn pbkdf2_hmac_sha256_known_answers() {
 #[test]
 fn pbkdf2_output_depends_on_every_input() {
     let base = encryption::pbkdf2_hmac_sha256(b"password", b"salt", 10, 32);
-    assert_eq!(base, encryption::pbkdf2_hmac_sha256(b"password", b"salt", 10, 32), "deterministic");
-    assert_ne!(base, encryption::pbkdf2_hmac_sha256(b"password", b"salt2", 10, 32), "a different salt gives a different key");
-    assert_ne!(base, encryption::pbkdf2_hmac_sha256(b"password", b"Salt", 10, 32), "salt is case sensitive");
-    assert_ne!(base, encryption::pbkdf2_hmac_sha256(b"passwore", b"salt", 10, 32), "a different password gives a different key");
-    assert_ne!(base, encryption::pbkdf2_hmac_sha256(b"password", b"salt", 11, 32), "a different iteration count gives a different key");
+    assert_eq!(
+        base,
+        encryption::pbkdf2_hmac_sha256(b"password", b"salt", 10, 32),
+        "deterministic"
+    );
+    assert_ne!(
+        base,
+        encryption::pbkdf2_hmac_sha256(b"password", b"salt2", 10, 32),
+        "a different salt gives a different key"
+    );
+    assert_ne!(
+        base,
+        encryption::pbkdf2_hmac_sha256(b"password", b"Salt", 10, 32),
+        "salt is case sensitive"
+    );
+    assert_ne!(
+        base,
+        encryption::pbkdf2_hmac_sha256(b"passwore", b"salt", 10, 32),
+        "a different password gives a different key"
+    );
+    assert_ne!(
+        base,
+        encryption::pbkdf2_hmac_sha256(b"password", b"salt", 11, 32),
+        "a different iteration count gives a different key"
+    );
     // a shorter output is a prefix of a longer one
-    assert_eq!(base[..20], encryption::pbkdf2_hmac_sha256(b"password", b"salt", 10, 20)[..]);
+    assert_eq!(
+        base[..20],
+        encryption::pbkdf2_hmac_sha256(b"password", b"salt", 10, 20)[..]
+    );
     // zero iterations is treated as one (it does not skip the hash, and does not panic)
-    assert_eq!(encryption::pbkdf2_hmac_sha256(b"p", b"s", 0, 32), encryption::pbkdf2_hmac_sha256(b"p", b"s", 1, 32));
+    assert_eq!(
+        encryption::pbkdf2_hmac_sha256(b"p", b"s", 0, 32),
+        encryption::pbkdf2_hmac_sha256(b"p", b"s", 1, 32)
+    );
     assert!(encryption::pbkdf2_hmac_sha256(b"p", b"s", 1, 0).is_empty());
     // password hashes use a fresh random salt each time and verify only the right password
     let hasher = encryption::PasswordHasher::new(encryption::KeyDerivationFunction::PBKDF2);
-    let (h1, h2) = (hasher.hash_password("hunter2").unwrap(), hasher.hash_password("hunter2").unwrap());
+    let (h1, h2) = (
+        hasher.hash_password("hunter2").unwrap(),
+        hasher.hash_password("hunter2").unwrap(),
+    );
     assert_ne!(h1.salt, h2.salt);
     assert_ne!(h1.hash, h2.hash);
     assert_eq!(h1.salt.len(), 16);
@@ -319,8 +432,16 @@ fn pbkdf2_output_depends_on_every_input() {
     tampered.hash[31] ^= 1;
     assert!(!hasher.verify_password("hunter2", &tampered).unwrap());
     // and the key-derivation functions that are not implemented refuse instead of returning something weak
-    for kdf in [encryption::KeyDerivationFunction::Argon2id, encryption::KeyDerivationFunction::HKDF, encryption::KeyDerivationFunction::Scrypt] {
-        assert!(encryption::PasswordHasher::new(kdf).hash_password("x").is_err(), "{} must not pretend to work", kdf);
+    for kdf in [
+        encryption::KeyDerivationFunction::Argon2id,
+        encryption::KeyDerivationFunction::HKDF,
+        encryption::KeyDerivationFunction::Scrypt,
+    ] {
+        assert!(
+            encryption::PasswordHasher::new(kdf).hash_password("x").is_err(),
+            "{} must not pretend to work",
+            kdf
+        );
     }
 }
 
@@ -365,7 +486,9 @@ fn rfc8439_section_2_4_2_keystream_encryption_through_the_aead() {
 /// RFC 8439 appendix A.5: (key, nonce, aad, plain text, ciphertext || tag). The plain text is
 /// Internet-Draft boilerplate with curly quotes (UTF-8 e2 80 9c / e2 80 9d) and slashes, 265 bytes.
 fn a5() -> ([u8; 32], [u8; 12], Vec<u8>, Vec<u8>) {
-    let key: [u8; 32] = unhex("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0").try_into().unwrap();
+    let key: [u8; 32] = unhex("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0")
+        .try_into()
+        .unwrap();
     let nonce: [u8; 12] = unhex("000000000102030405060708").try_into().unwrap();
     let aad = unhex("f33388860000000000004e91");
     let pt = "Internet-Drafts are draft documents valid for a maximum of six months and may be updated, replaced, or obsoleted by other documents at any time. It is inappropriate to use Internet-Drafts as reference material or to cite them other than as /\u{201c}work in progress./\u{201d}";
@@ -378,8 +501,15 @@ fn rfc8439_appendix_a5() {
     assert_eq!(pt.len(), 265);
     let sealed = aead::seal(&key, &nonce, &aad, &pt);
     assert_eq!(sealed.len(), 265 + 16);
-    assert_eq!(hex(&sealed[..32]), "64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb2");
-    assert_eq!(hex(&sealed[265..]), "eead9d67890cbb22392336fea1851f38", "tag from RFC 8439 A.5");
+    assert_eq!(
+        hex(&sealed[..32]),
+        "64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb2"
+    );
+    assert_eq!(
+        hex(&sealed[265..]),
+        "eead9d67890cbb22392336fea1851f38",
+        "tag from RFC 8439 A.5"
+    );
     assert_eq!(aead::open(&key, &nonce, &aad, &sealed).expect("must decrypt"), pt);
 }
 
@@ -392,7 +522,12 @@ fn aead_rejects_every_kind_of_tampering() {
         for bit in [0x01u8, 0x80] {
             let mut bad = sealed.clone();
             bad[i] ^= bit;
-            assert!(aead::open(&key, &nonce, &aad, &bad).is_none(), "flipped bit {:#x} of byte {} accepted", bit, i);
+            assert!(
+                aead::open(&key, &nonce, &aad, &bad).is_none(),
+                "flipped bit {:#x} of byte {} accepted",
+                bit,
+                i
+            );
         }
     }
     // wrong tag (all zero, all ones), wrong key, wrong nonce, wrong or missing aad
@@ -437,9 +572,16 @@ fn nonce_reuse_is_the_callers_problem_and_the_library_never_reuses() {
     // The AEAD primitive is deterministic: the same (key, nonce) twice leaks the XOR of the plaintexts. That is
     // inherent to ChaCha20-Poly1305, so the callers must (and do) draw a fresh random nonce per message.
     let (key, nonce) = ([3u8; 32], [4u8; 12]);
-    let (c1, c2) = (aead::seal(&key, &nonce, &[], b"attack at dawn!!"), aead::seal(&key, &nonce, &[], b"retreat at dusk!"));
+    let (c1, c2) = (
+        aead::seal(&key, &nonce, &[], b"attack at dawn!!"),
+        aead::seal(&key, &nonce, &[], b"retreat at dusk!"),
+    );
     let x: Vec<u8> = c1[..16].iter().zip(&c2[..16]).map(|(a, b)| a ^ b).collect();
-    let px: Vec<u8> = b"attack at dawn!!".iter().zip(b"retreat at dusk!").map(|(a, b)| a ^ b).collect();
+    let px: Vec<u8> = b"attack at dawn!!"
+        .iter()
+        .zip(b"retreat at dusk!")
+        .map(|(a, b)| a ^ b)
+        .collect();
     assert_eq!(x, px, "demonstrates why a nonce must never be reused with one key");
     // the engine draws 12 fresh bytes from the OS generator for every message: 2000 messages, 2000 distinct nonces
     let engine = encryption::EncryptionEngine::default();
@@ -456,18 +598,38 @@ fn encryption_engine_validates_key_length_and_refuses_unimplemented_ciphers() {
     let engine = encryption::EncryptionEngine::default();
     let good = engine.encrypt(b"x", &[0u8; 32]).unwrap();
     for len in [0usize, 1, 16, 24, 31, 33, 64] {
-        assert!(engine.encrypt(b"x", &vec![0u8; len]).is_err(), "a {}-byte key must be refused", len);
-        assert!(engine.decrypt(&good, &vec![0u8; len]).is_err(), "decrypt with a {}-byte key must be refused", len);
+        assert!(
+            engine.encrypt(b"x", &vec![0u8; len]).is_err(),
+            "a {}-byte key must be refused",
+            len
+        );
+        assert!(
+            engine.decrypt(&good, &vec![0u8; len]).is_err(),
+            "decrypt with a {}-byte key must be refused",
+            len
+        );
     }
     let e = engine.encrypt(b"hello", &[9u8; 32]).unwrap();
     assert_eq!(e.tag.len(), 16);
     assert_ne!(e.ciphertext, b"hello".to_vec(), "ciphertext is not the plain text");
     assert_eq!(engine.decrypt(&e, &[9u8; 32]).unwrap(), b"hello".to_vec());
     // AES is not implemented: the old code returned a XOR-with-the-key fake that "worked"; now it errors
-    for algo in [encryption::EncryptionAlgorithm::AES256GCM, encryption::EncryptionAlgorithm::AES256CBC] {
-        assert!(encryption::EncryptionEngine::new(algo).encrypt(b"x", &[0u8; 32]).is_err(), "{} must not pretend to work", algo);
+    for algo in [
+        encryption::EncryptionAlgorithm::AES256GCM,
+        encryption::EncryptionAlgorithm::AES256CBC,
+    ] {
+        assert!(
+            encryption::EncryptionEngine::new(algo)
+                .encrypt(b"x", &[0u8; 32])
+                .is_err(),
+            "{} must not pretend to work",
+            algo
+        );
     }
-    assert!(cryptography_solver::aes_encrypt(b"plain", &[0u8; 32]).is_err(), "aes_encrypt used to return the plaintext unchanged");
+    assert!(
+        cryptography_solver::aes_encrypt(b"plain", &[0u8; 32]).is_err(),
+        "aes_encrypt used to return the plaintext unchanged"
+    );
     assert!(cryptography_solver::aes_decrypt(b"x", &[0u8; 32]).is_err());
 }
 
@@ -489,7 +651,15 @@ fn constant_time_compare_is_correct_on_every_position() {
 // ---------------------------------------------------------------------------------------------------------------
 // base64 and hex
 
-const B64_VECTORS: &[(&str, &str)] = &[("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")];
+const B64_VECTORS: &[(&str, &str)] = &[
+    ("", ""),
+    ("f", "Zg=="),
+    ("fo", "Zm8="),
+    ("foo", "Zm9v"),
+    ("foob", "Zm9vYg=="),
+    ("fooba", "Zm9vYmE="),
+    ("foobar", "Zm9vYmFy"),
+];
 
 #[test]
 fn killer_base64_rfc_4648_section_10() {
@@ -542,7 +712,9 @@ println(base64_encode(bytes_fill(bytes_new(5), 251)))
 fn killer_base64_invalid_input_is_an_error_not_garbage() {
     // base64_decode(): lenient about whitespace, missing padding and the URL-safe alphabet, strict about everything
     // that would make the decoded bytes ambiguous. b64_decode() is the strict RFC 4648 decoder (padding required).
-    let bad = ["@@@@", "Zg=", "Zg=a", "Z", "Zm9vY", "Zh==", "Zg===", "=Zg=", "Zg==Zg==", "Zm9v!", "Zm9=", "====", "Zm9vYg=a"];
+    let bad = [
+        "@@@@", "Zg=", "Zg=a", "Z", "Zm9vY", "Zh==", "Zg===", "=Zg=", "Zg==Zg==", "Zm9v!", "Zm9=", "====", "Zm9vYg=a",
+    ];
     let strict_extra = ["Zg", "Zm9vYg", "Zm9vYQ", "Zg== ="];
     let list = |xs: &[&str]| xs.iter().map(|s| format!("\"{}\"", s)).collect::<Vec<_>>().join(", ");
     let strict: Vec<&str> = bad.iter().chain(strict_extra.iter()).copied().collect();
@@ -655,7 +827,10 @@ println(bytes_len(raw))
 "#
     ));
     assert_eq!(&out[..4], ["true", "true", "true", "true"]);
-    assert_eq!(out[4], "6", "six encryptions of the same text under the same password must all differ");
+    assert_eq!(
+        out[4], "6",
+        "six encryptions of the same text under the same password must all differ"
+    );
     assert_eq!(out[5], "6", "salt and nonce (bytes 8..36) must be fresh every time");
     assert_eq!(out[6], "S1NFMw==", "format 3 prefix KSE3");
     // 4 magic + 4 iterations + 16 salt + 12 nonce + ciphertext + 16 tag
@@ -730,7 +905,11 @@ println(slice(u[0], 14, 15))
 "#,
     );
     // one random byte is below 0x80 half the time, and base64_decode then returns text, so check its encoding instead
-    assert_eq!(&out[..5], ["32", "32", "4", "1024", "1024"], "default 32 bytes, capped at 1024; 1 byte is 4 base64 characters");
+    assert_eq!(
+        &out[..5],
+        ["32", "32", "4", "1024", "1024"],
+        "default 32 bytes, capped at 1024; 1 byte is 4 base64 characters"
+    );
     assert_eq!(out[5], "true");
     assert_eq!(out[6], "50");
     assert_eq!(out[7], "200");
@@ -776,15 +955,37 @@ fn python_sweep_matches_every_primitive() {
         let k32: Vec<u8> = (0..32).map(|i| ((n * 3 + i * 5) % 256) as u8).collect();
         let aad = &data[..(n % 29).min(n)];
         let mut check = |kind: &str, have: String| {
-            assert_eq!(&have, got.get(&(kind.to_string(), n)).unwrap(), "{} mismatch at input size {}", kind, n);
+            assert_eq!(
+                &have,
+                got.get(&(kind.to_string(), n)).unwrap(),
+                "{} mismatch at input size {}",
+                kind,
+                n
+            );
             checked += 1;
         };
         check("sha256", hex(&encryption::sha256(&data)));
         check("sha512", hex(&encryption::sha512(&data)));
         check("sha1", hex(&net_sock::sha1(&data)));
         check("hmac", hex(&encryption::hmac_sha256(key, &data)));
-        check("pbkdf2", hex(&encryption::pbkdf2_hmac_sha256(pw, salt, 1 + (n % 5) as u32, 1 + n % 80)));
-        check("aead", hex(&aead::seal(&k32.try_into().unwrap(), &nonce.try_into().unwrap(), aad, &data)));
+        check(
+            "pbkdf2",
+            hex(&encryption::pbkdf2_hmac_sha256(
+                pw,
+                salt,
+                1 + (n % 5) as u32,
+                1 + n % 80,
+            )),
+        );
+        check(
+            "aead",
+            hex(&aead::seal(
+                &k32.try_into().unwrap(),
+                &nonce.try_into().unwrap(),
+                aad,
+                &data,
+            )),
+        );
     }
     assert_eq!(checked, 43 * 6);
 }
@@ -797,18 +998,28 @@ fn python_and_killer_decrypt_each_others_secure_encrypt_output() {
     }
     // Python encrypts (fixed salt and nonce), Killer decrypts
     let from_python = reference(&["kse2-encrypt", "pässword", "héllo wörld 123"]).unwrap();
-    let out = killer_ok(&format!("println(secure_decrypt(\"{}\", \"pässword\"))\nprintln(secure_encrypt(\"héllo wörld 123\", \"pässword\"))\n", from_python.trim()));
+    let out = killer_ok(&format!(
+        "println(secure_decrypt(\"{}\", \"pässword\"))\nprintln(secure_encrypt(\"héllo wörld 123\", \"pässword\"))\n",
+        from_python.trim()
+    ));
     assert_eq!(out[0], "héllo wörld 123");
     // Killer encrypts (random salt and nonce), Python decrypts
     let plain = reference(&["kse3-decrypt", out[1].trim(), "pässword"]).unwrap();
     assert_eq!(plain, "héllo wörld 123");
     // Python also writes the new format (600,000 rounds) and Killer reads it; the old format stays readable
     let from_python3 = reference(&["kse3-encrypt", "pässword", "héllo wörld 123"]).unwrap();
-    let out3 = killer_ok(&format!("println(secure_decrypt(\"{}\", \"pässword\"))", from_python3.trim()));
+    let out3 = killer_ok(&format!(
+        "println(secure_decrypt(\"{}\", \"pässword\"))",
+        from_python3.trim()
+    ));
     assert_eq!(out3[0], "héllo wörld 123");
     // and a wrong password makes the Python reference fail too (so the check above is not vacuous)
     let py = python().unwrap();
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/crypto_reference.py");
-    let bad = Command::new(py).arg(script).args(["kse3-decrypt", out[1].trim(), "wrong"]).output().unwrap();
+    let bad = Command::new(py)
+        .arg(script)
+        .args(["kse3-decrypt", out[1].trim(), "wrong"])
+        .output()
+        .unwrap();
     assert!(!bad.status.success());
 }

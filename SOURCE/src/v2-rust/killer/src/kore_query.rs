@@ -8,12 +8,19 @@
 // Usage:
 //   let result = kore_query("SELECT category, SUM(total) FROM data.kore WHERE quantity > 10 GROUP BY category");
 //
-use crate::kore_v2::{KoreReader, KVal};
+use crate::kore_v2::{KVal, KoreReader};
 use std::collections::HashMap;
 
 // ── Query AST ────────────────────────────────────────────────────────────────
 #[derive(Debug, Clone)]
-pub enum AggFunc { Count, Sum, Avg, Min, Max, None }
+pub enum AggFunc {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    None,
+}
 
 #[derive(Debug, Clone)]
 pub struct SelectCol {
@@ -23,7 +30,15 @@ pub struct SelectCol {
 }
 
 #[derive(Debug, Clone)]
-pub enum FilterOp { Eq, Neq, Gt, Lt, Gte, Lte, Contains }
+pub enum FilterOp {
+    Eq,
+    Neq,
+    Gt,
+    Lt,
+    Gte,
+    Lte,
+    Contains,
+}
 
 #[derive(Debug, Clone)]
 pub struct WhereClause {
@@ -38,7 +53,7 @@ pub struct KoreQuery {
     pub from: String,
     pub where_clauses: Vec<WhereClause>,
     pub group_by: Vec<String>,
-    pub order_by: Option<(String, bool)>,  // (col, ascending)
+    pub order_by: Option<(String, bool)>, // (col, ascending)
     pub limit: Option<usize>,
 }
 
@@ -65,19 +80,28 @@ impl QueryResult {
     pub fn display_table(&self, max_rows: usize) -> String {
         let mut out = String::new();
         // Header
-        let widths: Vec<usize> = self.columns.iter().enumerate().map(|(ci, name)| {
-            let mut w = name.len();
-            for row in self.rows.iter().take(max_rows) {
-                if ci < row.len() { w = w.max(row[ci].display().len()); }
-            }
-            w.min(40)
-        }).collect();
+        let widths: Vec<usize> = self
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(ci, name)| {
+                let mut w = name.len();
+                for row in self.rows.iter().take(max_rows) {
+                    if ci < row.len() {
+                        w = w.max(row[ci].display().len());
+                    }
+                }
+                w.min(40)
+            })
+            .collect();
 
         for (ci, name) in self.columns.iter().enumerate() {
             out.push_str(&format!("{:width$}", name, width = widths[ci] + 2));
         }
         out.push('\n');
-        for w in &widths { out.push_str(&"-".repeat(*w + 2)); }
+        for w in &widths {
+            out.push_str(&"-".repeat(*w + 2));
+        }
         out.push('\n');
 
         for row in self.rows.iter().take(max_rows) {
@@ -102,38 +126,67 @@ pub fn parse_query(sql: &str) -> Result<KoreQuery, String> {
     let upper = sql.to_uppercase();
 
     // Extract SELECT columns
-    let select_start = if upper.starts_with("SELECT ") { 7 } else {
+    let select_start = if upper.starts_with("SELECT ") {
+        7
+    } else {
         return Err("Query must start with SELECT".to_string());
     };
-    let from_pos = upper.find(" FROM ")
-        .ok_or("Missing FROM clause")?;
+    let from_pos = upper.find(" FROM ").ok_or("Missing FROM clause")?;
     let select_str = &sql[select_start..from_pos];
 
-    let select: Vec<SelectCol> = select_str.split(',').map(|s| {
-        let s = s.trim();
-        let upper_s = s.to_uppercase();
-        if upper_s.starts_with("COUNT(") {
-            let inner = s[6..].trim_end_matches(')').trim();
-            SelectCol { name: inner.to_string(), agg: AggFunc::Count, alias: Some(format!("COUNT({})", inner)) }
-        } else if upper_s.starts_with("SUM(") {
-            let inner = s[4..].trim_end_matches(')').trim();
-            SelectCol { name: inner.to_string(), agg: AggFunc::Sum, alias: Some(format!("SUM({})", inner)) }
-        } else if upper_s.starts_with("AVG(") {
-            let inner = s[4..].trim_end_matches(')').trim();
-            SelectCol { name: inner.to_string(), agg: AggFunc::Avg, alias: Some(format!("AVG({})", inner)) }
-        } else if upper_s.starts_with("MIN(") {
-            let inner = s[4..].trim_end_matches(')').trim();
-            SelectCol { name: inner.to_string(), agg: AggFunc::Min, alias: Some(format!("MIN({})", inner)) }
-        } else if upper_s.starts_with("MAX(") {
-            let inner = s[4..].trim_end_matches(')').trim();
-            SelectCol { name: inner.to_string(), agg: AggFunc::Max, alias: Some(format!("MAX({})", inner)) }
-        } else {
-            SelectCol { name: s.to_string(), agg: AggFunc::None, alias: None }
-        }
-    }).collect();
+    let select: Vec<SelectCol> = select_str
+        .split(',')
+        .map(|s| {
+            let s = s.trim();
+            let upper_s = s.to_uppercase();
+            if upper_s.starts_with("COUNT(") {
+                let inner = s[6..].trim_end_matches(')').trim();
+                SelectCol {
+                    name: inner.to_string(),
+                    agg: AggFunc::Count,
+                    alias: Some(format!("COUNT({})", inner)),
+                }
+            } else if upper_s.starts_with("SUM(") {
+                let inner = s[4..].trim_end_matches(')').trim();
+                SelectCol {
+                    name: inner.to_string(),
+                    agg: AggFunc::Sum,
+                    alias: Some(format!("SUM({})", inner)),
+                }
+            } else if upper_s.starts_with("AVG(") {
+                let inner = s[4..].trim_end_matches(')').trim();
+                SelectCol {
+                    name: inner.to_string(),
+                    agg: AggFunc::Avg,
+                    alias: Some(format!("AVG({})", inner)),
+                }
+            } else if upper_s.starts_with("MIN(") {
+                let inner = s[4..].trim_end_matches(')').trim();
+                SelectCol {
+                    name: inner.to_string(),
+                    agg: AggFunc::Min,
+                    alias: Some(format!("MIN({})", inner)),
+                }
+            } else if upper_s.starts_with("MAX(") {
+                let inner = s[4..].trim_end_matches(')').trim();
+                SelectCol {
+                    name: inner.to_string(),
+                    agg: AggFunc::Max,
+                    alias: Some(format!("MAX({})", inner)),
+                }
+            } else {
+                SelectCol {
+                    name: s.to_string(),
+                    agg: AggFunc::None,
+                    alias: None,
+                }
+            }
+        })
+        .collect();
 
     // Extract FROM
-    let from_end = upper[from_pos + 6..].find(" WHERE ")
+    let from_end = upper[from_pos + 6..]
+        .find(" WHERE ")
         .or_else(|| upper[from_pos + 6..].find(" GROUP "))
         .or_else(|| upper[from_pos + 6..].find(" ORDER "))
         .or_else(|| upper[from_pos + 6..].find(" LIMIT "))
@@ -144,7 +197,8 @@ pub fn parse_query(sql: &str) -> Result<KoreQuery, String> {
     // Extract WHERE clauses
     let mut where_clauses = Vec::new();
     if let Some(where_pos) = upper.find(" WHERE ") {
-        let where_end = upper[where_pos + 7..].find(" GROUP ")
+        let where_end = upper[where_pos + 7..]
+            .find(" GROUP ")
             .or_else(|| upper[where_pos + 7..].find(" ORDER "))
             .or_else(|| upper[where_pos + 7..].find(" LIMIT "))
             .map(|p| where_pos + 7 + p)
@@ -160,18 +214,23 @@ pub fn parse_query(sql: &str) -> Result<KoreQuery, String> {
 
     // Extract GROUP BY
     let group_by = if let Some(gb_pos) = upper.find(" GROUP BY ") {
-        let gb_end = upper[gb_pos + 10..].find(" ORDER ")
+        let gb_end = upper[gb_pos + 10..]
+            .find(" ORDER ")
             .or_else(|| upper[gb_pos + 10..].find(" LIMIT "))
             .map(|p| gb_pos + 10 + p)
             .unwrap_or(sql.len());
-        sql[gb_pos + 10..gb_end].split(',').map(|s| s.trim().to_string()).collect()
+        sql[gb_pos + 10..gb_end]
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .collect()
     } else {
         Vec::new()
     };
 
     // Extract ORDER BY
     let order_by = if let Some(ob_pos) = upper.find(" ORDER BY ") {
-        let ob_end = upper[ob_pos + 10..].find(" LIMIT ")
+        let ob_end = upper[ob_pos + 10..]
+            .find(" LIMIT ")
             .map(|p| ob_pos + 10 + p)
             .unwrap_or(sql.len());
         let ob_str = sql[ob_pos + 10..ob_end].trim();
@@ -189,17 +248,34 @@ pub fn parse_query(sql: &str) -> Result<KoreQuery, String> {
         None
     };
 
-    Ok(KoreQuery { select, from, where_clauses, group_by, order_by, limit })
+    Ok(KoreQuery {
+        select,
+        from,
+        where_clauses,
+        group_by,
+        order_by,
+        limit,
+    })
 }
 
 fn parse_where_clause(clause: &str) -> Result<(String, FilterOp, String), String> {
-    let ops = [(">=", FilterOp::Gte), ("<=", FilterOp::Lte), ("!=", FilterOp::Neq),
-               (">", FilterOp::Gt), ("<", FilterOp::Lt), ("=", FilterOp::Eq),
-               ("CONTAINS", FilterOp::Contains)];
+    let ops = [
+        (">=", FilterOp::Gte),
+        ("<=", FilterOp::Lte),
+        ("!=", FilterOp::Neq),
+        (">", FilterOp::Gt),
+        ("<", FilterOp::Lt),
+        ("=", FilterOp::Eq),
+        ("CONTAINS", FilterOp::Contains),
+    ];
     for (sym, op) in &ops {
         if let Some(pos) = clause.to_uppercase().find(sym) {
             let col = clause[..pos].trim().to_string();
-            let val = clause[pos + sym.len()..].trim().trim_matches('\'').trim_matches('"').to_string();
+            let val = clause[pos + sym.len()..]
+                .trim()
+                .trim_matches('\'')
+                .trim_matches('"')
+                .to_string();
             return Ok((col, op.clone(), val));
         }
     }
@@ -216,13 +292,19 @@ pub fn kore_query(sql: &str) -> Result<QueryResult, String> {
     // Determine which columns we actually need (pruning!)
     let mut needed_cols: Vec<String> = Vec::new();
     for sc in &query.select {
-        if sc.name != "*" && !needed_cols.contains(&sc.name) { needed_cols.push(sc.name.clone()); }
+        if sc.name != "*" && !needed_cols.contains(&sc.name) {
+            needed_cols.push(sc.name.clone());
+        }
     }
     for wc in &query.where_clauses {
-        if !needed_cols.contains(&wc.col) { needed_cols.push(wc.col.clone()); }
+        if !needed_cols.contains(&wc.col) {
+            needed_cols.push(wc.col.clone());
+        }
     }
     for gb in &query.group_by {
-        if !needed_cols.contains(gb) { needed_cols.push(gb.clone()); }
+        if !needed_cols.contains(gb) {
+            needed_cols.push(gb.clone());
+        }
     }
 
     // Handle SELECT *
@@ -242,7 +324,9 @@ pub fn kore_query(sql: &str) -> Result<QueryResult, String> {
     for wc in &query.where_clauses {
         if let Some(col_vals) = col_data.get(&wc.col) {
             for i in 0..nrows {
-                if !mask[i] { continue; }
+                if !mask[i] {
+                    continue;
+                }
                 mask[i] = eval_filter(&col_vals[i], &wc.op, &wc.val);
             }
         }
@@ -255,21 +339,39 @@ pub fn kore_query(sql: &str) -> Result<QueryResult, String> {
 
     // Simple SELECT (no GROUP BY)
     let out_cols: Vec<SelectCol> = if select_all {
-        reader.columns.iter().map(|c| SelectCol { name: c.name.clone(), agg: AggFunc::None, alias: None }).collect()
+        reader
+            .columns
+            .iter()
+            .map(|c| SelectCol {
+                name: c.name.clone(),
+                agg: AggFunc::None,
+                alias: None,
+            })
+            .collect()
     } else {
         query.select.clone()
     };
 
-    let col_names: Vec<String> = out_cols.iter()
+    let col_names: Vec<String> = out_cols
+        .iter()
         .map(|s| s.alias.clone().unwrap_or_else(|| s.name.clone()))
         .collect();
 
     let mut rows: Vec<Vec<KVal>> = Vec::new();
     for i in 0..nrows {
-        if !mask[i] { continue; }
-        let row: Vec<KVal> = out_cols.iter().map(|sc| {
-            col_data.get(&sc.name).and_then(|v| v.get(i)).cloned().unwrap_or(KVal::Null)
-        }).collect();
+        if !mask[i] {
+            continue;
+        }
+        let row: Vec<KVal> = out_cols
+            .iter()
+            .map(|sc| {
+                col_data
+                    .get(&sc.name)
+                    .and_then(|v| v.get(i))
+                    .cloned()
+                    .unwrap_or(KVal::Null)
+            })
+            .collect();
         rows.push(row);
     }
 
@@ -278,7 +380,11 @@ pub fn kore_query(sql: &str) -> Result<QueryResult, String> {
         let ci = col_names.iter().position(|c| c == col).unwrap_or(0);
         rows.sort_by(|a, b| {
             let cmp = compare_kval(a.get(ci).unwrap_or(&KVal::Null), b.get(ci).unwrap_or(&KVal::Null));
-            if asc { cmp } else { cmp.reverse() }
+            if asc {
+                cmp
+            } else {
+                cmp.reverse()
+            }
         });
     }
 
@@ -299,20 +405,32 @@ fn eval_filter(val: &KVal, op: &FilterOp, target: &str) -> bool {
         FilterOp::Eq => val.display() == target,
         FilterOp::Neq => val.display() != target,
         FilterOp::Gt => {
-            if let Ok(t) = target.parse::<f64>() { val.as_f64() > t }
-            else { val.as_str() > target }
+            if let Ok(t) = target.parse::<f64>() {
+                val.as_f64() > t
+            } else {
+                val.as_str() > target
+            }
         }
         FilterOp::Lt => {
-            if let Ok(t) = target.parse::<f64>() { val.as_f64() < t }
-            else { val.as_str() < target }
+            if let Ok(t) = target.parse::<f64>() {
+                val.as_f64() < t
+            } else {
+                val.as_str() < target
+            }
         }
         FilterOp::Gte => {
-            if let Ok(t) = target.parse::<f64>() { val.as_f64() >= t }
-            else { val.as_str() >= target }
+            if let Ok(t) = target.parse::<f64>() {
+                val.as_f64() >= t
+            } else {
+                val.as_str() >= target
+            }
         }
         FilterOp::Lte => {
-            if let Ok(t) = target.parse::<f64>() { val.as_f64() <= t }
-            else { val.as_str() <= target }
+            if let Ok(t) = target.parse::<f64>() {
+                val.as_f64() <= t
+            } else {
+                val.as_str() <= target
+            }
         }
         FilterOp::Contains => val.as_str().contains(target),
     }
@@ -339,16 +457,28 @@ fn execute_group_by(
     // Build group keys
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
     for i in 0..nrows {
-        if !mask[i] { continue; }
-        let key: Vec<String> = query.group_by.iter().map(|gb| {
-            col_data.get(gb).and_then(|v| v.get(i)).map(|v| v.display()).unwrap_or_default()
-        }).collect();
+        if !mask[i] {
+            continue;
+        }
+        let key: Vec<String> = query
+            .group_by
+            .iter()
+            .map(|gb| {
+                col_data
+                    .get(gb)
+                    .and_then(|v| v.get(i))
+                    .map(|v| v.display())
+                    .unwrap_or_default()
+            })
+            .collect();
         let key_str = key.join("|");
         groups.entry(key_str).or_default().push(i);
     }
 
     // Compute aggregates per group
-    let col_names: Vec<String> = query.select.iter()
+    let col_names: Vec<String> = query
+        .select
+        .iter()
         .map(|s| s.alias.clone().unwrap_or_else(|| s.name.clone()))
         .collect();
 
@@ -358,7 +488,8 @@ fn execute_group_by(
         for sc in &query.select {
             match sc.agg {
                 AggFunc::None => {
-                    let val = col_data.get(&sc.name)
+                    let val = col_data
+                        .get(&sc.name)
                         .and_then(|v| v.get(indices[0]))
                         .cloned()
                         .unwrap_or(KVal::Null);
@@ -368,27 +499,47 @@ fn execute_group_by(
                     row.push(KVal::Int(indices.len() as i64));
                 }
                 AggFunc::Sum => {
-                    let sum: f64 = indices.iter().map(|&i| {
-                        col_data.get(&sc.name).and_then(|v| v.get(i)).map(|v| v.as_f64()).unwrap_or(0.0)
-                    }).sum();
+                    let sum: f64 = indices
+                        .iter()
+                        .map(|&i| {
+                            col_data
+                                .get(&sc.name)
+                                .and_then(|v| v.get(i))
+                                .map(|v| v.as_f64())
+                                .unwrap_or(0.0)
+                        })
+                        .sum();
                     row.push(KVal::Float(sum));
                 }
                 AggFunc::Avg => {
-                    let sum: f64 = indices.iter().map(|&i| {
-                        col_data.get(&sc.name).and_then(|v| v.get(i)).map(|v| v.as_f64()).unwrap_or(0.0)
-                    }).sum();
+                    let sum: f64 = indices
+                        .iter()
+                        .map(|&i| {
+                            col_data
+                                .get(&sc.name)
+                                .and_then(|v| v.get(i))
+                                .map(|v| v.as_f64())
+                                .unwrap_or(0.0)
+                        })
+                        .sum();
                     row.push(KVal::Float(sum / indices.len().max(1) as f64));
                 }
                 AggFunc::Min => {
-                    let min = indices.iter().filter_map(|&i| {
-                        col_data.get(&sc.name).and_then(|v| v.get(i))
-                    }).min_by(|a, b| compare_kval(a, b)).cloned().unwrap_or(KVal::Null);
+                    let min = indices
+                        .iter()
+                        .filter_map(|&i| col_data.get(&sc.name).and_then(|v| v.get(i)))
+                        .min_by(|a, b| compare_kval(a, b))
+                        .cloned()
+                        .unwrap_or(KVal::Null);
                     row.push(min);
                 }
                 AggFunc::Max => {
-                    let max = indices.iter().filter_map(|&i| {
-                        col_data.get(&sc.name).and_then(|v| v.get(i))
-                    }).max_by(|a, b| compare_kval(a, b)).cloned().unwrap_or(KVal::Null);
+                    let max = indices
+                        .iter()
+                        .filter_map(|&i| col_data.get(&sc.name).and_then(|v| v.get(i)))
+                        .max_by(|a, b| compare_kval(a, b))
+                        .cloned()
+                        .unwrap_or(KVal::Null);
                     row.push(max);
                 }
             }
@@ -401,7 +552,11 @@ fn execute_group_by(
         let ci = col_names.iter().position(|c| c == col).unwrap_or(0);
         rows.sort_by(|a, b| {
             let cmp = compare_kval(a.get(ci).unwrap_or(&KVal::Null), b.get(ci).unwrap_or(&KVal::Null));
-            if asc { cmp } else { cmp.reverse() }
+            if asc {
+                cmp
+            } else {
+                cmp.reverse()
+            }
         });
     }
 

@@ -44,7 +44,10 @@ pub struct Texture {
 impl Texture {
     pub fn new(id: u64, name: &str, width: u32, height: u32) -> Self {
         Texture {
-            id, name: name.into(), width, height,
+            id,
+            name: name.into(),
+            width,
+            height,
             filter_min: TextureFilter::LinearMipmapLinear,
             filter_mag: TextureFilter::Linear,
             wrap_s: TextureWrap::Repeat,
@@ -141,7 +144,8 @@ pub struct MaterialBase {
 impl MaterialBase {
     pub fn new(id: u64, name: &str) -> Self {
         MaterialBase {
-            id, name: name.into(),
+            id,
+            name: name.into(),
             blend_mode: BlendMode::Opaque,
             cull_face: CullFace::Back,
             depth_test: true,
@@ -237,11 +241,19 @@ pub enum ShaderUniform {
 pub fn standard_material(id: u64, name: &str, color: Color3) -> Material {
     Material::Standard {
         base: MaterialBase::new(id, name),
-        color, metalness: 0.0, roughness: 0.5,
-        emissive: Color3::BLACK, emissive_intensity: 0.0,
-        normal_scale: 1.0, ao_intensity: 1.0,
-        color_map: None, normal_map: None, metalness_map: None,
-        roughness_map: None, ao_map: None, emissive_map: None,
+        color,
+        metalness: 0.0,
+        roughness: 0.5,
+        emissive: Color3::BLACK,
+        emissive_intensity: 0.0,
+        normal_scale: 1.0,
+        ao_intensity: 1.0,
+        color_map: None,
+        normal_map: None,
+        metalness_map: None,
+        roughness_map: None,
+        ao_map: None,
+        emissive_map: None,
     }
 }
 
@@ -249,8 +261,12 @@ pub fn standard_material(id: u64, name: &str, color: Color3) -> Material {
 pub fn phong_material(id: u64, name: &str, color: Color3, shininess: f64) -> Material {
     Material::Phong {
         base: MaterialBase::new(id, name),
-        color, specular: Color3::WHITE, shininess,
-        emissive: Color3::BLACK, color_map: None, normal_map: None,
+        color,
+        specular: Color3::WHITE,
+        shininess,
+        emissive: Color3::BLACK,
+        color_map: None,
+        normal_map: None,
     }
 }
 
@@ -258,7 +274,8 @@ pub fn phong_material(id: u64, name: &str, color: Color3, shininess: f64) -> Mat
 pub fn basic_material(id: u64, name: &str, color: Color3) -> Material {
     Material::Basic {
         base: MaterialBase::new(id, name),
-        color, color_map: None,
+        color,
+        color_map: None,
     }
 }
 
@@ -331,7 +348,9 @@ pub fn compute_pbr(
     let g = g1_l * g1_v;
 
     // Fresnel (Schlick)
-    let f0 = Color3::new(0.04, 0.04, 0.04).scale(1.0 - metalness).add(&albedo.scale(metalness));
+    let f0 = Color3::new(0.04, 0.04, 0.04)
+        .scale(1.0 - metalness)
+        .add(&albedo.scale(metalness));
     let fresnel = Color3::new(
         f0.r + (1.0 - f0.r) * (1.0 - n_dot_h).powi(5),
         f0.g + (1.0 - f0.g) * (1.0 - n_dot_h).powi(5),
@@ -347,10 +366,12 @@ pub fn compute_pbr(
 
     let ks = fresnel;
     let kd = Color3::new(1.0 - ks.r, 1.0 - ks.g, 1.0 - ks.b).scale(1.0 - metalness);
-    let diffuse = Color3::new(kd.r * albedo.r, kd.g * albedo.g, kd.b * albedo.b)
-        .scale(1.0 / std::f64::consts::PI);
+    let diffuse = Color3::new(kd.r * albedo.r, kd.g * albedo.g, kd.b * albedo.b).scale(1.0 / std::f64::consts::PI);
 
-    diffuse.add(&specular).multiply(light_color).scale(n_dot_l * light_intensity)
+    diffuse
+        .add(&specular)
+        .multiply(light_color)
+        .scale(n_dot_l * light_intensity)
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -359,8 +380,8 @@ pub fn compute_pbr(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::scene3d::Vec3;
+    use super::*;
 
     #[test]
     fn basic_material_creation() {
@@ -373,10 +394,15 @@ mod tests {
     #[test]
     fn standard_material_creation() {
         let mat = standard_material(1, "pbr", Color3::WHITE);
-        if let Material::Standard { metalness, roughness, .. } = &mat {
+        if let Material::Standard {
+            metalness, roughness, ..
+        } = &mat
+        {
             assert_eq!(*metalness, 0.0);
             assert_eq!(*roughness, 0.5);
-        } else { panic!("Expected Standard"); }
+        } else {
+            panic!("Expected Standard");
+        }
     }
 
     #[test]
@@ -384,7 +410,9 @@ mod tests {
         let mat = phong_material(1, "shiny", Color3::BLUE, 64.0);
         if let Material::Phong { shininess, .. } = &mat {
             assert_eq!(*shininess, 64.0);
-        } else { panic!("Expected Phong"); }
+        } else {
+            panic!("Expected Phong");
+        }
     }
 
     #[test]

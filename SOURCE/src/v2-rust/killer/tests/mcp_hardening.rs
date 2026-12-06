@@ -13,11 +13,18 @@ struct Mcp {
 
 fn spawn(envs: &[(&str, &str)]) -> Mcp {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer-mcp"));
-    cmd.env_remove("KILLER_MCP_TOKEN").env_remove("KILLER_MCP_RUN_TIMEOUT_S").env_remove("KILLER_NATIVE");
+    cmd.env_remove("KILLER_MCP_TOKEN")
+        .env_remove("KILLER_MCP_RUN_TIMEOUT_S")
+        .env_remove("KILLER_NATIVE");
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let out = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -60,7 +67,9 @@ impl Mcp {
         self.send_raw(framed.as_bytes());
     }
     fn recv(&self, secs: u64) -> String {
-        self.rx.recv_timeout(Duration::from_secs(secs)).expect("no reply from killer-mcp in time")
+        self.rx
+            .recv_timeout(Duration::from_secs(secs))
+            .expect("no reply from killer-mcp in time")
     }
     fn ping_ok(&mut self, id: u32) {
         self.send(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#));
@@ -127,11 +136,19 @@ fn deeply_nested_json_is_rejected_not_a_stack_overflow() {
     let r = m.recv(30);
     assert!(r.contains("-32700") && r.contains("nested deeper"), "{r}");
     // 64 levels is fine, 65 is not
-    let ok = format!(r#"{{"jsonrpc":"2.0","id":3,"method":"ping","params":{}1{}}}"#, "[".repeat(60), "]".repeat(60));
+    let ok = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"ping","params":{}1{}}}"#,
+        "[".repeat(60),
+        "]".repeat(60)
+    );
     m.send(&ok);
     let r = m.recv(20);
     assert!(r.contains("\"result\""), "{r}");
-    let too = format!(r#"{{"jsonrpc":"2.0","id":4,"method":"ping","params":{}1{}}}"#, "[".repeat(70), "]".repeat(70));
+    let too = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"ping","params":{}1{}}}"#,
+        "[".repeat(70),
+        "]".repeat(70)
+    );
     m.send(&too);
     assert!(m.recv(20).contains("-32700"));
     m.ping_ok(2);
@@ -160,7 +177,10 @@ fn a_pathological_compile_does_not_take_the_server_down() {
     let mut m = spawn(&[]);
     let src = "(".repeat(100_000);
     let params = format!(r#"{{"name":"killer_compile","arguments":{{"source":"{}"}}}}"#, src);
-    m.send(&format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}}"#, params));
+    m.send(&format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}}"#,
+        params
+    ));
     let r = m.recv(120);
     assert!(r.contains("\"id\":1"), "{}", &r[..r.len().min(300)]);
     m.ping_ok(2);
@@ -214,7 +234,14 @@ fn framing_is_case_insensitive_order_independent_and_ignores_unknown_headers() {
     m.send_raw(format!("content-length: {}\r\n\r\n{}", b1.len(), b1).as_bytes());
     let r = m.recv(20);
     assert!(r.contains("\"result\"") && r.contains("\"id\":1"), "{r}");
-    m.send_raw(format!("Content-Length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{}", b2.len(), b2).as_bytes());
+    m.send_raw(
+        format!(
+            "Content-Length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{}",
+            b2.len(),
+            b2
+        )
+        .as_bytes(),
+    );
     let r = m.recv(20);
     assert!(r.contains("\"result\"") && r.contains("\"id\":2"), "{r}");
     m.send_raw(format!("X-Other: 1\r\nCONTENT-LENGTH:{}\r\n\r\n{}", b3.len(), b3).as_bytes());
@@ -227,10 +254,16 @@ fn assert_session_closed_after_one_error(mut m: Mcp, what: &str) {
     let r = m.recv(20);
     assert!(r.contains("-32700"), "{what}: {r}");
     // the body that followed the unusable header must not be taken for a request: no second reply, server exits
-    assert!(m.rx.recv_timeout(Duration::from_secs(3)).is_err(), "{what}: unexpected second reply");
+    assert!(
+        m.rx.recv_timeout(Duration::from_secs(3)).is_err(),
+        "{what}: unexpected second reply"
+    );
     let start = std::time::Instant::now();
     while m.child.try_wait().unwrap().is_none() {
-        assert!(start.elapsed() < Duration::from_secs(30), "{what}: server did not close");
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{what}: server did not close"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }

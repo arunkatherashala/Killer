@@ -110,7 +110,11 @@ pub fn window_proc<R>(body: impl FnOnce() -> R, fallback: impl FnOnce() -> R) ->
         Ok(r) => r,
         Err(message) => {
             use std::io::Write;
-            let _ = writeln!(std::io::stderr(), "killer: window procedure: {}; the message got the default handling", message);
+            let _ = writeln!(
+                std::io::stderr(),
+                "killer: window procedure: {}; the message got the default handling",
+                message
+            );
             fallback()
         }
     }
@@ -121,7 +125,11 @@ pub fn window_proc<R>(body: impl FnOnce() -> R, fallback: impl FnOnce() -> R) ->
 fn test_panic_fires() -> bool {
     static TIMES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     static FIRED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    match TIMES.get_or_init(|| std::env::var("KILLER_TEST_PANIC_TIMES").ok().and_then(|s| s.trim().parse().ok())) {
+    match TIMES.get_or_init(|| {
+        std::env::var("KILLER_TEST_PANIC_TIMES")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+    }) {
         None => true,
         Some(n) => FIRED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < *n,
     }
@@ -137,7 +145,8 @@ fn test_panic_fires() -> bool {
 #[cfg(debug_assertions)]
 pub fn test_panic_site() -> Option<&'static str> {
     static WANT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    WANT.get_or_init(|| std::env::var("KILLER_TEST_PANIC_AT").ok().filter(|s| !s.is_empty())).as_deref()
+    WANT.get_or_init(|| std::env::var("KILLER_TEST_PANIC_AT").ok().filter(|s| !s.is_empty()))
+        .as_deref()
 }
 
 #[cfg(not(debug_assertions))]

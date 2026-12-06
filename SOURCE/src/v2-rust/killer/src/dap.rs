@@ -48,13 +48,27 @@ pub fn instrument(source: &str) -> String {
         let t = masked.trim();
         let first: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
         let starts_closer = t.starts_with(|c| matches!(c, '}' | ')' | ']'));
-        let continuation_start = t.starts_with(|c| matches!(c, '.' | '+' | '*' | '/' | '%' | '=' | '<' | '>' | '&' | '|' | '?' | ':' | ','))
-            || matches!(first.as_str(), "and" | "or" | "else" | "elif" | "catch" | "finally" | "case" | "default");
-        let declaration = matches!(first.as_str(), "fn" | "kfn" | "akfn" | "class" | "import" | "test" | "static")
-            || (first == "async" && t.contains("fn "))
+        let continuation_start = t.starts_with(|c| {
+            matches!(
+                c,
+                '.' | '+' | '*' | '/' | '%' | '=' | '<' | '>' | '&' | '|' | '?' | ':' | ','
+            )
+        }) || matches!(
+            first.as_str(),
+            "and" | "or" | "else" | "elif" | "catch" | "finally" | "case" | "default"
+        );
+        let declaration = matches!(
+            first.as_str(),
+            "fn" | "kfn" | "akfn" | "class" | "import" | "test" | "static"
+        ) || (first == "async" && t.contains("fn "))
             || t.starts_with('@');
         let in_statement_ctx = !matches!(stack.last(), Some(Ctx::Class) | Some(Ctx::Data));
-        let wanted = !t.is_empty() && in_statement_ctx && !starts_closer && !continuation_start && !declaration && !prev_code_continues;
+        let wanted = !t.is_empty()
+            && in_statement_ctx
+            && !starts_closer
+            && !continuation_start
+            && !declaration
+            && !prev_code_continues;
         if wanted && !line.trim_start().starts_with('#') {
             let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
             out.push_str(&format!("{indent}__dl({})\n", idx + 1));
@@ -103,8 +117,10 @@ pub fn instrument(source: &str) -> String {
             }
         }
         let last = t.chars().last().unwrap_or(' ');
-        prev_code_continues = matches!(last, '+' | '-' | '*' | '/' | '%' | '=' | ',' | '&' | '|' | '.' | '<' | '>' | '?' | ':' | '\\')
-            || t.ends_with(" and")
+        prev_code_continues = matches!(
+            last,
+            '+' | '-' | '*' | '/' | '%' | '=' | ',' | '&' | '|' | '.' | '<' | '>' | '?' | ':' | '\\'
+        ) || t.ends_with(" and")
             || t.ends_with(" or");
     }
     out
@@ -114,7 +130,11 @@ pub fn instrument(source: &str) -> String {
 fn assigned_name(t: &str) -> Option<String> {
     let t = t.strip_prefix("let ").map(|r| r.trim_start()).unwrap_or(t);
     let name: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || name.starts_with("__") || crate::lsp_core::KEYWORDS.contains(&name.as_str()) {
+    if name.is_empty()
+        || name.starts_with(|c: char| c.is_ascii_digit())
+        || name.starts_with("__")
+        || crate::lsp_core::KEYWORDS.contains(&name.as_str())
+    {
         return None;
     }
     let rest = t[name.len()..].trim_start();
@@ -232,7 +252,10 @@ pub fn run_debuggee(file: &str, port: u16) -> i32 {
     let mut writer = stream.try_clone().expect("clone stream");
     let mut reader = BufReader::new(stream);
     for (line, depth, vars) in ev_rx {
-        let vars_json: Vec<Value> = vars.into_iter().map(|(k, v)| Value::from(vec![Value::Str(k.into()), Value::Str(v.into())])).collect();
+        let vars_json: Vec<Value> = vars
+            .into_iter()
+            .map(|(k, v)| Value::from(vec![Value::Str(k.into()), Value::Str(v.into())]))
+            .collect();
         let msg = Value::Dict(SharedDict::from_pairs(vec![
             ("line".to_string(), Value::Number(line as f64)),
             ("depth".to_string(), Value::Number(depth as f64)),
@@ -285,7 +308,9 @@ enum Mode {
 }
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Dict(SharedDict::from_pairs(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
+    Value::Dict(SharedDict::from_pairs(
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+    ))
 }
 fn s(t: &str) -> Value {
     Value::Str(t.to_string().into())
@@ -358,7 +383,12 @@ impl<W: Write> Session<W> {
     }
     fn event(&mut self, name: &str, body: Value) {
         self.seq += 1;
-        let v = obj(vec![("seq", num(self.seq)), ("type", s("event")), ("event", s(name)), ("body", body)]);
+        let v = obj(vec![
+            ("seq", num(self.seq)),
+            ("type", s("event")),
+            ("event", s(name)),
+            ("body", body),
+        ]);
         self.send(v);
     }
     fn answer_child(&mut self, resume: bool) {
@@ -392,7 +422,16 @@ impl<W: Write> Session<W> {
             .spawn()
             .map_err(|e| format!("cannot start the debuggee: {e}"))?;
         let mut readers: Vec<std::thread::JoinHandle<()>> = Vec::new();
-        for (stream, cat) in [(child.stdout.take().map(|x| Box::new(x) as Box<dyn Read + Send>), "stdout"), (child.stderr.take().map(|x| Box::new(x) as Box<dyn Read + Send>), "stderr")] {
+        for (stream, cat) in [
+            (
+                child.stdout.take().map(|x| Box::new(x) as Box<dyn Read + Send>),
+                "stdout",
+            ),
+            (
+                child.stderr.take().map(|x| Box::new(x) as Box<dyn Read + Send>),
+                "stderr",
+            ),
+        ] {
             if let Some(mut r) = stream {
                 let tx = tx.clone();
                 readers.push(std::thread::spawn(move || {
@@ -435,7 +474,10 @@ impl<W: Write> Session<W> {
                                 if let Value::Array(kv) = p {
                                     let kv = kv.to_vec();
                                     if kv.len() == 2 {
-                                        vars.push((as_str(&kv[0]).unwrap_or_default(), as_str(&kv[1]).unwrap_or_default()));
+                                        vars.push((
+                                            as_str(&kv[0]).unwrap_or_default(),
+                                            as_str(&kv[1]).unwrap_or_default(),
+                                        ));
                                     }
                                 }
                             }
@@ -508,7 +550,14 @@ impl<W: Write> Session<W> {
                 self.line = line;
                 self.depth = depth;
                 self.vars = vars;
-                self.event("stopped", obj(vec![("reason", s(reason)), ("threadId", num(1)), ("allThreadsStopped", Value::Bool(true))]));
+                self.event(
+                    "stopped",
+                    obj(vec![
+                        ("reason", s(reason)),
+                        ("threadId", num(1)),
+                        ("allThreadsStopped", Value::Bool(true)),
+                    ]),
+                );
             }
             None => self.answer_child(true),
         }
@@ -538,21 +587,19 @@ impl<W: Write> Session<W> {
                 );
                 self.event("initialized", obj(vec![]));
             }
-            "launch" => {
-                match as_str(&get(&args, "program")) {
-                    Some(p) => match std::fs::read_to_string(&p) {
-                        Ok(src) => {
-                            self.ranges = function_ranges(&src);
-                            self.source = src;
-                            self.program = Some(p);
-                            self.stop_on_entry = matches!(get(&args, "stopOnEntry"), Value::Bool(true));
-                            self.respond(req, true, obj(vec![]), "");
-                        }
-                        Err(e) => self.respond(req, false, obj(vec![]), &format!("cannot read {p}: {e}")),
-                    },
-                    None => self.respond(req, false, obj(vec![]), "launch needs a `program` path"),
-                }
-            }
+            "launch" => match as_str(&get(&args, "program")) {
+                Some(p) => match std::fs::read_to_string(&p) {
+                    Ok(src) => {
+                        self.ranges = function_ranges(&src);
+                        self.source = src;
+                        self.program = Some(p);
+                        self.stop_on_entry = matches!(get(&args, "stopOnEntry"), Value::Bool(true));
+                        self.respond(req, true, obj(vec![]), "");
+                    }
+                    Err(e) => self.respond(req, false, obj(vec![]), &format!("cannot read {p}: {e}")),
+                },
+                None => self.respond(req, false, obj(vec![]), "launch needs a `program` path"),
+            },
             "setBreakpoints" => {
                 let mut lines: Vec<usize> = Vec::new();
                 if let Value::Array(a) = get(&args, "breakpoints") {
@@ -590,29 +637,62 @@ impl<W: Write> Session<W> {
                 self.respond(req, true, obj(vec![("breakpoints", Value::from(bps))]), "");
             }
             "setExceptionBreakpoints" => self.respond(req, true, obj(vec![]), ""),
-            "configurationDone" => {
-                match self.start(tx.clone()) {
-                    Ok(()) => self.respond(req, true, obj(vec![]), ""),
-                    Err(e) => self.respond(req, false, obj(vec![]), &e),
-                }
-            }
-            "threads" => self.respond(req, true, obj(vec![("threads", Value::from(vec![obj(vec![("id", num(1)), ("name", s("main"))])]))]), ""),
+            "configurationDone" => match self.start(tx.clone()) {
+                Ok(()) => self.respond(req, true, obj(vec![]), ""),
+                Err(e) => self.respond(req, false, obj(vec![]), &e),
+            },
+            "threads" => self.respond(
+                req,
+                true,
+                obj(vec![(
+                    "threads",
+                    Value::from(vec![obj(vec![("id", num(1)), ("name", s("main"))])]),
+                )]),
+                "",
+            ),
             "stackTrace" => {
-                let name = enclosing(&self.ranges, self.line).map(|i| self.ranges[i].0.clone()).unwrap_or_else(|| "<main>".to_string());
+                let name = enclosing(&self.ranges, self.line)
+                    .map(|i| self.ranges[i].0.clone())
+                    .unwrap_or_else(|| "<main>".to_string());
                 let path = self.program.clone().unwrap_or_default();
                 let frame = obj(vec![
                     ("id", num(1)),
                     ("name", s(&name)),
-                    ("source", obj(vec![("name", s(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path))), ("path", s(&path))])),
+                    (
+                        "source",
+                        obj(vec![
+                            (
+                                "name",
+                                s(std::path::Path::new(&path)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(&path)),
+                            ),
+                            ("path", s(&path)),
+                        ]),
+                    ),
                     ("line", num(self.line as i64)),
                     ("column", num(1)),
                 ]);
-                self.respond(req, true, obj(vec![("stackFrames", Value::from(vec![frame])), ("totalFrames", num(1))]), "");
+                self.respond(
+                    req,
+                    true,
+                    obj(vec![("stackFrames", Value::from(vec![frame])), ("totalFrames", num(1))]),
+                    "",
+                );
             }
             "scopes" => {
                 let scopes = vec![
-                    obj(vec![("name", s("Locals")), ("variablesReference", num(1)), ("expensive", Value::Bool(false))]),
-                    obj(vec![("name", s("Globals")), ("variablesReference", num(2)), ("expensive", Value::Bool(false))]),
+                    obj(vec![
+                        ("name", s("Locals")),
+                        ("variablesReference", num(1)),
+                        ("expensive", Value::Bool(false)),
+                    ]),
+                    obj(vec![
+                        ("name", s("Globals")),
+                        ("variablesReference", num(2)),
+                        ("expensive", Value::Bool(false)),
+                    ]),
                 ];
                 self.respond(req, true, obj(vec![("scopes", Value::from(scopes))]), "");
             }
@@ -625,17 +705,30 @@ impl<W: Write> Session<W> {
                     .and_then(|i| self.source.lines().nth(self.ranges[i].1 - 1).map(|d| (i, d)))
                     .map(|(i, decl)| {
                         // a lambda's parameters follow its own `fn`, not the first `(` of the line
-                        let decl = match (self.ranges[i].0.as_str(), decl.rfind("fn(").or_else(|| decl.rfind("fn ("))) {
+                        let decl = match (
+                            self.ranges[i].0.as_str(),
+                            decl.rfind("fn(").or_else(|| decl.rfind("fn (")),
+                        ) {
                             ("<lambda>", Some(at)) => &decl[at..],
                             _ => decl,
                         };
                         let inner = decl.split_once('(').map(|x| x.1).unwrap_or("");
                         let inner = inner.split(')').next().unwrap_or("");
-                        inner.split(',').filter_map(|p| p.trim().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().filter(|w| !w.is_empty()).map(|w| w.to_string())).collect()
+                        inner
+                            .split(',')
+                            .filter_map(|p| {
+                                p.trim()
+                                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                    .next()
+                                    .filter(|w| !w.is_empty())
+                                    .map(|w| w.to_string())
+                            })
+                            .collect()
                     })
                     .unwrap_or_default();
                 // inside a call (the VM reports the depth), also of a one-line `fn(..)` the ranges do not know
-                let in_function = in_function || self.depth > 0 || self.vars.iter().any(|(k, _)| k.starts_with("__slot:"));
+                let in_function =
+                    in_function || self.depth > 0 || self.vars.iter().any(|(k, _)| k.starts_with("__slot:"));
                 let mut list: Vec<Value> = Vec::new();
                 let mut seen: HashSet<String> = HashSet::new();
                 for (k, v) in &self.vars {
@@ -645,7 +738,11 @@ impl<W: Write> Session<W> {
                     // `__slot:NAME`: a frame slot named by the compiler's debug info
                     if let Some(name) = k.strip_prefix("__slot:") {
                         if reference != 2 && seen.insert(name.to_string()) {
-                            list.push(obj(vec![("name", s(name)), ("value", s(v)), ("variablesReference", num(0))]));
+                            list.push(obj(vec![
+                                ("name", s(name)),
+                                ("value", s(v)),
+                                ("variablesReference", num(0)),
+                            ]));
                         }
                         continue;
                     }
@@ -676,9 +773,17 @@ impl<W: Write> Session<W> {
                     // inside a function the VM reports locals first and globals prefixed with `::`;
                     // at the top level the single scope is the globals
                     let belongs_to_globals = if in_function { is_global_entry } else { true };
-                    let wanted = if reference == 2 { belongs_to_globals } else { !belongs_to_globals };
+                    let wanted = if reference == 2 {
+                        belongs_to_globals
+                    } else {
+                        !belongs_to_globals
+                    };
                     if wanted && !k.starts_with("__") && (belongs_to_globals || seen.insert(k.clone())) {
-                        list.push(obj(vec![("name", s(k.trim_start_matches("::"))), ("value", s(v)), ("variablesReference", num(0))]));
+                        list.push(obj(vec![
+                            ("name", s(k.trim_start_matches("::"))),
+                            ("value", s(v)),
+                            ("variablesReference", num(0)),
+                        ]));
                     }
                 }
                 self.respond(req, true, obj(vec![("variables", Value::from(list))]), "");
@@ -736,7 +841,11 @@ fn same_path(a: &str, b: &str) -> bool {
     }
     let norm = |s: &str| {
         let s = s.replace(char::from(92u8), "/");
-        if cfg!(windows) { s.to_lowercase() } else { s }
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s
+        }
     };
     norm(a) == norm(b)
 }
@@ -826,7 +935,11 @@ mod tests {
     fn instrument_only_statement_lines() {
         let src = "x = 1\nfn f(a) {\n  y = {\n    \"k\": 1\n  }\n  if a {\n    return 1\n  } else {\n    return [\n      2\n    ]\n  }\n}\nprint(f(x))\n";
         let out = instrument(src);
-        let marks: Vec<usize> = out.lines().filter_map(|l| l.trim().strip_prefix("__dl(")).filter_map(|r| r.trim_end_matches(')').parse().ok()).collect();
+        let marks: Vec<usize> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("__dl("))
+            .filter_map(|r| r.trim_end_matches(')').parse().ok())
+            .collect();
         // statements: x = 1 (1), y = { (3), if (6), return 1 (7), return [ (9), print (14)
         assert_eq!(marks, vec![1, 3, 6, 7, 9, 14]);
     }
@@ -844,7 +957,14 @@ mod tests {
     fn function_ranges_include_multi_line_lambdas() {
         let src = "fn f(xs) {\n  ys = map(xs, fn(v) {\n    return v\n  })\n  zs = map(xs, fn(v) { return v })\n  return ys\n}\nasync fn h() {\n  return 1\n}\n";
         let r = function_ranges(src);
-        assert_eq!(r, vec![("f".to_string(), 1, 7), ("<lambda>".to_string(), 2, 4), ("h".to_string(), 8, 10)]);
+        assert_eq!(
+            r,
+            vec![
+                ("f".to_string(), 1, 7),
+                ("<lambda>".to_string(), 2, 4),
+                ("h".to_string(), 8, 10)
+            ]
+        );
         assert_eq!(enclosing(&r, 3), Some(1));
         assert_eq!(enclosing(&r, 5), Some(0));
     }

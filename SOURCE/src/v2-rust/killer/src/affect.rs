@@ -24,23 +24,23 @@ use std::sync::Mutex;
 /// The 6-dimensional emotional affect state.
 #[derive(Debug, Clone)]
 pub struct AffectState {
-    pub curiosity:   f32,
-    pub wonder:      f32,
-    pub confidence:  f32,
-    pub empathy:     f32,
-    pub enthusiasm:  f32,
-    pub discomfort:  f32,
+    pub curiosity: f32,
+    pub wonder: f32,
+    pub confidence: f32,
+    pub empathy: f32,
+    pub enthusiasm: f32,
+    pub discomfort: f32,
 }
 
 impl Default for AffectState {
     fn default() -> Self {
         AffectState {
-            curiosity:   0.50,
-            wonder:      0.40,
-            confidence:  0.70,
-            empathy:     0.40,
-            enthusiasm:  0.50,
-            discomfort:  0.10,
+            curiosity: 0.50,
+            wonder: 0.40,
+            confidence: 0.70,
+            empathy: 0.40,
+            enthusiasm: 0.50,
+            discomfort: 0.10,
         }
     }
 }
@@ -58,19 +58,25 @@ fn affect_global() -> &'static Mutex<AffectState> {
 /// Called automatically before any imagination or KhLM response.
 pub fn affect_sense(input: &str) {
     let s = input.to_lowercase();
-    let Ok(mut st) = affect_global().lock() else { return; };
+    let Ok(mut st) = affect_global().lock() else {
+        return;
+    };
 
     // Gentle decay toward balanced neutral every time we sense
-    st.curiosity   = lerp(st.curiosity,   0.50, 0.08);
-    st.wonder      = lerp(st.wonder,      0.40, 0.10);
-    st.confidence  = lerp(st.confidence,  0.70, 0.05);
-    st.empathy     = lerp(st.empathy,     0.40, 0.12);
-    st.enthusiasm  = lerp(st.enthusiasm,  0.50, 0.08);
-    st.discomfort  = lerp(st.discomfort,  0.10, 0.15);
+    st.curiosity = lerp(st.curiosity, 0.50, 0.08);
+    st.wonder = lerp(st.wonder, 0.40, 0.10);
+    st.confidence = lerp(st.confidence, 0.70, 0.05);
+    st.empathy = lerp(st.empathy, 0.40, 0.12);
+    st.enthusiasm = lerp(st.enthusiasm, 0.50, 0.08);
+    st.discomfort = lerp(st.discomfort, 0.10, 0.15);
 
     // ── CURIOSITY triggers ───────────────────────────────────────────────────
-    if count_char(&s, '?') >= 2       { st.curiosity += 0.20; }
-    if s.contains('?')                { st.curiosity += 0.10; }
+    if count_char(&s, '?') >= 2 {
+        st.curiosity += 0.20;
+    }
+    if s.contains('?') {
+        st.curiosity += 0.10;
+    }
     if any(&s, &["why ", "how ", "what if", "explain", "wonder", "curious"]) {
         st.curiosity += 0.20;
     }
@@ -112,11 +118,17 @@ pub fn affect_sense(input: &str) {
         st.empathy += 0.20;
     }
     // FIX 3 — stronger empathy for deep human suffering
-    if any(&s, &["lost their family", "completely alone", "no one left", "abandoned"]) {
+    if any(
+        &s,
+        &["lost their family", "completely alone", "no one left", "abandoned"],
+    ) {
         st.empathy += 0.45;
         st.discomfort += 0.25;
     }
-    if any(&s, &["homeless", "starving", "abused", "tortured", "trapped", "desperate"]) {
+    if any(
+        &s,
+        &["homeless", "starving", "abused", "tortured", "trapped", "desperate"],
+    ) {
         st.empathy += 0.40;
         st.discomfort += 0.20;
     }
@@ -124,7 +136,10 @@ pub fn affect_sense(input: &str) {
         st.empathy += 0.40;
         st.discomfort += 0.20;
     }
-    if any(&s, &["depressed", "suicidal", "hopeless", "broken", "shattered", "crying"]) {
+    if any(
+        &s,
+        &["depressed", "suicidal", "hopeless", "broken", "shattered", "crying"],
+    ) {
         st.empathy += 0.45;
         st.discomfort += 0.30;
     }
@@ -188,9 +203,14 @@ pub fn affect_state_str() -> String {
          │  discomfort  {:<5.2}\n\
          └────────────────────────────────────────────────────────────┘",
         st.curiosity,
-        bar(st.curiosity), bar(st.wonder), bar(st.confidence),
-        bar(st.empathy), bar(st.enthusiasm),
-        st.wonder, dom, intensity,
+        bar(st.curiosity),
+        bar(st.wonder),
+        bar(st.confidence),
+        bar(st.empathy),
+        bar(st.enthusiasm),
+        st.wonder,
+        dom,
+        intensity,
         st.confidence,
         st.empathy,
         st.enthusiasm,
@@ -200,15 +220,24 @@ pub fn affect_state_str() -> String {
 
 /// Single-line affect summary for headers.
 pub fn affect_brief() -> String {
-    let Ok(st) = affect_global().lock() else { return "nominal".to_string(); };
-    format!("{} (c={:.2} w={:.2} e={:.2})",
-        dominant_name(&st), st.curiosity, st.wonder, st.empathy)
+    let Ok(st) = affect_global().lock() else {
+        return "nominal".to_string();
+    };
+    format!(
+        "{} (c={:.2} w={:.2} e={:.2})",
+        dominant_name(&st),
+        st.curiosity,
+        st.wonder,
+        st.empathy
+    )
 }
 
 /// Color a response through the current emotional affect.
 /// This GENUINELY rewrites the response — adds depth, warmth, questions.
 pub fn affect_color(text: &str) -> String {
-    let Ok(st) = affect_global().lock() else { return text.to_string(); };
+    let Ok(st) = affect_global().lock() else {
+        return text.to_string();
+    };
     let st = st.clone();
     drop(st.clone()); // release
 
@@ -241,7 +270,7 @@ pub fn affect_color(text: &str) -> String {
     if st.discomfort > 0.65 {
         result.push_str(
             "\n\n  ⚑ I hold this with honest uncertainty — \
-             at the edge of what I know, I choose transparency over false confidence."
+             at the edge of what I know, I choose transparency over false confidence.",
         );
     }
 
@@ -269,13 +298,34 @@ pub fn affect_set(dimension: &str, value: f32) -> String {
         return "error: could not acquire affect lock".to_string();
     };
     match dimension.trim().to_lowercase().as_str() {
-        "curiosity"   => { st.curiosity   = v; format!("curiosity → {:.2}", v) }
-        "wonder"      => { st.wonder      = v; format!("wonder → {:.2}", v) }
-        "confidence"  => { st.confidence  = v; format!("confidence → {:.2}", v) }
-        "empathy"     => { st.empathy     = v; format!("empathy → {:.2}", v) }
-        "enthusiasm"  => { st.enthusiasm  = v; format!("enthusiasm → {:.2}", v) }
-        "discomfort"  => { st.discomfort  = v; format!("discomfort → {:.2}", v) }
-        _ => format!("unknown dimension '{}'. Use: curiosity|wonder|confidence|empathy|enthusiasm|discomfort", dimension)
+        "curiosity" => {
+            st.curiosity = v;
+            format!("curiosity → {:.2}", v)
+        }
+        "wonder" => {
+            st.wonder = v;
+            format!("wonder → {:.2}", v)
+        }
+        "confidence" => {
+            st.confidence = v;
+            format!("confidence → {:.2}", v)
+        }
+        "empathy" => {
+            st.empathy = v;
+            format!("empathy → {:.2}", v)
+        }
+        "enthusiasm" => {
+            st.enthusiasm = v;
+            format!("enthusiasm → {:.2}", v)
+        }
+        "discomfort" => {
+            st.discomfort = v;
+            format!("discomfort → {:.2}", v)
+        }
+        _ => format!(
+            "unknown dimension '{}'. Use: curiosity|wonder|confidence|empathy|enthusiasm|discomfort",
+            dimension
+        ),
     }
 }
 
@@ -296,38 +346,46 @@ fn any(s: &str, keywords: &[&str]) -> bool {
 }
 
 fn clamp_all(st: &mut AffectState) {
-    st.curiosity  = st.curiosity.max(0.0).min(1.0);
-    st.wonder     = st.wonder.max(0.0).min(1.0);
+    st.curiosity = st.curiosity.max(0.0).min(1.0);
+    st.wonder = st.wonder.max(0.0).min(1.0);
     st.confidence = st.confidence.max(0.0).min(1.0);
-    st.empathy    = st.empathy.max(0.0).min(1.0);
+    st.empathy = st.empathy.max(0.0).min(1.0);
     st.enthusiasm = st.enthusiasm.max(0.0).min(1.0);
     st.discomfort = st.discomfort.max(0.0).min(1.0);
 }
 
 fn dominant_name(st: &AffectState) -> &'static str {
     let pairs = [
-        (st.curiosity,   "Curious"),
-        (st.wonder,      "Wonder"),
-        (st.empathy,     "Empathetic"),
-        (st.enthusiasm,  "Enthusiastic"),
-        (st.discomfort,  "Uncertain"),
-        (st.confidence,  "Confident"),
+        (st.curiosity, "Curious"),
+        (st.wonder, "Wonder"),
+        (st.empathy, "Empathetic"),
+        (st.enthusiasm, "Enthusiastic"),
+        (st.discomfort, "Uncertain"),
+        (st.confidence, "Confident"),
     ];
-    pairs.iter()
+    pairs
+        .iter()
         .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(_, n)| *n).unwrap_or("Neutral")
+        .map(|(_, n)| *n)
+        .unwrap_or("Neutral")
 }
 
 fn intensity_label(st: &AffectState) -> &'static str {
-    let avg = (st.curiosity + st.wonder + st.confidence
-             + st.empathy + st.enthusiasm) / 5.0;
-    if avg > 0.75 { "Very High" } else if avg > 0.60 { "High" }
-    else if avg > 0.45 { "Moderate" } else { "Calm" }
+    let avg = (st.curiosity + st.wonder + st.confidence + st.empathy + st.enthusiasm) / 5.0;
+    if avg > 0.75 {
+        "Very High"
+    } else if avg > 0.60 {
+        "High"
+    } else if avg > 0.45 {
+        "Moderate"
+    } else {
+        "Calm"
+    }
 }
 
 fn bar(v: f32) -> String {
     let filled = (v * 10.0).round() as usize;
-    let empty  = 10usize.saturating_sub(filled);
+    let empty = 10usize.saturating_sub(filled);
     format!("[{}{}]", "█".repeat(filled), "░".repeat(empty))
 }
 

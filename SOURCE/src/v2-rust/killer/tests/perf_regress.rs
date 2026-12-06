@@ -7,11 +7,26 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_pr_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_pr_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 fn timed(src: &str, limit_secs: u64) -> String {
@@ -24,7 +39,10 @@ fn timed(src: &str, limit_secs: u64) -> String {
 #[test]
 fn string_index_semantics_ascii_and_unicode() {
     let src = "s = \"hello\"\nu = \"h\u{e9}llo w\u{f6}rld\"\nprintln(s[0])\nprintln(s[-1])\nprintln(s[5])\nprintln(s[-6])\nprintln(len(s))\nprintln(u[1])\nprintln(u[-4])\nprintln(u[9])\nprintln(u[10])\nprintln(u[11])\nprintln(len(u))\nprintln(u[1:4])\nprintln(u[7:100])\n";
-    assert_eq!(run(src), "h\no\nnull\nnull\n5\n\u{e9}\n\u{f6}\nl\nd\nnull\n11\n\u{e9}ll\n\u{f6}rld");
+    assert_eq!(
+        run(src),
+        "h\no\nnull\nnull\n5\n\u{e9}\n\u{f6}\nl\nd\nnull\n11\n\u{e9}ll\n\u{f6}rld"
+    );
 }
 
 #[test]

@@ -9,13 +9,13 @@
 // Zero dependencies: std only (TcpStream + Command).  Curl is pre-installed on
 // Windows 10+, macOS, and all Linux distros — no installation required.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::Command;
-use std::time::Duration;
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
-use std::collections::HashMap;
+use std::time::Duration;
 
 // --- KhLM Background Prefetch Cache ------------------------------------------
 // Queries prefetched in background (ns lookup at call time vs ms cold fetch).
@@ -31,7 +31,9 @@ pub fn khlm_prefetch(question: &str) {
     let q = question.trim().to_string();
     // Skip if already cached
     if let Ok(cache) = khlm_cache().lock() {
-        if cache.contains_key(&q) { return; }
+        if cache.contains_key(&q) {
+            return;
+        }
     }
     // Fire all agents in a background thread — result stored in cache when ready
     std::thread::spawn(move || {
@@ -73,16 +75,16 @@ pub enum LlmProvider {
 /// Configuration for a single LLM provider connection.
 #[derive(Clone, Debug)]
 pub struct LlmConfig {
-    pub provider:    LlmProvider,
-    pub model:       String,
-    pub api_key:     Option<String>,
+    pub provider: LlmProvider,
+    pub model: String,
+    pub api_key: Option<String>,
     /// Override default base URL (e.g. proxy, custom Ollama port).
-    pub base_url:    Option<String>,
-    pub max_tokens:  usize,
+    pub base_url: Option<String>,
+    pub max_tokens: usize,
     pub temperature: f64,
-    pub timeout_s:   u64,
+    pub timeout_s: u64,
     /// When true, instruct the model to reply with valid JSON only.
-    pub json_mode:   bool,
+    pub json_mode: bool,
 }
 
 impl LlmConfig {
@@ -90,14 +92,14 @@ impl LlmConfig {
     /// `model`: e.g. "llama3", "mistral", "phi3", "gemma2"
     pub fn ollama(model: &str) -> Self {
         LlmConfig {
-            provider:    LlmProvider::Ollama,
-            model:       model.to_string(),
-            api_key:     None,
-            base_url:    None,
-            max_tokens:  2048,
+            provider: LlmProvider::Ollama,
+            model: model.to_string(),
+            api_key: None,
+            base_url: None,
+            max_tokens: 2048,
             temperature: 0.7,
-            timeout_s:   60,
-            json_mode:   false,
+            timeout_s: 60,
+            json_mode: false,
         }
     }
 
@@ -105,14 +107,14 @@ impl LlmConfig {
     /// `model`: e.g. "gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"
     pub fn openai(api_key: &str, model: &str) -> Self {
         LlmConfig {
-            provider:    LlmProvider::OpenAI,
-            model:       model.to_string(),
-            api_key:     Some(api_key.to_string()),
-            base_url:    None,
-            max_tokens:  2048,
+            provider: LlmProvider::OpenAI,
+            model: model.to_string(),
+            api_key: Some(api_key.to_string()),
+            base_url: None,
+            max_tokens: 2048,
             temperature: 0.7,
-            timeout_s:   30,
-            json_mode:   false,
+            timeout_s: 30,
+            json_mode: false,
         }
     }
 
@@ -120,14 +122,14 @@ impl LlmConfig {
     /// `model`: e.g. "claude-opus-4-5", "claude-3-5-sonnet-20241022", "claude-3-haiku-20240307"
     pub fn anthropic(api_key: &str, model: &str) -> Self {
         LlmConfig {
-            provider:    LlmProvider::Anthropic,
-            model:       model.to_string(),
-            api_key:     Some(api_key.to_string()),
-            base_url:    None,
-            max_tokens:  2048,
+            provider: LlmProvider::Anthropic,
+            model: model.to_string(),
+            api_key: Some(api_key.to_string()),
+            base_url: None,
+            max_tokens: 2048,
             temperature: 0.7,
-            timeout_s:   30,
-            json_mode:   false,
+            timeout_s: 30,
+            json_mode: false,
         }
     }
 
@@ -135,48 +137,77 @@ impl LlmConfig {
     /// `model`: e.g. "llama3-70b-8192", "mixtral-8x7b-32768"
     pub fn groq(api_key: &str, model: &str) -> Self {
         LlmConfig {
-            provider:    LlmProvider::Groq,
-            model:       model.to_string(),
-            api_key:     Some(api_key.to_string()),
-            base_url:    None,
-            max_tokens:  2048,
+            provider: LlmProvider::Groq,
+            model: model.to_string(),
+            api_key: Some(api_key.to_string()),
+            base_url: None,
+            max_tokens: 2048,
             temperature: 0.7,
-            timeout_s:   30,
-            json_mode:   false,
+            timeout_s: 30,
+            json_mode: false,
         }
     }
 
     /// Use a custom base URL (Ollama on different port, local OpenAI proxy, etc.)
-    pub fn with_base_url(mut self, url: &str) -> Self { self.base_url = Some(url.to_string()); self }
-    pub fn with_max_tokens(mut self, n: usize)   -> Self { self.max_tokens = n; self }
-    pub fn with_temperature(mut self, t: f64)    -> Self { self.temperature = t; self }
-    pub fn with_json_mode(mut self, on: bool)    -> Self { self.json_mode = on; self }
+    pub fn with_base_url(mut self, url: &str) -> Self {
+        self.base_url = Some(url.to_string());
+        self
+    }
+    pub fn with_max_tokens(mut self, n: usize) -> Self {
+        self.max_tokens = n;
+        self
+    }
+    pub fn with_temperature(mut self, t: f64) -> Self {
+        self.temperature = t;
+        self
+    }
+    pub fn with_json_mode(mut self, on: bool) -> Self {
+        self.json_mode = on;
+        self
+    }
 }
 
 /// One message in a conversation (system / user / assistant / tool).
 #[derive(Clone, Debug)]
 pub struct LlmMessage {
-    pub role:    String,  // "system" | "user" | "assistant"
+    pub role: String, // "system" | "user" | "assistant"
     pub content: String,
 }
 
 impl LlmMessage {
-    pub fn system(content: &str)    -> Self { LlmMessage { role: "system".into(),    content: content.to_string() } }
-    pub fn user(content: &str)      -> Self { LlmMessage { role: "user".into(),      content: content.to_string() } }
-    pub fn assistant(content: &str) -> Self { LlmMessage { role: "assistant".into(), content: content.to_string() } }
+    pub fn system(content: &str) -> Self {
+        LlmMessage {
+            role: "system".into(),
+            content: content.to_string(),
+        }
+    }
+    pub fn user(content: &str) -> Self {
+        LlmMessage {
+            role: "user".into(),
+            content: content.to_string(),
+        }
+    }
+    pub fn assistant(content: &str) -> Self {
+        LlmMessage {
+            role: "assistant".into(),
+            content: content.to_string(),
+        }
+    }
 }
 
 /// Response from an LLM call.
 #[derive(Clone, Debug)]
 pub struct LlmResponse {
-    pub content:          String,
-    pub model:            String,
-    pub prompt_tokens:    usize,
+    pub content: String,
+    pub model: String,
+    pub prompt_tokens: usize,
     pub completion_tokens: usize,
 }
 
 impl LlmResponse {
-    pub fn total_tokens(&self) -> usize { self.prompt_tokens + self.completion_tokens }
+    pub fn total_tokens(&self) -> usize {
+        self.prompt_tokens + self.completion_tokens
+    }
 }
 
 // --- Public API --------------------------------------------------------------
@@ -195,9 +226,22 @@ pub fn complete(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmRespon
     let cache_key = {
         // Everything that changes the request or who may send it is part of the key, so a cached success
         // is never served to a request with a different endpoint, key or sampling setup.
-        let mut k = format!("{:?}:{}:{:?}:{:?}:{}:{}:{}", config.provider, config.model, config.base_url,
-                            config.api_key, config.temperature, config.max_tokens, config.json_mode);
-        for m in messages { k.push('|'); k.push_str(&m.role); k.push(':'); k.push_str(&m.content); }
+        let mut k = format!(
+            "{:?}:{}:{:?}:{:?}:{}:{}:{}",
+            config.provider,
+            config.model,
+            config.base_url,
+            config.api_key,
+            config.temperature,
+            config.max_tokens,
+            config.json_mode
+        );
+        for m in messages {
+            k.push('|');
+            k.push_str(&m.role);
+            k.push(':');
+            k.push_str(&m.content);
+        }
         k
     };
     {
@@ -212,13 +256,16 @@ pub fn complete(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmRespon
         }
     }
     let result = match config.provider {
-        LlmProvider::Ollama    => complete_ollama(config, messages),
-        LlmProvider::OpenAI    => complete_openai(config, messages),
+        LlmProvider::Ollama => complete_ollama(config, messages),
+        LlmProvider::OpenAI => complete_openai(config, messages),
         LlmProvider::Anthropic => complete_anthropic(config, messages),
-        LlmProvider::Groq      => complete_groq(config, messages),
+        LlmProvider::Groq => complete_groq(config, messages),
     };
     if let Ok(ref resp) = result {
-        khlm_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(cache_key, resp.content.clone());
+        khlm_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cache_key, resp.content.clone());
     }
     result
 }
@@ -229,7 +276,7 @@ pub fn embed(config: &LlmConfig, text: &str) -> Result<Vec<f64>, String> {
     match config.provider {
         LlmProvider::Ollama => embed_ollama(config, text),
         LlmProvider::OpenAI => embed_openai(config, text),
-        _                   => Err("Embedding only supported for Ollama and OpenAI".to_string()),
+        _ => Err("Embedding only supported for Ollama and OpenAI".to_string()),
     }
 }
 
@@ -256,8 +303,13 @@ pub fn ollama_endpoint(base_url: Option<&str>) -> (String, u16) {
 
 pub fn parse_ollama_endpoint(spec: Option<&str>) -> (String, u16) {
     let default = ("127.0.0.1".to_string(), 11434u16);
-    let Some(spec) = spec.map(str::trim).filter(|s| !s.is_empty()) else { return default };
-    let s = spec.strip_prefix("http://").or_else(|| spec.strip_prefix("https://")).unwrap_or(spec);
+    let Some(spec) = spec.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default;
+    };
+    let s = spec
+        .strip_prefix("http://")
+        .or_else(|| spec.strip_prefix("https://"))
+        .unwrap_or(spec);
     let s = s.split('/').next().unwrap_or(s);
     let (host, port) = if let Some(rest) = s.strip_prefix('[') {
         match rest.split_once(']') {
@@ -270,13 +322,18 @@ pub fn parse_ollama_endpoint(spec: Option<&str>) -> (String, u16) {
             None => (s.to_string(), None),
         }
     };
-    let host = if host.is_empty() || host == "0.0.0.0" || host == "localhost" { "127.0.0.1".to_string() } else { host };
+    let host = if host.is_empty() || host == "0.0.0.0" || host == "localhost" {
+        "127.0.0.1".to_string()
+    } else {
+        host
+    };
     (host, port.unwrap_or(11434))
 }
 
 fn ollama_socket_addr(host: &str, port: u16) -> Result<std::net::SocketAddr, String> {
     use std::net::ToSocketAddrs;
-    (host, port).to_socket_addrs()
+    (host, port)
+        .to_socket_addrs()
         .map_err(|e| format!("Invalid Ollama address {}:{}: {}", host, port, e))?
         .next()
         .ok_or_else(|| format!("Invalid Ollama address {}:{}", host, port))
@@ -304,7 +361,13 @@ pub fn ollama_list_models() -> Result<Vec<String>, String> {
 fn complete_ollama(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
     let model = &config.model;
     let messages = with_json_instruction(messages, config.json_mode);
-    let body = build_ollama_chat_body(model, &messages, config.temperature, config.max_tokens, config.json_mode);
+    let body = build_ollama_chat_body(
+        model,
+        &messages,
+        config.temperature,
+        config.max_tokens,
+        config.json_mode,
+    );
     let (status, raw) = http_post_ollama(config.base_url.as_deref(), "/api/chat", &body, config.timeout_s)?;
     with_http_status(status, parse_ollama_chat_response(&raw, model))
 }
@@ -316,35 +379,59 @@ fn embed_ollama(config: &LlmConfig, text: &str) -> Result<Vec<f64>, String> {
         json_string(text)
     );
     let (status, raw) = http_post_ollama(config.base_url.as_deref(), "/api/embeddings", &body, config.timeout_s)?;
-    if let Some(e) = crate::json_lang::parse(raw.trim()).ok().as_ref().and_then(provider_error) {
+    if let Some(e) = crate::json_lang::parse(raw.trim())
+        .ok()
+        .as_ref()
+        .and_then(provider_error)
+    {
         return Err(format!("Ollama error: {}", e));
     }
     // Response: {"embedding":[0.1,0.2,...]}
     with_http_status(status, parse_float_array(&raw, "embedding"))
 }
 
-fn build_ollama_chat_body(model: &str, messages: &[LlmMessage], temperature: f64, max_tokens: usize, json_mode: bool) -> String {
+fn build_ollama_chat_body(
+    model: &str,
+    messages: &[LlmMessage],
+    temperature: f64,
+    max_tokens: usize,
+    json_mode: bool,
+) -> String {
     let msgs_json = messages_to_json(messages);
     let format = if json_mode { r#","format":"json""# } else { "" };
     format!(
         r#"{{"model":{},"messages":{},"stream":false{},"options":{{"temperature":{},"num_predict":{}}}}}"#,
-        json_string(model), msgs_json, format, temperature, max_tokens
+        json_string(model),
+        msgs_json,
+        format,
+        temperature,
+        max_tokens
     )
 }
 
 fn parse_ollama_chat_response(raw: &str, model: &str) -> Result<LlmResponse, String> {
     // Ollama response: {"model":"llama3","message":{"role":"assistant","content":"..."},"done":true}
     // Failures come back as {"error":"model 'x' not found"}.
-    let bad = || format!("Failed to parse Ollama response: {}", crate::text_util::truncate_utf8(raw, 200));
+    let bad = || {
+        format!(
+            "Failed to parse Ollama response: {}",
+            crate::text_util::truncate_utf8(raw, 200)
+        )
+    };
     let v = crate::json_lang::parse(raw.trim()).map_err(|_| bad())?;
     if let Some(e) = provider_error(&v) {
         return Err(format!("Ollama error: {}", e));
     }
     let content = jtext(jget(&v, "message").and_then(|m| jget(&m, "content"))).ok_or_else(bad)?;
-    let prompt_tokens     = jcount(jget(&v, "prompt_eval_count"));
+    let prompt_tokens = jcount(jget(&v, "prompt_eval_count"));
     let completion_tokens = jcount(jget(&v, "eval_count"));
     let actual_model = jtext(jget(&v, "model")).unwrap_or_else(|| model.to_string());
-    Ok(LlmResponse { content, model: actual_model, prompt_tokens, completion_tokens })
+    Ok(LlmResponse {
+        content,
+        model: actual_model,
+        prompt_tokens,
+        completion_tokens,
+    })
 }
 
 /// Returns (HTTP status, body). The status is 0 when the reply had no status line.
@@ -352,29 +439,31 @@ fn http_post_ollama(base_url: Option<&str>, path: &str, body: &str, timeout_s: u
     let (host, port) = ollama_endpoint(base_url);
     let addr = format!("{}:{}", host, port);
 
-    let mut stream = TcpStream::connect_timeout(
-        &ollama_socket_addr(&host, port)?,
-        Duration::from_secs(timeout_s),
-    ).map_err(|e| format!("Cannot connect to Ollama at {} — is it running? Error: {}", addr, e))?;
+    let mut stream = TcpStream::connect_timeout(&ollama_socket_addr(&host, port)?, Duration::from_secs(timeout_s))
+        .map_err(|e| format!("Cannot connect to Ollama at {} — is it running? Error: {}", addr, e))?;
 
-    stream.set_read_timeout(Some(Duration::from_secs(timeout_s)))
-          .map_err(|e| format!("Timeout set error: {}", e))?;
-    stream.set_write_timeout(Some(Duration::from_secs(10)))
-          .map_err(|e| format!("Timeout set error: {}", e))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(timeout_s)))
+        .map_err(|e| format!("Timeout set error: {}", e))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| format!("Timeout set error: {}", e))?;
 
     // Write raw HTTP/1.1 request
     let request = format!(
         "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         path, host, port, body.len(), body
     );
-    stream.write_all(request.as_bytes())
-          .map_err(|e| format!("Send error: {}", e))?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("Send error: {}", e))?;
     stream.flush().map_err(|e| format!("Flush error: {}", e))?;
 
     // Read entire response
     let mut response = Vec::new();
-    stream.read_to_end(&mut response)
-          .map_err(|e| format!("Read error: {}", e))?;
+    stream
+        .read_to_end(&mut response)
+        .map_err(|e| format!("Read error: {}", e))?;
 
     let (status, body) = http_response_body(&response);
     Ok((status, body?))
@@ -386,14 +475,20 @@ fn http_status_of(raw: &str) -> u16 {
     if !first.starts_with("HTTP/") {
         return 0;
     }
-    first.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+    first
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
 }
 
 /// A reply that could not be understood says which HTTP status came with it (a proxy's 502 page, a
 /// 404 from a wrong base URL), so the error points at the cause instead of only "cannot parse".
 fn with_http_status<T>(status: u16, r: Result<T, String>) -> Result<T, String> {
     match r {
-        Err(e) if status >= 400 && !e.contains("API error") && !e.contains("Ollama error") => Err(format!("HTTP {}: {}", status, e)),
+        Err(e) if status >= 400 && !e.contains("API error") && !e.contains("Ollama error") => {
+            Err(format!("HTTP {}: {}", status, e))
+        }
         other => other,
     }
 }
@@ -449,10 +544,8 @@ const JSON_MODE_INSTRUCTION: &str = "Reply with one valid JSON value only, no pr
 fn http_get_ollama(path: &str) -> Result<String, String> {
     let (host, port) = ollama_endpoint(None);
 
-    let mut stream = TcpStream::connect_timeout(
-        &ollama_socket_addr(&host, port)?,
-        Duration::from_secs(3),
-    ).map_err(|e| format!("Cannot connect to Ollama: {}", e))?;
+    let mut stream = TcpStream::connect_timeout(&ollama_socket_addr(&host, port)?, Duration::from_secs(3))
+        .map_err(|e| format!("Cannot connect to Ollama: {}", e))?;
 
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
 
@@ -460,7 +553,9 @@ fn http_get_ollama(path: &str) -> Result<String, String> {
         "GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
         path, host, port
     );
-    stream.write_all(request.as_bytes()).map_err(|e| format!("Send: {}", e))?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("Send: {}", e))?;
 
     let mut response = Vec::new();
     stream.read_to_end(&mut response).map_err(|e| format!("Read: {}", e))?;
@@ -475,7 +570,10 @@ fn api_base<'a>(config: &'a LlmConfig, default: &'a str) -> &'a str {
 }
 
 fn bearer_headers(api_key: &str) -> [String; 2] {
-    [format!("Authorization: Bearer {}", api_key), "Content-Type: application/json".to_string()]
+    [
+        format!("Authorization: Bearer {}", api_key),
+        "Content-Type: application/json".to_string(),
+    ]
 }
 
 fn complete_openai(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
@@ -483,11 +581,22 @@ fn complete_openai(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmRes
 }
 
 /// OpenAI and Groq share the request and reply format.
-fn complete_openai_compatible(config: &LlmConfig, messages: &[LlmMessage], key_env: &str, default_base: &str) -> Result<LlmResponse, String> {
+fn complete_openai_compatible(
+    config: &LlmConfig,
+    messages: &[LlmMessage],
+    key_env: &str,
+    default_base: &str,
+) -> Result<LlmResponse, String> {
     let api_key = resolve_api_key(config, key_env)?;
     let url = format!("{}/chat/completions", api_base(config, default_base));
     let messages = with_json_instruction(messages, config.json_mode);
-    let body = build_openai_body(&config.model, &messages, config.temperature, config.max_tokens, config.json_mode);
+    let body = build_openai_body(
+        &config.model,
+        &messages,
+        config.temperature,
+        config.max_tokens,
+        config.json_mode,
+    );
     let (status, raw) = curl_post(&url, &bearer_headers(&api_key), &body, config.timeout_s)?;
     with_http_status(status, parse_openai_response(&raw, &config.model))
 }
@@ -496,22 +605,48 @@ fn embed_openai(config: &LlmConfig, text: &str) -> Result<Vec<f64>, String> {
     let api_key = resolve_api_key(config, "OPENAI_API_KEY")?;
     let url = format!("{}/embeddings", api_base(config, "https://api.openai.com/v1"));
     // `model` is used when it names an embedding model, else the default one.
-    let embed_model = if config.model.contains("embed") { config.model.as_str() } else { "text-embedding-3-small" };
-    let body = format!(r#"{{"input":{},"model":{}}}"#, json_string(text), json_string(embed_model));
+    let embed_model = if config.model.contains("embed") {
+        config.model.as_str()
+    } else {
+        "text-embedding-3-small"
+    };
+    let body = format!(
+        r#"{{"input":{},"model":{}}}"#,
+        json_string(text),
+        json_string(embed_model)
+    );
     let (status, raw) = curl_post(&url, &bearer_headers(&api_key), &body, config.timeout_s)?;
     // Response: {"data":[{"embedding":[...]}]}, or {"error":{"message":...}}
-    if let Some(m) = crate::json_lang::parse(raw.trim()).ok().as_ref().and_then(provider_error) {
+    if let Some(m) = crate::json_lang::parse(raw.trim())
+        .ok()
+        .as_ref()
+        .and_then(provider_error)
+    {
         return Err(format!("OpenAI API error: {}", m));
     }
     with_http_status(status, parse_float_array(&raw, "embedding"))
 }
 
-fn build_openai_body(model: &str, messages: &[LlmMessage], temperature: f64, max_tokens: usize, json_mode: bool) -> String {
+fn build_openai_body(
+    model: &str,
+    messages: &[LlmMessage],
+    temperature: f64,
+    max_tokens: usize,
+    json_mode: bool,
+) -> String {
     let msgs_json = messages_to_json(messages);
-    let format = if json_mode { r#","response_format":{"type":"json_object"}"# } else { "" };
+    let format = if json_mode {
+        r#","response_format":{"type":"json_object"}"#
+    } else {
+        ""
+    };
     format!(
         r#"{{"model":{},"messages":{},"temperature":{},"max_tokens":{}{}}}"#,
-        json_string(model), msgs_json, temperature, max_tokens, format
+        json_string(model),
+        msgs_json,
+        temperature,
+        max_tokens,
+        format
     )
 }
 
@@ -531,7 +666,11 @@ fn parse_openai_response(raw: &str, model: &str) -> Result<LlmResponse, String> 
     let content = match message.as_ref().and_then(|m| jget(m, "content")) {
         Some(Value::Str(s)) => s.to_string(),
         // some compatible servers send content as a list of parts
-        Some(Value::Array(parts)) => parts.iter_cloned().filter_map(|p| jtext(jget(&p, "text"))).collect::<Vec<_>>().concat(),
+        Some(Value::Array(parts)) => parts
+            .iter_cloned()
+            .filter_map(|p| jtext(jget(&p, "text")))
+            .collect::<Vec<_>>()
+            .concat(),
         _ => {
             let calls = match message.as_ref().and_then(|m| jget(m, "tool_calls")) {
                 Some(Value::Array(a)) => a.len(),
@@ -539,17 +678,29 @@ fn parse_openai_response(raw: &str, model: &str) -> Result<LlmResponse, String> 
             };
             let reason = jtext(jget(&choice, "finish_reason")).unwrap_or_else(|| "none".to_string());
             return Err(if calls > 0 {
-                format!("OpenAI reply has no text: the model requested {} tool call(s) (finish_reason {})", calls, reason)
+                format!(
+                    "OpenAI reply has no text: the model requested {} tool call(s) (finish_reason {})",
+                    calls, reason
+                )
             } else {
-                format!("Cannot parse OpenAI response (no message content, finish_reason {}): {}", reason, shown())
+                format!(
+                    "Cannot parse OpenAI response (no message content, finish_reason {}): {}",
+                    reason,
+                    shown()
+                )
             });
         }
     };
     let usage = jget(&v, "usage").unwrap_or(Value::Null);
-    let prompt_tokens     = jcount(jget(&usage, "prompt_tokens"));
+    let prompt_tokens = jcount(jget(&usage, "prompt_tokens"));
     let completion_tokens = jcount(jget(&usage, "completion_tokens"));
     let actual_model = jtext(jget(&v, "model")).unwrap_or_else(|| model.to_string());
-    Ok(LlmResponse { content, model: actual_model, prompt_tokens, completion_tokens })
+    Ok(LlmResponse {
+        content,
+        model: actual_model,
+        prompt_tokens,
+        completion_tokens,
+    })
 }
 
 // --- Anthropic (curl subprocess) ---------------------------------------------
@@ -575,15 +726,35 @@ fn complete_anthropic(config: &LlmConfig, messages: &[LlmMessage]) -> Result<Llm
 fn build_anthropic_body(config: &LlmConfig, messages: &[LlmMessage]) -> String {
     // Anthropic separates the system prompt from the conversation messages; several system
     // messages are joined, not dropped.
-    let system: Vec<&str> = messages.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect();
-    let msgs_json = messages.iter().filter(|m| m.role != "system").map(|m| {
-        format!(r#"{{"role":{},"content":{}}}"#, json_string(&m.role), json_string(&m.content))
-    }).collect::<Vec<_>>().join(",");
-    let system_part = if system.is_empty() { String::new() }
-                      else { format!(r#","system":{}"#, json_string(&system.join("\n"))) };
+    let system: Vec<&str> = messages
+        .iter()
+        .filter(|m| m.role == "system")
+        .map(|m| m.content.as_str())
+        .collect();
+    let msgs_json = messages
+        .iter()
+        .filter(|m| m.role != "system")
+        .map(|m| {
+            format!(
+                r#"{{"role":{},"content":{}}}"#,
+                json_string(&m.role),
+                json_string(&m.content)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let system_part = if system.is_empty() {
+        String::new()
+    } else {
+        format!(r#","system":{}"#, json_string(&system.join("\n")))
+    };
     format!(
         r#"{{"model":{},"max_tokens":{},"messages":[{}]{},"temperature":{}}}"#,
-        json_string(&config.model), config.max_tokens, msgs_json, system_part, config.temperature
+        json_string(&config.model),
+        config.max_tokens,
+        msgs_json,
+        system_part,
+        config.temperature
     )
 }
 
@@ -593,7 +764,8 @@ fn parse_anthropic_response(raw: &str, model: &str) -> Result<LlmResponse, Strin
     let v = match crate::json_lang::parse(raw.trim()) {
         Ok(v) => v,
         Err(_) if raw.contains("\"error\"") => {
-            let err = extract_json_string(raw, "message").unwrap_or_else(|| crate::text_util::truncate_utf8(raw, 200).to_string());
+            let err = extract_json_string(raw, "message")
+                .unwrap_or_else(|| crate::text_util::truncate_utf8(raw, 200).to_string());
             return Err(format!("Anthropic API error: {}", err));
         }
         Err(_) => return Err(format!("Cannot parse Anthropic response: {}", shown())),
@@ -606,20 +778,30 @@ fn parse_anthropic_response(raw: &str, model: &str) -> Result<LlmResponse, Strin
         _ => return Err(format!("Cannot parse Anthropic response: {}", shown())),
     };
     // every text block, in order (a reply may hold several, e.g. around citations or after thinking)
-    let texts: Vec<String> = blocks.iter()
+    let texts: Vec<String> = blocks
+        .iter()
         .filter(|b| jtext(jget(b, "type")).as_deref() == Some("text"))
         .filter_map(|b| jtext(jget(b, "text")))
         .collect();
     if texts.is_empty() {
         let kinds: Vec<String> = blocks.iter().filter_map(|b| jtext(jget(b, "type"))).collect();
         let reason = jtext(jget(&v, "stop_reason")).unwrap_or_else(|| "none".to_string());
-        return Err(format!("Anthropic reply has no text block (blocks: [{}], stop_reason {})", kinds.join(", "), reason));
+        return Err(format!(
+            "Anthropic reply has no text block (blocks: [{}], stop_reason {})",
+            kinds.join(", "),
+            reason
+        ));
     }
     let usage = jget(&v, "usage").unwrap_or(Value::Null);
-    let prompt_tokens     = jcount(jget(&usage, "input_tokens"));
+    let prompt_tokens = jcount(jget(&usage, "input_tokens"));
     let completion_tokens = jcount(jget(&usage, "output_tokens"));
     let actual_model = jtext(jget(&v, "model")).unwrap_or_else(|| model.to_string());
-    Ok(LlmResponse { content: texts.concat(), model: actual_model, prompt_tokens, completion_tokens })
+    Ok(LlmResponse {
+        content: texts.concat(),
+        model: actual_model,
+        prompt_tokens,
+        completion_tokens,
+    })
 }
 
 // --- Groq (OpenAI-compatible, curl subprocess) --------------------------------
@@ -638,7 +820,10 @@ fn curl_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Resul
     let mut spec = crate::http_req::ReqSpec::new("POST", url);
     spec.headers = headers
         .iter()
-        .filter_map(|h| h.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+        .filter_map(|h| {
+            h.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
         .collect();
     spec.body = Some(body.to_string());
     spec.timeout_s = timeout_s as f64;
@@ -681,23 +866,27 @@ pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
         loop {
             match chars.next()? {
                 '\\' => match chars.next()? {
-                    '"'  => result.push('"'),
+                    '"' => result.push('"'),
                     '\\' => result.push('\\'),
-                    'n'  => result.push('\n'),
-                    'r'  => result.push('\r'),
-                    't'  => result.push('\t'),
-                    '/'  => result.push('/'),
-                    'b'  => result.push('\u{8}'),
-                    'f'  => result.push('\u{c}'),
-                    'u'  => {
+                    'n' => result.push('\n'),
+                    'r' => result.push('\r'),
+                    't' => result.push('\t'),
+                    '/' => result.push('/'),
+                    'b' => result.push('\u{8}'),
+                    'f' => result.push('\u{c}'),
+                    'u' => {
                         let mut code = 0u32;
-                        for _ in 0..4 { code = code * 16 + chars.next()?.to_digit(16)?; }
+                        for _ in 0..4 {
+                            code = code * 16 + chars.next()?.to_digit(16)?;
+                        }
                         // surrogate pair: \uD83D\uDE00
                         if (0xD800..0xDC00).contains(&code) {
                             let mut look = chars.clone();
                             if look.next() == Some('\\') && look.next() == Some('u') {
                                 let mut lo = 0u32;
-                                for _ in 0..4 { lo = lo * 16 + look.next()?.to_digit(16)?; }
+                                for _ in 0..4 {
+                                    lo = lo * 16 + look.next()?.to_digit(16)?;
+                                }
                                 if (0xDC00..0xE000).contains(&lo) {
                                     code = 0x10000 + ((code - 0xD800) << 10) + (lo - 0xDC00);
                                     chars = look;
@@ -706,10 +895,13 @@ pub fn extract_json_string(json: &str, key: &str) -> Option<String> {
                         }
                         result.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
                     }
-                    c    => { result.push('\\'); result.push(c); }
+                    c => {
+                        result.push('\\');
+                        result.push(c);
+                    }
                 },
                 '"' => break,
-                c   => result.push(c),
+                c => result.push(c),
             }
         }
         Some(result)
@@ -734,10 +926,12 @@ fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
-            | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
             b' ' => out.push('+'),
-            _ => { out.push('%'); out.push_str(&format!("{:02X}", b)); }
+            _ => {
+                out.push('%');
+                out.push_str(&format!("{:02X}", b));
+            }
         }
     }
     out
@@ -747,19 +941,32 @@ fn url_encode(s: &str) -> String {
 /// Used for sites that require form POSTs (e.g. Zaubacorp director search).
 fn curl_post_form(url: &str, body: &str, timeout_s: u64) -> Result<String, String> {
     if !url.starts_with("https://") {
-        return Err(format!("URL must use HTTPS: {}", crate::text_util::truncate_utf8(url, 60)));
+        return Err(format!(
+            "URL must use HTTPS: {}",
+            crate::text_util::truncate_utf8(url, 60)
+        ));
     }
     let timeout_str = timeout_s.to_string();
     let curl_bin = crate::tool_path::curl()?;
     let output = Command::new(curl_bin)
-        .args(["-s", "--ssl-no-revoke", "--fail-with-body",
-               "-X", "POST",
-               "--data", body,
-               "--max-time", &timeout_str,
-               "-H", "Content-Type: application/x-www-form-urlencoded",
-               "-H", "Accept: text/html,application/xhtml+xml,*/*",
-               "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0",
-               url])
+        .args([
+            "-s",
+            "--ssl-no-revoke",
+            "--fail-with-body",
+            "-X",
+            "POST",
+            "--data",
+            body,
+            "--max-time",
+            &timeout_str,
+            "-H",
+            "Content-Type: application/x-www-form-urlencoded",
+            "-H",
+            "Accept: text/html,application/xhtml+xml,*/*",
+            "-A",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0",
+            url,
+        ])
         .output()
         .map_err(|e| format!("curl not found: {}", e))?;
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -767,13 +974,19 @@ fn curl_post_form(url: &str, body: &str, timeout_s: u64) -> Result<String, Strin
 
 /// GET a URL via curl (HTTPS only). Returns response body.
 fn curl_get(url: &str, timeout_s: u64) -> Result<String, String> {
-    curl_get_with_ua(url, timeout_s,
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0")
+    curl_get_with_ua(
+        url,
+        timeout_s,
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0",
+    )
 }
 
 fn curl_get_with_ua(url: &str, timeout_s: u64, user_agent: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
-        return Err(format!("URL must use HTTPS: {}", crate::text_util::truncate_utf8(url, 60)));
+        return Err(format!(
+            "URL must use HTTPS: {}",
+            crate::text_util::truncate_utf8(url, 60)
+        ));
     }
     let timeout_str = timeout_s.to_string();
     let curl_bin = crate::tool_path::curl()?;
@@ -783,11 +996,20 @@ fn curl_get_with_ua(url: &str, timeout_s: u64, user_agent: &str) -> Result<Strin
     // There is no -k: behind a proxy that injects its own certificate, point curl at the proxy CA with the
     // CURL_CA_BUNDLE (or SSL_CERT_FILE) environment variable instead of turning verification off.
     let output = Command::new(curl_bin)
-        .args(["-s", "--ssl-no-revoke", "--fail-with-body",
-               "--max-time", &timeout_str,
-               "-H", "Accept: text/html,application/xhtml+xml,*/*",
-               "-H", "Accept-Language: en-US,en;q=0.9",
-               "-A", user_agent, url])
+        .args([
+            "-s",
+            "--ssl-no-revoke",
+            "--fail-with-body",
+            "--max-time",
+            &timeout_str,
+            "-H",
+            "Accept: text/html,application/xhtml+xml,*/*",
+            "-H",
+            "Accept-Language: en-US,en;q=0.9",
+            "-A",
+            user_agent,
+            url,
+        ])
         .output()
         .map_err(|e| format!("curl not found: {}", e))?;
     let body = String::from_utf8_lossy(&output.stdout).to_string();
@@ -807,7 +1029,9 @@ pub fn search_ddg(query: &str) -> Result<String, String> {
     for key in &["Answer", "AbstractText", "Definition"] {
         if let Some(val) = extract_json_string(&body, key) {
             let v = val.trim().to_string();
-            if !v.is_empty() { return Ok(v); }
+            if !v.is_empty() {
+                return Ok(v);
+            }
         }
     }
     Ok(String::new())
@@ -818,10 +1042,7 @@ pub fn search_ddg(query: &str) -> Result<String, String> {
 /// Falls back gracefully when no results are found.
 /// No API key required. Works for any person/topic with web presence.
 pub fn search_ddg_web(query: &str) -> Result<String, String> {
-    let url = format!(
-        "https://html.duckduckgo.com/html/?q={}",
-        url_encode(query)
-    );
+    let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(query));
     let body = curl_get(&url, 10)?;
 
     // DDG HTML results contain snippets in <a class="result__snippet">...</a>
@@ -846,12 +1067,20 @@ pub fn search_ddg_web(query: &str) -> Result<String, String> {
                         snippets.push(trimmed);
                     }
                     search_from = content_start + close + 4;
-                } else { break; }
-            } else { break; }
-        } else { break; }
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
     }
 
-    if snippets.is_empty() { return Ok(String::new()); }
+    if snippets.is_empty() {
+        return Ok(String::new());
+    }
     Ok(snippets.join(" "))
 }
 
@@ -862,7 +1091,10 @@ fn strip_html(s: &str) -> String {
     for ch in s.chars() {
         match ch {
             '<' => in_tag = true,
-            '>' => { in_tag = false; out.push(' '); }
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
             _ if !in_tag => out.push(ch),
             _ => {}
         }
@@ -872,7 +1104,9 @@ fn strip_html(s: &str) -> String {
     let mut prev_space = false;
     for ch in out.chars() {
         if ch == ' ' || ch == '\n' || ch == '\t' {
-            if !prev_space { result.push(' '); }
+            if !prev_space {
+                result.push(' ');
+            }
             prev_space = true;
         } else {
             result.push(ch);
@@ -886,30 +1120,30 @@ fn strip_html(s: &str) -> String {
 /// Bing often finds people, companies, and profiles that DDG misses.
 pub fn search_bing_web(query: &str) -> Result<String, String> {
     // Bing RSS feed — works without browser cookies or JavaScript
-    let url = format!(
-        "https://www.bing.com/search?q={}&format=rss",
-        url_encode(query)
-    );
-    let body = curl_get_with_ua(&url, 10,
+    let url = format!("https://www.bing.com/search?q={}&format=rss", url_encode(query));
+    let body = curl_get_with_ua(
+        &url,
+        10,
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-         (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")?;
+         (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    )?;
 
     if body.len() < 100 {
         // Bing blocked — try news endpoint instead
-        let news_url = format!(
-            "https://www.bing.com/news/search?q={}&format=rss",
-            url_encode(query)
-        );
-        let news_body = curl_get_with_ua(&news_url, 10,
-            "Mozilla/5.0 (compatible; KillerAgent/2.0)")?;
+        let news_url = format!("https://www.bing.com/news/search?q={}&format=rss", url_encode(query));
+        let news_body = curl_get_with_ua(&news_url, 10, "Mozilla/5.0 (compatible; KillerAgent/2.0)")?;
 
         // Parse RSS <description> tags
         let mut snippets: Vec<String> = Vec::new();
         let mut pos = 0;
         while snippets.len() < 3 {
-            let Some(d) = news_body[pos..].find("<description>") else { break };
+            let Some(d) = news_body[pos..].find("<description>") else {
+                break;
+            };
             let abs = pos + d + 13;
-            let Some(close) = news_body[abs..].find("</description>") else { break };
+            let Some(close) = news_body[abs..].find("</description>") else {
+                break;
+            };
             let raw = &news_body[abs..abs + close];
             let clean = strip_html(raw).trim().to_string();
             if clean.len() > 25 && !clean.contains("Bing") {
@@ -917,7 +1151,11 @@ pub fn search_bing_web(query: &str) -> Result<String, String> {
             }
             pos = abs + close + 14;
         }
-        return if snippets.is_empty() { Ok(String::new()) } else { Ok(snippets.join(" ")) };
+        return if snippets.is_empty() {
+            Ok(String::new())
+        } else {
+            Ok(snippets.join(" "))
+        };
     }
 
     // Parse HTML — Bing result descriptions are in <p class="b_paractl"> or similar
@@ -938,7 +1176,11 @@ pub fn search_bing_web(query: &str) -> Result<String, String> {
         pos = cs + cl + 4;
     }
 
-    if snippets.is_empty() { Ok(String::new()) } else { Ok(snippets.join(" ")) }
+    if snippets.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(snippets.join(" "))
+    }
 }
 
 // --- Public Registry Agents ---------------------------------------------------
@@ -972,7 +1214,9 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
     let name_upper = name.trim().to_uppercase();
     let search_body = format!("searchvalue={}&cd=director", name_upper.replace(' ', "+"));
     let html = curl_post_form("https://www.zaubacorp.com/search", &search_body, 10)?;
-    if html.len() < 200 { return Ok(String::new()); }
+    if html.len() < 200 {
+        return Ok(String::new());
+    }
 
     // Step 2: Parse profile URL from search results
     // Format: href="https://www.zaubacorp.com/NAME-DIN"
@@ -985,7 +1229,9 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
             let abs = pos + p + marker.len() - "https://www.zaubacorp.com/".len();
             // Extract the full URL until the closing quote
             let url_start = abs + "https://www.zaubacorp.com/".len();
-            if url_start >= html.len() { break; }
+            if url_start >= html.len() {
+                break;
+            }
             if let Some(end) = html[url_start..].find('"') {
                 let path = &html[url_start..url_start + end];
                 // Must end with an 8-digit DIN (digits only at end after last '-')
@@ -997,15 +1243,21 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
                     }
                 }
                 pos = url_start + end + 1;
-            } else { break; }
+            } else {
+                break;
+            }
         }
         found
     };
-    if profile_url.is_empty() { return Ok(String::new()); }
+    if profile_url.is_empty() {
+        return Ok(String::new());
+    }
 
     // Step 3: Fetch profile page
     let profile = curl_get(&profile_url, 10)?;
-    if profile.len() < 200 { return Ok(String::new()); }
+    if profile.len() < 200 {
+        return Ok(String::new());
+    }
 
     // Step 4: Extract DIN from the about paragraph
     // Sentence: "Their Director Identification Number (DIN) is 07706924."
@@ -1013,10 +1265,14 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
         let din_marker = "Director Identification Number (DIN) is ";
         if let Some(p) = profile.find(din_marker) {
             let start = p + din_marker.len();
-            let end = profile[start..].find(|c: char| !c.is_ascii_digit())
-                .map(|e| start + e).unwrap_or(start + 8);
+            let end = profile[start..]
+                .find(|c: char| !c.is_ascii_digit())
+                .map(|e| start + e)
+                .unwrap_or(start + 8);
             profile[start..end.min(start + 10)].to_string()
-        } else { String::new() }
+        } else {
+            String::new()
+        }
     };
 
     // Step 5: Extract company names + CINs from <h5><a href="...CIN"> NAME </a></h5>
@@ -1027,13 +1283,17 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
         let mut pos = 0;
         while let Some(p) = profile[pos..].find(marker) {
             let url_start = pos + p + marker.len();
-            if url_start >= profile.len() { break; }
+            if url_start >= profile.len() {
+                break;
+            }
             if let Some(end) = profile[url_start..].find('"') {
                 let path = &profile[url_start..url_start + end];
                 // CIN pattern: 21-char alphanumeric starting with U/L + digits (e.g. U72900AP2017PTC104910)
                 if let Some(dash) = path.rfind('-') {
                     let cin_candidate = &path[dash + 1..];
-                    if cin_candidate.len() == 21 || (cin_candidate.len() >= 15 && cin_candidate.starts_with(|c: char| c.is_uppercase())) {
+                    if cin_candidate.len() == 21
+                        || (cin_candidate.len() >= 15 && cin_candidate.starts_with(|c: char| c.is_uppercase()))
+                    {
                         // Extract display name from between > and </a> after this href
                         let rest_start = url_start + end;
                         if let Some(close_bracket) = profile[rest_start..].find('>') {
@@ -1041,7 +1301,10 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
                             if let Some(close_a) = profile[name_start..].find("</a>") {
                                 let raw_name = &profile[name_start..name_start + close_a];
                                 let company_name = strip_html(raw_name).trim().to_string();
-                                if !company_name.is_empty() && company_name.len() > 5 && !companies.contains(&company_name) {
+                                if !company_name.is_empty()
+                                    && company_name.len() > 5
+                                    && !companies.contains(&company_name)
+                                {
                                     companies.push(format!("{} (CIN: {})", company_name, cin_candidate));
                                 }
                             }
@@ -1051,25 +1314,35 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
                     }
                 }
                 pos = url_start + end + 1;
-            } else { break; }
+            } else {
+                break;
+            }
         }
     }
 
-    if din.is_empty() && companies.is_empty() { return Ok(String::new()); }
+    if din.is_empty() && companies.is_empty() {
+        return Ok(String::new());
+    }
 
     // Build compact single-sentence result — fits in khlm_format's 2-sentence window.
     // Format: "NAME — Director, DIN: XXXXXXXX. Companies: COMPANY (CIN: XXX)."
     let name_display = name.trim().to_uppercase();
     let result = if !companies.is_empty() {
         if !din.is_empty() {
-            format!("{} — Director, DIN: {}. Companies: {}.",
-                name_display, din, companies.join(", "))
+            format!(
+                "{} — Director, DIN: {}. Companies: {}.",
+                name_display,
+                din,
+                companies.join(", ")
+            )
         } else {
             format!("{} — Director. Companies: {}.", name_display, companies.join(", "))
         }
     } else if !din.is_empty() {
-        format!("{} — Director, DIN: {}. Registered with Ministry of Corporate Affairs (MCA India).",
-            name_display, din)
+        format!(
+            "{} — Director, DIN: {}. Registered with Ministry of Corporate Affairs (MCA India).",
+            name_display, din
+        )
     } else {
         String::new()
     };
@@ -1084,7 +1357,9 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
     let name_upper = name.trim().to_uppercase();
     let search_body = format!("searchvalue={}&cd=director", name_upper.replace(' ', "+"));
     let search_html = curl_post_form("https://www.zaubacorp.com/search", &search_body, 10)?;
-    if search_html.len() < 200 { return Ok(String::new()); }
+    if search_html.len() < 200 {
+        return Ok(String::new());
+    }
 
     // Parse DIN from Zaubacorp search results
     let din = {
@@ -1093,7 +1368,9 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
         let mut pos = 0;
         while let Some(p) = search_html[pos..].find(marker) {
             let url_start = pos + p + marker.len();
-            if url_start >= search_html.len() { break; }
+            if url_start >= search_html.len() {
+                break;
+            }
             if let Some(end) = search_html[url_start..].find('"') {
                 let path = &search_html[url_start..url_start + end];
                 if let Some(dash) = path.rfind('-') {
@@ -1104,14 +1381,20 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
                     }
                 }
                 pos = url_start + end + 1;
-            } else { break; }
+            } else {
+                break;
+            }
         }
         found
     };
-    if din.is_empty() { return Ok(String::new()); }
+    if din.is_empty() {
+        return Ok(String::new());
+    }
 
     // Step 2: Fetch Tofler profile using name slug + DIN
-    let name_slug = name.trim().to_lowercase()
+    let name_slug = name
+        .trim()
+        .to_lowercase()
         .replace(' ', "-")
         .replace(|c: char| !c.is_alphanumeric() && c != '-', "");
     let tofler_url = format!("https://www.tofler.in/{}/director/{}", name_slug, din);
@@ -1131,10 +1414,18 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
                     let vstart = vs + gt + 1;
                     if let Some(lt) = profile[vstart..].find('<') {
                         profile[vstart..vstart + lt].trim().to_string()
-                    } else { din.clone() }
-                } else { din.clone() }
-            } else { din.clone() }
-        } else { din.clone() }
+                    } else {
+                        din.clone()
+                    }
+                } else {
+                    din.clone()
+                }
+            } else {
+                din.clone()
+            }
+        } else {
+            din.clone()
+        }
     };
 
     // Step 4: Parse directorship table rows from <tbody id="directorshipsTableBody">
@@ -1144,7 +1435,9 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
         let mut pos = 0;
         while let Some(tr_s) = table[pos..].find("<tr>") {
             let abs = pos + tr_s;
-            let Some(tr_e) = table[abs..].find("</tr>") else { break; };
+            let Some(tr_e) = table[abs..].find("</tr>") else {
+                break;
+            };
             let row = &table[abs..abs + tr_e + 5];
 
             // Extract all <td> text values
@@ -1152,18 +1445,29 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
             let mut rpos = 0;
             while let Some(tds_p) = row[rpos..].find("<td") {
                 let abs_td = rpos + tds_p;
-                let Some(gt) = row[abs_td..].find('>') else { break; };
+                let Some(gt) = row[abs_td..].find('>') else {
+                    break;
+                };
                 let cs = abs_td + gt + 1;
-                let Some(ct) = row[cs..].find("</td>") else { break; };
+                let Some(ct) = row[cs..].find("</td>") else {
+                    break;
+                };
                 let raw = &row[cs..cs + ct];
                 // Extract CIN from href if present
                 let cin = if raw.contains("/company/") {
                     if let Some(cp) = raw.find("/company/") {
                         let cin_start = cp + 9;
-                        let cin_end = raw[cin_start..].find('"').map(|e| cin_start + e).unwrap_or(cin_start + 21);
+                        let cin_end = raw[cin_start..]
+                            .find('"')
+                            .map(|e| cin_start + e)
+                            .unwrap_or(cin_start + 21);
                         raw[cin_start..cin_end.min(raw.len())].to_string()
-                    } else { String::new() }
-                } else { String::new() };
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
 
                 let text = strip_html(raw).trim().to_string();
                 if !text.is_empty() {
@@ -1177,34 +1481,53 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
             }
 
             // Extract status separately (badge class)
-            let status = if row.contains("badge success") { "Active" }
-                        else if row.contains("badge") { "Inactive" }
-                        else { "" };
+            let status = if row.contains("badge success") {
+                "Active"
+            } else if row.contains("badge") {
+                "Inactive"
+            } else {
+                ""
+            };
 
             // tds[0]=company, tds[1]=inc_date, tds[2]=industry, tds[3]=status_text, tds[4]=appt_date, tds[5]=as_on, tds[6]=designation
             if tds.len() >= 1 && !tds[0].is_empty() {
                 let company = tds[0].clone();
-                let inc_date   = tds.get(1).cloned().unwrap_or_default();
-                let industry   = tds.get(2).cloned().unwrap_or_default();
-                let appt_date  = tds.get(4).cloned().unwrap_or_default();
+                let inc_date = tds.get(1).cloned().unwrap_or_default();
+                let industry = tds.get(2).cloned().unwrap_or_default();
+                let appt_date = tds.get(4).cloned().unwrap_or_default();
                 let designation = tds.get(6).cloned().unwrap_or_default();
 
                 let mut row_str = company;
-                if !inc_date.is_empty()    { row_str.push_str(&format!(" | Founded: {}", inc_date)); }
-                if !industry.is_empty()    { row_str.push_str(&format!(" | Industry: {}", industry)); }
-                if !status.is_empty()      { row_str.push_str(&format!(" | Status: {}", status)); }
-                if !appt_date.is_empty()   { row_str.push_str(&format!(" | Appointed: {}", appt_date)); }
-                if !designation.is_empty() { row_str.push_str(&format!(" | Designation: {}", designation)); }
+                if !inc_date.is_empty() {
+                    row_str.push_str(&format!(" | Founded: {}", inc_date));
+                }
+                if !industry.is_empty() {
+                    row_str.push_str(&format!(" | Industry: {}", industry));
+                }
+                if !status.is_empty() {
+                    row_str.push_str(&format!(" | Status: {}", status));
+                }
+                if !appt_date.is_empty() {
+                    row_str.push_str(&format!(" | Appointed: {}", appt_date));
+                }
+                if !designation.is_empty() {
+                    row_str.push_str(&format!(" | Designation: {}", designation));
+                }
                 company_rows.push(row_str);
             }
             pos = abs + tr_e + 5;
         }
     }
 
-    if confirmed_din.is_empty() && company_rows.is_empty() { return Ok(String::new()); }
+    if confirmed_din.is_empty() && company_rows.is_empty() {
+        return Ok(String::new());
+    }
 
     let name_display = name.trim().to_uppercase();
-    let mut result = format!("{} — Director | DIN: {} | Source: MCA/Tofler", name_display, confirmed_din);
+    let mut result = format!(
+        "{} — Director | DIN: {} | Source: MCA/Tofler",
+        name_display, confirmed_din
+    );
     for row in &company_rows {
         result.push_str(&format!("\n  {}", row));
     }
@@ -1216,7 +1539,9 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
 pub fn search_yahoo_web(query: &str) -> Result<String, String> {
     let url = format!("https://search.yahoo.com/search?p={}&ei=UTF-8", url_encode(query));
     let html = curl_get(&url, 10)?;
-    if html.len() < 500 { return Ok(String::new()); }
+    if html.len() < 500 {
+        return Ok(String::new());
+    }
     // Yahoo wraps result snippets in: <span class="fc-falcon">...</span>
     // or in: <div class="compText">... <span>text</span></div>
     let mut snippets: Vec<String> = Vec::new();
@@ -1224,38 +1549,47 @@ pub fn search_yahoo_web(query: &str) -> Result<String, String> {
     for tag in &["fc-falcon", "compText", "s-desc"] {
         let mut pos = 0;
         while snippets.len() < 4 {
-            let Some(p) = html[pos..].find(tag) else { break; };
+            let Some(p) = html[pos..].find(tag) else {
+                break;
+            };
             let abs = pos + p;
-            let Some(gt) = html[abs..].find('>') else { break; };
+            let Some(gt) = html[abs..].find('>') else {
+                break;
+            };
             let cs = abs + gt + 1;
-            let Some(ct) = html[cs..].find('<') else { break; };
+            let Some(ct) = html[cs..].find('<') else {
+                break;
+            };
             let text = strip_html(&html[cs..cs + ct]).trim().to_string();
             if text.len() > 25 && !text.contains("Yahoo") && !text.contains("JavaScript") {
                 snippets.push(text);
             }
             pos = cs + ct + 1;
         }
-        if !snippets.is_empty() { break; }
+        if !snippets.is_empty() {
+            break;
+        }
     }
-    if snippets.is_empty() { Ok(String::new()) } else { Ok(snippets.join(" ")) }
+    if snippets.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(snippets.join(" "))
+    }
 }
 
 /// Google HTML search — broadest coverage; covers employees, students, freelancers,
 /// academics, anyone with web presence. Uses mobile UA for simpler parseable HTML.
 pub fn search_google_html(name: &str) -> Result<String, String> {
-    let url = format!(
-        "https://www.google.com/search?q={}&hl=en&num=5",
-        url_encode(name)
-    );
+    let url = format!("https://www.google.com/search?q={}&hl=en&num=5", url_encode(name));
     // Mobile UA returns simpler HTML without JS-heavy rendering
-    let html = curl_get_with_ua(&url, 10,
+    let html = curl_get_with_ua(
+        &url,
+        10,
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 \
-         (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")?;
+         (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    )?;
 
-    if html.len() < 200
-        || html.to_lowercase().contains("captcha")
-        || html.to_lowercase().contains("unusual traffic")
-    {
+    if html.len() < 200 || html.to_lowercase().contains("captcha") || html.to_lowercase().contains("unusual traffic") {
         return Ok(String::new());
     }
 
@@ -1279,15 +1613,24 @@ pub fn search_google_html(name: &str) -> Result<String, String> {
                 && !text.contains("captcha")
                 && !text.contains("JavaScript")
             {
-                if !snippets.iter().any(|s: &String| s.contains(&text[..text.len().min(30)])) {
+                if !snippets
+                    .iter()
+                    .any(|s: &String| s.contains(&text[..text.len().min(30)]))
+                {
                     snippets.push(text);
                 }
             }
             pos = cs + ct + 1;
         }
-        if snippets.len() >= 2 { break; }
+        if snippets.len() >= 2 {
+            break;
+        }
     }
-    if snippets.is_empty() { Ok(String::new()) } else { Ok(snippets.join(" ")) }
+    if snippets.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(snippets.join(" "))
+    }
 }
 
 /// GitHub API — find developers/tech people by full name.
@@ -1299,25 +1642,33 @@ pub fn search_github_api(name: &str) -> Result<String, String> {
         "https://api.github.com/search/users?q={}+in:fullname&per_page=3",
         url_encode(name)
     );
-    let json = curl_get_with_ua(&url, 8,
-        "KillerLang/2.0 (+https://github.com/killerlang)")?;
-    if json.len() < 50 || !json.contains("\"items\"") { return Ok(String::new()); }
+    let json = curl_get_with_ua(&url, 8, "KillerLang/2.0 (+https://github.com/killerlang)")?;
+    if json.len() < 50 || !json.contains("\"items\"") {
+        return Ok(String::new());
+    }
 
     // Extract first login from items array
     let login = {
-        let Some(items_p) = json.find("\"login\"") else { return Ok(String::new()) };
+        let Some(items_p) = json.find("\"login\"") else {
+            return Ok(String::new());
+        };
         let after = &json[items_p + 9..]; // skip "login":"
-        let Some(qs) = after.find('"') else { return Ok(String::new()) };
+        let Some(qs) = after.find('"') else {
+            return Ok(String::new());
+        };
         let after2 = &after[qs + 1..];
-        let Some(qe) = after2.find('"') else { return Ok(String::new()) };
+        let Some(qe) = after2.find('"') else {
+            return Ok(String::new());
+        };
         after2[..qe].to_string()
     };
-    if login.is_empty() { return Ok(String::new()); }
+    if login.is_empty() {
+        return Ok(String::new());
+    }
 
     // Fetch full user profile for richer data
     let profile_url = format!("https://api.github.com/users/{}", login);
-    let profile = curl_get_with_ua(&profile_url, 8,
-        "KillerLang/2.0 (+https://github.com/killerlang)")?;
+    let profile = curl_get_with_ua(&profile_url, 8, "KillerLang/2.0 (+https://github.com/killerlang)")?;
 
     let mut parts: Vec<String> = Vec::new();
     for key in &["name", "company", "location", "bio"] {
@@ -1331,7 +1682,12 @@ pub fn search_github_api(name: &str) -> Result<String, String> {
     if parts.is_empty() {
         return Ok(format!("{} — GitHub: https://github.com/{}", name, login));
     }
-    Ok(format!("{} — GitHub: {} | https://github.com/{}", name, parts.join(", "), login))
+    Ok(format!(
+        "{} — GitHub: {} | https://github.com/{}",
+        name,
+        parts.join(", "),
+        login
+    ))
 }
 
 /// Google News RSS — finds anyone mentioned in news articles (India + global).
@@ -1342,27 +1698,30 @@ pub fn search_google_news_rss(name: &str) -> Result<String, String> {
         url_encode(name)
     );
     let rss = curl_get(&url, 10)?;
-    if rss.len() < 200 || !rss.contains("<item>") { return Ok(String::new()); }
+    if rss.len() < 200 || !rss.contains("<item>") {
+        return Ok(String::new());
+    }
 
     let mut snippets: Vec<String> = Vec::new();
     let mut pos = 0;
     while snippets.len() < 3 {
         let Some(item_p) = rss[pos..].find("<item>") else { break };
         let abs = pos + item_p;
-        let Some(item_e) = rss[abs..].find("</item>") else { break };
+        let Some(item_e) = rss[abs..].find("</item>") else {
+            break;
+        };
         let item = &rss[abs..abs + item_e];
 
         let title = if let Some(tp) = item.find("<title>") {
             let ts = tp + 7;
             let te = item[ts..].find("</title>").unwrap_or(0);
             strip_html(item[ts..ts + te].trim())
-        } else { String::new() };
+        } else {
+            String::new()
+        };
 
         // Filter: only include if person name appears in title
-        if !title.is_empty()
-            && !title.contains("Google News")
-            && title.len() > 15
-        {
+        if !title.is_empty() && !title.contains("Google News") && title.len() > 15 {
             let name_word = name.split_whitespace().next().unwrap_or(name);
             if title.to_lowercase().contains(&name_word.to_lowercase()) {
                 snippets.push(title);
@@ -1370,7 +1729,11 @@ pub fn search_google_news_rss(name: &str) -> Result<String, String> {
         }
         pos = abs + item_e + 7;
     }
-    if snippets.is_empty() { Ok(String::new()) } else { Ok(format!("News: {}", snippets.join(" | "))) }
+    if snippets.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!("News: {}", snippets.join(" | ")))
+    }
 }
 
 /// Economic Times search — India business news; often covers professionals,
@@ -1381,7 +1744,9 @@ pub fn search_economic_times(name: &str) -> Result<String, String> {
         url_encode(name)
     );
     let html = curl_get(&url, 10)?;
-    if html.len() < 200 { return Ok(String::new()); }
+    if html.len() < 200 {
+        return Ok(String::new());
+    }
 
     let mut snippets: Vec<String> = Vec::new();
     // ET article snippets are in <p class="desc"> or <p> within article cards
@@ -1395,16 +1760,20 @@ pub fn search_economic_times(name: &str) -> Result<String, String> {
             let Some(ct) = html[cs..].find('<') else { break };
             let text = strip_html(&html[cs..cs + ct]).trim().to_string();
             let name_word = name.split_whitespace().next().unwrap_or(name);
-            if text.len() > 30
-                && text.to_lowercase().contains(&name_word.to_lowercase())
-            {
+            if text.len() > 30 && text.to_lowercase().contains(&name_word.to_lowercase()) {
                 snippets.push(text);
             }
             pos = cs + ct + 1;
         }
-        if !snippets.is_empty() { break; }
+        if !snippets.is_empty() {
+            break;
+        }
     }
-    if snippets.is_empty() { Ok(String::new()) } else { Ok(snippets.join(" ")) }
+    if snippets.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(snippets.join(" "))
+    }
 }
 
 /// LinkedIn public profile — tries common profile URL slug patterns.
@@ -1412,24 +1781,30 @@ pub fn search_economic_times(name: &str) -> Result<String, String> {
 pub fn search_linkedin_public(name: &str) -> Result<String, String> {
     let name_clean = name.trim().to_lowercase();
     let parts: Vec<&str> = name_clean.split_whitespace().collect();
-    if parts.is_empty() { return Ok(String::new()); }
+    if parts.is_empty() {
+        return Ok(String::new());
+    }
 
     // Build candidate slugs (most to least common LinkedIn URL patterns)
     let mut slugs: Vec<String> = Vec::new();
     if parts.len() >= 2 {
-        slugs.push(parts.join("-"));                    // deepthi-sudha-katherasala
-        slugs.push(format!("{}-{}", parts[0], parts[parts.len()-1]));  // deepthi-katherasala
-        slugs.push(parts.join(""));                     // deepthikatherasala
+        slugs.push(parts.join("-")); // deepthi-sudha-katherasala
+        slugs.push(format!("{}-{}", parts[0], parts[parts.len() - 1])); // deepthi-katherasala
+        slugs.push(parts.join("")); // deepthikatherasala
     } else {
         slugs.push(parts[0].to_string());
     }
 
     for slug in &slugs {
         // Validate slug (alphanumeric + hyphens only)
-        if !slug.chars().all(|c| c.is_alphanumeric() || c == '-') { continue; }
+        if !slug.chars().all(|c| c.is_alphanumeric() || c == '-') {
+            continue;
+        }
         let url = format!("https://www.linkedin.com/in/{}/", slug);
         let Ok(html) = curl_get(&url, 8) else { continue };
-        if html.len() < 500 || html.contains("authwall") || html.contains("Join LinkedIn") { continue; }
+        if html.len() < 500 || html.contains("authwall") || html.contains("Join LinkedIn") {
+            continue;
+        }
 
         // LinkedIn public profile shows name in <title> and headline in <h2> or meta
         let mut info: Vec<String> = Vec::new();
@@ -1441,7 +1816,9 @@ pub fn search_linkedin_public(name: &str) -> Result<String, String> {
                 let title_text = html[ts..ts + te].trim();
                 if !title_text.contains("Sign in") && !title_text.contains("LinkedIn") {
                     let clean = title_text.trim_end_matches(" | LinkedIn").trim().to_string();
-                    if !clean.is_empty() { info.push(clean); }
+                    if !clean.is_empty() {
+                        info.push(clean);
+                    }
                 }
             }
         }
@@ -1451,7 +1828,9 @@ pub fn search_linkedin_public(name: &str) -> Result<String, String> {
                 let cs = mp + cp + 9;
                 if let Some(ce) = html[cs..].find('"') {
                     let meta = strip_html(&html[cs..cs + ce]).trim().to_string();
-                    if meta.len() > 20 { info.push(meta); }
+                    if meta.len() > 20 {
+                        info.push(meta);
+                    }
                 }
             }
         }
@@ -1479,7 +1858,10 @@ pub fn search_exact_phrase(name: &str) -> Result<String, String> {
 
 /// UK Companies House — directors and officers registry.
 pub fn search_companies_house(name: &str) -> Result<String, String> {
-    search_ddg_web(&format!("{} site:find-and-update.company-information.service.gov.uk", name))
+    search_ddg_web(&format!(
+        "{} site:find-and-update.company-information.service.gov.uk",
+        name
+    ))
 }
 
 /// US SEC EDGAR — public company officers and directors.
@@ -1507,15 +1889,17 @@ pub fn search_mca_gov(name: &str) -> Result<String, String> {
 pub fn search_global_person(name: &str) -> Result<String, String> {
     // Try several global sources in sequence — whichever has the person
     let sources = [
-        format!("{} director company site:abr.business.gov.au", name),       // Australia ABR
-        format!("{} director site:sgbizfile.acra.gov.sg", name),             // Singapore ACRA
-        format!("{} director site:eurobiz.eu OR site:europages.com", name),  // EU
-        format!("{} director executive site:reuters.com", name),             // Reuters news
-        format!("{} executive profile site:bloomberg.com", name),            // Bloomberg
+        format!("{} director company site:abr.business.gov.au", name), // Australia ABR
+        format!("{} director site:sgbizfile.acra.gov.sg", name),       // Singapore ACRA
+        format!("{} director site:eurobiz.eu OR site:europages.com", name), // EU
+        format!("{} director executive site:reuters.com", name),       // Reuters news
+        format!("{} executive profile site:bloomberg.com", name),      // Bloomberg
     ];
     for query in &sources {
         if let Ok(r) = search_ddg_web(query) {
-            if !r.is_empty() { return Ok(r); }
+            if !r.is_empty() {
+                return Ok(r);
+            }
         }
     }
     Ok(String::new())
@@ -1543,21 +1927,46 @@ pub fn fuzzy_name_variants(name: &str) -> Vec<String> {
     };
 
     // 1. Vowel swaps: a↔e, a↔i, e↔i, u↔o (covers most Indian name transliterations)
-    for (from, to) in &[("a","e"),("e","a"),("a","i"),("i","a"),("e","i"),("i","e"),("u","o"),("o","u")] {
+    for (from, to) in &[
+        ("a", "e"),
+        ("e", "a"),
+        ("a", "i"),
+        ("i", "a"),
+        ("e", "i"),
+        ("i", "e"),
+        ("u", "o"),
+        ("o", "u"),
+    ] {
         for v in swap_all(&name, from, to) {
             variants.insert(v);
         }
     }
 
     // 2. Silent h: insert/remove after consonants (kath→kat, shal→sal, rath→rat)
-    for (from, to) in &[("th","t"),("t","th"),("sh","s"),("s","sh"),("kh","k"),("k","kh"),("gh","g"),("g","gh")] {
+    for (from, to) in &[
+        ("th", "t"),
+        ("t", "th"),
+        ("sh", "s"),
+        ("s", "sh"),
+        ("kh", "k"),
+        ("k", "kh"),
+        ("gh", "g"),
+        ("g", "gh"),
+    ] {
         for v in swap_all(&name, from, to) {
             variants.insert(v);
         }
     }
 
     // 3. Double/single consonant: rr↔r, ll↔l, tt↔t, ss↔s
-    for (from, to) in &[("rr","r"),("r","rr"),("ll","l"),("l","ll"),("tt","t"),("ss","s")] {
+    for (from, to) in &[
+        ("rr", "r"),
+        ("r", "rr"),
+        ("ll", "l"),
+        ("l", "ll"),
+        ("tt", "t"),
+        ("ss", "s"),
+    ] {
         for v in swap_all(&name, from, to) {
             variants.insert(v);
         }
@@ -1567,17 +1976,24 @@ pub fn fuzzy_name_variants(name: &str) -> Vec<String> {
     let words: Vec<&str> = name.split_whitespace().collect();
     if words.len() >= 3 {
         // Drop middle word(s)
-        variants.insert(format!("{} {}", words[0], words[words.len()-1]));
+        variants.insert(format!("{} {}", words[0], words[words.len() - 1]));
         // Drop last word
-        variants.insert(words[..words.len()-1].join(" "));
+        variants.insert(words[..words.len() - 1].join(" "));
         // Drop first word
         variants.insert(words[1..].join(" "));
     }
 
     // 5. Suffix swap: sala↔shala, ala↔ela↔ila
-    for (from, to) in &[("sala","shala"),("shala","sala"),("ala","ela"),("ela","ala"),("ala","ila"),("ila","ala")] {
+    for (from, to) in &[
+        ("sala", "shala"),
+        ("shala", "sala"),
+        ("ala", "ela"),
+        ("ela", "ala"),
+        ("ala", "ila"),
+        ("ila", "ala"),
+    ] {
         if name.ends_with(from) {
-            variants.insert(format!("{}{}", &name[..name.len()-from.len()], to));
+            variants.insert(format!("{}{}", &name[..name.len() - from.len()], to));
         }
     }
 
@@ -1603,7 +2019,9 @@ fn extract_meta_description(html: &str) -> Option<String> {
                 if let Some(close) = html[start..].find('"') {
                     let val = &html[start..start + close];
                     let clean = strip_html(val).trim().to_string();
-                    if clean.len() > 30 { return Some(clean); }
+                    if clean.len() > 30 {
+                        return Some(clean);
+                    }
                 }
             }
         }
@@ -1623,7 +2041,9 @@ fn extract_first_paragraph(html: &str, min_len: usize) -> Result<String, String>
         let Some(cl) = html[cs..].find("</p>") else { break };
         let raw = &html[cs..cs + cl];
         let clean = strip_html(raw).trim().to_string();
-        if clean.len() >= min_len { return Ok(clean); }
+        if clean.len() >= min_len {
+            return Ok(clean);
+        }
         pos = cs + cl + 4;
     }
     Ok(String::new())
@@ -1635,7 +2055,9 @@ fn extract_first_paragraph(html: &str, min_len: usize) -> Result<String, String>
 ///   2. Wikipedia REST `page/summary` API to fetch clean prose (no HTML, auto-redirects)
 pub fn search_wikipedia(query: &str) -> Result<String, String> {
     let trimmed = query.trim();
-    if trimmed.is_empty() { return Ok(String::new()); }
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
 
     // Step 1: opensearch to get the canonical article URL.
     // Response format: ["query",["Title1",...],["Desc1",...],["https://en.wikipedia.org/wiki/Title1",...]]
@@ -1651,7 +2073,9 @@ pub fn search_wikipedia(query: &str) -> Result<String, String> {
     let wiki_title = if let Some(url_pos) = search_body.find(wiki_prefix) {
         let after_prefix = &search_body[url_pos + wiki_prefix.len()..];
         // Extract until closing quote or comma
-        let end = after_prefix.find(|c| c == '"' || c == ',').unwrap_or(after_prefix.len());
+        let end = after_prefix
+            .find(|c| c == '"' || c == ',')
+            .unwrap_or(after_prefix.len());
         after_prefix[..end].to_string()
     } else {
         // Fallback: manually capitalize first letter and replace spaces with underscores
@@ -1663,12 +2087,14 @@ pub fn search_wikipedia(query: &str) -> Result<String, String> {
         t
     };
 
-    if wiki_title.is_empty() { return Ok(String::new()); }
+    if wiki_title.is_empty() {
+        return Ok(String::new());
+    }
 
     // Step 2: fetch the REST API page summary using the canonical title
     let summary_url = format!(
         "https://en.wikipedia.org/api/rest_v1/page/summary/{}",
-        wiki_title  // already URL-safe from opensearch response
+        wiki_title // already URL-safe from opensearch response
     );
     let body = curl_get(&summary_url, 8)?;
 
@@ -1685,14 +2111,23 @@ pub fn search_wikipedia(query: &str) -> Result<String, String> {
             let mut count = 0usize;
             for ch in clean.chars() {
                 if ch == '\n' {
-                    if !out.ends_with(' ') { out.push(' '); }
+                    if !out.ends_with(' ') {
+                        out.push(' ');
+                    }
                     continue;
                 }
                 out.push(ch);
-                if ch == '.' { count += 1; if count >= 2 { break; } }
+                if ch == '.' {
+                    count += 1;
+                    if count >= 2 {
+                        break;
+                    }
+                }
             }
             let result = out.trim().to_string();
-            if !result.is_empty() { return Ok(result); }
+            if !result.is_empty() {
+                return Ok(result);
+            }
         }
     }
     Ok(String::new())
@@ -1791,10 +2226,7 @@ pub fn try_eval_arithmetic_subst_var(expr: &str, var: &str, value: f64) -> Resul
     if var.is_empty() {
         return try_eval_arithmetic_string(expr);
     }
-    if !var
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if !var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("variable name must be ASCII letters, digits, or underscore".into());
     }
     if var == "e" {
@@ -1869,16 +2301,30 @@ fn ghost_try_keyword_instant_answer(q: &str, context: &str) -> Option<String> {
             w.len() > 3
                 && !matches!(
                     *w,
-                    "what" | "who" | "where" | "when" | "why" | "how" | "is" | "the" | "are"
-                        | "was" | "tell" | "about" | "explain" | "does" | "will" | "have"
-                        | "from" | "that" | "with" | "this"
+                    "what"
+                        | "who"
+                        | "where"
+                        | "when"
+                        | "why"
+                        | "how"
+                        | "is"
+                        | "the"
+                        | "are"
+                        | "was"
+                        | "tell"
+                        | "about"
+                        | "explain"
+                        | "does"
+                        | "will"
+                        | "have"
+                        | "from"
+                        | "that"
+                        | "with"
+                        | "this"
                 )
         })
         .collect();
-    let matched = keywords
-        .iter()
-        .filter(|&&kw| ctx_lower.contains(kw))
-        .count();
+    let matched = keywords.iter().filter(|&&kw| ctx_lower.contains(kw)).count();
     if matched >= 2 || (matched == 1 && keywords.len() <= 2) {
         let mut answer = String::new();
         let mut sent_count = 0usize;
@@ -2100,10 +2546,7 @@ fn score_smart_attempt(p: &SmartGhostParsed) -> (i32, Vec<String>) {
                     notes.push("ANSWER number matches VERIFY_EXPR".to_string());
                 } else {
                     score -= 25;
-                    notes.push(format!(
-                        "mismatch: VERIFY_EXPR={} vs numbers in ANSWER {:?}",
-                        v, nums
-                    ));
+                    notes.push(format!("mismatch: VERIFY_EXPR={} vs numbers in ANSWER {:?}", v, nums));
                 }
             }
             Err(e) => {
@@ -2152,13 +2595,7 @@ fn format_smart_ghost_feedback(score: i32, notes: &[String], parsed: &SmartGhost
     s
 }
 
-fn build_smart_ghost_user_prompt(
-    q: &str,
-    web_ctx: &str,
-    round: usize,
-    max_rounds: usize,
-    feedback: &str,
-) -> String {
+fn build_smart_ghost_user_prompt(q: &str, web_ctx: &str, round: usize, max_rounds: usize, feedback: &str) -> String {
     let mut s = String::new();
     s.push_str(&format!("Round {}/{}.\n\n", round, max_rounds));
     s.push_str("Problem:\n");
@@ -2265,11 +2702,7 @@ pub fn ghost_smart_solve(
     });
     out.push_str("\n\n**Stored rounds**\n");
     for (i, (sc, p, notes, _raw)) in attempts.iter().enumerate() {
-        out.push_str(&format!(
-            "--- Round {} | score {} ---\n",
-            i + 1,
-            sc
-        ));
+        out.push_str(&format!("--- Round {} | score {} ---\n", i + 1, sc));
         for n in notes {
             out.push_str(&format!("  • {}\n", n));
         }
@@ -2277,10 +2710,7 @@ pub fn ghost_smart_solve(
             out.push_str(&format!("  VERIFY_EXPR: {}\n", ve));
         }
         if let Some((v, lo, hi, ex)) = &p.numeric_root {
-            out.push_str(&format!(
-                "  NUMERIC_ROOT: {} {} {} {}\n",
-                v, lo, hi, ex
-            ));
+            out.push_str(&format!("  NUMERIC_ROOT: {} {} {} {}\n", v, lo, hi, ex));
         }
         out.push('\n');
     }
@@ -2331,8 +2761,14 @@ fn parse_add_sub(s: &str, pos: &mut usize) -> Result<f64, String> {
     let mut left = parse_mul_div(s, pos)?;
     while *pos < s.len() {
         match s.as_bytes().get(*pos) {
-            Some(b'+') => { *pos += 1; left += parse_mul_div(s, pos)?; }
-            Some(b'-') => { *pos += 1; left -= parse_mul_div(s, pos)?; }
+            Some(b'+') => {
+                *pos += 1;
+                left += parse_mul_div(s, pos)?;
+            }
+            Some(b'-') => {
+                *pos += 1;
+                left -= parse_mul_div(s, pos)?;
+            }
             _ => break,
         }
     }
@@ -2343,14 +2779,22 @@ fn parse_mul_div(s: &str, pos: &mut usize) -> Result<f64, String> {
     let mut left = parse_pow(s, pos)?;
     while *pos < s.len() {
         match s.as_bytes().get(*pos) {
-            Some(b'*') => { *pos += 1; left *= parse_pow(s, pos)?; }
+            Some(b'*') => {
+                *pos += 1;
+                left *= parse_pow(s, pos)?;
+            }
             Some(b'/') => {
                 *pos += 1;
                 let r = parse_pow(s, pos)?;
-                if r == 0.0 { return Err("division by zero".into()); }
+                if r == 0.0 {
+                    return Err("division by zero".into());
+                }
                 left /= r;
             }
-            Some(b'%') => { *pos += 1; left %= parse_pow(s, pos)?; }
+            Some(b'%') => {
+                *pos += 1;
+                left %= parse_pow(s, pos)?;
+            }
             _ => break,
         }
     }
@@ -2385,7 +2829,9 @@ fn parse_unary(s: &str, pos: &mut usize) -> Result<f64, String> {
     if s.as_bytes().get(*pos) == Some(&b'(') {
         *pos += 1;
         let v = parse_add_sub(s, pos)?;
-        if s.as_bytes().get(*pos) == Some(&b')') { *pos += 1; }
+        if s.as_bytes().get(*pos) == Some(&b')') {
+            *pos += 1;
+        }
         return Ok(v);
     }
     if s.as_bytes().get(*pos) == Some(&b'+') {
@@ -2480,14 +2926,18 @@ fn parse_float_array(json: &str, key: &str) -> Result<Vec<f64>, String> {
         }
     }
     let shown = || crate::text_util::truncate_utf8(json, 200).to_string();
-    let v = crate::json_lang::parse(json.trim()).map_err(|_| format!("Cannot parse embedding response: {}", shown()))?;
+    let v =
+        crate::json_lang::parse(json.trim()).map_err(|_| format!("Cannot parse embedding response: {}", shown()))?;
     let Some(Value::Array(arr)) = find(&v, key, 0) else {
         return Err(format!("Field '{}' not found in response: {}", key, shown()));
     };
-    let nums: Vec<f64> = arr.iter_cloned().map(|x| match x {
-        Value::Number(n) if n.is_finite() => Ok(n),
-        other => Err(format!("Embedding holds a non-number: {}", other)),
-    }).collect::<Result<_, _>>()?;
+    let nums: Vec<f64> = arr
+        .iter_cloned()
+        .map(|x| match x {
+            Value::Number(n) if n.is_finite() => Ok(n),
+            other => Err(format!("Embedding holds a non-number: {}", other)),
+        })
+        .collect::<Result<_, _>>()?;
     if nums.is_empty() {
         return Err(format!("Field '{}' is an empty vector", key));
     }
@@ -2526,8 +2976,12 @@ fn suggest_next_actions_for_question(q: &str) -> String {
     let l = q.to_lowercase();
     let mut lines: Vec<&'static str> = Vec::new();
 
-    if l.contains("code") || l.contains("bug") || l.contains("error") || l.contains("function")
-        || l.contains("compile") || l.contains("syntax")
+    if l.contains("code")
+        || l.contains("bug")
+        || l.contains("error")
+        || l.contains("function")
+        || l.contains("compile")
+        || l.contains("syntax")
     {
         lines.push("- Code / errors: narrow to a minimal repro, then try `khlm_ask` / `kala_ask` in code mode or a real compiler/interpreter.");
     }
@@ -2545,7 +2999,9 @@ fn suggest_next_actions_for_question(q: &str) -> String {
     }
     if lines.is_empty() {
         lines.push("- Rephrase one concrete unknown (who/what/when/how much) and try `native_think` again.");
-        lines.push("- Broader context: `khlm_ask(question)` or `ghost_108(question)` when you need retrieval + synthesis.");
+        lines.push(
+            "- Broader context: `khlm_ask(question)` or `ghost_108(question)` when you need retrieval + synthesis.",
+        );
         lines.push("- Split multi-part questions; solve each part and combine.");
     }
 
@@ -2555,10 +3011,7 @@ fn suggest_next_actions_for_question(q: &str) -> String {
 /// Honest answer body when no solver hit, plus meta-cognitive framing.
 fn structured_think_fallback(question: &str, steps: &mut Vec<String>) -> String {
     steps.push("Type: Recovery — no confident hit from rules, KB, or quick search".to_string());
-    steps.push(
-        "Meta: Self-check — clarify goal, shrink scope, verify sources for high-stakes topics."
-            .to_string(),
-    );
+    steps.push("Meta: Self-check — clarify goal, shrink scope, verify sources for high-stakes topics.".to_string());
 
     let hints = suggest_next_actions_for_question(question);
     let body = format!(
@@ -2581,9 +3034,11 @@ fn extract_numbers(s: &str) -> Vec<f64> {
     let bytes = s.as_bytes();
     while i < bytes.len() {
         // Skip non-digit characters (but allow leading minus if followed by digit)
-        if bytes[i].is_ascii_digit() || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i+1].is_ascii_digit()) {
+        if bytes[i].is_ascii_digit() || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) {
             let start = i;
-            if bytes[i] == b'-' { i += 1; }
+            if bytes[i] == b'-' {
+                i += 1;
+            }
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
@@ -2601,22 +3056,24 @@ fn extract_numbers(s: &str) -> Vec<f64> {
 fn detect_unit_conversion(q: &str) -> Option<(f64, String, String)> {
     let lower = q.to_lowercase();
     let nums = extract_numbers(q);
-    if nums.is_empty() { return None; }
+    if nums.is_empty() {
+        return None;
+    }
     let val = nums[0];
 
     // Split at "to" direction keyword to determine FROM vs TO unit.
     // "75 kg to pounds" → before="75 kg", after="pounds" → from=kg, to=pounds
     // "150 miles to km" → before="150 miles", after="km"  → from=miles, to=km
     // No "to": use positional heuristic (unit closest to / leftmost = FROM).
-    let (before, after) = lower.find(" to ")
+    let (before, after) = lower
+        .find(" to ")
         .map(|p| (&lower[..p], &lower[p + 4..]))
         .unwrap_or((&lower as &str, ""));
 
     // Detect FROM unit: unit that appears in `before` clause (or leftmost in full string).
     let unit_in = |words: &[&str], s: &str| -> bool { words.iter().any(|w| s.contains(w)) };
-    let first_pos = |words: &[&str]| -> usize {
-        words.iter().filter_map(|w| lower.find(w)).min().unwrap_or(usize::MAX)
-    };
+    let first_pos =
+        |words: &[&str]| -> usize { words.iter().filter_map(|w| lower.find(w)).min().unwrap_or(usize::MAX) };
 
     // Helper: given two word-sets A and B, resolve direction.
     // If "to" found: the unit in `after` is TO.
@@ -2627,8 +3084,13 @@ fn detect_unit_conversion(q: &str) -> Option<(f64, String, String)> {
         }
         let a_is_from = if !after.is_empty() {
             // "to Y" → Y is the TO unit; the other is FROM
-            if unit_in(b_words, after) { true }  // b is TO → a is FROM
-            else { false }                         // a is TO → b is FROM
+            if unit_in(b_words, after) {
+                true
+            }
+            // b is TO → a is FROM
+            else {
+                false
+            } // a is TO → b is FROM
         } else {
             // No directional keyword: leftmost unit is FROM
             first_pos(a_words) <= first_pos(b_words)
@@ -2641,18 +3103,25 @@ fn detect_unit_conversion(q: &str) -> Option<(f64, String, String)> {
     };
 
     // Distance pairs
-    if let r @ Some(_) = resolve(&["mile"], "miles", &["km", "kilomet"], "km") { return r; }
-    if let r @ Some(_) = resolve(&["feet", "foot"], "feet", &["meter", "metre"], "meters") { return r; }
+    if let r @ Some(_) = resolve(&["mile"], "miles", &["km", "kilomet"], "km") {
+        return r;
+    }
+    if let r @ Some(_) = resolve(&["feet", "foot"], "feet", &["meter", "metre"], "meters") {
+        return r;
+    }
     if lower.contains("inch") && lower.contains("cm") {
         return Some((val, "inches".into(), "cm".into()));
     }
     // Weight pair
-    if let r @ Some(_) = resolve(&["pound"], "pounds", &["kg", "kilogram"], "kg") { return r; }
+    if let r @ Some(_) = resolve(&["pound"], "pounds", &["kg", "kilogram"], "kg") {
+        return r;
+    }
     // Temperature pairs
     let has_f = lower.contains("fahrenheit") || lower.contains("°f");
-    let has_c = lower.contains("celsius")    || lower.contains("°c");
+    let has_c = lower.contains("celsius") || lower.contains("°c");
     if has_f && has_c {
-        return if unit_in(&["celsius", "°c"], after) || (!after.is_empty() && unit_in(&["fahrenheit", "°f"], before)) {
+        return if unit_in(&["celsius", "°c"], after) || (!after.is_empty() && unit_in(&["fahrenheit", "°f"], before))
+        {
             Some((val, "fahrenheit".into(), "celsius".into()))
         } else if unit_in(&["fahrenheit", "°f"], after) {
             Some((val, "celsius".into(), "fahrenheit".into()))
@@ -2667,16 +3136,16 @@ fn detect_unit_conversion(q: &str) -> Option<(f64, String, String)> {
 /// Perform a unit conversion. Returns result value and a description.
 fn do_unit_conversion(val: f64, from: &str, to: &str) -> Option<(f64, String)> {
     let result = match (from, to) {
-        ("miles",      "km")         => val * 1.60934,
-        ("km",         "miles")      => val / 1.60934,
-        ("feet",       "meters")     => val * 0.3048,
-        ("meters",     "feet")       => val / 0.3048,
-        ("inches",     "cm")         => val * 2.54,
-        ("cm",         "inches")     => val / 2.54,
-        ("pounds",     "kg")         => val * 0.453592,
-        ("kg",         "pounds")     => val / 0.453592,
-        ("fahrenheit", "celsius")    => (val - 32.0) * 5.0 / 9.0,
-        ("celsius",    "fahrenheit") => val * 9.0 / 5.0 + 32.0,
+        ("miles", "km") => val * 1.60934,
+        ("km", "miles") => val / 1.60934,
+        ("feet", "meters") => val * 0.3048,
+        ("meters", "feet") => val / 0.3048,
+        ("inches", "cm") => val * 2.54,
+        ("cm", "inches") => val / 2.54,
+        ("pounds", "kg") => val * 0.453592,
+        ("kg", "pounds") => val / 0.453592,
+        ("fahrenheit", "celsius") => (val - 32.0) * 5.0 / 9.0,
+        ("celsius", "fahrenheit") => val * 9.0 / 5.0 + 32.0,
         _ => return None,
     };
     Some((result, format!("{} {} = {:.4} {}", val, from, result, to)))
@@ -2687,21 +3156,35 @@ fn do_unit_conversion(val: f64, from: &str, to: &str) -> Option<(f64, String)> {
 fn detect_speed_problem(q: &str) -> Option<(f64, f64, &'static str)> {
     let lower = q.to_lowercase();
     let nums = extract_numbers(q);
-    if nums.len() < 2 { return None; }
+    if nums.len() < 2 {
+        return None;
+    }
 
-    let has_time_q  = lower.contains("how long") || lower.contains("how many hour") || lower.contains("how many minute");
-    let has_speed   = lower.contains("km/h") || lower.contains("kmh") || lower.contains("mph") || lower.contains("km per hour") || lower.contains("miles per hour");
-    let has_dist_q  = lower.contains("how far") || lower.contains("how many km") || lower.contains("how many miles");
+    let has_time_q = lower.contains("how long") || lower.contains("how many hour") || lower.contains("how many minute");
+    let has_speed = lower.contains("km/h")
+        || lower.contains("kmh")
+        || lower.contains("mph")
+        || lower.contains("km per hour")
+        || lower.contains("miles per hour");
+    let has_dist_q = lower.contains("how far") || lower.contains("how many km") || lower.contains("how many miles");
 
     if has_time_q && has_speed {
         // distance / speed = time
         // Assume larger number is distance, smaller (with speed unit nearby) is speed
-        let (dist, speed) = if nums[0] > nums[1] { (nums[0], nums[1]) } else { (nums[1], nums[0]) };
+        let (dist, speed) = if nums[0] > nums[1] {
+            (nums[0], nums[1])
+        } else {
+            (nums[1], nums[0])
+        };
         return Some((dist, speed, "time"));
     }
     if has_dist_q && has_speed {
         // time * speed = distance
-        let (time, speed) = if nums[0] < nums[1] { (nums[0], nums[1]) } else { (nums[1], nums[0]) };
+        let (time, speed) = if nums[0] < nums[1] {
+            (nums[0], nums[1])
+        } else {
+            (nums[1], nums[0])
+        };
         return Some((time, speed, "distance"));
     }
     None
@@ -2710,9 +3193,13 @@ fn detect_speed_problem(q: &str) -> Option<(f64, f64, &'static str)> {
 /// Detect percentage problems. Returns (percentage, base_value) if matched.
 fn detect_percentage(q: &str) -> Option<(f64, f64)> {
     let lower = q.to_lowercase();
-    if !lower.contains('%') && !lower.contains("percent") { return None; }
+    if !lower.contains('%') && !lower.contains("percent") {
+        return None;
+    }
     let nums = extract_numbers(q);
-    if nums.len() < 2 { return None; }
+    if nums.len() < 2 {
+        return None;
+    }
     // Convention: smaller number is the percentage, larger is the base
     let (pct, base) = if nums[0] <= 100.0 && nums[1] > nums[0] {
         (nums[0], nums[1])
@@ -2762,7 +3249,9 @@ pub fn native_think(question: &str) -> String {
                 };
                 return format_think_output(&steps, &answer);
             }
-            Err(e) => { steps.push(format!("Math error: {}", e)); }
+            Err(e) => {
+                steps.push(format!("Math error: {}", e));
+            }
         }
     }
 
@@ -2775,18 +3264,18 @@ pub fn native_think(question: &str) -> String {
             && (lq2.contains("earn") || lq2.contains("gain") || lq2.contains("more"))
     };
     if !is_multistep_money {
-    if let Some((pct, base)) = detect_percentage(q) {
-        steps.push("Type: Percentage calculation".to_string());
-        steps.push(format!("{}% of {} = ?", pct, base));
-        let result = (pct / 100.0) * base;
-        steps.push(format!("{}% × {} = {:.4}", pct, base, result));
-        let answer = if result == result.floor() {
-            format!("{}", result as i64)
-        } else {
-            format!("{:.2}", result)
-        };
-        return format_think_output(&steps, &answer);
-    }
+        if let Some((pct, base)) = detect_percentage(q) {
+            steps.push("Type: Percentage calculation".to_string());
+            steps.push(format!("{}% of {} = ?", pct, base));
+            let result = (pct / 100.0) * base;
+            steps.push(format!("{}% × {} = {:.4}", pct, base, result));
+            let answer = if result == result.floor() {
+                format!("{}", result as i64)
+            } else {
+                format!("{:.2}", result)
+            };
+            return format_think_output(&steps, &answer);
+        }
     } // end !is_multistep_money
 
     // -- 3. Unit conversion ----------------------------------------------------
@@ -2809,7 +3298,8 @@ pub fn native_think(question: &str) -> String {
         steps.push("Type: Speed / Distance / Time problem".to_string());
         match unknown {
             "time" => {
-                let dist = a; let speed = b;
+                let dist = a;
+                let speed = b;
                 steps.push(format!("Distance = {} km,  Speed = {} km/h", dist, speed));
                 steps.push("Formula: Time = Distance ÷ Speed".to_string());
                 let hours = dist / speed;
@@ -2825,7 +3315,8 @@ pub fn native_think(question: &str) -> String {
                 return format_think_output(&steps, &answer);
             }
             "distance" => {
-                let time = a; let speed = b;
+                let time = a;
+                let speed = b;
                 steps.push(format!("Time = {} hours,  Speed = {} km/h", time, speed));
                 steps.push("Formula: Distance = Speed × Time".to_string());
                 let dist = speed * time;
@@ -2848,21 +3339,24 @@ pub fn native_think(question: &str) -> String {
         let nm = lower_q.replace("km/h", "kmh").replace("km per hour", "kmh");
         if nm.contains("km at") && nm.contains("kmh") {
             fn num_before(s: &str, pos: usize) -> Option<f64> {
-                s[..pos].split(|c: char| !c.is_ascii_digit() && c != '.')
+                s[..pos]
+                    .split(|c: char| !c.is_ascii_digit() && c != '.')
                     .filter(|w| !w.is_empty())
                     .last()
                     .and_then(|w| w.parse().ok())
             }
             fn num_after(s: &str, pos: usize) -> Option<f64> {
-                s[pos..].split(|c: char| !c.is_ascii_digit() && c != '.')
+                s[pos..]
+                    .split(|c: char| !c.is_ascii_digit() && c != '.')
                     .filter(|w| !w.is_empty())
                     .next()
                     .and_then(|w| w.parse().ok())
             }
             let dist_opt = nm.find("km at").and_then(|ki| num_before(&nm, ki));
             let spd_opt = nm.find("km at").and_then(|ki| {
-                let after = &nm[ki+5..]; // past "km at"
-                after.split(|c: char| !c.is_ascii_digit() && c != '.')
+                let after = &nm[ki + 5..]; // past "km at"
+                after
+                    .split(|c: char| !c.is_ascii_digit() && c != '.')
                     .filter(|w| !w.is_empty())
                     .next()
                     .and_then(|w| w.parse::<f64>().ok())
@@ -2878,18 +3372,28 @@ pub fn native_think(question: &str) -> String {
                         let rest = &nm[num_start..];
                         let is_hour = rest.contains("hour") || rest.contains(" h");
                         Some(if is_hour { n } else { n / 60.0 })
-                    })().unwrap_or(0.0);
+                    })()
+                    .unwrap_or(0.0);
                     let total_h = travel_h + stop_h;
                     let h = total_h.floor() as u64;
                     let m = ((total_h - total_h.floor()) * 60.0).round() as u64;
-                    let stop_note = if stop_h > 0.0 { format!(" (incl. {:.0}-min stop)", stop_h * 60.0) }
-                                    else { String::new() };
-                    let ans = if m == 0 { format!("{} hours{}", h, stop_note) }
-                              else { format!("{} hours {} minutes{}", h, m, stop_note) };
+                    let stop_note = if stop_h > 0.0 {
+                        format!(" (incl. {:.0}-min stop)", stop_h * 60.0)
+                    } else {
+                        String::new()
+                    };
+                    let ans = if m == 0 {
+                        format!("{} hours{}", h, stop_note)
+                    } else {
+                        format!("{} hours {} minutes{}", h, m, stop_note)
+                    };
                     let mut st = vec![
                         format!("Question: \"{}\"", q),
                         "Type: Multi-step travel problem".to_string(),
-                        format!("Travel: {} km ÷ {} km/h = {:.4} hours", dist as u64, spd as u64, travel_h),
+                        format!(
+                            "Travel: {} km ÷ {} km/h = {:.4} hours",
+                            dist as u64, spd as u64, travel_h
+                        ),
                     ];
                     if stop_h > 0.0 {
                         st.push(format!("Stop: + {:.4} hours ({:.0} min)", stop_h, stop_h * 60.0));
@@ -2907,7 +3411,8 @@ pub fn native_think(question: &str) -> String {
         // Match "8m by", "8 m by", "8metres by", "8meters by"
         let by_marker: Option<usize> = {
             // normalize: "8m by" → find position of "m by " or "metres by" etc.
-            ["m by ", "metres by ", "meters by ", "metre by ", "meter by "].iter()
+            ["m by ", "metres by ", "meters by ", "metre by ", "meter by "]
+                .iter()
                 .find_map(|pat| lq.find(pat))
         };
         if let Some(bp) = by_marker {
@@ -2917,28 +3422,36 @@ pub fn native_think(question: &str) -> String {
                 .last()
                 .and_then(|w| w.parse().ok());
             // skip past "m by " pattern, then find first number
-            let skip = ["m by ", "metres by ", "meters by ", "metre by ", "meter by "].iter()
+            let skip = ["m by ", "metres by ", "meters by ", "metre by ", "meter by "]
+                .iter()
                 .find(|pat| lq[bp..].starts_with(*pat))
                 .map(|p| p.len())
                 .unwrap_or(5);
-            let h_opt: Option<f64> = lq[bp+skip..]
+            let h_opt: Option<f64> = lq[bp + skip..]
                 .split(|c: char| !c.is_ascii_digit() && c != '.')
                 .filter(|w| !w.is_empty())
                 .next()
                 .and_then(|w| w.parse().ok());
-            let cost_opt: Option<f64> = ["per sqm","per m2","per sq m","per square m","/sqm","/m2"].iter()
-                .find_map(|mk| lq.find(mk).and_then(|p| {
-                    lq[..p].split(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
-                        .filter(|w| !w.is_empty())
-                        .last()
-                        .and_then(|w| w.replace(',', "").parse().ok())
-                }));
+            let cost_opt: Option<f64> = ["per sqm", "per m2", "per sq m", "per square m", "/sqm", "/m2"]
+                .iter()
+                .find_map(|mk| {
+                    lq.find(mk).and_then(|p| {
+                        lq[..p]
+                            .split(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+                            .filter(|w| !w.is_empty())
+                            .last()
+                            .and_then(|w| w.replace(',', "").parse().ok())
+                    })
+                });
             if let (Some(w), Some(h), Some(cst)) = (w_opt, h_opt, cost_opt) {
                 if w > 0.0 && h > 0.0 && cst > 0.0 {
-                    let area  = w * h;
+                    let area = w * h;
                     let total = area * cst;
-                    let ans   = if total == total.floor() { format!("${}", total as u64) }
-                                else { format!("${:.2}", total) };
+                    let ans = if total == total.floor() {
+                        format!("${}", total as u64)
+                    } else {
+                        format!("${:.2}", total)
+                    };
                     let steps = vec![
                         format!("Question: \"{}\"", q),
                         "Type: Multi-step area × cost".to_string(),
@@ -2958,10 +3471,12 @@ pub fn native_think(question: &str) -> String {
         let find_after = |kws: &[&str]| -> Option<f64> {
             for kw in kws {
                 if let Some(p) = lq.find(kw) {
-                    let rest = &lq[p+kw.len()..];
-                    if let Some(v) = rest.split(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+                    let rest = &lq[p + kw.len()..];
+                    if let Some(v) = rest
+                        .split(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
                         .find(|w| !w.is_empty() && w.contains(|d: char| d.is_ascii_digit()))
-                        .and_then(|w| w.replace(',', "").parse::<f64>().ok()) {
+                        .and_then(|w| w.replace(',', "").parse::<f64>().ok())
+                    {
                         return Some(v);
                     }
                 }
@@ -2969,22 +3484,28 @@ pub fn native_think(question: &str) -> String {
             None
         };
         let start_opt = find_after(&["have ", "start with ", "begin with ", "begins with "]);
-        let pct_opt   = find_after(&["spend "]);
+        let pct_opt = find_after(&["spend "]);
         if let (Some(start), Some(pct), true) = (start_opt, pct_opt, has_pct) {
             if start > 0.0 {
-                let spend       = (pct / 100.0) * start;
+                let spend = (pct / 100.0) * start;
                 let after_spend = start - spend;
                 let extra = find_after(&["earn ", "gain ", "add ", "get "]).unwrap_or(0.0);
-                let final_amt   = after_spend + extra;
-                let ans = if final_amt == final_amt.floor() { format!("{}", final_amt as u64) }
-                          else { format!("{:.2}", final_amt) };
+                let final_amt = after_spend + extra;
+                let ans = if final_amt == final_amt.floor() {
+                    format!("{}", final_amt as u64)
+                } else {
+                    format!("{:.2}", final_amt)
+                };
                 let steps = vec![
                     format!("Question: \"{}\"", q),
                     "Type: Multi-step money calculation".to_string(),
                     format!("Start: {}", start as u64),
                     format!("Spend {}%: -{} → {}", pct, spend as u64, after_spend as u64),
-                    if extra > 0.0 { format!("Earn more: +{} → {}", extra as u64, final_amt as u64) }
-                    else { format!("Final: {}", final_amt as u64) },
+                    if extra > 0.0 {
+                        format!("Earn more: +{} → {}", extra as u64, final_amt as u64)
+                    } else {
+                        format!("Final: {}", final_amt as u64)
+                    },
                 ];
                 return format_think_output(&steps, &ans);
             }
@@ -2996,7 +3517,7 @@ pub fn native_think(question: &str) -> String {
     // by looking for two named places + a speed
     let lower = q.to_lowercase();
     let has_from_to = lower.contains(" from ") && lower.contains(" to ");
-    let has_speed   = lower.contains("km/h") || lower.contains("mph") || lower.contains("km per hour");
+    let has_speed = lower.contains("km/h") || lower.contains("mph") || lower.contains("km per hour");
     if has_from_to && has_speed {
         steps.push("Type: Multi-step (location distance + travel time)".to_string());
 
@@ -3009,7 +3530,10 @@ pub fn native_think(question: &str) -> String {
             // Search Wikipedia for the distance
             let dist_context = search_wikipedia(&wiki_q).unwrap_or_default();
             if !dist_context.is_empty() {
-                steps.push(format!("  Wikipedia: \"{}\"", &dist_context[..dist_context.len().min(120)]));
+                steps.push(format!(
+                    "  Wikipedia: \"{}\"",
+                    &dist_context[..dist_context.len().min(120)]
+                ));
             }
 
             // Extract any number from the context (kilometres/miles)
@@ -3023,7 +3547,12 @@ pub fn native_think(question: &str) -> String {
                 let speed = find_speed_value(q, &speed_nums);
                 if let Some(spd) = speed {
                     steps.push(format!("Sub-problem 2: Travel time at {} km/h", spd));
-                    steps.push(format!("  Formula: Time = {} ÷ {} = {:.4} hours", dist, spd, dist / spd));
+                    steps.push(format!(
+                        "  Formula: Time = {} ÷ {} = {:.4} hours",
+                        dist,
+                        spd,
+                        dist / spd
+                    ));
                     let total_hours = dist / spd;
                     let h = total_hours.floor() as u64;
                     let mins = ((total_hours - total_hours.floor()) * 60.0).round() as u64;
@@ -3031,7 +3560,10 @@ pub fn native_think(question: &str) -> String {
                     let answer = if mins == 0 {
                         format!("About {} hours  ({}km ÷ {}km/h)", h, dist as u64, spd as u64)
                     } else {
-                        format!("About {} hours {} minutes  ({}km ÷ {}km/h)", h, mins, dist as u64, spd as u64)
+                        format!(
+                            "About {} hours {} minutes  ({}km ÷ {}km/h)",
+                            h, mins, dist as u64, spd as u64
+                        )
                     };
                     return format_think_output(&steps, &answer);
                 }
@@ -3043,9 +3575,16 @@ pub fn native_think(question: &str) -> String {
     // Common factual questions answered deterministically for 100% accuracy
     {
         let lq = q.to_lowercase();
-        let lq = lq.replace('?', "").replace("what is ", "").replace("what are ", "")
-            .replace("who is ", "").replace("who was ", "").replace("define ", "")
-            .replace("explain ", "").replace("tell me about ", "").replace("what's ", "");
+        let lq = lq
+            .replace('?', "")
+            .replace("what is ", "")
+            .replace("what are ", "")
+            .replace("who is ", "")
+            .replace("who was ", "")
+            .replace("define ", "")
+            .replace("explain ", "")
+            .replace("tell me about ", "")
+            .replace("what's ", "");
         let lq = lq.trim();
         if let Some(answer) = knowledge_base_lookup(lq) {
             steps.push("Type: Built-in knowledge (instant, verified)".to_string());
@@ -3076,7 +3615,8 @@ pub fn native_think(question: &str) -> String {
             || lq_clean.starts_with("what is the meaning of ");
         if is_define {
             let term = lq_clean
-                .trim_start_matches("what does ").trim_end_matches(" mean")
+                .trim_start_matches("what does ")
+                .trim_end_matches(" mean")
                 .trim_start_matches("meaning of ")
                 .trim_start_matches("define ")
                 .trim_start_matches("what is the meaning of ")
@@ -3093,16 +3633,26 @@ pub fn native_think(question: &str) -> String {
     // -- 5e. Pros/Cons handler ("advantages of X", "pros and cons of X") ──────
     {
         let lq = q.to_lowercase();
-        let is_proscons = lq.contains("pros and cons") || lq.contains("advantages and disadvantages")
-            || lq.contains("advantages of ") || lq.contains("benefits of ")
-            || lq.contains("downsides of ") || lq.contains("disadvantages of ");
+        let is_proscons = lq.contains("pros and cons")
+            || lq.contains("advantages and disadvantages")
+            || lq.contains("advantages of ")
+            || lq.contains("benefits of ")
+            || lq.contains("downsides of ")
+            || lq.contains("disadvantages of ");
         if is_proscons {
             let topic = lq
-                .replace("what are the ", "").replace("list the ", "").replace("give me ", "")
-                .replace("pros and cons of ", "").replace("advantages and disadvantages of ", "")
-                .replace("advantages of ", "").replace("benefits of ", "")
-                .replace("downsides of ", "").replace("disadvantages of ", "")
-                .replace('?', "").trim().to_string();
+                .replace("what are the ", "")
+                .replace("list the ", "")
+                .replace("give me ", "")
+                .replace("pros and cons of ", "")
+                .replace("advantages and disadvantages of ", "")
+                .replace("advantages of ", "")
+                .replace("benefits of ", "")
+                .replace("downsides of ", "")
+                .replace("disadvantages of ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if !topic.is_empty() {
                 if let Some(answer) = knowledge_base_lookup(&topic) {
                     steps.push("Type: Pros/Cons analysis (built-in knowledge)".to_string());
@@ -3126,7 +3676,12 @@ pub fn native_think(question: &str) -> String {
             let mut cnt = 0usize;
             for ch in answer.chars() {
                 out.push(ch);
-                if ch == '.' { cnt += 1; if cnt >= 2 { break; } }
+                if ch == '.' {
+                    cnt += 1;
+                    if cnt >= 2 {
+                        break;
+                    }
+                }
             }
             return format_think_output(&steps, out.trim());
         }
@@ -3135,10 +3690,16 @@ pub fn native_think(question: &str) -> String {
     steps.push("  DDG: no direct answer".to_string());
     steps.push("Step 2: Search Wikipedia".to_string());
 
-    let wiki_q = q.to_lowercase()
-        .replace("what is the ", "").replace("what is ", "")
-        .replace("who is ", "").replace("who was ", "")
-        .replace("where is ", "").replace('?', "").trim().to_string();
+    let wiki_q = q
+        .to_lowercase()
+        .replace("what is the ", "")
+        .replace("what is ", "")
+        .replace("who is ", "")
+        .replace("who was ", "")
+        .replace("where is ", "")
+        .replace('?', "")
+        .trim()
+        .to_string();
 
     if let Ok(wiki) = search_wikipedia(&wiki_q) {
         if wiki.len() > 40 {
@@ -3157,9 +3718,19 @@ pub fn native_think(question: &str) -> String {
             let mut out = String::new();
             let mut cnt = 0usize;
             for ch in web.chars() {
-                if ch == '\n' { if !out.ends_with(' ') { out.push(' '); } continue; }
+                if ch == '\n' {
+                    if !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                    continue;
+                }
                 out.push(ch);
-                if ch == '.' { cnt += 1; if cnt >= 2 { break; } }
+                if ch == '.' {
+                    cnt += 1;
+                    if cnt >= 2 {
+                        break;
+                    }
+                }
             }
             return format_think_output(&steps, out.trim());
         }
@@ -3219,17 +3790,25 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("neural network") {
         return Some("A **Neural Network** is a computing system inspired by biological neurons. **Structure**: input layer → hidden layers → output layer. Each neuron applies weights, bias, and an activation function (ReLU, sigmoid, tanh). **Training**: forward pass → compute loss → backpropagation → update weights via gradient descent. **Types**: Feedforward (MLP), Convolutional (CNN — images), Recurrent (RNN — sequences), Transformer (attention — NLP/LLM).".into());
     }
-    if q.contains("transformer") && (q.contains("model") || q.contains("architecture") || q.contains("attention") || q.len() < 15) {
+    if q.contains("transformer")
+        && (q.contains("model") || q.contains("architecture") || q.contains("attention") || q.len() < 15)
+    {
         return Some("**Transformer** is a neural network architecture introduced in the 2017 paper \"Attention Is All You Need\" by Vaswani et al. (Google). Key innovation: **self-attention mechanism** that processes all tokens in parallel (unlike RNNs). **Components**: multi-head attention, feed-forward layers, layer normalization, positional encoding. **Impact**: foundation of GPT, BERT, T5, LLaMA, Claude, and all modern LLMs. Scales better than RNNs for long sequences.".into());
     }
-    let llm_word = q.split(|c: char| !c.is_alphanumeric()).any(|w| w == "llm" || w == "llms");
+    let llm_word = q
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == "llm" || w == "llms");
     if q.contains("large language model") || q == "llm" || q == "llms" || llm_word {
         return Some("**Large Language Models (LLMs)** are neural networks trained on massive text corpora to understand and generate human language. Based on the **Transformer** architecture. **How they work**: predict the next token given context (autoregressive). **Examples**: GPT-4 (OpenAI), Claude (Anthropic), Gemini (Google), LLaMA (Meta), Mistral. **Capabilities**: text generation, code writing, reasoning, translation, summarization. **Limitations**: hallucination, knowledge cutoff, no true understanding.".into());
     }
     // AI agents — must be before generic "ai" entry
-    if q.contains("ai agent") || q.contains("ai agents") || q.contains("autonomous agent")
-        || q.contains("agentic ai") || q.contains("agent framework")
-        || (q.contains("agent") && (q.contains("ai") || q.contains("llm") || q.contains("autonomous"))) {
+    if q.contains("ai agent")
+        || q.contains("ai agents")
+        || q.contains("autonomous agent")
+        || q.contains("agentic ai")
+        || q.contains("agent framework")
+        || (q.contains("agent") && (q.contains("ai") || q.contains("llm") || q.contains("autonomous")))
+    {
         return Some("**AI Agents** are autonomous software systems that use LLMs (Large Language Models) to reason, plan, and take actions to accomplish goals — without step-by-step human instruction.\n\n**How they work**:\n1. **Perceive** — receive a task or observe the environment\n2. **Reason** — use an LLM to think through the problem (chain-of-thought)\n3. **Plan** — break the task into steps\n4. **Act** — execute steps using tools (web search, code execution, APIs, file I/O)\n5. **Reflect** — evaluate results, adjust, and iterate\n\n**Key components**:\n- **LLM backbone** — GPT-4, Claude, Gemini, LLaMA (the \"brain\")\n- **Tools** — functions the agent can call (search, calculator, database, browser)\n- **Memory** — short-term (conversation context) + long-term (vector store, summaries)\n- **Planning** — ReAct, Tree of Thoughts, chain-of-thought prompting\n\n**Popular frameworks**: LangChain, CrewAI, AutoGen (Microsoft), Semantic Kernel, LlamaIndex, Haystack.\n\n**Types of agents**:\n- **Single agent** — one LLM doing everything (basic chatbot with tools)\n- **Multi-agent** — multiple specialized agents collaborating (one researches, one writes, one reviews)\n- **Agentic workflows** — structured pipelines where agents hand off tasks\n\n**Examples**: AutoGPT, BabyAGI, Devin (coding agent), GitHub Copilot Workspace, Cursor Agent.\n\n**Challenges**: Hallucination, tool misuse, infinite loops, cost control, safety/alignment.\n\nWant to learn about a specific aspect? Ask about **multi-agent systems**, **RAG**, **tool use**, or **agent memory**!".into());
     }
     // "How AI works" and "AI limitations" — MUST be before generic AI catch-all
@@ -3237,12 +3816,19 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
         return Some("**How AI works** (the technical pipeline):\n\n1. **Data**: Collect & clean training data (text, images, numbers, etc.)\n2. **Model**: Design a mathematical model — neural network layers, parameters, connections\n3. **Training**: Feed data through the model millions of times. On each pass:\n   - **Forward pass**: Input → prediction\n   - **Loss calculation**: How wrong was the prediction?\n   - **Backpropagation**: Calculate how each parameter contributed to the error\n   - **Update**: Adjust parameters to reduce error (gradient descent)\n4. **Evaluation**: Test on data the model hasn't seen to check generalization\n5. **Inference**: Deploy — the model makes predictions on new, real-world inputs\n\n**Key math**: Linear algebra (matrix multiplication), calculus (gradients), probability (distributions), statistics (optimization).\n\n**Scale**: GPT-4 has ~1.8 trillion parameters, trained on trillions of tokens, costing $100M+ in compute.\n\nWant to learn about **specific architectures** (CNN, Transformer), **training techniques**, or **see code examples**?".into());
     }
     if (q.contains("limitation") && (q.contains("ai") || q.contains("artificial intelligence") || q.contains("llm")))
-        || (q.contains("problem") && q.contains("ai") && q.contains("current")) {
+        || (q.contains("problem") && q.contains("ai") && q.contains("current"))
+    {
         return Some("**Current AI Limitations**:\n\n1. **Hallucination**: AI confidently states false information as fact. LLMs generate plausible-sounding text but can invent facts, citations, and statistics.\n\n2. **No true understanding**: AI processes patterns in data — it doesn't \"understand\" meaning the way humans do. It's sophisticated pattern matching, not reasoning.\n\n3. **Training data bias**: Models learn biases present in their training data (racial, gender, cultural). Garbage in → garbage out.\n\n4. **Knowledge cutoff**: Models are frozen in time — they don't know about events after their training date unless given real-time access.\n\n5. **Expensive to train**: GPT-4 training cost $100M+. Only a few companies can afford frontier models.\n\n6. **Context window limits**: Models can only \"see\" a limited amount of text at once (though this is improving — Gemini: 1M+ tokens).\n\n7. **Alignment**: Ensuring AI does what we actually want, not just what we literally ask. This is an unsolved problem.\n\n8. **Energy consumption**: Training and running large models requires massive compute and electricity.\n\nDespite these, AI is advancing rapidly. Want to learn about **solutions** (RAG, fine-tuning, guardrails) or **specific challenges**?".into());
     }
-    if q.contains("artificial intelligence") || q == "ai"
-        || q.starts_with("ai ") || q.ends_with(" ai") || q.contains(" ai ")
-        || q == "what is ai" || q == "explain ai" || q == "about ai" {
+    if q.contains("artificial intelligence")
+        || q == "ai"
+        || q.starts_with("ai ")
+        || q.ends_with(" ai")
+        || q.contains(" ai ")
+        || q == "what is ai"
+        || q == "explain ai"
+        || q == "about ai"
+    {
         return Some("**Artificial Intelligence (AI)** is the field of computer science focused on creating systems that can perform tasks requiring human intelligence.\n\n**Branches**: Machine Learning, Deep Learning, NLP, Computer Vision, Robotics, Expert Systems.\n\n**Types**:\n1. **Narrow AI (ANI)** — specialized at one task (Siri, chess engines, image classifiers)\n2. **General AI (AGI)** — human-level reasoning across any domain (theoretical, not yet achieved)\n3. **Super AI (ASI)** — surpasses human intelligence in every way (hypothetical)\n\n**Key concepts**: Neural Networks, Training Data, Supervised/Unsupervised Learning, Reinforcement Learning, Transformers (the architecture behind ChatGPT, Gemini, Claude).\n\n**Current state**: Narrow AI is mature and everywhere (smartphones, search, self-driving cars). AGI is an active research goal at OpenAI, Google DeepMind, Anthropic, and others.\n\nWant to dive deeper? Ask me about **machine learning**, **deep learning**, **neural networks**, **LLMs**, or any specific AI topic!".into());
     }
 
@@ -3256,7 +3842,9 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("api") && (q.contains("rest") || q == "api" || q.contains("what") || q.contains("how")) {
         return Some("**API (Application Programming Interface)** is a set of rules for software components to communicate. **REST API**: uses HTTP methods (GET=read, POST=create, PUT=update, DELETE=remove), stateless, JSON responses, URL-based resources. **Key concepts**: endpoints (/api/users), status codes (200=OK, 404=NotFound, 500=Error), authentication (API keys, JWT, OAuth). **Alternatives**: GraphQL (flexible queries), gRPC (binary, fast), WebSocket (real-time).".into());
     }
-    if q.contains("database") && (q.contains("sql") || q.contains("nosql") || q.contains("relational") || q.contains("type")) {
+    if q.contains("database")
+        && (q.contains("sql") || q.contains("nosql") || q.contains("relational") || q.contains("type"))
+    {
         return Some("**Databases** store and manage data. **Relational (SQL)**: tables with rows/columns, ACID transactions, JOIN operations — PostgreSQL, MySQL, SQL Server. **NoSQL**: (1) **Document** — JSON-like (MongoDB), (2) **Key-Value** — fast lookups (Redis), (3) **Column-family** — wide rows (Cassandra), (4) **Graph** — relationships (Neo4j). **When to use**: SQL for structured data with relationships; NoSQL for flexible schemas, high scale, or specific access patterns.".into());
     }
     if q.contains("git") && !q.contains("github") {
@@ -3302,7 +3890,11 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("agile") || q.contains("scrum") {
         return Some("**Agile** is a software development methodology emphasizing iterative development, collaboration, and adaptability (Agile Manifesto, 2001). **Scrum** (most popular Agile framework): work in **Sprints** (2-4 weeks). **Roles**: Product Owner (priorities), Scrum Master (facilitator), Dev Team. **Ceremonies**: Sprint Planning, Daily Standup, Sprint Review, Retrospective. **Artifacts**: Product Backlog, Sprint Backlog, Increment. **Alternatives**: Kanban (flow-based), XP (engineering practices), SAFe (scaled).".into());
     }
-    if q.contains("ci/cd") || q.contains("ci cd") || q.contains("continuous integration") || q.contains("continuous deployment") {
+    if q.contains("ci/cd")
+        || q.contains("ci cd")
+        || q.contains("continuous integration")
+        || q.contains("continuous deployment")
+    {
         return Some("**CI/CD** — automated software delivery pipeline.\n\n**CI (Continuous Integration)**: developers merge code frequently → automated build + tests run on every commit. Catches bugs early.\n\n**CD (Continuous Delivery)**: code is always in a deployable state → one-click deploy to production.\n\n**CD (Continuous Deployment)**: every passing change auto-deploys to production (no manual gate).\n\n**Tools**: GitHub Actions, GitLab CI, Jenkins, CircleCI, Azure DevOps. **Pipeline**: code push → build → unit tests → integration tests → deploy to staging → deploy to production.".into());
     }
     if q.contains("microservice") {
@@ -3324,72 +3916,166 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
 
     // ── World Capitals & Countries ──────────────────────────────────────
     // India
-    if (q.contains("india") && (q.contains("capital") || q.contains("president") || q.contains("prime minister") || q.contains("population") || q.contains("currency")))
-        || q == "india" {
+    if (q.contains("india")
+        && (q.contains("capital")
+            || q.contains("president")
+            || q.contains("prime minister")
+            || q.contains("population")
+            || q.contains("currency")))
+        || q == "india"
+    {
         return Some("**India** (Republic of India) — the world's most populous country (~1.44 billion, 2025). **Capital**: New Delhi. **President**: Droupadi Murmu (since 2022). **Prime Minister**: Narendra Modi (since 2014). **Currency**: Indian Rupee (₹, INR). **Official languages**: Hindi, English + 22 scheduled languages. **Area**: 3.29 million km² (7th largest). **Economy**: 5th largest by nominal GDP ($3.7T). **Independence**: August 15, 1947 from British rule. Known for IT industry, Bollywood, diverse culture, and ancient civilizations (Indus Valley, ~3300 BCE).".into());
     }
     // USA
-    if (q.contains("usa") || q.contains("united states") || q.contains("america")) && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency") || q == "usa" || q == "united states" || q == "america") {
+    if (q.contains("usa") || q.contains("united states") || q.contains("america"))
+        && (q.contains("capital")
+            || q.contains("president")
+            || q.contains("population")
+            || q.contains("currency")
+            || q == "usa"
+            || q == "united states"
+            || q == "america")
+    {
         return Some("**United States of America (USA)** — a federal republic of 50 states. **Capital**: Washington, D.C. **President**: Current as of 2025. **Currency**: US Dollar ($, USD) — world's primary reserve currency. **Population**: ~340 million (3rd most populous). **Area**: 9.83 million km² (3rd/4th largest). **Economy**: largest by nominal GDP (~$28T). **Founded**: July 4, 1776 (Declaration of Independence). Known for Silicon Valley, Hollywood, NASA, diverse immigration, and global military/economic influence.".into());
     }
     // UK
-    if (q.contains("uk") || q.contains("united kingdom") || q.contains("britain") || q.contains("england")) && (q.contains("capital") || q.contains("king") || q.contains("queen") || q.contains("prime minister") || q.contains("population") || q.contains("currency") || q == "uk" || q == "england") {
+    if (q.contains("uk") || q.contains("united kingdom") || q.contains("britain") || q.contains("england"))
+        && (q.contains("capital")
+            || q.contains("king")
+            || q.contains("queen")
+            || q.contains("prime minister")
+            || q.contains("population")
+            || q.contains("currency")
+            || q == "uk"
+            || q == "england")
+    {
         return Some("**United Kingdom** (UK) — constitutional monarchy comprising England, Scotland, Wales, and Northern Ireland. **Capital**: London. **Monarch**: King Charles III (since 2022). **Prime Minister**: changes with elections. **Currency**: Pound Sterling (£, GBP). **Population**: ~68 million. **Area**: 242,495 km². **Economy**: 6th largest by GDP. Known for parliamentary democracy (Westminster), the Industrial Revolution, BBC, Premier League, Oxford/Cambridge, and the Commonwealth.".into());
     }
     // China
-    if (q.contains("china") && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency"))) || q == "china" {
+    if (q.contains("china")
+        && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency")))
+        || q == "china"
+    {
         return Some("**China** (People's Republic of China) — the world's second most populous country (~1.41 billion). **Capital**: Beijing. **President**: Xi Jinping (since 2013). **Currency**: Renminbi/Yuan (¥, CNY). **Area**: 9.6 million km² (3rd/4th largest). **Economy**: 2nd largest by nominal GDP (~$18T), 1st by PPP. **Government**: one-party state (CPC). Known for the Great Wall, ancient civilization (5,000+ years), manufacturing, and rapid economic growth since 1978 reforms.".into());
     }
     // Japan
-    if (q.contains("japan") && (q.contains("capital") || q.contains("emperor") || q.contains("prime minister") || q.contains("population") || q.contains("currency"))) || q == "japan" {
+    if (q.contains("japan")
+        && (q.contains("capital")
+            || q.contains("emperor")
+            || q.contains("prime minister")
+            || q.contains("population")
+            || q.contains("currency")))
+        || q == "japan"
+    {
         return Some("**Japan** — an island nation in East Asia (archipelago of 6,852 islands). **Capital**: Tokyo (world's most populous metro, ~37M). **Emperor**: Naruhito (since 2019). **Currency**: Japanese Yen (¥, JPY). **Population**: ~125 million. **Area**: 377,975 km². **Economy**: 4th largest by GDP. Known for anime/manga, Toyota/Sony/Nintendo, bullet trains (Shinkansen), sushi, cherry blossoms, and blend of ancient culture with cutting-edge technology.".into());
     }
     // Germany
-    if (q.contains("germany") && (q.contains("capital") || q.contains("chancellor") || q.contains("president") || q.contains("population") || q.contains("currency"))) || q == "germany" {
+    if (q.contains("germany")
+        && (q.contains("capital")
+            || q.contains("chancellor")
+            || q.contains("president")
+            || q.contains("population")
+            || q.contains("currency")))
+        || q == "germany"
+    {
         return Some("**Germany** (Federal Republic of Germany) — the most populous EU country. **Capital**: Berlin. **Currency**: Euro (€, EUR). **Population**: ~84 million. **Area**: 357,022 km². **Economy**: 3rd largest by GDP, Europe's largest. Known for engineering (BMW, Mercedes, Porsche, Bosch), Oktoberfest, autobahn (no speed limit sections), Classical music (Bach, Beethoven), and reunification (1990, fall of Berlin Wall 1989).".into());
     }
     // France
-    if (q.contains("france") && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency"))) || q == "france" {
+    if (q.contains("france")
+        && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency")))
+        || q == "france"
+    {
         return Some("**France** (French Republic) — a Western European country. **Capital**: Paris (City of Light). **Currency**: Euro (€). **Population**: ~68 million. **Area**: 643,801 km² (largest EU country by area). Known for the Eiffel Tower, Louvre Museum, French cuisine, wine, fashion (Chanel, Louis Vuitton, Dior), literature (Hugo, Camus, Voltaire), the French Revolution (1789), and the motto: Liberté, Égalité, Fraternité.".into());
     }
     // Australia
-    if (q.contains("australia") && (q.contains("capital") || q.contains("prime minister") || q.contains("population") || q.contains("currency"))) || q == "australia" {
+    if (q.contains("australia")
+        && (q.contains("capital")
+            || q.contains("prime minister")
+            || q.contains("population")
+            || q.contains("currency")))
+        || q == "australia"
+    {
         return Some("**Australia** — a continent-country in the Southern Hemisphere. **Capital**: Canberra (NOT Sydney). **Currency**: Australian Dollar (AUD). **Population**: ~26 million. **Area**: 7.69 million km² (6th largest). Known for the Great Barrier Reef, kangaroos/koalas, Sydney Opera House, the Outback, and unique biodiversity. Economy is strong in mining, agriculture, and services.".into());
     }
     // Canada
-    if (q.contains("canada") && (q.contains("capital") || q.contains("prime minister") || q.contains("population") || q.contains("currency"))) || q == "canada" {
+    if (q.contains("canada")
+        && (q.contains("capital")
+            || q.contains("prime minister")
+            || q.contains("population")
+            || q.contains("currency")))
+        || q == "canada"
+    {
         return Some("**Canada** — the world's 2nd largest country by area (9.98 million km²). **Capital**: Ottawa. **Currency**: Canadian Dollar (CAD). **Population**: ~40 million. Known for maple syrup, hockey, Niagara Falls, the Rocky Mountains, universal healthcare, bilingualism (English/French), and multiculturalism. Economy: strong in resources (oil, lumber), tech (Shopify, BlackBerry), and finance.".into());
     }
     // Brazil
-    if (q.contains("brazil") && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency"))) || q == "brazil" {
+    if (q.contains("brazil")
+        && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency")))
+        || q == "brazil"
+    {
         return Some("**Brazil** (Federative Republic of Brazil) — the largest country in South America. **Capital**: Brasília. **Currency**: Brazilian Real (BRL). **Population**: ~216 million (6th most). **Area**: 8.51 million km² (5th largest). Known for: Amazon Rainforest (60% of it in Brazil), Carnival, football (5× World Cup winners — Pelé, Ronaldo, Neymar), Christ the Redeemer in Rio de Janeiro, and coffee (largest producer worldwide).".into());
     }
     // Russia
-    if (q.contains("russia") && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency"))) || q == "russia" {
+    if (q.contains("russia")
+        && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency")))
+        || q == "russia"
+    {
         return Some("**Russia** (Russian Federation) — the world's largest country by area (17.1 million km², spanning 11 time zones). **Capital**: Moscow. **President**: Vladimir Putin. **Currency**: Russian Ruble (RUB). **Population**: ~144 million. Known for: the Kremlin, Trans-Siberian Railway, space program (first satellite Sputnik 1957, first human Gagarin 1961), literature (Tolstoy, Dostoevsky), ballet, and vast natural resources (oil, gas).".into());
     }
     // South Korea
-    if (q.contains("south korea") || q.contains("korea") && !q.contains("north")) && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency") || q == "south korea") {
+    if (q.contains("south korea") || q.contains("korea") && !q.contains("north"))
+        && (q.contains("capital")
+            || q.contains("president")
+            || q.contains("population")
+            || q.contains("currency")
+            || q == "south korea")
+    {
         return Some("**South Korea** (Republic of Korea) — an East Asian nation on the Korean Peninsula. **Capital**: Seoul. **Currency**: South Korean Won (KRW). **Population**: ~52 million. Known for K-pop (BTS, BLACKPINK), Samsung, Hyundai, Korean cuisine (kimchi, bibimbap), K-dramas (Squid Game), rapid post-war economic growth (\"Miracle on the Han River\"), and advanced technology.".into());
     }
     // Italy
-    if (q.contains("italy") && (q.contains("capital") || q.contains("president") || q.contains("prime minister") || q.contains("population") || q.contains("currency"))) || q == "italy" {
+    if (q.contains("italy")
+        && (q.contains("capital")
+            || q.contains("president")
+            || q.contains("prime minister")
+            || q.contains("population")
+            || q.contains("currency")))
+        || q == "italy"
+    {
         return Some("**Italy** (Italian Republic) — a Southern European country. **Capital**: Rome. **Currency**: Euro (€). **Population**: ~59 million. Known for: the Roman Empire, Renaissance (Leonardo da Vinci, Michelangelo), pizza/pasta, Ferrari/Lamborghini, the Colosseum, Vatican City (world's smallest country, within Rome), fashion (Gucci, Prada, Armani), and a rich artistic heritage.".into());
     }
     // Spain
-    if (q.contains("spain") && (q.contains("capital") || q.contains("king") || q.contains("prime minister") || q.contains("population") || q.contains("currency"))) || q == "spain" {
+    if (q.contains("spain")
+        && (q.contains("capital")
+            || q.contains("king")
+            || q.contains("prime minister")
+            || q.contains("population")
+            || q.contains("currency")))
+        || q == "spain"
+    {
         return Some("**Spain** — a Southern European country on the Iberian Peninsula. **Capital**: Madrid. **Currency**: Euro (€). **Population**: ~48 million. Known for flamenco dancing, bullfighting, La Sagrada Familia (Gaudí), FC Barcelona & Real Madrid, Spanish cuisine (paella, tapas), the Alhambra, and the Age of Exploration (Columbus sailed in 1492 under Spanish crown).".into());
     }
     // Mexico
-    if (q.contains("mexico") && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency"))) || q == "mexico" {
+    if (q.contains("mexico")
+        && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency")))
+        || q == "mexico"
+    {
         return Some("**Mexico** (United Mexican States) — a country in North America. **Capital**: Mexico City (one of the world's largest cities, ~21M metro). **Currency**: Mexican Peso (MXN). **Population**: ~130 million. Known for: ancient civilizations (Maya, Aztec), tacos/burritos, Day of the Dead (Día de los Muertos), tequila, vibrant culture, and Chichén Itzá (one of the New Seven Wonders).".into());
     }
     // Egypt
-    if (q.contains("egypt") && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency") || q.contains("pyramid"))) || q == "egypt" {
+    if (q.contains("egypt")
+        && (q.contains("capital")
+            || q.contains("president")
+            || q.contains("population")
+            || q.contains("currency")
+            || q.contains("pyramid")))
+        || q == "egypt"
+    {
         return Some("**Egypt** (Arab Republic of Egypt) — a transcontinental country (Africa/Asia). **Capital**: Cairo. **Currency**: Egyptian Pound (EGP). **Population**: ~105 million. Known for: the Pyramids of Giza (~2560 BCE, one of the Seven Wonders of the Ancient World), the Sphinx, the Nile River (longest in Africa), ancient pharaohs (Tutankhamun, Cleopatra), hieroglyphics, and the Suez Canal.".into());
     }
     // South Africa
-    if (q.contains("south africa") && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency"))) || q == "south africa" {
+    if (q.contains("south africa")
+        && (q.contains("capital") || q.contains("president") || q.contains("population") || q.contains("currency")))
+        || q == "south africa"
+    {
         return Some("**South Africa** — a country at the southern tip of Africa. **Capitals**: Pretoria (executive), Cape Town (legislative), Bloemfontein (judicial). **Currency**: South African Rand (ZAR). **Population**: ~60 million. Known for: Nelson Mandela, end of apartheid (1994), Table Mountain, Kruger National Park, gold/diamond mining, and 11 official languages. Largest economy in Sub-Saharan Africa.".into());
     }
 
@@ -3400,13 +4086,18 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("albert einstein") || (q.contains("einstein") && !q.contains("rosen")) {
         return Some("**Albert Einstein** (1879–1955) — German-born theoretical physicist, widely regarded as the greatest scientist of the 20th century. **Major contributions**: Special Relativity (1905, E=mc²), General Relativity (1915, gravity = spacetime curvature), photoelectric effect (won Nobel Prize 1921), Brownian motion. **Key ideas**: mass-energy equivalence, gravitational waves, cosmological constant. Fled Nazi Germany in 1933, became US citizen. Famous quote: \"Imagination is more important than knowledge.\"".into());
     }
-    if q.contains("isaac newton") || (q.contains("newton") && (q.contains("sir") || q.contains("scientist") || q.contains("who"))) {
+    if q.contains("isaac newton")
+        || (q.contains("newton") && (q.contains("sir") || q.contains("scientist") || q.contains("who")))
+    {
         return Some("**Sir Isaac Newton** (1643–1727) — English mathematician, physicist, and astronomer. One of the most influential scientists in history. **Major contributions**: Laws of Motion (3 laws), Universal Gravitation (F = Gm₁m₂/r²), calculus (independently with Leibniz), optics (prisms splitting white light), reflecting telescope. Published **Principia Mathematica** (1687). Famous legend: apple falling from tree inspired gravity theory. Also served as Warden of the Royal Mint.".into());
     }
     if q.contains("stephen hawking") || (q.contains("hawking") && q.contains("who")) {
         return Some("**Stephen Hawking** (1942–2018) — British theoretical physicist and cosmologist. Known for **Hawking radiation** (black holes emit particles), singularity theorems (with Roger Penrose), and popularizing science through **A Brief History of Time** (1988, 25M+ copies sold). Diagnosed with ALS at 21, given 2 years to live — survived 55 more years using a speech-generating device. Lucasian Professor of Mathematics at Cambridge (same chair as Newton). Proved black holes aren't entirely black.".into());
     }
-    if q.contains("mahatma gandhi") || q.contains("mohandas gandhi") || (q.contains("gandhi") && (q.contains("who") || q.contains("father"))) {
+    if q.contains("mahatma gandhi")
+        || q.contains("mohandas gandhi")
+        || (q.contains("gandhi") && (q.contains("who") || q.contains("father")))
+    {
         return Some("**Mahatma Gandhi** (Mohandas Karamchand Gandhi, 1869–1948) — Indian lawyer, anti-colonial nationalist, and political ethicist. **Father of the Nation** of India. Led India's independence movement through **non-violent civil disobedience** (ahimsa/satyagraha). Key events: Salt March (1930), Quit India Movement (1942). Philosophy inspired Martin Luther King Jr., Nelson Mandela, and civil rights movements worldwide. Assassinated January 30, 1948 by Nathuram Godse. Famous quote: \"Be the change you wish to see in the world.\"".into());
     }
     if q.contains("nelson mandela") || (q.contains("mandela") && q.contains("who")) {
@@ -3415,16 +4106,25 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("martin luther king") || q.contains("mlk") {
         return Some("**Martin Luther King Jr.** (1929–1968) — American Baptist minister and civil rights leader. Led the nonviolent struggle for racial equality in the United States. **\"I Have a Dream\"** speech (1963, March on Washington) is one of history's most famous speeches. Won **Nobel Peace Prize** (1964). Key achievements: Montgomery Bus Boycott (1955), Civil Rights Act (1964), Voting Rights Act (1965). Assassinated April 4, 1968 in Memphis, Tennessee. MLK Day: 3rd Monday of January.".into());
     }
-    if q.contains("nikola tesla") || (q.contains("tesla") && !q.contains("car") && !q.contains("elon") && (q.contains("who") || q.contains("inventor") || q.contains("scientist"))) {
+    if q.contains("nikola tesla")
+        || (q.contains("tesla")
+            && !q.contains("car")
+            && !q.contains("elon")
+            && (q.contains("who") || q.contains("inventor") || q.contains("scientist")))
+    {
         return Some("**Nikola Tesla** (1856–1943) — Serbian-American inventor, electrical engineer, and futurist. **Key inventions**: alternating current (AC) electrical system, Tesla coil, rotating magnetic field, radio (disputed with Marconi), AC induction motor. Vision of **wireless energy transmission**. Worked briefly for Edison, then became his rival in the \"War of Currents\" (AC vs DC — Tesla's AC won). Died in poverty. Unit of magnetic flux density (Tesla) named after him.".into());
     }
-    if q.contains("alan turing") || (q.contains("turing") && (q.contains("who") || q.contains("computer") || q.contains("father"))) {
+    if q.contains("alan turing")
+        || (q.contains("turing") && (q.contains("who") || q.contains("computer") || q.contains("father")))
+    {
         return Some("**Alan Turing** (1912–1954) — British mathematician and logician, widely considered the **father of computer science** and artificial intelligence. **Contributions**: Turing machine (theoretical model of computation, 1936), cracked the Enigma code at Bletchley Park (WWII, shortened the war by ~2 years), **Turing Test** (can a machine think?), early AI concepts. Prosecuted for homosexuality in 1952 (pardoned 2013). The **Turing Award** (\"Nobel of Computing\") is named after him.".into());
     }
     if q.contains("leonardo da vinci") || (q.contains("da vinci") && !q.contains("code")) {
         return Some("**Leonardo da Vinci** (1452–1519) — Italian polymath of the Renaissance. **Artist**: Mona Lisa, The Last Supper, Vitruvian Man. **Inventor/Engineer**: designed flying machines, tanks, solar power concentrators, anatomical studies (500+ years ahead of his time). **Scientist**: studied anatomy, optics, hydrodynamics. Often called the most diversely talented person ever. His notebooks contain ~13,000 pages of notes and drawings. Worked in Florence, Milan, Rome, and France.".into());
     }
-    if q.contains("marie curie") || (q.contains("curie") && (q.contains("who") || q.contains("scientist") || q.contains("madame"))) {
+    if q.contains("marie curie")
+        || (q.contains("curie") && (q.contains("who") || q.contains("scientist") || q.contains("madame")))
+    {
         return Some("**Marie Curie** (Maria Sklodowska-Curie, 1867–1934) — Polish-French physicist and chemist. **First woman to win a Nobel Prize**, and the **only person to win Nobel Prizes in two different sciences** (Physics 1903 for radioactivity research, Chemistry 1911 for discovering polonium and radium). Pioneered research on radioactivity (a term she coined). Developed mobile X-ray units in WWI. Her notebooks are still radioactive and stored in lead-lined boxes.".into());
     }
     if q.contains("bill gates") || (q.contains("gates") && q.contains("microsoft")) {
@@ -3475,7 +4175,9 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     }
 
     // ── Science — Biology ────────────────────────────────────────────────
-    if q.contains("cell") && (q.contains("biology") || q.contains("what is a cell") || q.contains("cell structure") || q == "cell") {
+    if q.contains("cell")
+        && (q.contains("biology") || q.contains("what is a cell") || q.contains("cell structure") || q == "cell")
+    {
         return Some("**Cells** are the fundamental units of life. **Two types**: (1) **Prokaryotic** — no nucleus (bacteria, archaea). (2) **Eukaryotic** — membrane-bound nucleus (plants, animals, fungi). **Key organelles**: nucleus (DNA), mitochondria (energy — \"powerhouse of the cell\"), ribosomes (protein synthesis), endoplasmic reticulum (protein/lipid processing), Golgi apparatus (packaging/shipping), cell membrane (boundary). **Plant cells** additionally have: cell wall, chloroplasts (photosynthesis), large central vacuole. **Average human has ~37 trillion cells**.".into());
     }
     if q.contains("virus") && (q.contains("what") || q.contains("how") || q == "virus" || q == "viruses") {
@@ -3494,7 +4196,12 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     }
 
     // ── History ──────────────────────────────────────────────────────────
-    if q.contains("world war") && (q.contains("1") || q.contains("i") || q.contains("first")) && !q.contains("2") && !q.contains("ii") && !q.contains("second") {
+    if q.contains("world war")
+        && (q.contains("1") || q.contains("i") || q.contains("first"))
+        && !q.contains("2")
+        && !q.contains("ii")
+        && !q.contains("second")
+    {
         return Some("**World War I** (1914–1918) — \"The Great War\". **Trigger**: assassination of Archduke Franz Ferdinand of Austria-Hungary (June 28, 1914) by Gavrilo Princip. **Allies**: UK, France, Russia, USA (from 1917), Italy, Japan vs **Central Powers**: Germany, Austria-Hungary, Ottoman Empire, Bulgaria. **Key features**: trench warfare, chemical weapons (mustard gas), tanks (first used 1916), 20M+ deaths. **End**: Armistice November 11, 1918. **Treaty of Versailles** (1919) — harsh terms on Germany, sowed seeds of WWII. Led to fall of empires: Ottoman, Austro-Hungarian, Russian, German.".into());
     }
     if q.contains("world war") && (q.contains("2") || q.contains("ii") || q.contains("second")) {
@@ -3568,7 +4275,13 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("mars") && (q.contains("planet") || q.contains("what") || q.contains("life") || q == "mars") {
         return Some("**Mars** — the 4th planet from the Sun, known as the \"Red Planet\" (iron oxide/rust on surface). **Stats**: diameter 6,779 km (~half Earth), gravity 38% of Earth, day ~24.6 hours, year ~687 Earth days. **Distance from Sun**: ~228M km. **Surface temp**: −60°C average (−140°C to +20°C). **Features**: Olympus Mons (tallest volcano in solar system, 21.9 km), Valles Marineris (4,000 km canyon). **Exploration**: Perseverance rover (2021), Ingenuity helicopter, Curiosity (2012). Evidence of ancient liquid water. **Future**: SpaceX targets human landing by ~2030s.".into());
     }
-    if q.contains("sun") && (q.contains("star") || q.contains("facts") || q.contains("what") || q.contains("temperature") || q.contains("how big")) {
+    if q.contains("sun")
+        && (q.contains("star")
+            || q.contains("facts")
+            || q.contains("what")
+            || q.contains("temperature")
+            || q.contains("how big"))
+    {
         return Some("**The Sun** is a **G-type main-sequence star** (G2V) — a yellow dwarf. **Stats**: mass = 1.989 × 10³⁰ kg (99.86% of solar system mass), diameter = 1.39 million km (109× Earth), surface temp = 5,778 K (~5,500°C), core temp = ~15 million °C. **Composition**: ~73% hydrogen, ~25% helium. **Energy source**: nuclear fusion (hydrogen → helium, 600M tons/sec). **Distance from Earth**: ~150M km (1 AU), light takes 8.3 minutes. **Age**: ~4.6 billion years. **Lifespan**: ~10 billion years total — will become a red giant, then white dwarf.".into());
     }
     if q.contains("milky way") || (q.contains("galaxy") && (q.contains("our") || q.contains("what"))) {
@@ -3615,7 +4328,8 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("chatgpt") || q.contains("openai") || q.contains("gpt-4") || q.contains("gpt4") {
         return Some("**ChatGPT** is an AI chatbot by **OpenAI** (launched November 30, 2022). Built on the GPT (Generative Pre-trained Transformer) architecture. **Models**: GPT-3.5 (free tier), GPT-4 (paid, multimodal — text+images), GPT-4o, and newer. **Capabilities**: conversation, code generation, writing, analysis, translation, reasoning. **How it works**: trained on vast text data, fine-tuned with RLHF (Reinforcement Learning from Human Feedback). **OpenAI**: founded 2015 (Sam Altman, Greg Brockman, Ilya Sutskever, Elon Musk). Also created DALL-E (images) and Whisper (speech-to-text). Fastest-growing app in history (100M users in 2 months).".into());
     }
-    if q.contains("claude") && (q.contains("ai") || q.contains("anthropic") || q.contains("what") || q.contains("who")) {
+    if q.contains("claude") && (q.contains("ai") || q.contains("anthropic") || q.contains("what") || q.contains("who"))
+    {
         return Some("**Claude** is an AI assistant by **Anthropic** (founded 2021 by former OpenAI researchers Dario and Daniela Amodei). **Key features**: long context windows (up to 200K tokens), strong reasoning, nuanced safety behavior, coding proficiency. **Models**: Claude 1, 2, 3 (Haiku, Sonnet, Opus), 3.5 Sonnet, 4. **Philosophy**: Constitutional AI (RLHF + AI self-critique for safety). Known for being thoughtful, less prone to hallucination, good at following complex instructions. **MCP** (Model Context Protocol) — Anthropic's open standard for connecting AI to external tools.".into());
     }
     if q.contains("gemini") {
@@ -3624,7 +4338,9 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("prompt engineering") || (q.contains("prompt") && q.contains("engineering")) {
         return Some("**Prompt Engineering** is the art of crafting effective instructions for AI models to get desired outputs. **Key techniques**: (1) **Zero-shot** — direct instruction with no examples. (2) **Few-shot** — provide examples in the prompt. (3) **Chain-of-thought** — ask the model to think step by step. (4) **System prompts** — set behavior and persona. (5) **Role-playing** — \"You are an expert in X...\". (6) **Constraints** — specify format, length, style. **Best practices**: be specific, provide context, iterate, use clear formatting. Important skill as AI becomes integral to workflows.".into());
     }
-    if q.contains("rag") && (q.contains("retrieval") || q.contains("augmented") || q.contains("generation") || q.contains("what is rag")) {
+    if q.contains("rag")
+        && (q.contains("retrieval") || q.contains("augmented") || q.contains("generation") || q.contains("what is rag"))
+    {
         return Some("**RAG (Retrieval-Augmented Generation)** is a technique that enhances LLM responses by retrieving relevant documents from an external knowledge base before generating an answer. **How it works**: (1) User asks a question. (2) Query is embedded into a vector. (3) Similar documents are retrieved from a vector database (Pinecone, Weaviate, Chroma). (4) Retrieved context + question are sent to the LLM. (5) LLM generates an answer grounded in the retrieved facts. **Benefits**: reduces hallucination, uses up-to-date information, domain-specific knowledge without fine-tuning. **Used in**: enterprise search, customer support, research assistants.".into());
     }
 
@@ -3632,7 +4348,10 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("diabetes") && (q.contains("what") || q == "diabetes" || q.contains("type")) {
         return Some("**Diabetes** is a chronic condition where the body can't properly process blood sugar (glucose). **Types**: (1) **Type 1** — autoimmune, pancreas produces little/no insulin (usually childhood onset, ~5-10% of cases). (2) **Type 2** — body becomes insulin-resistant (90-95% of cases, linked to lifestyle/genetics). (3) **Gestational** — during pregnancy. **Symptoms**: frequent urination, excessive thirst, fatigue, blurred vision. **Management**: insulin (Type 1), medication + diet + exercise (Type 2), blood sugar monitoring. **Complications if untreated**: heart disease, kidney failure, blindness, nerve damage. ~537 million adults worldwide have diabetes.".into());
     }
-    if q.contains("mental health") || (q.contains("depression") && (q.contains("what") || q.contains("sign") || q.contains("symptom"))) || q.contains("anxiety disorder") {
+    if q.contains("mental health")
+        || (q.contains("depression") && (q.contains("what") || q.contains("sign") || q.contains("symptom")))
+        || q.contains("anxiety disorder")
+    {
         return Some("**Mental Health** encompasses emotional, psychological, and social well-being. **Common conditions**: (1) **Depression** — persistent sadness, loss of interest, fatigue, changes in sleep/appetite (~280M people globally). (2) **Anxiety disorders** — excessive worry, panic attacks, social anxiety (~301M people). (3) **PTSD** — after traumatic events. (4) **Bipolar disorder** — mood swings between mania and depression. (5) **OCD** — intrusive thoughts and repetitive behaviors. **Treatment**: therapy (CBT, DBT), medication (SSRIs), lifestyle (exercise, sleep, social connection). **Key message**: mental health is health — seeking help is a sign of strength, not weakness.".into());
     }
 
@@ -3670,10 +4389,14 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     }
 
     // ── Electrical/Hardware ──────────────────────────────────────────────
-    if q.contains("cpu") && (q.contains("what") || q.contains("how") || q == "cpu") || q.contains("central processing unit") {
+    if q.contains("cpu") && (q.contains("what") || q.contains("how") || q == "cpu")
+        || q.contains("central processing unit")
+    {
         return Some("**CPU (Central Processing Unit)** — the \"brain\" of a computer. **What it does**: fetches instructions from memory, decodes them, and executes them (fetch-decode-execute cycle). **Key specs**: clock speed (GHz — cycles per second), core count (parallel processing), cache (L1/L2/L3 — fast on-chip memory), architecture (x86-64, ARM). **Modern CPUs**: billions of transistors on a chip ~cm² in size. **Manufacturers**: Intel (Core i3–i9, Xeon), AMD (Ryzen, EPYC), Apple (M1–M4, ARM-based), Qualcomm (Snapdragon, mobile). **Moore's Law**: transistor count doubles ~every 2 years (slowing).".into());
     }
-    if q.contains("gpu") && (q.contains("what") || q.contains("how") || q == "gpu") || q.contains("graphics processing unit") {
+    if q.contains("gpu") && (q.contains("what") || q.contains("how") || q == "gpu")
+        || q.contains("graphics processing unit")
+    {
         return Some("**GPU (Graphics Processing Unit)** — a processor optimized for parallel computation. Originally for rendering graphics, now essential for AI/ML. **Why**: a GPU has thousands of small cores (vs CPU's few large cores), making it ideal for matrix math and parallel workloads. **NVIDIA**: dominates AI (A100, H100, B200 GPUs, CUDA toolkit). **AMD**: Radeon (gaming), Instinct (data center). **Uses**: gaming, 3D rendering, cryptocurrency mining, deep learning training/inference, scientific simulation. **CUDA**: NVIDIA's parallel computing platform (de facto standard for AI). One H100 GPU costs ~$25,000–$40,000.".into());
     }
 
@@ -3683,7 +4406,9 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     // ═══════════════════════════════════════════════════════════════════════
 
     // ── Sports ──────────────────────────────────────────────────────────
-    if q.contains("cricket") && (q.contains("what") || q == "cricket" || q.contains("sport") || q.contains("ipl") || q.contains("rules")) {
+    if q.contains("cricket")
+        && (q.contains("what") || q == "cricket" || q.contains("sport") || q.contains("ipl") || q.contains("rules"))
+    {
         return Some("**Cricket** is a bat-and-ball sport played between two teams of 11 players. **Origin**: England, 16th century. **Formats**: Test (5 days), ODI (50 overs/side), T20 (20 overs/side). **How it works**: batting team scores runs, bowling team tries to get batters out (bowled, caught, LBW, run out, stumped). **Major events**: ICC Cricket World Cup, T20 World Cup, IPL, Ashes, BBL. **Legends**: Sachin Tendulkar, Don Bradman, Virat Kohli, MS Dhoni, Brian Lara, Shane Warne. **IPL**: world's richest cricket league, 10 teams, ~75 days of T20 action.".into());
     }
     if q.contains("football") || q.contains("soccer") && !q.contains("american") {
@@ -3715,7 +4440,9 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if (q.contains("best") || q.contains("top") || q.contains("greatest")) && q.contains("movie") {
         return Some("**Greatest movies of all time** (consensus across critics/audiences):\n\n1. **The Shawshank Redemption** (1994) — IMDb #1 rated\n2. **The Godfather** (1972) — Francis Ford Coppola\n3. **The Dark Knight** (2008) — Heath Ledger's Joker\n4. **Schindler's List** (1993) — Spielberg\n5. **12 Angry Men** (1957) — courtroom classic\n6. **Pulp Fiction** (1994) — Tarantino\n7. **The Lord of the Rings: Return of the King** (2003)\n8. **Forrest Gump** (1994)\n9. **Inception** (2010) — Nolan\n10. **The Matrix** (1999)\n\n**Box office**: Avatar ($2.9B), Avengers: Endgame ($2.8B), Avatar 2 ($2.3B). **Most Oscars**: Ben-Hur, Titanic, LOTR: RotK (11 each).".into());
     }
-    if q.contains("music") && (q.contains("genre") || q.contains("type") || q.contains("history")) || q.contains("music industry") {
+    if q.contains("music") && (q.contains("genre") || q.contains("type") || q.contains("history"))
+        || q.contains("music industry")
+    {
         return Some("**Music genres** span centuries of evolution:\n\n- **Classical**: Bach, Mozart, Beethoven (1600s-1800s)\n- **Jazz**: Louis Armstrong, Miles Davis, John Coltrane (1900s)\n- **Blues/Rock**: Elvis, Beatles, Led Zeppelin, Pink Floyd (1950s-70s)\n- **Pop**: Michael Jackson, Madonna, Whitney Houston, Taylor Swift\n- **Hip-Hop**: Tupac, Biggie, Eminem, Kendrick Lamar, Drake\n- **R&B/Soul**: Aretha Franklin, Stevie Wonder, Beyoncé\n- **Electronic/EDM**: Daft Punk, Avicii, Deadmau5, Martin Garrix\n- **K-Pop**: BTS, BLACKPINK (global phenomenon since 2010s)\n- **Latin**: Bad Bunny, Shakira, Daddy Yankee\n\n**Streaming era**: Spotify (600M users), Apple Music, YouTube Music. **Best-selling artists**: The Beatles, Elvis, Michael Jackson, Elton John, Rihanna.".into());
     }
     if (q.contains("bollywood") || q.contains("indian") && q.contains("movie")) && !q.contains("code") {
@@ -3726,7 +4453,9 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("black hole") {
         return Some("A **Black Hole** is a region where gravity is so strong that nothing — not even light — can escape. **Formation**: when massive stars (>25 solar masses) die in supernovae and their cores collapse. **Types**: (1) Stellar (5-100 solar masses), (2) Supermassive (millions-billions solar masses — at galaxy centers), (3) Intermediate, (4) Primordial (theoretical). **Key concept**: Event Horizon — the boundary beyond which escape is impossible. **Hawking Radiation**: Stephen Hawking predicted black holes slowly evaporate. **First image**: M87* black hole photographed by Event Horizon Telescope (April 2019). **Sagittarius A***: our Milky Way's central black hole (~4 million solar masses).".into());
     }
-    if q.contains("mars") && (q.contains("planet") || q.contains("nasa") || q.contains("coloniz") || q.contains("what") || q == "mars") {
+    if q.contains("mars")
+        && (q.contains("planet") || q.contains("nasa") || q.contains("coloniz") || q.contains("what") || q == "mars")
+    {
         return Some("**Mars** — the 4th planet from the Sun, called the \"Red Planet\" (iron oxide surface). **Distance**: ~225 million km from Earth. **Day**: 24h 37m (similar to Earth). **Year**: 687 Earth days. **Atmosphere**: 95% CO₂, very thin (~1% of Earth's). **Temperature**: avg -60°C. **Water**: ice at poles and possibly underground. **Exploration**: Curiosity rover (2012-present), Perseverance + Ingenuity helicopter (2021-present), Mars Reconnaissance Orbiter. **SpaceX**: Elon Musk aims to colonize Mars using Starship (first crewed mission target: late 2020s-2030s). **Challenges**: radiation, no breathable air, 6-9 month travel time.".into());
     }
     if q.contains("solar system") || (q.contains("planet") && (q.contains("how many") || q.contains("name"))) {
@@ -3743,10 +4472,14 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("dna") && (q.contains("what") || q == "dna" || q.contains("genetic")) {
         return Some("**DNA (Deoxyribonucleic Acid)** is the molecule that carries genetic instructions for all known living organisms.\n\n**Structure**: double helix (discovered by Watson & Crick, 1953, with Rosalind Franklin's X-ray data). Two strands of nucleotides held by base pairs: **A-T** (adenine-thymine), **G-C** (guanine-cytosine).\n\n**Key concepts**:\n- **Gene**: a segment of DNA coding for a protein\n- **Chromosome**: organized DNA structure (humans have 46 = 23 pairs)\n- **Genome**: complete set of DNA (~3.2 billion base pairs in humans)\n- **Replication**: DNA copies itself before cell division\n- **Transcription → Translation**: DNA → mRNA → Protein\n\n**Applications**: forensics, paternity testing, gene therapy, CRISPR gene editing, ancestry tracing.".into());
     }
-    if q.contains("evolution") && (q.contains("what") || q.contains("darwin") || q.contains("theory") || q == "evolution") {
+    if q.contains("evolution")
+        && (q.contains("what") || q.contains("darwin") || q.contains("theory") || q == "evolution")
+    {
         return Some("**Evolution** is the process by which species change over generations through variation, selection, and inheritance.\n\n**Charles Darwin** (1859, *On the Origin of Species*) proposed **natural selection**: organisms with favorable traits survive and reproduce more. **Alfred Russel Wallace** independently arrived at the same idea.\n\n**Mechanisms**: (1) Natural selection, (2) Genetic drift (random), (3) Mutation (new variation), (4) Gene flow (migration). **Evidence**: fossils, DNA comparison, homologous structures, observed speciation. **Timeline**: life began ~3.8 billion years ago. Humans and chimps diverged ~6-7 million years ago. Modern Homo sapiens appeared ~300,000 years ago.".into());
     }
-    if q.contains("cell") && (q.contains("biology") || q.contains("what is a cell") || q.contains("parts of") || q.contains("structure")) {
+    if q.contains("cell")
+        && (q.contains("biology") || q.contains("what is a cell") || q.contains("parts of") || q.contains("structure"))
+    {
         return Some("A **Cell** is the basic unit of life. All organisms are made of cells.\n\n**Two types**: (1) **Prokaryotic** (no nucleus — bacteria, archaea), (2) **Eukaryotic** (has nucleus — plants, animals, fungi).\n\n**Key organelles**:\n- **Nucleus**: contains DNA, controls cell\n- **Mitochondria**: powerhouse — produces ATP (energy)\n- **Ribosomes**: protein synthesis\n- **Endoplasmic Reticulum**: protein/lipid processing\n- **Golgi Apparatus**: packaging and shipping\n- **Cell Membrane**: selective barrier\n- **Chloroplast** (plants only): photosynthesis\n- **Cell Wall** (plants, bacteria): structural support\n\n**Human body**: ~37.2 trillion cells. Cells range from ~1 μm (bacteria) to ~100 μm+ (human egg cell).".into());
     }
 
@@ -3754,10 +4487,18 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     if q.contains("gravity") && (q.contains("what") || q == "gravity" || q.contains("force")) {
         return Some("**Gravity** is the fundamental force of attraction between objects with mass.\n\n**Newton's Law** (1687): F = G × (m₁ × m₂) / r² — force is proportional to masses and inversely proportional to distance squared. G = 6.674 × 10⁻¹¹ N⋅m²/kg².\n\n**Einstein's General Relativity** (1915): gravity isn't a force — it's the curvature of spacetime caused by mass/energy. Massive objects bend spacetime, and other objects follow curved paths.\n\n**Effects**: keeps planets in orbit, causes tides, shapes galaxies, creates black holes. **Gravitational waves**: ripples in spacetime, first detected by LIGO in 2015 (from merging black holes). **On Earth**: acceleration due to gravity = 9.8 m/s².".into());
     }
-    if q.contains("quantum") && (q.contains("what") || q.contains("computing") || q.contains("physics") || q.contains("mechanic")) {
+    if q.contains("quantum")
+        && (q.contains("what") || q.contains("computing") || q.contains("physics") || q.contains("mechanic"))
+    {
         return Some("**Quantum Physics/Mechanics** describes nature at the atomic and subatomic level, where classical physics breaks down.\n\n**Key principles**:\n- **Wave-particle duality**: particles behave as both waves and particles\n- **Superposition**: a particle exists in all possible states simultaneously until measured\n- **Entanglement**: two particles linked — measuring one instantly affects the other (regardless of distance)\n- **Uncertainty Principle** (Heisenberg): can't precisely know both position and momentum simultaneously\n- **Quantization**: energy comes in discrete packets (quanta)\n\n**Quantum Computing**: uses qubits (0 and 1 simultaneously via superposition). Potential to solve problems intractable for classical computers. **Leaders**: IBM, Google (Sycamore — quantum supremacy 2019), IonQ, Microsoft.".into());
     }
-    if q.contains("relativity") && (q.contains("einstein") || q.contains("theory") || q.contains("what") || q.contains("special") || q.contains("general")) {
+    if q.contains("relativity")
+        && (q.contains("einstein")
+            || q.contains("theory")
+            || q.contains("what")
+            || q.contains("special")
+            || q.contains("general"))
+    {
         return Some("**Einstein's Theory of Relativity** — two interconnected theories that revolutionized physics:\n\n**Special Relativity** (1905):\n- Speed of light (c = 299,792,458 m/s) is constant for all observers\n- **E = mc²** — energy and mass are equivalent\n- Time dilation: moving clocks tick slower\n- Length contraction: moving objects shrink in direction of motion\n- Nothing with mass can reach the speed of light\n\n**General Relativity** (1915):\n- Gravity = curvature of spacetime by mass/energy\n- Predicted: black holes, gravitational waves, gravitational lensing, frame-dragging\n- All confirmed experimentally. GPS satellites must account for relativistic time dilation (~38 μs/day correction).".into());
     }
 
@@ -3822,10 +4563,16 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     }
 
     // ── Travel & Countries ──────────────────────────────────────────────
-    if q.contains("japan") && (q.contains("what") || q == "japan" || q.contains("country") || q.contains("about") || q.contains("culture")) {
+    if q.contains("japan")
+        && (q.contains("what") || q == "japan" || q.contains("country") || q.contains("about") || q.contains("culture"))
+    {
         return Some("**Japan** — island nation in East Asia, known for its unique blend of ancient tradition and cutting-edge technology.\n\n**Capital**: Tokyo (world's largest metro area, ~37 million people). **Population**: ~125 million. **Language**: Japanese. **Government**: Constitutional monarchy (Emperor is ceremonial; Prime Minister governs).\n\n**Culture**: anime/manga, cherry blossoms (sakura), martial arts (judo, karate, sumo), tea ceremony, bullet trains (shinkansen, 320 km/h), temples and shrines. **Economy**: 4th largest GDP. Known for: Toyota, Sony, Nintendo, Honda, Panasonic. **Food**: sushi, ramen, tempura, wagyu, matcha. **Life expectancy**: ~84 years (one of highest). **Technology**: robotics leader, 5G, gaming industry.".into());
     }
-    if q.contains("india") && (q.contains("what") || q == "india" || q.contains("country") || q.contains("about") || q.contains("culture")) && !q.contains("indian movie") && !q.contains("code") {
+    if q.contains("india")
+        && (q.contains("what") || q == "india" || q.contains("country") || q.contains("about") || q.contains("culture"))
+        && !q.contains("indian movie")
+        && !q.contains("code")
+    {
         return Some("**India** — the world's most populous country (~1.44 billion) and largest democracy.\n\n**Capital**: New Delhi. **Languages**: Hindi + English (official), 22 scheduled languages, 100s of regional languages. **States**: 28 states, 8 union territories.\n\n**Culture**: incredibly diverse — festivals (Diwali, Holi, Eid, Pongal, Durga Puja), classical dance (Bharatanatyam, Kathak), yoga, Bollywood, cricket. **Economy**: 5th largest GDP, IT hub (Bangalore, Hyderabad), pharmaceutical powerhouse. **History**: Indus Valley Civilization (~3300 BC), Mughal Empire, British colonial rule, independence 1947 (Gandhi, Nehru). **Food**: regional cuisines — biryani, dosa, butter chicken, paneer, vada pav. **Tech**: ISRO (Chandrayaan Moon mission), growing startup ecosystem (Flipkart, Zomato, Razorpay).".into());
     }
 
@@ -3841,28 +4588,50 @@ fn knowledge_base_lookup(q: &str) -> Option<String> {
     }
 
     // ── Opinions & Discussion Topics ────────────────────────────────────
-    if q.contains("best programming language") || (q.contains("best") && q.contains("language") && q.contains("learn")) {
+    if q.contains("best programming language") || (q.contains("best") && q.contains("language") && q.contains("learn"))
+    {
         return Some("There's no single \"best\" programming language — it depends on your goal:\n\n- **First language / general purpose**: **Python** — easiest to learn, massive ecosystem\n- **Web development**: **JavaScript** (frontend + backend with Node.js)\n- **Mobile apps**: **Swift** (iOS), **Kotlin** (Android), or **React Native/Flutter** (cross-platform)\n- **Systems / performance**: **Rust** (memory safety) or **C++** (raw power)\n- **Enterprise / jobs**: **Java** (banking, Android), **C#** (.NET, gaming/Unity)\n- **Data science / AI**: **Python** (pandas, TensorFlow, PyTorch)\n- **DevOps / cloud**: **Go** (Docker, Kubernetes, fast microservices)\n\n**My advice**: start with Python or JavaScript — they open the most doors. Then learn a systems language (Rust/C++) for depth.".into());
     }
-    if (q.contains("meaning of life") || q.contains("purpose of life") || q.contains("what is the meaning")) && !q.contains("code") {
+    if (q.contains("meaning of life") || q.contains("purpose of life") || q.contains("what is the meaning"))
+        && !q.contains("code")
+    {
         return Some("The **meaning of life** is one of humanity's oldest questions. Different perspectives:\n\n- **Philosophy**: Existentialists say there's no inherent meaning — you create your own (Sartre, Camus). Stoics say: live virtuously. Aristotle: pursue *eudaimonia* (flourishing).\n- **Religion**: serving God/a higher purpose, achieving enlightenment (Buddhism), following dharma (Hinduism)\n- **Science**: biologically, propagate genes. But consciousness lets us transcend biology.\n- **Psychology** (Viktor Frankl, *Man's Search for Meaning*): meaning comes from purpose, love, and how we face suffering\n- **Pop culture**: \"42\" (Douglas Adams, *Hitchhiker's Guide*)\n\n**My take**: meaning isn't found — it's built. Through relationships, creation, curiosity, contribution, and growth. What gives YOUR life meaning?".into());
     }
 
     // ── Fun Facts & Trivia ──────────────────────────────────────────────
-    if q.contains("fun fact") || q.contains("interesting fact") || q.contains("random fact") || q.contains("tell me something interesting") || q.contains("did you know") {
+    if q.contains("fun fact")
+        || q.contains("interesting fact")
+        || q.contains("random fact")
+        || q.contains("tell me something interesting")
+        || q.contains("did you know")
+    {
         return Some("Here are some fascinating facts:\n\n1. **Octopuses have 3 hearts**, blue blood, and 9 brains (one central + one in each arm)\n2. **Honey never spoils** — archaeologists found 3,000-year-old honey in Egyptian tombs, still edible\n3. **A day on Venus is longer than its year** — 243 Earth days to rotate, 225 to orbit the Sun\n4. **Bananas are radioactive** — they contain potassium-40 (you'd need to eat 10 million at once for radiation poisoning)\n5. **The shortest war in history** lasted 38-45 minutes (Anglo-Zanzibar War, 1896)\n6. **There are more possible chess games than atoms in the observable universe** (~10¹²⁰ vs ~10⁸⁰)\n7. **The human brain can store approximately 2.5 petabytes** (2.5 million gigabytes) of information\n\nWant more? I've got plenty!".into());
     }
-    if q.contains("joke") || q.contains("tell me a joke") || q.contains("make me laugh") || q.contains("funny") && q.contains("tell") {
+    if q.contains("joke")
+        || q.contains("tell me a joke")
+        || q.contains("make me laugh")
+        || q.contains("funny") && q.contains("tell")
+    {
         return Some("Here are some for you:\n\n**Tech jokes:**\n- Why do programmers prefer dark mode? Because light attracts bugs.\n- A SQL query walks into a bar, sees two tables, and asks: \"Can I JOIN you?\"\n- There are 10 types of people in the world: those who understand binary and those who don't.\n\n**General:**\n- I told my wife she was drawing her eyebrows too high. She looked surprised.\n- Why don't scientists trust atoms? Because they make up everything.\n- What do you call a fake noodle? An impasta.\n\n**Philosophical:**\n- Is the S or C silent in \"scent\"?\n- If you replace the W in \"what, where, when\" with T, you get the answer.\n\nWant more jokes? I've got programmer humor, dad jokes, science puns — you name it!".into());
     }
 
     // ── Motivation & Quotes ─────────────────────────────────────────────
-    if q.contains("motivat") || q.contains("inspire me") || q.contains("motivation") || (q.contains("quote") && (q.contains("motivat") || q.contains("inspir"))) {
+    if q.contains("motivat")
+        || q.contains("inspire me")
+        || q.contains("motivation")
+        || (q.contains("quote") && (q.contains("motivat") || q.contains("inspir")))
+    {
         return Some("Here's some fuel for your fire:\n\n> \"The only way to do great work is to love what you do.\" — **Steve Jobs**\n\n> \"It is not the strongest of the species that survives, nor the most intelligent. It is the one most adaptable to change.\" — **Charles Darwin**\n\n> \"I have not failed. I've just found 10,000 ways that won't work.\" — **Thomas Edison**\n\n> \"The best time to plant a tree was 20 years ago. The second best time is now.\" — **Chinese Proverb**\n\n> \"You miss 100% of the shots you don't take.\" — **Wayne Gretzky**\n\n> \"In the middle of difficulty lies opportunity.\" — **Albert Einstein**\n\n> \"The future belongs to those who believe in the beauty of their dreams.\" — **Eleanor Roosevelt**\n\nRemember: every expert was once a beginner. Keep going! What's your current challenge?".into());
     }
 
     // ── Recommendations ─────────────────────────────────────────────────
-    if q.contains("book") && (q.contains("recommend") || q.contains("suggest") || q.contains("best") || q.contains("must read") || q.contains("top")) {
+    if q.contains("book")
+        && (q.contains("recommend")
+            || q.contains("suggest")
+            || q.contains("best")
+            || q.contains("must read")
+            || q.contains("top"))
+    {
         return Some("**Must-read books across genres:**\n\n**Fiction:**\n- *1984* — George Orwell (dystopia, surveillance)\n- *To Kill a Mockingbird* — Harper Lee (justice, empathy)\n- *The Alchemist* — Paulo Coelho (following your dreams)\n- *Sapiens* — Yuval Noah Harari (history of humankind)\n\n**Self-improvement:**\n- *Atomic Habits* — James Clear\n- *Deep Work* — Cal Newport\n- *Thinking, Fast and Slow* — Daniel Kahneman\n\n**Tech/Business:**\n- *Zero to One* — Peter Thiel\n- *The Lean Startup* — Eric Ries\n- *Clean Code* — Robert C. Martin\n\n**Philosophy:**\n- *Meditations* — Marcus Aurelius\n- *Man's Search for Meaning* — Viktor Frankl\n\n**Science:**\n- *A Brief History of Time* — Stephen Hawking\n- *The Selfish Gene* — Richard Dawkins\n\nWhat genre interests you? I can give more specific picks.".into());
     }
 
@@ -3891,10 +4660,18 @@ fn comparison_handler(q: &str) -> Option<String> {
     } else {
         return None;
     };
-    if parts.len() < 2 { return None; }
-    let a = parts[0].trim().trim_start_matches("what is ").trim_start_matches("compare ").trim();
+    if parts.len() < 2 {
+        return None;
+    }
+    let a = parts[0]
+        .trim()
+        .trim_start_matches("what is ")
+        .trim_start_matches("compare ")
+        .trim();
     let b = parts[1].trim().trim_end_matches('?').trim();
-    if a.is_empty() || b.is_empty() { return None; }
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
 
     // Look up both in KB and compose a comparison
     let ka = knowledge_base_lookup(a);
@@ -3930,22 +4707,30 @@ fn capitalize_first(s: &str) -> String {
 fn extract_from_to_locations(q: &str) -> Option<(String, String)> {
     let lower = q.to_lowercase();
     let from_pos = lower.find(" from ")?;
-    let to_pos   = lower.find(" to ")?;
-    if to_pos <= from_pos { return None; }
+    let to_pos = lower.find(" to ")?;
+    if to_pos <= from_pos {
+        return None;
+    }
 
     let from_start = from_pos + 6; // skip " from "
-    let from_end   = to_pos;
-    let to_start   = to_pos + 4;   // skip " to "
-    // End of "to" part: stop at " at ", " in ", end of string, or "?"
-    let to_end = lower[to_start..].find(|c| " at in ?".contains(c) && c == ' ')
+    let from_end = to_pos;
+    let to_start = to_pos + 4; // skip " to "
+                               // End of "to" part: stop at " at ", " in ", end of string, or "?"
+    let to_end = lower[to_start..]
+        .find(|c| " at in ?".contains(c) && c == ' ')
         .map(|p| to_start + p)
         .unwrap_or(q.len());
 
     let from_loc = q[from_start..from_end].trim().to_string();
-    let to_loc   = q[to_start..to_end.min(q.len())].trim()
-        .trim_end_matches('?').trim().to_string();
+    let to_loc = q[to_start..to_end.min(q.len())]
+        .trim()
+        .trim_end_matches('?')
+        .trim()
+        .to_string();
 
-    if from_loc.is_empty() || to_loc.is_empty() { return None; }
+    if from_loc.is_empty() || to_loc.is_empty() {
+        return None;
+    }
     Some((from_loc, to_loc))
 }
 
@@ -3954,7 +4739,8 @@ fn find_speed_value(q: &str, nums: &[f64]) -> Option<f64> {
     let lower = q.to_lowercase();
 
     // Find position of "km/h" or "mph" in the string
-    let speed_pos = lower.find("km/h")
+    let speed_pos = lower
+        .find("km/h")
         .or_else(|| lower.find("kmh"))
         .or_else(|| lower.find("mph"))
         .or_else(|| lower.find("km per hour"))
@@ -3991,7 +4777,7 @@ fn find_speed_value(q: &str, nums: &[f64]) -> Option<f64> {
 /// Result from one parallel agent — includes which agent found it.
 #[derive(Debug)]
 struct AgentResult {
-    agent:  &'static str,
+    agent: &'static str,
     result: String,
 }
 
@@ -4009,19 +4795,27 @@ pub fn ghost_108(question: &str) -> String {
             if let Ok(result) = eval_simple_math(&math_candidate) {
                 let ans = if result == result.floor() && result.abs() < 1e15 {
                     format!("{}", result as i64)
-                } else { format!("{}", result) };
+                } else {
+                    format!("{}", result)
+                };
                 return format!(
                     "+-- Ghost-108 -----------------------------------------\n\
                      |  Agent: Native Math Engine  ⚡ instant\n\
                      |  {} = {}\n\
                      +-----------------------------------------------------\n\n{}",
-                    math_candidate.trim(), ans, ans
+                    math_candidate.trim(),
+                    ans,
+                    ans
                 );
             }
         }
         if let Some((pct, base)) = detect_percentage(&q) {
             let result = (pct / 100.0) * base;
-            let ans = if result == result.floor() { format!("{}", result as i64) } else { format!("{:.2}", result) };
+            let ans = if result == result.floor() {
+                format!("{}", result as i64)
+            } else {
+                format!("{:.2}", result)
+            };
             return format!(
                 "+-- Ghost-108 -----------------------------------------\n\
                  |  Agent: Native Math Engine  ⚡ instant\n\
@@ -4034,7 +4828,9 @@ pub fn ghost_108(question: &str) -> String {
             if let Some((result, desc)) = do_unit_conversion(val, &from, &to) {
                 let ans = if result == result.floor() && result.abs() < 1e12 {
                     format!("{} {} = {} {}", val, from, result as i64, to)
-                } else { format!("{} {} = {:.4} {}", val, from, result, to) };
+                } else {
+                    format!("{} {} = {:.4} {}", val, from, result, to)
+                };
                 return format!(
                     "+-- Ghost-108 -----------------------------------------\n\
                      |  Agent: Native Convert Engine  ⚡ instant\n\
@@ -4050,7 +4846,11 @@ pub fn ghost_108(question: &str) -> String {
                     let hours = a / b;
                     let h = hours.floor() as u64;
                     let m = ((hours - hours.floor()) * 60.0).round() as u64;
-                    let ans = if m == 0 { format!("{} hours", h) } else { format!("{} hours {} minutes", h, m) };
+                    let ans = if m == 0 {
+                        format!("{} hours", h)
+                    } else {
+                        format!("{} hours {} minutes", h, m)
+                    };
                     (ans.clone(), format!("{} ÷ {} = {:.4}h → {}", a, b, hours, ans))
                 }
                 "distance" => {
@@ -4076,23 +4876,36 @@ pub fn ghost_108(question: &str) -> String {
     let (tx, rx) = mpsc::channel::<AgentResult>();
 
     // Build stripped query for Wikipedia/DDG lookups
-    let wiki_q = q.to_lowercase()
-        .replace("what is the ", "").replace("what is ", "")
-        .replace("what are ", "").replace("who is ", "")
-        .replace("who was ", "").replace("where is ", "")
-        .replace("tell me about ", "").replace("explain ", "")
-        .replace('?', "").trim().to_string();
+    let wiki_q = q
+        .to_lowercase()
+        .replace("what is the ", "")
+        .replace("what is ", "")
+        .replace("what are ", "")
+        .replace("who is ", "")
+        .replace("who was ", "")
+        .replace("where is ", "")
+        .replace("tell me about ", "")
+        .replace("explain ", "")
+        .replace('?', "")
+        .trim()
+        .to_string();
 
     // Agent 1a — Tofler-MCA DIRECT (richest India MCA data: date, industry, status, designation)
     {
         let tx = tx.clone();
-        let name = q.to_lowercase()
-            .replace("who is ", "").replace('?', "")
-            .trim().to_string();
+        let name = q
+            .to_lowercase()
+            .replace("who is ", "")
+            .replace('?', "")
+            .trim()
+            .to_string();
         std::thread::spawn(move || {
             if let Ok(r) = search_tofler_direct(&name) {
                 if !r.is_empty() {
-                    let _ = tx.send(AgentResult { agent: "Tofler-MCA", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "Tofler-MCA",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4101,13 +4914,19 @@ pub fn ghost_108(question: &str) -> String {
     // Agent 1b — Zaubacorp DIRECT (India MCA director/company registry, no DDG required)
     {
         let tx = tx.clone();
-        let name = q.to_lowercase()
-            .replace("who is ", "").replace('?', "")
-            .trim().to_string();
+        let name = q
+            .to_lowercase()
+            .replace("who is ", "")
+            .replace('?', "")
+            .trim()
+            .to_string();
         std::thread::spawn(move || {
             if let Ok(r) = search_zaubacorp_direct(&name) {
                 if !r.is_empty() {
-                    let _ = tx.send(AgentResult { agent: "Zaubacorp-Direct", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "Zaubacorp-Direct",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4120,7 +4939,10 @@ pub fn ghost_108(question: &str) -> String {
         std::thread::spawn(move || {
             if let Ok(r) = search_ddg(&q2) {
                 if !r.is_empty() {
-                    let _ = tx.send(AgentResult { agent: "DDG Instant", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "DDG Instant",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4133,7 +4955,10 @@ pub fn ghost_108(question: &str) -> String {
         std::thread::spawn(move || {
             if let Ok(r) = search_wikipedia(&wq) {
                 if r.len() > 40 {
-                    let _ = tx.send(AgentResult { agent: "Wikipedia", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "Wikipedia",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4146,7 +4971,10 @@ pub fn ghost_108(question: &str) -> String {
         std::thread::spawn(move || {
             if let Ok(r) = search_ddg_web(&q3) {
                 if !r.is_empty() {
-                    let _ = tx.send(AgentResult { agent: "DDG Web", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "DDG Web",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4159,7 +4987,10 @@ pub fn ghost_108(question: &str) -> String {
         std::thread::spawn(move || {
             if let Ok(r) = search_bing_web(&q4) {
                 if !r.is_empty() {
-                    let _ = tx.send(AgentResult { agent: "Bing Web", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "Bing Web",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4170,12 +5001,18 @@ pub fn ghost_108(question: &str) -> String {
         let tx = tx.clone();
         let q5 = q.clone();
         std::thread::spawn(move || {
-            let name = q5.to_lowercase()
-                .replace("who is ", "").replace('?', "")
-                .trim().to_string();
+            let name = q5
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_companyseekers(&name) {
                 if !r.is_empty() {
-                    let _ = tx.send(AgentResult { agent: "CompanySeekers", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "CompanySeekers",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4186,12 +5023,18 @@ pub fn ghost_108(question: &str) -> String {
         let tx = tx.clone();
         let q6 = q.clone();
         std::thread::spawn(move || {
-            let name = q6.to_lowercase()
-                .replace("who is ", "").replace('?', "")
-                .trim().to_string();
+            let name = q6
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_opencorporates(&name) {
                 if !r.is_empty() {
-                    let _ = tx.send(AgentResult { agent: "OpenCorporates", result: r });
+                    let _ = tx.send(AgentResult {
+                        agent: "OpenCorporates",
+                        result: r,
+                    });
                 }
             }
         });
@@ -4199,132 +5042,264 @@ pub fn ghost_108(question: &str) -> String {
 
     // Agent 7 — IndiaFilings DIN registry
     {
-        let tx = tx.clone(); let q7 = q.clone();
+        let tx = tx.clone();
+        let q7 = q.clone();
         std::thread::spawn(move || {
-            let name = q7.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = q7
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_indiafilings(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "IndiaFilings", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "IndiaFilings",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 8 — Exact phrase search "Full Name"
     {
-        let tx = tx.clone(); let q8 = q.clone();
+        let tx = tx.clone();
+        let q8 = q.clone();
         std::thread::spawn(move || {
-            let name = q8.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = q8
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_exact_phrase(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "ExactPhrase", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "ExactPhrase",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 9 — UK Companies House
     {
-        let tx = tx.clone(); let q9 = q.clone();
+        let tx = tx.clone();
+        let q9 = q.clone();
         std::thread::spawn(move || {
-            let name = q9.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = q9
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_companies_house(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "UK-CompHouse", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "UK-CompHouse",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 10 — US SEC EDGAR
     {
-        let tx = tx.clone(); let qa = q.clone();
+        let tx = tx.clone();
+        let qa = q.clone();
         std::thread::spawn(move || {
-            let name = qa.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qa
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_sec_edgar(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "SEC-EDGAR", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "SEC-EDGAR",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 11 — Crunchbase (global business leaders)
     {
-        let tx = tx.clone(); let qb = q.clone();
+        let tx = tx.clone();
+        let qb = q.clone();
         std::thread::spawn(move || {
-            let name = qb.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qb
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_crunchbase(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "Crunchbase", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "Crunchbase",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 12 — India MCA official portal (mca.gov.in)
     {
-        let tx = tx.clone(); let qc = q.clone();
+        let tx = tx.clone();
+        let qc = q.clone();
         std::thread::spawn(move || {
-            let name = qc.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qc
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_mca_gov(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "MCA-Gov", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "MCA-Gov",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 13 — Global registries (AU, SG, EU, Reuters, Bloomberg)
     {
-        let tx = tx.clone(); let qd = q.clone();
+        let tx = tx.clone();
+        let qd = q.clone();
         std::thread::spawn(move || {
-            let name = qd.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qd
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_global_person(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "GlobalReg", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "GlobalReg",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 14 — Google HTML search (broadest: covers employees, students, freelancers, anyone on web)
     {
-        let tx = tx.clone(); let qe = q.clone();
+        let tx = tx.clone();
+        let qe = q.clone();
         std::thread::spawn(move || {
-            let name = qe.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qe
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_google_html(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "Google-Web", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "Google-Web",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 15 — GitHub API (developers, tech people — returns JSON, works everywhere)
     {
-        let tx = tx.clone(); let qf = q.clone();
+        let tx = tx.clone();
+        let qf = q.clone();
         std::thread::spawn(move || {
-            let name = qf.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qf
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_github_api(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "GitHub", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "GitHub",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 16 — Google News RSS (anyone mentioned in news: professionals, academics, etc.)
     {
-        let tx = tx.clone(); let qg = q.clone();
+        let tx = tx.clone();
+        let qg = q.clone();
         std::thread::spawn(move || {
-            let name = qg.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qg
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_google_news_rss(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "Google-News", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "Google-News",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 17 — Economic Times (Indian business news, covers professionals + entrepreneurs)
     {
-        let tx = tx.clone(); let qh = q.clone();
+        let tx = tx.clone();
+        let qh = q.clone();
         std::thread::spawn(move || {
-            let name = qh.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qh
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_economic_times(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "EconomicTimes", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "EconomicTimes",
+                        result: r,
+                    });
+                }
             }
         });
     }
 
     // Agent 18 — LinkedIn public profile (guesses URL slug from name patterns)
     {
-        let tx = tx.clone(); let qi = q.clone();
+        let tx = tx.clone();
+        let qi = q.clone();
         std::thread::spawn(move || {
-            let name = qi.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+            let name = qi
+                .to_lowercase()
+                .replace("who is ", "")
+                .replace('?', "")
+                .trim()
+                .to_string();
             if let Ok(r) = search_linkedin_public(&name) {
-                if !r.is_empty() { let _ = tx.send(AgentResult { agent: "LinkedIn", result: r }); }
+                if !r.is_empty() {
+                    let _ = tx.send(AgentResult {
+                        agent: "LinkedIn",
+                        result: r,
+                    });
+                }
             }
         });
     }
@@ -4334,7 +5309,7 @@ pub fn ghost_108(question: &str) -> String {
 
     // Wait for the first quality result — timeout after 10 seconds
     let timeout = std::time::Duration::from_secs(10);
-    let start   = std::time::Instant::now();
+    let start = std::time::Instant::now();
 
     while start.elapsed() < timeout {
         match rx.recv_timeout(std::time::Duration::from_millis(50)) {
@@ -4344,9 +5319,19 @@ pub fn ghost_108(question: &str) -> String {
                 let mut answer = String::new();
                 let mut cnt = 0usize;
                 for ch in hit.result.chars() {
-                    if ch == '\n' { if !answer.ends_with(' ') { answer.push(' '); } continue; }
+                    if ch == '\n' {
+                        if !answer.ends_with(' ') {
+                            answer.push(' ');
+                        }
+                        continue;
+                    }
                     answer.push(ch);
-                    if ch == '.' { cnt += 1; if cnt >= 2 { break; } }
+                    if ch == '.' {
+                        cnt += 1;
+                        if cnt >= 2 {
+                            break;
+                        }
+                    }
                 }
                 let answer = answer.trim().to_string();
                 return format!(
@@ -4410,10 +5395,10 @@ pub fn ghost_108(question: &str) -> String {
 
 /// The KhLM router result — includes which tier/engine answered.
 struct KyLmResult {
-    answer:  String,
-    engine:  &'static str,
-    tier:    u8,
-    ms:      u128,
+    answer: String,
+    engine: &'static str,
+    tier: u8,
+    ms: u128,
 }
 
 /// What kind of question is being asked?
@@ -4432,78 +5417,220 @@ fn classify_question(q: &str) -> QuestionKind {
 
     // Strong factual signals — these always need web search (person/event/price/breaking news)
     let factual_keywords = [
-        "who is", "who was", "who are", "when was", "when did",
-        "where is", "where was", "ceo of", "founder of", "president of",
-        "din ", "cin ", "stock price", "founded in",
-        "born in", "died in", "news", "latest", "today",
-        "current price", "net worth", "age of", "released in",
-        "launched in", "announced", "election", "government",
+        "who is",
+        "who was",
+        "who are",
+        "when was",
+        "when did",
+        "where is",
+        "where was",
+        "ceo of",
+        "founder of",
+        "president of",
+        "din ",
+        "cin ",
+        "stock price",
+        "founded in",
+        "born in",
+        "died in",
+        "news",
+        "latest",
+        "today",
+        "current price",
+        "net worth",
+        "age of",
+        "released in",
+        "launched in",
+        "announced",
+        "election",
+        "government",
     ];
     // Factual wins if present (web is better for live people/events)
     for kw in &factual_keywords {
-        if ql.contains(kw) { return QuestionKind::Factual; }
+        if ql.contains(kw) {
+            return QuestionKind::Factual;
+        }
     }
 
     // Strong reasoning signals — skip web entirely, RLM/native knows better
     let reasoning_keywords = [
         // Explanation / analysis
-        "why ", "how does", "how do", "how is", "how it work",
-        "how are you", "how are we", "how are things", "how are they",
-        "explain", "prove", "proof", "derive", "derivation",
-        "step by step", "analyze", "analysis", "debug",
+        "why ",
+        "how does",
+        "how do",
+        "how is",
+        "how it work",
+        "how are you",
+        "how are we",
+        "how are things",
+        "how are they",
+        "explain",
+        "prove",
+        "proof",
+        "derive",
+        "derivation",
+        "step by step",
+        "analyze",
+        "analysis",
+        "debug",
         // Implementation
-        "solve", "implement", "write a", "write the", "write code",
-        "function", "algorithm", "what is the best", "optimize",
+        "solve",
+        "implement",
+        "write a",
+        "write the",
+        "write code",
+        "function",
+        "algorithm",
+        "what is the best",
+        "optimize",
         // Comparison
-        "difference between", "compare", "vs ", "versus",
-        "pros and cons", "advantages", "disadvantages", "tradeoff",
+        "difference between",
+        "compare",
+        "vs ",
+        "versus",
+        "pros and cons",
+        "advantages",
+        "disadvantages",
+        "tradeoff",
         // Maths / science concepts
-        "complexity", "big o", "time complexity", "space complexity",
-        "integral", "derivative", "equation", "formula for",
-        "theorem", "axiom", "proof of", "calculate the",
+        "complexity",
+        "big o",
+        "time complexity",
+        "space complexity",
+        "integral",
+        "derivative",
+        "equation",
+        "formula for",
+        "theorem",
+        "axiom",
+        "proof of",
+        "calculate the",
         // Definitions / concepts — native knowledge, no web needed
-        "define ", "definition of", "definition:", "what does",
-        "meaning of", "what is meant by", "concept of",
-        "theory of", "principle of", "law of", "rule of",
-        "what are the", "what makes", "what causes", "what prevents",
-        "relationship between", "connection between",
+        "define ",
+        "definition of",
+        "definition:",
+        "what does",
+        "meaning of",
+        "what is meant by",
+        "concept of",
+        "theory of",
+        "principle of",
+        "law of",
+        "rule of",
+        "what are the",
+        "what makes",
+        "what causes",
+        "what prevents",
+        "relationship between",
+        "connection between",
         // Science topics — timeless, no web needed
-        "photosynthesis", "evolution", "quantum", "relativity",
-        "entropy", "gravity", "gravitation", "magnetism",
-        "electricity", "thermodynamics", "electromagnetism",
-        "dna", " rna", "protein", "mitosis", "meiosis",
-        "atom ", "molecule", "electron", "proton", "neutron",
-        "nucleus", "orbital", "periodic table", "chemical bond",
-        "osmosis", "diffusion", "respiration", "metabolism",
+        "photosynthesis",
+        "evolution",
+        "quantum",
+        "relativity",
+        "entropy",
+        "gravity",
+        "gravitation",
+        "magnetism",
+        "electricity",
+        "thermodynamics",
+        "electromagnetism",
+        "dna",
+        " rna",
+        "protein",
+        "mitosis",
+        "meiosis",
+        "atom ",
+        "molecule",
+        "electron",
+        "proton",
+        "neutron",
+        "nucleus",
+        "orbital",
+        "periodic table",
+        "chemical bond",
+        "osmosis",
+        "diffusion",
+        "respiration",
+        "metabolism",
         // Programming concepts
-        "recursion", "pointer", "memory leak", "stack overflow",
-        "heap ", "binary tree", "linked list", "hash map", "hashmap",
-        "sorting", "searching", "object oriented", "polymorphism",
-        "inheritance", "encapsulation", "abstraction", "closure",
-        "coroutine", "mutex", "semaphore", "deadlock", "race condition",
-        "tcp", "udp", "http", "https", "dns", "rest api", "graphql",
-        "docker", "kubernetes", "git ", "version control",
+        "recursion",
+        "pointer",
+        "memory leak",
+        "stack overflow",
+        "heap ",
+        "binary tree",
+        "linked list",
+        "hash map",
+        "hashmap",
+        "sorting",
+        "searching",
+        "object oriented",
+        "polymorphism",
+        "inheritance",
+        "encapsulation",
+        "abstraction",
+        "closure",
+        "coroutine",
+        "mutex",
+        "semaphore",
+        "deadlock",
+        "race condition",
+        "tcp",
+        "udp",
+        "http",
+        "https",
+        "dns",
+        "rest api",
+        "graphql",
+        "docker",
+        "kubernetes",
+        "git ",
+        "version control",
         // Math
-        "factorial", "fibonacci", "prime ", "modulo", "logarithm",
-        "trigonometry", "sine", "cosine", "tangent", "pythagorean",
-        "matrix", "vector ", "eigenvalue", "determinant",
+        "factorial",
+        "fibonacci",
+        "prime ",
+        "modulo",
+        "logarithm",
+        "trigonometry",
+        "sine",
+        "cosine",
+        "tangent",
+        "pythagorean",
+        "matrix",
+        "vector ",
+        "eigenvalue",
+        "determinant",
         // Philosophy / logic
-        "what happens if", "what would happen", "what if ",
-        "is it possible", "can a ", "can an ",
+        "what happens if",
+        "what would happen",
+        "what if ",
+        "is it possible",
+        "can a ",
+        "can an ",
     ];
 
     for kw in &reasoning_keywords {
-        if ql.contains(kw) { return QuestionKind::Reasoning; }
+        if ql.contains(kw) {
+            return QuestionKind::Reasoning;
+        }
     }
 
     // "what is X" — if X looks like a concept (not a person/company), route to reasoning
     if ql.starts_with("what is ") || ql.starts_with("what's ") {
-        let subject = ql.trim_start_matches("what is ").trim_start_matches("what's ").trim_end_matches('?').trim();
+        let subject = ql
+            .trim_start_matches("what is ")
+            .trim_start_matches("what's ")
+            .trim_end_matches('?')
+            .trim();
         // Single word or short phrase concepts → reasoning (Tier 1.5 knows these)
         let is_concept = subject.split_whitespace().count() <= 5
             && !subject.contains(" of ") // "president of X" → factual
             && !subject.chars().next().map(|c| c.is_uppercase()).unwrap_or(false); // "What is Elon" → factual
-        if is_concept { return QuestionKind::Reasoning; }
+        if is_concept {
+            return QuestionKind::Reasoning;
+        }
     }
 
     QuestionKind::Factual // default: web search (people, companies, recent events)
@@ -4701,32 +5828,53 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
         if let Ok(result) = eval_simple_math(&math_candidate) {
             let ans = if result == result.floor() && result.abs() < 1e15 {
                 format!("{}", result as i64)
-            } else { format!("{}", result) };
-            return khlm_format(KyLmResult {
-                answer: ans.clone(), engine: "KhLM/Math", tier: 1,
-                ms: start.elapsed().as_millis(),
-            }, &ans);
+            } else {
+                format!("{}", result)
+            };
+            return khlm_format(
+                KyLmResult {
+                    answer: ans.clone(),
+                    engine: "KhLM/Math",
+                    tier: 1,
+                    ms: start.elapsed().as_millis(),
+                },
+                &ans,
+            );
         }
     }
 
     // Percentage
     if let Some((pct, base)) = detect_percentage(&q) {
         let result = (pct / 100.0) * base;
-        let ans = if result == result.floor() { format!("{}", result as i64) } else { format!("{:.2}", result) };
+        let ans = if result == result.floor() {
+            format!("{}", result as i64)
+        } else {
+            format!("{:.2}", result)
+        };
         let detail = format!("{}% of {} = {}", pct, base, ans);
-        return khlm_format(KyLmResult {
-            answer: detail.clone(), engine: "KhLM/Math", tier: 1,
-            ms: start.elapsed().as_millis(),
-        }, &ans);
+        return khlm_format(
+            KyLmResult {
+                answer: detail.clone(),
+                engine: "KhLM/Math",
+                tier: 1,
+                ms: start.elapsed().as_millis(),
+            },
+            &ans,
+        );
     }
 
     // Unit conversion
     if let Some((val, from, to)) = detect_unit_conversion(&q) {
         if let Some((_result, desc)) = do_unit_conversion(val, &from, &to) {
-            return khlm_format(KyLmResult {
-                answer: desc.clone(), engine: "KhLM/Convert", tier: 1,
-                ms: start.elapsed().as_millis(),
-            }, &desc);
+            return khlm_format(
+                KyLmResult {
+                    answer: desc.clone(),
+                    engine: "KhLM/Convert",
+                    tier: 1,
+                    ms: start.elapsed().as_millis(),
+                },
+                &desc,
+            );
         }
     }
 
@@ -4737,16 +5885,25 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
                 let hours = a / b;
                 let h = hours.floor() as u64;
                 let m = ((hours - hours.floor()) * 60.0).round() as u64;
-                if m == 0 { format!("{} hours", h) } else { format!("{} hours {} minutes", h, m) }
+                if m == 0 {
+                    format!("{} hours", h)
+                } else {
+                    format!("{} hours {} minutes", h, m)
+                }
             }
             "distance" => format!("{:.1} km", a * b),
             _ => String::new(),
         };
         if !answer.is_empty() {
-            return khlm_format(KyLmResult {
-                answer: answer.clone(), engine: "KhLM/Physics", tier: 1,
-                ms: start.elapsed().as_millis(),
-            }, &answer);
+            return khlm_format(
+                KyLmResult {
+                    answer: answer.clone(),
+                    engine: "KhLM/Physics",
+                    tier: 1,
+                    ms: start.elapsed().as_millis(),
+                },
+                &answer,
+            );
         }
     }
 
@@ -4766,17 +5923,24 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
                     .find(|w| !w.is_empty() && w.contains(|d: char| d.is_ascii_digit()))
                     .and_then(|w| w.parse().ok())
             }
-            if let (Some(base), Some(exp)) = (last_num(&pq[..ci]), first_num(&pq[ci+1..])) {
+            if let (Some(base), Some(exp)) = (last_num(&pq[..ci]), first_num(&pq[ci + 1..])) {
                 if base > 0.0 {
                     let result = base.powf(exp);
                     let ans = if result == result.floor() && result.abs() < 1e18 {
                         format!("{}", result as u64)
-                    } else { format!("{:.4}", result) };
+                    } else {
+                        format!("{:.4}", result)
+                    };
                     let detail = format!("{} ^ {} = {}", base as u64, exp as u64, ans);
-                    return khlm_format(KyLmResult {
-                        answer: detail.clone(), engine: "KhLM/Math", tier: 1,
-                        ms: start.elapsed().as_millis(),
-                    }, &ans);
+                    return khlm_format(
+                        KyLmResult {
+                            answer: detail.clone(),
+                            engine: "KhLM/Math",
+                            tier: 1,
+                            ms: start.elapsed().as_millis(),
+                        },
+                        &ans,
+                    );
                 }
             }
         }
@@ -4787,46 +5951,72 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
         let tq = q.to_lowercase();
         fn unit_secs(u: &str) -> f64 {
             let u = u.trim_end_matches('s'); // strip plural
-            match u { "second" => 1.0, "minute" => 60.0, "hour" => 3600.0,
-                      "day" => 86_400.0, "week" => 604_800.0, _ => 0.0 }
+            match u {
+                "second" => 1.0,
+                "minute" => 60.0,
+                "hour" => 3600.0,
+                "day" => 86_400.0,
+                "week" => 604_800.0,
+                _ => 0.0,
+            }
         }
-        const TIME_UNITS: &[&str] = &["seconds","minutes","hours","days","weeks",
-                                       "second","minute","hour","day","week"];
+        const TIME_UNITS: &[&str] = &[
+            "seconds", "minutes", "hours", "days", "weeks", "second", "minute", "hour", "day", "week",
+        ];
         // Pattern: "<want_unit> in <N> <src_unit>"
         let words: Vec<&str> = tq.split_whitespace().collect();
         #[allow(unused_labels)]
         'outer: for i in 0..words.len() {
             let want_sec = unit_secs(words[i]);
-            if want_sec == 0.0 { continue; }
+            if want_sec == 0.0 {
+                continue;
+            }
             // look ahead for "in"
-            for j in i+1..words.len().min(i+4) {
-                if words[j] != "in" { continue; }
-                if j+2 >= words.len() { break; }
-                let n: f64 = match words[j+1].replace(',', "").parse() { Ok(v) => v, _ => continue };
-                let src_sec = unit_secs(words[j+2]);
-                if src_sec == 0.0 || n <= 0.0 { continue; }
+            for j in i + 1..words.len().min(i + 4) {
+                if words[j] != "in" {
+                    continue;
+                }
+                if j + 2 >= words.len() {
+                    break;
+                }
+                let n: f64 = match words[j + 1].replace(',', "").parse() {
+                    Ok(v) => v,
+                    _ => continue,
+                };
+                let src_sec = unit_secs(words[j + 2]);
+                if src_sec == 0.0 || n <= 0.0 {
+                    continue;
+                }
                 let result = (n * src_sec) / want_sec;
-                let ans = if result == result.floor() { format!("{}", result as u64) }
-                          else { format!("{:.2}", result) };
+                let ans = if result == result.floor() {
+                    format!("{}", result as u64)
+                } else {
+                    format!("{:.2}", result)
+                };
                 let want_str = words[i].trim_end_matches('s');
-                let src_str  = words[j+2].trim_end_matches('s');
+                let src_str = words[j + 2].trim_end_matches('s');
                 let detail = format!("{} {}s in {} {}s = {}", want_str, want_str, n as u64, src_str, ans);
-                return khlm_format(KyLmResult {
-                    answer: detail.clone(), engine: "KhLM/Math", tier: 1,
-                    ms: start.elapsed().as_millis(),
-                }, &ans);
+                return khlm_format(
+                    KyLmResult {
+                        answer: detail.clone(),
+                        engine: "KhLM/Math",
+                        tier: 1,
+                        ms: start.elapsed().as_millis(),
+                    },
+                    &ans,
+                );
             }
         }
         let _ = TIME_UNITS; // suppress unused warning
 
         // "X km divided by Y km/h" or "X km / Y km/h" → travel time
         let norm = tq.replace("divided by", "/");
-        if (norm.contains("km/h") || norm.contains("km per hour") || norm.contains("kmh"))
-            && norm.contains("km")
-        {
+        if (norm.contains("km/h") || norm.contains("km per hour") || norm.contains("kmh")) && norm.contains("km") {
             fn extract_num_before(s: &str, marker: &str) -> Option<f64> {
                 s.find(marker).and_then(|pos| {
-                    s[..pos].split_whitespace().rev()
+                    s[..pos]
+                        .split_whitespace()
+                        .rev()
                         .find(|w| w.chars().all(|c| c.is_ascii_digit() || c == '.'))
                         .and_then(|w| w.parse().ok())
                 })
@@ -4836,7 +6026,9 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
             // and speed (number before "km/h")
             if let Some(speed) = extract_num_before(&norm2, "km/h") {
                 // find the km distance — a number before "km" that doesn't precede /h
-                let dist_opt: Option<f64> = norm2.split_whitespace().zip(norm2.split_whitespace().skip(1))
+                let dist_opt: Option<f64> = norm2
+                    .split_whitespace()
+                    .zip(norm2.split_whitespace().skip(1))
                     .filter(|(_, next)| next.starts_with("km") && !next.starts_with("km/"))
                     .find_map(|(w, _)| w.parse().ok());
                 if let Some(dist) = dist_opt {
@@ -4844,13 +6036,21 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
                         let hours = dist / speed;
                         let h = hours.floor() as u64;
                         let m = ((hours - hours.floor()) * 60.0).round() as u64;
-                        let ans = if m == 0 { format!("{} hours", h) }
-                                  else { format!("{} hours {} minutes", h, m) };
+                        let ans = if m == 0 {
+                            format!("{} hours", h)
+                        } else {
+                            format!("{} hours {} minutes", h, m)
+                        };
                         let detail = format!("{} km ÷ {} km/h = {}", dist as u64, speed as u64, ans);
-                        return khlm_format(KyLmResult {
-                            answer: detail.clone(), engine: "KhLM/Physics", tier: 1,
-                            ms: start.elapsed().as_millis(),
-                        }, &ans);
+                        return khlm_format(
+                            KyLmResult {
+                                answer: detail.clone(),
+                                engine: "KhLM/Physics",
+                                tier: 1,
+                                ms: start.elapsed().as_millis(),
+                            },
+                            &ans,
+                        );
                     }
                 }
             }
@@ -4866,45 +6066,71 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
         let fact_n: Option<u64> = if lq.ends_with('!') {
             lq.trim_end_matches('!').trim().parse().ok()
         } else if lq.starts_with("factorial of ") {
-            lq["factorial of ".len()..].split_whitespace().next().and_then(|w| w.parse().ok())
+            lq["factorial of ".len()..]
+                .split_whitespace()
+                .next()
+                .and_then(|w| w.parse().ok())
         } else if lq.starts_with("factorial(") && lq.ends_with(')') {
-            lq["factorial(".len()..lq.len()-1].trim().parse().ok()
-        } else { None };
+            lq["factorial(".len()..lq.len() - 1].trim().parse().ok()
+        } else {
+            None
+        };
 
         if let Some(n) = fact_n {
             if n <= 20 {
                 let result: u64 = (1..=n).product();
                 let ans = result.to_string();
                 let detail = format!("{}! = {}", n, ans);
-                return khlm_format(KyLmResult {
-                    answer: detail.clone(), engine: "KhLM/Math", tier: 1,
-                    ms: start.elapsed().as_millis(),
-                }, &ans);
+                return khlm_format(
+                    KyLmResult {
+                        answer: detail.clone(),
+                        engine: "KhLM/Math",
+                        tier: 1,
+                        ms: start.elapsed().as_millis(),
+                    },
+                    &ans,
+                );
             }
         }
 
         // Square root: "sqrt(144)", "square root of 144", "√144"
         let sqrt_n: Option<f64> = if lq.starts_with("sqrt(") && lq.ends_with(')') {
-            lq["sqrt(".len()..lq.len()-1].trim().parse().ok()
+            lq["sqrt(".len()..lq.len() - 1].trim().parse().ok()
         } else if lq.starts_with("square root of ") {
-            lq["square root of ".len()..].split_whitespace().next().and_then(|w| w.parse().ok())
+            lq["square root of ".len()..]
+                .split_whitespace()
+                .next()
+                .and_then(|w| w.parse().ok())
         } else if lq.starts_with('√') {
             lq[1..].trim().split_whitespace().next().and_then(|w| w.parse().ok())
         } else if lq.starts_with("√") {
-            lq.trim_start_matches('√').trim().split_whitespace().next().and_then(|w| w.parse().ok())
-        } else { None };
+            lq.trim_start_matches('√')
+                .trim()
+                .split_whitespace()
+                .next()
+                .and_then(|w| w.parse().ok())
+        } else {
+            None
+        };
 
         if let Some(n) = sqrt_n {
             if n >= 0.0 {
                 let result = n.sqrt();
                 let ans = if result == result.floor() {
                     format!("{}", result as u64)
-                } else { format!("{:.6}", result) };
+                } else {
+                    format!("{:.6}", result)
+                };
                 let detail = format!("√{} = {}", n as u64, ans);
-                return khlm_format(KyLmResult {
-                    answer: detail.clone(), engine: "KhLM/Math", tier: 1,
-                    ms: start.elapsed().as_millis(),
-                }, &ans);
+                return khlm_format(
+                    KyLmResult {
+                        answer: detail.clone(),
+                        engine: "KhLM/Math",
+                        tier: 1,
+                        ms: start.elapsed().as_millis(),
+                    },
+                    &ans,
+                );
             }
         }
     }
@@ -4912,96 +6138,182 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
     // -- TIER 1: Science constants, math constants, geography ------------------------
     {
         let lq = q.to_lowercase();
-        let lq = lq.replace("what is", "").replace("what's", "")
-                   .replace("the value of", "").replace("tell me", "")
-                   .replace('?', "").trim().to_string();
+        let lq = lq
+            .replace("what is", "")
+            .replace("what's", "")
+            .replace("the value of", "")
+            .replace("tell me", "")
+            .replace('?', "")
+            .trim()
+            .to_string();
 
         // Science & math constants
         let constants: &[(&str, &str, &str)] = &[
             // (keyword_match, answer, detail)
-            ("speed of light",        "299,792,458 m/s",  "Speed of light (c) = 299,792,458 m/s in vacuum"),
-            ("gravitational constant", "6.674×10⁻¹¹ N·m²/kg²", "Newton's gravitational constant G = 6.674×10⁻¹¹ N·m²/kg²"),
-            ("planck constant",        "6.626×10⁻³⁴ J·s",  "Planck constant h = 6.626×10⁻³⁴ J·s"),
-            ("boltzmann constant",     "1.381×10⁻²³ J/K",  "Boltzmann constant k = 1.381×10⁻²³ J/K"),
-            ("avogadro",               "6.022×10²³ mol⁻¹", "Avogadro's number = 6.022×10²³ mol⁻¹"),
-            ("electron charge",        "1.602×10⁻¹⁹ C",    "Elementary charge e = 1.602×10⁻¹⁹ C"),
-            ("electron mass",          "9.109×10⁻³¹ kg",   "Electron mass = 9.109×10⁻³¹ kg"),
-            ("proton mass",            "1.673×10⁻²⁷ kg",   "Proton mass = 1.673×10⁻²⁷ kg"),
-            ("boiling point of water", "100°C (212°F) at sea level", "Water boils at 100°C / 212°F at 1 atm"),
-            ("freezing point of water","0°C (32°F)",        "Water freezes at 0°C / 32°F at 1 atm"),
-            ("absolute zero",          "-273.15°C (-459.67°F)", "Absolute zero = -273.15°C / 0 Kelvin"),
-            ("value of pi",            "3.14159265358979", "π = 3.14159265358979..."),
-            ("value of e",             "2.71828182845905", "Euler's number e = 2.71828182845905..."),
-            ("golden ratio",           "1.61803398874989", "Golden ratio φ = (1+√5)/2 = 1.61803398874989..."),
-            ("speed of sound",         "343 m/s in air at 20°C", "Speed of sound = 343 m/s in dry air at 20°C"),
-            ("gravity on earth",       "9.81 m/s²",         "Standard gravitational acceleration g = 9.81 m/s²"),
-            ("gravity on moon",        "1.62 m/s²",         "Lunar gravity = 1.62 m/s² (≈1/6 of Earth)"),
-            ("earth radius",           "6,371 km",          "Mean radius of Earth = 6,371 km"),
-            ("earth mass",             "5.972×10²⁴ kg",     "Mass of Earth = 5.972×10²⁴ kg"),
-            ("distance sun to earth",  "149.6 million km (1 AU)", "Earth–Sun distance = 149.6 million km = 1 AU"),
-            ("distance moon to earth", "384,400 km",        "Earth–Moon distance = 384,400 km (average)"),
-            ("how many planets",       "8 planets",         "Solar system has 8 planets: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune"),
-            ("number of planets",      "8 planets",         "Solar system has 8 planets: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune"),
+            (
+                "speed of light",
+                "299,792,458 m/s",
+                "Speed of light (c) = 299,792,458 m/s in vacuum",
+            ),
+            (
+                "gravitational constant",
+                "6.674×10⁻¹¹ N·m²/kg²",
+                "Newton's gravitational constant G = 6.674×10⁻¹¹ N·m²/kg²",
+            ),
+            (
+                "planck constant",
+                "6.626×10⁻³⁴ J·s",
+                "Planck constant h = 6.626×10⁻³⁴ J·s",
+            ),
+            (
+                "boltzmann constant",
+                "1.381×10⁻²³ J/K",
+                "Boltzmann constant k = 1.381×10⁻²³ J/K",
+            ),
+            ("avogadro", "6.022×10²³ mol⁻¹", "Avogadro's number = 6.022×10²³ mol⁻¹"),
+            (
+                "electron charge",
+                "1.602×10⁻¹⁹ C",
+                "Elementary charge e = 1.602×10⁻¹⁹ C",
+            ),
+            ("electron mass", "9.109×10⁻³¹ kg", "Electron mass = 9.109×10⁻³¹ kg"),
+            ("proton mass", "1.673×10⁻²⁷ kg", "Proton mass = 1.673×10⁻²⁷ kg"),
+            (
+                "boiling point of water",
+                "100°C (212°F) at sea level",
+                "Water boils at 100°C / 212°F at 1 atm",
+            ),
+            (
+                "freezing point of water",
+                "0°C (32°F)",
+                "Water freezes at 0°C / 32°F at 1 atm",
+            ),
+            (
+                "absolute zero",
+                "-273.15°C (-459.67°F)",
+                "Absolute zero = -273.15°C / 0 Kelvin",
+            ),
+            ("value of pi", "3.14159265358979", "π = 3.14159265358979..."),
+            (
+                "value of e",
+                "2.71828182845905",
+                "Euler's number e = 2.71828182845905...",
+            ),
+            (
+                "golden ratio",
+                "1.61803398874989",
+                "Golden ratio φ = (1+√5)/2 = 1.61803398874989...",
+            ),
+            (
+                "speed of sound",
+                "343 m/s in air at 20°C",
+                "Speed of sound = 343 m/s in dry air at 20°C",
+            ),
+            (
+                "gravity on earth",
+                "9.81 m/s²",
+                "Standard gravitational acceleration g = 9.81 m/s²",
+            ),
+            (
+                "gravity on moon",
+                "1.62 m/s²",
+                "Lunar gravity = 1.62 m/s² (≈1/6 of Earth)",
+            ),
+            ("earth radius", "6,371 km", "Mean radius of Earth = 6,371 km"),
+            ("earth mass", "5.972×10²⁴ kg", "Mass of Earth = 5.972×10²⁴ kg"),
+            (
+                "distance sun to earth",
+                "149.6 million km (1 AU)",
+                "Earth–Sun distance = 149.6 million km = 1 AU",
+            ),
+            (
+                "distance moon to earth",
+                "384,400 km",
+                "Earth–Moon distance = 384,400 km (average)",
+            ),
+            (
+                "how many planets",
+                "8 planets",
+                "Solar system has 8 planets: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune",
+            ),
+            (
+                "number of planets",
+                "8 planets",
+                "Solar system has 8 planets: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune",
+            ),
         ];
 
         for (kw, ans, detail) in constants {
             if lq.contains(kw) {
-                return khlm_format(KyLmResult {
-                    answer: detail.to_string(), engine: "KhLM/Science", tier: 1,
-                    ms: start.elapsed().as_millis(),
-                }, ans);
+                return khlm_format(
+                    KyLmResult {
+                        answer: detail.to_string(),
+                        engine: "KhLM/Science",
+                        tier: 1,
+                        ms: start.elapsed().as_millis(),
+                    },
+                    ans,
+                );
             }
         }
 
         // Capital cities — static, never changes
         let capitals: &[(&str, &str)] = &[
-            ("capital of india",          "New Delhi"),
-            ("capital of usa",            "Washington, D.C."),
-            ("capital of united states",  "Washington, D.C."),
-            ("capital of uk",             "London"),
+            ("capital of india", "New Delhi"),
+            ("capital of usa", "Washington, D.C."),
+            ("capital of united states", "Washington, D.C."),
+            ("capital of uk", "London"),
             ("capital of united kingdom", "London"),
-            ("capital of china",          "Beijing"),
-            ("capital of russia",         "Moscow"),
-            ("capital of france",         "Paris"),
-            ("capital of germany",        "Berlin"),
-            ("capital of japan",          "Tokyo"),
-            ("capital of australia",      "Canberra"),
-            ("capital of canada",         "Ottawa"),
-            ("capital of brazil",         "Brasília"),
-            ("capital of pakistan",       "Islamabad"),
-            ("capital of italy",          "Rome"),
-            ("capital of spain",          "Madrid"),
-            ("capital of mexico",         "Mexico City"),
-            ("capital of south africa",   "Pretoria (executive), Cape Town (legislative), Bloemfontein (judicial)"),
-            ("capital of egypt",          "Cairo"),
-            ("capital of saudi arabia",   "Riyadh"),
-            ("capital of south korea",    "Seoul"),
-            ("capital of north korea",    "Pyongyang"),
-            ("capital of nigeria",        "Abuja"),
-            ("capital of argentina",      "Buenos Aires"),
-            ("capital of indonesia",      "Jakarta"),
-            ("capital of turkey",         "Ankara"),
-            ("capital of israel",         "Jerusalem"),
-            ("capital of ukraine",        "Kyiv"),
-            ("capital of poland",         "Warsaw"),
-            ("capital of sweden",         "Stockholm"),
-            ("capital of norway",         "Oslo"),
-            ("capital of denmark",        "Copenhagen"),
-            ("capital of netherlands",    "Amsterdam"),
-            ("capital of belgium",        "Brussels"),
-            ("capital of switzerland",    "Bern"),
-            ("capital of portugal",       "Lisbon"),
-            ("capital of greece",         "Athens"),
-            ("capital of iran",           "Tehran"),
+            ("capital of china", "Beijing"),
+            ("capital of russia", "Moscow"),
+            ("capital of france", "Paris"),
+            ("capital of germany", "Berlin"),
+            ("capital of japan", "Tokyo"),
+            ("capital of australia", "Canberra"),
+            ("capital of canada", "Ottawa"),
+            ("capital of brazil", "Brasília"),
+            ("capital of pakistan", "Islamabad"),
+            ("capital of italy", "Rome"),
+            ("capital of spain", "Madrid"),
+            ("capital of mexico", "Mexico City"),
+            (
+                "capital of south africa",
+                "Pretoria (executive), Cape Town (legislative), Bloemfontein (judicial)",
+            ),
+            ("capital of egypt", "Cairo"),
+            ("capital of saudi arabia", "Riyadh"),
+            ("capital of south korea", "Seoul"),
+            ("capital of north korea", "Pyongyang"),
+            ("capital of nigeria", "Abuja"),
+            ("capital of argentina", "Buenos Aires"),
+            ("capital of indonesia", "Jakarta"),
+            ("capital of turkey", "Ankara"),
+            ("capital of israel", "Jerusalem"),
+            ("capital of ukraine", "Kyiv"),
+            ("capital of poland", "Warsaw"),
+            ("capital of sweden", "Stockholm"),
+            ("capital of norway", "Oslo"),
+            ("capital of denmark", "Copenhagen"),
+            ("capital of netherlands", "Amsterdam"),
+            ("capital of belgium", "Brussels"),
+            ("capital of switzerland", "Bern"),
+            ("capital of portugal", "Lisbon"),
+            ("capital of greece", "Athens"),
+            ("capital of iran", "Tehran"),
         ];
 
         for (kw, cap) in capitals {
             if lq.contains(kw) || lq.contains(&kw.replace("capital of ", "")) {
                 let detail = format!("Capital of {} = {}", &kw["capital of ".len()..], cap);
-                return khlm_format(KyLmResult {
-                    answer: detail.clone(), engine: "KhLM/Geography", tier: 1,
-                    ms: start.elapsed().as_millis(),
-                }, cap);
+                return khlm_format(
+                    KyLmResult {
+                        answer: detail.clone(),
+                        engine: "KhLM/Geography",
+                        tier: 1,
+                        ms: start.elapsed().as_millis(),
+                    },
+                    cap,
+                );
             }
         }
     }
@@ -5011,15 +6323,13 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
     // The RLM knows more than any web scrape for these — and finishes 2x faster
     // without waiting for all agent timeouts.
     let question_kind = classify_question(&q);
-    let model_for_reasoning: Option<String> = model_path
-        .map(|s| s.to_string())
-        .or_else(|| {
-            if question_kind == QuestionKind::Reasoning {
-                crate::inference::pick_default_gguf_for_khlm()
-            } else {
-                None
-            }
-        });
+    let model_for_reasoning: Option<String> = model_path.map(|s| s.to_string()).or_else(|| {
+        if question_kind == QuestionKind::Reasoning {
+            crate::inference::pick_default_gguf_for_khlm()
+        } else {
+            None
+        }
+    });
 
     if question_kind == QuestionKind::Reasoning {
         if let Some(ref mp) = model_for_reasoning {
@@ -5063,20 +6373,30 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
     let looks_like_name = q.to_lowercase().contains("who is ")
         || q.split_whitespace()
             .filter(|w| w.chars().next().map(|c| c.is_uppercase()).unwrap_or(false))
-            .count() >= 2;
+            .count()
+            >= 2;
 
-    let base_name = q.to_lowercase()
-        .replace("who is ", "").replace('?', "")
-        .trim().to_string();
+    let base_name = q
+        .to_lowercase()
+        .replace("who is ", "")
+        .replace('?', "")
+        .trim()
+        .to_string();
 
     // Wave 1a: Tofler-MCA DIRECT (Zaubacorp DIN + Tofler profile — richest MCA data)
     // Returns: name, DIN, company, CIN, founding date, industry, status, designation
     {
-        let tx = tx.clone(); let n = base_name.clone();
+        let tx = tx.clone();
+        let n = base_name.clone();
         std::thread::spawn(move || {
             if let Ok(r) = search_tofler_direct(&n) {
                 if !r.is_empty() {
-                    let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Tofler-MCA", tier: 2, ms: 0 });
+                    let _ = tx.send(KyLmResult {
+                        answer: r,
+                        engine: "KhLM/Tofler-MCA",
+                        tier: 2,
+                        ms: 0,
+                    });
                 }
             }
         });
@@ -5084,11 +6404,17 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
     // Wave 1b: Zaubacorp DIRECT (independent run for company + CIN data as corroboration)
     {
-        let tx = tx.clone(); let n = base_name.clone();
+        let tx = tx.clone();
+        let n = base_name.clone();
         std::thread::spawn(move || {
             if let Ok(r) = search_zaubacorp_direct(&n) {
                 if !r.is_empty() {
-                    let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Zaubacorp", tier: 2, ms: 0 });
+                    let _ = tx.send(KyLmResult {
+                        answer: r,
+                        engine: "KhLM/Zaubacorp",
+                        tier: 2,
+                        ms: 0,
+                    });
                 }
             }
         });
@@ -5096,11 +6422,17 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
     // Wave 1c: IndiaFilings (DIN registry via DDG site: search)
     {
-        let tx = tx.clone(); let n = base_name.clone();
+        let tx = tx.clone();
+        let n = base_name.clone();
         std::thread::spawn(move || {
             if let Ok(r) = search_indiafilings(&n) {
                 if !r.is_empty() {
-                    let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/IndiaFilings", tier: 2, ms: 0 });
+                    let _ = tx.send(KyLmResult {
+                        answer: r,
+                        engine: "KhLM/IndiaFilings",
+                        tier: 2,
+                        ms: 0,
+                    });
                 }
             }
         });
@@ -5108,11 +6440,17 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
     // Wave 1d: Exact-phrase DDG (precise name match)
     {
-        let tx = tx.clone(); let n = base_name.clone();
+        let tx = tx.clone();
+        let n = base_name.clone();
         std::thread::spawn(move || {
             if let Ok(r) = search_exact_phrase(&n) {
                 if !r.is_empty() {
-                    let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/ExactPhrase", tier: 2, ms: 0 });
+                    let _ = tx.send(KyLmResult {
+                        answer: r,
+                        engine: "KhLM/ExactPhrase",
+                        tier: 2,
+                        ms: 0,
+                    });
                 }
             }
         });
@@ -5129,11 +6467,17 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
             // DDG Instant
             {
-                let tx = tx2.clone(); let q2 = q_wave2.clone();
+                let tx = tx2.clone();
+                let q2 = q_wave2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_ddg(&q2) {
                         if !r.is_empty() {
-                            let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Web-DDG", tier: 2, ms: 0 });
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Web-DDG",
+                                tier: 2,
+                                ms: 0,
+                            });
                         }
                     }
                 });
@@ -5141,12 +6485,23 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
             // Yahoo web search (works through corporate proxy, broader coverage)
             {
-                let tx = tx2.clone(); let q_yh = q_wave2.clone();
+                let tx = tx2.clone();
+                let q_yh = q_wave2.clone();
                 std::thread::spawn(move || {
-                    let name = q_yh.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+                    let name = q_yh
+                        .to_lowercase()
+                        .replace("who is ", "")
+                        .replace('?', "")
+                        .trim()
+                        .to_string();
                     if let Ok(r) = search_yahoo_web(&name) {
                         if !r.is_empty() {
-                            let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Yahoo-Web", tier: 2, ms: 0 });
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Yahoo-Web",
+                                tier: 2,
+                                ms: 0,
+                            });
                         }
                     }
                 });
@@ -5154,13 +6509,27 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
             // LinkedIn via Yahoo targeted search (LinkedIn requires auth for API but Yahoo indexes public profiles)
             {
-                let tx = tx2.clone(); let q_li = q_wave2.clone();
+                let tx = tx2.clone();
+                let q_li = q_wave2.clone();
                 std::thread::spawn(move || {
-                    let name = q_li.to_lowercase().replace("who is ", "").replace('?', "").trim().to_string();
+                    let name = q_li
+                        .to_lowercase()
+                        .replace("who is ", "")
+                        .replace('?', "")
+                        .trim()
+                        .to_string();
                     let li_query = format!("linkedin {} india", name);
                     if let Ok(r) = search_yahoo_web(&li_query) {
-                        if !r.is_empty() && (r.to_lowercase().contains("linkedin") || r.to_lowercase().contains(&name.to_lowercase())) {
-                            let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/LinkedIn-Web", tier: 2, ms: 0 });
+                        if !r.is_empty()
+                            && (r.to_lowercase().contains("linkedin")
+                                || r.to_lowercase().contains(&name.to_lowercase()))
+                        {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/LinkedIn-Web",
+                                tier: 2,
+                                ms: 0,
+                            });
                         }
                     }
                 });
@@ -5168,15 +6537,26 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
             // Wikipedia
             {
-                let tx = tx2.clone(); let q3 = q_wave2.clone();
+                let tx = tx2.clone();
+                let q3 = q_wave2.clone();
                 std::thread::spawn(move || {
-                    let wq = q3.to_lowercase()
-                        .replace("what is the ", "").replace("what is ", "")
-                        .replace("who is ", "").replace("who was ", "")
-                        .replace('?', "").trim().to_string();
+                    let wq = q3
+                        .to_lowercase()
+                        .replace("what is the ", "")
+                        .replace("what is ", "")
+                        .replace("who is ", "")
+                        .replace("who was ", "")
+                        .replace('?', "")
+                        .trim()
+                        .to_string();
                     if let Ok(r) = search_wikipedia(&wq) {
                         if r.len() > 40 {
-                            let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Web-Wiki", tier: 2, ms: 0 });
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Web-Wiki",
+                                tier: 2,
+                                ms: 0,
+                            });
                         }
                     }
                 });
@@ -5184,11 +6564,17 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
             // DDG Web scraper
             {
-                let tx = tx2.clone(); let q4 = q_wave2.clone();
+                let tx = tx2.clone();
+                let q4 = q_wave2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_ddg_web(&q4) {
                         if !r.is_empty() {
-                            let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Web-Search", tier: 2, ms: 0 });
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Web-Search",
+                                tier: 2,
+                                ms: 0,
+                            });
                         }
                     }
                 });
@@ -5198,100 +6584,188 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
             // Wave 3 (fires after 700ms total): global + fuzzy
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_opencorporates(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/OpenCorp", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/OpenCorp",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_mca_gov(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/MCA-Gov", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/MCA-Gov",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
             {
-                let tx = tx2.clone(); let q5 = q_wave2.clone();
+                let tx = tx2.clone();
+                let q5 = q_wave2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_bing_web(&q5) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Bing", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Bing",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_companies_house(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/UK-CompHouse", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/UK-CompHouse",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_crunchbase(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Crunchbase", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Crunchbase",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_global_person(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/GlobalReg", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/GlobalReg",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
 
             // Google HTML — broadest coverage for anyone with web presence
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_google_html(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Google-Web", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Google-Web",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
 
             // GitHub API — tech/developer people (JSON, works everywhere)
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_github_api(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/GitHub", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/GitHub",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
 
             // Google News RSS — people mentioned in Indian/global news
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_google_news_rss(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Google-News", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/Google-News",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
 
             // Economic Times — Indian business professionals and entrepreneurs
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_economic_times(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/EconomicTimes", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/EconomicTimes",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
 
             // LinkedIn public profile — guesses URL slug from name patterns
             {
-                let tx = tx2.clone(); let n = bn2.clone();
+                let tx = tx2.clone();
+                let n = bn2.clone();
                 std::thread::spawn(move || {
                     if let Ok(r) = search_linkedin_public(&n) {
-                        if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/LinkedIn", tier: 2, ms: 0 }); }
+                        if !r.is_empty() {
+                            let _ = tx.send(KyLmResult {
+                                answer: r,
+                                engine: "KhLM/LinkedIn",
+                                tier: 2,
+                                ms: 0,
+                            });
+                        }
                     }
                 });
             }
@@ -5303,7 +6777,14 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
                     let tx = tx2.clone();
                     std::thread::spawn(move || {
                         if let Ok(r) = search_indiafilings(&variant) {
-                            if !r.is_empty() { let _ = tx.send(KyLmResult { answer: r, engine: "KhLM/Fuzzy-MCA", tier: 2, ms: 0 }); }
+                            if !r.is_empty() {
+                                let _ = tx.send(KyLmResult {
+                                    answer: r,
+                                    engine: "KhLM/Fuzzy-MCA",
+                                    tier: 2,
+                                    ms: 0,
+                                });
+                            }
                         }
                     });
                 }
@@ -5313,9 +6794,9 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
 
     // Agent: KhLM Neural (Tier 3) — only if model provided
     if let Some(mp) = model_path {
-        let tx  = tx.clone();
+        let tx = tx.clone();
         let mp2 = mp.to_string();
-        let q5  = q.clone();
+        let q5 = q.clone();
         let use_rlm = is_rlm_model_path(mp);
         std::thread::spawn(move || {
             if use_rlm {
@@ -5324,7 +6805,12 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
                 if let Ok(resp) = crate::inference::killer_think_rlm(&mp2, &q5, 800) {
                     let answer = resp.answer_only().to_string();
                     if answer.len() > 10 {
-                        let _ = tx.send(KyLmResult { answer, engine: "KhLM/RLM-Think", tier: 3, ms: 0 });
+                        let _ = tx.send(KyLmResult {
+                            answer,
+                            engine: "KhLM/RLM-Think",
+                            tier: 3,
+                            ms: 0,
+                        });
                     }
                 }
             } else {
@@ -5332,7 +6818,12 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
                 if let Ok(resp) = crate::inference::killer_llm_as_rlm(&mp2, &q5, 512) {
                     let answer = resp.answer_only().to_string();
                     if answer.len() > 10 {
-                        let _ = tx.send(KyLmResult { answer, engine: "KhLM/Neural", tier: 3, ms: 0 });
+                        let _ = tx.send(KyLmResult {
+                            answer,
+                            engine: "KhLM/Neural",
+                            tier: 3,
+                            ms: 0,
+                        });
                     }
                 }
             }
@@ -5344,10 +6835,16 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
     // Collect — return first high-quality result
     // For person queries, validate the result actually matches the name asked.
     // Extract significant words from the query (proper nouns = capitalized or last word)
-    let query_words: Vec<String> = q.split_whitespace()
+    let query_words: Vec<String> = q
+        .split_whitespace()
         .filter(|w| w.len() > 3)
         .map(|w| w.to_lowercase().trim_matches(|c: char| !c.is_alphabetic()).to_string())
-        .filter(|w| !matches!(w.as_str(), "what" | "who" | "where" | "when" | "is" | "are" | "was" | "were" | "the" | "and" | "for"))
+        .filter(|w| {
+            !matches!(
+                w.as_str(),
+                "what" | "who" | "where" | "when" | "is" | "are" | "was" | "were" | "the" | "and" | "for"
+            )
+        })
         .collect();
 
     let timeout = std::time::Duration::from_secs(12);
@@ -5355,25 +6852,26 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
     let mut candidates: Vec<KyLmResult> = Vec::new();
 
     loop {
-        let remaining = timeout.checked_sub(deadline.elapsed())
+        let remaining = timeout
+            .checked_sub(deadline.elapsed())
             .unwrap_or(std::time::Duration::ZERO);
-        if remaining.is_zero() { break; }
+        if remaining.is_zero() {
+            break;
+        }
         match rx.recv_timeout(remaining) {
             Ok(mut hit) => {
                 hit.ms = start.elapsed().as_millis();
                 let answer_lower = hit.answer.to_lowercase();
 
                 // Score: how many query words appear in the answer?
-                let _matched = query_words.iter()
-                    .filter(|w| answer_lower.contains(w.as_str()))
-                    .count();
+                let _matched = query_words.iter().filter(|w| answer_lower.contains(w.as_str())).count();
 
                 // Always collect ALL agent results — accuracy wins, not first-to-arrive.
                 candidates.push(hit);
                 // No cap — keep collecting until all agents finish (channel Disconnected) or timeout
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout)      => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
         }
     }
 
@@ -5384,7 +6882,9 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
     //   <80%       → no confident match (e.g. Wikipedia "Vootala Sneha Deepthi" = 33% → rejected)
     if !candidates.is_empty() {
         let score_pct = |c: &KyLmResult| -> usize {
-            if query_words.is_empty() { return 100; }
+            if query_words.is_empty() {
+                return 100;
+            }
             let lower = c.answer.to_lowercase();
             let matched = query_words.iter().filter(|w| lower.contains(w.as_str())).count();
             (matched * 100) / query_words.len()
@@ -5393,10 +6893,15 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
         candidates.sort_by(|a, b| score_pct(b).cmp(&score_pct(a)));
         let best_pct = score_pct(&candidates[0]);
 
-        let tier_label = if best_pct == 100 { "★★★ 100%" }
-                        else if best_pct >= 90 { "★★☆  90%+" }
-                        else if best_pct >= 80 { "★☆☆  80%+" }
-                        else { "" };
+        let tier_label = if best_pct == 100 {
+            "★★★ 100%"
+        } else if best_pct >= 90 {
+            "★★☆  90%+"
+        } else if best_pct >= 80 {
+            "★☆☆  80%+"
+        } else {
+            ""
+        };
 
         if !tier_label.is_empty() {
             let primary = candidates.remove(0);
@@ -5406,27 +6911,36 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
             let mut seen_prefixes: Vec<String> = Vec::new();
             let mut secondary: Vec<(String, String)> = Vec::new(); // (engine_short, snippet)
             for c in &candidates {
-                if score_pct(c) < 60 { continue; }
+                if score_pct(c) < 60 {
+                    continue;
+                }
                 // Skip if same source as primary
-                if c.engine == primary.engine { continue; }
+                if c.engine == primary.engine {
+                    continue;
+                }
                 // Deduplicate by answer prefix
                 let prefix: String = c.answer.chars().take(60).collect();
-                if seen_prefixes.iter().any(|p| p == &prefix) { continue; }
+                if seen_prefixes.iter().any(|p| p == &prefix) {
+                    continue;
+                }
                 seen_prefixes.push(prefix);
                 // Extract engine short name (strip KhLM/ prefix)
                 let short = c.engine.trim_start_matches("KhLM/");
                 // Compact single-line snippet: collapse newlines, truncate at 200 chars
                 let compact = c.answer.replace('\n', "  ").replace("  ", " ");
                 let snippet: String = compact.chars().take(200).collect();
-                let snippet = if compact.len() > 200 { format!("{}..", snippet.trim()) } else { snippet.trim().to_string() };
+                let snippet = if compact.len() > 200 {
+                    format!("{}..", snippet.trim())
+                } else {
+                    snippet.trim().to_string()
+                };
                 secondary.push((short.to_string(), snippet));
-                if secondary.len() >= 5 { break; }
+                if secondary.len() >= 5 {
+                    break;
+                }
             }
 
-            let formatted = khlm_format_primary(
-                &primary_ans, primary.engine, tier_label, primary.ms,
-                &secondary,
-            );
+            let formatted = khlm_format_primary(&primary_ans, primary.engine, tier_label, primary.ms, &secondary);
             if let Ok(mut cache) = khlm_cache().lock() {
                 cache.insert(q, formatted.clone());
             }
@@ -5440,7 +6954,9 @@ fn khlm_route(question: &str, model_path: Option<&str>) -> String {
     if let Some(mp) = model_path {
         if !candidates.is_empty() {
             // Build a synthesis prompt with all the raw fragments
-            let fragments: String = candidates.iter().take(5)
+            let fragments: String = candidates
+                .iter()
+                .take(5)
                 .enumerate()
                 .map(|(i, c)| {
                     let snippet: String = c.answer.chars().take(300).collect();
@@ -5489,7 +7005,7 @@ fn khlm_format_primary(
     engine: &'static str,
     tier_label: &str,
     ms: u128,
-    secondary: &[(String, String)],  // (short_engine, snippet)
+    secondary: &[(String, String)], // (short_engine, snippet)
 ) -> String {
     let mut out = format!(
         "+-- KhLM ---------------------------------------------\n\
@@ -5514,9 +7030,13 @@ fn khlm_format_primary(
 pub fn khlm_classify_question(question: &str) -> &'static str {
     match classify_question(question) {
         QuestionKind::Reasoning => "reasoning",
-        QuestionKind::Factual   => {
+        QuestionKind::Factual => {
             let math_candidate = normalize_math_question(question);
-            if is_math_expr(&math_candidate) { "math" } else { "factual" }
+            if is_math_expr(&math_candidate) {
+                "math"
+            } else {
+                "factual"
+            }
         }
     }
 }
@@ -5556,17 +7076,26 @@ pub fn khlm_run_pipeline(model_path: &str, question: &str, pipeline: &str) -> St
             let use_rlm = is_rlm_model_path(model_path);
             let rlm_answer = if use_rlm {
                 crate::inference::killer_think_rlm(model_path, q, 600)
-                    .map(|r| r.answer_only().to_string()).unwrap_or_default()
+                    .map(|r| r.answer_only().to_string())
+                    .unwrap_or_default()
             } else {
                 crate::inference::killer_llm_as_rlm(model_path, q, 400)
-                    .map(|r| r.answer_only().to_string()).unwrap_or_default()
+                    .map(|r| r.answer_only().to_string())
+                    .unwrap_or_default()
             };
             let web = ghost_108_search(q).unwrap_or_default();
             if rlm_answer.len() > 30 && web.len() > 30 {
                 // Merge: RLM reasoning + web facts
-                format!("{}\n\n[Web context: {}]", rlm_answer, &web.chars().take(300).collect::<String>())
-            } else if rlm_answer.len() > 30 { rlm_answer }
-            else { web }
+                format!(
+                    "{}\n\n[Web context: {}]",
+                    rlm_answer,
+                    &web.chars().take(300).collect::<String>()
+                )
+            } else if rlm_answer.len() > 30 {
+                rlm_answer
+            } else {
+                web
+            }
         }
         _ => {
             // "auto" or unknown: use the full smart router
@@ -5582,15 +7111,25 @@ fn ghost_108_search(question: &str) -> Result<String, String> {
     let (tx, rx) = mpsc::channel::<String>();
     let q = question.to_string();
     {
-        let tx = tx.clone(); let q2 = q.clone();
+        let tx = tx.clone();
+        let q2 = q.clone();
         std::thread::spawn(move || {
-            if let Ok(r) = search_ddg_web(&q2) { if !r.is_empty() { let _ = tx.send(r); } }
+            if let Ok(r) = search_ddg_web(&q2) {
+                if !r.is_empty() {
+                    let _ = tx.send(r);
+                }
+            }
         });
     }
     {
-        let tx = tx.clone(); let q2 = q.clone();
+        let tx = tx.clone();
+        let q2 = q.clone();
         std::thread::spawn(move || {
-            if let Ok(r) = search_wikipedia(&q2) { if !r.is_empty() { let _ = tx.send(r); } }
+            if let Ok(r) = search_wikipedia(&q2) {
+                if !r.is_empty() {
+                    let _ = tx.send(r);
+                }
+            }
         });
     }
     drop(tx);
@@ -5668,9 +7207,16 @@ fn khlm_format(r: KyLmResult, answer: &str) -> String {
 
 /// Convert `Vec<LlmMessage>` to JSON array `[{"role":"...","content":"..."},...]`
 fn messages_to_json(messages: &[LlmMessage]) -> String {
-    let parts: Vec<String> = messages.iter().map(|m| {
-        format!(r#"{{"role":{},"content":{}}}"#, json_string(&m.role), json_string(&m.content))
-    }).collect();
+    let parts: Vec<String> = messages
+        .iter()
+        .map(|m| {
+            format!(
+                r#"{{"role":{},"content":{}}}"#,
+                json_string(&m.role),
+                json_string(&m.content)
+            )
+        })
+        .collect();
     format!("[{}]", parts.join(","))
 }
 
@@ -5681,7 +7227,9 @@ fn extract_http_body(raw: &str) -> Result<String, String> {
         let body = raw[pos + 4..].to_string();
         // Chunked transfer encoding is announced in the headers; strip the chunk sizes.
         let chunked = raw[..pos].to_ascii_lowercase().contains("transfer-encoding: chunked");
-        return if chunked || (body.starts_with(|c: char| c.is_ascii_hexdigit()) && body.contains("\r\n") && !body.starts_with('{')) {
+        return if chunked
+            || (body.starts_with(|c: char| c.is_ascii_hexdigit()) && body.contains("\r\n") && !body.starts_with('{'))
+        {
             Ok(unchunk(&body))
         } else {
             Ok(body)
@@ -5701,7 +7249,10 @@ fn http_response_body(raw: &[u8]) -> (u16, Result<String, String>) {
     if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
         let head = String::from_utf8_lossy(&raw[..pos]);
         if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-            return (http_status_of(&head), Ok(String::from_utf8_lossy(&unchunk_bytes(&raw[pos + 4..])).into_owned()));
+            return (
+                http_status_of(&head),
+                Ok(String::from_utf8_lossy(&unchunk_bytes(&raw[pos + 4..])).into_owned()),
+            );
         }
     }
     let text = String::from_utf8_lossy(raw);
@@ -5715,12 +7266,16 @@ fn unchunk_bytes(body: &[u8]) -> Vec<u8> {
     while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
         // the size may carry `;extensions`
         let line = String::from_utf8_lossy(&rest[..eol]);
-        let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16) else { break };
+        let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16) else {
+            break;
+        };
         if size == 0 {
             break;
         }
         let start = eol + 2;
-        let Some(chunk) = start.checked_add(size).and_then(|end| rest.get(start..end)) else { break };
+        let Some(chunk) = start.checked_add(size).and_then(|end| rest.get(start..end)) else {
+            break;
+        };
         out.extend_from_slice(chunk);
         rest = &rest[start + size..];
         rest = rest.strip_prefix(b"\r\n").unwrap_or(rest);
@@ -5735,15 +7290,23 @@ fn unchunk(body: &str) -> String {
     loop {
         let end_of_size = match rest.find("\r\n") {
             Some(p) => p,
-            None    => break,
+            None => break,
         };
         let hex_str = rest[..end_of_size].trim();
         let size = usize::from_str_radix(hex_str, 16).unwrap_or(0);
-        if size == 0 { break; }
+        if size == 0 {
+            break;
+        }
         let data_start = end_of_size + 2;
-        let data_end = match data_start.checked_add(size) { Some(e) => e, None => break };
+        let data_end = match data_start.checked_add(size) {
+            Some(e) => e,
+            None => break,
+        };
         // `get` returns None on out-of-range or non-char-boundary offsets
-        let chunk = match rest.get(data_start..data_end) { Some(c) => c, None => break };
+        let chunk = match rest.get(data_start..data_end) {
+            Some(c) => c,
+            None => break,
+        };
         result.push_str(chunk);
         rest = rest[data_end..].trim_start_matches("\r\n");
     }
@@ -5753,13 +7316,16 @@ fn unchunk(body: &str) -> String {
 /// Resolve API key: config field → environment variable.
 fn resolve_api_key(config: &LlmConfig, env_var: &str) -> Result<String, String> {
     if let Some(k) = &config.api_key {
-        if !k.is_empty() { return Ok(k.clone()); }
+        if !k.is_empty() {
+            return Ok(k.clone());
+        }
     }
-    std::env::var(env_var)
-        .map_err(|_| format!(
+    std::env::var(env_var).map_err(|_| {
+        format!(
             "No API key found. Pass it to the config constructor or set the {} environment variable.",
             env_var
-        ))
+        )
+    })
 }
 
 // --- Tests --------------------------------------------------------------------
@@ -5836,20 +7402,23 @@ mod tests {
     fn test_extract_json_string_simple() {
         let json = r#"{"role":"assistant","content":"Hello!"}"#;
         assert_eq!(extract_json_string(json, "content"), Some("Hello!".to_string()));
-        assert_eq!(extract_json_string(json, "role"),    Some("assistant".to_string()));
+        assert_eq!(extract_json_string(json, "role"), Some("assistant".to_string()));
         assert_eq!(extract_json_string(json, "missing"), None);
     }
 
     #[test]
     fn test_extract_json_string_escaped() {
         let json = r#"{"content":"She said \"hi\""}"#;
-        assert_eq!(extract_json_string(json, "content"), Some(r#"She said "hi""#.to_string()));
+        assert_eq!(
+            extract_json_string(json, "content"),
+            Some(r#"She said "hi""#.to_string())
+        );
     }
 
     #[test]
     fn test_extract_json_usize() {
         let json = r#"{"prompt_tokens":42,"completion_tokens":7}"#;
-        assert_eq!(extract_json_usize(json, "prompt_tokens"),    Some(42));
+        assert_eq!(extract_json_usize(json, "prompt_tokens"), Some(42));
         assert_eq!(extract_json_usize(json, "completion_tokens"), Some(7));
     }
 
@@ -5862,10 +7431,7 @@ mod tests {
 
     #[test]
     fn test_messages_to_json() {
-        let msgs = vec![
-            LlmMessage::system("You are helpful"),
-            LlmMessage::user("hi"),
-        ];
+        let msgs = vec![LlmMessage::system("You are helpful"), LlmMessage::user("hi")];
         let json = messages_to_json(&msgs);
         assert!(json.contains("\"role\":\"system\""));
         assert!(json.contains("\"role\":\"user\""));
@@ -6010,7 +7576,7 @@ pub fn extract_json(response: &str) -> Option<String> {
 /// Manages a multi-turn conversation with an LLM, preserving message history.
 #[derive(Clone, Debug)]
 pub struct Conversation {
-    pub config:   LlmConfig,
+    pub config: LlmConfig,
     pub messages: Vec<LlmMessage>,
 }
 
@@ -6055,14 +7621,13 @@ impl Conversation {
     }
 
     /// Number of messages in the conversation so far.
-    pub fn len(&self) -> usize { self.messages.len() }
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
 
     /// Clear history (keep system prompt if present).
     pub fn reset(&mut self) {
-        let sys: Vec<LlmMessage> = self.messages.iter()
-            .filter(|m| m.role == "system")
-            .cloned()
-            .collect();
+        let sys: Vec<LlmMessage> = self.messages.iter().filter(|m| m.role == "system").cloned().collect();
         self.messages = sys;
     }
 }

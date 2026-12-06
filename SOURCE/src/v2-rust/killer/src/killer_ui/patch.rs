@@ -9,21 +9,67 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiEvent {
     ButtonClicked(String),
-    SliderChanged { id: String, value: f64 },
-    ToggleChanged { id: String, on: bool },
-    InputChanged { id: String, value: String },
-    SelectChanged { id: String, value: String },
-    CheckboxChanged { id: String, checked: bool },
-    RadioSelected { id: String, value: String },
-    TabChanged { id: String, index: usize },
-    AccordionToggled { id: String, index: usize, open: bool },
-    FormSubmitted { id: String },
-    MenuItemClicked { id: String, item: String },
-    TreeNodeToggled { id: String, node_id: String, expanded: bool },
-    DateSelected { id: String, value: String },
-    ColorSelected { id: String, value: String },
-    DialogClosed { id: String, result: String },
-    PaginationChanged { id: String, page: usize },
+    SliderChanged {
+        id: String,
+        value: f64,
+    },
+    ToggleChanged {
+        id: String,
+        on: bool,
+    },
+    InputChanged {
+        id: String,
+        value: String,
+    },
+    SelectChanged {
+        id: String,
+        value: String,
+    },
+    CheckboxChanged {
+        id: String,
+        checked: bool,
+    },
+    RadioSelected {
+        id: String,
+        value: String,
+    },
+    TabChanged {
+        id: String,
+        index: usize,
+    },
+    AccordionToggled {
+        id: String,
+        index: usize,
+        open: bool,
+    },
+    FormSubmitted {
+        id: String,
+    },
+    MenuItemClicked {
+        id: String,
+        item: String,
+    },
+    TreeNodeToggled {
+        id: String,
+        node_id: String,
+        expanded: bool,
+    },
+    DateSelected {
+        id: String,
+        value: String,
+    },
+    ColorSelected {
+        id: String,
+        value: String,
+    },
+    DialogClosed {
+        id: String,
+        result: String,
+    },
+    PaginationChanged {
+        id: String,
+        page: usize,
+    },
 }
 
 pub type WidgetId = String;
@@ -35,9 +81,20 @@ pub enum Widget {
     /// Static text label.
     Label { id: WidgetId, text: String },
     /// Clickable button.
-    Button { id: WidgetId, label: String, variant: ButtonVariant, disabled: bool },
+    Button {
+        id: WidgetId,
+        label: String,
+        variant: ButtonVariant,
+        disabled: bool,
+    },
     /// Continuous slider.
-    Slider { id: WidgetId, label: String, min: f64, max: f64, value: f64 },
+    Slider {
+        id: WidgetId,
+        label: String,
+        min: f64,
+        max: f64,
+        value: f64,
+    },
     /// Boolean toggle switch.
     Toggle { id: WidgetId, label: String, on: bool },
     /// Icon (name-based, resolved by renderer).
@@ -45,83 +102,187 @@ pub enum Widget {
 
     // ── Form inputs ──────────────────────────────────────────────────────
     /// Single-line text input.
-    TextInput { id: WidgetId, label: String, value: String, placeholder: String, input_type: InputType },
+    TextInput {
+        id: WidgetId,
+        label: String,
+        value: String,
+        placeholder: String,
+        input_type: InputType,
+    },
     /// Multi-line text area.
-    TextArea { id: WidgetId, label: String, value: String, rows: u32 },
+    TextArea {
+        id: WidgetId,
+        label: String,
+        value: String,
+        rows: u32,
+    },
     /// Dropdown select.
-    Select { id: WidgetId, label: String, options: Vec<SelectOption>, selected: Option<String> },
+    Select {
+        id: WidgetId,
+        label: String,
+        options: Vec<SelectOption>,
+        selected: Option<String>,
+    },
     /// Checkbox.
     Checkbox { id: WidgetId, label: String, checked: bool },
     /// Radio button group.
-    RadioGroup { id: WidgetId, label: String, options: Vec<String>, selected: Option<String> },
+    RadioGroup {
+        id: WidgetId,
+        label: String,
+        options: Vec<String>,
+        selected: Option<String>,
+    },
     /// Date picker.
     DatePicker { id: WidgetId, label: String, value: String },
     /// Color picker.
     ColorPicker { id: WidgetId, label: String, value: String },
     /// File upload area.
-    FileUpload { id: WidgetId, label: String, accept: String, multiple: bool },
+    FileUpload {
+        id: WidgetId,
+        label: String,
+        accept: String,
+        multiple: bool,
+    },
     /// Form container (groups fields, handles submit).
     Form { id: WidgetId, children: Vec<Widget> },
 
     // ── Data display ─────────────────────────────────────────────────────
     /// Data table with headers and rows.
-    Table { id: WidgetId, headers: Vec<String>, rows: Vec<Vec<String>>, sortable: bool },
+    Table {
+        id: WidgetId,
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+        sortable: bool,
+    },
     /// Simple list of items.
-    List { id: WidgetId, items: Vec<String>, ordered: bool },
+    List {
+        id: WidgetId,
+        items: Vec<String>,
+        ordered: bool,
+    },
     /// Key-value badge/chip.
     Badge { id: WidgetId, text: String, color: String },
     /// Circular or linear progress indicator.
-    ProgressBar { id: WidgetId, value: f64, max: f64, variant: ProgressVariant },
+    ProgressBar {
+        id: WidgetId,
+        value: f64,
+        max: f64,
+        variant: ProgressVariant,
+    },
     /// Loading spinner.
     Spinner { id: WidgetId, size: f64 },
     /// Avatar (initials or image placeholder).
-    Avatar { id: WidgetId, text: String, src: Option<String>, size: f64 },
+    Avatar {
+        id: WidgetId,
+        text: String,
+        src: Option<String>,
+        size: f64,
+    },
     /// Tooltip (wraps another widget).
-    Tooltip { id: WidgetId, text: String, child: Box<Widget> },
+    Tooltip {
+        id: WidgetId,
+        text: String,
+        child: Box<Widget>,
+    },
     /// Tree view with nested nodes.
     TreeView { id: WidgetId, nodes: Vec<TreeNode> },
     /// Pagination control.
-    Pagination { id: WidgetId, total_pages: usize, current_page: usize },
+    Pagination {
+        id: WidgetId,
+        total_pages: usize,
+        current_page: usize,
+    },
 
     // ── Navigation ───────────────────────────────────────────────────────
     /// Tab strip with tab labels.
-    Tabs { id: WidgetId, labels: Vec<String>, active: usize, children: Vec<Widget> },
+    Tabs {
+        id: WidgetId,
+        labels: Vec<String>,
+        active: usize,
+        children: Vec<Widget>,
+    },
     /// Accordion (collapsible sections).
-    Accordion { id: WidgetId, sections: Vec<AccordionSection> },
+    Accordion {
+        id: WidgetId,
+        sections: Vec<AccordionSection>,
+    },
     /// Breadcrumb trail.
     Breadcrumb { id: WidgetId, items: Vec<BreadcrumbItem> },
     /// Menu (vertical list of actions).
     Menu { id: WidgetId, items: Vec<MenuItem> },
     /// Navigation sidebar with links.
-    NavSidebar { id: WidgetId, items: Vec<NavItem>, active: Option<String> },
+    NavSidebar {
+        id: WidgetId,
+        items: Vec<NavItem>,
+        active: Option<String>,
+    },
 
     // ── Layout containers ────────────────────────────────────────────────
     /// Vertical stack.
     Column { id: WidgetId, children: Vec<Widget> },
     /// Horizontal stack.
-    Row { id: WidgetId, children: Vec<Widget>, gap: f64 },
+    Row {
+        id: WidgetId,
+        children: Vec<Widget>,
+        gap: f64,
+    },
     /// Grid layout.
-    Grid { id: WidgetId, children: Vec<Widget>, columns: u32, gap: f64 },
+    Grid {
+        id: WidgetId,
+        children: Vec<Widget>,
+        columns: u32,
+        gap: f64,
+    },
     /// Card container with optional header/footer.
-    Card { id: WidgetId, title: Option<String>, children: Vec<Widget>, elevated: bool },
+    Card {
+        id: WidgetId,
+        title: Option<String>,
+        children: Vec<Widget>,
+        elevated: bool,
+    },
     /// Divider line (horizontal or vertical).
     Divider { id: WidgetId, vertical: bool },
     /// Spacer (empty space with a size).
     Spacer { id: WidgetId, size: f64 },
     /// Scrollable container.
-    ScrollView { id: WidgetId, children: Vec<Widget>, max_height: f64 },
+    ScrollView {
+        id: WidgetId,
+        children: Vec<Widget>,
+        max_height: f64,
+    },
 
     // ── Feedback / overlay ───────────────────────────────────────────────
     /// Modal dialog.
-    Dialog { id: WidgetId, title: String, children: Vec<Widget>, open: bool },
+    Dialog {
+        id: WidgetId,
+        title: String,
+        children: Vec<Widget>,
+        open: bool,
+    },
     /// Snackbar / toast notification.
-    Snackbar { id: WidgetId, message: String, severity: Severity, open: bool },
+    Snackbar {
+        id: WidgetId,
+        message: String,
+        severity: Severity,
+        open: bool,
+    },
     /// Alert banner.
-    Alert { id: WidgetId, message: String, severity: Severity, dismissible: bool },
+    Alert {
+        id: WidgetId,
+        message: String,
+        severity: Severity,
+        dismissible: bool,
+    },
 
     // ── Media ────────────────────────────────────────────────────────────
     /// Image.
-    Image { id: WidgetId, src: String, alt: String, width: f64, height: f64 },
+    Image {
+        id: WidgetId,
+        src: String,
+        alt: String,
+        width: f64,
+        height: f64,
+    },
     /// Canvas for custom drawing.
     Canvas { id: WidgetId, width: f64, height: f64 },
 }
@@ -167,7 +328,10 @@ pub enum Severity {
 }
 
 #[derive(Debug, Clone)]
-pub struct SelectOption { pub label: String, pub value: String }
+pub struct SelectOption {
+    pub label: String,
+    pub value: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct TreeNode {
@@ -274,61 +438,141 @@ impl UiPatch {
                     id: "header_card".into(),
                     title: Some("killer_ui — Full Widget Demo".into()),
                     elevated: true,
-                    children: vec![
-                        Widget::Breadcrumb {
-                            id: "bc".into(),
-                            items: vec![
-                                BreadcrumbItem { label: "Home".into(), path: Some("/".into()) },
-                                BreadcrumbItem { label: "Demo".into(), path: None },
-                            ],
-                        },
-                    ],
+                    children: vec![Widget::Breadcrumb {
+                        id: "bc".into(),
+                        items: vec![
+                            BreadcrumbItem {
+                                label: "Home".into(),
+                                path: Some("/".into()),
+                            },
+                            BreadcrumbItem {
+                                label: "Demo".into(),
+                                path: None,
+                            },
+                        ],
+                    }],
                 },
                 Widget::Row {
                     id: "buttons_row".into(),
                     gap: 8.0,
                     children: vec![
-                        Widget::Button { id: "btn_primary".into(), label: "Primary".into(), variant: ButtonVariant::Primary, disabled: false },
-                        Widget::Button { id: "btn_secondary".into(), label: "Secondary".into(), variant: ButtonVariant::Secondary, disabled: false },
-                        Widget::Button { id: "btn_outline".into(), label: "Outline".into(), variant: ButtonVariant::Outline, disabled: false },
-                        Widget::Button { id: "btn_danger".into(), label: "Danger".into(), variant: ButtonVariant::Danger, disabled: false },
-                        Widget::Button { id: "btn_disabled".into(), label: "Disabled".into(), variant: ButtonVariant::Primary, disabled: true },
+                        Widget::Button {
+                            id: "btn_primary".into(),
+                            label: "Primary".into(),
+                            variant: ButtonVariant::Primary,
+                            disabled: false,
+                        },
+                        Widget::Button {
+                            id: "btn_secondary".into(),
+                            label: "Secondary".into(),
+                            variant: ButtonVariant::Secondary,
+                            disabled: false,
+                        },
+                        Widget::Button {
+                            id: "btn_outline".into(),
+                            label: "Outline".into(),
+                            variant: ButtonVariant::Outline,
+                            disabled: false,
+                        },
+                        Widget::Button {
+                            id: "btn_danger".into(),
+                            label: "Danger".into(),
+                            variant: ButtonVariant::Danger,
+                            disabled: false,
+                        },
+                        Widget::Button {
+                            id: "btn_disabled".into(),
+                            label: "Disabled".into(),
+                            variant: ButtonVariant::Primary,
+                            disabled: true,
+                        },
                     ],
                 },
-                Widget::Divider { id: "div1".into(), vertical: false },
+                Widget::Divider {
+                    id: "div1".into(),
+                    vertical: false,
+                },
                 Widget::Card {
                     id: "form_card".into(),
                     title: Some("Form Widgets".into()),
                     elevated: false,
-                    children: vec![
-                        Widget::Form {
-                            id: "demo_form".into(),
-                            children: vec![
-                                Widget::TextInput { id: "name_input".into(), label: "Name".into(), value: String::new(), placeholder: "Enter your name".into(), input_type: InputType::Text },
-                                Widget::TextInput { id: "email_input".into(), label: "Email".into(), value: String::new(), placeholder: "user@example.com".into(), input_type: InputType::Email },
-                                Widget::TextArea { id: "bio_input".into(), label: "Bio".into(), value: String::new(), rows: 3 },
-                                Widget::Select {
-                                    id: "role_select".into(), label: "Role".into(),
-                                    options: vec![
-                                        SelectOption { label: "Viewer".into(), value: "viewer".into() },
-                                        SelectOption { label: "Editor".into(), value: "editor".into() },
-                                        SelectOption { label: "Admin".into(), value: "admin".into() },
-                                    ],
-                                    selected: Some("viewer".into()),
-                                },
-                                Widget::Checkbox { id: "terms_check".into(), label: "Accept terms".into(), checked: false },
-                                Widget::RadioGroup {
-                                    id: "plan_radio".into(), label: "Plan".into(),
-                                    options: vec!["Free".into(), "Pro".into(), "Enterprise".into()],
-                                    selected: Some("Free".into()),
-                                },
-                                Widget::DatePicker { id: "date_pick".into(), label: "Start date".into(), value: "2026-04-14".into() },
-                                Widget::ColorPicker { id: "color_pick".into(), label: "Theme color".into(), value: "#1976d2".into() },
-                                Widget::Toggle { id: "dark_toggle".into(), label: "Dark mode".into(), on: false },
-                                Widget::Slider { id: "gain".into(), label: "Gain".into(), min: 0.0, max: 2.0, value: 1.0 },
-                            ],
-                        },
-                    ],
+                    children: vec![Widget::Form {
+                        id: "demo_form".into(),
+                        children: vec![
+                            Widget::TextInput {
+                                id: "name_input".into(),
+                                label: "Name".into(),
+                                value: String::new(),
+                                placeholder: "Enter your name".into(),
+                                input_type: InputType::Text,
+                            },
+                            Widget::TextInput {
+                                id: "email_input".into(),
+                                label: "Email".into(),
+                                value: String::new(),
+                                placeholder: "user@example.com".into(),
+                                input_type: InputType::Email,
+                            },
+                            Widget::TextArea {
+                                id: "bio_input".into(),
+                                label: "Bio".into(),
+                                value: String::new(),
+                                rows: 3,
+                            },
+                            Widget::Select {
+                                id: "role_select".into(),
+                                label: "Role".into(),
+                                options: vec![
+                                    SelectOption {
+                                        label: "Viewer".into(),
+                                        value: "viewer".into(),
+                                    },
+                                    SelectOption {
+                                        label: "Editor".into(),
+                                        value: "editor".into(),
+                                    },
+                                    SelectOption {
+                                        label: "Admin".into(),
+                                        value: "admin".into(),
+                                    },
+                                ],
+                                selected: Some("viewer".into()),
+                            },
+                            Widget::Checkbox {
+                                id: "terms_check".into(),
+                                label: "Accept terms".into(),
+                                checked: false,
+                            },
+                            Widget::RadioGroup {
+                                id: "plan_radio".into(),
+                                label: "Plan".into(),
+                                options: vec!["Free".into(), "Pro".into(), "Enterprise".into()],
+                                selected: Some("Free".into()),
+                            },
+                            Widget::DatePicker {
+                                id: "date_pick".into(),
+                                label: "Start date".into(),
+                                value: "2026-04-14".into(),
+                            },
+                            Widget::ColorPicker {
+                                id: "color_pick".into(),
+                                label: "Theme color".into(),
+                                value: "#1976d2".into(),
+                            },
+                            Widget::Toggle {
+                                id: "dark_toggle".into(),
+                                label: "Dark mode".into(),
+                                on: false,
+                            },
+                            Widget::Slider {
+                                id: "gain".into(),
+                                label: "Gain".into(),
+                                min: 0.0,
+                                max: 2.0,
+                                value: 1.0,
+                            },
+                        ],
+                    }],
                 },
                 Widget::Tabs {
                     id: "demo_tabs".into(),
@@ -347,32 +591,78 @@ impl UiPatch {
                         Widget::TreeView {
                             id: "demo_tree".into(),
                             nodes: vec![TreeNode {
-                                id: "src".into(), label: "src/".into(), expanded: true,
+                                id: "src".into(),
+                                label: "src/".into(),
+                                expanded: true,
                                 children: vec![
-                                    TreeNode { id: "main_rs".into(), label: "main.rs".into(), expanded: false, children: vec![] },
-                                    TreeNode { id: "lib_rs".into(), label: "lib.rs".into(), expanded: false, children: vec![] },
+                                    TreeNode {
+                                        id: "main_rs".into(),
+                                        label: "main.rs".into(),
+                                        expanded: false,
+                                        children: vec![],
+                                    },
+                                    TreeNode {
+                                        id: "lib_rs".into(),
+                                        label: "lib.rs".into(),
+                                        expanded: false,
+                                        children: vec![],
+                                    },
                                 ],
                             }],
                         },
-                        Widget::Alert { id: "demo_alert".into(), message: "This is an info alert".into(), severity: Severity::Info, dismissible: true },
+                        Widget::Alert {
+                            id: "demo_alert".into(),
+                            message: "This is an info alert".into(),
+                            severity: Severity::Info,
+                            dismissible: true,
+                        },
                     ],
                 },
                 Widget::Row {
                     id: "data_row".into(),
                     gap: 8.0,
                     children: vec![
-                        Widget::Badge { id: "badge_ok".into(), text: "OK".into(), color: "green".into() },
-                        Widget::Badge { id: "badge_err".into(), text: "Error".into(), color: "red".into() },
-                        Widget::ProgressBar { id: "prog1".into(), value: 65.0, max: 100.0, variant: ProgressVariant::Linear },
-                        Widget::Spinner { id: "spinner1".into(), size: 24.0 },
-                        Widget::Avatar { id: "avatar1".into(), text: "SK".into(), src: None, size: 40.0 },
+                        Widget::Badge {
+                            id: "badge_ok".into(),
+                            text: "OK".into(),
+                            color: "green".into(),
+                        },
+                        Widget::Badge {
+                            id: "badge_err".into(),
+                            text: "Error".into(),
+                            color: "red".into(),
+                        },
+                        Widget::ProgressBar {
+                            id: "prog1".into(),
+                            value: 65.0,
+                            max: 100.0,
+                            variant: ProgressVariant::Linear,
+                        },
+                        Widget::Spinner {
+                            id: "spinner1".into(),
+                            size: 24.0,
+                        },
+                        Widget::Avatar {
+                            id: "avatar1".into(),
+                            text: "SK".into(),
+                            src: None,
+                            size: 40.0,
+                        },
                     ],
                 },
-                Widget::Pagination { id: "pager".into(), total_pages: 10, current_page: 1 },
+                Widget::Pagination {
+                    id: "pager".into(),
+                    total_pages: 10,
+                    current_page: 1,
+                },
             ],
         };
         Self {
-            windows: vec![UiWindow { id: "main".into(), title: "Killer UI — Full Demo".into(), root }],
+            windows: vec![UiWindow {
+                id: "main".into(),
+                title: "Killer UI — Full Demo".into(),
+                root,
+            }],
             state: HashMap::from([("gain".into(), 1.0)]),
             toggles: HashMap::new(),
             text_state: HashMap::new(),

@@ -4,8 +4,8 @@
 //! Provides: `TestHost` for mounting components, `render()` for quick render,
 //! query helpers (by text, role, id), event simulation, assertion helpers.
 
-use super::patch::Widget;
 use super::component::ComponentRegistry;
+use super::patch::Widget;
 
 // ══════════════════════════════════════════════════════════════════════════════
 // TestHost — mounts and manages a component under test
@@ -66,7 +66,9 @@ impl TestHost {
 
     /// Find a widget by its text content (label text, button label, etc.)
     pub fn query_by_text(&self, text: &str) -> Option<&Widget> {
-        self.query_all(|w| widget_text(w).as_deref() == Some(text)).into_iter().next()
+        self.query_all(|w| widget_text(w).as_deref() == Some(text))
+            .into_iter()
+            .next()
     }
 
     /// Find all Buttons.
@@ -120,12 +122,20 @@ impl TestHost {
 
     /// Assert a widget with given text content exists.
     pub fn assert_text_present(&self, text: &str) {
-        assert!(self.query_by_text(text).is_some(), "Text '{}' not found in widget tree", text);
+        assert!(
+            self.query_by_text(text).is_some(),
+            "Text '{}' not found in widget tree",
+            text
+        );
     }
 
     /// Assert no widget with given text exists.
     pub fn assert_text_absent(&self, text: &str) {
-        assert!(self.query_by_text(text).is_none(), "Text '{}' should not be in tree", text);
+        assert!(
+            self.query_by_text(text).is_none(),
+            "Text '{}' should not be in tree",
+            text
+        );
     }
 
     /// Assert a button is disabled.
@@ -175,7 +185,9 @@ impl TestHost {
 }
 
 impl Default for TestHost {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -184,7 +196,9 @@ impl Default for TestHost {
 
 fn find_by_id<'a>(widgets: &'a [Widget], id: &str) -> Option<&'a Widget> {
     for w in widgets {
-        if widget_id(w) == id { return Some(w); }
+        if widget_id(w) == id {
+            return Some(w);
+        }
         if let Some(found) = find_by_id(widget_children(w), id) {
             return Some(found);
         }
@@ -192,11 +206,11 @@ fn find_by_id<'a>(widgets: &'a [Widget], id: &str) -> Option<&'a Widget> {
     None
 }
 
-fn collect_matching<'a, F: Fn(&Widget) -> bool>(
-    widgets: &'a [Widget], predicate: &F, results: &mut Vec<&'a Widget>
-) {
+fn collect_matching<'a, F: Fn(&Widget) -> bool>(widgets: &'a [Widget], predicate: &F, results: &mut Vec<&'a Widget>) {
     for w in widgets {
-        if predicate(w) { results.push(w); }
+        if predicate(w) {
+            results.push(w);
+        }
         collect_matching(widget_children(w), predicate, results);
     }
 }
@@ -213,21 +227,23 @@ fn count_widgets(widgets: &[Widget]) -> usize {
 fn set_input_value(widgets: &mut [Widget], id: &str, new_value: &str) {
     for w in widgets {
         match w {
-            Widget::TextInput { id: wid, ref mut value, .. } if wid == id => {
+            Widget::TextInput {
+                id: wid, ref mut value, ..
+            } if wid == id => {
                 *value = new_value.to_string();
                 return;
             }
             _ => {
                 // Recurse into children (mutable)
                 match w {
-                    Widget::Column { children, .. } |
-                    Widget::Row { children, .. } |
-                    Widget::Grid { children, .. } |
-                    Widget::Card { children, .. } |
-                    Widget::ScrollView { children, .. } |
-                    Widget::Form { children, .. } |
-                    Widget::Dialog { children, .. } |
-                    Widget::Tabs { children, .. } => {
+                    Widget::Column { children, .. }
+                    | Widget::Row { children, .. }
+                    | Widget::Grid { children, .. }
+                    | Widget::Card { children, .. }
+                    | Widget::ScrollView { children, .. }
+                    | Widget::Form { children, .. }
+                    | Widget::Dialog { children, .. }
+                    | Widget::Tabs { children, .. } => {
                         set_input_value(children, id, new_value);
                     }
                     _ => {}
@@ -239,26 +255,46 @@ fn set_input_value(widgets: &mut [Widget], id: &str, new_value: &str) {
 
 fn widget_id(w: &Widget) -> &str {
     match w {
-        Widget::Label { id, .. } | Widget::Button { id, .. } |
-        Widget::TextInput { id, .. } | Widget::TextArea { id, .. } |
-        Widget::Checkbox { id, .. } | Widget::Select { id, .. } |
-        Widget::Slider { id, .. } | Widget::Toggle { id, .. } |
-        Widget::Image { id, .. } | Widget::Column { id, .. } |
-        Widget::Row { id, .. } | Widget::Grid { id, .. } |
-        Widget::Card { id, .. } | Widget::Table { id, .. } |
-        Widget::List { id, .. } | Widget::Dialog { id, .. } |
-        Widget::Alert { id, .. } | Widget::Badge { id, .. } |
-        Widget::Spinner { id, .. } | Widget::ProgressBar { id, .. } |
-        Widget::Divider { id, .. } | Widget::Spacer { id, .. } |
-        Widget::Tabs { id, .. } | Widget::ScrollView { id, .. } |
-        Widget::Form { id, .. } | Widget::Snackbar { id, .. } |
-        Widget::Avatar { id, .. } | Widget::Tooltip { id, .. } |
-        Widget::Canvas { id, .. } | Widget::Icon { id, .. } |
-        Widget::RadioGroup { id, .. } | Widget::DatePicker { id, .. } |
-        Widget::ColorPicker { id, .. } | Widget::FileUpload { id, .. } |
-        Widget::TreeView { id, .. } | Widget::Pagination { id, .. } |
-        Widget::Accordion { id, .. } | Widget::Breadcrumb { id, .. } |
-        Widget::Menu { id, .. } | Widget::NavSidebar { id, .. } => id,
+        Widget::Label { id, .. }
+        | Widget::Button { id, .. }
+        | Widget::TextInput { id, .. }
+        | Widget::TextArea { id, .. }
+        | Widget::Checkbox { id, .. }
+        | Widget::Select { id, .. }
+        | Widget::Slider { id, .. }
+        | Widget::Toggle { id, .. }
+        | Widget::Image { id, .. }
+        | Widget::Column { id, .. }
+        | Widget::Row { id, .. }
+        | Widget::Grid { id, .. }
+        | Widget::Card { id, .. }
+        | Widget::Table { id, .. }
+        | Widget::List { id, .. }
+        | Widget::Dialog { id, .. }
+        | Widget::Alert { id, .. }
+        | Widget::Badge { id, .. }
+        | Widget::Spinner { id, .. }
+        | Widget::ProgressBar { id, .. }
+        | Widget::Divider { id, .. }
+        | Widget::Spacer { id, .. }
+        | Widget::Tabs { id, .. }
+        | Widget::ScrollView { id, .. }
+        | Widget::Form { id, .. }
+        | Widget::Snackbar { id, .. }
+        | Widget::Avatar { id, .. }
+        | Widget::Tooltip { id, .. }
+        | Widget::Canvas { id, .. }
+        | Widget::Icon { id, .. }
+        | Widget::RadioGroup { id, .. }
+        | Widget::DatePicker { id, .. }
+        | Widget::ColorPicker { id, .. }
+        | Widget::FileUpload { id, .. }
+        | Widget::TreeView { id, .. }
+        | Widget::Pagination { id, .. }
+        | Widget::Accordion { id, .. }
+        | Widget::Breadcrumb { id, .. }
+        | Widget::Menu { id, .. }
+        | Widget::NavSidebar { id, .. } => id,
     }
 }
 
@@ -274,14 +310,14 @@ fn widget_text(w: &Widget) -> Option<String> {
 
 fn widget_children(w: &Widget) -> &[Widget] {
     match w {
-        Widget::Column { children, .. } |
-        Widget::Row { children, .. } |
-        Widget::Grid { children, .. } |
-        Widget::Card { children, .. } |
-        Widget::ScrollView { children, .. } |
-        Widget::Form { children, .. } |
-        Widget::Dialog { children, .. } |
-        Widget::Tabs { children, .. } => children,
+        Widget::Column { children, .. }
+        | Widget::Row { children, .. }
+        | Widget::Grid { children, .. }
+        | Widget::Card { children, .. }
+        | Widget::ScrollView { children, .. }
+        | Widget::Form { children, .. }
+        | Widget::Dialog { children, .. }
+        | Widget::Tabs { children, .. } => children,
         _ => &[],
     }
 }
@@ -289,10 +325,18 @@ fn widget_children(w: &Widget) -> &[Widget] {
 fn debug_widget(w: &Widget, depth: usize, out: &mut String) {
     let indent = "  ".repeat(depth);
     match w {
-        Widget::Label { id, text } => { out.push_str(&format!("{}Label#{}: \"{}\"\n", indent, id, text)); }
-        Widget::Button { id, label, .. } => { out.push_str(&format!("{}Button#{}: \"{}\"\n", indent, id, label)); }
-        Widget::TextInput { id, value, .. } => { out.push_str(&format!("{}Input#{}: \"{}\"\n", indent, id, value)); }
-        Widget::Checkbox { id, checked, .. } => { out.push_str(&format!("{}Checkbox#{}: {}\n", indent, id, checked)); }
+        Widget::Label { id, text } => {
+            out.push_str(&format!("{}Label#{}: \"{}\"\n", indent, id, text));
+        }
+        Widget::Button { id, label, .. } => {
+            out.push_str(&format!("{}Button#{}: \"{}\"\n", indent, id, label));
+        }
+        Widget::TextInput { id, value, .. } => {
+            out.push_str(&format!("{}Input#{}: \"{}\"\n", indent, id, value));
+        }
+        Widget::Checkbox { id, checked, .. } => {
+            out.push_str(&format!("{}Checkbox#{}: {}\n", indent, id, checked));
+        }
         other => {
             out.push_str(&format!("{}{:?}\n", indent, std::mem::discriminant(other)));
             for child in widget_children(other) {
@@ -311,13 +355,23 @@ mod tests {
     use super::*;
     use crate::killer_ui::patch::*;
 
-    fn w(id: &str) -> WidgetId { id.to_string() }
+    fn w(id: &str) -> WidgetId {
+        id.to_string()
+    }
 
     #[test]
     fn render_and_query() {
         let host = TestHost::render(vec![
-            Widget::Label { id: w("title"), text: "Hello".into() },
-            Widget::Button { id: w("btn"), label: "Click".into(), variant: ButtonVariant::Primary, disabled: false },
+            Widget::Label {
+                id: w("title"),
+                text: "Hello".into(),
+            },
+            Widget::Button {
+                id: w("btn"),
+                label: "Click".into(),
+                variant: ButtonVariant::Primary,
+                disabled: false,
+            },
         ]);
         assert_eq!(host.widget_count(), 2);
         host.assert_exists("title");
@@ -327,8 +381,14 @@ mod tests {
     #[test]
     fn query_by_text() {
         let host = TestHost::render(vec![
-            Widget::Label { id: w("a"), text: "Foo".into() },
-            Widget::Label { id: w("b"), text: "Bar".into() },
+            Widget::Label {
+                id: w("a"),
+                text: "Foo".into(),
+            },
+            Widget::Label {
+                id: w("b"),
+                text: "Bar".into(),
+            },
         ]);
         let found = host.query_by_text("Bar").unwrap();
         assert_eq!(widget_id(found), "b");
@@ -337,9 +397,22 @@ mod tests {
     #[test]
     fn query_buttons() {
         let host = TestHost::render(vec![
-            Widget::Button { id: w("b1"), label: "Save".into(), variant: ButtonVariant::Primary, disabled: false },
-            Widget::Label { id: w("l1"), text: "Info".into() },
-            Widget::Button { id: w("b2"), label: "Cancel".into(), variant: ButtonVariant::Secondary, disabled: true },
+            Widget::Button {
+                id: w("b1"),
+                label: "Save".into(),
+                variant: ButtonVariant::Primary,
+                disabled: false,
+            },
+            Widget::Label {
+                id: w("l1"),
+                text: "Info".into(),
+            },
+            Widget::Button {
+                id: w("b2"),
+                label: "Cancel".into(),
+                variant: ButtonVariant::Secondary,
+                disabled: true,
+            },
         ]);
         let buttons = host.query_buttons();
         assert_eq!(buttons.len(), 2);
@@ -347,22 +420,26 @@ mod tests {
 
     #[test]
     fn nested_query() {
-        let host = TestHost::render(vec![
-            Widget::Card {
-                id: w("card"),
-                title: Some("Details".into()),
-                children: vec![
-                    Widget::Label { id: w("name"), text: "Alice".into() },
-                    Widget::Column {
-                        id: w("col"),
-                        children: vec![
-                            Widget::Button { id: w("deep-btn"), label: "Deep".into(), variant: ButtonVariant::Primary, disabled: false },
-                        ],
-                    },
-                ],
-                elevated: false,
-            },
-        ]);
+        let host = TestHost::render(vec![Widget::Card {
+            id: w("card"),
+            title: Some("Details".into()),
+            children: vec![
+                Widget::Label {
+                    id: w("name"),
+                    text: "Alice".into(),
+                },
+                Widget::Column {
+                    id: w("col"),
+                    children: vec![Widget::Button {
+                        id: w("deep-btn"),
+                        label: "Deep".into(),
+                        variant: ButtonVariant::Primary,
+                        disabled: false,
+                    }],
+                },
+            ],
+            elevated: false,
+        }]);
         host.assert_exists("deep-btn");
         host.assert_text_present("Alice");
         assert_eq!(host.widget_count(), 4); // card + label + col + btn
@@ -370,9 +447,12 @@ mod tests {
 
     #[test]
     fn fire_click_records_event() {
-        let mut host = TestHost::render(vec![
-            Widget::Button { id: w("btn"), label: "Go".into(), variant: ButtonVariant::Primary, disabled: false },
-        ]);
+        let mut host = TestHost::render(vec![Widget::Button {
+            id: w("btn"),
+            label: "Go".into(),
+            variant: ButtonVariant::Primary,
+            disabled: false,
+        }]);
         host.fire_click("btn");
         assert_eq!(host.events_fired.len(), 1);
         assert_eq!(host.events_fired[0].event_type, "click");
@@ -381,15 +461,13 @@ mod tests {
 
     #[test]
     fn fire_input_updates_value() {
-        let mut host = TestHost::render(vec![
-            Widget::TextInput {
-                id: w("name"),
-                label: "Name".into(),
-                value: "".into(),
-                placeholder: "Enter name".into(),
-                input_type: InputType::Text,
-            },
-        ]);
+        let mut host = TestHost::render(vec![Widget::TextInput {
+            id: w("name"),
+            label: "Name".into(),
+            value: "".into(),
+            placeholder: "Enter name".into(),
+            input_type: InputType::Text,
+        }]);
         host.fire_input("name", "Bob");
         host.assert_input_value("name", "Bob");
     }
@@ -397,8 +475,18 @@ mod tests {
     #[test]
     fn assert_disabled_enabled() {
         let host = TestHost::render(vec![
-            Widget::Button { id: w("dis"), label: "No".into(), variant: ButtonVariant::Danger, disabled: true },
-            Widget::Button { id: w("en"), label: "Yes".into(), variant: ButtonVariant::Primary, disabled: false },
+            Widget::Button {
+                id: w("dis"),
+                label: "No".into(),
+                variant: ButtonVariant::Danger,
+                disabled: true,
+            },
+            Widget::Button {
+                id: w("en"),
+                label: "Yes".into(),
+                variant: ButtonVariant::Primary,
+                disabled: false,
+            },
         ]);
         host.assert_disabled("dis");
         host.assert_enabled("en");
@@ -406,17 +494,27 @@ mod tests {
 
     #[test]
     fn assert_checked() {
-        let host = TestHost::render(vec![
-            Widget::Checkbox { id: w("cb"), label: "Accept".into(), checked: true },
-        ]);
+        let host = TestHost::render(vec![Widget::Checkbox {
+            id: w("cb"),
+            label: "Accept".into(),
+            checked: true,
+        }]);
         host.assert_checked("cb");
     }
 
     #[test]
     fn debug_tree_output() {
         let host = TestHost::render(vec![
-            Widget::Label { id: w("l1"), text: "Hello".into() },
-            Widget::Button { id: w("b1"), label: "Click".into(), variant: ButtonVariant::Primary, disabled: false },
+            Widget::Label {
+                id: w("l1"),
+                text: "Hello".into(),
+            },
+            Widget::Button {
+                id: w("b1"),
+                label: "Click".into(),
+                variant: ButtonVariant::Primary,
+                disabled: false,
+            },
         ]);
         let tree = host.debug_tree();
         assert!(tree.contains("Label#l1: \"Hello\""));
@@ -425,9 +523,10 @@ mod tests {
 
     #[test]
     fn text_absent() {
-        let host = TestHost::render(vec![
-            Widget::Label { id: w("a"), text: "Present".into() },
-        ]);
+        let host = TestHost::render(vec![Widget::Label {
+            id: w("a"),
+            text: "Present".into(),
+        }]);
         host.assert_text_present("Present");
         host.assert_text_absent("Missing");
     }

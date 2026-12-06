@@ -6,9 +6,9 @@
 pub mod local;
 pub mod openai;
 
+use crate::ai::ClassifyResult;
 use crate::value::Value;
 use std::collections::HashMap;
-use crate::ai::ClassifyResult;
 
 pub use local::LocalProvider;
 pub use openai::OpenAIProvider;
@@ -17,24 +17,13 @@ pub use openai::OpenAIProvider;
 /// All backends must implement this interface
 pub trait Provider: Send {
     /// Generate text
-    fn generate(
-        &self,
-        prompt: &str,
-        model: &str,
-        temperature: f64,
-        max_tokens: usize,
-    ) -> Result<String, String>;
+    fn generate(&self, prompt: &str, model: &str, temperature: f64, max_tokens: usize) -> Result<String, String>;
 
     /// Generate embeddings
     fn embed(&self, text: &str, model: &str) -> Result<Vec<f32>, String>;
 
     /// Classify text
-    fn classify(
-        &self,
-        text: &str,
-        categories: Vec<String>,
-        model: &str,
-    ) -> Result<ClassifyResult, String>;
+    fn classify(&self, text: &str, categories: Vec<String>, model: &str) -> Result<ClassifyResult, String>;
 
     /// Extract structured data
     fn extract(
@@ -45,11 +34,7 @@ pub trait Provider: Send {
     ) -> Result<HashMap<String, Value>, String>;
 
     /// Local inference
-    fn local_infer(
-        &self,
-        model_path: &str,
-        input: HashMap<String, Value>,
-    ) -> Result<HashMap<String, Value>, String>;
+    fn local_infer(&self, model_path: &str, input: HashMap<String, Value>) -> Result<HashMap<String, Value>, String>;
 
     /// Get provider name
     fn name(&self) -> &str;
@@ -71,10 +56,7 @@ impl ProviderManager {
             "openai".to_string(),
             Box::new(OpenAIProvider::new()) as Box<dyn Provider>,
         );
-        providers.insert(
-            "local".to_string(),
-            Box::new(LocalProvider::new()) as Box<dyn Provider>,
-        );
+        providers.insert("local".to_string(), Box::new(LocalProvider::new()) as Box<dyn Provider>);
 
         ProviderManager {
             providers,
@@ -116,12 +98,7 @@ impl ProviderManager {
     }
 
     /// Classify text
-    pub fn classify(
-        &self,
-        text: &str,
-        categories: Vec<String>,
-        model: &str,
-    ) -> Result<ClassifyResult, String> {
+    pub fn classify(&self, text: &str, categories: Vec<String>, model: &str) -> Result<ClassifyResult, String> {
         match self.providers.get(&self.default_provider) {
             Some(p) => p.classify(text, categories, model),
             None => Err("No default provider configured".to_string()),
@@ -154,11 +131,7 @@ impl ProviderManager {
     }
 
     /// Configure provider
-    pub fn configure(
-        &mut self,
-        provider: &str,
-        config: HashMap<String, Value>,
-    ) -> Result<(), String> {
+    pub fn configure(&mut self, provider: &str, config: HashMap<String, Value>) -> Result<(), String> {
         if provider == "openai" {
             // Extract API key from config
             if let Some(Value::Str(_api_key)) = config.get("api_key") {
@@ -181,10 +154,7 @@ impl ProviderManager {
     pub fn get_config(&self, provider: &str) -> Result<HashMap<String, Value>, String> {
         if provider == "openai" {
             let mut config = HashMap::new();
-            config.insert(
-                "name".to_string(),
-                Value::Str("OpenAI".to_string().into()),
-            );
+            config.insert("name".to_string(), Value::Str("OpenAI".to_string().into()));
             config.insert(
                 "models".to_string(),
                 Value::Str("gpt-4, gpt-3.5-turbo, gpt-4-vision".to_string().into()),
@@ -194,10 +164,7 @@ impl ProviderManager {
 
         if provider == "local" {
             let mut config = HashMap::new();
-            config.insert(
-                "name".to_string(),
-                Value::Str("Local ONNX".to_string().into()),
-            );
+            config.insert("name".to_string(), Value::Str("Local ONNX".to_string().into()));
             config.insert("status".to_string(), Value::Str("ready".to_string().into()));
             return Ok(config);
         }
@@ -216,4 +183,3 @@ impl Default for ProviderManager {
         Self::new()
     }
 }
-

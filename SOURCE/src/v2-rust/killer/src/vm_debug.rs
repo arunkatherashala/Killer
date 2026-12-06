@@ -43,13 +43,27 @@ pub struct DebugSession {
 
 impl DebugSession {
     pub fn new(breakpoints: Vec<u32>, input: Box<dyn BufRead>, script: String) -> Self {
-        DebugSession { breakpoints: breakpoints.into_iter().collect(), mode: Mode::Step, last: None, frames: Vec::new(), sources: HashMap::new(), input, script }
+        DebugSession {
+            breakpoints: breakpoints.into_iter().collect(),
+            mode: Mode::Step,
+            last: None,
+            frames: Vec::new(),
+            sources: HashMap::new(),
+            input,
+            script,
+        }
     }
 
     fn line_text(&mut self, file: &str, line: u32) -> String {
-        let real = if file == "<script>" { self.script.clone() } else { file.to_string() };
+        let real = if file == "<script>" {
+            self.script.clone()
+        } else {
+            file.to_string()
+        };
         let lines = self.sources.entry(file.to_string()).or_insert_with(|| {
-            std::fs::read_to_string(&real).map(|t| t.lines().map(|l| l.to_string()).collect()).unwrap_or_default()
+            std::fs::read_to_string(&real)
+                .map(|t| t.lines().map(|l| l.to_string()).collect())
+                .unwrap_or_default()
         });
         lines.get((line as usize).wrapping_sub(1)).cloned().unwrap_or_default()
     }
@@ -100,15 +114,21 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
     }
     // Back from a call into the rest of the line that made it: the same visit of that line, so a
     // breakpoint on it does not fire again and `next` over it does not stop there a second time.
-    let resumed = last_depth.map_or(false, |d| d > depth)
-        && s.frames.get(depth).map_or(false, |(f, l)| *f == file && *l == line);
+    let resumed =
+        last_depth.map_or(false, |d| d > depth) && s.frames.get(depth).map_or(false, |(f, l)| *f == file && *l == line);
     s.last = Some((file.clone(), line, depth));
     s.frames.truncate(depth);
     s.frames.resize(depth, (String::new(), 0));
     s.frames.push((file.clone(), line));
     let by_mode = match s.mode {
         Mode::Step => true,
-        Mode::Next(d) => if resumed { depth < d } else { depth <= d },
+        Mode::Next(d) => {
+            if resumed {
+                depth < d
+            } else {
+                depth <= d
+            }
+        }
         Mode::Finish(d) => depth < d,
         Mode::Continue => false,
     };
@@ -116,13 +136,21 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
     if !(by_mode || hit) {
         return Ok(());
     }
-    println!("{}{}:{}: {}", if hit { "[breakpoint] " } else { "" }, file, line, s.line_text(&file, line).trim());
+    println!(
+        "{}{}:{}: {}",
+        if hit { "[breakpoint] " } else { "" },
+        file,
+        line,
+        s.line_text(&file, line).trim()
+    );
     loop {
         print!("(kdb) ");
         let _ = std::io::stdout().flush();
         let mut cmd = String::new();
         if s.input.read_line(&mut cmd).unwrap_or(0) == 0 {
-            return Err(VmError::runtime_error("debugger: input closed, program stopped".to_string()));
+            return Err(VmError::runtime_error(
+                "debugger: input closed, program stopped".to_string(),
+            ));
         }
         let cmd = cmd.trim().to_string();
         let (word, arg) = match cmd.split_once(' ') {
@@ -146,7 +174,11 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
                 s.mode = Mode::Continue;
                 return Ok(());
             }
-            "q" | "quit" => return Err(VmError::runtime_error("debugger: program stopped by the user".to_string())),
+            "q" | "quit" => {
+                return Err(VmError::runtime_error(
+                    "debugger: program stopped by the user".to_string(),
+                ))
+            }
             "b" | "break" => match arg.parse::<u32>() {
                 Ok(n) if n >= 1 => {
                     s.breakpoints.insert(n);
@@ -155,7 +187,14 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
                 _ => println!("usage: b LINE"),
             },
             "d" | "delete" => match arg.parse::<u32>() {
-                Ok(n) => println!("{}", if s.breakpoints.remove(&n) { "deleted" } else { "no breakpoint there" }),
+                Ok(n) => println!(
+                    "{}",
+                    if s.breakpoints.remove(&n) {
+                        "deleted"
+                    } else {
+                        "no breakpoint there"
+                    }
+                ),
                 _ => println!("usage: d LINE"),
             },
             "bl" => println!("breakpoints: {:?}", s.breakpoints),
@@ -174,7 +213,11 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
             }
             "locals" => {
                 // slot names (parameters, captures, locals) come from the program's debug info
-                let names: &[String] = if vm.call_stack_depth() > 0 { program.slot_names_at(vm.ip) } else { &[] };
+                let names: &[String] = if vm.call_stack_depth() > 0 {
+                    program.slot_names_at(vm.ip)
+                } else {
+                    &[]
+                };
                 let vals = vm.debug_locals(names);
                 if vals.is_empty() {
                     println!("(no local slots)");
@@ -184,7 +227,11 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
                 }
             }
             "globals" => {
-                let mut g: Vec<_> = vm.get_globals().into_iter().filter(|(k, _)| !matches!(k.as_str(), "E" | "INF" | "PI" | "TAU")).collect();
+                let mut g: Vec<_> = vm
+                    .get_globals()
+                    .into_iter()
+                    .filter(|(k, _)| !matches!(k.as_str(), "E" | "INF" | "PI" | "TAU"))
+                    .collect();
                 g.sort_by(|a, b| a.0.cmp(&b.0));
                 for (k, v) in g {
                     println!("{} = {}", k, v);
@@ -241,12 +288,18 @@ pub fn cmd_debug(args: &[String]) -> i32 {
     };
     crate::imports::set_main_file(path.clone());
     let script = path.clone();
-    let handle = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(move || -> Result<(), VmError> {
-        let program = crate::compiler::compile_killer_default(&source)?;
-        let mut vm = VirtualMachine::new();
-        vm.attach_debugger(DebugSession::new(breaks, Box::new(std::io::BufReader::new(std::io::stdin())), script));
-        vm.run(&program)
-    });
+    let handle = std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(move || -> Result<(), VmError> {
+            let program = crate::compiler::compile_killer_default(&source)?;
+            let mut vm = VirtualMachine::new();
+            vm.attach_debugger(DebugSession::new(
+                breaks,
+                Box::new(std::io::BufReader::new(std::io::stdin())),
+                script,
+            ));
+            vm.run(&program)
+        });
     match handle.map(|h| h.join()) {
         Ok(Ok(Ok(()))) => 0,
         Ok(Ok(Err(e))) => {

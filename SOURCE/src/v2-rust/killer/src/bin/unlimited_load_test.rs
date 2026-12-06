@@ -31,15 +31,9 @@ fn main() {
         let throughput = *scale as f64 / elapsed.as_secs_f64();
         let ms = elapsed.as_millis();
 
-        println!(
-            "  ✓ {:>8} ops | {:>12.0} ops/sec | {:>6}ms",
-            scale, throughput, ms
-        );
+        println!("  ✓ {:>8} ops | {:>12.0} ops/sec | {:>6}ms", scale, throughput, ms);
 
-        let result = format!(
-            "Scale {:>8}: {:.0} ops/sec ({:.2}ms)\n",
-            scale, throughput, ms as f64
-        );
+        let result = format!("Scale {:>8}: {:.0} ops/sec ({:.2}ms)\n", scale, throughput, ms as f64);
         overall_results.push_str(&result);
     }
 

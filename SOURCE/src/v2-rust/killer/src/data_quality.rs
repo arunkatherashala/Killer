@@ -1,5 +1,5 @@
 //! Phase 8: Data Quality Variable Module
-//! 
+//!
 //! Provides DataQuality type for tracking and validating data with quality metrics.
 //! Only `quality` type variables have these features (not regular variables).
 //!
@@ -15,17 +15,17 @@
 //!     save_user(email)
 //! ```
 
-use std::collections::HashMap;
 use crate::value::Value;
+use std::collections::HashMap;
 
 /// Quality score level classification
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QualityLevel {
-    Excellent,   // 0.95 - 1.0
-    Good,        // 0.85 - 0.95
-    Acceptable,  // 0.75 - 0.85
-    Fair,        // 0.60 - 0.75
-    Poor,        // < 0.60
+    Excellent,  // 0.95 - 1.0
+    Good,       // 0.85 - 0.95
+    Acceptable, // 0.75 - 0.85
+    Fair,       // 0.60 - 0.75
+    Poor,       // < 0.60
 }
 
 impl QualityLevel {
@@ -97,20 +97,20 @@ impl QualityStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataQuality {
     pub value: Value,
-    
+
     // 6 Quality Metrics (each 0.0 to 1.0)
-    pub completeness: f64,   // Is all required data present?
-    pub accuracy: f64,       // Is the data correct/valid?
-    pub consistency: f64,    // Does it follow all rules?
-    pub uniqueness: f64,     // Is it unique (no duplicates)?
-    pub timeliness: f64,     // Is the data fresh/current?
-    pub validity: f64,       // Correct format/schema?
-    
+    pub completeness: f64, // Is all required data present?
+    pub accuracy: f64,     // Is the data correct/valid?
+    pub consistency: f64,  // Does it follow all rules?
+    pub uniqueness: f64,   // Is it unique (no duplicates)?
+    pub timeliness: f64,   // Is the data fresh/current?
+    pub validity: f64,     // Correct format/schema?
+
     // Overall metrics
     pub quality_score: f64,  // Average of all 6 metrics (0.0 to 1.0)
     pub level: QualityLevel, // Excellent/Good/Acceptable/Fair/Poor
     pub status: QualityStatus,
-    
+
     // Guarantees and audit
     pub guarantees: Vec<Guarantee>,
     pub audit_log: Vec<String>,
@@ -123,12 +123,12 @@ impl DataQuality {
     pub fn new(value: Value) -> Self {
         let mut dq = DataQuality {
             value,
-            completeness: 1.0,    // Has value = complete
-            accuracy: 0.0,        // Unknown = 0
-            consistency: 1.0,     // Assume ok
-            uniqueness: 0.0,      // Unknown = 0
-            timeliness: 1.0,      // Fresh = ok
-            validity: 0.0,        // Unknown = 0
+            completeness: 1.0, // Has value = complete
+            accuracy: 0.0,     // Unknown = 0
+            consistency: 1.0,  // Assume ok
+            uniqueness: 0.0,   // Unknown = 0
+            timeliness: 1.0,   // Fresh = ok
+            validity: 0.0,     // Unknown = 0
             quality_score: 0.0,
             level: QualityLevel::Poor,
             status: QualityStatus::Unknown,
@@ -143,8 +143,8 @@ impl DataQuality {
 
     /// Recalculate quality score and level
     fn update_quality_score(&mut self) {
-        let sum = self.completeness + self.accuracy + self.consistency 
-                + self.uniqueness + self.timeliness + self.validity;
+        let sum =
+            self.completeness + self.accuracy + self.consistency + self.uniqueness + self.timeliness + self.validity;
         self.quality_score = sum / 6.0;
         self.level = QualityLevel::from_score(self.quality_score);
     }
@@ -154,7 +154,7 @@ impl DataQuality {
     /// Validate email format
     pub fn validate_email(&mut self) {
         let email_str = self.value.to_string();
-        
+
         if email_str.contains('@') && email_str.contains('.') {
             // Simple email validation
             let parts: Vec<&str> = email_str.split('@').collect();
@@ -166,7 +166,7 @@ impl DataQuality {
                 return;
             }
         }
-        
+
         self.accuracy = 0.0;
         self.validity = 0.0;
         self.status = QualityStatus::Invalid;
@@ -178,7 +178,7 @@ impl DataQuality {
     pub fn validate_phone(&mut self) {
         let phone_str = self.value.to_string();
         let digits_only: String = phone_str.chars().filter(|c| c.is_numeric()).collect();
-        
+
         if digits_only.len() >= 10 {
             self.accuracy = 1.0;
             self.validity = 1.0;
@@ -186,7 +186,7 @@ impl DataQuality {
             self.update_quality_score();
             return;
         }
-        
+
         self.accuracy = 0.0;
         self.validity = 0.0;
         self.status = QualityStatus::Invalid;
@@ -210,7 +210,8 @@ impl DataQuality {
                 }
             }
             _ => {
-                self.errors.push("Cannot validate non-numeric value as positive".to_string());
+                self.errors
+                    .push("Cannot validate non-numeric value as positive".to_string());
                 self.status = QualityStatus::Invalid;
             }
         }
@@ -244,7 +245,7 @@ impl DataQuality {
     pub fn validate_length(&mut self, min: usize, max: usize) {
         let str_val = self.value.to_string();
         let len = str_val.len();
-        
+
         if len >= min && len <= max {
             self.accuracy = 1.0;
             self.validity = 1.0;
@@ -253,7 +254,8 @@ impl DataQuality {
             self.accuracy = 0.0;
             self.validity = 0.0;
             self.status = QualityStatus::Invalid;
-            self.errors.push(format!("String length out of range [{}, {}]", min, max));
+            self.errors
+                .push(format!("String length out of range [{}, {}]", min, max));
         }
         self.update_quality_score();
     }
@@ -261,7 +263,7 @@ impl DataQuality {
     /// Validate value is not null/empty
     pub fn validate_not_null(&mut self) {
         let str_val = self.value.to_string();
-        
+
         if !str_val.is_empty() && str_val != "null" && str_val != "nil" {
             self.completeness = 1.0;
             self.accuracy = 1.0;
@@ -315,7 +317,8 @@ impl DataQuality {
                     self.completeness = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    self.errors.push(format!("Array length {} out of range [{}, {}]", len, min, max));
+                    self.errors
+                        .push(format!("Array length {} out of range [{}, {}]", len, min, max));
                 }
             }
             _ => {
@@ -332,7 +335,7 @@ impl DataQuality {
             Value::Array(arr) => {
                 let mut seen = std::collections::HashSet::new();
                 let mut has_duplicates = false;
-                
+
                 for item in arr {
                     let str_item = item.to_string();
                     if seen.contains(&str_item) {
@@ -341,7 +344,7 @@ impl DataQuality {
                     }
                     seen.insert(str_item);
                 }
-                
+
                 if !has_duplicates {
                     self.uniqueness = 1.0;
                     self.status = QualityStatus::Valid;
@@ -363,13 +366,11 @@ impl DataQuality {
     pub fn validate_array_all_positive(&mut self) {
         match &self.value {
             Value::Array(arr) => {
-                let all_positive = arr.iter().all(|item| {
-                    match item {
-                        Value::Number(n) => n > 0.0,
-                        _ => false,
-                    }
+                let all_positive = arr.iter().all(|item| match item {
+                    Value::Number(n) => n > 0.0,
+                    _ => false,
                 });
-                
+
                 if all_positive && !arr.is_empty() {
                     self.accuracy = 1.0;
                     self.validity = 1.0;
@@ -378,7 +379,8 @@ impl DataQuality {
                     self.accuracy = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    self.errors.push("Not all array elements are positive numbers".to_string());
+                    self.errors
+                        .push("Not all array elements are positive numbers".to_string());
                 }
             }
             _ => {
@@ -394,7 +396,7 @@ impl DataQuality {
         match &self.value {
             Value::Array(arr) => {
                 let all_numeric = arr.iter().all(|item| matches!(item, Value::Number(_)));
-                
+
                 if all_numeric && !arr.is_empty() {
                     self.validity = 1.0;
                     self.status = QualityStatus::Valid;
@@ -416,13 +418,11 @@ impl DataQuality {
     pub fn validate_array_items_in_range(&mut self, min: f64, max: f64) {
         match &self.value {
             Value::Array(arr) => {
-                let all_in_range = arr.iter().all(|item| {
-                    match item {
-                        Value::Number(n) => n >= min && n <= max,
-                        _ => false,
-                    }
+                let all_in_range = arr.iter().all(|item| match item {
+                    Value::Number(n) => n >= min && n <= max,
+                    _ => false,
                 });
-                
+
                 if all_in_range && !arr.is_empty() {
                     self.accuracy = 1.0;
                     self.validity = 1.0;
@@ -431,7 +431,8 @@ impl DataQuality {
                     self.accuracy = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    self.errors.push(format!("Not all array items in range [{}, {}]", min, max));
+                    self.errors
+                        .push(format!("Not all array items in range [{}, {}]", min, max));
                 }
             }
             _ => {
@@ -449,7 +450,7 @@ impl DataQuality {
                 let has_nulls = arr.iter().any(|item| {
                     matches!(item, Value::Null) || item.to_string() == "null" || item.to_string().is_empty()
                 });
-                
+
                 if !has_nulls && !arr.is_empty() {
                     self.completeness = 1.0;
                     self.validity = 1.0;
@@ -476,7 +477,7 @@ impl DataQuality {
         match &self.value {
             Value::Dict(dict) => {
                 let has_all_keys = required_keys.iter().all(|key| dict.contains_key(key));
-                
+
                 if has_all_keys {
                     self.completeness = 1.0;
                     self.validity = 1.0;
@@ -485,9 +486,7 @@ impl DataQuality {
                     self.completeness = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    let missing: Vec<&String> = required_keys.iter()
-                        .filter(|k| !dict.contains_key(*k))
-                        .collect();
+                    let missing: Vec<&String> = required_keys.iter().filter(|k| !dict.contains_key(*k)).collect();
                     self.errors.push(format!("Missing required keys: {:?}", missing));
                 }
             }
@@ -507,7 +506,7 @@ impl DataQuality {
                     let str_val = v.to_string();
                     str_val.is_empty() || str_val == "null" || str_val == "nil"
                 });
-                
+
                 if !has_empty {
                     self.completeness = 1.0;
                     self.accuracy = 1.0;
@@ -532,14 +531,15 @@ impl DataQuality {
         match &self.value {
             Value::Dict(dict) => {
                 let size = dict.len();
-                
+
                 if size <= max_size {
                     self.validity = 1.0;
                     self.status = QualityStatus::Valid;
                 } else {
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    self.errors.push(format!("Dictionary size {} exceeds maximum {}", size, max_size));
+                    self.errors
+                        .push(format!("Dictionary size {} exceeds maximum {}", size, max_size));
                 }
             }
             _ => {
@@ -556,10 +556,8 @@ impl DataQuality {
     pub fn validate_object_required_fields(&mut self, required_fields: Vec<String>) {
         match &self.value {
             Value::Object(obj) => {
-                let has_all_fields = required_fields.iter().all(|field| {
-                    obj.has_field(field)
-                });
-                
+                let has_all_fields = required_fields.iter().all(|field| obj.has_field(field));
+
                 if has_all_fields {
                     self.completeness = 1.0;
                     self.validity = 1.0;
@@ -568,10 +566,9 @@ impl DataQuality {
                     self.completeness = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    let missing: Vec<&String> = required_fields.iter()
-                        .filter(|f| !obj.has_field(*f))
-                        .collect();
-                    self.errors.push(format!("Missing required object fields: {:?}", missing));
+                    let missing: Vec<&String> = required_fields.iter().filter(|f| !obj.has_field(*f)).collect();
+                    self.errors
+                        .push(format!("Missing required object fields: {:?}", missing));
                 }
             }
             _ => {
@@ -586,10 +583,11 @@ impl DataQuality {
     pub fn validate_object_all_fields_not_null(&mut self) {
         match &self.value {
             Value::Object(obj) => {
-                let has_nulls = obj.fields().values().any(|v| {
-                    matches!(v, Value::Null) || v.to_string() == "null" || v.to_string().is_empty()
-                });
-                
+                let has_nulls = obj
+                    .fields()
+                    .values()
+                    .any(|v| matches!(v, Value::Null) || v.to_string() == "null" || v.to_string().is_empty());
+
                 if !has_nulls && !obj.fields().is_empty() {
                     self.completeness = 1.0;
                     self.accuracy = 1.0;
@@ -614,14 +612,15 @@ impl DataQuality {
         match &self.value {
             Value::Object(obj) => {
                 let field_count = obj.fields().len();
-                
+
                 if field_count <= max_fields {
                     self.validity = 1.0;
                     self.status = QualityStatus::Valid;
                 } else {
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    self.errors.push(format!("Object has {} fields, maximum {}", field_count, max_fields));
+                    self.errors
+                        .push(format!("Object has {} fields, maximum {}", field_count, max_fields));
                 }
             }
             _ => {
@@ -637,14 +636,15 @@ impl DataQuality {
         match &self.value {
             Value::Object(obj) => {
                 let field_count = obj.fields().len();
-                
+
                 if field_count >= min_fields {
                     self.completeness = 1.0;
                     self.status = QualityStatus::Valid;
                 } else {
                     self.completeness = 0.0;
                     self.status = QualityStatus::Invalid;
-                    self.errors.push(format!("Object has {} fields, minimum {}", field_count, min_fields));
+                    self.errors
+                        .push(format!("Object has {} fields, minimum {}", field_count, min_fields));
                 }
             }
             _ => {
@@ -667,7 +667,11 @@ impl DataQuality {
                     self.consistency = 0.0;
                     self.validity = 0.0;
                     self.status = QualityStatus::Invalid;
-                    self.errors.push(format!("Object class is '{}', expected '{}'", obj.class_name(), expected_class));
+                    self.errors.push(format!(
+                        "Object class is '{}', expected '{}'",
+                        obj.class_name(),
+                        expected_class
+                    ));
                 }
             }
             _ => {
@@ -712,10 +716,7 @@ impl DataQuality {
 
     /// Get list of guarantees
     pub fn get_guarantees(&self) -> Vec<String> {
-        self.guarantees
-            .iter()
-            .map(|g| g.as_str().to_string())
-            .collect()
+        self.guarantees.iter().map(|g| g.as_str().to_string()).collect()
     }
 
     /// Get audit trail
@@ -740,36 +741,27 @@ impl DataQuality {
     /// TRIM is an alternative quality framework
     pub fn get_trim_metrics(&self) -> HashMap<String, f64> {
         let mut trim = HashMap::new();
-        
+
         // Truthfulness ≈ Accuracy + Validity
-        trim.insert(
-            "truthfulness".to_string(),
-            (self.accuracy + self.validity) / 2.0,
-        );
-        
+        trim.insert("truthfulness".to_string(), (self.accuracy + self.validity) / 2.0);
+
         // Representativeness ≈ Completeness + Consistency
         trim.insert(
             "representativeness".to_string(),
             (self.completeness + self.consistency) / 2.0,
         );
-        
+
         // Integrity ≈ Consistency + Uniqueness
-        trim.insert(
-            "integrity".to_string(),
-            (self.consistency + self.uniqueness) / 2.0,
-        );
-        
+        trim.insert("integrity".to_string(), (self.consistency + self.uniqueness) / 2.0);
+
         // Modernness ≈ Timeliness
-        trim.insert(
-            "modernness".to_string(),
-            self.timeliness,
-        );
-        
+        trim.insert("modernness".to_string(), self.timeliness);
+
         // Overall TRIM score (average of 4)
-        let trim_score = (trim["truthfulness"] + trim["representativeness"] 
-                         + trim["integrity"] + trim["modernness"]) / 4.0;
+        let trim_score =
+            (trim["truthfulness"] + trim["representativeness"] + trim["integrity"] + trim["modernness"]) / 4.0;
         trim.insert("trim_score".to_string(), trim_score);
-        
+
         trim
     }
 
@@ -844,7 +836,7 @@ mod tests {
         let val = Value::Str("alice@example.com".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_email();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.status, QualityStatus::Valid);
         assert!(dq.quality() >= 0.83);
@@ -855,7 +847,7 @@ mod tests {
         let val = Value::Str("invalid-email".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_email();
-        
+
         assert!(!dq.is_valid());
         assert_eq!(dq.status, QualityStatus::Invalid);
         assert!(!dq.errors.is_empty());
@@ -866,7 +858,7 @@ mod tests {
         let val = Value::Str("555-123-4567".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_phone();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.status, QualityStatus::Valid);
     }
@@ -876,7 +868,7 @@ mod tests {
         let val = Value::Str("123".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_phone();
-        
+
         assert!(!dq.is_valid());
     }
 
@@ -885,7 +877,7 @@ mod tests {
         let val = Value::Number(100.0);
         let mut dq = DataQuality::new(val);
         dq.validate_positive();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.accuracy, 1.0);
     }
@@ -895,7 +887,7 @@ mod tests {
         let val = Value::Number(-50.0);
         let mut dq = DataQuality::new(val);
         dq.validate_positive();
-        
+
         assert!(!dq.is_valid());
     }
 
@@ -904,7 +896,7 @@ mod tests {
         let val = Value::Number(50.0);
         let mut dq = DataQuality::new(val);
         dq.validate_range(0.0, 100.0);
-        
+
         assert!(dq.is_valid());
     }
 
@@ -913,7 +905,7 @@ mod tests {
         let val = Value::Number(150.0);
         let mut dq = DataQuality::new(val);
         dq.validate_range(0.0, 100.0);
-        
+
         assert!(!dq.is_valid());
     }
 
@@ -921,7 +913,7 @@ mod tests {
     fn test_quality_level_excellent() {
         let val = Value::Str("test".to_string().into());
         let mut dq = DataQuality::new(val);
-        
+
         // Set all metrics to 1.0
         dq.completeness = 1.0;
         dq.accuracy = 1.0;
@@ -930,7 +922,7 @@ mod tests {
         dq.timeliness = 1.0;
         dq.validity = 1.0;
         dq.update_quality_score();
-        
+
         assert_eq!(dq.quality(), 1.0);
         assert_eq!(dq.level, QualityLevel::Excellent);
     }
@@ -939,10 +931,10 @@ mod tests {
     fn test_guarantee() {
         let val = Value::Str("sensitive".to_string().into());
         let mut dq = DataQuality::new(val);
-        
+
         dq.add_guarantee(Guarantee::Privacy);
         dq.add_guarantee(Guarantee::Encryption);
-        
+
         assert_eq!(dq.guarantees.len(), 2);
     }
 
@@ -950,11 +942,11 @@ mod tests {
     fn test_audit_trail() {
         let val = Value::Str("data".to_string().into());
         let mut dq = DataQuality::new(val);
-        
+
         dq.audit("Created");
         dq.audit("Validated");
         dq.audit("Saved");
-        
+
         assert_eq!(dq.audit_log.len(), 3);
         assert_eq!(dq.audit_log[0], "Created");
     }
@@ -963,10 +955,10 @@ mod tests {
     fn test_quality_calculation() {
         let val = Value::Str("test@test.com".to_string().into());
         let mut dq = DataQuality::new(val);
-        
+
         // Validate email
         dq.validate_email();
-        
+
         // Score should be > 0.8 (good)
         assert!(dq.quality() >= 0.80);
     }
@@ -975,20 +967,20 @@ mod tests {
     fn test_trim_metrics() {
         let val = Value::Str("test@test.com".to_string().into());
         let mut dq = DataQuality::new(val);
-        
+
         // Validate email
         dq.validate_email();
-        
+
         // Get TRIM metrics
         let trim = dq.get_trim_metrics();
-        
+
         // Should have all 4 TRIM + overall score
         assert!(trim.contains_key("truthfulness"));
         assert!(trim.contains_key("representativeness"));
         assert!(trim.contains_key("integrity"));
         assert!(trim.contains_key("modernness"));
         assert!(trim.contains_key("trim_score"));
-        
+
         // TRIM score should be valid (0.0 to 1.0)
         let trim_score = dq.get_trim_score();
         assert!(trim_score >= 0.0 && trim_score <= 1.0);
@@ -999,10 +991,10 @@ mod tests {
         let val = Value::Str("alice@example.com".to_string().into());
         let mut dq = DataQuality::new(val);
         dq.validate_email();
-        
+
         let six_metric_score = dq.quality();
         let trim_score = dq.get_trim_score();
-        
+
         // Both should give similar but different scores
         // TRIM is simplified version of 6 metrics
         assert!(six_metric_score > 0.0);
@@ -1015,96 +1007,69 @@ mod tests {
 
     #[test]
     fn test_validate_array_length_valid() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Number(2.0),
-            Value::Number(3.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_length(1, 5);
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.completeness, 1.0);
     }
 
     #[test]
     fn test_validate_array_length_invalid() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Number(2.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Number(2.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_length(5, 10);
-        
+
         assert!(!dq.is_valid());
         assert!(!dq.errors.is_empty());
     }
 
     #[test]
     fn test_validate_array_unique_valid() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Number(2.0),
-            Value::Number(3.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_unique();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.uniqueness, 1.0);
     }
 
     #[test]
     fn test_validate_array_unique_duplicates() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Number(2.0),
-            Value::Number(1.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Number(2.0), Value::Number(1.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_unique();
-        
+
         assert!(!dq.is_valid());
         assert_eq!(dq.uniqueness, 0.0);
     }
 
     #[test]
     fn test_validate_array_all_positive_valid() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Number(2.5),
-            Value::Number(100.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Number(2.5), Value::Number(100.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_all_positive();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.accuracy, 1.0);
     }
 
     #[test]
     fn test_validate_array_all_positive_negative() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Number(-2.0),
-            Value::Number(3.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Number(-2.0), Value::Number(3.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_all_positive();
-        
+
         assert!(!dq.is_valid());
     }
 
     #[test]
     fn test_validate_array_all_numeric_valid() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Number(2.0),
-            Value::Number(3.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_all_numeric();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.validity, 1.0);
     }
@@ -1118,34 +1083,26 @@ mod tests {
         ]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_all_numeric();
-        
+
         assert!(!dq.is_valid());
     }
 
     #[test]
     fn test_validate_array_items_in_range_valid() {
-        let arr = Value::from(vec![
-            Value::Number(25.0),
-            Value::Number(50.0),
-            Value::Number(75.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(25.0), Value::Number(50.0), Value::Number(75.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_items_in_range(0.0, 100.0);
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.accuracy, 1.0);
     }
 
     #[test]
     fn test_validate_array_items_in_range_out() {
-        let arr = Value::from(vec![
-            Value::Number(25.0),
-            Value::Number(150.0),
-            Value::Number(75.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(25.0), Value::Number(150.0), Value::Number(75.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_items_in_range(0.0, 100.0);
-        
+
         assert!(!dq.is_valid());
     }
 
@@ -1158,21 +1115,17 @@ mod tests {
         ]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_no_nulls();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.completeness, 1.0);
     }
 
     #[test]
     fn test_validate_array_no_nulls_with_null() {
-        let arr = Value::from(vec![
-            Value::Number(1.0),
-            Value::Null,
-            Value::Number(3.0),
-        ]);
+        let arr = Value::from(vec![Value::Number(1.0), Value::Null, Value::Number(3.0)]);
         let mut dq = DataQuality::new(arr);
         dq.validate_array_no_nulls();
-        
+
         assert!(!dq.is_valid());
         assert_eq!(dq.completeness, 0.0);
     }
@@ -1185,10 +1138,10 @@ mod tests {
         dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
         dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
         dict.insert("age".to_string(), Value::Number(30.0));
-        
+
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_required_keys(vec!["name".to_string(), "email".to_string()]);
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.completeness, 1.0);
     }
@@ -1197,10 +1150,10 @@ mod tests {
     fn test_validate_dict_required_keys_missing() {
         let mut dict = HashMap::new();
         dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
-        
+
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_required_keys(vec!["name".to_string(), "email".to_string()]);
-        
+
         assert!(!dq.is_valid());
         assert_eq!(dq.completeness, 0.0);
     }
@@ -1210,10 +1163,10 @@ mod tests {
         let mut dict = HashMap::new();
         dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
         dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
-        
+
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_no_empty_values();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.completeness, 1.0);
     }
@@ -1223,10 +1176,10 @@ mod tests {
         let mut dict = HashMap::new();
         dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
         dict.insert("email".to_string(), Value::Str("".to_string().into()));
-        
+
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_no_empty_values();
-        
+
         assert!(!dq.is_valid());
     }
 
@@ -1235,10 +1188,10 @@ mod tests {
         let mut dict = HashMap::new();
         dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
         dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
-        
+
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_max_size(5);
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.validity, 1.0);
     }
@@ -1249,10 +1202,10 @@ mod tests {
         dict.insert("name".to_string(), Value::Str("Alice".to_string().into()));
         dict.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
         dict.insert("age".to_string(), Value::Number(30.0));
-        
+
         let mut dq = DataQuality::new(Value::Dict(crate::value::SharedDict::new(dict)));
         dq.validate_dict_max_size(2);
-        
+
         assert!(!dq.is_valid());
     }
 
@@ -1261,18 +1214,20 @@ mod tests {
     #[test]
     fn test_validate_object_required_fields_valid() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(123.0));
-        obj.fields.insert("name".to_string(), Value::Str("Alice".to_string().into()));
-        obj.fields.insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
-        
+        obj.fields
+            .insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        obj.fields
+            .insert("email".to_string(), Value::Str("alice@test.com".to_string().into()));
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_required_fields(vec!["id".to_string(), "name".to_string()]);
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.completeness, 1.0);
     }
@@ -1280,16 +1235,16 @@ mod tests {
     #[test]
     fn test_validate_object_required_fields_missing() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(456.0));
-        
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_required_fields(vec!["id".to_string(), "email".to_string()]);
-        
+
         assert!(!dq.is_valid());
         assert_eq!(dq.completeness, 0.0);
     }
@@ -1297,17 +1252,19 @@ mod tests {
     #[test]
     fn test_validate_object_all_fields_not_null_valid() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
-        obj.fields.insert("name".to_string(), Value::Str("Bob".to_string().into()));
-        obj.fields.insert("email".to_string(), Value::Str("bob@test.com".to_string().into()));
-        
+        obj.fields
+            .insert("name".to_string(), Value::Str("Bob".to_string().into()));
+        obj.fields
+            .insert("email".to_string(), Value::Str("bob@test.com".to_string().into()));
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_all_fields_not_null();
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.completeness, 1.0);
     }
@@ -1315,17 +1272,18 @@ mod tests {
     #[test]
     fn test_validate_object_all_fields_not_null_with_null() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
-        obj.fields.insert("name".to_string(), Value::Str("Alice".to_string().into()));
+        obj.fields
+            .insert("name".to_string(), Value::Str("Alice".to_string().into()));
         obj.fields.insert("email".to_string(), Value::Null);
-        
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_all_fields_not_null();
-        
+
         assert!(!dq.is_valid());
         assert_eq!(dq.completeness, 0.0);
     }
@@ -1333,17 +1291,18 @@ mod tests {
     #[test]
     fn test_validate_object_max_fields_valid() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(789.0));
-        obj.fields.insert("name".to_string(), Value::Str("Charlie".to_string().into()));
-        
+        obj.fields
+            .insert("name".to_string(), Value::Str("Charlie".to_string().into()));
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_max_fields(5);
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.validity, 1.0);
     }
@@ -1351,36 +1310,40 @@ mod tests {
     #[test]
     fn test_validate_object_max_fields_exceeded() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(101.0));
-        obj.fields.insert("name".to_string(), Value::Str("David".to_string().into()));
-        obj.fields.insert("email".to_string(), Value::Str("david@test.com".to_string().into()));
-        
+        obj.fields
+            .insert("name".to_string(), Value::Str("David".to_string().into()));
+        obj.fields
+            .insert("email".to_string(), Value::Str("david@test.com".to_string().into()));
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_max_fields(2);
-        
+
         assert!(!dq.is_valid());
     }
 
     #[test]
     fn test_validate_object_min_fields_valid() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(202.0));
-        obj.fields.insert("name".to_string(), Value::Str("Eve".to_string().into()));
-        obj.fields.insert("email".to_string(), Value::Str("eve@test.com".to_string().into()));
-        
+        obj.fields
+            .insert("name".to_string(), Value::Str("Eve".to_string().into()));
+        obj.fields
+            .insert("email".to_string(), Value::Str("eve@test.com".to_string().into()));
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_min_fields(2);
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.completeness, 1.0);
     }
@@ -1388,32 +1351,32 @@ mod tests {
     #[test]
     fn test_validate_object_min_fields_insufficient() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(303.0));
-        
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_min_fields(3);
-        
+
         assert!(!dq.is_valid());
     }
 
     #[test]
     fn test_validate_object_class_valid() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "User".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(404.0));
-        
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_class("User");
-        
+
         assert!(dq.is_valid());
         assert_eq!(dq.consistency, 1.0);
     }
@@ -1421,16 +1384,16 @@ mod tests {
     #[test]
     fn test_validate_object_class_mismatch() {
         use crate::value::ObjectInstance;
-        
+
         let mut obj = ObjectInstance {
             class_name: "Product".to_string(),
             fields: Default::default(),
         };
         obj.fields.insert("id".to_string(), Value::Number(505.0));
-        
+
         let mut dq = DataQuality::new(Value::Object(crate::value::SharedObject::new(obj)));
         dq.validate_object_class("User");
-        
+
         assert!(!dq.is_valid());
         assert_eq!(dq.consistency, 0.0);
     }

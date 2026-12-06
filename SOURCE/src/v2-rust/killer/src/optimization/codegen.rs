@@ -10,13 +10,13 @@ use std::fmt;
 pub enum GenerationStrategy {
     /// Direct translation (no optimization)
     Direct,
-    
+
     /// Apply loop unrolling
     Unrolled,
-    
+
     /// Vectorization-aware generation
     Vectorized,
-    
+
     /// Auto-select best strategy
     Auto,
 }
@@ -37,11 +37,7 @@ pub struct OptimizedCodeGenerator;
 
 impl OptimizedCodeGenerator {
     /// Generate optimized code for a loop
-    pub fn generate(
-        loop_type: &LoopPattern,
-        iterations: u64,
-        strategy: GenerationStrategy,
-    ) -> String {
+    pub fn generate(loop_type: &LoopPattern, iterations: u64, strategy: GenerationStrategy) -> String {
         match loop_type {
             LoopPattern::Simple => Self::generate_simple_loop(iterations, strategy),
             LoopPattern::Nested => Self::generate_nested_loop(iterations, strategy),
@@ -51,7 +47,7 @@ impl OptimizedCodeGenerator {
             LoopPattern::Complex => Self::generate_complex_loop(iterations, strategy),
         }
     }
-    
+
     /// Generate optimized simple arithmetic loop
     fn generate_simple_loop(iterations: u64, strategy: GenerationStrategy) -> String {
         let base = format!(
@@ -67,7 +63,7 @@ pub extern "C" fn killer_jit_loop_simple() -> i64 {{
 "#,
             iterations
         );
-        
+
         match strategy {
             GenerationStrategy::Direct => base,
             GenerationStrategy::Unrolled => Self::apply_unrolling(&base, 4),
@@ -75,12 +71,12 @@ pub extern "C" fn killer_jit_loop_simple() -> i64 {{
             GenerationStrategy::Auto => Self::apply_unrolling(&base, 4),
         }
     }
-    
+
     /// Generate optimized nested loop
     fn generate_nested_loop(iterations: u64, strategy: GenerationStrategy) -> String {
         let inner = (iterations as f64).sqrt() as u64;
         let outer = inner;
-        
+
         let base = format!(
             r#"
 #[no_mangle]
@@ -96,7 +92,7 @@ pub extern "C" fn killer_jit_loop_nested() -> i64 {{
 "#,
             outer, inner
         );
-        
+
         match strategy {
             GenerationStrategy::Direct => base,
             GenerationStrategy::Unrolled => {
@@ -107,7 +103,7 @@ pub extern "C" fn killer_jit_loop_nested() -> i64 {{
             GenerationStrategy::Auto => Self::unroll_nested_loop(&base, outer, inner, 2),
         }
     }
-    
+
     /// Generate optimized conditional loop
     fn generate_conditional_loop(iterations: u64, strategy: GenerationStrategy) -> String {
         let base = format!(
@@ -125,7 +121,7 @@ pub extern "C" fn killer_jit_loop_conditional() -> i64 {{
 "#,
             iterations
         );
-        
+
         match strategy {
             GenerationStrategy::Direct => base,
             GenerationStrategy::Unrolled => {
@@ -136,7 +132,7 @@ pub extern "C" fn killer_jit_loop_conditional() -> i64 {{
             GenerationStrategy::Auto => Self::apply_unrolling(&base, 2),
         }
     }
-    
+
     /// Generate optimized array access loop
     fn generate_array_loop(iterations: u64, strategy: GenerationStrategy) -> String {
         let base = format!(
@@ -152,9 +148,9 @@ pub extern "C" fn killer_jit_loop_array() -> i64 {{
     sum
 }}
 "#,
-            (iterations / 1000).max(1)  // Array size
+            (iterations / 1000).max(1) // Array size
         );
-        
+
         match strategy {
             GenerationStrategy::Direct => base,
             GenerationStrategy::Unrolled => Self::apply_unrolling(&base, 4),
@@ -162,7 +158,7 @@ pub extern "C" fn killer_jit_loop_array() -> i64 {{
             GenerationStrategy::Auto => Self::apply_unrolling(&base, 2),
         }
     }
-    
+
     /// Generate optimized function call loop
     fn generate_function_call_loop(iterations: u64, strategy: GenerationStrategy) -> String {
         let base = format!(
@@ -181,7 +177,7 @@ pub extern "C" fn killer_jit_loop_function() -> i64 {{
 "#,
             iterations
         );
-        
+
         match strategy {
             GenerationStrategy::Direct => base,
             GenerationStrategy::Unrolled => Self::apply_unrolling(&base, 2),
@@ -189,7 +185,7 @@ pub extern "C" fn killer_jit_loop_function() -> i64 {{
             GenerationStrategy::Auto => Self::add_inline_hints(&base),
         }
     }
-    
+
     /// Generate optimized complex loop
     fn generate_complex_loop(iterations: u64, strategy: GenerationStrategy) -> String {
         let base = format!(
@@ -211,7 +207,7 @@ pub extern "C" fn killer_jit_loop_complex() -> i64 {{
             (iterations / 100).max(1),
             iterations
         );
-        
+
         match strategy {
             GenerationStrategy::Direct => base,
             GenerationStrategy::Unrolled => Self::apply_unrolling(&base, 2),
@@ -219,131 +215,93 @@ pub extern "C" fn killer_jit_loop_complex() -> i64 {{
             GenerationStrategy::Auto => Self::apply_unrolling(&base, 2),
         }
     }
-    
+
     // ---- Helper methods ----
-    
+
     /// Apply loop unrolling transformation
     fn apply_unrolling(code: &str, factor: u32) -> String {
         // Simple unrolling simulation: add comments indicating optimization
-        code.replace(
-            "for i in",
-            &format!("// Unrolled {}x\n    for i in", factor)
-        )
+        code.replace("for i in", &format!("// Unrolled {}x\n    for i in", factor))
     }
-    
+
     /// Unroll nested loops
     fn unroll_nested_loop(code: &str, _outer: u64, _inner: u64, factor: u32) -> String {
         code.replace(
             "for i in 0..",
-            &format!("// Nested loop unroll {}x\n    for i in (0..).step_by({})", factor, factor)
+            &format!(
+                "// Nested loop unroll {}x\n    for i in (0..).step_by({})",
+                factor, factor
+            ),
         )
     }
-    
+
     /// Apply vectorization hints for LLVM
     fn apply_vectorization(code: &str) -> String {
-        code.replace(
-            "for i in",
-            "// #[rustfmt::skip] SIMD-friendly loop\n    for i in"
-        )
+        code.replace("for i in", "// #[rustfmt::skip] SIMD-friendly loop\n    for i in")
     }
-    
+
     /// Add inline hints for function calls
     fn add_inline_hints(code: &str) -> String {
-        code.replace(
-            "#[inline]",
-            "#[inline(always)]"
-        )
+        code.replace("#[inline]", "#[inline(always)]")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     #[test]
     fn test_generate_simple_loop_direct() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::Simple,
-            1_000_000,
-            GenerationStrategy::Direct,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::Simple, 1_000_000, GenerationStrategy::Direct);
         assert!(code.contains("for i in 0..1000000"));
         assert!(code.contains("killer_jit_loop_simple"));
     }
-    
+
     #[test]
     fn test_generate_simple_loop_unrolled() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::Simple,
-            1_000_000,
-            GenerationStrategy::Unrolled,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::Simple, 1_000_000, GenerationStrategy::Unrolled);
         assert!(code.contains("Unrolled"));
         assert!(code.contains("killer_jit_loop_simple"));
     }
-    
+
     #[test]
     fn test_generate_nested_loop() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::Nested,
-            1_000_000,
-            GenerationStrategy::Direct,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::Nested, 1_000_000, GenerationStrategy::Direct);
         assert!(code.contains("killer_jit_loop_nested"));
         assert!(code.contains("for i in"));
         assert!(code.contains("for j in"));
     }
-    
+
     #[test]
     fn test_generate_conditional_loop() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::Conditional,
-            1_000_000,
-            GenerationStrategy::Direct,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::Conditional, 1_000_000, GenerationStrategy::Direct);
         assert!(code.contains("killer_jit_loop_conditional"));
         assert!(code.contains("if i % 2 == 0"));
     }
-    
+
     #[test]
     fn test_generate_array_loop() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::ArrayAccess,
-            1_000_000,
-            GenerationStrategy::Direct,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::ArrayAccess, 1_000_000, GenerationStrategy::Direct);
         assert!(code.contains("killer_jit_loop_array"));
         assert!(code.contains("arr["));
     }
-    
+
     #[test]
     fn test_generate_function_call_loop() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::FunctionCall,
-            1_000_000,
-            GenerationStrategy::Direct,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::FunctionCall, 1_000_000, GenerationStrategy::Direct);
         assert!(code.contains("killer_jit_loop_function"));
         assert!(code.contains("operation("));
     }
-    
+
     #[test]
     fn test_vectorization_hints_added() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::Simple,
-            1_000_000,
-            GenerationStrategy::Vectorized,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::Simple, 1_000_000, GenerationStrategy::Vectorized);
         assert!(code.contains("SIMD") || code.len() > 100);
     }
-    
+
     #[test]
     fn test_auto_strategy() {
-        let code = OptimizedCodeGenerator::generate(
-            &LoopPattern::Simple,
-            1_000_000,
-            GenerationStrategy::Auto,
-        );
+        let code = OptimizedCodeGenerator::generate(&LoopPattern::Simple, 1_000_000, GenerationStrategy::Auto);
         assert!(code.contains("killer_jit_loop_simple"));
     }
 }

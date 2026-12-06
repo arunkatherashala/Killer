@@ -63,7 +63,12 @@ struct Parser<'a> {
 type R<T> = Result<T, String>;
 
 pub fn parse(src: &str) -> R<Table> {
-    let mut p = Parser { chars: src.chars().collect(), pos: 0, line: 1, _src: src };
+    let mut p = Parser {
+        chars: src.chars().collect(),
+        pos: 0,
+        line: 1,
+        _src: src,
+    };
     let mut root = Table::default();
     // path of the table currently being filled; `true` when its last segment is an array of tables
     let mut current: Vec<String> = Vec::new();
@@ -106,7 +111,9 @@ pub fn parse(src: &str) -> R<Table> {
                 match parent.entries.iter_mut().find(|(k, _)| k == last) {
                     Some((_, Value::Array(a))) => a.push(Value::Table(Table::default())),
                     Some(_) => return Err(p.err(&format!("'{}' is not an array of tables", last))),
-                    None => parent.entries.push((last.clone(), Value::Array(vec![Value::Table(Table::default())]))),
+                    None => parent
+                        .entries
+                        .push((last.clone(), Value::Array(vec![Value::Table(Table::default())]))),
                 }
             } else {
                 walk(&mut root, &path).map_err(|e| p.err(&e))?;
@@ -229,7 +236,9 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         let mut s = String::new();
         loop {
-            let Some(c) = self.peek() else { return Err(self.err("unterminated string")) };
+            let Some(c) = self.peek() else {
+                return Err(self.err("unterminated string"));
+            };
             self.pos += 1;
             if c == q {
                 return Ok(s);
@@ -238,7 +247,9 @@ impl<'a> Parser<'a> {
                 return Err(self.err("unterminated string"));
             }
             if c == '\\' && q == '"' {
-                let Some(e) = self.peek() else { return Err(self.err("unterminated string")) };
+                let Some(e) = self.peek() else {
+                    return Err(self.err("unterminated string"));
+                };
                 self.pos += 1;
                 match e {
                     'n' => s.push('\n'),
@@ -247,9 +258,14 @@ impl<'a> Parser<'a> {
                     '"' => s.push('"'),
                     '\\' => s.push('\\'),
                     'u' => {
-                        let hex: String = self.chars[self.pos..(self.pos + 4).min(self.chars.len())].iter().collect();
+                        let hex: String = self.chars[self.pos..(self.pos + 4).min(self.chars.len())]
+                            .iter()
+                            .collect();
                         self.pos += 4;
-                        let ch = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).ok_or_else(|| self.err("bad \\u escape"))?;
+                        let ch = u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .ok_or_else(|| self.err("bad \\u escape"))?;
                         s.push(ch);
                     }
                     other => return Err(self.err(&format!("unknown escape '\\{}'", other))),
@@ -311,14 +327,19 @@ impl<'a> Parser<'a> {
             }
             Some(_) => {
                 let start = self.pos;
-                while matches!(self.peek(), Some(c) if !c.is_whitespace() && c != ',' && c != ']' && c != '}' && c != '#') {
+                while matches!(self.peek(), Some(c) if !c.is_whitespace() && c != ',' && c != ']' && c != '}' && c != '#')
+                {
                     self.pos += 1;
                 }
                 let word: String = self.chars[start..self.pos].iter().collect();
                 match word.as_str() {
                     "true" => Ok(Value::Bool(true)),
                     "false" => Ok(Value::Bool(false)),
-                    w => w.replace('_', "").parse::<i64>().map(Value::Int).map_err(|_| self.err(&format!("unsupported value '{}' (strings must be quoted)", w))),
+                    w => w
+                        .replace('_', "")
+                        .parse::<i64>()
+                        .map(Value::Int)
+                        .map_err(|_| self.err(&format!("unsupported value '{}' (strings must be quoted)", w))),
                 }
             }
             None => Err(self.err("expected a value")),
@@ -360,7 +381,14 @@ fn inline(v: &Value) -> String {
             if t.entries.is_empty() {
                 "{}".to_string()
             } else {
-                format!("{{ {} }}", t.entries.iter().map(|(k, v)| format!("{} = {}", key_text(k), inline(v))).collect::<Vec<_>>().join(", "))
+                format!(
+                    "{{ {} }}",
+                    t.entries
+                        .iter()
+                        .map(|(k, v)| format!("{} = {}", key_text(k), inline(v)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
         }
     }

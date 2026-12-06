@@ -146,14 +146,29 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                 id
             });
             let timeout_ms = cfg.timeout_ms;
-            CONNS.with(|c| c.borrow_mut().insert(id, PgConn { stream: Some(stream), broken: None, timeout_ms }));
+            CONNS.with(|c| {
+                c.borrow_mut().insert(
+                    id,
+                    PgConn {
+                        stream: Some(stream),
+                        broken: None,
+                        timeout_ms,
+                    },
+                )
+            });
             Ok(Value::Number(id as f64))
         }
         "pg_query" | "pg_exec" => {
             let id = handle(args, name)?;
             let sql = match args.get(1) {
                 Some(Value::Str(s)) => s.to_string(),
-                Some(other) => return err(format!("{}(): the SQL must be a string, got {}", name, other.type_name())),
+                Some(other) => {
+                    return err(format!(
+                        "{}(): the SQL must be a string, got {}",
+                        name,
+                        other.type_name()
+                    ))
+                }
                 None => return err(format!("{}(conn, sql[, params]) is missing the SQL", name)),
             };
             if sql.as_bytes().contains(&0) {
@@ -178,7 +193,9 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let id = handle(args, name)?;
             let conn = CONNS.with(|c| c.borrow_mut().remove(&id));
             match conn {
-                Some(PgConn { stream: Some(mut s), .. }) => {
+                Some(PgConn {
+                    stream: Some(mut s), ..
+                }) => {
                     let _ = s.write_all(&[b'X', 0, 0, 0, 4]);
                     let _ = s.shutdown(std::net::Shutdown::Both);
                     Ok(Value::Bool(true))
@@ -195,20 +212,30 @@ fn handle(args: &[Value], who: &str) -> Result<u64, VmError> {
     match args.first() {
         Some(Value::Number(n)) if *n >= 1.0 && n.fract() == 0.0 && *n < 9.0e15 => Ok(*n as u64),
         Some(Value::Integer(n)) if *n >= 1 => Ok(*n as u64),
-        _ => err(format!("{}(): the first argument must be a connection from pg_connect()", who)),
+        _ => err(format!(
+            "{}(): the first argument must be a connection from pg_connect()",
+            who
+        )),
     }
 }
 
 /// Run `f` on connection `id`. The connection is taken out of the table meanwhile and put back afterwards; a
 /// protocol failure marks it broken (it is shut down and later calls fail with the original reason).
-fn with_conn(id: u64, who: &str, f: impl FnOnce(&mut TcpStream, Deadline) -> Result<QueryResult, PgErr>) -> Result<QueryResult, VmError> {
+fn with_conn(
+    id: u64,
+    who: &str,
+    f: impl FnOnce(&mut TcpStream, Deadline) -> Result<QueryResult, PgErr>,
+) -> Result<QueryResult, VmError> {
     let conn = CONNS.with(|c| c.borrow_mut().remove(&id));
     let mut conn = match conn {
         Some(c) => c,
         None => return err(format!("{}(): {} is not an open PostgreSQL connection", who, id)),
     };
     let outcome = match (&conn.broken, conn.stream.as_mut()) {
-        (Some(why), _) => Err(PgErr::Broken(format!("the connection is broken ({}); pg_close it and connect again", why))),
+        (Some(why), _) => Err(PgErr::Broken(format!(
+            "the connection is broken ({}); pg_close it and connect again",
+            why
+        ))),
         (None, Some(s)) => f(s, deadline_after(conn.timeout_ms)),
         (None, None) => Err(PgErr::Broken("the connection is closed".to_string())),
     };
@@ -255,9 +282,16 @@ fn config(args: &[Value]) -> Result<Config, VmError> {
         timeout_ms: 30_000,
     };
     match args.first() {
-        Some(Value::Str(url)) => parse_url(url, &mut cfg).map_err(|e| VmError::runtime_error(format!("pg_connect(): {}", e)))?,
+        Some(Value::Str(url)) => {
+            parse_url(url, &mut cfg).map_err(|e| VmError::runtime_error(format!("pg_connect(): {}", e)))?
+        }
         Some(Value::Dict(d)) => apply_dict(d, &mut cfg, true)?,
-        Some(other) => return err(format!("pg_connect(): expected a postgres:// URL or a dict, got {}", other.type_name())),
+        Some(other) => {
+            return err(format!(
+                "pg_connect(): expected a postgres:// URL or a dict, got {}",
+                other.type_name()
+            ))
+        }
         None => return err("pg_connect(url_or_dict[, opts]) is missing its argument"),
     }
     match args.get(1) {
@@ -271,7 +305,12 @@ fn config(args: &[Value]) -> Result<Config, VmError> {
     if cfg.database.is_empty() {
         cfg.database = cfg.user.clone();
     }
-    for (what, v) in [("user", &cfg.user), ("database", &cfg.database), ("password", &cfg.password), ("host", &cfg.host)] {
+    for (what, v) in [
+        ("user", &cfg.user),
+        ("database", &cfg.database),
+        ("password", &cfg.password),
+        ("host", &cfg.host),
+    ] {
         if v.as_bytes().contains(&0) {
             return err(format!("pg_connect(): the {} contains a NUL character", what));
         }
@@ -325,7 +364,9 @@ fn apply_dict(d: &SharedDict, cfg: &mut Config, connection: bool) -> Result<(), 
             "password" if connection => cfg.password = as_str()?,
             "database" | "dbname" if connection => cfg.database = as_str()?,
             "application_name" => cfg.application_name = Some(as_str()?),
-            "sslmode" => check_sslmode(&as_str()?).map_err(|e| VmError::runtime_error(format!("pg_connect(): {}", e)))?,
+            "sslmode" => {
+                check_sslmode(&as_str()?).map_err(|e| VmError::runtime_error(format!("pg_connect(): {}", e)))?
+            }
             "allow_md5" => cfg.allow_md5 = as_bool()?,
             "allow_cleartext" => cfg.allow_cleartext = as_bool()?,
             "connect_timeout_ms" => cfg.connect_timeout_ms = as_num(3_600_000)?,
@@ -396,7 +437,10 @@ fn parse_url(url: &str, cfg: &mut Config) -> Result<(), String> {
     };
     if host.contains(':') && !hostport.starts_with('[') {
         // not echoed: without an '@' this may be `user:password`
-        return Err("bad host in the URL (put an IPv6 address in [brackets]; percent-encode ':' and '@' in the password)".to_string());
+        return Err(
+            "bad host in the URL (put an IPv6 address in [brackets]; percent-encode ':' and '@' in the password)"
+                .to_string(),
+        );
     }
     if !host.is_empty() {
         cfg.host = percent_decode(&host, "host")?;
@@ -473,7 +517,10 @@ impl<'a> Cur<'a> {
                 self.i += n + 1;
                 Ok(s)
             }
-            None => broken(format!("malformed {} message from the server (missing string terminator)", self.what)),
+            None => broken(format!(
+                "malformed {} message from the server (missing string terminator)",
+                self.what
+            )),
         }
     }
     /// The message must be used up exactly: trailing bytes mean the server and the client disagree on its layout.
@@ -539,7 +586,10 @@ fn read_msg(s: &mut TcpStream, dl: Deadline) -> Result<(u8, Vec<u8>), PgErr> {
     }
     let body_len = len - 4;
     if body_len > MAX_MESSAGE {
-        return broken(format!("the server sent a {} byte message; the limit is {} bytes", body_len, MAX_MESSAGE));
+        return broken(format!(
+            "the server sent a {} byte message; the limit is {} bytes",
+            body_len, MAX_MESSAGE
+        ));
     }
     const CHUNK: usize = 64 * 1024;
     let mut body = Vec::with_capacity(body_len.min(CHUNK));
@@ -557,7 +607,8 @@ fn read_msg(s: &mut TcpStream, dl: Deadline) -> Result<(u8, Vec<u8>), PgErr> {
 
 /// A frontend message with type byte `t`.
 fn msg(t: u8, body: &[u8]) -> Result<Vec<u8>, PgErr> {
-    let len = u32::try_from(body.len() + 4).map_err(|_| PgErr::Server("the message is too large to send".to_string()))?;
+    let len =
+        u32::try_from(body.len() + 4).map_err(|_| PgErr::Server("the message is too large to send".to_string()))?;
     if body.len() > i32::MAX as usize - 4 {
         return Err(PgErr::Server("the message is too large to send".to_string()));
     }
@@ -593,7 +644,11 @@ fn server_error(body: &[u8]) -> Result<String, PgErr> {
         fields.insert(code, v);
     }
     let get = |k: u8| fields.get(&k).cloned().unwrap_or_default();
-    let severity = fields.get(&b'V').or_else(|| fields.get(&b'S')).cloned().unwrap_or_else(|| "ERROR".to_string());
+    let severity = fields
+        .get(&b'V')
+        .or_else(|| fields.get(&b'S'))
+        .cloned()
+        .unwrap_or_else(|| "ERROR".to_string());
     let mut out = format!("{}: {}", severity, get(b'M'));
     let state = get(b'C');
     if !state.is_empty() {
@@ -640,7 +695,11 @@ fn connect(cfg: &Config) -> Result<TcpStream, PgErr> {
         None => return broken(last),
     };
     let _ = s.set_nodelay(true);
-    let t = if cfg.timeout_ms == 0 { None } else { Some(Duration::from_millis(cfg.timeout_ms)) };
+    let t = if cfg.timeout_ms == 0 {
+        None
+    } else {
+        Some(Duration::from_millis(cfg.timeout_ms))
+    };
     s.set_read_timeout(t).map_err(io_err)?;
     s.set_write_timeout(t).map_err(io_err)?;
     let r = login(&mut s, cfg, deadline_after(cfg.timeout_ms));
@@ -653,7 +712,11 @@ fn connect(cfg: &Config) -> Result<TcpStream, PgErr> {
 
 fn startup_message(cfg: &Config) -> Vec<u8> {
     let mut body = PROTOCOL_3.to_be_bytes().to_vec();
-    let mut pairs = vec![("user", cfg.user.as_str()), ("database", cfg.database.as_str()), ("client_encoding", "UTF8")];
+    let mut pairs = vec![
+        ("user", cfg.user.as_str()),
+        ("database", cfg.database.as_str()),
+        ("client_encoding", "UTF8"),
+    ];
     if let Some(a) = &cfg.application_name {
         pairs.push(("application_name", a.as_str()));
     }
@@ -681,7 +744,9 @@ fn login(s: &mut TcpStream, cfg: &Config, dl: Deadline) -> Result<(), PgErr> {
                 match code {
                     0 => {
                         if scram.is_some() && !scram_verified {
-                            return broken("the server ended SCRAM authentication without proving it knows the password");
+                            return broken(
+                                "the server ended SCRAM authentication without proving it knows the password",
+                            );
                         }
                         authenticated = true;
                     }
@@ -717,7 +782,10 @@ fn login(s: &mut TcpStream, cfg: &Config, dl: Deadline) -> Result<(), PgErr> {
                             mechs.push(m);
                         }
                         if !mechs.iter().any(|m| m == "SCRAM-SHA-256") {
-                            return broken(format!("the server offers only unsupported SASL mechanisms: {}", mechs.join(", ")));
+                            return broken(format!(
+                                "the server offers only unsupported SASL mechanisms: {}",
+                                mechs.join(", ")
+                            ));
                         }
                         need_password(cfg)?;
                         let st = Scram::new().map_err(PgErr::Broken)?;
@@ -734,7 +802,9 @@ fn login(s: &mut TcpStream, cfg: &Config, dl: Deadline) -> Result<(), PgErr> {
                             Some(st) if st.server_first.is_none() => st,
                             _ => return broken("unexpected SASLContinue message from the server"),
                         };
-                        let fin = st.client_final(c.rest(), cfg.password.as_bytes()).map_err(PgErr::Broken)?;
+                        let fin = st
+                            .client_final(c.rest(), cfg.password.as_bytes())
+                            .map_err(PgErr::Broken)?;
                         send(s, &msg(b'p', fin.as_bytes())?, dl)?;
                     }
                     12 => {
@@ -745,8 +815,18 @@ fn login(s: &mut TcpStream, cfg: &Config, dl: Deadline) -> Result<(), PgErr> {
                         st.verify_server_final(c.rest()).map_err(PgErr::Broken)?;
                         scram_verified = true;
                     }
-                    2 | 6 | 7 | 8 | 9 => return broken(format!("the server asks for an unsupported authentication method (code {}: Kerberos/GSSAPI/SSPI)", code)),
-                    other => return broken(format!("the server asks for an unknown authentication method (code {})", other)),
+                    2 | 6 | 7 | 8 | 9 => {
+                        return broken(format!(
+                            "the server asks for an unsupported authentication method (code {}: Kerberos/GSSAPI/SSPI)",
+                            code
+                        ))
+                    }
+                    other => {
+                        return broken(format!(
+                            "the server asks for an unknown authentication method (code {})",
+                            other
+                        ))
+                    }
                 }
             }
             b'E' => return broken(server_error(&body)?),
@@ -757,7 +837,12 @@ fn login(s: &mut TcpStream, cfg: &Config, dl: Deadline) -> Result<(), PgErr> {
                 }
                 return Ok(());
             }
-            other => return broken(format!("unexpected message '{}' from the server during login", printable(other))),
+            other => {
+                return broken(format!(
+                    "unexpected message '{}' from the server during login",
+                    printable(other)
+                ))
+            }
         }
     }
 }
@@ -803,7 +888,13 @@ impl Scram {
     }
 
     fn with_nonce(nonce: &str, user: &str) -> Scram {
-        Scram { client_nonce: nonce.to_string(), user: user.to_string(), server_first: None, auth_message: String::new(), salted: [0; 32] }
+        Scram {
+            client_nonce: nonce.to_string(),
+            user: user.to_string(),
+            server_first: None,
+            auth_message: String::new(),
+            salted: [0; 32],
+        }
     }
 
     fn client_first_bare(&self) -> String {
@@ -816,7 +907,8 @@ impl Scram {
 
     /// Handle server-first; return client-final (with the proof).
     fn client_final(&mut self, server_first: &[u8], password: &[u8]) -> Result<String, String> {
-        let sf = std::str::from_utf8(server_first).map_err(|_| "malformed SCRAM server-first message (not UTF-8)".to_string())?;
+        let sf = std::str::from_utf8(server_first)
+            .map_err(|_| "malformed SCRAM server-first message (not UTF-8)".to_string())?;
         let mut nonce = None;
         let mut salt = None;
         let mut iters = None;
@@ -826,7 +918,10 @@ impl Scram {
             } else if let Some(v) = attr.strip_prefix("s=") {
                 salt = Some(b64decode(v).ok_or_else(|| "malformed SCRAM salt".to_string())?);
             } else if let Some(v) = attr.strip_prefix("i=") {
-                iters = Some(v.parse::<u32>().map_err(|_| format!("malformed SCRAM iteration count '{}'", v))?);
+                iters = Some(
+                    v.parse::<u32>()
+                        .map_err(|_| format!("malformed SCRAM iteration count '{}'", v))?,
+                );
             } else if attr.starts_with("m=") {
                 return Err("the server requires an unsupported SCRAM extension".to_string());
             }
@@ -842,7 +937,10 @@ impl Scram {
             return Err("malformed SCRAM server nonce".to_string());
         }
         if iters == 0 || iters > MAX_SCRAM_ITERATIONS {
-            return Err(format!("the SCRAM iteration count {} is outside 1..={}", iters, MAX_SCRAM_ITERATIONS));
+            return Err(format!(
+                "the SCRAM iteration count {} is outside 1..={}",
+                iters, MAX_SCRAM_ITERATIONS
+            ));
         }
         pbkdf2::pbkdf2_hmac::<Sha256>(password, &salt, iters, &mut self.salted);
         let client_key = hmac256(&self.salted, b"Client Key")?;
@@ -865,7 +963,10 @@ impl Scram {
         if let Some(e) = text.strip_prefix("e=") {
             return Err(format!("SCRAM authentication failed on the server: {}", e));
         }
-        let v = text.split(',').find_map(|a| a.strip_prefix("v=")).ok_or_else(|| "malformed SCRAM server-final message".to_string())?;
+        let v = text
+            .split(',')
+            .find_map(|a| a.strip_prefix("v="))
+            .ok_or_else(|| "malformed SCRAM server-final message".to_string())?;
         let got = b64decode(v).ok_or_else(|| "malformed SCRAM server signature".to_string())?;
         let server_key = hmac256(&self.salted, b"Server Key")?;
         let want = hmac256(&server_key, self.auth_message.as_bytes())?;
@@ -886,7 +987,11 @@ fn b64encode(data: &[u8]) -> String {
         let n = (c[0] as u32) << 16 | b1 << 8 | b2;
         out.push(B64[(n >> 18) as usize & 63] as char);
         out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
         out.push(if c.len() > 2 { B64[n as usize & 63] as char } else { '=' });
     }
     out
@@ -917,10 +1022,13 @@ fn b64decode(s: &str) -> Option<Vec<u8>> {
 
 fn md5(data: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14,
+        20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6,
+        10, 15, 21,
     ];
-    let k: Vec<u32> = (0..64).map(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32).collect();
+    let k: Vec<u32> = (0..64)
+        .map(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32)
+        .collect();
     let mut msg = data.to_vec();
     let bit_len = (data.len() as u64).wrapping_mul(8);
     msg.push(0x80);
@@ -986,7 +1094,11 @@ struct QueryResult {
 impl QueryResult {
     /// Consumes the result so the values are moved, not copied (only the column names are repeated per row).
     fn into_value(self) -> Value {
-        let count = if self.columns.is_empty() { affected(&self.tag) } else { self.rows.len() as u64 };
+        let count = if self.columns.is_empty() {
+            affected(&self.tag)
+        } else {
+            self.rows.len() as u64
+        };
         let columns: Vec<Value> = self.columns.iter().map(|c| Value::Str(c.clone().into())).collect();
         let names = &self.columns;
         let rows: Vec<Value> = self
@@ -1039,10 +1151,17 @@ fn params_text(params: &[Value], who: &str) -> Result<Vec<Option<String>>, VmErr
             Value::Bool(b) => Ok(Some(b.to_string())),
             Value::Integer(n) => Ok(Some(n.to_string())),
             Value::Number(n) if n.is_nan() => Ok(Some("NaN".to_string())),
-            Value::Number(n) if n.is_infinite() => Ok(Some(if *n > 0.0 { "Infinity" } else { "-Infinity" }.to_string())),
+            Value::Number(n) if n.is_infinite() => {
+                Ok(Some(if *n > 0.0 { "Infinity" } else { "-Infinity" }.to_string()))
+            }
             Value::Number(n) if n.fract() == 0.0 && n.abs() < 9.0e15 => Ok(Some(format!("{}", *n as i64))),
             Value::Number(n) => Ok(Some(format!("{}", n))),
-            other => err(format!("{}(): parameter {} must be a string, number, boolean or null, got {}", who, i + 1, other.type_name())),
+            other => err(format!(
+                "{}(): parameter {} must be a string, number, boolean or null, got {}",
+                who,
+                i + 1,
+                other.type_name()
+            )),
         })
         .collect()
 }
@@ -1061,7 +1180,14 @@ struct Collector {
 
 impl Collector {
     fn new() -> Self {
-        Collector { current: QueryResult::default(), last: None, have_description: false, bytes: 0, names_bytes: 0, error: None }
+        Collector {
+            current: QueryResult::default(),
+            last: None,
+            have_description: false,
+            bytes: 0,
+            names_bytes: 0,
+            error: None,
+        }
     }
 
     /// Handle one message; Ok(true) once ReadyForQuery arrived.
@@ -1079,13 +1205,20 @@ impl Collector {
                     let name = c.cstr()?;
                     names_bytes += name.len();
                     if names_bytes > MAX_COLUMN_NAME_BYTES {
-                        return broken(format!("the server sent column names longer than {} bytes in total", MAX_COLUMN_NAME_BYTES));
+                        return broken(format!(
+                            "the server sent column names longer than {} bytes in total",
+                            MAX_COLUMN_NAME_BYTES
+                        ));
                     }
                     cols.push(name);
                     c.bytes(18)?; // table oid, column number, type oid, type size, type modifier, format code
                 }
                 c.end()?;
-                self.current = QueryResult { columns: cols, rows: Vec::new(), tag: String::new() };
+                self.current = QueryResult {
+                    columns: cols,
+                    rows: Vec::new(),
+                    tag: String::new(),
+                };
                 self.names_bytes = names_bytes;
                 self.have_description = true;
             }
@@ -1096,7 +1229,11 @@ impl Collector {
                 let mut c = Cur::new(body, "DataRow");
                 let n = c.i16()?;
                 if n < 0 || n as usize != self.current.columns.len() {
-                    return broken(format!("malformed DataRow message from the server ({} columns, {} expected)", n, self.current.columns.len()));
+                    return broken(format!(
+                        "malformed DataRow message from the server ({} columns, {} expected)",
+                        n,
+                        self.current.columns.len()
+                    ));
                 }
                 let cost = ROW_OVERHEAD + body.len() + n as usize * VALUE_OVERHEAD + self.names_bytes;
                 self.bytes = self.bytes.saturating_add(cost);
@@ -1112,7 +1249,10 @@ impl Collector {
                     if len == -1 {
                         row.push(None);
                     } else if len < 0 {
-                        return broken(format!("malformed DataRow message from the server (column length {})", len));
+                        return broken(format!(
+                            "malformed DataRow message from the server (column length {})",
+                            len
+                        ));
                     } else {
                         row.push(Some(String::from_utf8_lossy(c.bytes(len as usize)?).to_string()));
                     }
@@ -1144,7 +1284,10 @@ impl Collector {
             b'G' => {
                 // COPY FROM STDIN is not supported: refuse it, the server then reports an error and gets ready
                 let mut b = Vec::new();
-                put_cstr(&mut b, "COPY FROM STDIN is not supported by the Killer PostgreSQL client");
+                put_cstr(
+                    &mut b,
+                    "COPY FROM STDIN is not supported by the Killer PostgreSQL client",
+                );
                 send(s, &msg(b'f', &b)?, dl)?;
             }
             b'H' => {
@@ -1230,8 +1373,11 @@ mod tests {
         let sf = b"r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
         let fin = st.client_final(sf, b"pencil").unwrap();
         assert_eq!(fin, "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=");
-        st.verify_server_final(b"v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=").unwrap();
-        assert!(st.verify_server_final(b"v=7rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=").is_err());
+        st.verify_server_final(b"v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+            .unwrap();
+        assert!(st
+            .verify_server_final(b"v=7rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+            .is_err());
         assert!(st.verify_server_final(b"e=invalid-proof").is_err());
     }
 
@@ -1239,9 +1385,15 @@ mod tests {
     fn md5_known_values() {
         assert_eq!(hex(&md5(b"")), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(hex(&md5(b"abc")), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(hex(&md5(b"The quick brown fox jumps over the lazy dog")), "9e107d9d372bb6826bd81d3542a419d6");
+        assert_eq!(
+            hex(&md5(b"The quick brown fox jumps over the lazy dog")),
+            "9e107d9d372bb6826bd81d3542a419d6"
+        );
         assert_eq!(hex(&md5(&[b'a'; 64])), "014842d480b571495a4a0363793f7367");
-        assert_eq!(md5_password("alice", "secret", &[1, 2, 3, 4]), "md598a0412b9c31436fc53776e863350083");
+        assert_eq!(
+            md5_password("alice", "secret", &[1, 2, 3, 4]),
+            "md598a0412b9c31436fc53776e863350083"
+        );
     }
 
     #[test]
@@ -1279,8 +1431,21 @@ mod tests {
             timeout_ms: 30_000,
         };
         let mut c = base();
-        parse_url("postgres://u:p%2Fw@[::1]:6543/db?application_name=app&connect_timeout=3", &mut c).unwrap();
-        assert_eq!((c.host.as_str(), c.port, c.user.as_str(), c.password.as_str(), c.database.as_str()), ("::1", 6543, "u", "p/w", "db"));
+        parse_url(
+            "postgres://u:p%2Fw@[::1]:6543/db?application_name=app&connect_timeout=3",
+            &mut c,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                c.host.as_str(),
+                c.port,
+                c.user.as_str(),
+                c.password.as_str(),
+                c.database.as_str()
+            ),
+            ("::1", 6543, "u", "p/w", "db")
+        );
         assert_eq!(c.application_name.as_deref(), Some("app"));
         assert_eq!(c.connect_timeout_ms, 3000);
         let mut c = base();
@@ -1333,6 +1498,9 @@ mod tests {
         assert!(c.end().is_err());
         c.u8().unwrap();
         c.end().unwrap();
-        assert_eq!(server_error(b"SERROR\0C42P01\0Mno\0\0").unwrap(), "ERROR: no (SQLSTATE 42P01)");
+        assert_eq!(
+            server_error(b"SERROR\0C42P01\0Mno\0\0").unwrap(),
+            "ERROR: no (SQLSTATE 42P01)"
+        );
     }
 }

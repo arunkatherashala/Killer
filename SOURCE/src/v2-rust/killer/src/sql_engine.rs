@@ -63,7 +63,10 @@ fn handle(args: &[Value], who: &str) -> Result<u64, VmError> {
     match args.first() {
         Some(Value::Number(n)) if *n >= 1.0 && n.fract() == 0.0 => Ok(*n as u64),
         Some(Value::Integer(n)) if *n >= 1 => Ok(*n as u64),
-        _ => err(format!("{}(): the first argument must be a database from sql_open()", who)),
+        _ => err(format!(
+            "{}(): the first argument must be a database from sql_open()",
+            who
+        )),
     }
 }
 
@@ -75,7 +78,10 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                 _ => return err("sql_open() expects a file path or \":memory:\""),
             };
             let db = if path == ":memory:" {
-                Db { path: None, tables: Vec::new() }
+                Db {
+                    path: None,
+                    tables: Vec::new(),
+                }
             } else {
                 crate::security::require_file_read()?;
                 let tables = match std::fs::read_to_string(&path) {
@@ -83,7 +89,10 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                     Err(e) => return err(format!("sql_open(): cannot read {}: {}", path, e)),
                 };
-                Db { path: Some(path.into_string()), tables }
+                Db {
+                    path: Some(path.into_string()),
+                    tables,
+                }
             };
             let id = NEXT.with(|n| {
                 let mut n = n.borrow_mut();
@@ -119,7 +128,11 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                 let stmt = parse(&sql, params.len())?;
                 let is_query = matches!(stmt, Stmt::Select(_));
                 if is_query != (name == "sql_query") {
-                    return err(if is_query { "sql_exec() cannot run a SELECT: use sql_query()".to_string() } else { "sql_query() runs SELECT only: use sql_exec()".to_string() });
+                    return err(if is_query {
+                        "sql_exec() cannot run a SELECT: use sql_query()".to_string()
+                    } else {
+                        "sql_query() runs SELECT only: use sql_exec()".to_string()
+                    });
                 }
                 let (result, changed) = run(db, stmt, &params)?;
                 if changed {
@@ -138,7 +151,12 @@ fn to_cell(v: &Value) -> Result<Cell, VmError> {
         Value::Number(n) => Cell::Num(*n),
         Value::Integer(i) => Cell::Num(*i as f64),
         Value::Str(s) => Cell::Text(s.clone().into_string()),
-        other => return err(format!("sql: a {} cannot be stored (use numbers, strings and null)", other.type_name())),
+        other => {
+            return err(format!(
+                "sql: a {} cannot be stored (use numbers, strings and null)",
+                other.type_name()
+            ))
+        }
     })
 }
 
@@ -182,7 +200,10 @@ fn tokenize(sql: &str) -> Result<Vec<Tok>, VmError> {
                 i += 1;
             }
             let t: String = c[s..i].iter().collect();
-            out.push(Tok::Num(t.parse().map_err(|_| VmError::runtime_error(format!("sql: bad number {}", t)))?));
+            out.push(Tok::Num(
+                t.parse()
+                    .map_err(|_| VmError::runtime_error(format!("sql: bad number {}", t)))?,
+            ));
         } else if ch == '\'' {
             i += 1;
             let mut s = String::new();
@@ -293,12 +314,30 @@ enum InsSrc {
 }
 
 enum Stmt {
-    Create { name: String, cols: Vec<String>, if_not_exists: bool },
-    Drop { name: String, if_exists: bool },
-    Insert { table: String, cols: Option<Vec<String>>, source: InsSrc },
+    Create {
+        name: String,
+        cols: Vec<String>,
+        if_not_exists: bool,
+    },
+    Drop {
+        name: String,
+        if_exists: bool,
+    },
+    Insert {
+        table: String,
+        cols: Option<Vec<String>>,
+        source: InsSrc,
+    },
     Select(Select),
-    Update { table: String, sets: Vec<(String, Expr)>, filter: Option<Expr> },
-    Delete { table: String, filter: Option<Expr> },
+    Update {
+        table: String,
+        sets: Vec<(String, Expr)>,
+        filter: Option<Expr>,
+    },
+    Delete {
+        table: String,
+        filter: Option<Expr>,
+    },
 }
 
 /// Deepest nesting of expressions the parser accepts (guards the stack).
@@ -315,12 +354,50 @@ fn kw(t: &Tok, word: &str) -> bool {
     matches!(t, Tok::Word(w) if w.eq_ignore_ascii_case(word))
 }
 
-const FUNCS: &[&str] = &["coalesce", "ifnull", "nullif", "abs", "round", "upper", "lower", "length", "substr"];
+const FUNCS: &[&str] = &[
+    "coalesce", "ifnull", "nullif", "abs", "round", "upper", "lower", "length", "substr",
+];
 
 fn reserved(w: &str) -> bool {
     matches!(
         w.to_lowercase().as_str(),
-        "from" | "where" | "group" | "having" | "order" | "limit" | "offset" | "join" | "inner" | "left" | "right" | "full" | "cross" | "natural" | "outer" | "on" | "using" | "union" | "intersect" | "except" | "as" | "set" | "values" | "select" | "and" | "or" | "not" | "is" | "in" | "like" | "between" | "then" | "when" | "else" | "end" | "asc" | "desc"
+        "from"
+            | "where"
+            | "group"
+            | "having"
+            | "order"
+            | "limit"
+            | "offset"
+            | "join"
+            | "inner"
+            | "left"
+            | "right"
+            | "full"
+            | "cross"
+            | "natural"
+            | "outer"
+            | "on"
+            | "using"
+            | "union"
+            | "intersect"
+            | "except"
+            | "as"
+            | "set"
+            | "values"
+            | "select"
+            | "and"
+            | "or"
+            | "not"
+            | "is"
+            | "in"
+            | "like"
+            | "between"
+            | "then"
+            | "when"
+            | "else"
+            | "end"
+            | "asc"
+            | "desc"
     )
 }
 
@@ -425,7 +502,11 @@ impl Parser {
             self.expect_kw("null")?;
             return Ok(Expr::IsNull(Box::new(l), neg));
         }
-        let neg = self.peek_kw("not") && self.t.get(self.p + 1).map_or(false, |t| kw(t, "like") || kw(t, "in") || kw(t, "between"));
+        let neg = self.peek_kw("not")
+            && self
+                .t
+                .get(self.p + 1)
+                .map_or(false, |t| kw(t, "like") || kw(t, "in") || kw(t, "between"));
         if neg {
             self.p += 1;
         }
@@ -474,7 +555,9 @@ impl Parser {
     fn term(&mut self) -> Result<Expr, VmError> {
         let mut l = self.unary()?;
         loop {
-            let op = ["*", "/", "%"].into_iter().find(|o| matches!(self.peek(), Some(Tok::Sym(x)) if x == o));
+            let op = ["*", "/", "%"]
+                .into_iter()
+                .find(|o| matches!(self.peek(), Some(Tok::Sym(x)) if x == o));
             match op {
                 Some(o) => {
                     self.p += 1;
@@ -494,7 +577,11 @@ impl Parser {
         self.atom()
     }
     fn case_expr(&mut self) -> Result<Expr, VmError> {
-        let operand = if self.peek_kw("when") { None } else { Some(Box::new(self.expr()?)) };
+        let operand = if self.peek_kw("when") {
+            None
+        } else {
+            Some(Box::new(self.expr()?))
+        };
         let mut arms = Vec::new();
         while self.accept_kw("when") {
             let c = self.expr()?;
@@ -504,7 +591,11 @@ impl Parser {
         if arms.is_empty() {
             return err("sql: CASE needs at least one WHEN ... THEN");
         }
-        let other = if self.accept_kw("else") { Some(Box::new(self.expr()?)) } else { None };
+        let other = if self.accept_kw("else") {
+            Some(Box::new(self.expr()?))
+        } else {
+            None
+        };
         self.expect_kw("end")?;
         Ok(Expr::Case(operand, arms, other))
     }
@@ -550,7 +641,11 @@ impl Parser {
                 if call && matches!(lower.as_str(), "count" | "sum" | "avg" | "min" | "max") {
                     self.p += 1;
                     let distinct = self.accept_kw("distinct");
-                    let arg = if self.accept_sym("*") { None } else { Some(Box::new(self.expr()?)) };
+                    let arg = if self.accept_sym("*") {
+                        None
+                    } else {
+                        Some(Box::new(self.expr()?))
+                    };
                     if distinct && arg.is_none() {
                         return err("sql: COUNT(DISTINCT *) is not valid");
                     }
@@ -559,7 +654,11 @@ impl Parser {
                 }
                 if call {
                     if !FUNCS.contains(&lower.as_str()) {
-                        return err(format!("sql: unknown function {}() (known: COUNT, SUM, AVG, MIN, MAX, {})", w, FUNCS.join(", ")));
+                        return err(format!(
+                            "sql: unknown function {}() (known: COUNT, SUM, AVG, MIN, MAX, {})",
+                            w,
+                            FUNCS.join(", ")
+                        ));
                     }
                     self.p += 1;
                     let mut args = Vec::new();
@@ -572,7 +671,9 @@ impl Parser {
                     }
                     return Ok(Expr::Func(lower, args));
                 }
-                if matches!(self.peek(), Some(Tok::Sym(s)) if s == ".") && matches!(self.t.get(self.p + 1), Some(Tok::Word(_))) {
+                if matches!(self.peek(), Some(Tok::Sym(s)) if s == ".")
+                    && matches!(self.t.get(self.p + 1), Some(Tok::Word(_)))
+                {
                     self.p += 1;
                     let c = self.ident()?;
                     return Ok(Expr::Col(format!("{}.{}", w, c)));
@@ -585,16 +686,27 @@ impl Parser {
 }
 
 fn parse(sql: &str, given: usize) -> Result<Stmt, VmError> {
-    let mut p = Parser { t: tokenize(sql)?, p: 0, params: 0, depth: 0 };
+    let mut p = Parser {
+        t: tokenize(sql)?,
+        p: 0,
+        params: 0,
+        depth: 0,
+    };
     let stmt = parse_stmt(&mut p)?;
     if p.p < p.t.len() {
         if p.peek_kw("union") || p.peek_kw("intersect") || p.peek_kw("except") {
             return err("sql: UNION, INTERSECT and EXCEPT are not supported");
         }
-        return err(format!("sql: unexpected {} after the end of the statement (one statement per call)", p.near()));
+        return err(format!(
+            "sql: unexpected {} after the end of the statement (one statement per call)",
+            p.near()
+        ));
     }
     if p.params != given {
-        return err(format!("sql: the statement has {} '?' but {} parameter(s) were given", p.params, given));
+        return err(format!(
+            "sql: the statement has {} '?' but {} parameter(s) were given",
+            p.params, given
+        ));
     }
     Ok(stmt)
 }
@@ -739,7 +851,17 @@ fn parse_select(p: &mut Parser) -> Result<Select, VmError> {
             offset = count_arg(p)?;
         }
     }
-    Ok(Select { distinct, items, from, filter, group, having, order, limit, offset })
+    Ok(Select {
+        distinct,
+        items,
+        from,
+        filter,
+        group,
+        having,
+        order,
+        limit,
+        offset,
+    })
 }
 
 fn parse_stmt(p: &mut Parser) -> Result<Stmt, VmError> {
@@ -778,7 +900,11 @@ fn parse_stmt(p: &mut Parser) -> Result<Stmt, VmError> {
             }
         }
         p.expect_sym(")")?;
-        return Ok(Stmt::Create { name, cols, if_not_exists });
+        return Ok(Stmt::Create {
+            name,
+            cols,
+            if_not_exists,
+        });
     }
     if p.accept_kw("drop") {
         p.expect_kw("table")?;
@@ -788,7 +914,10 @@ fn parse_stmt(p: &mut Parser) -> Result<Stmt, VmError> {
         } else {
             false
         };
-        return Ok(Stmt::Drop { name: p.ident()?, if_exists });
+        return Ok(Stmt::Drop {
+            name: p.ident()?,
+            if_exists,
+        });
     }
     if p.accept_kw("insert") {
         p.expect_kw("into")?;
@@ -805,7 +934,11 @@ fn parse_stmt(p: &mut Parser) -> Result<Stmt, VmError> {
         };
         if p.accept_kw("select") {
             let s = parse_select(p)?;
-            return Ok(Stmt::Insert { table, cols, source: InsSrc::Select(s) });
+            return Ok(Stmt::Insert {
+                table,
+                cols,
+                source: InsSrc::Select(s),
+            });
         }
         p.expect_kw("values")?;
         let mut rows = Vec::new();
@@ -821,7 +954,11 @@ fn parse_stmt(p: &mut Parser) -> Result<Stmt, VmError> {
                 break;
             }
         }
-        return Ok(Stmt::Insert { table, cols, source: InsSrc::Values(rows) });
+        return Ok(Stmt::Insert {
+            table,
+            cols,
+            source: InsSrc::Values(rows),
+        });
     }
     if p.accept_kw("update") {
         let table = p.ident()?;
@@ -847,7 +984,10 @@ fn parse_stmt(p: &mut Parser) -> Result<Stmt, VmError> {
     if p.accept_kw("select") {
         return Ok(Stmt::Select(parse_select(p)?));
     }
-    err(format!("sql: unknown statement near {} (supported: CREATE, DROP, INSERT, SELECT, UPDATE, DELETE)", p.near()))
+    err(format!(
+        "sql: unknown statement near {} (supported: CREATE, DROP, INSERT, SELECT, UPDATE, DELETE)",
+        p.near()
+    ))
 }
 
 fn count_arg(p: &mut Parser) -> Result<usize, VmError> {
@@ -892,7 +1032,9 @@ struct Ctx<'a> {
 /// Column lookup by bare name, ignoring any qualifier (used for INSERT and UPDATE targets).
 fn find_col(cols: &[String], name: &str) -> Result<usize, VmError> {
     let name = name.rsplit('.').next().unwrap_or(name);
-    cols.iter().position(|c| c.eq_ignore_ascii_case(name)).ok_or_else(|| VmError::runtime_error(format!("sql: no column named {} (columns: {})", name, cols.join(", "))))
+    cols.iter()
+        .position(|c| c.eq_ignore_ascii_case(name))
+        .ok_or_else(|| VmError::runtime_error(format!("sql: no column named {} (columns: {})", name, cols.join(", "))))
 }
 
 /// Finds `name` (`col` or `qualifier.col`) in this row or an enclosing one.
@@ -903,13 +1045,19 @@ fn resolve<'x>(cx: &'x Ctx<'x>, name: &str) -> Result<(&'x Ctx<'x>, usize), VmEr
     };
     let mut cur = Some(cx);
     while let Some(x) = cur {
-        let hits: Vec<usize> = (0..x.cols.len()).filter(|&i| x.cols[i].eq_ignore_ascii_case(c) && q.map_or(true, |q| x.quals[i].eq_ignore_ascii_case(q))).collect();
+        let hits: Vec<usize> = (0..x.cols.len())
+            .filter(|&i| x.cols[i].eq_ignore_ascii_case(c) && q.map_or(true, |q| x.quals[i].eq_ignore_ascii_case(q)))
+            .collect();
         match hits.len() {
             0 => cur = x.outer,
             1 => return Ok((x, hits[0])),
             _ => {
                 let owners: Vec<String> = hits.iter().map(|&i| format!("{}.{}", x.quals[i], c)).collect();
-                return err(format!("sql: ambiguous column name {}: it exists in several tables, write one of {}", name, owners.join(" or ")));
+                return err(format!(
+                    "sql: ambiguous column name {}: it exists in several tables, write one of {}",
+                    name,
+                    owners.join(" or ")
+                ));
             }
         }
     }
@@ -917,8 +1065,16 @@ fn resolve<'x>(cx: &'x Ctx<'x>, name: &str) -> Result<(&'x Ctx<'x>, usize), VmEr
         let mut cur = Some(cx);
         while let Some(x) = cur {
             if x.quals.iter().any(|a| a.eq_ignore_ascii_case(q)) {
-                let cols: Vec<&str> = (0..x.cols.len()).filter(|&i| x.quals[i].eq_ignore_ascii_case(q)).map(|i| x.cols[i].as_str()).collect();
-                return err(format!("sql: no column named {} in {} (columns: {})", c, q, cols.join(", ")));
+                let cols: Vec<&str> = (0..x.cols.len())
+                    .filter(|&i| x.quals[i].eq_ignore_ascii_case(q))
+                    .map(|i| x.cols[i].as_str())
+                    .collect();
+                return err(format!(
+                    "sql: no column named {} in {} (columns: {})",
+                    c,
+                    q,
+                    cols.join(", ")
+                ));
             }
             cur = x.outer;
         }
@@ -1041,11 +1197,19 @@ fn call_func(name: &str, a: &[Cell]) -> Result<Cell, VmError> {
         }
         "ifnull" => {
             want(2)?;
-            if a[0] != Cell::Null { a[0].clone() } else { a[1].clone() }
+            if a[0] != Cell::Null {
+                a[0].clone()
+            } else {
+                a[1].clone()
+            }
         }
         "nullif" => {
             want(2)?;
-            if compare(&a[0], &a[1]) == Some(std::cmp::Ordering::Equal) { Cell::Null } else { a[0].clone() }
+            if compare(&a[0], &a[1]) == Some(std::cmp::Ordering::Equal) {
+                Cell::Null
+            } else {
+                a[0].clone()
+            }
         }
         "abs" => {
             want(1)?;
@@ -1122,7 +1286,10 @@ fn call_func(name: &str, a: &[Cell]) -> Result<Cell, VmError> {
 fn scalar_sub(s: &Select, cx: &Ctx) -> Result<Cell, VmError> {
     let (names, rows) = run_select(cx.db, s, cx.params, Some(cx))?;
     if names.len() != 1 {
-        return err(format!("sql: a subquery used as a value must return one column, this one returns {}", names.len()));
+        return err(format!(
+            "sql: a subquery used as a value must return one column, this one returns {}",
+            names.len()
+        ));
     }
     Ok(rows.into_iter().next().map(|mut r| r.remove(0)).unwrap_or(Cell::Null))
 }
@@ -1175,7 +1342,10 @@ fn eval(e: &Expr, cx: &Ctx) -> Result<Cell, VmError> {
             let v = eval(x, cx)?;
             let (names, rows) = run_select(cx.db, s, cx.params, Some(cx))?;
             if names.len() != 1 {
-                return err(format!("sql: the subquery after IN must return one column, this one returns {}", names.len()));
+                return err(format!(
+                    "sql: the subquery after IN must return one column, this one returns {}",
+                    names.len()
+                ));
             }
             let items: Vec<Cell> = rows.into_iter().map(|mut r| r.remove(0)).collect();
             in_list(&v, &items, *neg)
@@ -1254,14 +1424,27 @@ fn eval(e: &Expr, cx: &Ctx) -> Result<Cell, VmError> {
         Expr::Agg(f, arg, distinct) => {
             let rows = match cx.group {
                 Some(g) => g,
-                None => return err(format!("sql: {}() is only allowed in the SELECT list, HAVING and ORDER BY (not in WHERE or ON)", f.to_uppercase())),
+                None => {
+                    return err(format!(
+                        "sql: {}() is only allowed in the SELECT list, HAVING and ORDER BY (not in WHERE or ON)",
+                        f.to_uppercase()
+                    ))
+                }
             };
             let mut vals: Vec<Cell> = Vec::new();
             for r in rows {
                 match arg {
                     None => vals.push(Cell::Num(1.0)),
                     Some(a) => {
-                        let sub = Ctx { quals: cx.quals, cols: cx.cols, row: r, params: cx.params, group: None, db: cx.db, outer: cx.outer };
+                        let sub = Ctx {
+                            quals: cx.quals,
+                            cols: cx.cols,
+                            row: r,
+                            params: cx.params,
+                            group: None,
+                            db: cx.db,
+                            outer: cx.outer,
+                        };
                         let v = eval(a, &sub)?;
                         if v != Cell::Null {
                             vals.push(v);
@@ -1298,7 +1481,14 @@ fn eval(e: &Expr, cx: &Ctx) -> Result<Cell, VmError> {
                     for v in vals {
                         let better = match &best {
                             None => true,
-                            Some(b) => compare(&v, b) == Some(if f == "min" { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }),
+                            Some(b) => {
+                                compare(&v, b)
+                                    == Some(if f == "min" {
+                                        std::cmp::Ordering::Less
+                                    } else {
+                                        std::cmp::Ordering::Greater
+                                    })
+                            }
                         };
                         if better {
                             best = Some(v);
@@ -1357,7 +1547,11 @@ fn has_agg(e: &Expr) -> bool {
         Expr::Between(a, b, c, _) => has_agg(a) || has_agg(b) || has_agg(c),
         Expr::In(a, l, _) => has_agg(a) || l.iter().any(has_agg),
         Expr::Func(_, l) => l.iter().any(has_agg),
-        Expr::Case(o, arms, other) => o.as_deref().map_or(false, has_agg) || arms.iter().any(|(c, r)| has_agg(c) || has_agg(r)) || other.as_deref().map_or(false, has_agg),
+        Expr::Case(o, arms, other) => {
+            o.as_deref().map_or(false, has_agg)
+                || arms.iter().any(|(c, r)| has_agg(c) || has_agg(r))
+                || other.as_deref().map_or(false, has_agg)
+        }
         _ => false,
     }
 }
@@ -1367,20 +1561,35 @@ fn find_table<'a>(db: &'a Db, name: &str) -> Result<&'a Table, VmError> {
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, t)| t)
-        .ok_or_else(|| VmError::runtime_error(format!("sql: no table named {} (tables: {})", name, db.tables.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))))
+        .ok_or_else(|| {
+            VmError::runtime_error(format!(
+                "sql: no table named {} (tables: {})",
+                name,
+                db.tables.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+            ))
+        })
 }
 
 fn table_mut<'a>(db: &'a mut Db, name: &str) -> Result<&'a mut Table, VmError> {
     if !db.tables.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
         find_table(db, name)?;
     }
-    Ok(db.tables.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, t)| t).unwrap())
+    Ok(db
+        .tables
+        .iter_mut()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, t)| t)
+        .unwrap())
 }
 
 /// Runs one statement; returns (result, whether the data changed).
 fn run(db: &mut Db, stmt: Stmt, params: &[Cell]) -> Result<(Value, bool), VmError> {
     match stmt {
-        Stmt::Create { name, cols, if_not_exists } => {
+        Stmt::Create {
+            name,
+            cols,
+            if_not_exists,
+        } => {
             if db.tables.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
                 if if_not_exists {
                     return Ok((Value::Number(0.0), false));
@@ -1415,7 +1624,15 @@ fn run(db: &mut Db, stmt: Stmt, params: &[Cell]) -> Result<(Value, bool), VmErro
                     InsSrc::Values(rows) => {
                         let mut out = Vec::new();
                         for r in rows {
-                            let cx = Ctx { quals: &[], cols: &[], row: &[], params, group: None, db: &*db, outer: None };
+                            let cx = Ctx {
+                                quals: &[],
+                                cols: &[],
+                                row: &[],
+                                params,
+                                group: None,
+                                db: &*db,
+                                outer: None,
+                            };
                             out.push(r.iter().map(|e| eval(e, &cx)).collect::<Result<Vec<_>, _>>()?);
                         }
                         out
@@ -1443,8 +1660,19 @@ fn run(db: &mut Db, stmt: Stmt, params: &[Cell]) -> Result<(Value, bool), VmErro
             let updates: Vec<(usize, Vec<(usize, Cell)>)> = {
                 let t = find_table(db, &table)?;
                 let quals = vec![table.clone(); t.cols.len()];
-                let targets: Vec<usize> = sets.iter().map(|(c, _)| find_col(&t.cols, c)).collect::<Result<_, _>>()?;
-                let empty = Ctx { quals: &quals, cols: &t.cols, row: &[], params, group: None, db: &*db, outer: None };
+                let targets: Vec<usize> = sets
+                    .iter()
+                    .map(|(c, _)| find_col(&t.cols, c))
+                    .collect::<Result<_, _>>()?;
+                let empty = Ctx {
+                    quals: &quals,
+                    cols: &t.cols,
+                    row: &[],
+                    params,
+                    group: None,
+                    db: &*db,
+                    outer: None,
+                };
                 for (_, e) in &sets {
                     check_cols(e, &empty)?;
                 }
@@ -1453,7 +1681,15 @@ fn run(db: &mut Db, stmt: Stmt, params: &[Cell]) -> Result<(Value, bool), VmErro
                 }
                 let mut ups = Vec::new();
                 for (ri, row) in t.rows.iter().enumerate() {
-                    let cx = Ctx { quals: &quals, cols: &t.cols, row, params, group: None, db: &*db, outer: None };
+                    let cx = Ctx {
+                        quals: &quals,
+                        cols: &t.cols,
+                        row,
+                        params,
+                        group: None,
+                        db: &*db,
+                        outer: None,
+                    };
                     if let Some(f) = &filter {
                         if !truthy(&eval(f, &cx)?) {
                             continue;
@@ -1481,13 +1717,35 @@ fn run(db: &mut Db, stmt: Stmt, params: &[Cell]) -> Result<(Value, bool), VmErro
                 let t = find_table(db, &table)?;
                 let quals = vec![table.clone(); t.cols.len()];
                 if let Some(f) = &filter {
-                    check_cols(f, &Ctx { quals: &quals, cols: &t.cols, row: &[], params, group: None, db: &*db, outer: None })?;
+                    check_cols(
+                        f,
+                        &Ctx {
+                            quals: &quals,
+                            cols: &t.cols,
+                            row: &[],
+                            params,
+                            group: None,
+                            db: &*db,
+                            outer: None,
+                        },
+                    )?;
                 }
                 let mut mask = Vec::new();
                 for row in &t.rows {
                     mask.push(match &filter {
                         None => true,
-                        Some(f) => truthy(&eval(f, &Ctx { quals: &quals, cols: &t.cols, row, params, group: None, db: &*db, outer: None })?),
+                        Some(f) => truthy(&eval(
+                            f,
+                            &Ctx {
+                                quals: &quals,
+                                cols: &t.cols,
+                                row,
+                                params,
+                                group: None,
+                                db: &*db,
+                                outer: None,
+                            },
+                        )?),
                     });
                 }
                 mask
@@ -1540,7 +1798,13 @@ fn use_aliases(e: &Expr, items: &[SelItem], base: &Ctx) -> Expr {
         Expr::InSub(a, s, n) => Expr::InSub(f(a), s.clone(), *n),
         Expr::Func(n, l) => Expr::Func(n.clone(), l.iter().map(|x| use_aliases(x, items, base)).collect()),
         Expr::Agg(n, a, d) => Expr::Agg(n.clone(), a.as_ref().map(|x| f(x)), *d),
-        Expr::Case(o, arms, other) => Expr::Case(o.as_ref().map(|x| f(x)), arms.iter().map(|(c, r)| (use_aliases(c, items, base), use_aliases(r, items, base))).collect(), other.as_ref().map(|x| f(x))),
+        Expr::Case(o, arms, other) => Expr::Case(
+            o.as_ref().map(|x| f(x)),
+            arms.iter()
+                .map(|(c, r)| (use_aliases(c, items, base), use_aliases(r, items, base)))
+                .collect(),
+            other.as_ref().map(|x| f(x)),
+        ),
         _ => e.clone(),
     }
 }
@@ -1564,21 +1828,38 @@ fn load_source(db: &Db, src: &Src, params: &[Cell], outer: Option<&Ctx>) -> Resu
     match src {
         Src::Table(name, _) => {
             let t = find_table(db, name)?;
-            Ok(Rel { quals: vec![q; t.cols.len()], cols: t.cols.clone(), rows: t.rows.clone() })
+            Ok(Rel {
+                quals: vec![q; t.cols.len()],
+                cols: t.cols.clone(),
+                rows: t.rows.clone(),
+            })
         }
         Src::Sub(s, _) => {
             let (names, rows) = run_select(db, s, params, outer)?;
-            Ok(Rel { quals: vec![q; names.len()], cols: names, rows })
+            Ok(Rel {
+                quals: vec![q; names.len()],
+                cols: names,
+                rows,
+            })
         }
     }
 }
 
 /// Runs a SELECT; returns the output column names and the rows. `outer` is the enclosing row for a correlated
 /// subquery.
-fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Result<(Vec<String>, Vec<Vec<Cell>>), VmError> {
+fn run_select(
+    db: &Db,
+    s: &Select,
+    params: &[Cell],
+    outer: Option<&Ctx>,
+) -> Result<(Vec<String>, Vec<Vec<Cell>>), VmError> {
     // FROM and JOINs
     let mut rel = match &s.from {
-        None => Rel { quals: Vec::new(), cols: Vec::new(), rows: vec![Vec::new()] },
+        None => Rel {
+            quals: Vec::new(),
+            cols: Vec::new(),
+            rows: vec![Vec::new()],
+        },
         Some(f) => load_source(db, &f.first, params, outer)?,
     };
     if let Some(f) = &s.from {
@@ -1587,7 +1868,10 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
             let right = load_source(db, &j.src, params, outer)?;
             let q = src_qual(&j.src);
             if !q.is_empty() && seen.iter().any(|x| x.eq_ignore_ascii_case(&q)) {
-                return err(format!("sql: the name {} is used twice in FROM; give one of them an alias (FROM {} AS other)", q, q));
+                return err(format!(
+                    "sql: the name {} is used twice in FROM; give one of them an alias (FROM {} AS other)",
+                    q, q
+                ));
             }
             seen.push(q);
             let mut quals = rel.quals.clone();
@@ -1598,7 +1882,18 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
                 if has_agg(on) {
                     return err("sql: aggregate functions are not allowed in ON");
                 }
-                check_cols(on, &Ctx { quals: &quals, cols: &cols, row: &[], params, group: None, db, outer })?;
+                check_cols(
+                    on,
+                    &Ctx {
+                        quals: &quals,
+                        cols: &cols,
+                        row: &[],
+                        params,
+                        group: None,
+                        db,
+                        outer,
+                    },
+                )?;
             }
             let mut rows = Vec::new();
             for l in &rel.rows {
@@ -1608,7 +1903,18 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
                     row.extend(r.iter().cloned());
                     let ok = match &j.on {
                         None => true,
-                        Some(on) => truthy(&eval(on, &Ctx { quals: &quals, cols: &cols, row: &row, params, group: None, db, outer })?),
+                        Some(on) => truthy(&eval(
+                            on,
+                            &Ctx {
+                                quals: &quals,
+                                cols: &cols,
+                                row: &row,
+                                params,
+                                group: None,
+                                db,
+                                outer,
+                            },
+                        )?),
                     };
                     if ok {
                         matched = true;
@@ -1624,7 +1930,15 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
             rel = Rel { quals, cols, rows };
         }
     }
-    let base = Ctx { quals: &rel.quals, cols: &rel.cols, row: &[], params, group: None, db, outer };
+    let base = Ctx {
+        quals: &rel.quals,
+        cols: &rel.cols,
+        row: &[],
+        params,
+        group: None,
+        db,
+        outer,
+    };
 
     // the output columns: either a column of the FROM rows (star) or an expression
     enum Proj<'e> {
@@ -1662,7 +1976,11 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
     }
     // two star columns with the same name (a join of tables that share a column) are named table.column
     for &(pos, ci) in &star_pos {
-        let dup = star_pos.iter().filter(|(_, cj)| rel.cols[*cj].eq_ignore_ascii_case(&rel.cols[ci])).count() > 1;
+        let dup = star_pos
+            .iter()
+            .filter(|(_, cj)| rel.cols[*cj].eq_ignore_ascii_case(&rel.cols[ci]))
+            .count()
+            > 1;
         if dup && !rel.quals[ci].is_empty() {
             names[pos] = format!("{}.{}", rel.quals[ci], rel.cols[ci]);
         }
@@ -1696,15 +2014,22 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
         let resolved = match g {
             Expr::Lit(Cell::Num(n)) if n.fract() == 0.0 && *n >= 1.0 => match item_expr(*n as usize - 1) {
                 Some(e) => e,
-                None => return err(format!("sql: GROUP BY position {} does not name a select-list expression", n)),
+                None => {
+                    return err(format!(
+                        "sql: GROUP BY position {} does not name a select-list expression",
+                        n
+                    ))
+                }
             },
-            Expr::Col(n) if !n.contains('.') && resolve(&base, n).is_err() => match s.items.iter().find_map(|it| match it {
-                SelItem::Item(e, nm) if nm.eq_ignore_ascii_case(n) => Some(e.clone()),
-                _ => None,
-            }) {
-                Some(e) => e,
-                None => g.clone(),
-            },
+            Expr::Col(n) if !n.contains('.') && resolve(&base, n).is_err() => {
+                match s.items.iter().find_map(|it| match it {
+                    SelItem::Item(e, nm) if nm.eq_ignore_ascii_case(n) => Some(e.clone()),
+                    _ => None,
+                }) {
+                    Some(e) => e,
+                    None => g.clone(),
+                }
+            }
             _ => g.clone(),
         };
         if has_agg(&resolved) {
@@ -1732,7 +2057,18 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
     for row in &rel.rows {
         let keep = match &filter {
             None => true,
-            Some(f) => truthy(&eval(f, &Ctx { quals: &rel.quals, cols: &rel.cols, row, params, group: None, db, outer })?),
+            Some(f) => truthy(&eval(
+                f,
+                &Ctx {
+                    quals: &rel.quals,
+                    cols: &rel.cols,
+                    row,
+                    params,
+                    group: None,
+                    db,
+                    outer,
+                },
+            )?),
         };
         if keep {
             rows.push(row);
@@ -1746,7 +2082,11 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
                 if i >= 1 && (i as usize) <= cells.len() {
                     return Ok(cells[i as usize - 1].clone());
                 }
-                return err(format!("sql: ORDER BY position {} is out of range (the query returns {} column(s))", n, cells.len()));
+                return err(format!(
+                    "sql: ORDER BY position {} is out of range (the query returns {} column(s))",
+                    n,
+                    cells.len()
+                ));
             }
             Expr::Col(n) if !n.contains('.') => {
                 if let Some(i) = names.iter().position(|nm| nm.eq_ignore_ascii_case(n)) {
@@ -1768,7 +2108,10 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
         Ok(cells)
     };
 
-    let aggregated = s.items.iter().any(|it| matches!(it, SelItem::Item(e, _) if has_agg(e))) || !group.is_empty() || s.having.is_some() || s.order.iter().any(|(e, _)| has_agg(e));
+    let aggregated = s.items.iter().any(|it| matches!(it, SelItem::Item(e, _) if has_agg(e)))
+        || !group.is_empty()
+        || s.having.is_some()
+        || s.order.iter().any(|(e, _)| has_agg(e));
     let mut out: Vec<(Vec<Cell>, Vec<Cell>)> = Vec::new(); // (cells, sort keys)
     if aggregated {
         if s.items.iter().any(|it| matches!(it, SelItem::Star(_))) {
@@ -1776,7 +2119,15 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
         }
         let mut groups: Vec<(Vec<Cell>, Vec<&Vec<Cell>>)> = Vec::new();
         for r in &rows {
-            let cx = Ctx { quals: &rel.quals, cols: &rel.cols, row: r, params, group: None, db, outer };
+            let cx = Ctx {
+                quals: &rel.quals,
+                cols: &rel.cols,
+                row: r,
+                params,
+                group: None,
+                db,
+                outer,
+            };
             let key: Vec<Cell> = group.iter().map(|g| eval(g, &cx)).collect::<Result<_, _>>()?;
             match groups.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, g)) => g.push(r),
@@ -1787,8 +2138,19 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
             groups.push((Vec::new(), Vec::new())); // an aggregate over no rows still gives one row
         }
         for (_, g) in &groups {
-            let first: Vec<Cell> = g.first().map(|r| (*r).clone()).unwrap_or_else(|| vec![Cell::Null; rel.cols.len()]);
-            let cx = Ctx { quals: &rel.quals, cols: &rel.cols, row: &first, params, group: Some(g), db, outer };
+            let first: Vec<Cell> = g
+                .first()
+                .map(|r| (*r).clone())
+                .unwrap_or_else(|| vec![Cell::Null; rel.cols.len()]);
+            let cx = Ctx {
+                quals: &rel.quals,
+                cols: &rel.cols,
+                row: &first,
+                params,
+                group: Some(g),
+                db,
+                outer,
+            };
             if let Some(h) = &having {
                 if !truthy(&eval(h, &cx)?) {
                     continue;
@@ -1803,7 +2165,15 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
         }
     } else {
         for r in &rows {
-            let cx = Ctx { quals: &rel.quals, cols: &rel.cols, row: r, params, group: None, db, outer };
+            let cx = Ctx {
+                quals: &rel.quals,
+                cols: &rel.cols,
+                row: r,
+                params,
+                group: None,
+                db,
+                outer,
+            };
             let cells = project(&cx)?;
             let mut keys = Vec::new();
             for (e, _) in &s.order {
@@ -1842,7 +2212,11 @@ fn run_select(db: &Db, s: &Select, params: &[Cell], outer: Option<&Ctx>) -> Resu
     }
     let total = out.len();
     let end = s.limit.map_or(total, |l| s.offset.saturating_add(l).min(total));
-    let result: Vec<Vec<Cell>> = if s.offset >= total { Vec::new() } else { out.drain(s.offset..end).map(|(c, _)| c).collect() };
+    let result: Vec<Vec<Cell>> = if s.offset >= total {
+        Vec::new()
+    } else {
+        out.drain(s.offset..end).map(|(c, _)| c).collect()
+    };
     Ok((names, result))
 }
 
@@ -1905,7 +2279,11 @@ fn save(db: &Db) -> Result<(), VmError> {
     crate::security::require_file_write()?;
     let mut text = String::from("KILLERSQL 1\n");
     for (name, t) in &db.tables {
-        text.push_str(&format!("T\t{}\t{}\n", esc(name), t.cols.iter().map(|c| esc(c)).collect::<Vec<_>>().join("\t")));
+        text.push_str(&format!(
+            "T\t{}\t{}\n",
+            esc(name),
+            t.cols.iter().map(|c| esc(c)).collect::<Vec<_>>().join("\t")
+        ));
         for r in &t.rows {
             let cells: Vec<String> = r
                 .iter()
@@ -1938,7 +2316,13 @@ fn load(text: &str) -> Result<Vec<(String, Table)>, VmError> {
     for line in lines {
         let parts: Vec<&str> = line.split('\t').collect();
         match parts.first() {
-            Some(&"T") if parts.len() >= 3 => tables.push((unesc(parts[1]), Table { cols: parts[2..].iter().map(|c| unesc(c)).collect(), rows: Vec::new() })),
+            Some(&"T") if parts.len() >= 3 => tables.push((
+                unesc(parts[1]),
+                Table {
+                    cols: parts[2..].iter().map(|c| unesc(c)).collect(),
+                    rows: Vec::new(),
+                },
+            )),
             Some(&"R") => {
                 let t = match tables.last_mut() {
                     Some((_, t)) => t,
@@ -1948,7 +2332,9 @@ fn load(text: &str) -> Result<Vec<(String, Table)>, VmError> {
                 for c in &parts[1..] {
                     row.push(match c.chars().next() {
                         Some('N') => Cell::Null,
-                        Some('n') => Cell::Num(c[1..].parse().map_err(|_| VmError::runtime_error("sql_open(): the database file is damaged (bad number)".to_string()))?),
+                        Some('n') => Cell::Num(c[1..].parse().map_err(|_| {
+                            VmError::runtime_error("sql_open(): the database file is damaged (bad number)".to_string())
+                        })?),
                         Some('s') => Cell::Text(unesc(&c[1..])),
                         _ => return err("sql_open(): the database file is damaged (bad cell)"),
                     });
@@ -1976,15 +2362,26 @@ mod tests {
 
     #[test]
     fn insert_select_update_delete() {
-        let mut db = Db { path: None, tables: Vec::new() };
+        let mut db = Db {
+            path: None,
+            tables: Vec::new(),
+        };
         exec(&mut db, "CREATE TABLE u (id INTEGER, name TEXT, age INTEGER)", &[]);
-        assert!(matches!(exec(&mut db, "INSERT INTO u VALUES (1, 'Ann', 30), (2, 'Bo', 20), (3, 'Cy', NULL)", &[]), Value::Number(n) if n == 3.0));
-        let r = exec(&mut db, "SELECT name FROM u WHERE age > ? ORDER BY name DESC", &[Cell::Num(10.0)]);
+        assert!(
+            matches!(exec(&mut db, "INSERT INTO u VALUES (1, 'Ann', 30), (2, 'Bo', 20), (3, 'Cy', NULL)", &[]), Value::Number(n) if n == 3.0)
+        );
+        let r = exec(
+            &mut db,
+            "SELECT name FROM u WHERE age > ? ORDER BY name DESC",
+            &[Cell::Num(10.0)],
+        );
         match r {
             Value::Array(a) => assert_eq!(a.to_vec().len(), 2),
             _ => panic!(),
         }
-        assert!(matches!(exec(&mut db, "UPDATE u SET age = age + 1 WHERE name = 'Bo'", &[]), Value::Number(n) if n == 1.0));
+        assert!(
+            matches!(exec(&mut db, "UPDATE u SET age = age + 1 WHERE name = 'Bo'", &[]), Value::Number(n) if n == 1.0)
+        );
         assert!(matches!(exec(&mut db, "DELETE FROM u WHERE age IS NULL", &[]), Value::Number(n) if n == 1.0));
     }
 

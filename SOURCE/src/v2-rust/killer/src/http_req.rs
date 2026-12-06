@@ -82,7 +82,11 @@ pub fn url_host(url: &str) -> Option<String> {
     } else {
         auth.split(':').next()?.to_string()
     };
-    if host.is_empty() { None } else { Some(host.to_ascii_lowercase()) }
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
 }
 
 pub fn is_loopback_host(h: &str) -> bool {
@@ -133,10 +137,20 @@ pub fn classify_ip(ip: std::net::IpAddr) -> NetClass {
                 return classify_v4(v4);
             }
             if seg[..6] == [0, 0, 0, 0, 0, 0] && !(seg[6] == 0 && seg[7] <= 1) {
-                return classify_v4(std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8));
+                return classify_v4(std::net::Ipv4Addr::new(
+                    (seg[6] >> 8) as u8,
+                    seg[6] as u8,
+                    (seg[7] >> 8) as u8,
+                    seg[7] as u8,
+                ));
             }
             if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-                return classify_v4(std::net::Ipv4Addr::new((seg[6] >> 8) as u8, seg[6] as u8, (seg[7] >> 8) as u8, seg[7] as u8));
+                return classify_v4(std::net::Ipv4Addr::new(
+                    (seg[6] >> 8) as u8,
+                    seg[6] as u8,
+                    (seg[7] >> 8) as u8,
+                    seg[7] as u8,
+                ));
             }
             if a.is_loopback() || a.is_unspecified() {
                 NetClass::Loopback
@@ -195,19 +209,36 @@ pub fn url_port(url: &str) -> u16 {
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", url));
     let end = rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len());
     let auth = rest[..end].rsplit('@').next().unwrap_or("");
-    let after_host = if auth.starts_with('[') { auth.split_once(']').map(|x| x.1).unwrap_or("") } else { &auth[auth.find(':').unwrap_or(auth.len())..] };
-    after_host.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 })
+    let after_host = if auth.starts_with('[') {
+        auth.split_once(']').map(|x| x.1).unwrap_or("")
+    } else {
+        &auth[auth.find(':').unwrap_or(auth.len())..]
+    };
+    after_host
+        .strip_prefix(':')
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 })
 }
 
 fn proxy_configured() -> bool {
-    ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY"]
-        .iter()
-        .any(|k| std::env::var(k).map_or(false, |v| !v.trim().is_empty()))
+    [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+        "http_proxy",
+        "HTTP_PROXY",
+    ]
+    .iter()
+    .any(|k| std::env::var(k).map_or(false, |v| !v.trim().is_empty()))
 }
 
 fn is_metadata_name(h: &str) -> bool {
     let h = h.trim_end_matches('.');
-    h == "metadata.google.internal" || h == "metadata" || h == "instance-data" || h.ends_with(".metadata.google.internal")
+    h == "metadata.google.internal"
+        || h == "metadata"
+        || h == "instance-data"
+        || h.ends_with(".metadata.google.internal")
 }
 
 fn check_class(class: NetClass, host: &str, spec: &ReqSpec) -> Result<(), String> {
@@ -240,7 +271,10 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
     let rest = spec.url.split_once("://").map(|x| x.1).unwrap_or("");
     let end = rest.find(|c| c == '/' || c == '?' || c == '#').unwrap_or(rest.len());
     let authority = &rest[..end];
-    if authority.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+    if authority
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
         return deny("the host part contains control characters, whitespace or a backslash");
     }
     let host = match url_host(&spec.url) {
@@ -255,7 +289,11 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
             None => (host.as_str(), None),
         };
         if let Some(z) = zone {
-            if z.is_empty() || !z.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+            if z.is_empty()
+                || !z
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+            {
                 return deny("invalid IPv6 zone id");
             }
         }
@@ -271,7 +309,11 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
         return deny("percent-encoded host names are not accepted");
     }
     let host = host.trim_end_matches('.').to_string();
-    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
         return deny("the host is not a plain IP address or DNS name");
     }
     if is_metadata_name(&host) {
@@ -300,7 +342,16 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
     for ip in &addrs {
         check_class(classify_ip(*ip), &format!("{} (resolves to {})", host, ip), spec)?;
     }
-    let list: Vec<String> = addrs.iter().map(|ip| if ip.is_ipv6() { format!("[{}]", ip) } else { ip.to_string() }).collect();
+    let list: Vec<String> = addrs
+        .iter()
+        .map(|ip| {
+            if ip.is_ipv6() {
+                format!("[{}]", ip)
+            } else {
+                ip.to_string()
+            }
+        })
+        .collect();
     Ok(vec![format!("{}:{}:{}", host, port, list.join(","))])
 }
 
@@ -324,7 +375,10 @@ pub fn validate_url(url: &str, allow_http: bool) -> Result<(), String> {
             shown
         ));
     }
-    Err(format!("Invalid URL: must start with https:// (or http:// for localhost)\nGot: {}", shown))
+    Err(format!(
+        "Invalid URL: must start with https:// (or http:// for localhost)\nGot: {}",
+        shown
+    ))
 }
 
 fn check_header(name: &str, value: &str) -> Result<(), String> {
@@ -433,7 +487,12 @@ pub fn backoff_ms(attempt: u32) -> u64 {
 /// Split curl's `-i` output into (status, header lines, raw head, body), skipping 1xx blocks.
 pub fn parse_response(raw: &[u8]) -> Result<Resp, String> {
     let (status, headers, raw_head, body) = split_response(raw)?;
-    Ok(Resp { status, headers, raw_head, body: String::from_utf8_lossy(body).into_owned() })
+    Ok(Resp {
+        status,
+        headers,
+        raw_head,
+        body: String::from_utf8_lossy(body).into_owned(),
+    })
 }
 
 /// [`parse_response`] with the body left as bytes.
@@ -462,7 +521,10 @@ fn split_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, String, &[u
             continue;
         }
         let headers = lines
-            .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())))
+            .filter_map(|l| {
+                l.split_once(':')
+                    .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+            })
             .collect();
         return Ok((status, headers, head, after));
     }
@@ -472,7 +534,12 @@ fn one_attempt(spec: &ReqSpec) -> Result<Resp, (String, bool)> {
     let cfg = build_config(spec).map_err(|e| (e, false))?;
     let stdout = run_curl(spec, &cfg)?;
     if spec.output.is_some() {
-        return Ok(Resp { status: 200, headers: vec![], raw_head: String::new(), body: String::new() });
+        return Ok(Resp {
+            status: 200,
+            headers: vec![],
+            raw_head: String::new(),
+            body: String::new(),
+        });
     }
     parse_response(&stdout).map_err(|e| (e, false))
 }
@@ -486,15 +553,25 @@ fn run_curl(spec: &ReqSpec, cfg: &str) -> Result<Vec<u8>, (String, bool)> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| (format!("curl not found: {}. Install curl from https://curl.se", e), false))?;
+        .map_err(|e| {
+            (
+                format!("curl not found: {}. Install curl from https://curl.se", e),
+                false,
+            )
+        })?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(cfg.as_bytes());
     }
-    let out = child.wait_with_output().map_err(|e| (format!("curl failed: {}", e), true))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| (format!("curl failed: {}", e), true))?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
         // exit 6/7/28/35/52/55/56 are connection-level failures worth retrying
-        let retry = matches!(out.status.code(), Some(6) | Some(7) | Some(28) | Some(35) | Some(52) | Some(55) | Some(56));
+        let retry = matches!(
+            out.status.code(),
+            Some(6) | Some(7) | Some(28) | Some(35) | Some(52) | Some(55) | Some(56)
+        );
         return Err((format!("HTTP request failed: {}", msg), retry));
     }
     Ok(out.stdout)
@@ -545,7 +622,9 @@ pub fn fetch_bytes(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result
         let (status, headers, _, body) = split_response(&stdout)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let loc = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.clone());
-            let Some(loc) = loc else { return Err(format!("HTTP {} redirect without a Location header", status)) };
+            let Some(loc) = loc else {
+                return Err(format!("HTTP {} redirect without a Location header", status));
+            };
             if hops >= max_redirects {
                 return Err(format!("too many redirects (more than {})", max_redirects));
             }
@@ -591,12 +670,25 @@ pub fn exec(spec: &ReqSpec) -> Result<Resp, String> {
 
 pub fn headers_from(d: &SharedDict) -> Vec<(String, String)> {
     d.iter()
-        .map(|(k, v)| (k, match v { Value::Str(s) => s.into_string(), other => format!("{}", other) }))
+        .map(|(k, v)| {
+            (
+                k,
+                match v {
+                    Value::Str(s) => s.into_string(),
+                    other => format!("{}", other),
+                },
+            )
+        })
         .collect()
 }
 
 pub fn resp_to_value(r: &Resp) -> Value {
-    let h = SharedDict::from_pairs(r.headers.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone().into()))).collect());
+    let h = SharedDict::from_pairs(
+        r.headers
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::Str(v.clone().into())))
+            .collect(),
+    );
     Value::Dict(SharedDict::from_pairs(vec![
         ("status".to_string(), Value::Number(r.status as f64)),
         ("headers".to_string(), Value::Dict(h)),
@@ -617,16 +709,29 @@ pub fn builtin_http_request(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
     let d = match args {
         [Value::Dict(d)] => d,
-        _ => return Err(VmError::runtime_error("http_request(opts) expects one dict {method, url, headers, body, timeout, retries, insecure}".to_string())),
+        _ => {
+            return Err(VmError::runtime_error(
+                "http_request(opts) expects one dict {method, url, headers, body, timeout, retries, insecure}"
+                    .to_string(),
+            ))
+        }
     };
     let url = match d.get("url") {
         Some(Value::Str(u)) => u,
-        _ => return Err(VmError::runtime_error("http_request: opts.url must be a string".to_string())),
+        _ => {
+            return Err(VmError::runtime_error(
+                "http_request: opts.url must be a string".to_string(),
+            ))
+        }
     };
     let method = match d.get("method") {
         Some(Value::Str(m)) => m,
         None | Some(Value::Null) => "GET".to_string().into(),
-        _ => return Err(VmError::runtime_error("http_request: opts.method must be a string".to_string())),
+        _ => {
+            return Err(VmError::runtime_error(
+                "http_request: opts.method must be a string".to_string(),
+            ))
+        }
     };
     if !method.bytes().all(|c| c.is_ascii_alphabetic()) || method.is_empty() {
         return Err(VmError::runtime_error("http_request: invalid method".to_string()));
@@ -640,7 +745,8 @@ pub fn builtin_http_request(args: &[Value]) -> Result<Value, VmError> {
         Some(Value::Str(s)) => Some(s.into_string()),
         Some(v @ (Value::Dict(_) | Value::Array(_))) => {
             if !spec.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
-                spec.headers.push(("Content-Type".to_string(), "application/json".to_string()));
+                spec.headers
+                    .push(("Content-Type".to_string(), "application/json".to_string()));
             }
             Some(crate::json_lang::stringify(&v, 0).map_err(VmError::runtime_error)?)
         }
@@ -676,7 +782,14 @@ mod tests {
     #[test]
     fn no_secret_ever_appears_in_argv() {
         let argv = build_argv(&secret_spec()).join(" ");
-        for secret in ["SK-TOPSECRET", "KEYSECRET", "BODYSECRET", "URLSECRET", "Authorization", "93.184.216.34"] {
+        for secret in [
+            "SK-TOPSECRET",
+            "KEYSECRET",
+            "BODYSECRET",
+            "URLSECRET",
+            "Authorization",
+            "93.184.216.34",
+        ] {
             assert!(!argv.contains(secret), "{} leaked into argv: {}", secret, argv);
         }
         assert!(argv.contains("-K -"));
@@ -739,7 +852,8 @@ mod tests {
 
     #[test]
     fn parses_responses_skipping_100_continue() {
-        let raw = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nX-A: b\r\n\r\nhello";
+        let raw =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nX-A: b\r\n\r\nhello";
         let r = parse_response(raw).unwrap();
         assert_eq!(r.status, 201);
         assert_eq!(r.body, "hello");
@@ -752,13 +866,19 @@ mod tests {
         assert!(insecure_warning(&s).is_none());
         s.insecure = true;
         let w = insecure_warning(&s).unwrap();
-        assert!(w.contains("example.com") && w.contains("DISABLED") && w.contains("insecure: true"), "{w}");
+        assert!(
+            w.contains("example.com") && w.contains("DISABLED") && w.contains("insecure: true"),
+            "{w}"
+        );
         assert!(!w.contains("SECRET") && !w.contains("pw"), "{w}");
     }
 
     #[test]
     fn host_extraction() {
-        assert_eq!(url_host("https://User:pw@Example.com:8443/p?q=1").as_deref(), Some("example.com"));
+        assert_eq!(
+            url_host("https://User:pw@Example.com:8443/p?q=1").as_deref(),
+            Some("example.com")
+        );
         assert_eq!(url_host("http://[::1]:9/").as_deref(), Some("::1"));
     }
 
@@ -774,7 +894,10 @@ mod tests {
     fn redirect_locations_resolve_against_the_request_url() {
         let b = "https://a.example/dir/img.png?x=1";
         assert_eq!(resolve_location(b, "https://b.example/z"), "https://b.example/z");
-        assert_eq!(resolve_location(b, "http://169.254.169.254/"), "http://169.254.169.254/");
+        assert_eq!(
+            resolve_location(b, "http://169.254.169.254/"),
+            "http://169.254.169.254/"
+        );
         assert_eq!(resolve_location(b, "//c.example/p"), "https://c.example/p");
         assert_eq!(resolve_location(b, "/root"), "https://a.example/root");
         assert_eq!(resolve_location(b, "other.png"), "https://a.example/dir/other.png");
@@ -806,10 +929,26 @@ mod tests {
 
     #[test]
     fn ssrf_blocks_loopback_private_and_metadata_by_default() {
-        for u in ["http://127.0.0.1:9/", "http://[::1]:9/", "http://10.0.0.5/", "http://192.168.0.1/", "http://[fc00::1]/",
-                  "http://[::ffff:7f00:1]/", "http://[::ffff:127.0.0.1]/", "http://localhost:9/", "http://0.0.0.0/",
-                  "http://2130706433/", "http://0x7f.1/", "http://0177.0.0.1/", "http://127.1/", "http://0xa9fea9fe/", "http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/",
-                  "http://[fd00:ec2::254]/", "http://metadata.google.internal/computeMetadata/v1/"] {
+        for u in [
+            "http://127.0.0.1:9/",
+            "http://[::1]:9/",
+            "http://10.0.0.5/",
+            "http://192.168.0.1/",
+            "http://[fc00::1]/",
+            "http://[::ffff:7f00:1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://localhost:9/",
+            "http://0.0.0.0/",
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://0177.0.0.1/",
+            "http://127.1/",
+            "http://0xa9fea9fe/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/",
+            "http://[fd00:ec2::254]/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
             assert!(blocked(u, false, false), "{} should be blocked", u);
         }
     }
@@ -819,10 +958,20 @@ mod tests {
         assert!(!blocked("http://127.0.0.1:9/", true, false));
         assert!(!blocked("http://[::1]:9/", true, false));
         assert!(!blocked("http://localhost:9/", true, false));
-        for u in ["http://169.254.169.254/", "http://[fd00:ec2::254]/", "http://[::ffff:169.254.169.254]/", "http://169.254.1.1/",
-                  "http://[fe80::1]/", "http://metadata.google.internal/"] {
+        for u in [
+            "http://169.254.169.254/",
+            "http://[fd00:ec2::254]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://169.254.1.1/",
+            "http://[fe80::1]/",
+            "http://metadata.google.internal/",
+        ] {
             assert!(blocked(u, true, false), "{} must stay blocked with allow_private", u);
-            assert!(!blocked(u, true, true) || u.contains("metadata.google"), "{} should unlock with allow_metadata", u);
+            assert!(
+                !blocked(u, true, true) || u.contains("metadata.google"),
+                "{} should unlock with allow_metadata",
+                u
+            );
         }
     }
 
@@ -832,7 +981,11 @@ mod tests {
         let mut s = ReqSpec::new("GET", "http://127.0.0.1:9/");
         s.allow_http = true;
         let e = build_config(&s).unwrap_err();
-        assert!(e.contains("allow_private") && e.contains("KILLER_ALLOW_PRIVATE_NET"), "{}", e);
+        assert!(
+            e.contains("allow_private") && e.contains("KILLER_ALLOW_PRIVATE_NET"),
+            "{}",
+            e
+        );
     }
 
     #[test]

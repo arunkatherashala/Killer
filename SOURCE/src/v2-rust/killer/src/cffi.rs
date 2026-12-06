@@ -17,17 +17,29 @@ mod sys {
         fn GetProcAddress(h: *mut c_void, name: *const c_char) -> *mut c_void;
         fn FreeLibrary(h: *mut c_void) -> i32;
     }
-    pub unsafe fn open(path: *const c_char) -> *mut c_void { LoadLibraryA(path) }
-    pub unsafe fn sym(h: *mut c_void, name: *const c_char) -> *mut c_void { GetProcAddress(h, name) }
-    pub unsafe fn close(h: *mut c_void) { FreeLibrary(h); }
+    pub unsafe fn open(path: *const c_char) -> *mut c_void {
+        LoadLibraryA(path)
+    }
+    pub unsafe fn sym(h: *mut c_void, name: *const c_char) -> *mut c_void {
+        GetProcAddress(h, name)
+    }
+    pub unsafe fn close(h: *mut c_void) {
+        FreeLibrary(h);
+    }
 }
 
 #[cfg(unix)]
 mod sys {
     use std::ffi::{c_char, c_void};
-    pub unsafe fn open(path: *const c_char) -> *mut c_void { libc::dlopen(path, libc::RTLD_NOW) }
-    pub unsafe fn sym(h: *mut c_void, name: *const c_char) -> *mut c_void { libc::dlsym(h, name) }
-    pub unsafe fn close(h: *mut c_void) { libc::dlclose(h); }
+    pub unsafe fn open(path: *const c_char) -> *mut c_void {
+        libc::dlopen(path, libc::RTLD_NOW)
+    }
+    pub unsafe fn sym(h: *mut c_void, name: *const c_char) -> *mut c_void {
+        libc::dlsym(h, name)
+    }
+    pub unsafe fn close(h: *mut c_void) {
+        libc::dlclose(h);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +84,9 @@ pub fn close(id: usize) -> Result<(), String> {
 }
 
 fn parse_sig(sig: &str) -> Result<(Vec<char>, char), String> {
-    let (a, r) = sig.split_once('>').ok_or("ffi_call: signature must look like \"dd>d\"")?;
+    let (a, r) = sig
+        .split_once('>')
+        .ok_or("ffi_call: signature must look like \"dd>d\"")?;
     let args: Vec<char> = a.chars().collect();
     if args.iter().any(|c| !matches!(c, 'i' | 'l' | 'p' | 'd' | 's')) {
         return Err("ffi_call: arg codes are i, l, p, d, s".into());
@@ -114,7 +128,11 @@ macro_rules! call_doubles {
 pub fn call(id: usize, symbol: &str, sig: &str, args: &[FfiArg]) -> Result<FfiRet, String> {
     let (codes, ret) = parse_sig(sig)?;
     if codes.len() != args.len() {
-        return Err(format!("ffi_call: signature has {} args, got {}", codes.len(), args.len()));
+        return Err(format!(
+            "ffi_call: signature has {} args, got {}",
+            codes.len(),
+            args.len()
+        ));
     }
     let handle = {
         let libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
@@ -210,12 +228,20 @@ pub fn mem_alloc(size: usize) -> Result<usize, String> {
     if p.is_null() {
         return Err("ffi_alloc: out of memory".into());
     }
-    BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(p as usize, size);
+    BLOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(p as usize, size);
     Ok(p as usize)
 }
 
 pub fn mem_free(ptr: usize) -> Result<(), String> {
-    let size = BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(&ptr))
+    let size = BLOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|m| m.remove(&ptr))
         .ok_or_else(|| "ffi_free: not a pointer from ffi_alloc (or already freed)".to_string())?;
     unsafe { dealloc(ptr as *mut u8, Layout::from_size_align(size, 16).unwrap()) };
     Ok(())
@@ -223,25 +249,44 @@ pub fn mem_free(ptr: usize) -> Result<(), String> {
 
 fn check(ptr: usize, off: usize, len: usize) -> Result<usize, String> {
     let guard = BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
-    let size = guard.as_ref().and_then(|m| m.get(&ptr)).ok_or("ffi: pointer was not allocated by ffi_alloc")?;
+    let size = guard
+        .as_ref()
+        .and_then(|m| m.get(&ptr))
+        .ok_or("ffi: pointer was not allocated by ffi_alloc")?;
     match off.checked_add(len) {
         Some(end) if end <= *size => Ok(ptr + off),
-        _ => Err(format!("ffi: access out of bounds (offset {} len {} of {})", off, len, size)),
+        _ => Err(format!(
+            "ffi: access out of bounds (offset {} len {} of {})",
+            off, len, size
+        )),
     }
 }
 
 fn kind_len(kind: &str) -> Result<usize, String> {
-    Ok(match kind { "u8" | "i8" => 1, "i16" => 2, "i32" => 4, "i64" | "f64" => 8, "f32" => 4,
-        _ => return Err(format!("ffi: unknown kind '{}' (u8 i8 i16 i32 i64 f32 f64 str)", kind)) })
+    Ok(match kind {
+        "u8" | "i8" => 1,
+        "i16" => 2,
+        "i32" => 4,
+        "i64" | "f64" => 8,
+        "f32" => 4,
+        _ => return Err(format!("ffi: unknown kind '{}' (u8 i8 i16 i32 i64 f32 f64 str)", kind)),
+    })
 }
 
 pub fn poke(ptr: usize, off: usize, kind: &str, v: &FfiArg) -> Result<(), String> {
     if kind == "str" {
-        let FfiArg::Str(s) = v else { return Err("ffi_poke: 'str' needs a string".into()) };
+        let FfiArg::Str(s) = v else {
+            return Err("ffi_poke: 'str' needs a string".into());
+        };
         let bytes = s.as_bytes();
-        if bytes.contains(&0) { return Err("ffi_poke: string contains NUL".into()); }
+        if bytes.contains(&0) {
+            return Err("ffi_poke: string contains NUL".into());
+        }
         let dst = check(ptr, off, bytes.len() + 1)? as *mut u8;
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()); *dst.add(bytes.len()) = 0; }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            *dst.add(bytes.len()) = 0;
+        }
         return Ok(());
     }
     let n = kind_len(kind)?;
@@ -266,12 +311,21 @@ pub fn poke(ptr: usize, off: usize, kind: &str, v: &FfiArg) -> Result<(), String
 
 pub fn peek(ptr: usize, off: usize, kind: &str) -> Result<FfiRet, String> {
     if kind == "str" {
-        let size = BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&ptr).copied())
+        let size = BLOCKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|m| m.get(&ptr).copied())
             .ok_or("ffi: pointer was not allocated by ffi_alloc")?;
-        if off >= size { return Err("ffi_peek: offset out of bounds".into()); }
+        if off >= size {
+            return Err("ffi_peek: offset out of bounds".into());
+        }
         let base = (ptr + off) as *const u8;
         let max = size - off;
-        let bytes: Vec<u8> = (0..max).map(|i| unsafe { *base.add(i) }).take_while(|b| *b != 0).collect();
+        let bytes: Vec<u8> = (0..max)
+            .map(|i| unsafe { *base.add(i) })
+            .take_while(|b| *b != 0)
+            .collect();
         return Ok(FfiRet::Str(String::from_utf8_lossy(&bytes).into_owned()));
     }
     let n = kind_len(kind)?;
@@ -355,7 +409,13 @@ mod tests {
     fn c_function_fills_buffer() {
         let h = open(LIBC).unwrap();
         let buf = mem_alloc(8).unwrap();
-        call(h, "memset", "pil>p", &[FfiArg::Int(buf as i64), FfiArg::Int(65), FfiArg::Int(3)]).unwrap();
+        call(
+            h,
+            "memset",
+            "pil>p",
+            &[FfiArg::Int(buf as i64), FfiArg::Int(65), FfiArg::Int(3)],
+        )
+        .unwrap();
         assert_eq!(peek(buf, 0, "str").unwrap(), FfiRet::Str("AAA".into()));
         let n = call(h, "strlen", "p>l", &[FfiArg::Int(buf as i64)]).unwrap();
         assert_eq!(n, FfiRet::Int(3));

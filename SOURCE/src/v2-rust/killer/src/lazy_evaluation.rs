@@ -1,11 +1,10 @@
 /// Lazy Evaluation for Killer V2.1
 /// Defers task execution until actually needed
-/// 
+///
 /// Pattern: User submits 100K ops → All queued in O(1) → Execute in background
 /// Benefit: Non-blocking submission, efficient batched execution
-/// 
+///
 /// Use case: Submit workload, continue with other work, collect results later
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -61,7 +60,7 @@ impl LazyExecutionContext {
 
         // Simulate task execution
         let mut result = vec![0; self.task.operation.len()];
-        
+
         for i in 0..self.task.operation.len() {
             result[i] = self.task.operation[i].wrapping_add(1);
         }
@@ -140,15 +139,12 @@ impl LazyQueue {
 
             let context = LazyExecutionContext::new(task);
             let result = context.execute();
-            
+
             self.results.push_back(result.clone());
             Some(result)
         } else {
             // Check if already executed
-            self.results
-                .iter()
-                .find(|r| r.task_id == task_id)
-                .cloned()
+            self.results.iter().find(|r| r.task_id == task_id).cloned()
         }
     }
 
@@ -159,10 +155,10 @@ impl LazyQueue {
         for _ in 0..count {
             if let Some(mut task) = self.pending.pop_front() {
                 task.forced_at = Some(Instant::now());
-                
+
                 let context = LazyExecutionContext::new(task);
                 let result = context.execute();
-                
+
                 results.push(result.clone());
                 self.results.push_back(result);
             }
@@ -304,10 +300,10 @@ mod tests {
     #[test]
     fn test_lazy_submission() {
         let mut queue = LazyQueue::new(10000);
-        
+
         let ops = vec![vec![42; 100]; 100];
         let handle = queue.submit_lazy(ops, 1).unwrap();
-        
+
         assert_eq!(handle.task_count, 100);
         assert_eq!(queue.pending_count(), 100);
         assert_eq!(queue.executed_count(), 0);
@@ -316,10 +312,10 @@ mod tests {
     #[test]
     fn test_lazy_force_execute() {
         let mut queue = LazyQueue::new(10000);
-        
+
         let ops = vec![vec![42; 100]; 10];
         queue.submit_lazy(ops, 1).unwrap();
-        
+
         queue.force_execute(0);
         assert_eq!(queue.pending_count(), 9);
         assert_eq!(queue.executed_count(), 1);
@@ -328,10 +324,10 @@ mod tests {
     #[test]
     fn test_lazy_force_execute_batch() {
         let mut queue = LazyQueue::new(10000);
-        
+
         let ops = vec![vec![42; 100]; 100];
         queue.submit_lazy(ops, 1).unwrap();
-        
+
         let results = queue.force_execute_batch(50);
         assert_eq!(results.len(), 50);
         assert_eq!(queue.pending_count(), 50);
@@ -340,10 +336,10 @@ mod tests {
     #[test]
     fn test_lazy_force_execute_all() {
         let mut queue = LazyQueue::new(10000);
-        
+
         let ops = vec![vec![42; 100]; 50];
         queue.submit_lazy(ops, 1).unwrap();
-        
+
         let results = queue.force_execute_all();
         assert_eq!(results.len(), 50);
         assert_eq!(queue.pending_count(), 0);
@@ -352,10 +348,10 @@ mod tests {
     #[test]
     fn test_lazy_memory_tracking() {
         let mut queue = LazyQueue::new(10000);
-        
+
         let ops = vec![vec![42; 1000]; 100];
         queue.submit_lazy(ops, 1).unwrap();
-        
+
         let mem = queue.memory_used();
         assert!(mem > 100 * 1000);
     }
@@ -363,12 +359,12 @@ mod tests {
     #[test]
     fn test_lazy_scheduler() {
         let mut scheduler = LazyScheduler::new(10000);
-        
+
         let ops = vec![vec![42; 100]; 50];
         let batch = scheduler.submit_batch(ops, 1).unwrap();
-        
+
         assert_eq!(batch.task_ids.len(), 50);
-        
+
         let results = scheduler.force_execute_batch(batch.batch_id).unwrap();
         assert_eq!(results.len(), 50);
     }
@@ -376,12 +372,12 @@ mod tests {
     #[test]
     fn test_lazy_multi_batch() {
         let mut scheduler = LazyScheduler::new(100000);
-        
+
         for batch_num in 0..10 {
             let ops = vec![vec![batch_num as u8; 100]; 100];
             assert!(scheduler.submit_batch(ops, 1).is_ok());
         }
-        
+
         assert_eq!(scheduler.batches.len(), 10);
     }
 }

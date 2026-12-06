@@ -62,7 +62,9 @@ impl PerfProfiler {
 
     /// Average frame time in ms (over the buffer).
     pub fn avg_frame_ms(&self) -> f64 {
-        if self.frame_times.is_empty() { return 0.0; }
+        if self.frame_times.is_empty() {
+            return 0.0;
+        }
         self.frame_times.iter().sum::<f64>() / self.frame_times.len() as f64
     }
 
@@ -79,7 +81,11 @@ impl PerfProfiler {
     /// Estimated FPS from average frame time.
     pub fn estimated_fps(&self) -> f64 {
         let avg = self.avg_frame_ms();
-        if avg > 0.0 { 1000.0 / avg } else { 0.0 }
+        if avg > 0.0 {
+            1000.0 / avg
+        } else {
+            0.0
+        }
     }
 
     /// Produce JSON summary.
@@ -94,7 +100,9 @@ impl PerfProfiler {
         let mut systems: Vec<_> = self.system_times.iter().collect();
         systems.sort_by(|a, b| a.0.cmp(b.0));
         for (i, (name, dur)) in systems.iter().enumerate() {
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             s.push_str(&format!("    \"{}\": {:.3}", name, dur));
         }
         s.push_str("\n  }\n}\n");
@@ -103,7 +111,9 @@ impl PerfProfiler {
 }
 
 impl Default for PerfProfiler {
-    fn default() -> Self { Self::new(120) }
+    fn default() -> Self {
+        Self::new(120)
+    }
 }
 
 // ── Auto-timing wrapper ──────────────────────────────────────────────────────
@@ -111,7 +121,9 @@ impl Default for PerfProfiler {
 /// Auto-timer: wraps a closure and records its execution time in the profiler.
 /// Usage: `auto_time(&mut profiler, "layout", || { compute_layout(); });`
 pub fn auto_time<F, R>(profiler: &mut PerfProfiler, system_name: &str, f: F) -> R
-where F: FnOnce() -> R {
+where
+    F: FnOnce() -> R,
+{
     let start = Instant::now();
     let result = f();
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -135,7 +147,9 @@ impl<'a> FrameProfiler<'a> {
 
     /// Time a named system within the current frame.
     pub fn time<F, R>(&mut self, system_name: &str, f: F) -> R
-    where F: FnOnce() -> R {
+    where
+        F: FnOnce() -> R,
+    {
         auto_time(self.profiler, system_name, f)
     }
 
@@ -235,9 +249,16 @@ fn tree_ascii_inner(tree: &ComponentTree, id: u64, out: &mut String, depth: usiz
     let indent = "  ".repeat(depth);
     if let Some(inst) = tree.get(id) {
         let ref_str = inst.ref_tag.as_deref().unwrap_or("");
-        out.push_str(&format!("{}├── {} (id={}{}) [{}]\n",
-            indent, inst.def_name, inst.id,
-            if ref_str.is_empty() { String::new() } else { format!(", ref=\"{}\"", ref_str) },
+        out.push_str(&format!(
+            "{}├── {} (id={}{}) [{}]\n",
+            indent,
+            inst.def_name,
+            inst.id,
+            if ref_str.is_empty() {
+                String::new()
+            } else {
+                format!(", ref=\"{}\"", ref_str)
+            },
             if inst.mounted { "mounted" } else { "unmounted" }
         ));
         for &child_id in &inst.children_ids {
@@ -289,7 +310,7 @@ mod tests {
     fn auto_time_records_system() {
         let mut prof = PerfProfiler::new(10);
         prof.begin_frame();
-        let result = auto_time(&mut prof, "test_system", || { 42 });
+        let result = auto_time(&mut prof, "test_system", || 42);
         assert_eq!(result, 42);
         assert!(prof.system_times.contains_key("test_system"));
         assert!(prof.system_times["test_system"] >= 0.0);
@@ -300,8 +321,8 @@ mod tests {
         let mut prof = PerfProfiler::new(10);
         {
             let mut fp = FrameProfiler::begin(&mut prof);
-            let _ = fp.time("layout", || { 1 + 1 });
-            let _ = fp.time("render", || { 2 + 2 });
+            let _ = fp.time("layout", || 1 + 1);
+            let _ = fp.time("render", || 2 + 2);
             fp.end();
         }
         assert!(prof.system_times.contains_key("layout"));

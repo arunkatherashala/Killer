@@ -29,10 +29,20 @@ pub struct FormStatus {
 
 impl FormStatus {
     pub fn idle() -> Self {
-        FormStatus { pending: false, data: None, method: None, action: None }
+        FormStatus {
+            pending: false,
+            data: None,
+            method: None,
+            action: None,
+        }
     }
     pub fn submitting(action: &str, method: &str, data: HashMap<String, String>) -> Self {
-        FormStatus { pending: true, data: Some(data), method: Some(method.into()), action: Some(action.into()) }
+        FormStatus {
+            pending: true,
+            data: Some(data),
+            method: Some(method.into()),
+            action: Some(action.into()),
+        }
     }
 }
 
@@ -50,7 +60,11 @@ pub struct OptimisticState<T: Clone> {
 
 impl<T: Clone> OptimisticState<T> {
     pub fn new(initial: T) -> Self {
-        OptimisticState { current: initial, optimistic: None, pending_action: false }
+        OptimisticState {
+            current: initial,
+            optimistic: None,
+            pending_action: false,
+        }
     }
 
     /// Apply an optimistic update (shows immediately before server confirms).
@@ -138,7 +152,9 @@ impl ActionDispatcher {
 
     /// Submit a form action (begins pending state).
     pub fn submit(&mut self, action_name: &str, data: HashMap<String, String>) -> Option<usize> {
-        if !self.actions.contains_key(action_name) { return None; }
+        if !self.actions.contains_key(action_name) {
+            return None;
+        }
         self.status = FormActionStatus::Pending;
         let idx = self.submissions.len();
         self.submissions.push(ActionSubmission {
@@ -166,16 +182,23 @@ impl ActionDispatcher {
         self.status = FormActionStatus::Error(error.into());
     }
 
-    pub fn is_pending(&self) -> bool { self.status == FormActionStatus::Pending }
+    pub fn is_pending(&self) -> bool {
+        self.status == FormActionStatus::Pending
+    }
 
     /// Get the paths that need revalidation after a successful action.
     pub fn revalidation_paths(&self, action_name: &str) -> Vec<String> {
-        self.actions.get(action_name).map(|a| a.revalidate_paths.clone()).unwrap_or_default()
+        self.actions
+            .get(action_name)
+            .map(|a| a.revalidate_paths.clone())
+            .unwrap_or_default()
     }
 }
 
 impl Default for ActionDispatcher {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -265,9 +288,11 @@ mod tests {
     #[test]
     fn revalidation_paths() {
         let mut d = ActionDispatcher::new();
-        d.register(ServerAction::new("update", "/api/update")
-            .with_revalidate("/dashboard")
-            .with_revalidate("/profile"));
+        d.register(
+            ServerAction::new("update", "/api/update")
+                .with_revalidate("/dashboard")
+                .with_revalidate("/profile"),
+        );
         let paths = d.revalidation_paths("update");
         assert_eq!(paths.len(), 2);
     }

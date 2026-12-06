@@ -42,7 +42,11 @@ fn collect_stmt_vars(stmt: &crate::ast::Stmt, vars: &mut HashSet<String>) {
             collect_pattern_vars(pattern, vars);
             collect_expr_vars(value, vars);
         }
-        Stmt::IndexAssign { object: _, index, value } => {
+        Stmt::IndexAssign {
+            object: _,
+            index,
+            value,
+        } => {
             collect_expr_vars(index, vars);
             collect_expr_vars(value, vars);
         }
@@ -54,7 +58,11 @@ fn collect_stmt_vars(stmt: &crate::ast::Stmt, vars: &mut HashSet<String>) {
         Stmt::Expr(expr) => {
             collect_expr_vars(expr, vars);
         }
-        Stmt::If { condition, then_branch, else_branch } => {
+        Stmt::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
             collect_expr_vars(condition, vars);
             for s in then_branch {
                 collect_stmt_vars(s, vars);
@@ -78,7 +86,12 @@ fn collect_stmt_vars(stmt: &crate::ast::Stmt, vars: &mut HashSet<String>) {
         Stmt::Return(Some(expr)) => {
             collect_expr_vars(expr, vars);
         }
-        Stmt::Try { try_body, catch_body, finally_body, .. } => {
+        Stmt::Try {
+            try_body,
+            catch_body,
+            finally_body,
+            ..
+        } => {
             for s in try_body {
                 collect_stmt_vars(s, vars);
             }
@@ -92,7 +105,11 @@ fn collect_stmt_vars(stmt: &crate::ast::Stmt, vars: &mut HashSet<String>) {
         Stmt::Throw(expr) => {
             collect_expr_vars(expr, vars);
         }
-        Stmt::Switch { expression, cases, default } => {
+        Stmt::Switch {
+            expression,
+            cases,
+            default,
+        } => {
             collect_expr_vars(expression, vars);
             for (case_expr, case_stmts) in cases {
                 collect_expr_vars(case_expr, vars);
@@ -127,7 +144,9 @@ fn collect_stmt_vars(stmt: &crate::ast::Stmt, vars: &mut HashSet<String>) {
         }
         Stmt::KalaCall { prompt, with_vars } => {
             collect_expr_vars(prompt, vars);
-            for v in with_vars { vars.insert(v.clone()); }
+            for v in with_vars {
+                vars.insert(v.clone());
+            }
         }
         _ => {}
     }
@@ -136,12 +155,18 @@ fn collect_stmt_vars(stmt: &crate::ast::Stmt, vars: &mut HashSet<String>) {
 fn collect_match_pattern_vars(pat: &crate::ast::MatchPattern, vars: &mut HashSet<String>) {
     use crate::ast::MatchPattern;
     match pat {
-        MatchPattern::Identifier(name) if name != "_" => { vars.insert(name.clone()); }
+        MatchPattern::Identifier(name) if name != "_" => {
+            vars.insert(name.clone());
+        }
         MatchPattern::Array(pats) => {
-            for p in pats { collect_match_pattern_vars(p, vars); }
+            for p in pats {
+                collect_match_pattern_vars(p, vars);
+            }
         }
         MatchPattern::Object(pairs) => {
-            for (_, p) in pairs { collect_match_pattern_vars(p, vars); }
+            for (_, p) in pairs {
+                collect_match_pattern_vars(p, vars);
+            }
         }
         _ => {}
     }
@@ -157,7 +182,11 @@ fn collect_expr_vars(expr: &crate::ast::Expr, vars: &mut HashSet<String>) {
             collect_expr_vars(left, vars);
             collect_expr_vars(right, vars);
         }
-        Expr::Ternary { condition, then_expr, else_expr } => {
+        Expr::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
             collect_expr_vars(condition, vars);
             collect_expr_vars(then_expr, vars);
             collect_expr_vars(else_expr, vars);
@@ -181,7 +210,11 @@ fn collect_expr_vars(expr: &crate::ast::Expr, vars: &mut HashSet<String>) {
                 collect_expr_vars(arg, vars);
             }
         }
-        Expr::MethodCall { object, method: _, args } => {
+        Expr::MethodCall {
+            object,
+            method: _,
+            args,
+        } => {
             collect_expr_vars(object, vars);
             for arg in args {
                 collect_expr_vars(arg, vars);
@@ -225,7 +258,9 @@ fn collect_expr_vars(expr: &crate::ast::Expr, vars: &mut HashSet<String>) {
                 }
             }
         }
-        Expr::History { name, .. } => { vars.insert(name.clone()); }
+        Expr::History { name, .. } => {
+            vars.insert(name.clone());
+        }
         _ => {}
     }
 }
@@ -254,7 +289,7 @@ struct CompilerState {
     pending_calls: Vec<PendingCall>,
     /// Bytecode start of the function wrapper made for each builtin used as a value.
     builtin_wrappers: HashMap<String, usize>,
-    pending_spawn_calls: Vec<PendingCall>,  // v2.2: SpawnCallDirect forward refs
+    pending_spawn_calls: Vec<PendingCall>, // v2.2: SpawnCallDirect forward refs
     function_counter: usize,
     /// Track top-level variable names so function bodies can reference them
     /// via named Store/Load (outer_vars in CompileContext).
@@ -307,13 +342,50 @@ struct OpenBlock {
 fn scope_neutral(ins: &Instruction) -> bool {
     use Instruction as I;
     match ins {
-        I::ConstStr(_) | I::ConstNum(_) | I::ConstBool(_) | I::ConstNull | I::Load(_) | I::LoadSlot(_)
-        | I::StoreSlot(_) | I::AppendSlot(_) | I::GetField(_) | I::Add | I::Sub | I::Mul | I::Div
-        | I::IntDiv | I::Mod | I::And | I::Or | I::Not | I::Eq | I::Ne | I::Gt | I::Ge | I::Lt | I::Le
-        | I::Jump(_) | I::JumpIfFalse(_) | I::AndShort(_) | I::OrShort(_) | I::CoalesceShort(_)
-        | I::Call { .. } | I::CallDynamic { .. } | I::CallMethodDynamic { .. } | I::NewObjectN(..)
-        | I::Ret | I::Pop | I::Print | I::PrintMultiple(_) | I::BuildArray(_) | I::BuildDict(_)
-        | I::IndexRead | I::IndexWriteSlot(_) | I::ExitScope | I::Nop | I::NullCoalesce => true,
+        I::ConstStr(_)
+        | I::ConstNum(_)
+        | I::ConstBool(_)
+        | I::ConstNull
+        | I::Load(_)
+        | I::LoadSlot(_)
+        | I::StoreSlot(_)
+        | I::AppendSlot(_)
+        | I::GetField(_)
+        | I::Add
+        | I::Sub
+        | I::Mul
+        | I::Div
+        | I::IntDiv
+        | I::Mod
+        | I::And
+        | I::Or
+        | I::Not
+        | I::Eq
+        | I::Ne
+        | I::Gt
+        | I::Ge
+        | I::Lt
+        | I::Le
+        | I::Jump(_)
+        | I::JumpIfFalse(_)
+        | I::AndShort(_)
+        | I::OrShort(_)
+        | I::CoalesceShort(_)
+        | I::Call { .. }
+        | I::CallDynamic { .. }
+        | I::CallMethodDynamic { .. }
+        | I::NewObjectN(..)
+        | I::Ret
+        | I::Pop
+        | I::Print
+        | I::PrintMultiple(_)
+        | I::BuildArray(_)
+        | I::BuildDict(_)
+        | I::IndexRead
+        | I::IndexWriteSlot(_)
+        | I::ExitScope
+        | I::Nop
+        | I::NullCoalesce => true,
         // `Math[k] = v` and friends bind a variable (see the VM's `IndexWrite`)
         I::IndexWrite(name) => !matches!(name.as_str(), "Math" | "Physics" | "Array"),
         // builtins never touch the scopes, except the debugger checkpoint
@@ -349,15 +421,27 @@ fn cap_slots_enabled() -> bool {
 }
 /// Read parameter `idx` of the function being compiled.
 fn param_ld(slots: bool, idx: usize) -> Instruction {
-    if slots { Instruction::LoadSlot(idx as u16) } else { Instruction::Load(format!("arg{}", idx)) }
+    if slots {
+        Instruction::LoadSlot(idx as u16)
+    } else {
+        Instruction::Load(format!("arg{}", idx))
+    }
 }
 /// Write parameter `idx` (value on the stack).
 fn param_st(slots: bool, idx: usize) -> Instruction {
-    if slots { Instruction::StoreSlot(idx as u16) } else { Instruction::Store(format!("arg{}", idx)) }
+    if slots {
+        Instruction::StoreSlot(idx as u16)
+    } else {
+        Instruction::Store(format!("arg{}", idx))
+    }
 }
 /// First free frame slot of a function with `nparams` parameters.
 fn first_free_slot(state: &CompilerState, nparams: usize) -> u16 {
-    if state.param_slots { nparams as u16 } else { 0 }
+    if state.param_slots {
+        nparams as u16
+    } else {
+        0
+    }
 }
 fn scope_elision_enabled() -> bool {
     !fusion_off()
@@ -420,7 +504,11 @@ fn mark_lazy_range(state: &mut CompilerState, iter_src: &str, iter_slot: u16, id
         && matches!(state.pending_calls.last(), Some(p) if p.function_name == "range" && p.arg_count == argc && p.instruction_index == at - 1);
     if is_pending_range {
         let call = state.instructions.pop().expect("checked");
-        state.instructions.push(Instruction::RangeInit { argc, iter: iter_slot, idx: idx_slot });
+        state.instructions.push(Instruction::RangeInit {
+            argc,
+            iter: iter_slot,
+            idx: idx_slot,
+        });
         state.instructions.push(call);
         if let Some(p) = state.pending_calls.last_mut() {
             p.instruction_index = at;
@@ -530,7 +618,11 @@ pub fn compile_killer_subset(source: &str) -> Result<Program, VmError> {
         // a `"...` left open breaks the lines after it in confusing ways: name the real cause
         VmError::ParseError { .. } => match crate::hints::unterminated_string(&imported) {
             Some((line, quote)) => remap_error(
-                VmError::parse_error_simple(format!("Line {}: {}", line, crate::hints::unterminated_string_message(quote))),
+                VmError::parse_error_simple(format!(
+                    "Line {}: {}",
+                    line,
+                    crate::hints::unterminated_string_message(quote)
+                )),
                 &map,
             ),
             None => e,
@@ -544,7 +636,8 @@ fn compile_imported(imported: &str, map: &crate::sourcemap::SourceMap) -> Result
     // `@lang { ... }` bodies are taken verbatim from the untouched text before any other pass can
     // strip `//` / `--`, re-indent or rewrite quotes in them (same line count, so `map` is unchanged)
     // A block that never closes is an error here, never a fallback to another parser.
-    let imported = crate::polyglot_front::extract(&imported).map_err(|m| remap_error(VmError::parse_error_simple(m), &map))?;
+    let imported =
+        crate::polyglot_front::extract(&imported).map_err(|m| remap_error(VmError::parse_error_simple(m), &map))?;
     // `x // 2` would silently become `x` (`//` starts a comment): make that mistake an error
     if let Some(line) = crate::hints::silent_floor_division(&imported) {
         return Err(remap_error(
@@ -591,7 +684,11 @@ fn compile_imported(imported: &str, map: &crate::sourcemap::SourceMap) -> Result
 /// Rewrite the line numbers inside a compile error from the compiler's text to the user's files.
 fn remap_error(error: VmError, map: &crate::sourcemap::SourceMap) -> VmError {
     match error {
-        VmError::ParseError { message, location, suggestion } => {
+        VmError::ParseError {
+            message,
+            location,
+            suggestion,
+        } => {
             // `a // 2` is a comment, which leaves the line broken in confusing ways: name the cause
             let hint = message
                 .strip_prefix("Line ")
@@ -607,9 +704,17 @@ fn remap_error(error: VmError, map: &crate::sourcemap::SourceMap) -> VmError {
                     _ => format!("{message} ({h})"),
                 };
             }
-            VmError::ParseError { message, location, suggestion }
+            VmError::ParseError {
+                message,
+                location,
+                suggestion,
+            }
         }
-        VmError::Rich { inner, source_context, stack_frames } => VmError::Rich {
+        VmError::Rich {
+            inner,
+            source_context,
+            stack_frames,
+        } => VmError::Rich {
             inner: Box::new(remap_error(*inner, map)),
             source_context,
             stack_frames,
@@ -639,7 +744,10 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
             _ => usize::MAX,
         };
         let outside_main = |i: usize| !(i >= meta.start && i < main_end);
-        let called_explicitly = state.pending_calls.iter().any(|p| p.function_name == "main" && outside_main(p.instruction_index))
+        let called_explicitly = state
+            .pending_calls
+            .iter()
+            .any(|p| p.function_name == "main" && outside_main(p.instruction_index))
             || state.instructions.iter().enumerate().any(|(i, ins)| {
                 matches!(ins, Instruction::Call { target, .. } if *target == meta.start) && outside_main(i)
             });
@@ -663,7 +771,8 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
     let n_old = state.instructions.len();
 
     // Remap function_arities: keys are old fn-start IPs, must become new IPs.
-    let function_arities = state.function_arities
+    let function_arities = state
+        .function_arities
         .into_iter()
         .map(|(old_ip, arity)| (old_to_new[old_ip.min(n_old)], arity))
         .collect();
@@ -675,11 +784,17 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         // nested functions are keyed `outer/inner`; the VM exposes the plain name. The plain and the
         // scoped entry share one start, so without stripping the scope the map kept whichever won the
         // hash-iteration race and a function value could vanish (`Undefined variable __lambda_1`).
-        .map(|(name, meta)| (old_to_new[meta.start.min(n_old)], name.rsplit('/').next().unwrap_or(name).to_string()))
+        .map(|(name, meta)| {
+            (
+                old_to_new[meta.start.min(n_old)],
+                name.rsplit('/').next().unwrap_or(name).to_string(),
+            )
+        })
         .collect();
 
     // Remap method_bytecode indices through the optimization map too
-    let method_bytecode = state.method_bytecode
+    let method_bytecode = state
+        .method_bytecode
         .into_iter()
         .map(|(key, old_ip)| (key, old_to_new[old_ip.min(n_old)]))
         .collect();
@@ -687,19 +802,31 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
     // Convert class_defs to Program.classes format:
     // class_name → (parent, Vec<(method_name, params, body_stmts)>)
     // We use empty body_stmts since methods are compiled to bytecode already.
-    let classes: HashMap<String, (Option<String>, Vec<(String, Vec<String>, Vec<crate::ast::Stmt>)>)> =
-        state.class_defs.into_iter().map(|(name, (parent, methods))| {
-            let method_list = methods.into_iter().map(|(mname, params)| {
-                (mname, params, Vec::new()) // empty AST body — bytecode is in method_bytecode
-            }).collect();
+    let classes: HashMap<String, (Option<String>, Vec<(String, Vec<String>, Vec<crate::ast::Stmt>)>)> = state
+        .class_defs
+        .into_iter()
+        .map(|(name, (parent, methods))| {
+            let method_list = methods
+                .into_iter()
+                .map(|(mname, params)| {
+                    (mname, params, Vec::new()) // empty AST body — bytecode is in method_bytecode
+                })
+                .collect();
             (name, (parent, method_list))
-        }).collect();
+        })
+        .collect();
 
     // instruction -> original file/line, for runtime error messages (consulted only on errors)
     let slot_names = state
         .slot_names
         .iter()
-        .map(|(start, end, names)| (old_to_new[(*start).min(n_old)], old_to_new[(*end).min(n_old)], names.clone()))
+        .map(|(start, end, names)| {
+            (
+                old_to_new[(*start).min(n_old)],
+                old_to_new[(*end).min(n_old)],
+                names.clone(),
+            )
+        })
         .collect();
     let mut line_table = crate::bytecode::LineTable::default();
     for (idx, line_no) in &state.line_marks {
@@ -730,13 +857,22 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
 
     // First pass: collect all function definitions and class definitions
     for stmt in statements {
-        if let crate::ast::Stmt::Function { name, params, body: _, ai_annotations: _ } = stmt {
+        if let crate::ast::Stmt::Function {
+            name,
+            params,
+            body: _,
+            ai_annotations: _,
+        } = stmt
+        {
             let func_arity = params.len();
             // Just record function exists - don't compile yet
-            state.functions.insert(name.clone(), FunctionMeta {
-                start: 0, // Will be patched in second pass
-                arity: func_arity,
-            });
+            state.functions.insert(
+                name.clone(),
+                FunctionMeta {
+                    start: 0, // Will be patched in second pass
+                    arity: func_arity,
+                },
+            );
         } else if let crate::ast::Stmt::Class { name, extends, methods } = stmt {
             // Collect class definition
             classes.insert(name.clone(), (extends.clone(), methods.clone()));
@@ -761,15 +897,24 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
 
     // Third pass: compile function bodies at the end
     for stmt in statements {
-        if let crate::ast::Stmt::Function { name, params, body, ai_annotations: _ } = stmt {
+        if let crate::ast::Stmt::Function {
+            name,
+            params,
+            body,
+            ai_annotations: _,
+        } = stmt
+        {
             let func_start = state.instructions.len();
             let func_arity = params.len();
 
             // Update function metadata with actual start position
-            state.functions.insert(name.clone(), FunctionMeta {
-                start: func_start,
-                arity: func_arity,
-            });
+            state.functions.insert(
+                name.clone(),
+                FunctionMeta {
+                    start: func_start,
+                    arity: func_arity,
+                },
+            );
             state.function_arities.insert(func_start, func_arity);
 
             context.current_function_name = Some(name.clone());
@@ -813,7 +958,7 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
 
     // Patch all pending function calls with correct targets
     patch_pending_calls(&mut state)?;
-    
+
     // Calculate where methods will start
     let _method_start_index = state.instructions.len();
     let mut method_bytecode_map: HashMap<(String, String), usize> = HashMap::new();
@@ -824,7 +969,7 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
     } else {
         Some(state.instructions.len())
     };
-    
+
     if skip_methods_index.is_some() {
         state.instructions.push(Instruction::Jump(0)); // Placeholder, will be patched
     }
@@ -834,7 +979,7 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
         for (method_name, params, method_body) in methods {
             let method_start = state.instructions.len();
             method_bytecode_map.insert((class_name.clone(), method_name.clone()), method_start);
-            
+
             // Create a new parameter context for this method
             let saved_params = context.params.clone();
             let saved_slot_map = context.slot_map.clone();
@@ -842,12 +987,12 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
             context.params.clear();
             context.slot_map.clear();
             context.next_slot = 0;
-            
+
             // Register parameters with their index
             for (idx, param) in params.iter().enumerate() {
                 context.params.insert(param.clone(), idx);
             }
-            
+
             // Compile method body
             for (i, stmt_method) in method_body.iter().enumerate() {
                 let is_last = i + 1 == method_body.len();
@@ -857,20 +1002,20 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
                 }
                 compile_stmt(stmt_method, &mut state, &mut context)?;
             }
-            
+
             // Add implicit return if needed
             if !matches!(state.instructions.last(), Some(Instruction::Ret)) {
                 state.instructions.push(Instruction::ConstNum(0.0));
                 state.instructions.push(Instruction::Ret);
             }
-            
+
             // Restore parameter context and slot map
             context.params = saved_params;
             context.slot_map = saved_slot_map;
             context.next_slot = saved_next_slot;
         }
     }
-    
+
     // Patch the JUMP to skip methods to point after all methods
     if let Some(idx) = skip_methods_index {
         let target_ip = state.instructions.len();
@@ -880,12 +1025,12 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
     }
 
     state.instructions.push(Instruction::Halt);
-    
+
     let mut function_names = std::collections::HashMap::new();
     for (name, func_meta) in &state.functions {
         function_names.insert(func_meta.start, name.rsplit('/').next().unwrap_or(name).to_string());
     }
-    
+
     Ok(Program {
         instructions: state.instructions,
         function_arities: state.function_arities,
@@ -942,7 +1087,10 @@ fn try_compile_self_tail_call(
     context: &mut CompileContext,
 ) -> Result<bool, VmError> {
     // a generator's frame is kept alive between resumes, so it can never be recycled by a tail call
-    if context.current_function_name.as_deref() != Some(callee) || context.in_generator || !context.closure.boxed.is_empty() {
+    if context.current_function_name.as_deref() != Some(callee)
+        || context.in_generator
+        || !context.closure.boxed.is_empty()
+    {
         return Ok(false);
     }
     let target_ip = {
@@ -1057,10 +1205,10 @@ fn compile_pattern_assignment(
     pattern: &crate::ast::Pattern,
     state: &mut CompilerState,
     context: &mut CompileContext,
-    temp_var: Option<&str>,  // Temporary variable holding the value to destructure
+    temp_var: Option<&str>, // Temporary variable holding the value to destructure
 ) -> Result<(), VmError> {
     use crate::ast::Pattern;
-    
+
     match pattern {
         Pattern::Identifier(name) => {
             // Simple assignment: value is already on stack
@@ -1092,7 +1240,7 @@ fn compile_pattern_assignment(
                 state.instructions.push(Instruction::Store(t.clone()));
                 t
             };
-            
+
             for (i, elem_pattern) in patterns.iter().enumerate() {
                 // Load the array from temp
                 state.instructions.push(Instruction::Load(temp.clone()));
@@ -1114,7 +1262,7 @@ fn compile_pattern_assignment(
                 state.instructions.push(Instruction::Store(t.clone()));
                 t
             };
-            
+
             for (key, elem_pattern) in pairs {
                 // Load the object from temp
                 state.instructions.push(Instruction::Load(temp.clone()));
@@ -1127,7 +1275,7 @@ fn compile_pattern_assignment(
             }
         }
     }
-    
+
     Ok(())
 }
 
@@ -1195,7 +1343,11 @@ fn compile_stmt(
             compile_expr(expr, state, context)?;
             state.instructions.push(Instruction::Pop);
         }
-        Stmt::If { condition, then_branch, else_branch } => {
+        Stmt::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
             compile_expr(condition, state, context)?;
             let jump_false_idx = state.instructions.len();
             state.instructions.push(Instruction::JumpIfFalse(usize::MAX));
@@ -1288,7 +1440,7 @@ fn compile_stmt(
             let iter_var = format!("__iter_{}", state.instructions.len());
             let idx_var = format!("__idx_{}", state.instructions.len());
             let saved_params = context.params.clone();
-            
+
             // Compile iterable expression (should push array/range onto stack)
             compile_expr(iterable, state, context)?;
 
@@ -1298,16 +1450,16 @@ fn compile_stmt(
                     .instructions
                     .push(Instruction::CallBuiltin("iterKeys".to_string(), 1));
             }
-            
+
             // Store the array in a variable
             state.instructions.push(Instruction::Store(iter_var.clone()));
-            
+
             // Initialize loop index to 0
             state.instructions.push(Instruction::ConstNum(0.0));
             state.instructions.push(Instruction::Store(idx_var.clone()));
-            
+
             let loop_start = state.instructions.len();
-            
+
             // Load current index
             state.instructions.push(Instruction::Load(idx_var.clone()));
             // Load the array to compare against
@@ -1316,48 +1468,53 @@ fn compile_stmt(
             state.instructions.push(Instruction::CallBuiltin("len".to_string(), 1));
             // Compare: __idx < len(__iter)
             state.instructions.push(Instruction::Lt);
-            
+
             let jump_false_idx = state.instructions.len();
             state.instructions.push(Instruction::JumpIfFalse(usize::MAX));
-            
+
             context.loop_stack.push(LoopContext {
                 loop_start,
                 break_jumps: Vec::new(),
                 scope_depth_at_start: context.runtime_scope_depth,
             });
-            
+
             // Get current element: x = __iter[__idx]
             state.instructions.push(Instruction::Load(iter_var.clone()));
             state.instructions.push(Instruction::Load(idx_var.clone()));
             state.instructions.push(Instruction::IndexRead);
             state.instructions.push(Instruction::Store(variable.clone()));
-            
+
             // Execute body
             for stmt in body {
                 compile_stmt(stmt, state, context)?;
             }
-            
+
             // Increment index: __idx = __idx + 1
             state.instructions.push(Instruction::Load(idx_var.clone()));
             state.instructions.push(Instruction::ConstNum(1.0));
             state.instructions.push(Instruction::Add);
             state.instructions.push(Instruction::Store(idx_var.clone()));
-            
+
             // Jump back to loop start
             state.instructions.push(Instruction::Jump(loop_start));
             let loop_end = state.instructions.len();
             state.instructions[jump_false_idx] = Instruction::JumpIfFalse(loop_end);
-            
+
             // Patch break jumps
             if let Some(loop_ctx) = context.loop_stack.pop() {
                 for break_idx in loop_ctx.break_jumps {
                     state.instructions[break_idx] = Instruction::Jump(loop_end);
                 }
             }
-            
+
             context.params = saved_params;
         }
-        Stmt::ForC { init, condition, update, body } => {
+        Stmt::ForC {
+            init,
+            condition,
+            update,
+            body,
+        } => {
             // C-style for (init; condition; update) { body }
             // Compiles to:
             //   init
@@ -1366,16 +1523,16 @@ fn compile_stmt(
             //   update
             //   goto loop_start
             //   loop_end:
-            
+
             let saved_params = context.params.clone();
-            
+
             // Compile init if present
             if let Some(init_stmt) = init {
                 compile_stmt(init_stmt, state, context)?;
             }
-            
+
             let loop_start = state.instructions.len();
-            
+
             // Compile condition check and jump if false
             let jump_false_idx = if let Some(cond_expr) = condition {
                 compile_expr(cond_expr, state, context)?;
@@ -1385,47 +1542,52 @@ fn compile_stmt(
             } else {
                 usize::MAX // No condition, always execute (infinite loop unless break)
             };
-            
+
             context.loop_stack.push(LoopContext {
                 loop_start,
                 break_jumps: Vec::new(),
                 scope_depth_at_start: context.runtime_scope_depth,
             });
-            
+
             // Compile body
             for stmt in body {
                 compile_stmt(stmt, state, context)?;
             }
-            
+
             // Compile update expression if present
             if let Some(upd_expr) = update {
                 compile_expr(upd_expr, state, context)?;
                 // Pop the result off stack since it's just for side effects
                 state.instructions.push(Instruction::Pop);
             }
-            
+
             // Jump back to condition check
             state.instructions.push(Instruction::Jump(loop_start));
             let loop_end = state.instructions.len();
-            
+
             // Patch the condition jump and break jumps
             if jump_false_idx != usize::MAX {
                 state.instructions[jump_false_idx] = Instruction::JumpIfFalse(loop_end);
             }
-            
+
             if let Some(loop_ctx) = context.loop_stack.pop() {
                 for break_idx in loop_ctx.break_jumps {
                     state.instructions[break_idx] = Instruction::Jump(loop_end);
                 }
             }
-            
+
             context.params = saved_params;
         }
-        Stmt::Function { name: _, params, body: _, ai_annotations: _ } => {
+        Stmt::Function {
+            name: _,
+            params,
+            body: _,
+            ai_annotations: _,
+        } => {
             // Don't compile function body inline - just store metadata
             // Functions will be compiled in the second pass
             let _func_arity = params.len();
-            
+
             // Just record that we've seen a function definition
             // The actual compilation happens later via a two-pass system
             // For now, we'll defer and handle in patch phase
@@ -1458,52 +1620,66 @@ fn compile_stmt(
                 ));
             }
         }
-        Stmt::Try { try_body, catch_var, catch_body, finally_body } => {
+        Stmt::Try {
+            try_body,
+            catch_var,
+            catch_body,
+            finally_body,
+        } => {
             // Placeholder indices for jumps
             let try_enter_idx = state.instructions.len();
-            state.instructions.push(Instruction::TryEnter { catch_target: usize::MAX, finally_target: usize::MAX });
-            
+            state.instructions.push(Instruction::TryEnter {
+                catch_target: usize::MAX,
+                finally_target: usize::MAX,
+            });
+
             // Compile try body
             for stmt in try_body {
                 compile_stmt(stmt, state, context)?;
             }
-            
+
             // Push exit instruction
             state.instructions.push(Instruction::TryExit);
-            
+
             // Jump to skip catch and go to finally/end (if no exception)
             let skip_catch_idx = state.instructions.len();
             state.instructions.push(Instruction::Jump(usize::MAX));
-            
+
             // Store the target addresses for catch and finally
             let catch_target = state.instructions.len();
             let finally_target = if finally_body.is_empty() {
                 usize::MAX
             } else {
-                0  // Will be set after catch
+                0 // Will be set after catch
             };
-            
+
             // Fix try_enter instruction
-            if let Instruction::TryEnter { catch_target: ref mut ct, finally_target: ref mut ft } = &mut state.instructions[try_enter_idx] {
+            if let Instruction::TryEnter {
+                catch_target: ref mut ct,
+                finally_target: ref mut ft,
+            } = &mut state.instructions[try_enter_idx]
+            {
                 *ct = catch_target;
                 *ft = finally_target;
             }
-            
+
             // Compile catch body if present
             if !catch_body.is_empty() {
-                state.instructions.push(Instruction::CatchEnter { var_name: Some(catch_var.clone()) });
+                state.instructions.push(Instruction::CatchEnter {
+                    var_name: Some(catch_var.clone()),
+                });
                 for stmt in catch_body {
                     compile_stmt(stmt, state, context)?;
                 }
                 state.instructions.push(Instruction::TryExit);
             }
-            
+
             // Now set the jump target to after catch block
             let jump_target = state.instructions.len();
             if let Instruction::Jump(ref mut target) = &mut state.instructions[skip_catch_idx] {
                 *target = jump_target;
             }
-            
+
             // Compile finally body if present
             if !finally_body.is_empty() {
                 let finally_idx = state.instructions.len();
@@ -1512,9 +1688,13 @@ fn compile_stmt(
                     compile_stmt(stmt, state, context)?;
                 }
                 state.instructions.push(Instruction::TryExit);
-                
+
                 // Fix finally target in try_enter
-                if let Instruction::TryEnter { catch_target: _, finally_target: ref mut ft } = &mut state.instructions[try_enter_idx] {
+                if let Instruction::TryEnter {
+                    catch_target: _,
+                    finally_target: ref mut ft,
+                } = &mut state.instructions[try_enter_idx]
+                {
                     *ft = finally_idx;
                 }
             }
@@ -1580,12 +1760,7 @@ fn compile_stmt(
 
             for arm in arms {
                 // Emit pattern test: push bool onto stack
-                compile_match_pattern_test(
-                    &arm.pattern,
-                    &scrutinee_var,
-                    state,
-                    context,
-                )?;
+                compile_match_pattern_test(&arm.pattern, &scrutinee_var, state, context)?;
 
                 // If there's a guard, AND it with the pattern test result
                 if let Some(guard) = &arm.guard {
@@ -1596,7 +1771,7 @@ fn compile_stmt(
 
                     let past_guard = state.instructions.len();
                     state.instructions.push(Instruction::Jump(usize::MAX)); // jump to bind
-                    
+
                     // If pattern failed, push false and skip guard
                     let fail_target = state.instructions.len();
                     if let Instruction::JumpIfFalse(ref mut t) = state.instructions[skip_guard] {
@@ -1614,12 +1789,7 @@ fn compile_stmt(
                 state.instructions.push(Instruction::JumpIfFalse(usize::MAX));
 
                 // Pattern matched — bind variables from the pattern
-                compile_match_pattern_bind(
-                    &arm.pattern,
-                    &scrutinee_var,
-                    state,
-                    context,
-                )?;
+                compile_match_pattern_bind(&arm.pattern, &scrutinee_var, state, context)?;
 
                 // Compile arm body
                 for stmt in &arm.body {
@@ -1643,13 +1813,17 @@ fn compile_stmt(
                 }
             }
         }
-        Stmt::Class { name, extends, methods: _ } => {
+        Stmt::Class {
+            name,
+            extends,
+            methods: _,
+        } => {
             // Emit DefineClass instruction with parent info
             state.instructions.push(Instruction::DefineClass {
                 name: name.clone(),
                 parent: extends.clone(),
             });
-            
+
             // TODO: Store method definitions - will be compiled separately
             // For now, just mark the class as defined
         }
@@ -1664,7 +1838,8 @@ fn compile_stmt(
                     body: body.clone(),
                     ai_annotations: vec![],
                 },
-                state, context,
+                state,
+                context,
             )?;
         }
         Stmt::Spawn(expr) => {
@@ -1687,7 +1862,9 @@ fn compile_stmt(
             let instr_start = state.instructions.len();
             compile_expr(expr, state, context)?;
             let instr_count = state.instructions.len() - instr_start;
-            state.live_vars.insert(name.clone(), (deps.clone(), instr_start, instr_count));
+            state
+                .live_vars
+                .insert(name.clone(), (deps.clone(), instr_start, instr_count));
             state.instructions.push(Instruction::RegisterLive {
                 name: name.clone(),
                 deps,
@@ -1707,7 +1884,9 @@ fn compile_stmt(
                 state.instructions.push(Instruction::Load(var.clone()));
             }
             compile_expr(prompt, state, context)?;
-            state.instructions.push(Instruction::KalaEval { with_count: with_vars.len() });
+            state.instructions.push(Instruction::KalaEval {
+                with_count: with_vars.len(),
+            });
             state.instructions.push(Instruction::Print);
         }
     }
@@ -1894,11 +2073,9 @@ fn compile_expr(
             }
             if matches!(op, BinaryOp::And | BinaryOp::Or) {
                 let sym = if matches!(op, BinaryOp::And) { "&&" } else { "||" };
-                compile_short_circuit(
-                    sym,
-                    state,
-                    |st, rhs| compile_expr(if rhs { right } else { left }, st, context),
-                )?;
+                compile_short_circuit(sym, state, |st, rhs| {
+                    compile_expr(if rhs { right } else { left }, st, context)
+                })?;
                 return Ok(());
             }
             compile_expr(left, state, context)?;
@@ -2007,40 +2184,39 @@ fn compile_expr(
                 // Unknown function - could be a variable containing a function
                 // Load the variable (should be a function value)
                 state.instructions.push(Instruction::Load(callee.clone()));
-                
+
                 // Compile all arguments
                 for arg in args {
                     compile_expr(arg, state, context)?;
                 }
-                
+
                 // Emit dynamic call instruction
-                state.instructions.push(Instruction::CallDynamic {
-                    arg_count: args.len(),
-                });
+                state
+                    .instructions
+                    .push(Instruction::CallDynamic { arg_count: args.len() });
             }
         }
         Expr::BuiltinCall { name, args } => {
             for arg in args {
                 compile_expr(arg, state, context)?;
             }
-            state.instructions.push(Instruction::CallBuiltin(
-                name.clone(),
-                args.len(),
-            ));
+            state
+                .instructions
+                .push(Instruction::CallBuiltin(name.clone(), args.len()));
         }
         Expr::CallExpr { callee, args } => {
             // Compile the callee expression (should evaluate to a Value::Function)
             compile_expr(callee, state, context)?;
-            
+
             // Compile all arguments
             for arg in args {
                 compile_expr(arg, state, context)?;
             }
-            
+
             // Emit dynamic call instruction - pops function from stack and calls it
-            state.instructions.push(Instruction::CallDynamic {
-                arg_count: args.len(),
-            });
+            state
+                .instructions
+                .push(Instruction::CallDynamic { arg_count: args.len() });
         }
         Expr::MethodCall { object, method, args } => {
             // Compile object first
@@ -2058,7 +2234,7 @@ fn compile_expr(
         Expr::Array(elements) => {
             // Check if any elements are spreads
             let has_spreads = elements.iter().any(|e| matches!(e, Expr::Spread(_)));
-            
+
             if !has_spreads {
                 // Simple case: no spreads, use regular BuildArray
                 for elem in elements {
@@ -2070,7 +2246,7 @@ fn compile_expr(
                 // Strategy: accumulate regular elements, concatenate when we hit spreads or end
                 let mut accumulated = Vec::new();
                 let mut is_first_value = true;
-                
+
                 for elem in elements {
                     match elem {
                         Expr::Spread(spread_expr) => {
@@ -2082,16 +2258,20 @@ fn compile_expr(
                                 }
                                 state.instructions.push(Instruction::BuildArray(accumulated.len()));
                                 accumulated.clear();
-                                
+
                                 // Compile the spread expression
                                 compile_expr(spread_expr, state, context)?;
-                                
+
                                 // Concat the accumulated array with the spread
-                                state.instructions.push(Instruction::CallBuiltin("concat".to_string(), 2));
-                                
+                                state
+                                    .instructions
+                                    .push(Instruction::CallBuiltin("concat".to_string(), 2));
+
                                 // If we already had a prior result, concat again to merge them
                                 if !is_first_value {
-                                    state.instructions.push(Instruction::CallBuiltin("concat".to_string(), 2));
+                                    state
+                                        .instructions
+                                        .push(Instruction::CallBuiltin("concat".to_string(), 2));
                                 }
                                 is_first_value = false;
                             } else if is_first_value {
@@ -2101,7 +2281,9 @@ fn compile_expr(
                             } else {
                                 // We have a prior result on stack, just concat this spread
                                 compile_expr(spread_expr, state, context)?;
-                                state.instructions.push(Instruction::CallBuiltin("concat".to_string(), 2));
+                                state
+                                    .instructions
+                                    .push(Instruction::CallBuiltin("concat".to_string(), 2));
                             }
                         }
                         _ => {
@@ -2110,17 +2292,19 @@ fn compile_expr(
                         }
                     }
                 }
-                
+
                 // Handle final accumulated values
                 if !accumulated.is_empty() {
                     for e in &accumulated {
                         compile_expr(e, state, context)?;
                     }
                     state.instructions.push(Instruction::BuildArray(accumulated.len()));
-                    
+
                     if !is_first_value {
                         // We have a prior result on stack, concat with it
-                        state.instructions.push(Instruction::CallBuiltin("concat".to_string(), 2));
+                        state
+                            .instructions
+                            .push(Instruction::CallBuiltin("concat".to_string(), 2));
                     }
                 }
             }
@@ -2141,15 +2325,17 @@ fn compile_expr(
             // Compile range as a call to range() built-in
             compile_expr(start, state, context)?;
             compile_expr(end, state, context)?;
-            
+
             let arg_count = if let Some(step_expr) = step {
                 compile_expr(step_expr, state, context)?;
                 3
             } else {
                 2
             };
-            
-            state.instructions.push(Instruction::CallBuiltin("range".to_string(), arg_count));
+
+            state
+                .instructions
+                .push(Instruction::CallBuiltin("range".to_string(), arg_count));
         }
         Expr::New { class_name, args } => {
             // Compile arguments first (for constructor)
@@ -2168,22 +2354,22 @@ fn compile_expr(
             // Store it as a function value with a unique ID
             let _fn_id = state.function_counter;
             state.function_counter += 1;
-            
+
             // Find variables referenced in the function body that are NOT parameters
             let referenced_vars = collect_var_references(body);
             let captured_names: Vec<String> = referenced_vars
                 .into_iter()
                 .filter(|var| !params.contains(var))
                 .collect();
-            
+
             // Emit a Jump instruction to skip over the function body
             let skip_jump_idx = state.instructions.len();
-            state.instructions.push(Instruction::Jump(usize::MAX));  // Will be patched
-            
+            state.instructions.push(Instruction::Jump(usize::MAX)); // Will be patched
+
             // Record where function bytecode starts
             let fn_start_idx = state.instructions.len();
             state.function_arities.insert(fn_start_idx, params.len());
-            
+
             // Setup function context
             let mut fn_context = CompileContext {
                 loop_stack: Vec::new(),
@@ -2205,22 +2391,22 @@ fn compile_expr(
                 let_new: Vec::new(),
                 slot_log: Vec::new(),
             };
-            
+
             // Compile function body
             for stmt in body {
                 compile_stmt(stmt, state, &mut fn_context)?;
             }
-            
+
             // Add implicit return null if no return statement
             if !matches!(state.instructions.last(), Some(Instruction::Ret)) {
                 state.instructions.push(Instruction::ConstNull);
                 state.instructions.push(Instruction::Ret);
             }
-            
+
             // Patch the skip jump to jump past the function body
             let after_fn_idx = state.instructions.len();
             state.instructions[skip_jump_idx] = Instruction::Jump(after_fn_idx);
-            
+
             // Now emit the ConstFunc instruction to push function value onto stack
             state.instructions.push(Instruction::ConstFunc {
                 params: params.clone(),
@@ -2256,7 +2442,6 @@ fn compile_expr(
 
     Ok(())
 }
-
 
 /// Net `[` depth outside of `"` string literals (handles `\"` while inside a string).
 fn square_bracket_depth(line: &str) -> i32 {
@@ -2365,10 +2550,7 @@ impl BracketDepth {
 
 /// Merge continuation lines until `(` `)` and `[` `]` are both balanced (function signatures
 /// split across lines, including generic `[T]` before `(`).
-fn merge_multiline_signature_header(
-    lines: &[(usize, String)],
-    start: usize,
-) -> Result<(String, usize), VmError> {
+fn merge_multiline_signature_header(lines: &[(usize, String)], start: usize) -> Result<(String, usize), VmError> {
     let mut merged = lines[start].1.trim().to_string();
     let mut i = start;
     let mut depth = BracketDepth::default();
@@ -2418,11 +2600,7 @@ fn is_likely_expr_continuation_line(raw: &str) -> bool {
     if t.starts_with("//") {
         return true;
     }
-    if t.starts_with("==")
-        || t.starts_with("!=")
-        || t.starts_with("<=")
-        || t.starts_with(">=")
-    {
+    if t.starts_with("==") || t.starts_with("!=") || t.starts_with("<=") || t.starts_with(">=") {
         return true;
     }
     if t.starts_with('(') || t.starts_with('[') || t.starts_with(')') || t.starts_with(']') {
@@ -2509,18 +2687,15 @@ fn merge_multiline_control_header_from(
 
 /// When true, the offside preprocessor must not emit a synthetic `{` after this line: the
 /// `if` / `while` / `for` header continues on following source lines.
-fn control_flow_skip_synthetic_open_brace(
-    content: &str,
-    raw_lines: &[(usize, &str)],
-    line_index: usize,
-) -> bool {
+fn control_flow_skip_synthetic_open_brace(content: &str, raw_lines: &[(usize, &str)], line_index: usize) -> bool {
     let t = content.trim();
-    let is_if_like = t.starts_with("if ") || t.starts_with("if(")
-        || t.starts_with("else if ") || t.starts_with("else if(")
+    let is_if_like = t.starts_with("if ")
+        || t.starts_with("if(")
+        || t.starts_with("else if ")
+        || t.starts_with("else if(")
         || t.starts_with("elif ");
     let is_while = t.starts_with("while ") || t.starts_with("while(");
-    let is_for =
-        t.starts_with("for ") && (t.contains(" in ") || t.contains(" of "));
+    let is_for = t.starts_with("for ") && (t.contains(" in ") || t.contains(" of "));
     if !(is_if_like || is_while || is_for) {
         return false;
     }
@@ -2675,7 +2850,9 @@ mod split_statements_tests {
         };
         for _ in 0..20000 {
             let len = (next() % 24) as usize;
-            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
             assert_eq!(split_statements_on_semicolon(&text), reference(&text), "{text:?}");
         }
     }
@@ -2700,7 +2877,10 @@ fn compile_block(
     // Push runtime scope barrier for true blocks
     if needs_runtime_scope {
         context.runtime_scope_depth += 1;
-        state.open_blocks.push(OpenBlock { enter: state.instructions.len(), early_exits: Vec::new() });
+        state.open_blocks.push(OpenBlock {
+            enter: state.instructions.len(),
+            early_exits: Vec::new(),
+        });
         state.instructions.push(Instruction::EnterScope);
     }
 
@@ -2762,14 +2942,20 @@ fn compile_block(
             }
         }
 
-        if line.starts_with("fn ") || line.starts_with("kfn ")
-            || line.starts_with("async fn ") || line.starts_with("async kfn ")
+        if line.starts_with("fn ")
+            || line.starts_with("kfn ")
+            || line.starts_with("async fn ")
+            || line.starts_with("async kfn ")
         {
             // Extract function name before compiling
             let fn_name = extract_fn_name(line);
             compile_fn_definition(lines, cursor, state, Some(&mut *context)).map_err(|e| {
                 let msg = e.to_string();
-                if msg.starts_with("Line ") { e } else { VmError::parse_error_simple(format!("Line {}: {}", line_no, msg)) }
+                if msg.starts_with("Line ") {
+                    e
+                } else {
+                    VmError::parse_error_simple(format!("Line {}: {}", line_no, msg))
+                }
             })?;
             // Apply pending decorators: fn_name = decorator(fn_name) for each
             if !pending_decorators.is_empty() {
@@ -2791,7 +2977,11 @@ fn compile_block(
         if line.starts_with("class ") {
             compile_class_definition(lines, cursor, state).map_err(|e| {
                 let msg = e.to_string();
-                if msg.starts_with("Line ") { e } else { VmError::parse_error_simple(format!("Line {}: {}", line_no, msg)) }
+                if msg.starts_with("Line ") {
+                    e
+                } else {
+                    VmError::parse_error_simple(format!("Line {}: {}", line_no, msg))
+                }
             })?;
             continue;
         }
@@ -2805,7 +2995,8 @@ fn compile_block(
         }
 
         if line.starts_with("if ") || line.starts_with("if(") {
-            let tail = block_is_tail && context.in_function && !context.in_generator && if_chain_is_tail_value(lines, *cursor);
+            let tail =
+                block_is_tail && context.in_function && !context.in_generator && if_chain_is_tail_value(lines, *cursor);
             compile_if_statement(lines, cursor, state, context, tail)?;
             continue;
         }
@@ -2845,24 +3036,32 @@ fn compile_block(
                 let rest = &line[1..];
                 if rest.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false) {
                     Some((None, rest))
-                } else { None }
+                } else {
+                    None
+                }
             } else if let Some(eq_pos) = line.find('=') {
                 let before = line[..eq_pos].trim();
-                let after  = line[eq_pos + 1..].trim();
+                let after = line[eq_pos + 1..].trim();
                 if is_valid_name(before) && after.starts_with('@') {
                     let rest = &after[1..];
                     if rest.chars().next().map(|c| c.is_alphabetic()).unwrap_or(false) {
                         Some((Some(before.to_string()), rest))
-                    } else { None }
-                } else { None }
-            } else { None };
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
             if let Some((assign_target, polyglot_line)) = polyglot_match {
                 // Extract pure lang name (e.g., "python" from "python" or "python {")
                 let lang_end = polyglot_line
                     .find(|c: char| !c.is_alphanumeric() && c != '_')
                     .unwrap_or(polyglot_line.len());
-                let lang            = &polyglot_line[..lang_end];
+                let lang = &polyglot_line[..lang_end];
                 let rest_after_lang = polyglot_line[lang_end..].trim();
 
                 // Advance past the @lang line
@@ -2896,8 +3095,12 @@ fn compile_block(
 
                 // Emit: push lang string, push code string, call polyglot_exec
                 state.instructions.push(Instruction::ConstStr(lang.to_string().into()));
-                state.instructions.push(Instruction::ConstStr(code_body.trim_end().to_string().into()));
-                state.instructions.push(Instruction::CallBuiltin("polyglot_exec".to_string(), 2));
+                state
+                    .instructions
+                    .push(Instruction::ConstStr(code_body.trim_end().to_string().into()));
+                state
+                    .instructions
+                    .push(Instruction::CallBuiltin("polyglot_exec".to_string(), 2));
 
                 // Store result if assigned, otherwise pop (statement form)
                 if let Some(target) = assign_target {
@@ -2938,9 +3141,7 @@ fn compile_block(
     }
 
     if stop_on_closing_brace {
-        return Err(VmError::parse_error_simple(
-            "Missing closing `}` for block".to_string(),
-        ));
+        return Err(VmError::parse_error_simple("Missing closing `}` for block".to_string()));
     }
 
     restore_block_scope(context, saved_slot_map, saved_next_slot, let_mark);
@@ -2951,7 +3152,14 @@ fn compile_block(
 /// Debug info for the function body `start..end`: the source name of each frame slot (parameters
 /// when they live in slots, then the read-only captures `caps`, then the locals, including the
 /// block-scoped ones that already went out of scope). A slot reused by several names gets `a|b`.
-fn record_slot_names(state: &mut CompilerState, start: usize, end: usize, params: &[String], caps: &[String], context: &CompileContext) {
+fn record_slot_names(
+    state: &mut CompilerState,
+    start: usize,
+    end: usize,
+    params: &[String],
+    caps: &[String],
+    context: &CompileContext,
+) {
     let mut names: Vec<String> = Vec::new();
     let mut put = |slot: usize, name: &str| {
         if names.len() <= slot {
@@ -2996,7 +3204,11 @@ fn restore_block_scope(
     saved_next_slot: u16,
     let_mark: usize,
 ) {
-    let lets: HashSet<String> = context.let_new.split_off(let_mark.min(context.let_new.len())).into_iter().collect();
+    let lets: HashSet<String> = context
+        .let_new
+        .split_off(let_mark.min(context.let_new.len()))
+        .into_iter()
+        .collect();
     let mut map = saved_slot_map;
     let mut next = saved_next_slot;
     for (name, &slot) in context.slot_map.iter() {
@@ -3050,7 +3262,9 @@ fn body_has_yield(lines: &[(usize, String)]) -> bool {
         if nested.is_empty() && (line == "yield" || line.starts_with("yield ") || line.starts_with("yield(")) {
             return true;
         }
-        let is_fn_header = line.starts_with("fn ") || line.starts_with("kfn ") || line.starts_with("static fn ")
+        let is_fn_header = line.starts_with("fn ")
+            || line.starts_with("kfn ")
+            || line.starts_with("static fn ")
             || line.starts_with("function ");
         let mut in_str = false;
         let mut opened_here = false;
@@ -3205,12 +3419,18 @@ fn compile_try_statement(
 
     let outer_idx = state.instructions.len();
     if have_finally {
-        state.instructions.push(Instruction::TryBegin { catch_target: usize::MAX, body_end: usize::MAX });
+        state.instructions.push(Instruction::TryBegin {
+            catch_target: usize::MAX,
+            body_end: usize::MAX,
+        });
         context.try_depth += 1;
     }
 
     let inner_idx = state.instructions.len();
-    state.instructions.push(Instruction::TryBegin { catch_target: usize::MAX, body_end: usize::MAX });
+    state.instructions.push(Instruction::TryBegin {
+        catch_target: usize::MAX,
+        body_end: usize::MAX,
+    });
     context.try_depth += 1;
     compile_block(lines, cursor, state, context, true, true)?;
     context.try_depth -= 1;
@@ -3221,7 +3441,12 @@ fn compile_try_statement(
         let header = lines[*cursor].1.trim().to_string();
         let catch_line = lines[*cursor].0;
         *cursor += 1;
-        let var = header["catch".len()..].trim().trim_start_matches('(').trim_end_matches(')').trim().to_string();
+        let var = header["catch".len()..]
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim()
+            .to_string();
         if !var.is_empty() && !is_valid_name(&var) {
             return Err(VmError::parse_error_simple(format!(
                 "Line {}: invalid catch variable `{}`",
@@ -3232,7 +3457,10 @@ fn compile_try_statement(
         let jump_after_catch = state.instructions.len();
         state.instructions.push(Instruction::Jump(usize::MAX));
         let catch_ip = state.instructions.len();
-        state.instructions[inner_idx] = Instruction::TryBegin { catch_target: catch_ip, body_end: inner_end };
+        state.instructions[inner_idx] = Instruction::TryBegin {
+            catch_target: catch_ip,
+            body_end: inner_end,
+        };
         if var.is_empty() {
             state.instructions.push(Instruction::Pop);
         } else {
@@ -3243,7 +3471,10 @@ fn compile_try_statement(
         state.instructions[jump_after_catch] = Instruction::Jump(end_of_catch);
     } else {
         // no catch: this guard only exists so the structure is uniform; it never catches
-        state.instructions[inner_idx] = Instruction::TryBegin { catch_target: usize::MAX, body_end: inner_end };
+        state.instructions[inner_idx] = Instruction::TryBegin {
+            catch_target: usize::MAX,
+            body_end: inner_end,
+        };
     }
 
     if have_finally {
@@ -3255,7 +3486,10 @@ fn compile_try_statement(
         let jump_normal = state.instructions.len();
         state.instructions.push(Instruction::Jump(usize::MAX));
         let handler_ip = state.instructions.len();
-        state.instructions[outer_idx] = Instruction::TryBegin { catch_target: handler_ip, body_end: outer_end };
+        state.instructions[outer_idx] = Instruction::TryBegin {
+            catch_target: handler_ip,
+            body_end: outer_end,
+        };
         let temp = format!("__exc_{}", handler_ip);
         state.instructions.push(Instruction::Store(temp.clone()));
 
@@ -3443,9 +3677,10 @@ fn compile_while_statement(
     let loop_end = state.instructions.len();
     state.instructions[jump_false_index] = Instruction::JumpIfFalse(loop_end);
 
-    let loop_context = context.loop_stack.pop().ok_or_else(|| {
-        VmError::runtime_error("Internal compiler error: missing loop context".to_string())
-    })?;
+    let loop_context = context
+        .loop_stack
+        .pop()
+        .ok_or_else(|| VmError::runtime_error("Internal compiler error: missing loop context".to_string()))?;
     for break_index in loop_context.break_jumps {
         state.instructions[break_index] = Instruction::Jump(loop_end);
     }
@@ -3639,7 +3874,10 @@ fn compile_simple_statement(
         for n in rest.split(',') {
             let n = n.trim();
             if !is_valid_name(n) {
-                return Err(VmError::parse_error_simple(format!("Line {}: invalid name `{}` in global declaration", line_no, n)));
+                return Err(VmError::parse_error_simple(format!(
+                    "Line {}: invalid name `{}` in global declaration",
+                    line_no, n
+                )));
             }
             context.global_decls.insert(n.to_string());
         }
@@ -3667,11 +3905,14 @@ fn compile_simple_statement(
     // v2.2: spawn statement (fire-and-forget) — e.g. `spawn worker()` or `spawn worker(a,b)`
     if let Some(body) = stmt.strip_prefix("spawn ") {
         emit_spawn_call(body.trim(), line_no, state, context)?;
-        state.instructions.push(Instruction::Pop);  // discard Future — fire and forget
+        state.instructions.push(Instruction::Pop); // discard Future — fire and forget
         return Ok(());
     }
 
-    if let Some(rest) = stmt.strip_prefix("return").filter(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_')) {
+    if let Some(rest) = stmt
+        .strip_prefix("return")
+        .filter(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    {
         if !context.in_function {
             return Err(VmError::parse_error_simple(format!(
                 "Line {}: `return` is only valid inside a function",
@@ -3686,7 +3927,7 @@ fn compile_simple_statement(
             // a bare `return` returns null (the caller always expects one value)
             state.instructions.push(Instruction::ConstNull);
         }
-        
+
         // the returned value stays on the stack while the `finally` bodies of enclosing tries run
         emit_finally_unwind(state, context, 0)?;
 
@@ -3694,14 +3935,17 @@ fn compile_simple_statement(
         for j in 0..context.runtime_scope_depth {
             emit_exit_scope(state, context.runtime_scope_depth, context.runtime_scope_depth - j);
         }
-        
+
         state.instructions.push(Instruction::Ret);
         return Ok(());
     }
 
     if stmt == "break" {
         if context.loop_stack.is_empty() {
-            return Err(VmError::parse_error_simple(format!("Line {}: `break` is only valid inside a loop", line_no)));
+            return Err(VmError::parse_error_simple(format!(
+                "Line {}: `break` is only valid inside a loop",
+                line_no
+            )));
         }
         // leaving a `try ... finally` that sits inside this loop runs its `finally` body
         emit_finally_unwind(state, context, context.loop_stack.len())?;
@@ -3761,21 +4005,27 @@ fn compile_simple_statement(
     if let Some((src, dst)) = parse_dot_op_dot(stmt, "to") {
         state.instructions.push(Instruction::ConstStr(src.into()));
         state.instructions.push(Instruction::ConstStr(dst.into()));
-        state.instructions.push(Instruction::CallBuiltin("nova_auto_convert".to_string(), 2));
+        state
+            .instructions
+            .push(Instruction::CallBuiltin("nova_auto_convert".to_string(), 2));
         return Ok(());
     }
     // dot-compress syntax:  (file.txt).compress.(file.nvz)  or  file.txt.compress.file.nvz
     if let Some((src, dst)) = parse_dot_op_dot(stmt, "compress") {
         state.instructions.push(Instruction::ConstStr(src.into()));
         state.instructions.push(Instruction::ConstStr(dst.into()));
-        state.instructions.push(Instruction::CallBuiltin("nova_compress".to_string(), 2));
+        state
+            .instructions
+            .push(Instruction::CallBuiltin("nova_compress".to_string(), 2));
         return Ok(());
     }
     // dot-decompress syntax:  (file.nvz).decompress.(file.txt)
     if let Some((src, dst)) = parse_dot_op_dot(stmt, "decompress") {
         state.instructions.push(Instruction::ConstStr(src.into()));
         state.instructions.push(Instruction::ConstStr(dst.into()));
-        state.instructions.push(Instruction::CallBuiltin("nova_decompress".to_string(), 2));
+        state
+            .instructions
+            .push(Instruction::CallBuiltin("nova_decompress".to_string(), 2));
         return Ok(());
     }
 
@@ -3791,7 +4041,9 @@ fn compile_simple_statement(
             let field_part = obj_field[dot_pos + 1..].trim();
             if is_valid_name(field_part) && (obj_part == "this" || is_valid_name(obj_part)) {
                 // Stack: index (field name), value — VM::IndexWrite loads object from named var.
-                state.instructions.push(Instruction::ConstStr(field_part.to_string().into()));
+                state
+                    .instructions
+                    .push(Instruction::ConstStr(field_part.to_string().into()));
                 compile_expr_str(rhs, line_no, state, context)?;
                 emit_index_write_named(obj_part, context, state);
                 return Ok(());
@@ -3957,20 +4209,19 @@ fn compile_live(
 
     if name.is_empty() || expr.is_empty() {
         return Err(VmError::parse_error_simple(format!(
-            "Line {}: live statement must be `live name = expression`", line_no
+            "Line {}: live statement must be `live name = expression`",
+            line_no
         )));
     }
     if !is_valid_name(name) {
         return Err(VmError::parse_error_simple(format!(
-            "Line {}: invalid variable name `{}`", line_no, name
+            "Line {}: invalid variable name `{}`",
+            line_no, name
         )));
     }
 
     // Collect dependency names (identifiers in the expression)
-    let deps: Vec<String> = extract_identifiers(expr)
-        .into_iter()
-        .filter(|id| id != name)
-        .collect();
+    let deps: Vec<String> = extract_identifiers(expr).into_iter().filter(|id| id != name).collect();
 
     // Record where the recompute instructions start
     let instr_start = state.instructions.len();
@@ -3978,7 +4229,9 @@ fn compile_live(
     let instr_count = state.instructions.len() - instr_start;
 
     // Register in live_vars map
-    state.live_vars.insert(name.to_string(), (deps, instr_start, instr_count));
+    state
+        .live_vars
+        .insert(name.to_string(), (deps, instr_start, instr_count));
 
     // Emit RegisterLive so the VM knows at runtime
     state.instructions.push(Instruction::RegisterLive {
@@ -4058,7 +4311,9 @@ fn compile_kala(
     compile_expr_str(&prompt_str, line_no, state, context)?;
 
     // Emit KalaEval
-    state.instructions.push(Instruction::KalaEval { with_count: with_vars.len() });
+    state.instructions.push(Instruction::KalaEval {
+        with_count: with_vars.len(),
+    });
 
     // Print the result
     state.instructions.push(Instruction::Print);
@@ -4078,16 +4333,31 @@ fn extract_identifiers(expr: &str) -> Vec<String> {
                 word.clear();
                 // Skip pure numbers and keywords
                 if w.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false) {
-                    let skip = matches!(w.as_str(), "let"|"fn"|"if"|"else"|"while"|"for"|"true"|"false"|"null"|"return");
-                    if !skip { ids.push(w); }
+                    let skip = matches!(
+                        w.as_str(),
+                        "let" | "fn" | "if" | "else" | "while" | "for" | "true" | "false" | "null" | "return"
+                    );
+                    if !skip {
+                        ids.push(w);
+                    }
                 }
             }
         }
     }
     if !word.is_empty() {
-        if word.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false) {
-            let skip = matches!(word.as_str(), "let"|"fn"|"if"|"else"|"while"|"for"|"true"|"false"|"null"|"return");
-            if !skip { ids.push(word); }
+        if word
+            .chars()
+            .next()
+            .map(|c| c.is_alphabetic() || c == '_')
+            .unwrap_or(false)
+        {
+            let skip = matches!(
+                word.as_str(),
+                "let" | "fn" | "if" | "else" | "while" | "for" | "true" | "false" | "null" | "return"
+            );
+            if !skip {
+                ids.push(word);
+            }
         }
     }
     ids.sort();
@@ -4160,10 +4430,22 @@ fn compile_kstring(
             if ch == '\\' {
                 // escapes in the literal text: \n \t \r \\ \" \' (anything else is kept as written)
                 match chars_iter.peek().copied() {
-                    Some('n') => { buf.push('\n'); chars_iter.next(); }
-                    Some('t') => { buf.push('\t'); chars_iter.next(); }
-                    Some('r') => { buf.push('\r'); chars_iter.next(); }
-                    Some(c @ ('\\' | '"' | '\'')) => { buf.push(c); chars_iter.next(); }
+                    Some('n') => {
+                        buf.push('\n');
+                        chars_iter.next();
+                    }
+                    Some('t') => {
+                        buf.push('\t');
+                        chars_iter.next();
+                    }
+                    Some('r') => {
+                        buf.push('\r');
+                        chars_iter.next();
+                    }
+                    Some(c @ ('\\' | '"' | '\'')) => {
+                        buf.push(c);
+                        chars_iter.next();
+                    }
                     _ => buf.push('\\'),
                 }
             } else if ch == '{' && chars_iter.peek() == Some(&'{') {
@@ -4342,7 +4624,9 @@ mod plain_string_literal_tests {
 
     #[test]
     fn matches_the_character_scan_on_random_text() {
-        let alphabet = ['"', '\\', 'n', 't', 'r', 'x', ' ', '+', '?', ':', '{', '}', '(', '@', 'é', '→', '\n'];
+        let alphabet = [
+            '"', '\\', 'n', 't', 'r', 'x', ' ', '+', '?', ':', '{', '}', '(', '@', 'é', '→', '\n',
+        ];
         let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
         let mut next = move || {
             seed ^= seed << 13;
@@ -4359,7 +4643,17 @@ mod plain_string_literal_tests {
             }
             assert_eq!(plain_string_literal(&text), reference(&text), "{text:?}");
         }
-        for text in ["", "\"", "\"\"", "\"\\\"", "\"\\\"\"", "\"a\" + \"b\"", "x\"a\"", "\"é\\é\"", "\"a\\"] {
+        for text in [
+            "",
+            "\"",
+            "\"\"",
+            "\"\\\"",
+            "\"\\\"\"",
+            "\"a\" + \"b\"",
+            "x\"a\"",
+            "\"é\\é\"",
+            "\"a\\",
+        ] {
             assert_eq!(plain_string_literal(text), reference(text), "{text:?}");
         }
     }
@@ -4430,7 +4724,7 @@ fn compile_expr_str(
             }
         }
         if valid && depth == 0 {
-            return compile_expr_str(&expr[1..expr.len()-1], line_no, state, context);
+            return compile_expr_str(&expr[1..expr.len() - 1], line_no, state, context);
         }
     }
 
@@ -4481,7 +4775,9 @@ fn compile_expr_str(
         let rest = rest.trim();
         if !rest.is_empty() {
             compile_expr_str(rest, line_no, state, context)?;
-            state.instructions.push(Instruction::CallBuiltin("bit_not".to_string(), 1));
+            state
+                .instructions
+                .push(Instruction::CallBuiltin("bit_not".to_string(), 1));
             return Ok(());
         }
     }
@@ -4573,7 +4869,10 @@ fn compile_expr_str(
                 return compile_expr_str(&text, line_no, state, context);
             }
             if !parts.is_empty() && parts.iter().all(|p| find_top_level_colon(p).is_none()) {
-                let text = format!("set_from_array([{}])", parts.iter().map(|p| p.trim()).collect::<Vec<_>>().join(", "));
+                let text = format!(
+                    "set_from_array([{}])",
+                    parts.iter().map(|p| p.trim()).collect::<Vec<_>>().join(", ")
+                );
                 return compile_expr_str(&text, line_no, state, context);
             }
         }
@@ -4712,7 +5011,8 @@ fn compile_expr_str(
             return Ok(());
         }
         // `ClassName.staticMethod(args)`: a direct call (the class or one of its parents declares it)
-        if is_valid_name(receiver) && !context.slot_map.contains_key(receiver) && !context.params.contains_key(receiver) {
+        if is_valid_name(receiver) && !context.slot_map.contains_key(receiver) && !context.params.contains_key(receiver)
+        {
             let mut class = Some(receiver.to_string());
             let mut hops = 0;
             while let Some(c) = class {
@@ -4720,7 +5020,10 @@ fn compile_expr_str(
                     for arg in &args {
                         compile_expr_str(arg, line_no, state, context)?;
                     }
-                    state.instructions.push(Instruction::Call { target: start, arg_count: args.len() });
+                    state.instructions.push(Instruction::Call {
+                        target: start,
+                        arg_count: args.len(),
+                    });
                     return Ok(());
                 }
                 hops += 1;
@@ -4756,7 +5059,9 @@ fn compile_expr_str(
             for a in &args {
                 compile_expr_str(a, line_no, state, context)?;
             }
-            state.instructions.push(Instruction::SpawnCall { arg_count: args.len() - 1 });
+            state.instructions.push(Instruction::SpawnCall {
+                arg_count: args.len() - 1,
+            });
             return Ok(());
         }
         if name == "async_await" && args.len() == 1 && !state.functions.contains_key(&name) {
@@ -4778,7 +5083,9 @@ fn compile_expr_str(
             for arg in &args {
                 compile_expr_str(arg, line_no, state, context)?;
             }
-            state.instructions.push(Instruction::CallDynamic { arg_count: args.len() });
+            state
+                .instructions
+                .push(Instruction::CallDynamic { arg_count: args.len() });
             return Ok(());
         }
         for arg in &args {
@@ -4812,16 +5119,16 @@ fn compile_expr_str(
         for arg in &args {
             compile_expr_str(arg, line_no, state, context)?;
         }
-        state.instructions.push(Instruction::CallDynamic { arg_count: args.len() });
+        state
+            .instructions
+            .push(Instruction::CallDynamic { arg_count: args.len() });
         return Ok(());
     }
 
     if let Some((left, op, right)) = split_logical(expr) {
-        compile_short_circuit(
-            op,
-            state,
-            |st, rhs| compile_expr_str(if rhs { right } else { left }, line_no, st, context),
-        )?;
+        compile_short_circuit(op, state, |st, rhs| {
+            compile_expr_str(if rhs { right } else { left }, line_no, st, context)
+        })?;
         return Ok(());
     }
 
@@ -4962,7 +5269,9 @@ fn compile_expr_str(
                         compile_expr_str(bound, line_no, state, context)?;
                     }
                 }
-                state.instructions.push(Instruction::CallBuiltin("slice".to_string(), 3));
+                state
+                    .instructions
+                    .push(Instruction::CallBuiltin("slice".to_string(), 3));
                 return Ok(());
             }
         }
@@ -4976,19 +5285,25 @@ fn compile_expr_str(
     if let Some((src, dst)) = parse_dot_op_dot(expr, "to") {
         state.instructions.push(Instruction::ConstStr(src.into()));
         state.instructions.push(Instruction::ConstStr(dst.into()));
-        state.instructions.push(Instruction::CallBuiltin("nova_auto_convert".to_string(), 2));
+        state
+            .instructions
+            .push(Instruction::CallBuiltin("nova_auto_convert".to_string(), 2));
         return Ok(());
     }
     if let Some((src, dst)) = parse_dot_op_dot(expr, "compress") {
         state.instructions.push(Instruction::ConstStr(src.into()));
         state.instructions.push(Instruction::ConstStr(dst.into()));
-        state.instructions.push(Instruction::CallBuiltin("nova_compress".to_string(), 2));
+        state
+            .instructions
+            .push(Instruction::CallBuiltin("nova_compress".to_string(), 2));
         return Ok(());
     }
     if let Some((src, dst)) = parse_dot_op_dot(expr, "decompress") {
         state.instructions.push(Instruction::ConstStr(src.into()));
         state.instructions.push(Instruction::ConstStr(dst.into()));
-        state.instructions.push(Instruction::CallBuiltin("nova_decompress".to_string(), 2));
+        state
+            .instructions
+            .push(Instruction::CallBuiltin("nova_decompress".to_string(), 2));
         return Ok(());
     }
 
@@ -5007,23 +5322,27 @@ fn compile_expr_str(
 /// Also handles .compress. and .decompress. with the same pattern.
 /// Returns (src_path, dst_path) if the expression matches; None otherwise.
 fn parse_dot_op_dot(expr: &str, op: &str) -> Option<(String, String)> {
-    let expr  = expr.trim();
-    let sep   = format!(".{}.", op);  // e.g.  ".to."  ".compress."  ".decompress."
+    let expr = expr.trim();
+    let sep = format!(".{}.", op); // e.g.  ".to."  ".compress."  ".decompress."
 
     // Parenthesized form: (src).OP.(dst)  or  (src).OP.dst
     if expr.starts_with('(') {
         let close_src = expr.find(')')?;
         let src = expr[1..close_src].trim().to_string();
-        if src.is_empty() { return None; }
-        let rest = expr[close_src+1..].trim();
+        if src.is_empty() {
+            return None;
+        }
+        let rest = expr[close_src + 1..].trim();
         let rest = rest.strip_prefix(sep.as_str())?;
         let dst = rest.trim();
         let dst = if dst.starts_with('(') && dst.ends_with(')') {
-            dst[1..dst.len()-1].trim()
+            dst[1..dst.len() - 1].trim()
         } else {
             dst
         };
-        if dst.is_empty() { return None; }
+        if dst.is_empty() {
+            return None;
+        }
         return Some((src, dst.to_string()));
     }
 
@@ -5031,7 +5350,7 @@ fn parse_dot_op_dot(expr: &str, op: &str) -> Option<(String, String)> {
     // Guard: do NOT match  f.to("...")  — that has '(' right after the op
     if let Some(pos) = expr.find(sep.as_str()) {
         let src = expr[..pos].trim();
-        let dst = expr[pos+sep.len()..].trim();
+        let dst = expr[pos + sep.len()..].trim();
         if !src.is_empty() && src.contains('.') && !dst.is_empty() && dst.contains('.') {
             return Some((src.to_string(), dst.to_string()));
         }
@@ -5071,14 +5390,20 @@ fn split_binary(expr: &str) -> Option<(&str, &str, &str)> {
                     Some((b, "//", 2))
                 } else {
                     let op = match expr.as_bytes()[a] {
-                        b'*' => "*", b'/' => "/", b'%' => "%", _ => return None,
+                        b'*' => "*",
+                        b'/' => "/",
+                        b'%' => "%",
+                        _ => return None,
                     };
                     Some((a, op, 1))
                 }
             }
             (Some(a), None) => {
                 let op = match expr.as_bytes()[a] {
-                    b'*' => "*", b'/' => "/", b'%' => "%", _ => return None,
+                    b'*' => "*",
+                    b'/' => "/",
+                    b'%' => "%",
+                    _ => return None,
                 };
                 Some((a, op, 1))
             }
@@ -5124,8 +5449,14 @@ fn extract_fn_name(line: &str) -> Option<String> {
         .or_else(|| line.strip_prefix("kfn "))
         .or_else(|| line.strip_prefix("fn "))?
         .trim();
-    let name_end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
-    if name_end == 0 { None } else { Some(rest[..name_end].to_string()) }
+    let name_end = rest
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    if name_end == 0 {
+        None
+    } else {
+        Some(rest[..name_end].to_string())
+    }
 }
 
 /// Parse `expr for var in iterable [if cond]` — returns (expr, var, iterable, cond_opt)
@@ -5210,7 +5541,11 @@ fn parse_comprehension_clauses(inner: &str) -> Option<(String, Vec<CompClause>)>
         if names.is_empty() || iterable.is_empty() || conditions.iter().any(|c| c.is_empty()) {
             return None;
         }
-        clauses.push(CompClause { names, iterable, conditions });
+        clauses.push(CompClause {
+            names,
+            iterable,
+            conditions,
+        });
         match next_for {
             Some(p) => rest = &rest[p + 5..],
             None => break,
@@ -5344,11 +5679,11 @@ fn parse_list_comprehension(inner: &str) -> Option<(String, String, String, Opti
     let for_pos = find_top_level_op(inner, " for ")?;
     let expr_part = inner[..for_pos].trim().to_string();
     let after_for = inner[for_pos + 5..].trim(); // " for " is 5 chars
-    // Find " in " after for
+                                                 // Find " in " after for
     let in_pos = find_top_level_op(after_for, " in ")?;
     let var_name = after_for[..in_pos].trim().to_string();
     let after_in = after_for[in_pos + 4..].trim(); // " in " is 4 chars
-    // Optionally find " if " at top level
+                                                   // Optionally find " if " at top level
     if let Some(if_pos) = find_top_level_op(after_in, " if ") {
         let iterable = after_in[..if_pos].trim().to_string();
         let cond = after_in[if_pos + 4..].trim().to_string();
@@ -5543,7 +5878,10 @@ fn find_top_level_add_sub_rightmost(expr: &str) -> Option<(usize, u8)> {
 /// True when the `+`/`-` at `i` is the sign of a float literal's exponent (`1e-7`, `2.5E+3`),
 /// not an operator.
 fn is_exponent_sign_at(bytes: &[u8], i: usize) -> bool {
-    if i < 2 || !(bytes[i - 1] == b'e' || bytes[i - 1] == b'E') || !(i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) {
+    if i < 2
+        || !(bytes[i - 1] == b'e' || bytes[i - 1] == b'E')
+        || !(i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit())
+    {
         return false;
     }
     let mut j = i - 1; // the 'e'
@@ -5551,7 +5889,9 @@ fn is_exponent_sign_at(bytes: &[u8], i: usize) -> bool {
         j -= 1;
     }
     // the mantissa must start with a digit and must not be the tail of an identifier (`x1e-5`)
-    j < i - 1 && bytes[j].is_ascii_digit() && (j == 0 || !(bytes[j - 1].is_ascii_alphanumeric() || bytes[j - 1] == b'_' || bytes[j - 1] == b'.'))
+    j < i - 1
+        && bytes[j].is_ascii_digit()
+        && (j == 0 || !(bytes[j - 1].is_ascii_alphanumeric() || bytes[j - 1] == b'_' || bytes[j - 1] == b'.'))
 }
 
 /// Rightmost `*`, `/`, or `%` at depth 0; `*` must not be part of `**`.
@@ -5631,9 +5971,18 @@ fn find_top_level_intdiv_rightmost(expr: &str) -> Option<usize> {
             continue;
         }
         match bytes[i] {
-            b'"' => { in_string = true; i += 1; }
-            b'(' | b'[' | b'{' => { depth += 1; i += 1; }
-            b')' | b']' | b'}' => { depth -= 1; i += 1; }
+            b'"' => {
+                in_string = true;
+                i += 1;
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                i += 1;
+            }
             b'/' if depth == 0 && i + 1 < n && bytes[i + 1] == b'/' => {
                 best = Some(i);
                 i += 2;
@@ -5866,7 +6215,11 @@ fn string_append_terms<'a>(name: &str, expr: &'a str) -> Option<Vec<&'a str>> {
         }
     }
     terms.push(rest[start..].trim());
-    if terms.iter().all(|t| is_static_string_term(t)) { Some(terms) } else { None }
+    if terms.iter().all(|t| is_static_string_term(t)) {
+        Some(terms)
+    } else {
+        None
+    }
 }
 
 fn is_static_string_term(term: &str) -> bool {
@@ -6035,7 +6388,9 @@ fn emit_index_write_named(recv: &str, context: &CompileContext, state: &mut Comp
         if state.param_slots {
             state.instructions.push(Instruction::IndexWriteSlot(param_index as u16));
         } else {
-            state.instructions.push(Instruction::IndexWrite(format!("arg{}", param_index)));
+            state
+                .instructions
+                .push(Instruction::IndexWrite(format!("arg{}", param_index)));
         }
     } else if let Some(&slot) = context.slot_map.get(recv) {
         state.instructions.push(Instruction::IndexWriteSlot(slot));
@@ -6065,14 +6420,20 @@ fn parse_method_call_str(expr: &str) -> Option<(String, String, Vec<String>)> {
     // Find the first top-level '.' that separates obj from method
     let dot_pos = expr.find('.')?;
     let obj = expr[..dot_pos].trim();
-    if !is_valid_name(obj) { return None; }
-    let rest = &expr[dot_pos+1..];
+    if !is_valid_name(obj) {
+        return None;
+    }
+    let rest = &expr[dot_pos + 1..];
     // rest must be  method(args)
     let open = rest.find('(')?;
-    if !rest.ends_with(')') { return None; }
+    if !rest.ends_with(')') {
+        return None;
+    }
     let method = rest[..open].trim();
-    if !is_valid_name(method) { return None; }
-    let inside = &rest[open+1..rest.len()-1];
+    if !is_valid_name(method) {
+        return None;
+    }
+    let inside = &rest[open + 1..rest.len() - 1];
     let args = split_arguments(inside)?;
     Some((obj.to_string(), method.to_string(), args))
 }
@@ -6086,7 +6447,8 @@ fn compile_method_call_str(
 ) -> Result<(), VmError> {
     let Some((obj, method, args)) = parse_method_call_str(expr) else {
         return Err(VmError::parse_error_simple(format!(
-            "Line {}: not a valid method call: `{}`", line_no, expr
+            "Line {}: not a valid method call: `{}`",
+            line_no, expr
         )));
     };
     // `super.m(..)` and `Class.staticMethod(..)` need the richer expression path
@@ -6164,7 +6526,8 @@ fn parse_dot_call_expr(expr: &str) -> Option<(&str, &str, Vec<String>)> {
             // the LAST top-level dot: `a.b(x).c(y).d` is a chain whose receiver is everything
             // before the final member (decimal points are not member dots)
             b'.' if depth == 0 && i > 0 => {
-                let decimal_point = bytes[i - 1].is_ascii_digit() && bytes.get(i + 1).map_or(false, |c| c.is_ascii_digit());
+                let decimal_point =
+                    bytes[i - 1].is_ascii_digit() && bytes.get(i + 1).map_or(false, |c| c.is_ascii_digit());
                 if !decimal_point {
                     dot_pos = Some(i);
                 }
@@ -6174,29 +6537,49 @@ fn parse_dot_call_expr(expr: &str) -> Option<(&str, &str, Vec<String>)> {
     }
     let dot_pos = dot_pos?;
     let receiver = expr[..dot_pos].trim();
-    if receiver.is_empty() { return None; }
+    if receiver.is_empty() {
+        return None;
+    }
     // Numbers are not receivers; a string literal is one only when it is a single complete literal
     // (`"a-b".split("-")`), not the start of something like `"x" + y`.
-    if receiver.parse::<f64>().is_ok() { return None; }
-    if receiver.starts_with('"') && !is_single_string_literal(receiver) { return None; }
+    if receiver.parse::<f64>().is_ok() {
+        return None;
+    }
+    if receiver.starts_with('"') && !is_single_string_literal(receiver) {
+        return None;
+    }
     // Don't match file-like patterns: something.csv, something.txt, something.kore
     let rest = &expr[dot_pos + 1..];
     if rest.contains('(') {
         // method call: rest = "method(args)"
         let open = rest.find('(')?;
-        if !rest.ends_with(')') { return None; }
+        if !rest.ends_with(')') {
+            return None;
+        }
         let method = rest[..open].trim();
-        if !is_valid_name(method) { return None; }
+        if !is_valid_name(method) {
+            return None;
+        }
         let inside = &rest[open + 1..rest.len() - 1];
-        let args = if inside.trim().is_empty() { Vec::new() } else { split_arguments(inside)? };
+        let args = if inside.trim().is_empty() {
+            Vec::new()
+        } else {
+            split_arguments(inside)?
+        };
         Some((receiver, method, args))
     } else {
         // property access: rest = "field"
         let field = rest.trim();
-        if !is_valid_name(field) { return None; }
+        if !is_valid_name(field) {
+            return None;
+        }
         // Exclude known file extensions to avoid matching "data.csv" etc.
-        let ext_blacklist = ["csv", "txt", "json", "kore", "nvz", "killer", "toml", "html", "rs", "js", "py"];
-        if ext_blacklist.contains(&field) { return None; }
+        let ext_blacklist = [
+            "csv", "txt", "json", "kore", "nvz", "killer", "toml", "html", "rs", "js", "py",
+        ];
+        if ext_blacklist.contains(&field) {
+            return None;
+        }
         Some((receiver, field, Vec::new()))
     }
 }
@@ -6329,11 +6712,7 @@ fn split_arguments(input: &str) -> Option<Vec<String>> {
                 brace_depth -= 1;
                 current.push(ch);
             }
-            ',' if !in_string
-                && paren_depth == 0
-                && bracket_depth == 0
-                && brace_depth == 0 =>
-            {
+            ',' if !in_string && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
                 let value = current.trim();
                 if value.is_empty() {
                     return None;
@@ -6439,7 +6818,11 @@ fn compile_fn_definition(
 
     // a function nested in another function is keyed `outer/inner`
     let nested = parent.as_deref().map_or(false, |p| p.in_function) && !state.fn_scope.is_empty();
-    let scoped_key = if nested { format!("{}/{}", state.fn_scope.join("/"), name) } else { name.clone() };
+    let scoped_key = if nested {
+        format!("{}/{}", state.fn_scope.join("/"), name)
+    } else {
+        name.clone()
+    };
     if state.functions.contains_key(&scoped_key) {
         return Err(VmError::parse_error_simple(format!(
             "Line {}: duplicate function `{}`",
@@ -6452,7 +6835,7 @@ fn compile_fn_definition(
 
     // Variables of the enclosing function that this body uses: captured into a closure.
     let mut captured_vars: Vec<(String, Option<u16>, Option<usize>)> = Vec::new(); // (name, slot, param index)
-    // captured names that are shared cells / named variables (no copy is published for them)
+                                                                                   // captured names that are shared cells / named variables (no copy is published for them)
     let mut shared_vars: Vec<String> = Vec::new();
     let mut named_vars: Vec<String> = Vec::new();
     let mut uses_self = false;
@@ -6504,12 +6887,16 @@ fn compile_fn_definition(
         && body_range.0 <= body_range.1
         && crate::closure_scan::captures_readonly(&lines[body_range.0..body_range.1], &capture_names);
     // by-value captures of a read-only closure are read as frame slots after the parameters
-    let slot_caps: Vec<(String, Option<u16>, Option<usize>)> = if read_only && state.param_slots && cap_slots_enabled() {
-        captured_vars.iter().filter(|(_, s, p)| s.is_some() || p.is_some()).cloned().collect()
+    let slot_caps: Vec<(String, Option<u16>, Option<usize>)> = if read_only && state.param_slots && cap_slots_enabled()
+    {
+        captured_vars
+            .iter()
+            .filter(|(_, s, p)| s.is_some() || p.is_some())
+            .cloned()
+            .collect()
     } else {
         Vec::new()
     };
-
 
     let skip_jump_index = state.instructions.len();
     state.instructions.push(Instruction::Jump(usize::MAX));
@@ -6517,7 +6904,10 @@ fn compile_fn_definition(
     let fn_start = state.instructions.len();
     state.function_arities.insert(fn_start, params.len());
     if !is_closure {
-        let meta = FunctionMeta { start: fn_start, arity: params.len() };
+        let meta = FunctionMeta {
+            start: fn_start,
+            arity: params.len(),
+        };
         if nested {
             // the plain name stays available (forward references, calls from elsewhere) unless
             // another function already owns it
@@ -6541,7 +6931,12 @@ fn compile_fn_definition(
             .known_top_level_vars
             .iter()
             .cloned()
-            .chain(captured_vars.iter().filter(|(n, _, _)| !slot_caps.iter().any(|(s, _, _)| s == n)).map(|(n, _, _)| n.clone()))
+            .chain(
+                captured_vars
+                    .iter()
+                    .filter(|(n, _, _)| !slot_caps.iter().any(|(s, _, _)| s == n))
+                    .map(|(n, _, _)| n.clone()),
+            )
             .chain(shared_vars.iter().cloned())
             .chain(named_vars.iter().cloned())
             .chain(uses_self.then(|| name.clone()))
@@ -6556,7 +6951,12 @@ fn compile_fn_definition(
         try_depth: 0,
         closure: ClosureInfo {
             boxed: HashMap::new(),
-            captured: captured_vars.iter().map(|(n, _, _)| n.clone()).chain(shared_vars.iter().cloned()).chain(named_vars.iter().cloned()).collect(),
+            captured: captured_vars
+                .iter()
+                .map(|(n, _, _)| n.clone())
+                .chain(shared_vars.iter().cloned())
+                .chain(named_vars.iter().cloned())
+                .collect(),
             loop_base: state.named_locals.len(),
         },
         let_new: Vec::new(),
@@ -6573,7 +6973,12 @@ fn compile_fn_definition(
 
     emit_default_prologue(&defaults, line_no, state, &mut fn_context)?;
     let body_close = skip_braced_block(lines, cursor.saturating_sub(1)).min(lines.len());
-    emit_boxed_prologue(&lines[(*cursor).min(body_close)..body_close.saturating_sub(1).max((*cursor).min(body_close))], &param_list, state, &mut fn_context);
+    emit_boxed_prologue(
+        &lines[(*cursor).min(body_close)..body_close.saturating_sub(1).max((*cursor).min(body_close))],
+        &param_list,
+        state,
+        &mut fn_context,
+    );
     if body_has_yield(&lines[(*cursor).min(body_close)..body_close]) {
         // a generator: calling it only creates the generator object
         fn_context.in_generator = true;
@@ -6621,7 +7026,12 @@ fn compile_fn_definition(
             captured_names: slot_caps
                 .iter()
                 .map(|(n, _, _)| n.clone())
-                .chain(captured_vars.iter().map(|(n, _, _)| n.clone()).filter(|n| !slot_caps.iter().any(|(s, _, _)| s == n)))
+                .chain(
+                    captured_vars
+                        .iter()
+                        .map(|(n, _, _)| n.clone())
+                        .filter(|n| !slot_caps.iter().any(|(s, _, _)| s == n)),
+                )
                 .chain(shared_vars.iter().cloned())
                 .chain(named_vars.iter().cloned())
                 .chain(uses_self.then(|| format!("@self:{}", name)))
@@ -6693,9 +7103,10 @@ fn compile_class_definition(
     let line = lines[start].1.trim().to_string();
 
     // Parse: "class Name" or "class Name extends Parent"
-    let rest = line.strip_prefix("class ").ok_or_else(|| {
-        VmError::parse_error_simple(format!("Line {}: expected class definition", line_no))
-    })?.trim();
+    let rest = line
+        .strip_prefix("class ")
+        .ok_or_else(|| VmError::parse_error_simple(format!("Line {}: expected class definition", line_no)))?
+        .trim();
 
     let (class_name, parent) = if let Some(pos) = rest.find(" extends ") {
         let name = rest[..pos].trim().to_string();
@@ -6769,10 +7180,9 @@ fn compile_class_definition(
             expect_open_brace(lines, cursor, *mline_no, "method")?;
 
             let method_start = state.instructions.len();
-            state.method_bytecode.insert(
-                (class_name.clone(), method_name.clone()),
-                method_start,
-            );
+            state
+                .method_bytecode
+                .insert((class_name.clone(), method_name.clone()), method_start);
             state.function_arities.insert(method_start, params.len());
             if is_static {
                 state
@@ -6809,7 +7219,12 @@ fn compile_class_definition(
             let body_close = skip_braced_block(lines, cursor.saturating_sub(1)).min(lines.len());
             {
                 let from = (*cursor).min(body_close);
-                emit_boxed_prologue(&lines[from..body_close.saturating_sub(1).max(from)], &params, state, &mut method_context);
+                emit_boxed_prologue(
+                    &lines[from..body_close.saturating_sub(1).max(from)],
+                    &params,
+                    state,
+                    &mut method_context,
+                );
             }
             if body_has_yield(&lines[(*cursor).min(body_close)..body_close]) {
                 method_context.in_generator = true;
@@ -6869,11 +7284,9 @@ fn compile_binary_operators(
     use crate::exprsplit as xs;
 
     if let Some((left, op, right)) = xs::split_logical_ordered(expr) {
-        compile_short_circuit(
-            op,
-            state,
-            |st, rhs| compile_expr_str(if rhs { right } else { left }, line_no, st, context),
-        )?;
+        compile_short_circuit(op, state, |st, rhs| {
+            compile_expr_str(if rhs { right } else { left }, line_no, st, context)
+        })?;
         return Ok(true);
     }
 
@@ -6891,8 +7304,12 @@ fn compile_binary_operators(
     // `value instanceof ClassName`
     if let Some((left, class)) = xs::split_keyword(expr, "instanceof") {
         compile_expr_str(left, line_no, state, context)?;
-        state.instructions.push(Instruction::ConstStr(class.trim().to_string().into()));
-        state.instructions.push(Instruction::CallBuiltin("instanceof".to_string(), 2));
+        state
+            .instructions
+            .push(Instruction::ConstStr(class.trim().to_string().into()));
+        state
+            .instructions
+            .push(Instruction::CallBuiltin("instanceof".to_string(), 2));
         return Ok(true);
     }
 
@@ -6903,7 +7320,9 @@ fn compile_binary_operators(
                 // contains(collection, item)
                 compile_expr_str(operands[1], line_no, state, context)?;
                 compile_expr_str(operands[0], line_no, state, context)?;
-                state.instructions.push(Instruction::CallBuiltin("contains".to_string(), 2));
+                state
+                    .instructions
+                    .push(Instruction::CallBuiltin("contains".to_string(), 2));
                 if op == "not in" {
                     state.instructions.push(Instruction::Not);
                 }
@@ -6946,7 +7365,9 @@ fn compile_binary_operators(
                 if *op == "in" || *op == "not in" {
                     state.instructions.push(Instruction::LoadSlot(slot_of(i + 1)));
                     state.instructions.push(Instruction::LoadSlot(slot_of(i)));
-                    state.instructions.push(Instruction::CallBuiltin("contains".to_string(), 2));
+                    state
+                        .instructions
+                        .push(Instruction::CallBuiltin("contains".to_string(), 2));
                     if *op == "not in" {
                         state.instructions.push(Instruction::Not);
                     }
@@ -7133,7 +7554,6 @@ fn scan_globals(lines: &[(usize, String)]) -> std::collections::HashSet<String> 
     used_in_functions.intersection(&assigned_at_top).cloned().collect()
 }
 
-
 fn parse_function_signature(line: &str, line_no: usize) -> Result<(String, Vec<String>), VmError> {
     let (name, params, _defaults) = parse_function_signature_full(line, line_no)?;
     Ok((name, params))
@@ -7141,7 +7561,10 @@ fn parse_function_signature(line: &str, line_no: usize) -> Result<(String, Vec<S
 
 /// Like [`parse_function_signature`], but also returns `(parameter index, default expression)`
 /// for every parameter written `name = default`.
-fn parse_function_signature_full(line: &str, line_no: usize) -> Result<(String, Vec<String>, Vec<(usize, String)>), VmError> {
+fn parse_function_signature_full(
+    line: &str,
+    line_no: usize,
+) -> Result<(String, Vec<String>, Vec<(usize, String)>), VmError> {
     let rest = line
         .strip_prefix("fn ")
         .or_else(|| line.strip_prefix("kfn "))
@@ -7158,12 +7581,9 @@ fn parse_function_signature_full(line: &str, line_no: usize) -> Result<(String, 
         ))
     })?;
 
-    let close = rest.rfind(')').ok_or_else(|| {
-        VmError::parse_error_simple(format!(
-            "Line {}: function declaration must close `)`",
-            line_no
-        ))
-    })?;
+    let close = rest
+        .rfind(')')
+        .ok_or_else(|| VmError::parse_error_simple(format!("Line {}: function declaration must close `)`", line_no)))?;
 
     if close <= open {
         return Err(VmError::parse_error_simple(format!(
@@ -7214,17 +7634,9 @@ fn parse_function_signature_full(line: &str, line_no: usize) -> Result<(String, 
             let raw_trim = raw.trim();
             // `x: Type` → `x` ; Killer-style `x int` / `x Type` → first identifier token
             let name_part = if raw_trim.contains(':') {
-                raw_trim
-                    .splitn(2, ':')
-                    .next()
-                    .unwrap_or(raw_trim)
-                    .trim()
+                raw_trim.splitn(2, ':').next().unwrap_or(raw_trim).trim()
             } else {
-                raw_trim
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or(raw_trim)
-                    .trim()
+                raw_trim.split_whitespace().next().unwrap_or(raw_trim).trim()
             };
             let name_part = name_part.split('<').next().unwrap_or(name_part).trim();
             // `...rest` / `*rest`: collects the remaining arguments into a list
@@ -7405,7 +7817,9 @@ fn emit_default_prologue(
             state.instructions.push(Instruction::Load("args".to_string()));
             state.instructions.push(Instruction::ConstNum(index as f64));
             state.instructions.push(Instruction::ConstNull);
-            state.instructions.push(Instruction::CallBuiltin("slice".to_string(), 3));
+            state
+                .instructions
+                .push(Instruction::CallBuiltin("slice".to_string(), 3));
             state.instructions.push(param_st(state.param_slots, index));
             continue;
         }
@@ -7480,19 +7894,64 @@ fn emit_spawn_call(
 }
 
 const BUILTINS: &[&str] = &[
-    "print", "println", "len", "length", "push", "pop", "contains", "index_of",
-    "get", "setdefault", "copy", "reversed",
-    "range", "type_of", "to_string", "to_int", "to_float", "keys", "values",
-    "sort", "reverse", "join", "split", "trim", "replace", "upper", "lower",
-    "starts_with", "ends_with", "substr", "format", "parse_int", "parse_float",
-    "abs", "floor", "ceil", "round", "sqrt", "pow",
-    "sin", "cos", "tan", "random",
-    "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr",
-    "min", "max",
-    "math_eval", "math_eval_subst",
-    "time_now", "sleep",
-    "time_ms", "sleep_ms",
-    "concat", "iterKeys",
+    "print",
+    "println",
+    "len",
+    "length",
+    "push",
+    "pop",
+    "contains",
+    "index_of",
+    "get",
+    "setdefault",
+    "copy",
+    "reversed",
+    "range",
+    "type_of",
+    "to_string",
+    "to_int",
+    "to_float",
+    "keys",
+    "values",
+    "sort",
+    "reverse",
+    "join",
+    "split",
+    "trim",
+    "replace",
+    "upper",
+    "lower",
+    "starts_with",
+    "ends_with",
+    "substr",
+    "format",
+    "parse_int",
+    "parse_float",
+    "abs",
+    "floor",
+    "ceil",
+    "round",
+    "sqrt",
+    "pow",
+    "sin",
+    "cos",
+    "tan",
+    "random",
+    "bit_and",
+    "bit_or",
+    "bit_xor",
+    "bit_shl",
+    "bit_shr",
+    "min",
+    "max",
+    "math_eval",
+    "math_eval_subst",
+    "time_now",
+    "sleep",
+    "time_ms",
+    "sleep_ms",
+    "concat",
+    "iterKeys",
     // insert (dict insert, alias for hash_map_insert)
     "insert",
     "hash_map_new",
@@ -7504,87 +7963,287 @@ const BUILTINS: &[&str] = &[
     "hash_map_keys",
     "hash_map_values",
     // assert builtins
-    "assert_eq", "assert_ne", "assert_true", "assert_false", "assert_contains", "assert_nil",
+    "assert_eq",
+    "assert_ne",
+    "assert_true",
+    "assert_false",
+    "assert_contains",
+    "assert_nil",
     // Phase 1: Trit — balanced ternary
-    "T_NEG", "T_ZERO", "T_POS",
-    "trit_and", "trit_or", "trit_not", "trit_add", "trit_mul",
-    "trit_to_int", "trit_from_int", "int_to_trit", "trit_to_str",
-    "trit_word", "trit_word_to_int",
+    "T_NEG",
+    "T_ZERO",
+    "T_POS",
+    "trit_and",
+    "trit_or",
+    "trit_not",
+    "trit_add",
+    "trit_mul",
+    "trit_to_int",
+    "trit_from_int",
+    "int_to_trit",
+    "trit_to_str",
+    "trit_word",
+    "trit_word_to_int",
     // Phase 2: Fuzzy logic
-    "fuzzy_and", "fuzzy_or", "fuzzy_not", "fuzzy_threshold", "fuzzy_combine",
+    "fuzzy_and",
+    "fuzzy_or",
+    "fuzzy_not",
+    "fuzzy_threshold",
+    "fuzzy_combine",
     // Phase 3: Cognitive Signal
-    "signal_create", "signal_value", "signal_confidence", "signal_reason",
-    "signal_and", "signal_or", "signal_confident", "signal_uncertain", "signal_to_str",
+    "signal_create",
+    "signal_value",
+    "signal_confidence",
+    "signal_reason",
+    "signal_and",
+    "signal_or",
+    "signal_confident",
+    "signal_uncertain",
+    "signal_to_str",
     // Phase 4: Qubit — quantum simulation
-    "qubit_create", "qubit_hadamard", "qubit_pauli_x", "qubit_pauli_z",
-    "qubit_measure", "qubit_prob0", "qubit_prob1", "qubit_phase",
-    "qubit_to_str", "qubit_entangle",
+    "qubit_create",
+    "qubit_hadamard",
+    "qubit_pauli_x",
+    "qubit_pauli_z",
+    "qubit_measure",
+    "qubit_prob0",
+    "qubit_prob1",
+    "qubit_phase",
+    "qubit_to_str",
+    "qubit_entangle",
     // Phase 5: Tryte — 6-trit balanced ternary word
-    "tryte_create", "tryte_from_int", "tryte_to_int", "tryte_to_str",
-    "tryte_get", "tryte_set", "tryte_and", "tryte_or", "tryte_not",
-    "tryte_add", "tryte_eq", "tryte_zero", "tryte_type",
+    "tryte_create",
+    "tryte_from_int",
+    "tryte_to_int",
+    "tryte_to_str",
+    "tryte_get",
+    "tryte_set",
+    "tryte_and",
+    "tryte_or",
+    "tryte_not",
+    "tryte_add",
+    "tryte_eq",
+    "tryte_zero",
+    "tryte_type",
     // type / conversion builtins
-    "str", "int", "type", "String", "Number", "Boolean", "parseInt", "parseFloat",
-    "isNaN", "isFinite",
+    "str",
+    "int",
+    "type",
+    "String",
+    "Number",
+    "Boolean",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
     // string builtins
-    "substring", "indexOf", "repeat", "charAt", "charCodeAt",
+    "substring",
+    "indexOf",
+    "repeat",
+    "charAt",
+    "charCodeAt",
     // array builtins
-    "slice", "includes",
+    "slice",
+    "includes",
     // Python-style: sorted, sum, enumerate, all, any, zip
-    "sorted", "sum", "enumerate", "all", "any", "zip",
+    "sorted",
+    "sum",
+    "enumerate",
+    "all",
+    "any",
+    "zip",
     // I/O
-    "readFile", "writeFile",
+    "readFile",
+    "writeFile",
     // time / network
-    "system_time_ms", "thread_sleep_ms",
-    "http_get", "http_post", "parse_json", "json_stringify", "json_pretty",
-    "parse_csv", "to_csv", "to_yaml",
-    "now", "parse_datetime", "format_datetime",
+    "system_time_ms",
+    "thread_sleep_ms",
+    "http_get",
+    "http_post",
+    "parse_json",
+    "json_stringify",
+    "json_pretty",
+    "parse_csv",
+    "to_csv",
+    "to_yaml",
+    "now",
+    "parse_datetime",
+    "format_datetime",
     // AI functions
-    "ai_generate", "ai_embed", "ai_classify", "ai_extract",
-    "ai_local_infer", "ai_provider_set", "ai_provider_get",
-    "ai_cache_enable", "ai_cache_clear",
+    "ai_generate",
+    "ai_embed",
+    "ai_classify",
+    "ai_extract",
+    "ai_local_infer",
+    "ai_provider_set",
+    "ai_provider_get",
+    "ai_cache_enable",
+    "ai_cache_clear",
     // Native GGUF inference
-    "llm_chat", "llm_ask", "llm_info", "llm_complete", "llm_embed",
-    "ffi_open", "ffi_call", "ffi_close", "ffi_alloc", "ffi_free", "ffi_poke", "ffi_peek",
-    "hex", "bin", "oct", "uuid", "dict_merge",
-    "jwt_sign", "jwt_verify",
-    "eval", "exec", "gui_open", "gui_win_new", "gui_win_add", "gui_win_get", "gui_win_set", "gui_win_items", "gui_win_wait", "gui_win_click", "gui_win_close", "gui_win_mode", "gui_message_box", "sql_open", "sql_exec", "sql_query", "sql_close",
-    "pg_connect", "pg_query", "pg_exec", "pg_close",
-    "tls_listen", "tls_accept", "tcp_listen", "tcp_accept", "tcp_connect", "sock_send", "sock_recv", "sock_recv_line", "sock_addr", "sock_peer",
-    "sock_close", "tcp_connect_tls", "tls_error", "udp_bind", "udp_send", "udp_recv", "ws_connect", "ws_accept", "ws_send", "ws_recv", "ws_close",
-    "ord", "chr", "pad_left", "pad_right", "repeat", "strip", "lstrip", "rstrip", "startsWith", "endsWith",
-    "base64_encode", "base64_decode", "hmac_sha256", "float", "bool", "log", "log2", "log10", "exp", "cbrt",
-    "trunc", "sign", "atan2", "hypot", "asin", "acos", "atan", "sinh", "cosh", "tanh", "degrees", "radians",
-    "__iter_pairs", "big", "factorial", "divmod", "idiv", "powmod", "isqrt", "bit_length", // arbitrary-precision integers
-    "gcd", "lcm", "mean", "median", "variance", "stdev", "pvariance", "pstdev", "env", "args", "exit",
-    "sleep", "assert", "set", "delete", "insert", "gc_stats", "jit_stats", "instanceof", "dict_from_pairs",
-    "mutex_new", "mutex_get", "mutex_set", "mutex_add", "mutex_free",
-    "uncertain", "unc_value", "unc_margin", "unc_lo", "unc_hi", "gauss", "unc_sigma", "prob_gt", "prob_lt",
+    "llm_chat",
+    "llm_ask",
+    "llm_info",
+    "llm_complete",
+    "llm_embed",
+    "ffi_open",
+    "ffi_call",
+    "ffi_close",
+    "ffi_alloc",
+    "ffi_free",
+    "ffi_poke",
+    "ffi_peek",
+    "hex",
+    "bin",
+    "oct",
+    "uuid",
+    "dict_merge",
+    "jwt_sign",
+    "jwt_verify",
+    "eval",
+    "exec",
+    "gui_open",
+    "gui_win_new",
+    "gui_win_add",
+    "gui_win_get",
+    "gui_win_set",
+    "gui_win_items",
+    "gui_win_wait",
+    "gui_win_click",
+    "gui_win_close",
+    "gui_win_mode",
+    "gui_message_box",
+    "sql_open",
+    "sql_exec",
+    "sql_query",
+    "sql_close",
+    "pg_connect",
+    "pg_query",
+    "pg_exec",
+    "pg_close",
+    "tls_listen",
+    "tls_accept",
+    "tcp_listen",
+    "tcp_accept",
+    "tcp_connect",
+    "sock_send",
+    "sock_recv",
+    "sock_recv_line",
+    "sock_addr",
+    "sock_peer",
+    "sock_close",
+    "tcp_connect_tls",
+    "tls_error",
+    "udp_bind",
+    "udp_send",
+    "udp_recv",
+    "ws_connect",
+    "ws_accept",
+    "ws_send",
+    "ws_recv",
+    "ws_close",
+    "ord",
+    "chr",
+    "pad_left",
+    "pad_right",
+    "repeat",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "startsWith",
+    "endsWith",
+    "base64_encode",
+    "base64_decode",
+    "hmac_sha256",
+    "float",
+    "bool",
+    "log",
+    "log2",
+    "log10",
+    "exp",
+    "cbrt",
+    "trunc",
+    "sign",
+    "atan2",
+    "hypot",
+    "asin",
+    "acos",
+    "atan",
+    "sinh",
+    "cosh",
+    "tanh",
+    "degrees",
+    "radians",
+    "__iter_pairs",
+    "big",
+    "factorial",
+    "divmod",
+    "idiv",
+    "powmod",
+    "isqrt",
+    "bit_length", // arbitrary-precision integers
+    "gcd",
+    "lcm",
+    "mean",
+    "median",
+    "variance",
+    "stdev",
+    "pvariance",
+    "pstdev",
+    "env",
+    "args",
+    "exit",
+    "sleep",
+    "assert",
+    "set",
+    "delete",
+    "insert",
+    "gc_stats",
+    "jit_stats",
+    "instanceof",
+    "dict_from_pairs",
+    "mutex_new",
+    "mutex_get",
+    "mutex_set",
+    "mutex_add",
+    "mutex_free",
+    "uncertain",
+    "unc_value",
+    "unc_margin",
+    "unc_lo",
+    "unc_hi",
+    "gauss",
+    "unc_sigma",
+    "prob_gt",
+    "prob_lt",
     // Ghost Agent (web search + local LLM)
     "ghost_ask",
     "ghost_smart_solve",
     // RLM — Reasoning Language Models (DeepSeek-R1, QwQ)
-    "rlm_think", "rlm_answer", "rlm_thinking",
+    "rlm_think",
+    "rlm_answer",
+    "rlm_thinking",
     // Native Think Engine — 100% Killer-native reasoning
     "native_think",
     // Ghost-108 — parallel multi-agent search, fastest wins
     "ghost_108",
     // KhLM — Killer Hybrid Language Model unified router
-    "khlm_ask", "khlm_ask_model",
+    "khlm_ask",
+    "khlm_ask_model",
     // KhLM prefetch — background pre-warm cache for instant khlm_ask returns
     "khlm_prefetch",
     // LLM-as-RLM — any LLM becomes a reasoning model via chain-of-thought prompt
-    "llm_reason", "llm_reason_answer",
+    "llm_reason",
+    "llm_reason_answer",
     // User-composable building blocks — create your own LLM/RLM/KhLM in Killer code
-    "khlm_classify",     // classify question: "math" | "factual" | "reasoning"
-    "khlm_run",          // custom pipeline: "web" | "rlm" | "web+rlm" | "auto"
-    "llm_parallel",      // run N questions in parallel → List<String>
-    "rlm_synthesize",    // give RLM your own context → synthesized answer
+    "khlm_classify",  // classify question: "math" | "factual" | "reasoning"
+    "khlm_run",       // custom pipeline: "web" | "rlm" | "web+rlm" | "auto"
+    "llm_parallel",   // run N questions in parallel → List<String>
+    "rlm_synthesize", // give RLM your own context → synthesized answer
     // KORE — Killer Optimized Record Exchange file format
-    "kore_write",        // kore_write(path, schema, data) → String
-    "kore_read",         // kore_read(path) → String (JSON)
-    "kore_read_col",     // kore_read_col(path, col_name) → String (JSON array)
-    "kore_info",         // kore_info(path) → String (metadata)
+    "kore_write",    // kore_write(path, schema, data) → String
+    "kore_read",     // kore_read(path) → String (JSON)
+    "kore_read_col", // kore_read_col(path, col_name) → String (JSON array)
+    "kore_info",     // kore_info(path) → String (metadata)
     // Nova — KORE-B columnar + LZ77 (smallest + fastest, pure Rust stdlib)
     "nova_write",        // nova_write(csv_path, out_path) → Bool
     "nova_info",         // nova_info(path) → String (metadata)
@@ -7609,182 +8268,427 @@ const BUILTINS: &[&str] = &[
     "nova_compress",     // nova_compress(src, dst)          → Bool  (.compress. syntax)
     "nova_decompress",   // nova_decompress(src, dst)        → Bool  (.decompress. syntax)
     // Nova Galaxy Engine v1 — Polyglot @lang{} runtime
-    "polyglot_exec",     // polyglot_exec(lang, code)        → String
-    "polyglot_list",     // polyglot_list()                  → String (detected runtimes)
-    "polyglot_check",    // polyglot_check(lang)             → Bool
-    "polyglot_run",      // polyglot_run(lang, code)         → {stdout, stderr, code}
+    "polyglot_exec",      // polyglot_exec(lang, code)        → String
+    "polyglot_list",      // polyglot_list()                  → String (detected runtimes)
+    "polyglot_check",     // polyglot_check(lang)             → Bool
+    "polyglot_run",       // polyglot_run(lang, code)         → {stdout, stderr, code}
     "polyglot_exec_args", // polyglot_exec_args(lang, code, "a,b", a, b) → String (@lang(a, b) { })
     // AI Assassin Assist Layer
-    "nova_assist_log",        "nova_assist_status",     "nova_assist_debug",
-    "nova_assist_optimize",   "nova_assist_enable",     "nova_assist_disable",
-    "nova_assist_set_budget", "nova_assist_set_log",    "nova_assist_clear",
+    "nova_assist_log",
+    "nova_assist_status",
+    "nova_assist_debug",
+    "nova_assist_optimize",
+    "nova_assist_enable",
+    "nova_assist_disable",
+    "nova_assist_set_budget",
+    "nova_assist_set_log",
+    "nova_assist_clear",
     // E: HTTP Client builtins
-    "http_get",          // http_get(url)                    → String
-    "http_post",         // http_post(url, body)             → String
-    "http_post_json",    // http_post_json(url, json)        → String
-    "http_head",         // http_head(url)                   → String (headers)
-    "http_status",       // http_status(url)                 → Number (200/404/etc)
-    "http_download",     // http_download(url, path)         → String
+    "http_get",       // http_get(url)                    → String
+    "http_post",      // http_post(url, body)             → String
+    "http_post_json", // http_post_json(url, json)        → String
+    "http_head",      // http_head(url)                   → String (headers)
+    "http_status",    // http_status(url)                 → Number (200/404/etc)
+    "http_download",  // http_download(url, path)         → String
     // A: Streaming polyglot output
-    "polyglot_stream",   // polyglot_stream(lang, code)      → String (streams+returns)
+    "polyglot_stream", // polyglot_stream(lang, code)      → String (streams+returns)
     // B: Vector Memory
-    "vmem_store",        // vmem_store(key, text)            → String
-    "vmem_recall",       // vmem_recall(key)                 → String
-    "vmem_search",       // vmem_search(query, topk?)        → String
-    "vmem_forget",       // vmem_forget(key)                 → String
-    "vmem_list",         // vmem_list()                      → String
-    "vmem_stats",        // vmem_stats()                     → String
-    "vmem_clear",        // vmem_clear()                     → String
-    "vmem_set_threshold",// vmem_set_threshold(f)            → String
+    "vmem_store",         // vmem_store(key, text)            → String
+    "vmem_recall",        // vmem_recall(key)                 → String
+    "vmem_search",        // vmem_search(query, topk?)        → String
+    "vmem_forget",        // vmem_forget(key)                 → String
+    "vmem_list",          // vmem_list()                      → String
+    "vmem_stats",         // vmem_stats()                     → String
+    "vmem_clear",         // vmem_clear()                     → String
+    "vmem_set_threshold", // vmem_set_threshold(f)            → String
     // C: KhLM Tool Calling
-    "tool_register",     // tool_register(name, desc)        → String
-    "tool_call",         // tool_call(name, args...)         → String
-    "tool_list",         // tool_list()                      → String
-    "khlm_with_tools",   // khlm_with_tools(prompt)         → String
-    "khlm_tool_status",  // khlm_tool_status()              → String
-    "khlm_tool_clear",   // khlm_tool_clear()               → String
+    "tool_register",    // tool_register(name, desc)        → String
+    "tool_call",        // tool_call(name, args...)         → String
+    "tool_list",        // tool_list()                      → String
+    "khlm_with_tools",  // khlm_with_tools(prompt)         → String
+    "khlm_tool_status", // khlm_tool_status()              → String
+    "khlm_tool_clear",  // khlm_tool_clear()               → String
     // KhLM-Polyglot: 5-tier AI router (CAG → LLM → RLM → Ghost-108)
-    "khlm_debug",        // khlm_debug(code, lang, error?)   → String
-    "khlm_suggest",      // khlm_suggest(code, lang)         → String
-    "khlm_explain",      // khlm_explain(code, lang)         → String
-    "khlm_fix",          // khlm_fix(code, error, lang)      → String
-    "khlm_translate",    // khlm_translate(code, from, to)   → String
-    "khlm_status",       // khlm_status()                    → String
-    "khlm_set_llm",      // khlm_set_llm(provider, key, mdl) → String
-    "khlm_set_rlm",      // khlm_set_rlm(model_path)         → String
-    "khlm_cache_clear",  // khlm_cache_clear()               → String
+    "khlm_debug",       // khlm_debug(code, lang, error?)   → String
+    "khlm_suggest",     // khlm_suggest(code, lang)         → String
+    "khlm_explain",     // khlm_explain(code, lang)         → String
+    "khlm_fix",         // khlm_fix(code, error, lang)      → String
+    "khlm_translate",   // khlm_translate(code, from, to)   → String
+    "khlm_status",      // khlm_status()                    → String
+    "khlm_set_llm",     // khlm_set_llm(provider, key, mdl) → String
+    "khlm_set_rlm",     // khlm_set_rlm(model_path)         → String
+    "khlm_cache_clear", // khlm_cache_clear()               → String
     // File system
-    "nova_file_read",    "nova_file_write",   "nova_file_append",
-    "nova_file_exists",  "nova_file_delete",  "nova_file_size",
-    "nova_dir_list",     "nova_dir_exists",   "nova_dir_create",
+    "nova_file_read",
+    "nova_file_write",
+    "nova_file_append",
+    "nova_file_exists",
+    "nova_file_delete",
+    "nova_file_size",
+    "nova_dir_list",
+    "nova_dir_exists",
+    "nova_dir_create",
     // KORE data operations
-    "nova_select",       "nova_drop_col",     "nova_rename_col",
-    "nova_add_col",      "nova_head",         "nova_tail",
-    "nova_sort",         "nova_merge",        "nova_join",
-    "nova_group_by",     "nova_distinct",     "nova_sample",
-    "nova_filter_op",    "nova_fill",         "nova_read_lines",
-    "nova_multi_filter", "nova_cast",         "nova_concat",
+    "nova_select",
+    "nova_drop_col",
+    "nova_rename_col",
+    "nova_add_col",
+    "nova_head",
+    "nova_tail",
+    "nova_sort",
+    "nova_merge",
+    "nova_join",
+    "nova_group_by",
+    "nova_distinct",
+    "nova_sample",
+    "nova_filter_op",
+    "nova_fill",
+    "nova_read_lines",
+    "nova_multi_filter",
+    "nova_cast",
+    "nova_concat",
     "nova_show",
     // Excel and ORC formats
-    "nova_to_xlsx",      "nova_from_xlsx",
-    "nova_to_orc",       "nova_from_orc",
+    "nova_to_xlsx",
+    "nova_from_xlsx",
+    "nova_to_orc",
+    "nova_from_orc",
     // ── IMAGINATION ENGINE — think beyond, counterfactual, conceptual bridges ──
-    "imagine",           "imagine_what_if",   "imagine_connect",
-    "imagine_beyond",    "imagine_self",
+    "imagine",
+    "imagine_what_if",
+    "imagine_connect",
+    "imagine_beyond",
+    "imagine_self",
     // ── AFFECT ENGINE — emotional state, feelings, colored responses ──────────
-    "affect_sense",      "affect_state",      "affect_color",
-    "affect_reset",      "affect_set",
+    "affect_sense",
+    "affect_state",
+    "affect_color",
+    "affect_reset",
+    "affect_set",
     // ── GUARDIAN ENGINE — Human Protection Principle (Sai Arun Kumar Katherashala)
-    "guardian_check",    "guardian_principles",  "guardian_status",
+    "guardian_check",
+    "guardian_principles",
+    "guardian_status",
     // Prose Engine
     "khlm_write",
     // Vision Engine
-    "image_load",        "image_describe",       "khlm_vision",
+    "image_load",
+    "image_describe",
+    "khlm_vision",
     // ── KALA (काल) — Brand aliases (thin wrappers over KhLM engine) ──────────
-    "kala_ask",          "kala_think",
-    "kala_write",        "kala_vision",          "kala_describe",
-    "kala_debug",        "kala_suggest",         "kala_explain",
-    "kala_fix",          "kala_translate",
-    "kala_imagine",      "kala_what_if",
-    "kala_feel",         "kala_guard",
-    "kala_status",       "kala_set_llm",         "kala_prefetch",
+    "kala_ask",
+    "kala_think",
+    "kala_write",
+    "kala_vision",
+    "kala_describe",
+    "kala_debug",
+    "kala_suggest",
+    "kala_explain",
+    "kala_fix",
+    "kala_translate",
+    "kala_imagine",
+    "kala_what_if",
+    "kala_feel",
+    "kala_guard",
+    "kala_status",
+    "kala_set_llm",
+    "kala_prefetch",
     // Kala Chat UI server
     "kala_serve",
     // Kala Generator — image & video generation
     "kala_generate_image",
     "kala_generate_video",
     // ── Compression builtins ──
-    "compress",          // compress(text, algo) → String     algo: "rle"|"lz77"|"nova"
-    "decompress",        // decompress(data, algo) → String
-    "b64_encode",        // b64_encode(text) → String
-    "b64_decode",        // b64_decode(b64) → String
-    "hex_encode",        // hex_encode(text) → String
-    "hex_decode",        // hex_decode(hex) → String
-    "compress_ratio",    // compress_ratio(orig, comp) → Number
-    "compress_info",     // compress_info(text) → Dict
+    "compress",       // compress(text, algo) → String     algo: "rle"|"lz77"|"nova"
+    "decompress",     // decompress(data, algo) → String
+    "b64_encode",     // b64_encode(text) → String
+    "b64_decode",     // b64_decode(b64) → String
+    "hex_encode",     // hex_encode(text) → String
+    "hex_decode",     // hex_decode(hex) → String
+    "compress_ratio", // compress_ratio(orig, comp) → Number
+    "compress_info",  // compress_info(text) → Dict
     // ── Debug Intelligence builtins ──
-    "debug_check",       // debug_check(code) → Array of issues
-    "auto_fix",          // auto_fix(code) → Array of fix candidates
-    "explain_error",     // explain_error(msg, ctx?) → String
-    "suggest_refactor",  // suggest_refactor(code) → Array
-    "auto_test",         // auto_test(code) → String
-    "perf_profile",      // perf_profile(code) → Array of hints
-    "ai_pair",           // ai_pair(task) → String
+    "debug_check",        // debug_check(code) → Array of issues
+    "auto_fix",           // auto_fix(code) → Array of fix candidates
+    "explain_error",      // explain_error(msg, ctx?) → String
+    "suggest_refactor",   // suggest_refactor(code) → Array
+    "auto_test",          // auto_test(code) → String
+    "perf_profile",       // perf_profile(code) → Array of hints
+    "ai_pair",            // ai_pair(task) → String
     "killer_debug_agent", // killer_debug_agent(code) → Dict
-    "watch_value",       // watch_value(expr, val) → Null (debug intelligence)
-    "watch_report",      // watch_report() → String
+    "watch_value",        // watch_value(expr, val) → Null (debug intelligence)
+    "watch_report",       // watch_report() → String
     // ── Linter builtins ──
-    "lint",              // lint(code) → String report
+    "lint", // lint(code) → String report
     // ── Production Module (regex, help, db, fmt, lint) ──
-    "regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_split", "regex_test",
-    "help", "help_search", "help_list",
-    "db_open", "db_get", "db_set", "db_delete", "db_keys", "db_keys_prefix",
-    "db_count", "db_close", "db_drop",
-    "fmt", "fmt_file", "lint_code", "lint_file",
+    "regex_match",
+    "regex_find",
+    "regex_find_all",
+    "regex_replace",
+    "regex_split",
+    "regex_test",
+    "help",
+    "help_search",
+    "help_list",
+    "db_open",
+    "db_get",
+    "db_set",
+    "db_delete",
+    "db_keys",
+    "db_keys_prefix",
+    "db_count",
+    "db_close",
+    "db_drop",
+    "fmt",
+    "fmt_file",
+    "lint_code",
+    "lint_file",
     // ── 10x Module (package manager, LSP, DAP, docs) ──
-    "pkg_init", "pkg_add", "pkg_remove", "pkg_list", "pkg_resolve",
-    "pkg_install", "pkg_info", "pkg_search", "pkg_publish", "pkg_version",
-    "lsp_start", "lsp_stop", "lsp_analyze", "lsp_complete", "lsp_hover", "lsp_format",
-    "dap_start", "dap_break", "dap_remove_break", "dap_step", "dap_next",
-    "dap_continue", "dap_vars", "dap_stack", "dap_eval", "dap_stop", "dap_list_breaks",
-    "docs_generate", "docs_serve", "docs_search", "docs_api", "docs_export",
+    "pkg_init",
+    "pkg_add",
+    "pkg_remove",
+    "pkg_list",
+    "pkg_resolve",
+    "pkg_install",
+    "pkg_info",
+    "pkg_search",
+    "pkg_publish",
+    "pkg_version",
+    "lsp_start",
+    "lsp_stop",
+    "lsp_analyze",
+    "lsp_complete",
+    "lsp_hover",
+    "lsp_format",
+    "dap_start",
+    "dap_break",
+    "dap_remove_break",
+    "dap_step",
+    "dap_next",
+    "dap_continue",
+    "dap_vars",
+    "dap_stack",
+    "dap_eval",
+    "dap_stop",
+    "dap_list_breaks",
+    "docs_generate",
+    "docs_serve",
+    "docs_search",
+    "docs_api",
+    "docs_export",
     // ── Improve Module (errors, imports, watch, stack, REPL, perf, doc comments) ──
-    "error_enhance", "suggest",
-    "import", "import_list", "import_clear",
-    "watch", "watch_dir",
-    "stack_push", "stack_pop", "stack_trace", "stack_clear",
-    "repl_complete", "repl_complete_sig",
-    "bench_run", "bench_all", "bench_save", "bench_compare",
-    "doc_parse", "doc_check",
-    "ui_core_version", "ui_headless_tick", "ui_headless_snapshot_json", "ui_health", "ui_help", "ui_native_window",
+    "error_enhance",
+    "suggest",
+    "import",
+    "import_list",
+    "import_clear",
+    "watch",
+    "watch_dir",
+    "stack_push",
+    "stack_pop",
+    "stack_trace",
+    "stack_clear",
+    "repl_complete",
+    "repl_complete_sig",
+    "bench_run",
+    "bench_all",
+    "bench_save",
+    "bench_compare",
+    "doc_parse",
+    "doc_check",
+    "ui_core_version",
+    "ui_headless_tick",
+    "ui_headless_snapshot_json",
+    "ui_health",
+    "ui_help",
+    "ui_native_window",
     // ── Android Modules ──
-    "mic_status", "service_is_running",
-    "secure_encrypt", "secure_decrypt", "secure_hash", "secure_hash_file",
-    "secure_random_bytes", "secure_pin_set", "secure_pin_verify", "secure_pin_is_set",
-    "secure_lock", "secure_is_locked", "secure_unlock",
-    "secure_check_integrity", "evidence_hash", "secure_wipe_recordings",
+    "mic_status",
+    "service_is_running",
+    "secure_encrypt",
+    "secure_decrypt",
+    "secure_hash",
+    "secure_hash_file",
+    "secure_random_bytes",
+    "secure_pin_set",
+    "secure_pin_verify",
+    "secure_pin_is_set",
+    "secure_lock",
+    "secure_is_locked",
+    "secure_unlock",
+    "secure_check_integrity",
+    "evidence_hash",
+    "secure_wipe_recordings",
     // ── File I/O aliases ──
-    "file_read", "file_write", "file_exists", "file_delete", "file_append",
-    "readFile", "writeFile",
+    "file_read",
+    "file_write",
+    "file_exists",
+    "file_delete",
+    "file_append",
+    "readFile",
+    "writeFile",
     // Interactive I/O
-    "readline", "readline_prompt",
+    "readline",
+    "readline_prompt",
     // ── v2.3: OS-Level Primitives ──
-    "bit_not", "bit_rotl", "bit_rotr",
-    "to_integer", "to_bytes", "to_pointer",
-    "bytes_new", "bytes_len", "bytes_get", "bytes_set",
-    "bytes_slice", "bytes_from_str", "bytes_to_str", "bytes_concat", "bytes_fill",
-    "ptr_new", "ptr_to_int", "ptr_offset",
-    "mem_read_u8", "mem_read_u16", "mem_read_u32", "mem_read_u64",
-    "mem_write_u8", "mem_write_u16", "mem_write_u32", "mem_write_u64",
-    "volatile_read_u8", "volatile_read_u16", "volatile_read_u32", "volatile_read_u64",
-    "volatile_write_u8", "volatile_write_u16", "volatile_write_u32", "volatile_write_u64",
-    "io_port_in_u8", "io_port_in_u16", "io_port_out_u8", "io_port_out_u16",
-    "sha256", "sha256_bytes",
-    "mmap_alloc", "mmap_free", "mmap_write", "mmap_read", "mmap_exec",
-    "int_to_bytes_le", "int_to_bytes_be", "bytes_to_int_le", "bytes_to_int_be",
-    "cli_args", "env_get", "env_set", "process_exit", "errno",
-    "sizeof", "alignof",
-    "atomic_load", "atomic_store", "atomic_cas", "atomic_add",
-    "interrupts_disable", "interrupts_enable", "wfi", "fence",
-    "disk_read_block", "disk_write_block",
-    "page_alloc", "page_free", "page_map",
+    "bit_not",
+    "bit_rotl",
+    "bit_rotr",
+    "to_integer",
+    "to_bytes",
+    "to_pointer",
+    "bytes_new",
+    "bytes_len",
+    "bytes_get",
+    "bytes_set",
+    "bytes_slice",
+    "bytes_from_str",
+    "bytes_to_str",
+    "bytes_concat",
+    "bytes_fill",
+    "ptr_new",
+    "ptr_to_int",
+    "ptr_offset",
+    "mem_read_u8",
+    "mem_read_u16",
+    "mem_read_u32",
+    "mem_read_u64",
+    "mem_write_u8",
+    "mem_write_u16",
+    "mem_write_u32",
+    "mem_write_u64",
+    "volatile_read_u8",
+    "volatile_read_u16",
+    "volatile_read_u32",
+    "volatile_read_u64",
+    "volatile_write_u8",
+    "volatile_write_u16",
+    "volatile_write_u32",
+    "volatile_write_u64",
+    "io_port_in_u8",
+    "io_port_in_u16",
+    "io_port_out_u8",
+    "io_port_out_u16",
+    "sha256",
+    "sha256_bytes",
+    "mmap_alloc",
+    "mmap_free",
+    "mmap_write",
+    "mmap_read",
+    "mmap_exec",
+    "int_to_bytes_le",
+    "int_to_bytes_be",
+    "bytes_to_int_le",
+    "bytes_to_int_be",
+    "cli_args",
+    "env_get",
+    "env_set",
+    "process_exit",
+    "errno",
+    "sizeof",
+    "alignof",
+    "atomic_load",
+    "atomic_store",
+    "atomic_cas",
+    "atomic_add",
+    "interrupts_disable",
+    "interrupts_enable",
+    "wfi",
+    "fence",
+    "disk_read_block",
+    "disk_write_block",
+    "page_alloc",
+    "page_free",
+    "page_map",
     // v2.3: OS-level hardware primitives
-    "cpuid", "rdtsc", "gdt_encode", "idt_encode", "call_native",
+    "cpuid",
+    "rdtsc",
+    "gdt_encode",
+    "idt_encode",
+    "call_native",
     // Standard-library builtins that were implemented in builtin.rs but not callable from scripts
-    "appendFile", "async_all", "async_await", "async_chain", "async_map", "async_race",
-    "async_reject", "async_resolve", "async_sleep", "async_spawn", "async_timeout", "await_future",
-    "chan_close", "chan_new", "chan_poll", "chan_recv", "chan_send", "chan_try_recv", "date_add",
-    "date_day", "date_diff", "date_format", "date_month", "date_now", "date_parse", "date_year",
-    "deleteFile", "entries", "fileCopy", "fileExists", "fileSize", "filter", "http_delete",
-    "http_get_json", "http_patch", "http_put", "http_with_headers", "join_thread", "json_encode",
-    "json_parse", "listDir", "map", "mkdir", "pathBasename", "pathDirname", "pathExtension",
-    "pathJoin", "readBytes", "reduce", "renameFile", "set_add", "set_clear", "set_difference",
-    "set_from_array", "set_has", "set_intersection", "set_new", "set_remove", "set_size",
-    "set_to_array", "set_union", "spawn_thread", "timestamp", "writeBytes",
+    "appendFile",
+    "async_all",
+    "async_await",
+    "async_chain",
+    "async_map",
+    "async_race",
+    "async_reject",
+    "async_resolve",
+    "async_sleep",
+    "async_spawn",
+    "async_timeout",
+    "await_future",
+    "chan_close",
+    "chan_new",
+    "chan_poll",
+    "chan_recv",
+    "chan_send",
+    "chan_try_recv",
+    "date_add",
+    "date_day",
+    "date_diff",
+    "date_format",
+    "date_month",
+    "date_now",
+    "date_parse",
+    "date_year",
+    "deleteFile",
+    "entries",
+    "fileCopy",
+    "fileExists",
+    "fileSize",
+    "filter",
+    "http_delete",
+    "http_get_json",
+    "http_patch",
+    "http_put",
+    "http_with_headers",
+    "join_thread",
+    "json_encode",
+    "json_parse",
+    "listDir",
+    "map",
+    "mkdir",
+    "pathBasename",
+    "pathDirname",
+    "pathExtension",
+    "pathJoin",
+    "readBytes",
+    "reduce",
+    "renameFile",
+    "set_add",
+    "set_clear",
+    "set_difference",
+    "set_from_array",
+    "set_has",
+    "set_intersection",
+    "set_new",
+    "set_remove",
+    "set_size",
+    "set_to_array",
+    "set_union",
+    "spawn_thread",
+    "timestamp",
+    "writeBytes",
     // text helpers (src/text_methods.rs)
-    "capitalize", "title", "swapcase", "center", "zfill", "isdigit", "isalpha", "isalnum", "isspace",
-    "isupper", "islower", "splitlines", "find", "rfind", "count",
-        "mod", "rem", // floor modulo / truncated remainder
+    "capitalize",
+    "title",
+    "swapcase",
+    "center",
+    "zfill",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isspace",
+    "isupper",
+    "islower",
+    "splitlines",
+    "find",
+    "rfind",
+    "count",
+    "mod",
+    "rem", // floor modulo / truncated remainder
 ];
 
 /// Every name the compiler turns into a `CallBuiltin`: the core list, the library modules
@@ -7799,7 +8703,10 @@ fn is_registered_builtin(name: &str) -> bool {
 /// function's nested definition wins over outer ones, then the global registry.
 fn lookup_scoped_function<'a>(state: &'a CompilerState, name: &str) -> Option<&'a FunctionMeta> {
     for n in (1..=state.fn_scope.len()).rev() {
-        if let Some(meta) = state.functions.get(&format!("{}/{}", state.fn_scope[..n].join("/"), name)) {
+        if let Some(meta) = state
+            .functions
+            .get(&format!("{}/{}", state.fn_scope[..n].join("/"), name))
+        {
             return Some(meta);
         }
     }
@@ -7811,7 +8718,6 @@ fn patch_pending_calls(state: &mut CompilerState) -> Result<(), VmError> {
     // AI functions, stdlib, and core built-ins are all listed here so that
     // patch_pending_calls emits CallBuiltin instead of failing.
 
-
     for pending in &state.pending_calls {
         // `next`/`has_next` are generator builtins, but only when the script has no function of
         // that name (they are common words)
@@ -7822,39 +8728,44 @@ fn patch_pending_calls(state: &mut CompilerState) -> Result<(), VmError> {
             pending.function_name.as_str(),
             "big" | "factorial" | "divmod" | "idiv" | "powmod" | "isqrt" | "bit_length" | "mod" | "rem"
         ) && state.functions.contains_key(&pending.function_name);
-        if (generator_builtin || pending.function_name == "__dl" || BUILTINS.contains(&pending.function_name.as_str()) || crate::net_ai::is_builtin(&pending.function_name)) && !user_override {
+        if (generator_builtin
+            || pending.function_name == "__dl"
+            || BUILTINS.contains(&pending.function_name.as_str())
+            || crate::net_ai::is_builtin(&pending.function_name))
+            && !user_override
+        {
             // -- Nova Galaxy: emit native opcodes instead of CallBuiltin ------
             let native_instr: Option<Instruction> = match pending.function_name.as_str() {
                 // Phase A: Trit native ALU opcodes
-                "T_POS"             => Some(Instruction::ConstTrit(1)),
-                "T_NEG"             => Some(Instruction::ConstTrit(-1)),
-                "T_ZERO"            => Some(Instruction::ConstTrit(0)),
-                "trit_and"          => Some(Instruction::TritAnd),
-                "trit_or"           => Some(Instruction::TritOr),
-                "trit_not"          => Some(Instruction::TritNot),
-                "trit_add"          => Some(Instruction::TritAdd),
-                "trit_mul"          => Some(Instruction::TritMul),
-                "int_to_trit"       => Some(Instruction::IntToTrit),
-                "trit_from_int"     => Some(Instruction::IntToTrit),
-                "trit_to_int"       => Some(Instruction::TritToInt),
+                "T_POS" => Some(Instruction::ConstTrit(1)),
+                "T_NEG" => Some(Instruction::ConstTrit(-1)),
+                "T_ZERO" => Some(Instruction::ConstTrit(0)),
+                "trit_and" => Some(Instruction::TritAnd),
+                "trit_or" => Some(Instruction::TritOr),
+                "trit_not" => Some(Instruction::TritNot),
+                "trit_add" => Some(Instruction::TritAdd),
+                "trit_mul" => Some(Instruction::TritMul),
+                "int_to_trit" => Some(Instruction::IntToTrit),
+                "trit_from_int" => Some(Instruction::IntToTrit),
+                "trit_to_int" => Some(Instruction::TritToInt),
                 // Phase B: Signal fast-path opcodes
-                "signal_value"      => Some(Instruction::SignalGetValue),
+                "signal_value" => Some(Instruction::SignalGetValue),
                 "signal_confidence" => Some(Instruction::SignalGetConfidence),
-                "signal_reason"     => Some(Instruction::SignalGetReason),
+                "signal_reason" => Some(Instruction::SignalGetReason),
                 // Phase C: Qubit native gate opcodes
-                "qubit_hadamard"    => Some(Instruction::QubitHadamard),
-                "qubit_pauli_x"     => Some(Instruction::QubitPauliX),
-                "qubit_measure"     => Some(Instruction::QubitMeasure),
+                "qubit_hadamard" => Some(Instruction::QubitHadamard),
+                "qubit_pauli_x" => Some(Instruction::QubitPauliX),
+                "qubit_measure" => Some(Instruction::QubitMeasure),
                 // Phase D: Fuzzy float native opcodes
-                "fuzzy_and"         => Some(Instruction::FuzzyAnd),
-                "fuzzy_or"          => Some(Instruction::FuzzyOr),
-                "fuzzy_not"         => Some(Instruction::FuzzyNot),
+                "fuzzy_and" => Some(Instruction::FuzzyAnd),
+                "fuzzy_or" => Some(Instruction::FuzzyOr),
+                "fuzzy_not" => Some(Instruction::FuzzyNot),
                 // Phase E: Tryte native ALU opcodes
-                "tryte_and"         => Some(Instruction::TryteAnd),
-                "tryte_or"          => Some(Instruction::TryteOr),
-                "tryte_not"         => Some(Instruction::TryteNot),
-                "tryte_add"         => Some(Instruction::TryteAdd),
-                _                   => None,
+                "tryte_and" => Some(Instruction::TryteAnd),
+                "tryte_or" => Some(Instruction::TryteOr),
+                "tryte_not" => Some(Instruction::TryteNot),
+                "tryte_add" => Some(Instruction::TryteAdd),
+                _ => None,
             };
             if let Some(instr) = native_instr {
                 state.instructions[pending.instruction_index] = instr;
@@ -7921,17 +8832,27 @@ fn extract_keyword_condition<'a>(line: &'a str, keyword: &str, line_no: usize) -
     // Accept both `if (cond)` and `if cond` — strip optional outer parens
     let condition = if rest.starts_with('(') && rest.ends_with(')') {
         // Check balanced: only strip if the opening ( matches the closing )
-        let inner = &rest[1..rest.len()-1];
+        let inner = &rest[1..rest.len() - 1];
         let mut depth = 0i32;
         let mut balanced = true;
         for ch in inner.chars() {
             match ch {
                 '(' => depth += 1,
-                ')' => { depth -= 1; if depth < 0 { balanced = false; break; } }
+                ')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        balanced = false;
+                        break;
+                    }
+                }
                 _ => {}
             }
         }
-        if balanced { inner.trim() } else { rest }
+        if balanced {
+            inner.trim()
+        } else {
+            rest
+        }
     } else {
         rest
     };
@@ -7969,7 +8890,10 @@ fn strip_trailing_line_comment(content: &str) -> &str {
             39 if !in_str => in_sq = !in_sq, // single quote
             // Python-style trailing `# comment`: only after whitespace and some code, so `#[derive]`
             // attributes, `#include` lines and quoted '#' characters are left alone.
-            b'#' if !in_str && !in_sq && j > 0 && bytes[j - 1].is_ascii_whitespace()
+            b'#' if !in_str
+                && !in_sq
+                && j > 0
+                && bytes[j - 1].is_ascii_whitespace()
                 && !content[..j].trim().is_empty() =>
             {
                 end = j;
@@ -8031,8 +8955,11 @@ fn preprocess_indentation_mapped(source: &str) -> (String, Vec<usize>) {
         let mut has_brace_style = false;
         while let Some(line) = lines_iter.next() {
             let t = line.trim();
-            if t.starts_with("kfn ") || t.starts_with("fn ") ||
-               t.starts_with("async kfn ") || t.starts_with("async fn ") {
+            if t.starts_with("kfn ")
+                || t.starts_with("fn ")
+                || t.starts_with("async kfn ")
+                || t.starts_with("async fn ")
+            {
                 // Check same-line brace
                 if t.ends_with('{') || t.contains(") {") {
                     has_brace_style = true;
@@ -8042,11 +8969,18 @@ fn preprocess_indentation_mapped(source: &str) -> (String, Vec<usize>) {
                 let mut found_brace = false;
                 for next_line in lines_iter.by_ref() {
                     let nt = next_line.trim();
-                    if nt.is_empty() { continue; }
-                    if nt == "{" { found_brace = true; }
+                    if nt.is_empty() {
+                        continue;
+                    }
+                    if nt == "{" {
+                        found_brace = true;
+                    }
                     break;
                 }
-                if found_brace { has_brace_style = true; break; }
+                if found_brace {
+                    has_brace_style = true;
+                    break;
+                }
             }
         }
         // Only skip the offside-rule pass when every `fn`/`kfn` already uses `{` — so brace-style
@@ -8055,7 +8989,8 @@ fn preprocess_indentation_mapped(source: &str) -> (String, Vec<usize>) {
         // Scripts with **no** `fn`/`kfn` used to hit `!has_fn` and skip indentation conversion too,
         // which broke Python-style `if` / `while` / `for` with multi-line bodies at top level.
         if has_brace_style {
-            let cleaned: String = source.lines()
+            let cleaned: String = source
+                .lines()
                 .map(|l| {
                     let t = l.trim();
                     if t.starts_with("--") || t.starts_with("//") {
@@ -8074,7 +9009,8 @@ fn preprocess_indentation_mapped(source: &str) -> (String, Vec<usize>) {
 
     // ---- Indentation-based mode ----
     // First pass: strip `--` / `//` comments and collect (indent_level, content) pairs.
-    let raw_lines: Vec<(usize, &str)> = source.lines()
+    let raw_lines: Vec<(usize, &str)> = source
+        .lines()
         .map(|line| {
             let indent = line.len() - line.trim_start().len();
             let content = line.trim();
@@ -8085,13 +9021,23 @@ fn preprocess_indentation_mapped(source: &str) -> (String, Vec<usize>) {
     // Helpers to check if a line is a block opener
     fn is_block_opener(s: &str) -> bool {
         let t = s.trim();
-        t.starts_with("kfn ") || t.starts_with("fn ") ||
-        t.starts_with("async kfn ") || t.starts_with("async fn ") ||
-        t.starts_with("if ") || t.starts_with("if(") || t == "else" ||
-        t.starts_with("else if ") || t.starts_with("else if(") || t.starts_with("elif ") ||
-        t.starts_with("while ") || t.starts_with("while(") ||
-        t == "try" || t == "finally" || t == "catch" || t.starts_with("catch ") ||
-        (t.starts_with("for ") && (t.contains(" in ") || t.contains(" of ")))
+        t.starts_with("kfn ")
+            || t.starts_with("fn ")
+            || t.starts_with("async kfn ")
+            || t.starts_with("async fn ")
+            || t.starts_with("if ")
+            || t.starts_with("if(")
+            || t == "else"
+            || t.starts_with("else if ")
+            || t.starts_with("else if(")
+            || t.starts_with("elif ")
+            || t.starts_with("while ")
+            || t.starts_with("while(")
+            || t == "try"
+            || t == "finally"
+            || t == "catch"
+            || t.starts_with("catch ")
+            || (t.starts_with("for ") && (t.contains(" in ") || t.contains(" of ")))
     }
 
     /// True if this line already opens a `{` block (`if x {`, `fn f() {`, …). Offside `{` insertion
@@ -8103,9 +9049,7 @@ fn preprocess_indentation_mapped(source: &str) -> (String, Vec<usize>) {
 
     fn is_fn_signature_opener(s: &str) -> bool {
         let t = s.trim();
-        t.starts_with("kfn ") || t.starts_with("fn ")
-            || t.starts_with("async kfn ")
-            || t.starts_with("async fn ")
+        t.starts_with("kfn ") || t.starts_with("fn ") || t.starts_with("async kfn ") || t.starts_with("async fn ")
     }
 
     // Second pass: insert `{` and `}` based on indentation changes.
@@ -8256,7 +9200,7 @@ fn preprocess_polyglot_mapped(source: &str) -> (String, Vec<usize>) {
 /// assignment form (`varname = @lang …`).
 fn parse_polyglot_header(line: &str) -> Option<(String, String, String)> {
     let at_pos = line.find('@')?;
-    let prefix  = &line[..at_pos];
+    let prefix = &line[..at_pos];
     let after_at = &line[at_pos + 1..];
 
     // Read the language identifier
@@ -8274,7 +9218,9 @@ fn parse_polyglot_header(line: &str) -> Option<(String, String, String)> {
     let assign_target = if prefix_trimmed.is_empty() {
         String::new()
     } else {
-        if !prefix_trimmed.ends_with('=') { return None; }
+        if !prefix_trimmed.ends_with('=') {
+            return None;
+        }
         let name = prefix_trimmed[..prefix_trimmed.len() - 1].trim().to_string();
         if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
             return None;
@@ -8341,12 +9287,12 @@ fn preprocess_ui_sugar(source: &str) -> String {
         let replacement = match trimmed {
             "ui native_window" => Some("ui_native_window()"),
             "ui headless_tick" => Some("ui_headless_tick()"),
-        "ui snapshot_json" | "ui snapshot" => Some("ui_headless_snapshot_json()"),
-        "ui tick" => Some("ui_headless_tick()"),
-        "ui version" => Some("ui_core_version()"),
-        "ui help" => Some("ui_help()"),
-        "ui health" => Some("ui_health()"),
-        _ => None,
+            "ui snapshot_json" | "ui snapshot" => Some("ui_headless_snapshot_json()"),
+            "ui tick" => Some("ui_headless_tick()"),
+            "ui version" => Some("ui_core_version()"),
+            "ui help" => Some("ui_help()"),
+            "ui health" => Some("ui_health()"),
+            _ => None,
         };
         if let Some(rep) = replacement {
             let prefix_len = line.len().saturating_sub(line.trim_start().len());
@@ -8368,7 +9314,18 @@ fn try_ui_assign_sugar(raw_line: &str) -> Option<String> {
     let t = raw_line.trim();
     // every form below ends with one of these words: anything else is rejected before the line is split
     // into words (a line holding a multi-megabyte literal was split and re-joined for nothing)
-    if !["version", "snapshot", "snapshot_json", "tick", "native_window", "help", "health"].iter().any(|w| t.ends_with(w)) {
+    if ![
+        "version",
+        "snapshot",
+        "snapshot_json",
+        "tick",
+        "native_window",
+        "help",
+        "health",
+    ]
+    .iter()
+    .any(|w| t.ends_with(w))
+    {
         return None;
     }
     let parts: Vec<&str> = t.split_whitespace().collect();
@@ -8399,12 +9356,53 @@ fn builtin_value_arity(name: &str) -> Option<usize> {
     // ... exact arity of the original builtins; every other registered builtin is wrapped by
     // `emit_variadic_builtin_wrapper` (see `emit_builtin_value`)
     const BINARY: &[&str] = &[
-        "pow", "push", "contains", "index_of", "join", "split", "concat", "gcd", "lcm", "divmod", "idiv", "mod", "rem", "atan2",
-        "hypot", "min", "max", "starts_with", "ends_with", "repeat", "get", "powmod_2",
+        "pow",
+        "push",
+        "contains",
+        "index_of",
+        "join",
+        "split",
+        "concat",
+        "gcd",
+        "lcm",
+        "divmod",
+        "idiv",
+        "mod",
+        "rem",
+        "atan2",
+        "hypot",
+        "min",
+        "max",
+        "starts_with",
+        "ends_with",
+        "repeat",
+        "get",
+        "powmod_2",
     ];
     const EXTRA: &[&str] = &[
-        "print", "println", "float", "bool", "to_string", "to_int", "to_float", "parse_int", "parse_float", "chr",
-        "ord", "sign", "trunc", "log", "exp", "factorial", "big", "isqrt", "len", "str", "int", "type", "abs",
+        "print",
+        "println",
+        "float",
+        "bool",
+        "to_string",
+        "to_int",
+        "to_float",
+        "parse_int",
+        "parse_float",
+        "chr",
+        "ord",
+        "sign",
+        "trunc",
+        "log",
+        "exp",
+        "factorial",
+        "big",
+        "isqrt",
+        "len",
+        "str",
+        "int",
+        "type",
+        "abs",
     ];
     if BINARY.contains(&name) {
         return Some(2);
@@ -8426,7 +9424,9 @@ fn emit_variadic_builtin_wrapper(name: &str, state: &mut CompilerState) {
         // if type(arg{j-1}) != "null" { return name(arg0 .. arg{j-1}) }
         state.instructions.push(param_ld(state.param_slots, j - 1));
         state.instructions.push(Instruction::CallBuiltin("type".to_string(), 1));
-        state.instructions.push(Instruction::ConstStr("null".to_string().into()));
+        state
+            .instructions
+            .push(Instruction::ConstStr("null".to_string().into()));
         state.instructions.push(Instruction::Ne);
         let jf = state.instructions.len();
         state.instructions.push(Instruction::JumpIfFalse(usize::MAX));
@@ -8458,7 +9458,9 @@ fn emit_builtin_value(name: &str, state: &mut CompilerState) {
                 for i in 0..arity {
                     state.instructions.push(param_ld(state.param_slots, i));
                 }
-                state.instructions.push(Instruction::CallBuiltin(name.to_string(), arity));
+                state
+                    .instructions
+                    .push(Instruction::CallBuiltin(name.to_string(), arity));
                 state.instructions.push(Instruction::Ret);
             } else {
                 emit_variadic_builtin_wrapper(name, state);
@@ -8469,7 +9471,11 @@ fn emit_builtin_value(name: &str, state: &mut CompilerState) {
             start
         }
     };
-    state.instructions.push(Instruction::LoadOrBuiltin { name: name.to_string(), start, arity });
+    state.instructions.push(Instruction::LoadOrBuiltin {
+        name: name.to_string(),
+        start,
+        arity,
+    });
 }
 
 /// True when the text before a `{` is a control-statement header (`if x`, `for a in b`, `else`,
@@ -8513,9 +9519,7 @@ fn brace_opens_control_block(before: &str) -> bool {
 
 fn brace_opens_literal(before: &str) -> bool {
     let b = before.trim_end();
-    b.ends_with(['=', '(', '[', ',', ':']) && !b.ends_with("==")
-        || b == "return"
-        || b.ends_with(" return")
+    b.ends_with(['=', '(', '[', ',', ':']) && !b.ends_with("==") || b == "return" || b.ends_with(" return")
 }
 
 /// A `{` at byte `open` of `line` that is not closed on that line, in expression position: join the
@@ -8526,7 +9530,11 @@ fn join_multiline_literal(lines: &[&str], line_index: usize, line: &str, open: u
     let mut j = line_index;
     // resumable scan: each appended line is scanned once (re-scanning the whole text per line made a
     // 10,000-line literal quadratic)
-    let mut scan = CurlyScan { depth: 0, in_string: false, pos: open };
+    let mut scan = CurlyScan {
+        depth: 0,
+        in_string: false,
+        pos: open,
+    };
     loop {
         if scan.advance(&text) {
             return Some((text, j));
@@ -8600,9 +9608,9 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
         let mut current = String::new();
         let mut in_string = false; // inside "..." or K"..."
         let mut in_backtick = false; // inside `...`
-        // inside a string, plain text up to the next quote / backslash is copied as one slice (a long literal
-        // was copied one character at a time); `next_quote` remembers where the next `"` is, so a string with
-        // many escapes is not searched again from every escape
+                                     // inside a string, plain text up to the next quote / backslash is copied as one slice (a long literal
+                                     // was copied one character at a time); `next_quote` remembers where the next `"` is, so a string with
+                                     // many escapes is not searched again from every escape
         let mut next_quote: Option<usize> = None;
         let mut i = 0usize;
         while i < text.len() {

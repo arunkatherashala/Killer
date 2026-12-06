@@ -38,7 +38,9 @@ fn call(name: &str, args: &[Value]) -> Result<Value, String> {
 }
 
 fn dict(pairs: &[(&str, Value)]) -> Value {
-    Value::Dict(SharedDict::from_pairs(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()))
+    Value::Dict(SharedDict::from_pairs(
+        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+    ))
 }
 
 fn list(items: Vec<Value>) -> Value {
@@ -113,7 +115,11 @@ fn b64(data: &[u8]) -> String {
         let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
         out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
@@ -190,7 +196,9 @@ impl Fake {
     }
 
     fn expect(&mut self, t: u8) -> Vec<u8> {
-        let (got, body) = self.read().unwrap_or_else(|| panic!("client closed, expected '{}'", t as char));
+        let (got, body) = self
+            .read()
+            .unwrap_or_else(|| panic!("client closed, expected '{}'", t as char));
         assert_eq!(got as char, t as char, "message type");
         body
     }
@@ -290,7 +298,11 @@ impl Fake {
         let n = be32(&body, &mut i) as usize;
         let client_first = String::from_utf8(body[i..i + n].to_vec()).unwrap();
         let bare = client_first.strip_prefix("n,,").expect("gs2 header n,,").to_string();
-        let cnonce = bare.split(',').find_map(|a| a.strip_prefix("r=")).expect("client nonce").to_string();
+        let cnonce = bare
+            .split(',')
+            .find_map(|a| a.strip_prefix("r="))
+            .expect("client nonce")
+            .to_string();
         assert!(cnonce.len() >= 18, "client nonce too short: {cnonce}");
         let nonce = format!("{cnonce}fakeServerNonce123");
         let salt = b"killer-pg-salt!!".to_vec();
@@ -401,7 +413,10 @@ fn scram_wrong_password_reports_sqlstate() {
         assert!(fk.scram("the-real-password", ScramEnd::Normal).is_err());
     });
     let e = call("pg_connect", &[s(&url)]).unwrap_err();
-    assert!(e.contains("28P01") && e.contains("password authentication failed"), "{e}");
+    assert!(
+        e.contains("28P01") && e.contains("password authentication failed"),
+        "{e}"
+    );
     h.join().unwrap();
 }
 
@@ -490,7 +505,11 @@ fn cleartext_login_with_allow_cleartext_and_percent_encoded_url() {
         fk.finish_login();
     });
     let url = format!("postgresql://bob%40corp:p%40ss%3Aw%C3%B6rd%2F%3F@127.0.0.1:{port}/my%20db?sslmode=disable");
-    let c = call("pg_connect", &[s(&url), dict(&[("allow_cleartext", Value::Bool(true))])]).unwrap();
+    let c = call(
+        "pg_connect",
+        &[s(&url), dict(&[("allow_cleartext", Value::Bool(true))])],
+    )
+    .unwrap();
     h.join().unwrap();
     call("pg_close", &[c]).unwrap();
 }
@@ -512,7 +531,10 @@ fn extended_query_binds_parameters_as_text() {
         let p = fk.expect(b'P');
         let mut i = 0;
         assert_eq!(take_cstr(&p, &mut i), "", "unnamed statement");
-        assert_eq!(take_cstr(&p, &mut i), "SELECT name FROM items WHERE name = $1 OR id = $2 OR $3 IS NULL OR $4");
+        assert_eq!(
+            take_cstr(&p, &mut i),
+            "SELECT name FROM items WHERE name = $1 OR id = $2 OR $3 IS NULL OR $4"
+        );
         let b = fk.expect(b'B');
         let mut i = 0;
         take_cstr(&b, &mut i);
@@ -531,7 +553,12 @@ fn extended_query_binds_parameters_as_text() {
         }
         assert_eq!(
             vals,
-            vec![Some("x'; DROP TABLE items; --".to_string()), Some("7".to_string()), None, Some("true".to_string())]
+            vec![
+                Some("x'; DROP TABLE items; --".to_string()),
+                Some("7".to_string()),
+                None,
+                Some("true".to_string())
+            ]
         );
         fk.expect(b'D');
         fk.expect(b'E');
@@ -545,10 +572,19 @@ fn extended_query_binds_parameters_as_text() {
         fk.read();
     });
     let c = connect(&url);
-    let params = list(vec![s("x'; DROP TABLE items; --"), Value::Number(7.0), Value::Null, Value::Bool(true)]);
+    let params = list(vec![
+        s("x'; DROP TABLE items; --"),
+        Value::Number(7.0),
+        Value::Null,
+        Value::Bool(true),
+    ]);
     let r = call(
         "pg_query",
-        &[c.clone(), s("SELECT name FROM items WHERE name = $1 OR id = $2 OR $3 IS NULL OR $4"), params],
+        &[
+            c.clone(),
+            s("SELECT name FROM items WHERE name = $1 OR id = $2 OR $3 IS NULL OR $4"),
+            params,
+        ],
     )
     .unwrap();
     let rows = items(&field(&r, "rows"));
@@ -590,7 +626,11 @@ fn pg_exec_returns_affected_rows_and_transactions_pass_through() {
     assert_eq!(n("UPDATE items SET n = 1"), 3.0);
     assert_eq!(n("INSERT INTO items VALUES (1)"), 5.0);
     assert_eq!(n("COMMIT"), 0.0);
-    let d = call("pg_exec", &[c.clone(), s("DELETE FROM items WHERE id = $1"), list(vec![s("9")])]).unwrap();
+    let d = call(
+        "pg_exec",
+        &[c.clone(), s("DELETE FROM items WHERE id = $1"), list(vec![s("9")])],
+    )
+    .unwrap();
     assert_eq!(num(&d), 2.0);
     call("pg_close", &[c]).unwrap();
     h.join().unwrap();
@@ -611,7 +651,10 @@ fn error_response_maps_to_sqlstate_and_connection_stays_usable() {
     });
     let c = connect(&url);
     let e = call("pg_query", &[c.clone(), s("SELECT * FROM nope")]).unwrap_err();
-    assert!(e.contains("42P01") && e.contains("relation \"nope\" does not exist"), "{e}");
+    assert!(
+        e.contains("42P01") && e.contains("relation \"nope\" does not exist"),
+        "{e}"
+    );
     let r = call("pg_query", &[c.clone(), s("SELECT 1 AS one")]).unwrap();
     assert_eq!(text(&field(&items(&field(&r, "rows"))[0], "one")), "1");
     call("pg_close", &[c]).unwrap();
@@ -667,7 +710,10 @@ fn malformed_or_oversized_server_messages_are_errors_not_panics() {
     t.extend_from_slice(b"id\0");
     t.extend_from_slice(&[0u8; 18]);
     t.extend_from_slice(b"JUNK");
-    cases.push(("RowDescription with trailing bytes", frame(b'T', (t.len() + 4) as u32, &t)));
+    cases.push((
+        "RowDescription with trailing bytes",
+        frame(b'T', (t.len() + 4) as u32, &t),
+    ));
     // a NUL inside a column name shifts the fixed fields, which leaves a byte over
     let mut t = 1i16.to_be_bytes().to_vec();
     t.extend_from_slice(b"a\0b\0");
@@ -693,7 +739,9 @@ fn malformed_or_oversized_server_messages_are_errors_not_panics() {
             while fk.read().is_some() {}
         });
         let c = connect(&url);
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call("pg_query", &[c.clone(), s("SELECT a")])));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            call("pg_query", &[c.clone(), s("SELECT a")])
+        }));
         let r = r.unwrap_or_else(|_| panic!("{name}: pg_query panicked"));
         let e = r.expect_err(name);
         assert!(e.contains("pg_query"), "{name}: {e}");
@@ -714,54 +762,78 @@ fn malformed_handshakes_are_errors_not_panics() {
     type Script = Box<dyn FnOnce(&mut Fake) + Send>;
     let cases: Vec<(&str, Script)> = vec![
         ("closed before any reply", Box::new(|_fk: &mut Fake| {})),
-        ("truncated auth code", Box::new(|fk: &mut Fake| fk.raw(&frame(b'R', 6, &[0, 0])))),
+        (
+            "truncated auth code",
+            Box::new(|fk: &mut Fake| fk.raw(&frame(b'R', 6, &[0, 0]))),
+        ),
         ("unsupported auth (GSS)", Box::new(|fk: &mut Fake| fk.auth(7, &[]))),
         ("md5 without salt", Box::new(|fk: &mut Fake| fk.auth(5, &[1]))),
-        ("SASL without SCRAM-SHA-256", Box::new(|fk: &mut Fake| {
-            let mut m = Vec::new();
-            cstr(&mut m, "SCRAM-SHA-256-PLUS");
-            m.push(0);
-            fk.auth(10, &m);
-        })),
-        ("SASLContinue before SASL", Box::new(|fk: &mut Fake| fk.auth(11, b"r=x,s=AAAA,i=4096"))),
+        (
+            "SASL without SCRAM-SHA-256",
+            Box::new(|fk: &mut Fake| {
+                let mut m = Vec::new();
+                cstr(&mut m, "SCRAM-SHA-256-PLUS");
+                m.push(0);
+                fk.auth(10, &m);
+            }),
+        ),
+        (
+            "SASLContinue before SASL",
+            Box::new(|fk: &mut Fake| fk.auth(11, b"r=x,s=AAAA,i=4096")),
+        ),
         ("ReadyForQuery before auth", Box::new(|fk: &mut Fake| fk.ready(b'I'))),
-        ("server nonce does not extend client nonce", Box::new(|fk: &mut Fake| {
-            let mut m = Vec::new();
-            cstr(&mut m, "SCRAM-SHA-256");
-            m.push(0);
-            fk.auth(10, &m);
-            fk.expect(b'p');
-            fk.auth(11, b"r=someoneElsesNonce,s=AAAA,i=4096");
-        })),
-        ("absurd iteration count", Box::new(|fk: &mut Fake| {
-            let mut m = Vec::new();
-            cstr(&mut m, "SCRAM-SHA-256");
-            m.push(0);
-            fk.auth(10, &m);
-            let body = fk.expect(b'p');
-            let txt = String::from_utf8_lossy(&body).to_string();
-            let nonce = txt.split("r=").nth(1).unwrap().to_string();
-            fk.auth(11, format!("r={nonce}srv,s=AAAA,i=4000000000").as_bytes());
-        })),
-        ("iteration count above the 1 million cap", Box::new(|fk: &mut Fake| {
-            let mut m = Vec::new();
-            cstr(&mut m, "SCRAM-SHA-256");
-            m.push(0);
-            fk.auth(10, &m);
-            let body = fk.expect(b'p');
-            let txt = String::from_utf8_lossy(&body).to_string();
-            let nonce = txt.split("r=").nth(1).unwrap().to_string();
-            fk.auth(11, format!("r={nonce}srv,s=AAAA,i=10000000").as_bytes());
-        })),
-        ("garbage server-first", Box::new(|fk: &mut Fake| {
-            let mut m = Vec::new();
-            cstr(&mut m, "SCRAM-SHA-256");
-            m.push(0);
-            fk.auth(10, &m);
-            fk.expect(b'p');
-            fk.auth(11, &[0xff, 0xfe, b',', b'=']);
-        })),
-        ("startup ErrorResponse", Box::new(|fk: &mut Fake| fk.error("3D000", "database \"shop\" does not exist"))),
+        (
+            "server nonce does not extend client nonce",
+            Box::new(|fk: &mut Fake| {
+                let mut m = Vec::new();
+                cstr(&mut m, "SCRAM-SHA-256");
+                m.push(0);
+                fk.auth(10, &m);
+                fk.expect(b'p');
+                fk.auth(11, b"r=someoneElsesNonce,s=AAAA,i=4096");
+            }),
+        ),
+        (
+            "absurd iteration count",
+            Box::new(|fk: &mut Fake| {
+                let mut m = Vec::new();
+                cstr(&mut m, "SCRAM-SHA-256");
+                m.push(0);
+                fk.auth(10, &m);
+                let body = fk.expect(b'p');
+                let txt = String::from_utf8_lossy(&body).to_string();
+                let nonce = txt.split("r=").nth(1).unwrap().to_string();
+                fk.auth(11, format!("r={nonce}srv,s=AAAA,i=4000000000").as_bytes());
+            }),
+        ),
+        (
+            "iteration count above the 1 million cap",
+            Box::new(|fk: &mut Fake| {
+                let mut m = Vec::new();
+                cstr(&mut m, "SCRAM-SHA-256");
+                m.push(0);
+                fk.auth(10, &m);
+                let body = fk.expect(b'p');
+                let txt = String::from_utf8_lossy(&body).to_string();
+                let nonce = txt.split("r=").nth(1).unwrap().to_string();
+                fk.auth(11, format!("r={nonce}srv,s=AAAA,i=10000000").as_bytes());
+            }),
+        ),
+        (
+            "garbage server-first",
+            Box::new(|fk: &mut Fake| {
+                let mut m = Vec::new();
+                cstr(&mut m, "SCRAM-SHA-256");
+                m.push(0);
+                fk.auth(10, &m);
+                fk.expect(b'p');
+                fk.auth(11, &[0xff, 0xfe, b',', b'=']);
+            }),
+        ),
+        (
+            "startup ErrorResponse",
+            Box::new(|fk: &mut Fake| fk.error("3D000", "database \"shop\" does not exist")),
+        ),
     ];
     for (name, script) in cases {
         let (url, h) = serve(move |mut fk| {
@@ -791,7 +863,12 @@ fn long_column_names_times_many_rows_are_refused_not_an_out_of_memory() {
     // (name, column name length, rows sent, expected error text)
     for (name, name_len, rows, want) in [
         ("1 MiB column name", 1usize << 20, 400usize, "column names longer than"),
-        ("100 KiB column name, many NULL rows", 100 << 10, 3000, "bytes of memory"),
+        (
+            "100 KiB column name, many NULL rows",
+            100 << 10,
+            3000,
+            "bytes of memory",
+        ),
     ] {
         let (url, h) = serve_logged_in(move |fk| {
             fk.expect(b'Q');
@@ -806,8 +883,12 @@ fn long_column_names_times_many_rows_are_refused_not_an_out_of_memory() {
             while fk.read().is_some() {}
         });
         let c = connect(&url);
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call("pg_query", &[c.clone(), s("SELECT 1")])));
-        let e = r.unwrap_or_else(|_| panic!("{name}: pg_query panicked")).expect_err(name);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            call("pg_query", &[c.clone(), s("SELECT 1")])
+        }));
+        let e = r
+            .unwrap_or_else(|_| panic!("{name}: pg_query panicked"))
+            .expect_err(name);
         assert!(e.contains(want), "{name}: {e}");
         call("pg_close", &[c]).unwrap();
         h.join().unwrap_or_else(|_| panic!("{name}: fake server failed"));
@@ -829,7 +910,11 @@ fn bad_configuration_is_a_clear_error() {
         assert!(e.contains(want), "{cfg}: {e}");
     }
     // errors about the URL never echo the password (or the user info it may hide in)
-    for cfg in ["postgres://alice:Hunter2%ec@127.0.0.1:20001/x", "postgres://alice:Hunter2/x", "postgres://alice:Hunter2:5/x"] {
+    for cfg in [
+        "postgres://alice:Hunter2%ec@127.0.0.1:20001/x",
+        "postgres://alice:Hunter2/x",
+        "postgres://alice:Hunter2:5/x",
+    ] {
         let e = call("pg_connect", &[s(cfg)]).unwrap_err();
         assert!(e.contains("pg_connect") && !e.contains("Hunter2"), "{cfg}: {e}");
     }
@@ -843,9 +928,7 @@ fn bad_configuration_is_a_clear_error() {
 
 #[test]
 fn params_must_be_plain_values_and_sql_without_nul() {
-    let (url, h) = serve_logged_in(|fk| {
-        while fk.read().is_some() {}
-    });
+    let (url, h) = serve_logged_in(|fk| while fk.read().is_some() {});
     let c = connect(&url);
     let e = call("pg_query", &[c.clone(), s("SELECT $1"), list(vec![list(vec![])])]).unwrap_err();
     assert!(e.contains("parameter 1"), "{e}");
@@ -854,7 +937,10 @@ fn params_must_be_plain_values_and_sql_without_nul() {
     let e = call("pg_query", &[c.clone(), s(&bad)]).unwrap_err();
     assert!(e.contains("NUL"), "{e}");
     let e = call("pg_query", &[c.clone(), s("SELECT 1"), list(vec![Value::Null; 32768])]).unwrap_err();
-    assert!(e.contains("32768 parameters given") && e.contains("at most 32767"), "{e}");
+    assert!(
+        e.contains("32768 parameters given") && e.contains("at most 32767"),
+        "{e}"
+    );
     call("pg_close", &[c]).unwrap();
     h.join().unwrap();
 }
@@ -963,11 +1049,19 @@ try {{
 pg_close(c)
 "#
     );
-    let dir = std::env::temp_dir().join(format!("killer_pg_{}_{}", std::process::id(), NEXT_PORT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_pg_{}_{}",
+        std::process::id(),
+        NEXT_PORT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, src).unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -989,11 +1083,19 @@ fn live_server_when_killer_pg_url_is_set() {
     let row = &items(&field(&r, "rows"))[0];
     assert_eq!(text(&field(row, "two")), "2");
     assert_eq!(field(row, "nothing"), Value::Null);
-    let r = call("pg_query", &[c.clone(), s("SELECT $1::text || '!' AS x"), list(vec![s("a'b")])]).unwrap();
+    let r = call(
+        "pg_query",
+        &[c.clone(), s("SELECT $1::text || '!' AS x"), list(vec![s("a'b")])],
+    )
+    .unwrap();
     assert_eq!(text(&field(&items(&field(&r, "rows"))[0], "x")), "a'b!");
     call("pg_exec", &[c.clone(), s("CREATE TEMP TABLE killer_pg_t (id int)")]).unwrap();
     call("pg_exec", &[c.clone(), s("BEGIN")]).unwrap();
-    let n = call("pg_exec", &[c.clone(), s("INSERT INTO killer_pg_t SELECT generate_series(1, 3)")]).unwrap();
+    let n = call(
+        "pg_exec",
+        &[c.clone(), s("INSERT INTO killer_pg_t SELECT generate_series(1, 3)")],
+    )
+    .unwrap();
     assert_eq!(num(&n), 3.0);
     call("pg_exec", &[c.clone(), s("ROLLBACK")]).unwrap();
     let r = call("pg_query", &[c.clone(), s("SELECT count(*) AS n FROM killer_pg_t")]).unwrap();

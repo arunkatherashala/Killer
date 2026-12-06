@@ -3,7 +3,7 @@
 //! Tesseracts, hyperspheres, 4D→3D slicing and projection, 6 rotation planes,
 //! 4D camera, Vec4/Mat5 math.
 
-use super::scene3d::{Vec3, Color3};
+use super::scene3d::{Color3, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Vec4 — 4D vector
@@ -18,11 +18,28 @@ pub struct Vec4 {
 }
 
 impl Vec4 {
-    pub const ZERO: Vec4 = Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
-    pub const ONE: Vec4 = Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 };
-    pub const UNIT_W: Vec4 = Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    pub const ZERO: Vec4 = Vec4 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 0.0,
+    };
+    pub const ONE: Vec4 = Vec4 {
+        x: 1.0,
+        y: 1.0,
+        z: 1.0,
+        w: 1.0,
+    };
+    pub const UNIT_W: Vec4 = Vec4 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
 
-    pub fn new(x: f64, y: f64, z: f64, w: f64) -> Self { Vec4 { x, y, z, w } }
+    pub fn new(x: f64, y: f64, z: f64, w: f64) -> Self {
+        Vec4 { x, y, z, w }
+    }
 
     pub fn length(&self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt()
@@ -30,8 +47,15 @@ impl Vec4 {
 
     pub fn normalize(&self) -> Self {
         let l = self.length();
-        if l < 1e-12 { return *self; }
-        Vec4 { x: self.x / l, y: self.y / l, z: self.z / l, w: self.w / l }
+        if l < 1e-12 {
+            return *self;
+        }
+        Vec4 {
+            x: self.x / l,
+            y: self.y / l,
+            z: self.z / l,
+            w: self.w / l,
+        }
     }
 
     pub fn dot(&self, other: &Vec4) -> f64 {
@@ -39,25 +63,44 @@ impl Vec4 {
     }
 
     pub fn add(&self, other: &Vec4) -> Self {
-        Vec4 { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z, w: self.w + other.w }
+        Vec4 {
+            x: self.x + other.x,
+            y: self.y + other.y,
+            z: self.z + other.z,
+            w: self.w + other.w,
+        }
     }
 
     pub fn sub(&self, other: &Vec4) -> Self {
-        Vec4 { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z, w: self.w - other.w }
+        Vec4 {
+            x: self.x - other.x,
+            y: self.y - other.y,
+            z: self.z - other.z,
+            w: self.w - other.w,
+        }
     }
 
     pub fn scale(&self, s: f64) -> Self {
-        Vec4 { x: self.x * s, y: self.y * s, z: self.z * s, w: self.w * s }
+        Vec4 {
+            x: self.x * s,
+            y: self.y * s,
+            z: self.z * s,
+            w: self.w * s,
+        }
     }
 
     pub fn lerp(&self, other: &Vec4, t: f64) -> Self {
         self.add(&other.sub(self).scale(t))
     }
 
-    pub fn distance(&self, other: &Vec4) -> f64 { self.sub(other).length() }
+    pub fn distance(&self, other: &Vec4) -> f64 {
+        self.sub(other).length()
+    }
 
     /// Project 4D → 3D by dropping w (orthographic).
-    pub fn to_vec3_ortho(&self) -> Vec3 { Vec3::new(self.x, self.y, self.z) }
+    pub fn to_vec3_ortho(&self) -> Vec3 {
+        Vec3::new(self.x, self.y, self.z)
+    }
 
     /// Project 4D → 3D via perspective from w-axis (viewer at w=d).
     pub fn to_vec3_perspective(&self, d: f64) -> Vec3 {
@@ -68,7 +111,9 @@ impl Vec4 {
     /// Stereographic projection from 4D → 3D.
     pub fn to_vec3_stereographic(&self) -> Vec3 {
         let denom = 1.0 - self.w;
-        if denom.abs() < 1e-12 { return Vec3::new(self.x * 1e6, self.y * 1e6, self.z * 1e6); }
+        if denom.abs() < 1e-12 {
+            return Vec3::new(self.x * 1e6, self.y * 1e6, self.z * 1e6);
+        }
         Vec3::new(self.x / denom, self.y / denom, self.z / denom)
     }
 }
@@ -84,23 +129,28 @@ pub struct Mat5 {
 }
 
 impl Mat5 {
-    pub const IDENTITY: Mat5 = Mat5 { m: [
-        1.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 0.0, 1.0,
-    ]};
+    pub const IDENTITY: Mat5 = Mat5 {
+        m: [
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    };
 
-    fn at(&self, row: usize, col: usize) -> f64 { self.m[row * 5 + col] }
-    fn set(&mut self, row: usize, col: usize, v: f64) { self.m[row * 5 + col] = v; }
+    fn at(&self, row: usize, col: usize) -> f64 {
+        self.m[row * 5 + col]
+    }
+    fn set(&mut self, row: usize, col: usize, v: f64) {
+        self.m[row * 5 + col] = v;
+    }
 
     pub fn multiply(&self, other: &Mat5) -> Mat5 {
         let mut r = Mat5 { m: [0.0; 25] };
         for i in 0..5 {
             for j in 0..5 {
                 let mut s = 0.0;
-                for k in 0..5 { s += self.at(i, k) * other.at(k, j); }
+                for k in 0..5 {
+                    s += self.at(i, k) * other.at(k, j);
+                }
                 r.set(i, j, s);
             }
         }
@@ -111,7 +161,9 @@ impl Mat5 {
         let arr = [v.x, v.y, v.z, v.w, 1.0];
         let mut out = [0.0f64; 5];
         for i in 0..5 {
-            for j in 0..5 { out[i] += self.at(i, j) * arr[j]; }
+            for j in 0..5 {
+                out[i] += self.at(i, j) * arr[j];
+            }
         }
         let w = if out[4].abs() < 1e-12 { 1.0 } else { out[4] };
         Vec4::new(out[0] / w, out[1] / w, out[2] / w, out[3] / w)
@@ -119,13 +171,20 @@ impl Mat5 {
 
     pub fn translation(dx: f64, dy: f64, dz: f64, dw: f64) -> Mat5 {
         let mut m = Self::IDENTITY;
-        m.set(0, 4, dx); m.set(1, 4, dy); m.set(2, 4, dz); m.set(3, 4, dw);
+        m.set(0, 4, dx);
+        m.set(1, 4, dy);
+        m.set(2, 4, dz);
+        m.set(3, 4, dw);
         m
     }
 
     pub fn scaling(sx: f64, sy: f64, sz: f64, sw: f64) -> Mat5 {
         let mut m = Mat5 { m: [0.0; 25] };
-        m.set(0, 0, sx); m.set(1, 1, sy); m.set(2, 2, sz); m.set(3, 3, sw); m.set(4, 4, 1.0);
+        m.set(0, 0, sx);
+        m.set(1, 1, sy);
+        m.set(2, 2, sz);
+        m.set(3, 3, sw);
+        m.set(4, 4, 1.0);
         m
     }
 }
@@ -137,7 +196,12 @@ impl Mat5 {
 /// The 6 simple rotation planes in 4D.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RotationPlane4D {
-    XY, XZ, XW, YZ, YW, ZW,
+    XY,
+    XZ,
+    XW,
+    YZ,
+    YW,
+    ZW,
 }
 
 /// Build a 4D rotation matrix in the given plane by angle (radians).
@@ -146,19 +210,48 @@ pub fn rotation_4d(plane: RotationPlane4D, angle: f64) -> Mat5 {
     let s = angle.sin();
     let mut m = Mat5::IDENTITY;
     match plane {
-        RotationPlane4D::XY => { m.set(0,0,c); m.set(0,1,-s); m.set(1,0,s); m.set(1,1,c); }
-        RotationPlane4D::XZ => { m.set(0,0,c); m.set(0,2,-s); m.set(2,0,s); m.set(2,2,c); }
-        RotationPlane4D::XW => { m.set(0,0,c); m.set(0,3,-s); m.set(3,0,s); m.set(3,3,c); }
-        RotationPlane4D::YZ => { m.set(1,1,c); m.set(1,2,-s); m.set(2,1,s); m.set(2,2,c); }
-        RotationPlane4D::YW => { m.set(1,1,c); m.set(1,3,-s); m.set(3,1,s); m.set(3,3,c); }
-        RotationPlane4D::ZW => { m.set(2,2,c); m.set(2,3,-s); m.set(3,2,s); m.set(3,3,c); }
+        RotationPlane4D::XY => {
+            m.set(0, 0, c);
+            m.set(0, 1, -s);
+            m.set(1, 0, s);
+            m.set(1, 1, c);
+        }
+        RotationPlane4D::XZ => {
+            m.set(0, 0, c);
+            m.set(0, 2, -s);
+            m.set(2, 0, s);
+            m.set(2, 2, c);
+        }
+        RotationPlane4D::XW => {
+            m.set(0, 0, c);
+            m.set(0, 3, -s);
+            m.set(3, 0, s);
+            m.set(3, 3, c);
+        }
+        RotationPlane4D::YZ => {
+            m.set(1, 1, c);
+            m.set(1, 2, -s);
+            m.set(2, 1, s);
+            m.set(2, 2, c);
+        }
+        RotationPlane4D::YW => {
+            m.set(1, 1, c);
+            m.set(1, 3, -s);
+            m.set(3, 1, s);
+            m.set(3, 3, c);
+        }
+        RotationPlane4D::ZW => {
+            m.set(2, 2, c);
+            m.set(2, 3, -s);
+            m.set(3, 2, s);
+            m.set(3, 3, c);
+        }
     }
     m
 }
 
 /// Compose a double rotation (two independent planes, like the Clifford torus).
-pub fn double_rotation(plane_a: RotationPlane4D, angle_a: f64,
-                        plane_b: RotationPlane4D, angle_b: f64) -> Mat5 {
+pub fn double_rotation(plane_a: RotationPlane4D, angle_a: f64, plane_b: RotationPlane4D, angle_b: f64) -> Mat5 {
     rotation_4d(plane_a, angle_a).multiply(&rotation_4d(plane_b, angle_b))
 }
 
@@ -171,7 +264,7 @@ pub fn double_rotation(plane_a: RotationPlane4D, angle_a: f64,
 pub struct Mesh4D {
     pub vertices: Vec<Vec4>,
     pub edges: Vec<(usize, usize)>,
-    pub faces: Vec<Vec<usize>>,  // optional face indices for slicing
+    pub faces: Vec<Vec<usize>>, // optional face indices for slicing
     pub color: Color3,
 }
 
@@ -188,12 +281,19 @@ pub fn tesseract(s: f64) -> Mesh4D {
     // Connect vertices that differ in exactly one coordinate
     let mut edges = Vec::new();
     for i in 0..16usize {
-        for j in (i+1)..16usize {
+        for j in (i + 1)..16usize {
             let diff = (i ^ j) as u32;
-            if diff.count_ones() == 1 { edges.push((i, j)); }
+            if diff.count_ones() == 1 {
+                edges.push((i, j));
+            }
         }
     }
-    Mesh4D { vertices, edges, faces: Vec::new(), color: Color3::WHITE }
+    Mesh4D {
+        vertices,
+        edges,
+        faces: Vec::new(),
+        color: Color3::WHITE,
+    }
 }
 
 /// 4D Simplex (5-cell / pentachoron).
@@ -208,9 +308,16 @@ pub fn simplex_4d(s: f64) -> Mesh4D {
     ];
     let mut edges = Vec::new();
     for i in 0..5usize {
-        for j in (i+1)..5usize { edges.push((i, j)); }
+        for j in (i + 1)..5usize {
+            edges.push((i, j));
+        }
     }
-    Mesh4D { vertices, edges, faces: Vec::new(), color: Color3::new(0.0, 1.0, 1.0) }
+    Mesh4D {
+        vertices,
+        edges,
+        faces: Vec::new(),
+        color: Color3::new(0.0, 1.0, 1.0),
+    }
 }
 
 /// 4D Hypersphere approximation — vertices on the 3-sphere.
@@ -237,38 +344,68 @@ pub fn hypersphere_4d(radius: f64, rings: usize, segments: usize) -> Mesh4D {
     let per_ring = segments * segments;
     for i in 0..vertices.len() {
         let next = i + 1;
-        if next % segments != 0 && next < vertices.len() { edges.push((i, next)); }
+        if next % segments != 0 && next < vertices.len() {
+            edges.push((i, next));
+        }
         let below = i + per_ring;
-        if below < vertices.len() { edges.push((i, below)); }
+        if below < vertices.len() {
+            edges.push((i, below));
+        }
     }
-    Mesh4D { vertices, edges, faces: Vec::new(), color: Color3::new(1.0, 0.5, 0.0) }
+    Mesh4D {
+        vertices,
+        edges,
+        faces: Vec::new(),
+        color: Color3::new(1.0, 0.5, 0.0),
+    }
 }
 
 /// 16-cell (4D cross-polytope / hyperoctahedron).
 pub fn cross_polytope_4d(s: f64) -> Mesh4D {
     let vertices = vec![
-        Vec4::new(s, 0.0, 0.0, 0.0), Vec4::new(-s, 0.0, 0.0, 0.0),
-        Vec4::new(0.0, s, 0.0, 0.0), Vec4::new(0.0, -s, 0.0, 0.0),
-        Vec4::new(0.0, 0.0, s, 0.0), Vec4::new(0.0, 0.0, -s, 0.0),
-        Vec4::new(0.0, 0.0, 0.0, s), Vec4::new(0.0, 0.0, 0.0, -s),
+        Vec4::new(s, 0.0, 0.0, 0.0),
+        Vec4::new(-s, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, s, 0.0, 0.0),
+        Vec4::new(0.0, -s, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, s, 0.0),
+        Vec4::new(0.0, 0.0, -s, 0.0),
+        Vec4::new(0.0, 0.0, 0.0, s),
+        Vec4::new(0.0, 0.0, 0.0, -s),
     ];
     let mut edges = Vec::new();
     for i in 0..8usize {
-        for j in (i+1)..8usize {
+        for j in (i + 1)..8usize {
             // Connect all non-antipodal pairs
-            if i / 2 != j / 2 { edges.push((i, j)); }
+            if i / 2 != j / 2 {
+                edges.push((i, j));
+            }
         }
     }
-    Mesh4D { vertices, edges, faces: Vec::new(), color: Color3::GREEN }
+    Mesh4D {
+        vertices,
+        edges,
+        faces: Vec::new(),
+        color: Color3::GREEN,
+    }
 }
 
 /// 24-cell (self-dual 4D regular polytope).
 pub fn cell24(s: f64) -> Mesh4D {
     let mut vertices = Vec::new();
     // 8 vertices like 16-cell
-    let perms = [(s,0.0,0.0,0.0),(-s,0.0,0.0,0.0),(0.0,s,0.0,0.0),(0.0,-s,0.0,0.0),
-                 (0.0,0.0,s,0.0),(0.0,0.0,-s,0.0),(0.0,0.0,0.0,s),(0.0,0.0,0.0,-s)];
-    for &(a,b,c,d) in &perms { vertices.push(Vec4::new(a,b,c,d)); }
+    let perms = [
+        (s, 0.0, 0.0, 0.0),
+        (-s, 0.0, 0.0, 0.0),
+        (0.0, s, 0.0, 0.0),
+        (0.0, -s, 0.0, 0.0),
+        (0.0, 0.0, s, 0.0),
+        (0.0, 0.0, -s, 0.0),
+        (0.0, 0.0, 0.0, s),
+        (0.0, 0.0, 0.0, -s),
+    ];
+    for &(a, b, c, d) in &perms {
+        vertices.push(Vec4::new(a, b, c, d));
+    }
     // 16 vertices at (±s/2, ±s/2, ±s/2, ±s/2)
     let h = s / 2.0;
     for i in 0..16u8 {
@@ -282,12 +419,19 @@ pub fn cell24(s: f64) -> Mesh4D {
     let mut edges = Vec::new();
     let thr = s * s + 0.01;
     for i in 0..vertices.len() {
-        for j in (i+1)..vertices.len() {
+        for j in (i + 1)..vertices.len() {
             let d2 = vertices[i].sub(&vertices[j]).dot(&vertices[i].sub(&vertices[j]));
-            if d2 < thr && d2 > thr * 0.4 { edges.push((i, j)); }
+            if d2 < thr && d2 > thr * 0.4 {
+                edges.push((i, j));
+            }
         }
     }
-    Mesh4D { vertices, edges, faces: Vec::new(), color: Color3::new(1.0, 1.0, 0.0) }
+    Mesh4D {
+        vertices,
+        edges,
+        faces: Vec::new(),
+        color: Color3::new(1.0, 1.0, 0.0),
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -309,7 +453,9 @@ pub fn slice_4d(mesh: &Mesh4D, w_plane: f64) -> Vec<(Vec3, Vec3)> {
             continue;
         }
         let t = (w_plane - va.w) / dw;
-        if t < 0.0 || t > 1.0 { continue; }
+        if t < 0.0 || t > 1.0 {
+            continue;
+        }
         let intersection = va.lerp(vb, t).to_vec3_ortho();
         // Find other edges sharing vertices to form cross-section segments
         segments.push((intersection, intersection));
@@ -363,7 +509,9 @@ impl Camera4D {
 }
 
 impl Default for Camera4D {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -386,12 +534,16 @@ pub struct Object4D {
 impl Object4D {
     pub fn new(id: usize, name: &str) -> Self {
         Object4D {
-            id, name: name.into(),
+            id,
+            name: name.into(),
             position: Vec4::ZERO,
             rotation_angles: [
-                (RotationPlane4D::XY, 0.0), (RotationPlane4D::XZ, 0.0),
-                (RotationPlane4D::XW, 0.0), (RotationPlane4D::YZ, 0.0),
-                (RotationPlane4D::YW, 0.0), (RotationPlane4D::ZW, 0.0),
+                (RotationPlane4D::XY, 0.0),
+                (RotationPlane4D::XZ, 0.0),
+                (RotationPlane4D::XW, 0.0),
+                (RotationPlane4D::YZ, 0.0),
+                (RotationPlane4D::YW, 0.0),
+                (RotationPlane4D::ZW, 0.0),
             ],
             scale: Vec4::ONE,
             mesh: None,
@@ -473,7 +625,7 @@ mod tests {
     fn tesseract_structure() {
         let t = tesseract(1.0);
         assert_eq!(t.vertices.len(), 16); // 2^4 vertices
-        assert_eq!(t.edges.len(), 32);    // 4 edges per vertex, counted once
+        assert_eq!(t.edges.len(), 32); // 4 edges per vertex, counted once
     }
 
     #[test]

@@ -5,12 +5,7 @@ use killer_native::builtin::BuiltinFunctions;
 
 #[test]
 fn ask_threejs_gesture_not_prose_casual() {
-    let r = BuiltinFunctions::kala_dispatch(
-        "ask",
-        "how are write a threee.js face gester code",
-        "essay",
-        "killer",
-    );
+    let r = BuiltinFunctions::kala_dispatch("ask", "how are write a threee.js face gester code", "essay", "killer");
     assert!(
         !r.contains("The short version:") && !r.contains("cross-cutting quality"),
         "expected code/template answer, not prose_casual filler:\n{}",
@@ -40,12 +35,7 @@ fn ask_write_code_short_prompt_avoids_prose_template() {
 
 #[test]
 fn write_mode_javascript_snippet_not_prose_casual() {
-    let r = BuiltinFunctions::kala_dispatch(
-        "write",
-        "javascript debounce function 200ms",
-        "casual",
-        "killer",
-    );
+    let r = BuiltinFunctions::kala_dispatch("write", "javascript debounce function 200ms", "casual", "killer");
     assert!(
         !r.contains("The short version:") && !r.contains("cross-cutting quality"),
         "write+casual must not use offline prose_casual for code topics:\n{}",

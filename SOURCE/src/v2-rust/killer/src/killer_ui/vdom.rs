@@ -124,19 +124,33 @@ pub enum PatchOp {
     /// Update text content at `path`.
     UpdateText { path: Vec<usize>, text: String },
     /// Set/update attributes on the element at `path`.
-    SetAttrs { path: Vec<usize>, attrs: HashMap<String, String> },
+    SetAttrs {
+        path: Vec<usize>,
+        attrs: HashMap<String, String>,
+    },
     /// Remove attributes by name from the element at `path`.
     RemoveAttrs { path: Vec<usize>, names: Vec<String> },
     /// Update class list on the element at `path`.
     SetClasses { path: Vec<usize>, class: Vec<String> },
     /// Insert a new child at `path[parent] / index`.
-    InsertChild { path: Vec<usize>, index: usize, node: VNode },
+    InsertChild {
+        path: Vec<usize>,
+        index: usize,
+        node: VNode,
+    },
     /// Remove child at `path[parent] / index`.
     RemoveChild { path: Vec<usize>, index: usize },
     /// Move a child within the same parent.
-    MoveChild { path: Vec<usize>, from_index: usize, to_index: usize },
+    MoveChild {
+        path: Vec<usize>,
+        from_index: usize,
+        to_index: usize,
+    },
     /// Update component props at `path`.
-    UpdateProps { path: Vec<usize>, props: HashMap<String, String> },
+    UpdateProps {
+        path: Vec<usize>,
+        props: HashMap<String, String>,
+    },
 }
 
 // ── Diff engine ──────────────────────────────────────────────────────────────
@@ -150,33 +164,69 @@ pub fn diff(old: &VNode, new: &VNode) -> Vec<PatchOp> {
 
 fn diff_inner(old: &VNode, new: &VNode, path: &mut Vec<usize>, patches: &mut Vec<PatchOp>) {
     if !old.same_type(new) {
-        patches.push(PatchOp::Replace { path: path.clone(), node: new.clone() });
+        patches.push(PatchOp::Replace {
+            path: path.clone(),
+            node: new.clone(),
+        });
         return;
     }
 
     match (old, new) {
         (VNode::Text(a), VNode::Text(b)) => {
             if a != b {
-                patches.push(PatchOp::UpdateText { path: path.clone(), text: b.clone() });
+                patches.push(PatchOp::UpdateText {
+                    path: path.clone(),
+                    text: b.clone(),
+                });
             }
         }
 
-        (VNode::Element { tag: _, attrs: old_attrs, class: old_class, children: old_ch, .. },
-         VNode::Element { tag: _, attrs: new_attrs, class: new_class, children: new_ch, .. }) => {
+        (
+            VNode::Element {
+                tag: _,
+                attrs: old_attrs,
+                class: old_class,
+                children: old_ch,
+                ..
+            },
+            VNode::Element {
+                tag: _,
+                attrs: new_attrs,
+                class: new_class,
+                children: new_ch,
+                ..
+            },
+        ) => {
             // Diff attributes
             diff_attrs(old_attrs, new_attrs, path, patches);
             // Diff classes
             if old_class != new_class {
-                patches.push(PatchOp::SetClasses { path: path.clone(), class: new_class.clone() });
+                patches.push(PatchOp::SetClasses {
+                    path: path.clone(),
+                    class: new_class.clone(),
+                });
             }
             // Diff children
             diff_children(old_ch, new_ch, path, patches);
         }
 
-        (VNode::Component { props: old_props, children: old_ch, .. },
-         VNode::Component { props: new_props, children: new_ch, .. }) => {
+        (
+            VNode::Component {
+                props: old_props,
+                children: old_ch,
+                ..
+            },
+            VNode::Component {
+                props: new_props,
+                children: new_ch,
+                ..
+            },
+        ) => {
             if old_props != new_props {
-                patches.push(PatchOp::UpdateProps { path: path.clone(), props: new_props.clone() });
+                patches.push(PatchOp::UpdateProps {
+                    path: path.clone(),
+                    props: new_props.clone(),
+                });
             }
             diff_children(old_ch, new_ch, path, patches);
         }
@@ -203,23 +253,24 @@ fn diff_attrs(
         }
     }
     if !changed.is_empty() {
-        patches.push(PatchOp::SetAttrs { path: path.to_vec(), attrs: changed });
+        patches.push(PatchOp::SetAttrs {
+            path: path.to_vec(),
+            attrs: changed,
+        });
     }
 
     // Find removed attrs
     let removed: Vec<String> = old.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
     if !removed.is_empty() {
-        patches.push(PatchOp::RemoveAttrs { path: path.to_vec(), names: removed });
+        patches.push(PatchOp::RemoveAttrs {
+            path: path.to_vec(),
+            names: removed,
+        });
     }
 }
 
 /// Keyed child reconciliation — O(n) linear scan.
-fn diff_children(
-    old_ch: &[VNode],
-    new_ch: &[VNode],
-    path: &mut Vec<usize>,
-    patches: &mut Vec<PatchOp>,
-) {
+fn diff_children(old_ch: &[VNode], new_ch: &[VNode], path: &mut Vec<usize>, patches: &mut Vec<PatchOp>) {
     // Check if any children are keyed
     let has_keys = new_ch.iter().any(|c| c.key().is_some());
 
@@ -231,12 +282,7 @@ fn diff_children(
 }
 
 /// Simple sequential diff for unkeyed children.
-fn diff_unkeyed_children(
-    old_ch: &[VNode],
-    new_ch: &[VNode],
-    path: &mut Vec<usize>,
-    patches: &mut Vec<PatchOp>,
-) {
+fn diff_unkeyed_children(old_ch: &[VNode], new_ch: &[VNode], path: &mut Vec<usize>, patches: &mut Vec<PatchOp>) {
     let common = old_ch.len().min(new_ch.len());
     for i in 0..common {
         path.push(i);
@@ -245,21 +291,23 @@ fn diff_unkeyed_children(
     }
     // Remove excess old children (in reverse to preserve indices)
     for i in (common..old_ch.len()).rev() {
-        patches.push(PatchOp::RemoveChild { path: path.clone(), index: i });
+        patches.push(PatchOp::RemoveChild {
+            path: path.clone(),
+            index: i,
+        });
     }
     // Insert new children
     for i in common..new_ch.len() {
-        patches.push(PatchOp::InsertChild { path: path.clone(), index: i, node: new_ch[i].clone() });
+        patches.push(PatchOp::InsertChild {
+            path: path.clone(),
+            index: i,
+            node: new_ch[i].clone(),
+        });
     }
 }
 
 /// Keyed reconciliation. Maps old keys → positions, then matches new children.
-fn diff_keyed_children(
-    old_ch: &[VNode],
-    new_ch: &[VNode],
-    path: &mut Vec<usize>,
-    patches: &mut Vec<PatchOp>,
-) {
+fn diff_keyed_children(old_ch: &[VNode], new_ch: &[VNode], path: &mut Vec<usize>, patches: &mut Vec<PatchOp>) {
     // Build key→index map for old children
     let mut old_key_map: HashMap<String, usize> = HashMap::new();
     for (i, child) in old_ch.iter().enumerate() {
@@ -286,7 +334,10 @@ fn diff_keyed_children(
     // Phase 2: Remove unmatched old children (reverse order)
     for i in (0..old_ch.len()).rev() {
         if !old_used[i] {
-            patches.push(PatchOp::RemoveChild { path: path.clone(), index: i });
+            patches.push(PatchOp::RemoveChild {
+                path: path.clone(),
+                index: i,
+            });
         }
     }
 
@@ -420,7 +471,11 @@ fn apply_one(root: &mut VNode, patch: &PatchOp) {
             }
         }
 
-        PatchOp::MoveChild { path, from_index, to_index } => {
+        PatchOp::MoveChild {
+            path,
+            from_index,
+            to_index,
+        } => {
             if let Some(parent) = get_node_mut(root, path) {
                 if let Some(children) = get_children_mut(parent) {
                     if *from_index < children.len() {
@@ -456,13 +511,23 @@ fn vnode_to_json_inner(node: &VNode, s: &mut String, indent: usize) {
         VNode::Text(t) => {
             s.push_str(&format!("{}{{\"text\": \"{}\"}}", pad, t.replace('"', "\\\"")));
         }
-        VNode::Element { tag, key, attrs, class, children } => {
+        VNode::Element {
+            tag,
+            key,
+            attrs,
+            class,
+            children,
+        } => {
             s.push_str(&format!("{}{{\"tag\": \"{}\"", pad, tag));
-            if let Some(k) = key { s.push_str(&format!(", \"key\": \"{}\"", k)); }
+            if let Some(k) = key {
+                s.push_str(&format!(", \"key\": \"{}\"", k));
+            }
             if !attrs.is_empty() {
                 s.push_str(", \"attrs\": {");
                 for (i, (k, v)) in attrs.iter().enumerate() {
-                    if i > 0 { s.push_str(", "); }
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
                     s.push_str(&format!("\"{}\": \"{}\"", k, v));
                 }
                 s.push('}');
@@ -473,20 +538,31 @@ fn vnode_to_json_inner(node: &VNode, s: &mut String, indent: usize) {
             if !children.is_empty() {
                 s.push_str(", \"children\": [\n");
                 for (i, child) in children.iter().enumerate() {
-                    if i > 0 { s.push_str(",\n"); }
+                    if i > 0 {
+                        s.push_str(",\n");
+                    }
                     vnode_to_json_inner(child, s, indent + 2);
                 }
                 s.push_str(&format!("\n{}]", pad));
             }
             s.push('}');
         }
-        VNode::Component { name, key, props, children } => {
+        VNode::Component {
+            name,
+            key,
+            props,
+            children,
+        } => {
             s.push_str(&format!("{}{{\"component\": \"{}\"", pad, name));
-            if let Some(k) = key { s.push_str(&format!(", \"key\": \"{}\"", k)); }
+            if let Some(k) = key {
+                s.push_str(&format!(", \"key\": \"{}\"", k));
+            }
             if !props.is_empty() {
                 s.push_str(", \"props\": {");
                 for (i, (k, v)) in props.iter().enumerate() {
-                    if i > 0 { s.push_str(", "); }
+                    if i > 0 {
+                        s.push_str(", ");
+                    }
                     s.push_str(&format!("\"{}\": \"{}\"", k, v));
                 }
                 s.push('}');
@@ -494,7 +570,9 @@ fn vnode_to_json_inner(node: &VNode, s: &mut String, indent: usize) {
             if !children.is_empty() {
                 s.push_str(", \"children\": [\n");
                 for (i, child) in children.iter().enumerate() {
-                    if i > 0 { s.push_str(",\n"); }
+                    if i > 0 {
+                        s.push_str(",\n");
+                    }
                     vnode_to_json_inner(child, s, indent + 2);
                 }
                 s.push_str(&format!("\n{}]", pad));
@@ -504,7 +582,9 @@ fn vnode_to_json_inner(node: &VNode, s: &mut String, indent: usize) {
         VNode::Fragment(children) => {
             s.push_str(&format!("{}{{\"fragment\": [\n", pad));
             for (i, child) in children.iter().enumerate() {
-                if i > 0 { s.push_str(",\n"); }
+                if i > 0 {
+                    s.push_str(",\n");
+                }
                 vnode_to_json_inner(child, s, indent + 2);
             }
             s.push_str(&format!("\n{}]}}", pad));
@@ -547,7 +627,9 @@ mod tests {
         let old = VNode::element("div").with_attr("title", "x");
         let new = VNode::element("div");
         let patches = diff(&old, &new);
-        assert!(patches.iter().any(|p| matches!(p, PatchOp::RemoveAttrs { names, .. } if names.contains(&"title".to_string()))));
+        assert!(patches
+            .iter()
+            .any(|p| matches!(p, PatchOp::RemoveAttrs { names, .. } if names.contains(&"title".to_string()))));
     }
 
     #[test]
@@ -589,13 +671,18 @@ mod tests {
             .with_child(VNode::element("li").with_key("a").with_child(VNode::text("A")));
         let patches = diff(&old, &new);
         // Should not be a full replace — keyed reconciliation handles reorder
-        assert!(!patches.iter().any(|p| matches!(p, PatchOp::Replace { path, .. } if path.is_empty())));
+        assert!(!patches
+            .iter()
+            .any(|p| matches!(p, PatchOp::Replace { path, .. } if path.is_empty())));
     }
 
     #[test]
     fn apply_text_update() {
         let mut tree = VNode::element("div").with_child(VNode::text("hello"));
-        let patches = vec![PatchOp::UpdateText { path: vec![0], text: "world".into() }];
+        let patches = vec![PatchOp::UpdateText {
+            path: vec![0],
+            text: "world".into(),
+        }];
         apply_patches(&mut tree, &patches);
         if let VNode::Element { children, .. } = &tree {
             assert_eq!(children[0], VNode::Text("world".into()));
@@ -605,7 +692,11 @@ mod tests {
     #[test]
     fn apply_insert_child() {
         let mut tree = VNode::element("div").with_child(VNode::text("a"));
-        let patches = vec![PatchOp::InsertChild { path: vec![], index: 1, node: VNode::text("b") }];
+        let patches = vec![PatchOp::InsertChild {
+            path: vec![],
+            index: 1,
+            node: VNode::text("b"),
+        }];
         apply_patches(&mut tree, &patches);
         if let VNode::Element { children, .. } = &tree {
             assert_eq!(children.len(), 2);
@@ -650,18 +741,29 @@ mod tests {
         let mut old_children = Vec::new();
         let mut new_children = Vec::new();
         for i in 0..1000 {
-            old_children.push(VNode::element("li").with_key(&format!("k{}", i)).with_child(VNode::text(&format!("item {}", i))));
+            old_children.push(
+                VNode::element("li")
+                    .with_key(&format!("k{}", i))
+                    .with_child(VNode::text(&format!("item {}", i))),
+            );
         }
         // Reverse order — keyed diff should handle without Replace
         for i in (0..1000).rev() {
-            new_children.push(VNode::element("li").with_key(&format!("k{}", i)).with_child(VNode::text(&format!("item {}", i))));
+            new_children.push(
+                VNode::element("li")
+                    .with_key(&format!("k{}", i))
+                    .with_child(VNode::text(&format!("item {}", i))),
+            );
         }
         let old = VNode::element("ul").with_children(old_children);
         let new = VNode::element("ul").with_children(new_children);
         let patches = diff(&old, &new);
         // Should NOT produce 1000 Replace patches — keyed diff reorders
         let replace_count = patches.iter().filter(|p| matches!(p, PatchOp::Replace { .. })).count();
-        assert_eq!(replace_count, 0, "keyed diff should not produce Replace for same-type reordered children");
+        assert_eq!(
+            replace_count, 0,
+            "keyed diff should not produce Replace for same-type reordered children"
+        );
     }
 
     #[test]

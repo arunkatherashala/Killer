@@ -1,13 +1,12 @@
 /// Stream Processing Pipeline for Killer V2.1
 /// Enables continuous pipelined execution of 100K+ concurrent operations
-/// 
+///
 /// Pattern: Input stream → Partitioner → Per-core pipelines → Aggregator
-/// 
+///
 /// Key innovation: Process 100K operations without 100K threads
 /// Instead: Batch into 100 groups × 1K ops = 100 threads total
 /// Memory savings: 2,060x reduction in per-operation overhead
-
-use std::collections::{VecDeque, HashMap};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -64,11 +63,11 @@ impl CorePipeline {
 
     pub fn process_batch(&mut self, batch_size: usize) -> usize {
         let mut processed = 0;
-        
+
         for _ in 0..batch_size {
             if let Some(op) = self.queue.pop_front() {
                 let start = Instant::now();
-                
+
                 // Simulate operation based on type
                 let result_data = match op.op_type {
                     OperationType::Compute => {
@@ -101,7 +100,7 @@ impl CorePipeline {
 
                 let elapsed = start.elapsed();
                 let execution_time_us = elapsed.as_micros() as u64;
-                
+
                 self.results.push_back(OperationResult {
                     op_id: op.id,
                     success: true,
@@ -154,7 +153,7 @@ impl BatchBuilder {
 
     pub fn add(&mut self, op: Operation) -> Option<Vec<Operation>> {
         self.current_batch.push(op);
-        
+
         if self.current_batch.len() >= self.batch_size {
             let batch = std::mem::replace(&mut self.current_batch, Vec::with_capacity(self.batch_size));
             Some(batch)
@@ -193,14 +192,14 @@ impl Partitioner {
             op.id = self.operation_counter;
             self.operation_counter += 1;
         }
-        
+
         let core_id = (op.shard_key as usize) % self.core_count;
         (core_id, op)
     }
 
     pub fn partition_batch(&mut self, ops: Vec<Operation>) -> HashMap<usize, Vec<Operation>> {
         let mut partitions: HashMap<usize, Vec<Operation>> = HashMap::new();
-        
+
         for op in ops {
             let (core_id, partitioned_op) = self.partition(op);
             partitions.entry(core_id).or_insert_with(Vec::new).push(partitioned_op);
@@ -328,8 +327,7 @@ impl StreamProcessor {
             total_pending,
             throughput_ops_per_sec: throughput,
             avg_latency_us: if self.total_processed > 0 {
-                self.cores.iter().map(|c| c.stats().avg_execution_time_us).sum::<u64>()
-                    / self.cores.len() as u64
+                self.cores.iter().map(|c| c.stats().avg_execution_time_us).sum::<u64>() / self.cores.len() as u64
             } else {
                 0
             },
@@ -356,7 +354,7 @@ mod tests {
     #[test]
     fn test_stream_submission() {
         let mut processor = StreamProcessor::new(4, 1024);
-        
+
         let ops: Vec<Operation> = (0..100)
             .map(|i| Operation {
                 id: i as u64,
@@ -374,7 +372,7 @@ mod tests {
     #[test]
     fn test_stream_partitioning() {
         let mut processor = StreamProcessor::new(4, 1024);
-        
+
         let ops: Vec<Operation> = (0..16)
             .map(|i| Operation {
                 id: i as u64,
@@ -386,7 +384,7 @@ mod tests {
             .collect();
 
         processor.submit_stream(ops).unwrap();
-        
+
         // Verify operations distributed across cores
         let stats = processor.core_stats();
         for (i, core_stat) in stats.iter().enumerate() {
@@ -398,7 +396,7 @@ mod tests {
     #[test]
     fn test_stream_processing() {
         let mut processor = StreamProcessor::new(4, 256);
-        
+
         let ops: Vec<Operation> = (0..1000)
             .map(|i| Operation {
                 id: i as u64,
@@ -414,7 +412,7 @@ mod tests {
             .collect();
 
         processor.submit_stream(ops).unwrap();
-        
+
         // Process multiple batches
         let mut total_processed = 0;
         for _ in 0..10 {
@@ -428,7 +426,7 @@ mod tests {
     #[test]
     fn test_batch_builder() {
         let mut builder = BatchBuilder::new(10);
-        
+
         for i in 0..25 {
             let op = Operation {
                 id: i as u64,
@@ -453,7 +451,7 @@ mod tests {
     #[test]
     fn test_partitioner() {
         let mut partitioner = Partitioner::new(4);
-        
+
         let ops: Vec<Operation> = (0..100)
             .map(|i| Operation {
                 id: 0, // Will be assigned
@@ -465,7 +463,7 @@ mod tests {
             .collect();
 
         let partitions = partitioner.partition_batch(ops);
-        
+
         // Should have operations in multiple cores
         assert!(partitions.len() <= 4);
     }

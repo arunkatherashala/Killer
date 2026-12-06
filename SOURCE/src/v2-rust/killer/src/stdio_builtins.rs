@@ -31,7 +31,11 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     let text = args.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(" ");
     let _ = std::io::stdout().flush();
     let mut err = std::io::stderr();
-    let _ = if name == "eprintln" { writeln!(err, "{}", text) } else { write!(err, "{}", text) };
+    let _ = if name == "eprintln" {
+        writeln!(err, "{}", text)
+    } else {
+        write!(err, "{}", text)
+    };
     let _ = err.flush();
     Some(Ok(Value::Null))
 }

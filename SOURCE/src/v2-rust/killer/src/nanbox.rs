@@ -24,14 +24,14 @@
 ///   clone:  memcpy 8 bytes — no heap allocation for scalars
 ///   match:  bit-extract tag — 1-2 CPU instructions
 
-const NAN_MASK: u64  = 0x7FF8_0000_0000_0000; // quiet NaN mask
-const TAG_BITS: u64  = 0x0007_0000_0000_0000; // 3 tag bits at [50..48]
-const PAY_MASK: u64  = 0x0000_FFFF_FFFF_FFFF; // 48 payload bits
+const NAN_MASK: u64 = 0x7FF8_0000_0000_0000; // quiet NaN mask
+const TAG_BITS: u64 = 0x0007_0000_0000_0000; // 3 tag bits at [50..48]
+const PAY_MASK: u64 = 0x0000_FFFF_FFFF_FFFF; // 48 payload bits
 
-const TAG_BOOL: u64  = 1;
-const TAG_NULL: u64  = 2;
-const TAG_TRIT: u64  = 3;
-const TAG_INT:  u64  = 4;
+const TAG_BOOL: u64 = 1;
+const TAG_NULL: u64 = 2;
+const TAG_TRIT: u64 = 3;
+const TAG_INT: u64 = 4;
 
 /// A scalar value that fits in 8 bytes with zero heap allocation.
 #[derive(Copy, Clone, PartialEq)]
@@ -92,19 +92,29 @@ impl NanBox {
     // ---- type queries -------------------------------------------------------
 
     #[inline(always)]
-    pub fn is_number(self) -> bool { !self.is_tagged() }
+    pub fn is_number(self) -> bool {
+        !self.is_tagged()
+    }
 
     #[inline(always)]
-    pub fn is_bool(self) -> bool  { self.is_tagged() && self.tag() == TAG_BOOL }
+    pub fn is_bool(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_BOOL
+    }
 
     #[inline(always)]
-    pub fn is_null(self) -> bool  { self.is_tagged() && self.tag() == TAG_NULL }
+    pub fn is_null(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_NULL
+    }
 
     #[inline(always)]
-    pub fn is_trit(self) -> bool  { self.is_tagged() && self.tag() == TAG_TRIT }
+    pub fn is_trit(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_TRIT
+    }
 
     #[inline(always)]
-    pub fn is_int(self) -> bool   { self.is_tagged() && self.tag() == TAG_INT  }
+    pub fn is_int(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_INT
+    }
 
     // ---- extractors ---------------------------------------------------------
 
@@ -238,23 +248,40 @@ impl NanBox {
 
     #[inline(always)]
     pub fn is_truthy(self) -> bool {
-        if self.is_number()  { return self.as_f64() != 0.0; }
-        if self.is_bool()    { return self.as_bool(); }
-        if self.is_null()    { return false; }
-        if self.is_trit()    { return self.as_trit() > 0; }
-        if self.is_int()     { return self.as_i32() != 0; }
+        if self.is_number() {
+            return self.as_f64() != 0.0;
+        }
+        if self.is_bool() {
+            return self.as_bool();
+        }
+        if self.is_null() {
+            return false;
+        }
+        if self.is_trit() {
+            return self.as_trit() > 0;
+        }
+        if self.is_int() {
+            return self.as_i32() != 0;
+        }
         true // heap types are truthy
     }
 }
 
 impl std::fmt::Debug for NanBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.is_number()     { write!(f, "NanBox(f64={})", self.as_f64()) }
-        else if self.is_bool()  { write!(f, "NanBox(bool={})", self.as_bool()) }
-        else if self.is_null()  { write!(f, "NanBox(null)") }
-        else if self.is_trit()  { write!(f, "NanBox(trit={})", self.as_trit()) }
-        else if self.is_int()   { write!(f, "NanBox(i32={})", self.as_i32()) }
-        else                    { write!(f, "NanBox(heap={:#018x})", self.0) }
+        if self.is_number() {
+            write!(f, "NanBox(f64={})", self.as_f64())
+        } else if self.is_bool() {
+            write!(f, "NanBox(bool={})", self.as_bool())
+        } else if self.is_null() {
+            write!(f, "NanBox(null)")
+        } else if self.is_trit() {
+            write!(f, "NanBox(trit={})", self.as_trit())
+        } else if self.is_int() {
+            write!(f, "NanBox(i32={})", self.as_i32())
+        } else {
+            write!(f, "NanBox(heap={:#018x})", self.0)
+        }
     }
 }
 

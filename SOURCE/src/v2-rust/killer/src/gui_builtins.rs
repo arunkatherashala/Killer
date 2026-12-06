@@ -18,14 +18,23 @@ fn open(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_process_spawn()?;
     let target = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Err(VmError::runtime_error("gui_open() expects an http(s) address or a file path".to_string())),
+        _ => {
+            return Err(VmError::runtime_error(
+                "gui_open() expects an http(s) address or a file path".to_string(),
+            ))
+        }
     };
     let is_url = target.starts_with("http://") || target.starts_with("https://");
     if !is_url && !std::path::Path::new(&target).exists() {
-        return Err(VmError::runtime_error(format!("gui_open(): \"{}\" is not an http(s) address or an existing file", target)));
+        return Err(VmError::runtime_error(format!(
+            "gui_open(): \"{}\" is not an http(s) address or an existing file",
+            target
+        )));
     }
     if target.chars().any(|c| c.is_control()) {
-        return Err(VmError::runtime_error("gui_open(): the target contains control characters".to_string()));
+        return Err(VmError::runtime_error(
+            "gui_open(): the target contains control characters".to_string(),
+        ));
     }
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("rundll32");
@@ -40,8 +49,16 @@ fn open(args: &[Value]) -> Result<Value, VmError> {
         c.arg(&target);
         c
     };
-    match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    match cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
         Ok(_) => Ok(Value::Bool(true)),
-        Err(e) => Err(VmError::runtime_error(format!("gui_open(): cannot start the system opener: {}", e))),
+        Err(e) => Err(VmError::runtime_error(format!(
+            "gui_open(): cannot start the system opener: {}",
+            e
+        ))),
     }
 }

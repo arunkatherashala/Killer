@@ -49,7 +49,10 @@ impl Easing {
                 let uu = u * u;
                 let uuu = uu * u;
                 let ttt = tt * t;
-                uuu * 0.0 + 3.0 * uu * t * p1 + 3.0 * u * tt * p3 + ttt * 1.0
+                uuu * 0.0
+                    + 3.0 * uu * t * p1
+                    + 3.0 * u * tt * p3
+                    + ttt * 1.0
                     + (uuu * 0.0 + 3.0 * uu * t * p2 + 3.0 * u * tt * p4 + ttt * 1.0 - t) * 0.0
                 // Simplified: just use y-coordinate interpolation
             }
@@ -58,7 +61,9 @@ impl Easing {
                 let zeta = damping / (2.0 * omega);
                 if zeta < 1.0 {
                     let wd = omega * (1.0 - zeta * zeta).sqrt();
-                    1.0 - (-zeta * omega * t).exp() * ((zeta * omega * t / wd).cos() + zeta / (1.0 - zeta * zeta).sqrt() * (zeta * omega * t / wd).sin())
+                    1.0 - (-zeta * omega * t).exp()
+                        * ((zeta * omega * t / wd).cos()
+                            + zeta / (1.0 - zeta * zeta).sqrt() * (zeta * omega * t / wd).sin())
                 } else {
                     1.0 - (1.0 + omega * t) * (-omega * t).exp()
                 }
@@ -185,20 +190,23 @@ impl AnimationController {
     ) -> AnimationId {
         let id = self.next_id;
         self.next_id += 1;
-        self.animations.insert(id, Animation {
+        self.animations.insert(
             id,
-            widget_id: widget_id.to_string(),
-            property: property.to_string(),
-            from,
-            to,
-            duration_ms,
-            delay_ms: 0.0,
-            easing,
-            elapsed_ms: 0.0,
-            repeat: AnimRepeat::Once,
-            state: AnimState::Running,
-            current_value: from,
-        });
+            Animation {
+                id,
+                widget_id: widget_id.to_string(),
+                property: property.to_string(),
+                from,
+                to,
+                duration_ms,
+                delay_ms: 0.0,
+                easing,
+                elapsed_ms: 0.0,
+                repeat: AnimRepeat::Once,
+                state: AnimState::Running,
+                current_value: from,
+            },
+        );
         id
     }
 
@@ -213,46 +221,65 @@ impl AnimationController {
         let id = self.next_id;
         self.next_id += 1;
         let initial = keyframes.first().map(|k| k.value).unwrap_or(0.0);
-        self.keyframe_animations.insert(id, KeyframeAnimation {
+        self.keyframe_animations.insert(
             id,
-            widget_id: widget_id.to_string(),
-            property: property.to_string(),
-            keyframes,
-            duration_ms,
-            elapsed_ms: 0.0,
-            repeat: AnimRepeat::Once,
-            state: AnimState::Running,
-            current_value: initial,
-        });
+            KeyframeAnimation {
+                id,
+                widget_id: widget_id.to_string(),
+                property: property.to_string(),
+                keyframes,
+                duration_ms,
+                elapsed_ms: 0.0,
+                repeat: AnimRepeat::Once,
+                state: AnimState::Running,
+                current_value: initial,
+            },
+        );
         id
     }
 
     /// Set repeat mode on an animation.
     pub fn set_repeat(&mut self, id: AnimationId, repeat: AnimRepeat) {
-        if let Some(a) = self.animations.get_mut(&id) { a.repeat = repeat; }
-        if let Some(a) = self.keyframe_animations.get_mut(&id) { a.repeat = repeat; }
+        if let Some(a) = self.animations.get_mut(&id) {
+            a.repeat = repeat;
+        }
+        if let Some(a) = self.keyframe_animations.get_mut(&id) {
+            a.repeat = repeat;
+        }
     }
 
     /// Pause an animation.
     pub fn pause(&mut self, id: AnimationId) {
-        if let Some(a) = self.animations.get_mut(&id) { a.state = AnimState::Paused; }
-        if let Some(a) = self.keyframe_animations.get_mut(&id) { a.state = AnimState::Paused; }
+        if let Some(a) = self.animations.get_mut(&id) {
+            a.state = AnimState::Paused;
+        }
+        if let Some(a) = self.keyframe_animations.get_mut(&id) {
+            a.state = AnimState::Paused;
+        }
     }
 
     /// Resume a paused animation.
     pub fn resume(&mut self, id: AnimationId) {
         if let Some(a) = self.animations.get_mut(&id) {
-            if a.state == AnimState::Paused { a.state = AnimState::Running; }
+            if a.state == AnimState::Paused {
+                a.state = AnimState::Running;
+            }
         }
         if let Some(a) = self.keyframe_animations.get_mut(&id) {
-            if a.state == AnimState::Paused { a.state = AnimState::Running; }
+            if a.state == AnimState::Paused {
+                a.state = AnimState::Running;
+            }
         }
     }
 
     /// Cancel an animation.
     pub fn cancel(&mut self, id: AnimationId) {
-        if let Some(a) = self.animations.get_mut(&id) { a.state = AnimState::Cancelled; }
-        if let Some(a) = self.keyframe_animations.get_mut(&id) { a.state = AnimState::Cancelled; }
+        if let Some(a) = self.animations.get_mut(&id) {
+            a.state = AnimState::Cancelled;
+        }
+        if let Some(a) = self.keyframe_animations.get_mut(&id) {
+            a.state = AnimState::Cancelled;
+        }
     }
 
     /// Advance all running animations by `dt_ms`. Returns widget→property→value map of changes.
@@ -264,18 +291,23 @@ impl AnimationController {
         let anim_ids: Vec<AnimationId> = self.animations.keys().cloned().collect();
         for id in anim_ids {
             let anim = self.animations.get_mut(&id).unwrap();
-            if anim.state != AnimState::Running { continue; }
+            if anim.state != AnimState::Running {
+                continue;
+            }
 
             anim.elapsed_ms += dt_ms;
             let t_raw = (anim.elapsed_ms - anim.delay_ms) / anim.duration_ms;
 
-            if t_raw < 0.0 { continue; } // still in delay
+            if t_raw < 0.0 {
+                continue;
+            } // still in delay
 
             let (t, finished) = handle_repeat(t_raw, &anim.repeat);
             let eased = anim.easing.eval(t);
             anim.current_value = anim.from + (anim.to - anim.from) * eased;
 
-            changes.entry(anim.widget_id.clone())
+            changes
+                .entry(anim.widget_id.clone())
                 .or_default()
                 .insert(anim.property.clone(), anim.current_value);
 
@@ -289,14 +321,17 @@ impl AnimationController {
         let kf_ids: Vec<AnimationId> = self.keyframe_animations.keys().cloned().collect();
         for id in kf_ids {
             let anim = self.keyframe_animations.get_mut(&id).unwrap();
-            if anim.state != AnimState::Running { continue; }
+            if anim.state != AnimState::Running {
+                continue;
+            }
 
             anim.elapsed_ms += dt_ms;
             let t_raw = anim.elapsed_ms / anim.duration_ms;
             let (t, finished) = handle_repeat(t_raw, &anim.repeat);
             anim.current_value = interpolate_keyframes(&anim.keyframes, t);
 
-            changes.entry(anim.widget_id.clone())
+            changes
+                .entry(anim.widget_id.clone())
                 .or_default()
                 .insert(anim.property.clone(), anim.current_value);
 
@@ -307,8 +342,10 @@ impl AnimationController {
         }
 
         // Clean up completed/cancelled
-        self.animations.retain(|_, a| !matches!(a.state, AnimState::Completed | AnimState::Cancelled));
-        self.keyframe_animations.retain(|_, a| !matches!(a.state, AnimState::Completed | AnimState::Cancelled));
+        self.animations
+            .retain(|_, a| !matches!(a.state, AnimState::Completed | AnimState::Cancelled));
+        self.keyframe_animations
+            .retain(|_, a| !matches!(a.state, AnimState::Completed | AnimState::Cancelled));
 
         changes
     }
@@ -320,7 +357,9 @@ impl AnimationController {
 }
 
 impl Default for AnimationController {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ── Animation Sequence ───────────────────────────────────────────────────────
@@ -350,15 +389,31 @@ pub struct SequenceStep {
 
 impl AnimationSequence {
     pub fn new() -> Self {
-        Self { steps: Vec::new(), current_step: 0, active_anim_id: None, completed: false }
+        Self {
+            steps: Vec::new(),
+            current_step: 0,
+            active_anim_id: None,
+            completed: false,
+        }
     }
 
     /// Add a step to the sequence.
-    pub fn then(mut self, widget_id: &str, property: &str, from: f64, to: f64, duration_ms: f64, easing: Easing) -> Self {
+    pub fn then(
+        mut self,
+        widget_id: &str,
+        property: &str,
+        from: f64,
+        to: f64,
+        duration_ms: f64,
+        easing: Easing,
+    ) -> Self {
         self.steps.push(SequenceStep {
             widget_id: widget_id.to_string(),
             property: property.to_string(),
-            from, to, duration_ms, easing,
+            from,
+            to,
+            duration_ms,
+            easing,
         });
         self
     }
@@ -372,7 +427,9 @@ impl AnimationSequence {
 
     /// Advance the sequence: call after each tick. If current step completed, starts next.
     pub fn advance(&mut self, ctrl: &mut AnimationController) {
-        if self.completed { return; }
+        if self.completed {
+            return;
+        }
         if let Some(anim_id) = self.active_anim_id {
             if ctrl.completed_this_frame.contains(&anim_id) {
                 self.current_step += 1;
@@ -388,16 +445,27 @@ impl AnimationSequence {
 
     fn launch_current(&mut self, ctrl: &mut AnimationController) {
         if let Some(step) = self.steps.get(self.current_step) {
-            let id = ctrl.animate(&step.widget_id, &step.property, step.from, step.to, step.duration_ms, step.easing.clone());
+            let id = ctrl.animate(
+                &step.widget_id,
+                &step.property,
+                step.from,
+                step.to,
+                step.duration_ms,
+                step.easing.clone(),
+            );
             self.active_anim_id = Some(id);
         }
     }
 
-    pub fn step_count(&self) -> usize { self.steps.len() }
+    pub fn step_count(&self) -> usize {
+        self.steps.len()
+    }
 }
 
 impl Default for AnimationSequence {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ── 3D Transforms ────────────────────────────────────────────────────────────
@@ -421,7 +489,9 @@ pub struct TransformStack {
 }
 
 impl TransformStack {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn push(mut self, t: Transform3D) -> Self {
         self.transforms.push(t);
@@ -442,10 +512,7 @@ impl TransformStack {
 
 fn identity_4x4() -> [f64; 16] {
     [
-        1.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ]
 }
 
@@ -453,12 +520,16 @@ fn transform_to_matrix(t: &Transform3D) -> [f64; 16] {
     match t {
         Transform3D::Translate3D { x, y, z } => {
             let mut m = identity_4x4();
-            m[12] = *x; m[13] = *y; m[14] = *z;
+            m[12] = *x;
+            m[13] = *y;
+            m[14] = *z;
             m
         }
         Transform3D::Scale3D { x, y, z } => {
             let mut m = identity_4x4();
-            m[0] = *x; m[5] = *y; m[10] = *z;
+            m[0] = *x;
+            m[5] = *y;
+            m[10] = *z;
             m
         }
         Transform3D::RotateZ(deg) => {
@@ -466,8 +537,10 @@ fn transform_to_matrix(t: &Transform3D) -> [f64; 16] {
             let c = rad.cos();
             let s = rad.sin();
             let mut m = identity_4x4();
-            m[0] = c; m[1] = s;
-            m[4] = -s; m[5] = c;
+            m[0] = c;
+            m[1] = s;
+            m[4] = -s;
+            m[5] = c;
             m
         }
         Transform3D::RotateX(deg) => {
@@ -475,8 +548,10 @@ fn transform_to_matrix(t: &Transform3D) -> [f64; 16] {
             let c = rad.cos();
             let s = rad.sin();
             let mut m = identity_4x4();
-            m[5] = c; m[6] = s;
-            m[9] = -s; m[10] = c;
+            m[5] = c;
+            m[6] = s;
+            m[9] = -s;
+            m[10] = c;
             m
         }
         Transform3D::RotateY(deg) => {
@@ -484,8 +559,10 @@ fn transform_to_matrix(t: &Transform3D) -> [f64; 16] {
             let c = rad.cos();
             let s = rad.sin();
             let mut m = identity_4x4();
-            m[0] = c; m[2] = -s;
-            m[8] = s; m[10] = c;
+            m[0] = c;
+            m[2] = -s;
+            m[8] = s;
+            m[10] = c;
             m
         }
         Transform3D::Rotate3D { x, y, z, angle_deg } => {
@@ -494,18 +571,34 @@ fn transform_to_matrix(t: &Transform3D) -> [f64; 16] {
             let s = rad.sin();
             let t = 1.0 - c;
             let len = (x * x + y * y + z * z).sqrt();
-            if len < 1e-10 { return identity_4x4(); }
+            if len < 1e-10 {
+                return identity_4x4();
+            }
             let (ux, uy, uz) = (x / len, y / len, z / len);
             [
-                t * ux * ux + c,       t * ux * uy + s * uz, t * ux * uz - s * uy, 0.0,
-                t * ux * uy - s * uz, t * uy * uy + c,       t * uy * uz + s * ux, 0.0,
-                t * ux * uz + s * uy, t * uy * uz - s * ux, t * uz * uz + c,       0.0,
-                0.0,                   0.0,                   0.0,                   1.0,
+                t * ux * ux + c,
+                t * ux * uy + s * uz,
+                t * ux * uz - s * uy,
+                0.0,
+                t * ux * uy - s * uz,
+                t * uy * uy + c,
+                t * uy * uz + s * ux,
+                0.0,
+                t * ux * uz + s * uy,
+                t * uy * uz - s * ux,
+                t * uz * uz + c,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
             ]
         }
         Transform3D::Perspective(d) => {
             let mut m = identity_4x4();
-            if *d != 0.0 { m[11] = -1.0 / d; }
+            if *d != 0.0 {
+                m[11] = -1.0 / d;
+            }
             m
         }
     }
@@ -528,15 +621,21 @@ fn mul_4x4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 fn handle_repeat(t_raw: f64, repeat: &AnimRepeat) -> (f64, bool) {
     match repeat {
         AnimRepeat::Once => {
-            if t_raw >= 1.0 { (1.0, true) } else { (t_raw, false) }
+            if t_raw >= 1.0 {
+                (1.0, true)
+            } else {
+                (t_raw, false)
+            }
         }
-        AnimRepeat::Loop => {
-            (t_raw.fract(), false)
-        }
+        AnimRepeat::Loop => (t_raw.fract(), false),
         AnimRepeat::PingPong => {
             let cycle = t_raw.floor() as u32;
             let frac = t_raw.fract();
-            if cycle % 2 == 0 { (frac, false) } else { (1.0 - frac, false) }
+            if cycle % 2 == 0 {
+                (frac, false)
+            } else {
+                (1.0 - frac, false)
+            }
         }
         AnimRepeat::Count(n) => {
             if t_raw >= *n as f64 {
@@ -549,15 +648,21 @@ fn handle_repeat(t_raw: f64, repeat: &AnimRepeat) -> (f64, bool) {
 }
 
 fn interpolate_keyframes(keyframes: &[Keyframe], t: f64) -> f64 {
-    if keyframes.is_empty() { return 0.0; }
-    if keyframes.len() == 1 { return keyframes[0].value; }
+    if keyframes.is_empty() {
+        return 0.0;
+    }
+    if keyframes.len() == 1 {
+        return keyframes[0].value;
+    }
 
     // Find the two keyframes surrounding t
     let mut prev = &keyframes[0];
     for kf in &keyframes[1..] {
         if t <= kf.progress {
             let span = kf.progress - prev.progress;
-            if span <= 0.0 { return kf.value; }
+            if span <= 0.0 {
+                return kf.value;
+            }
             let local_t = (t - prev.progress) / span;
             let eased = kf.easing.eval(local_t);
             return prev.value + (kf.value - prev.value) * eased;
@@ -636,9 +741,21 @@ mod tests {
     fn keyframe_animation() {
         let mut ctrl = AnimationController::new();
         let kfs = vec![
-            Keyframe { progress: 0.0, value: 0.0, easing: Easing::Linear },
-            Keyframe { progress: 0.5, value: 100.0, easing: Easing::Linear },
-            Keyframe { progress: 1.0, value: 50.0, easing: Easing::Linear },
+            Keyframe {
+                progress: 0.0,
+                value: 0.0,
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                progress: 0.5,
+                value: 100.0,
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                progress: 1.0,
+                value: 50.0,
+                easing: Easing::Linear,
+            },
         ];
         ctrl.animate_keyframes("box", "y", kfs, 200.0);
         let changes = ctrl.tick(100.0); // t=0.5
@@ -669,8 +786,11 @@ mod tests {
 
     #[test]
     fn transform_3d_translate() {
-        let stack = TransformStack::new()
-            .push(Transform3D::Translate3D { x: 10.0, y: 20.0, z: 30.0 });
+        let stack = TransformStack::new().push(Transform3D::Translate3D {
+            x: 10.0,
+            y: 20.0,
+            z: 30.0,
+        });
         let m = stack.to_matrix();
         assert!((m[12] - 10.0).abs() < 1e-9);
         assert!((m[13] - 20.0).abs() < 1e-9);
@@ -679,8 +799,7 @@ mod tests {
 
     #[test]
     fn transform_3d_scale() {
-        let stack = TransformStack::new()
-            .push(Transform3D::Scale3D { x: 2.0, y: 3.0, z: 4.0 });
+        let stack = TransformStack::new().push(Transform3D::Scale3D { x: 2.0, y: 3.0, z: 4.0 });
         let m = stack.to_matrix();
         assert!((m[0] - 2.0).abs() < 1e-9);
         assert!((m[5] - 3.0).abs() < 1e-9);
@@ -689,8 +808,7 @@ mod tests {
 
     #[test]
     fn transform_3d_rotate_z_90() {
-        let stack = TransformStack::new()
-            .push(Transform3D::RotateZ(90.0));
+        let stack = TransformStack::new().push(Transform3D::RotateZ(90.0));
         let m = stack.to_matrix();
         // cos(90)≈0, sin(90)≈1
         assert!(m[0].abs() < 1e-9);

@@ -1,5 +1,5 @@
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 use std::collections::VecDeque;
 
 /// Represents a single try/catch/finally block frame
@@ -67,10 +67,7 @@ impl ExceptionManager {
         }
 
         // No handler available
-        Err(VmError::runtime_error(format!(
-            "Uncaught exception: {}",
-            value
-        )))
+        Err(VmError::runtime_error(format!("Uncaught exception: {}", value)))
     }
 
     /// Get the current error value
@@ -111,7 +108,7 @@ impl ExceptionManager {
     pub fn handle_arithmetic_error(&mut self, error_msg: &str) -> Result<Option<usize>, VmError> {
         if let Some(try_frame) = self.try_stack.back() {
             self.current_error = Some(Value::Str(error_msg.to_string().into()));
-            
+
             if try_frame.catch_target != usize::MAX {
                 return Ok(Some(try_frame.catch_target));
             }
@@ -119,7 +116,7 @@ impl ExceptionManager {
                 return Ok(Some(try_frame.finally_target));
             }
         }
-        
+
         Err(VmError::runtime_error(error_msg.to_string()))
     }
 }

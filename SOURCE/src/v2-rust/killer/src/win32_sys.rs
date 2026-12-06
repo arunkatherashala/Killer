@@ -44,9 +44,18 @@ pub const IDC_ARROW: *const u16 = 32512 as *const u16;
 #[link(name = "user32")]
 extern "system" {
     pub fn CreateWindowExW(
-        dwExStyle: u32, lpClassName: *const u16, lpWindowName: *const u16, dwStyle: u32,
-        x: i32, y: i32, nWidth: i32, nHeight: i32,
-        hWndParent: HWND, hMenu: HMENU, hInstance: HINSTANCE, lpParam: *mut c_void,
+        dwExStyle: u32,
+        lpClassName: *const u16,
+        lpWindowName: *const u16,
+        dwStyle: u32,
+        x: i32,
+        y: i32,
+        nWidth: i32,
+        nHeight: i32,
+        hWndParent: HWND,
+        hMenu: HMENU,
+        hInstance: HINSTANCE,
+        lpParam: *mut c_void,
     ) -> HWND;
     pub fn DefWindowProcW(hWnd: HWND, Msg: u32, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
     pub fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;

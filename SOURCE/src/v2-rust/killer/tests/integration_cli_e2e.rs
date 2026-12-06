@@ -12,7 +12,7 @@ fn test_cli_help() {
         .args(&["run", "--bin", "killer_super", "--", "--help"])
         .output()
         .expect("Failed to run killer_super --help");
-    
+
     assert!(output.status.success(), "Help command failed");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("KILLER SUPER"), "Help output missing description");
@@ -24,7 +24,7 @@ fn test_cli_version() {
         .args(&["run", "--bin", "killer_super", "--", "--version"])
         .output()
         .expect("Failed to run killer_super --version");
-    
+
     assert!(output.status.success(), "Version command failed");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("4.0.0"), "Version output incorrect");
@@ -47,25 +47,27 @@ fn test_compile_hello_world() {
     // Check if compilation succeeded or gave expected output
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    
+
     // Either success or diagnostic output is acceptable
-    assert!(
-        stdout.contains("Compilation") || stderr.len() > 0,
-        "No compiler output"
-    );
+    assert!(stdout.contains("Compilation") || stderr.len() > 0, "No compiler output");
 }
 
 #[test]
 fn test_compile_different_opt_levels() {
     let input = "killer_rcore/examples/fibonacci.killer";
-    
+
     for opt_level in &["0", "1", "2", "3"] {
         let output = Command::new("cargo")
             .args(&[
-                "run", "--bin", "killer_super", "--",
+                "run",
+                "--bin",
+                "killer_super",
+                "--",
                 input,
-                "-O", opt_level,
-                "-o", &format!("fib_o{}.out", opt_level)
+                "-O",
+                opt_level,
+                "-o",
+                &format!("fib_o{}.out", opt_level),
             ])
             .output()
             .expect(&format!("Failed to compile with -O{}", opt_level));
@@ -82,14 +84,14 @@ fn test_compile_different_opt_levels() {
 #[test]
 fn test_compile_with_verbose() {
     let input = "killer_rcore/examples/array_reduce.killer";
-    
+
     let output = Command::new("cargo")
         .args(&["run", "--bin", "killer_super", "--", input, "--verbose"])
         .output()
         .expect("Failed to compile with --verbose");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    
+
     // Verbose mode should show compilation info
     assert!(
         stdout.contains("Killer") || stdout.contains("Configuration") || stdout.len() > 50,
@@ -100,14 +102,19 @@ fn test_compile_with_verbose() {
 #[test]
 fn test_compile_different_targets() {
     let input = "killer_rcore/examples/hello.killer";
-    
+
     for target in &["x86-64", "arm64", "wasm32", "riscv64"] {
         let output = Command::new("cargo")
             .args(&[
-                "run", "--bin", "killer_super", "--",
+                "run",
+                "--bin",
+                "killer_super",
+                "--",
                 input,
-                "-t", target,
-                "-o", &format!("hello_{}.out", target)
+                "-t",
+                target,
+                "-o",
+                &format!("hello_{}.out", target),
             ])
             .output()
             .expect(&format!("Failed to compile for target {}", target));
@@ -124,14 +131,14 @@ fn test_compile_different_targets() {
 #[test]
 fn test_compile_with_stats() {
     let input = "killer_rcore/examples/hello.killer";
-    
+
     let output = Command::new("cargo")
         .args(&["run", "--bin", "killer_super", "--", input, "--stats"])
         .output()
         .expect("Failed to compile with --stats");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    
+
     // Stats should show compilation information
     assert!(
         stdout.contains("Compilation") || stdout.contains("Statistics") || stdout.contains("Time") || stdout.len() > 0,
@@ -142,52 +149,63 @@ fn test_compile_with_stats() {
 #[test]
 fn test_compile_to_llvm_ir() {
     let input = "killer_rcore/examples/hello.killer";
-    
+
     let output = Command::new("cargo")
         .args(&[
-            "run", "--bin", "killer_super", "--",
+            "run",
+            "--bin",
+            "killer_super",
+            "--",
             input,
-            "--emit", "llvm",
-            "-o", "hello.ll"
+            "--emit",
+            "llvm",
+            "-o",
+            "hello.ll",
         ])
         .output()
         .expect("Failed to compile to LLVM IR");
 
     // Should complete
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.len() > 0 || output.status.success(), "No output from LLVM emission");
+    assert!(
+        stdout.len() > 0 || output.status.success(),
+        "No output from LLVM emission"
+    );
 }
 
 #[test]
 fn test_compile_to_bytecode() {
     let input = "killer_rcore/examples/hello.killer";
-    
+
     let output = Command::new("cargo")
         .args(&[
-            "run", "--bin", "killer_super", "--",
+            "run",
+            "--bin",
+            "killer_super",
+            "--",
             input,
-            "--emit", "bytecode",
-            "-o", "hello.bc"
+            "--emit",
+            "bytecode",
+            "-o",
+            "hello.bc",
         ])
         .output()
         .expect("Failed to compile to bytecode");
 
     // Should complete
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.len() > 0 || output.status.success(), "No output from bytecode emission");
+    assert!(
+        stdout.len() > 0 || output.status.success(),
+        "No output from bytecode emission"
+    );
 }
 
 #[test]
 fn test_compile_dev_mode() {
     let input = "killer_rcore/examples/hello.killer";
-    
+
     let output = Command::new("cargo")
-        .args(&[
-            "run", "--bin", "killer_super", "--",
-            input,
-            "-m", "dev",
-            "-O1"
-        ])
+        .args(&["run", "--bin", "killer_super", "--", input, "-m", "dev", "-O1"])
         .output()
         .expect("Failed to compile in dev mode");
 
@@ -200,14 +218,9 @@ fn test_compile_dev_mode() {
 #[test]
 fn test_compile_prod_mode() {
     let input = "killer_rcore/examples/hello.killer";
-    
+
     let output = Command::new("cargo")
-        .args(&[
-            "run", "--bin", "killer_super", "--",
-            input,
-            "-m", "prod",
-            "-O3"
-        ])
+        .args(&["run", "--bin", "killer_super", "--", input, "-m", "prod", "-O3"])
         .output()
         .expect("Failed to compile in prod mode");
 
@@ -219,10 +232,7 @@ fn test_compile_prod_mode() {
 #[test]
 fn test_missing_input_file() {
     let output = Command::new("cargo")
-        .args(&[
-            "run", "--bin", "killer_super", "--",
-            "nonexistent_file.killer"
-        ])
+        .args(&["run", "--bin", "killer_super", "--", "nonexistent_file.killer"])
         .output()
         .expect("Failed to run compiler");
 

@@ -24,10 +24,10 @@
 // Zero external crates — pure std
 // ===============================================================================
 
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 use crate::builtin_dispatch::call_builtin;
 use crate::value::Value;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 // --- Tool Definition ----------------------------------------------------------
 
@@ -66,54 +66,80 @@ pub fn registry() -> &'static Mutex<ToolRegistry> {
 
 impl ToolRegistry {
     fn register_builtin_tools(&mut self) {
-        self.add("http_get",
+        self.add(
+            "http_get",
             "Fetch the content of a URL (HTTPS only)",
-            &[("url", "HTTPS URL to fetch")]);
+            &[("url", "HTTPS URL to fetch")],
+        );
 
-        self.add("http_post_json",
+        self.add(
+            "http_post_json",
             "POST JSON to a URL (HTTPS only) and return response",
-            &[("url", "HTTPS URL"), ("json", "JSON string body")]);
+            &[("url", "HTTPS URL"), ("json", "JSON string body")],
+        );
 
-        self.add("http_status",
+        self.add(
+            "http_status",
             "Get HTTP status code for a URL (200=ok, 404=not found, etc.)",
-            &[("url", "HTTPS URL to check")]);
+            &[("url", "HTTPS URL to check")],
+        );
 
-        self.add("vmem_search",
+        self.add(
+            "vmem_search",
             "Search vector memory for relevant past answers",
-            &[("query", "Search query text"), ("top_k", "Max results to return (default 3)")]);
+            &[
+                ("query", "Search query text"),
+                ("top_k", "Max results to return (default 3)"),
+            ],
+        );
 
-        self.add("vmem_store",
+        self.add(
+            "vmem_store",
             "Store information in vector memory for later retrieval",
-            &[("key", "Unique identifier"), ("text", "Content to remember")]);
+            &[("key", "Unique identifier"), ("text", "Content to remember")],
+        );
 
-        self.add("vmem_recall",
+        self.add(
+            "vmem_recall",
             "Recall an exact entry from vector memory by key",
-            &[("key", "Key to look up")]);
+            &[("key", "Key to look up")],
+        );
 
-        self.add("polyglot_list",
+        self.add(
+            "polyglot_list",
             "List all programming language runtimes available on this machine",
-            &[]);
+            &[],
+        );
 
-        self.add("polyglot_check",
+        self.add(
+            "polyglot_check",
             "Check if a specific language runtime is available (e.g. python, go, node)",
-            &[("lang", "Language name to check")]);
+            &[("lang", "Language name to check")],
+        );
 
-        self.add("readFile",
+        self.add(
+            "readFile",
             "Read a UTF-8 text file (relative path). Returns contents or empty on failure.",
-            &[("path", "Path to the file")]);
+            &[("path", "Path to the file")],
+        );
 
-        self.add("parse_json",
+        self.add(
+            "parse_json",
             "Parse a JSON object string into Killer dict-compatible data (string keys).",
-            &[("json", "JSON object as a single string")]);
+            &[("json", "JSON object as a single string")],
+        );
     }
 
     pub fn add(&mut self, name: &str, desc: &str, params: &[(&str, &str)]) {
-        self.tools.insert(name.to_string(), AiTool {
-            name: name.to_string(),
-            description: desc.to_string(),
-            params: params.iter().map(|(p, d)| (p.to_string(), d.to_string())).collect(),
-            call_count: 0,
-        });
+        self.tools.insert(
+            name.to_string(),
+            AiTool {
+                name: name.to_string(),
+                description: desc.to_string(),
+                params: params.iter().map(|(p, d)| (p.to_string(), d.to_string())).collect(),
+                call_count: 0,
+            },
+        );
     }
 
     /// Remove a tool from registry.
@@ -130,18 +156,26 @@ impl ToolRegistry {
             "You have access to the following tools. To call a tool, output EXACTLY:\n\
              TOOL_CALL: {\"name\":\"tool_name\",\"args\":[\"arg1\",\"arg2\"]}\n\
              After seeing TOOL_RESULT, continue your reasoning.\n\
-             Available tools:\n"
+             Available tools:\n",
         );
         let mut tool_list: Vec<&AiTool> = self.tools.values().collect();
         tool_list.sort_by(|a, b| a.name.cmp(&b.name));
         for tool in tool_list {
-            let param_str = tool.params.iter()
+            let param_str = tool
+                .params
+                .iter()
                 .map(|(p, d)| format!("{}: {}", p, d))
                 .collect::<Vec<_>>()
                 .join(", ");
-            out.push_str(&format!("  • {} — {} ({})\n",
-                tool.name, tool.description,
-                if param_str.is_empty() { "no args".to_string() } else { param_str }
+            out.push_str(&format!(
+                "  • {} — {} ({})\n",
+                tool.name,
+                tool.description,
+                if param_str.is_empty() {
+                    "no args".to_string()
+                } else {
+                    param_str
+                }
             ));
         }
         out
@@ -152,11 +186,13 @@ impl ToolRegistry {
         let total_calls: u64 = self.tools.values().map(|t| t.call_count).sum();
         let mut tool_list: Vec<&AiTool> = self.tools.values().collect();
         tool_list.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut out = format!("KhLM Tool Registry\n  Tools: {}   Total calls: {}\n",
-            self.tools.len(), total_calls);
+        let mut out = format!(
+            "KhLM Tool Registry\n  Tools: {}   Total calls: {}\n",
+            self.tools.len(),
+            total_calls
+        );
         for t in tool_list {
-            out.push_str(&format!("  {}  calls={}  {}\n",
-                t.name, t.call_count, t.description));
+            out.push_str(&format!("  {}  calls={}  {}\n", t.name, t.call_count, t.description));
         }
         out
     }
@@ -184,10 +220,13 @@ fn parse_tool_call(line: &str) -> Option<ToolCallRequest> {
         _ => return None,
     };
     let args = match d.get("args") {
-        Some(Value::Array(a)) => a.iter_cloned().map(|x| match x {
-            Value::Str(s) => s.to_string(),
-            other => format!("{}", other),
-        }).collect(),
+        Some(Value::Array(a)) => a
+            .iter_cloned()
+            .map(|x| match x {
+                Value::Str(s) => s.to_string(),
+                other => format!("{}", other),
+            })
+            .collect(),
         None | Some(Value::Null) => Vec::new(),
         Some(_) => return None,
     };
@@ -197,9 +236,11 @@ fn parse_tool_call(line: &str) -> Option<ToolCallRequest> {
 /// The `TOOL_CALL:` line fed back to the model, with every value JSON-escaped (a quote in an
 /// argument cannot end the string early and smuggle in another call).
 fn tool_call_line(name: &str, args: &[String]) -> String {
-    format!("TOOL_CALL: {{\"name\":{},\"args\":[{}]}}",
+    format!(
+        "TOOL_CALL: {{\"name\":{},\"args\":[{}]}}",
         json_str_full(name),
-        args.iter().map(|a| json_str_full(a)).collect::<Vec<_>>().join(","))
+        args.iter().map(|a| json_str_full(a)).collect::<Vec<_>>().join(",")
+    )
 }
 
 fn json_str_full(s: &str) -> String {
@@ -212,7 +253,12 @@ fn json_str_full(s: &str) -> String {
 /// these are denied unless the caller enabled them: `enable_tool(name)` from Rust, or the
 /// `KILLER_TOOL_ALLOW` environment variable (comma-separated names, or `*`).
 const SENSITIVE_TOOLS: &[&str] = &[
-    "http_get", "http_post_json", "http_status", "http_head", "http_download", "readFile",
+    "http_get",
+    "http_post_json",
+    "http_status",
+    "http_head",
+    "http_download",
+    "readFile",
 ];
 
 static ENABLED_TOOLS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
@@ -253,7 +299,8 @@ pub fn dispatch_tool(name: &str, args: &[String]) -> String {
     if !tool_allowed(name) {
         return format!("Error: tool '{}' is not enabled (it reaches the network or the file system; enable it with KILLER_TOOL_ALLOW={} or tool_calling::enable_tool)", name, name);
     }
-    let val_args: Vec<Value> = args.iter()
+    let val_args: Vec<Value> = args
+        .iter()
         .map(|a| {
             // Try to parse as number, otherwise string
             if let Ok(n) = a.parse::<f64>() {
@@ -270,18 +317,18 @@ pub fn dispatch_tool(name: &str, args: &[String]) -> String {
     };
 
     let result: Value = match name {
-        "http_get"          => to_val(crate::http_client::builtin_http_get(&val_args)),
-        "http_post_json"    => to_val(crate::http_client::builtin_http_post_json(&val_args)),
-        "http_status"       => to_val(crate::http_client::builtin_http_status(&val_args)),
-        "http_head"         => to_val(crate::http_client::builtin_http_head(&val_args)),
-        "http_download"     => to_val(crate::http_client::builtin_http_download(&val_args)),
-        "vmem_search"       => to_val(crate::vector_memory::builtin_vmem_search(&val_args)),
-        "vmem_store"        => to_val(crate::vector_memory::builtin_vmem_store(&val_args)),
-        "vmem_recall"       => to_val(crate::vector_memory::builtin_vmem_recall(&val_args)),
-        "polyglot_list"     => to_val(crate::polyglot::builtin_polyglot_list(&val_args)),
-        "polyglot_check"    => to_val(crate::polyglot::builtin_polyglot_check(&val_args)),
-        "readFile"          => to_val(call_builtin("readFile", &val_args)),
-        "parse_json"        => to_val(call_builtin("parse_json", &val_args)),
+        "http_get" => to_val(crate::http_client::builtin_http_get(&val_args)),
+        "http_post_json" => to_val(crate::http_client::builtin_http_post_json(&val_args)),
+        "http_status" => to_val(crate::http_client::builtin_http_status(&val_args)),
+        "http_head" => to_val(crate::http_client::builtin_http_head(&val_args)),
+        "http_download" => to_val(crate::http_client::builtin_http_download(&val_args)),
+        "vmem_search" => to_val(crate::vector_memory::builtin_vmem_search(&val_args)),
+        "vmem_store" => to_val(crate::vector_memory::builtin_vmem_store(&val_args)),
+        "vmem_recall" => to_val(crate::vector_memory::builtin_vmem_recall(&val_args)),
+        "polyglot_list" => to_val(crate::polyglot::builtin_polyglot_list(&val_args)),
+        "polyglot_check" => to_val(crate::polyglot::builtin_polyglot_check(&val_args)),
+        "readFile" => to_val(call_builtin("readFile", &val_args)),
+        "parse_json" => to_val(call_builtin("parse_json", &val_args)),
         _ => Value::Str(format!("Error: unknown tool '{}'", name).into()),
     };
 
@@ -293,10 +340,10 @@ pub fn dispatch_tool(name: &str, args: &[String]) -> String {
     }
 
     match result {
-        Value::Str(s)    => s.into_string(),
+        Value::Str(s) => s.into_string(),
         Value::Number(n) => n.to_string(),
-        Value::Bool(b)   => b.to_string(),
-        other            => format!("{:?}", other),
+        Value::Bool(b) => b.to_string(),
+        other => format!("{:?}", other),
     }
 }
 
@@ -333,8 +380,7 @@ pub fn khlm_with_tools(prompt: &str) -> String {
         let full_prompt = if tool_log.is_empty() {
             format!("{}\n\nQuestion: {}", system_msg, current_prompt)
         } else {
-            format!("{}\n\nQuestion: {}\n\n{}",
-                system_msg, prompt, tool_log.join("\n"))
+            format!("{}\n\nQuestion: {}\n\n{}", system_msg, prompt, tool_log.join("\n"))
         };
 
         // Get LLM response (use khlm_ask as base — falls back gracefully offline)
@@ -349,11 +395,16 @@ pub fn khlm_with_tools(prompt: &str) -> String {
                 tool_calls_found = true;
                 let tool_result = dispatch_tool(&tc.name, &tc.args);
                 tool_log.push(tool_call_line(&tc.name, &tc.args));
-                tool_log.push(format!("TOOL_RESULT: {{\"name\":{},\"result\":{}}}",
+                tool_log.push(format!(
+                    "TOOL_RESULT: {{\"name\":{},\"result\":{}}}",
                     json_str_full(&tc.name),
                     serde_json_str(&tool_result)
                 ));
-                result_lines.push(format!("[Tool {} → {}]", tc.name, crate::text_util::truncate_utf8(&tool_result, 100)));
+                result_lines.push(format!(
+                    "[Tool {} → {}]",
+                    tc.name,
+                    crate::text_util::truncate_utf8(&tool_result, 100)
+                ));
             } else {
                 result_lines.push(line.to_string());
             }
@@ -362,18 +413,16 @@ pub fn khlm_with_tools(prompt: &str) -> String {
         if !tool_calls_found || round == max_rounds - 1 {
             // No more tools to call — this is the final answer
             // Strip internal TOOL_CALL/TOOL_RESULT from output
-            let final_answer: Vec<&str> = response.lines()
-                .filter(|l| !l.trim_start().starts_with("TOOL_CALL:")
-                         && !l.trim_start().starts_with("TOOL_RESULT:"))
+            let final_answer: Vec<&str> = response
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("TOOL_CALL:") && !l.trim_start().starts_with("TOOL_RESULT:"))
                 .collect();
             let answer = final_answer.join("\n");
             if !tool_log.is_empty() {
                 return format!(
                     "{}\n\n[Tools used: {}]",
                     answer,
-                    tool_log.iter()
-                        .filter(|l| l.starts_with("TOOL_CALL:"))
-                        .count()
+                    tool_log.iter().filter(|l| l.starts_with("TOOL_CALL:")).count()
                 );
             }
             return answer;
@@ -416,7 +465,10 @@ mod utf8_tests {
     fn tool_call_lines_parse_escapes_and_nested_json() {
         let tc = parse_tool_call(r#"  TOOL_CALL: {"name":"parse_json","args":["{\"a\":[1,2]}", 3, true]}"#).unwrap();
         assert_eq!(tc.name, "parse_json");
-        assert_eq!(tc.args, vec![r#"{"a":[1,2]}"#.to_string(), "3".to_string(), "true".to_string()]);
+        assert_eq!(
+            tc.args,
+            vec![r#"{"a":[1,2]}"#.to_string(), "3".to_string(), "true".to_string()]
+        );
         let tc = parse_tool_call(r#"TOOL_CALL: {"name":"polyglot_list"}"#).unwrap();
         assert!(tc.args.is_empty());
         // not a call, or malformed: no panic, no call
@@ -449,7 +501,13 @@ pub fn builtin_tool_register(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let name = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: tool_register(name, desc) requires a tool name".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: tool_register(name, desc) requires a tool name"
+                    .to_string()
+                    .into(),
+            ))
+        }
     };
     let desc = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
@@ -468,14 +526,23 @@ pub fn builtin_tool_call(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let name = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: tool_call(name, args...) requires a tool name".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: tool_call(name, args...) requires a tool name"
+                    .to_string()
+                    .into(),
+            ))
+        }
     };
-    let call_args: Vec<String> = args[1..].iter().map(|v| match v {
-        Value::Str(s) => s.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        other => format!("{:?}", other),
-    }).collect();
+    let call_args: Vec<String> = args[1..]
+        .iter()
+        .map(|v| match v {
+            Value::Str(s) => s.to_string(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            other => format!("{:?}", other),
+        })
+        .collect();
     Ok(Value::Str(dispatch_tool(&name, &call_args).into()))
 }
 
@@ -495,7 +562,13 @@ pub fn builtin_khlm_with_tools(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_llm()?;
     let prompt = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: khlm_with_tools(prompt) requires a question string".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: khlm_with_tools(prompt) requires a question string"
+                    .to_string()
+                    .into(),
+            ))
+        }
     };
     Ok(Value::Str(khlm_with_tools(&prompt).into()))
 }
@@ -548,7 +621,10 @@ mod allowlist_tests {
     fn dispatch_refuses_a_disabled_download_without_side_effects() {
         let dest = std::env::temp_dir().join(format!("killer_tool_dl_{}.bin", std::process::id()));
         let _ = std::fs::remove_file(&dest);
-        let r = dispatch_tool("http_download", &["http://127.0.0.1:9/x".to_string(), dest.to_string_lossy().to_string()]);
+        let r = dispatch_tool(
+            "http_download",
+            &["http://127.0.0.1:9/x".to_string(), dest.to_string_lossy().to_string()],
+        );
         assert!(r.contains("not enabled"), "{}", r);
         assert!(!dest.exists());
         let r = dispatch_tool("readFile", &["Cargo.toml".to_string()]);

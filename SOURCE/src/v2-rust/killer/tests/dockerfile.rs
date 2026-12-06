@@ -117,7 +117,9 @@ fn every_copy_source_exists_and_is_in_the_build_context() {
     let mut copied: Vec<String> = Vec::new();
     let mut sources = 0;
     for ins in instructions(&text) {
-        let Some(rest) = ins.strip_prefix("COPY ").or_else(|| ins.strip_prefix("ADD ")) else { continue };
+        let Some(rest) = ins.strip_prefix("COPY ").or_else(|| ins.strip_prefix("ADD ")) else {
+            continue;
+        };
         let (flags, words) = args(rest);
         assert!(words.len() >= 2, "COPY needs a source and a destination: {}", ins);
         if flags.iter().any(|f| f.starts_with("from=")) {
@@ -126,18 +128,34 @@ fn every_copy_source_exists_and_is_in_the_build_context() {
         for src in &words[..words.len() - 1] {
             let src = src.trim_start_matches("./").trim_end_matches('/');
             assert!(!src.contains(".."), "COPY source leaves the context: {}", src);
-            assert!(!src.contains('*'), "keep COPY sources literal so this test can check them: {}", src);
+            assert!(
+                !src.contains('*'),
+                "keep COPY sources literal so this test can check them: {}",
+                src
+            );
             let p = crate_dir().join(src);
             assert!(p.exists(), "COPY source {} does not exist ({})", src, ins);
-            assert!(!ignored(src, &patterns), "COPY source {} is excluded by .dockerignore", src);
+            assert!(
+                !ignored(src, &patterns),
+                "COPY source {} is excluded by .dockerignore",
+                src
+            );
             copied.push(src.to_string());
             sources += 1;
         }
     }
-    assert!(sources >= 5, "expected the manifest, lock file, build script, benches, src and docker files; got {:?}", copied);
+    assert!(
+        sources >= 5,
+        "expected the manifest, lock file, build script, benches, src and docker files; got {:?}",
+        copied
+    );
     // the manifest needs these for `cargo build --locked --bin killer`
     for needed in ["Cargo.toml", "Cargo.lock", "build.rs", "src", "benches"] {
-        assert!(copied.iter().any(|c| c == needed), "the build stage does not copy {}", needed);
+        assert!(
+            copied.iter().any(|c| c == needed),
+            "the build stage does not copy {}",
+            needed
+        );
     }
     // every bench named in Cargo.toml exists (cargo refuses a manifest whose bench target is missing)
     let manifest = std::fs::read_to_string(crate_dir().join("Cargo.toml")).unwrap();
@@ -149,7 +167,11 @@ fn every_copy_source_exists_and_is_in_the_build_context() {
         } else if in_bench {
             if let Some(name) = l.strip_prefix("name = ") {
                 let name = name.trim_matches('"');
-                assert!(crate_dir().join("benches").join(format!("{}.rs", name)).exists(), "bench {} missing", name);
+                assert!(
+                    crate_dir().join("benches").join(format!("{}.rs", name)).exists(),
+                    "bench {} missing",
+                    name
+                );
             }
         }
     }
@@ -165,25 +187,59 @@ fn the_image_builds_locked_and_runs_as_non_root_with_a_healthcheck() {
     let ins = instructions(&dockerfile());
     let froms: Vec<&String> = ins.iter().filter(|i| i.starts_with("FROM ")).collect();
     assert_eq!(froms.len(), 2, "multi-stage: builder and runtime: {:?}", froms);
-    assert!(froms[0].contains("rust:1-slim") && froms[0].contains(" AS build"), "{}", froms[0]);
-    assert!(froms[1].contains("debian:") && froms[1].contains("-slim"), "{}", froms[1]);
-    let run_build = ins.iter().find(|i| i.starts_with("RUN cargo build")).expect("a cargo build step");
-    assert!(run_build.contains("--release") && run_build.contains("--locked") && run_build.contains("--bin killer"), "{}", run_build);
+    assert!(
+        froms[0].contains("rust:1-slim") && froms[0].contains(" AS build"),
+        "{}",
+        froms[0]
+    );
+    assert!(
+        froms[1].contains("debian:") && froms[1].contains("-slim"),
+        "{}",
+        froms[1]
+    );
+    let run_build = ins
+        .iter()
+        .find(|i| i.starts_with("RUN cargo build"))
+        .expect("a cargo build step");
+    assert!(
+        run_build.contains("--release") && run_build.contains("--locked") && run_build.contains("--bin killer"),
+        "{}",
+        run_build
+    );
     // everything after the runtime FROM
     let rt_start = ins.iter().position(|i| std::ptr::eq(i, froms[1])).unwrap();
     let runtime = &ins[rt_start..];
-    let user = runtime.iter().find(|i| i.starts_with("USER ")).expect("a USER in the runtime stage");
+    let user = runtime
+        .iter()
+        .find(|i| i.starts_with("USER "))
+        .expect("a USER in the runtime stage");
     let who = user[5..].trim();
-    assert!(who != "root" && !who.starts_with("0:") && who != "0", "runs as root: {}", user);
+    assert!(
+        who != "root" && !who.starts_with("0:") && who != "0",
+        "runs as root: {}",
+        user
+    );
     assert!(runtime.iter().any(|i| i.starts_with("EXPOSE ")), "no EXPOSE");
-    let hc = runtime.iter().find(|i| i.starts_with("HEALTHCHECK ")).expect("a HEALTHCHECK");
-    assert!(!hc.contains("curl") && !hc.contains("wget"), "the runtime image has no curl: {}", hc);
+    let hc = runtime
+        .iter()
+        .find(|i| i.starts_with("HEALTHCHECK "))
+        .expect("a HEALTHCHECK");
+    assert!(
+        !hc.contains("curl") && !hc.contains("wget"),
+        "the runtime image has no curl: {}",
+        hc
+    );
     assert!(hc.contains("/app/healthcheck.killer"), "{}", hc);
     assert!(
-        runtime.iter().any(|i| i.starts_with("COPY ") && i.contains("docker/healthcheck.killer") && i.trim_end().ends_with("/app/")),
+        runtime.iter().any(|i| i.starts_with("COPY ")
+            && i.contains("docker/healthcheck.killer")
+            && i.trim_end().ends_with("/app/")),
         "the healthcheck script is not copied to /app/"
     );
-    assert!(runtime.iter().any(|i| i.starts_with("COPY --from=build")), "the runtime stage does not take the binary from the builder");
+    assert!(
+        runtime.iter().any(|i| i.starts_with("COPY --from=build")),
+        "the runtime stage does not take the binary from the builder"
+    );
 }
 
 fn free_port() -> u16 {
@@ -199,7 +255,12 @@ fn free_port() -> u16 {
 
 fn healthcheck(port: u16) -> bool {
     let script = crate_dir().join("docker").join("healthcheck.killer");
-    let o = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&script).env("PORT", port.to_string()).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&script)
+        .env("PORT", port.to_string())
+        .output()
+        .unwrap();
     o.status.success()
 }
 
@@ -226,7 +287,10 @@ fn the_healthcheck_script_probes_healthz_without_curl() {
     let guard = Kill(&mut child);
     let started = Instant::now();
     while !healthcheck(port) {
-        assert!(started.elapsed() < Duration::from_secs(120), "the healthcheck never passed against docker/main.killer");
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "the healthcheck never passed against docker/main.killer"
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
     drop(guard);

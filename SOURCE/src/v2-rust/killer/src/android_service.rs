@@ -23,8 +23,8 @@
 
 #![allow(unsafe_code)]
 
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -60,15 +60,17 @@ struct ServiceState {
 static SERVICE: OnceLock<Mutex<ServiceState>> = OnceLock::new();
 
 fn service_state() -> &'static Mutex<ServiceState> {
-    SERVICE.get_or_init(|| Mutex::new(ServiceState {
-        foreground_running: false,
-        service_start_time: 0,
-        notification_id: 1001,
-        next_notif_id: 2000,
-        permissions_granted: HashMap::new(),
-        storage_path: String::new(),
-        external_path: String::new(),
-    }))
+    SERVICE.get_or_init(|| {
+        Mutex::new(ServiceState {
+            foreground_running: false,
+            service_start_time: 0,
+            notification_id: 1001,
+            next_notif_id: 2000,
+            permissions_granted: HashMap::new(),
+            storage_path: String::new(),
+            external_path: String::new(),
+        })
+    })
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -146,7 +148,8 @@ pub fn builtin_service_start(args: &[Value]) -> Result<Value, VmError> {
         _ => "Recording in progress...".into(),
     };
 
-    let mut state = service_state().lock()
+    let mut state = service_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
 
     #[cfg(target_os = "android")]
@@ -170,7 +173,8 @@ pub fn builtin_service_start(args: &[Value]) -> Result<Value, VmError> {
 /// service_stop() → bool
 pub fn builtin_service_stop(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mut state = service_state().lock()
+    let mut state = service_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
 
     #[cfg(not(target_os = "android"))]
@@ -186,7 +190,8 @@ pub fn builtin_service_stop(args: &[Value]) -> Result<Value, VmError> {
 /// service_is_running() → bool
 pub fn builtin_service_is_running(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let state = service_state().lock()
+    let state = service_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     Ok(Value::Bool(state.foreground_running))
 }
@@ -209,7 +214,8 @@ pub fn builtin_permission_check(args: &[Value]) -> Result<Value, VmError> {
 
     #[cfg(target_os = "android")]
     {
-        let state = service_state().lock()
+        let state = service_state()
+            .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         let granted = state.permissions_granted.get(&perm_name).copied().unwrap_or(false);
         Ok(Value::Bool(granted))
@@ -223,18 +229,18 @@ pub fn builtin_permission_check_all(args: &[Value]) -> Result<Value, VmError> {
     }
 
     let names = match &args[0] {
-        Value::Array(arr) => {
-            arr.iter().filter_map(|v| {
-                if let Value::Str(s) = v { Some(s.clone()) } else { None }
-            }).collect::<Vec<_>>()
-        }
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None })
+            .collect::<Vec<_>>(),
         _ => return Err(VmError::runtime_error("permission_check_all: requires array")),
     };
 
     let mut result = HashMap::new();
 
     #[cfg(target_os = "android")]
-    let state = service_state().lock()
+    let state = service_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
 
     for name in names {
@@ -269,7 +275,8 @@ pub fn builtin_permission_request(args: &[Value]) -> Result<Value, VmError> {
     {
         println!("[Killer Permission] Requesting: {}", perm_name);
         // Desktop: always grant
-        let mut state = service_state().lock()
+        let mut state = service_state()
+            .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         state.permissions_granted.insert(perm_name.into_string(), true);
         return Ok(Value::Bool(true));
@@ -279,7 +286,8 @@ pub fn builtin_permission_request(args: &[Value]) -> Result<Value, VmError> {
     {
         // JNI call to requestPermissions() — async, result comes via callback
         // For synchronous API, we block briefly then check result
-        let mut state = service_state().lock()
+        let mut state = service_state()
+            .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         let granted = state.permissions_granted.get(&perm_name).copied().unwrap_or(false);
         Ok(Value::Bool(granted))
@@ -293,11 +301,10 @@ pub fn builtin_permission_request_all(args: &[Value]) -> Result<Value, VmError> 
     }
 
     let names = match &args[0] {
-        Value::Array(arr) => {
-            arr.iter().filter_map(|v| {
-                if let Value::Str(s) = v { Some(s.clone()) } else { None }
-            }).collect::<Vec<_>>()
-        }
+        Value::Array(arr) => arr
+            .iter()
+            .filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None })
+            .collect::<Vec<_>>(),
         _ => return Err(VmError::runtime_error("permission_request_all: requires array")),
     };
 
@@ -305,7 +312,8 @@ pub fn builtin_permission_request_all(args: &[Value]) -> Result<Value, VmError> 
 
     #[cfg(not(target_os = "android"))]
     {
-        let mut state = service_state().lock()
+        let mut state = service_state()
+            .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         for name in &names {
             println!("[Killer Permission] Requesting: {}", name);
@@ -316,7 +324,8 @@ pub fn builtin_permission_request_all(args: &[Value]) -> Result<Value, VmError> 
 
     #[cfg(target_os = "android")]
     {
-        let state = service_state().lock()
+        let state = service_state()
+            .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         for name in &names {
             let granted = state.permissions_granted.get(name).copied().unwrap_or(false);
@@ -338,7 +347,8 @@ pub fn builtin_notification_show(args: &[Value]) -> Result<Value, VmError> {
         _ => "".into(),
     };
 
-    let mut state = service_state().lock()
+    let mut state = service_state()
+        .lock()
         .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     let id = state.next_notif_id;
     state.next_notif_id += 1;
@@ -391,7 +401,8 @@ pub fn builtin_storage_path(args: &[Value]) -> Result<Value, VmError> {
 
     #[cfg(target_os = "android")]
     {
-        let state = service_state().lock()
+        let state = service_state()
+            .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         if !state.storage_path.is_empty() {
             return Ok(Value::Str(state.storage_path.clone()));
@@ -416,7 +427,8 @@ pub fn builtin_storage_external_path(args: &[Value]) -> Result<Value, VmError> {
 
     #[cfg(target_os = "android")]
     {
-        let state = service_state().lock()
+        let state = service_state()
+            .lock()
             .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         if !state.external_path.is_empty() {
             return Ok(Value::Str(state.external_path.clone()));

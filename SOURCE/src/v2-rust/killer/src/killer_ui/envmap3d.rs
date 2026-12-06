@@ -3,7 +3,7 @@
 //! 6-face cubemaps, equirectangular-to-cubemap conversion,
 //! reflection probes with parallax correction, skybox rendering.
 
-use super::scene3d::{Vec3, Color3};
+use super::scene3d::{Color3, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // CubeMap
@@ -12,12 +12,24 @@ use super::scene3d::{Vec3, Color3};
 /// Which face of a cubemap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CubeFace {
-    PosX, NegX, PosY, NegY, PosZ, NegZ,
+    PosX,
+    NegX,
+    PosY,
+    NegY,
+    PosZ,
+    NegZ,
 }
 
 impl CubeFace {
     pub fn all() -> [CubeFace; 6] {
-        [CubeFace::PosX, CubeFace::NegX, CubeFace::PosY, CubeFace::NegY, CubeFace::PosZ, CubeFace::NegZ]
+        [
+            CubeFace::PosX,
+            CubeFace::NegX,
+            CubeFace::PosY,
+            CubeFace::NegY,
+            CubeFace::PosZ,
+            CubeFace::NegZ,
+        ]
     }
 
     /// Get the direction vector for this face.
@@ -36,8 +48,8 @@ impl CubeFace {
 /// A cubemap texture (6 faces).
 #[derive(Debug, Clone)]
 pub struct CubeTexture {
-    pub size: u32,  // pixels per face edge
-    pub faces: [Vec<u8>; 6],  // RGBA data per face
+    pub size: u32,           // pixels per face edge
+    pub faces: [Vec<u8>; 6], // RGBA data per face
     pub mip_levels: u32,
 }
 
@@ -47,9 +59,12 @@ impl CubeTexture {
         CubeTexture {
             size,
             faces: [
-                vec![0u8; face_size], vec![0u8; face_size],
-                vec![0u8; face_size], vec![0u8; face_size],
-                vec![0u8; face_size], vec![0u8; face_size],
+                vec![0u8; face_size],
+                vec![0u8; face_size],
+                vec![0u8; face_size],
+                vec![0u8; face_size],
+                vec![0u8; face_size],
+                vec![0u8; face_size],
             ],
             mip_levels: 1,
         }
@@ -121,14 +136,31 @@ fn direction_to_face_uv(dir: &Vec3) -> (CubeFace, f64, f64) {
     let ay = dir.y.abs();
     let az = dir.z.abs();
     if ax >= ay && ax >= az {
-        if dir.x > 0.0 { (CubeFace::PosX, 0.5 - dir.z / (2.0 * ax) + 0.5, 0.5 - dir.y / (2.0 * ax) + 0.5) }
-        else { (CubeFace::NegX, 0.5 + dir.z / (2.0 * ax), 0.5 - dir.y / (2.0 * ax) + 0.5) }
+        if dir.x > 0.0 {
+            (
+                CubeFace::PosX,
+                0.5 - dir.z / (2.0 * ax) + 0.5,
+                0.5 - dir.y / (2.0 * ax) + 0.5,
+            )
+        } else {
+            (CubeFace::NegX, 0.5 + dir.z / (2.0 * ax), 0.5 - dir.y / (2.0 * ax) + 0.5)
+        }
     } else if ay >= ax && ay >= az {
-        if dir.y > 0.0 { (CubeFace::PosY, 0.5 + dir.x / (2.0 * ay), 0.5 + dir.z / (2.0 * ay)) }
-        else { (CubeFace::NegY, 0.5 + dir.x / (2.0 * ay), 0.5 - dir.z / (2.0 * ay) + 0.5) }
+        if dir.y > 0.0 {
+            (CubeFace::PosY, 0.5 + dir.x / (2.0 * ay), 0.5 + dir.z / (2.0 * ay))
+        } else {
+            (CubeFace::NegY, 0.5 + dir.x / (2.0 * ay), 0.5 - dir.z / (2.0 * ay) + 0.5)
+        }
     } else {
-        if dir.z > 0.0 { (CubeFace::PosZ, 0.5 + dir.x / (2.0 * az), 0.5 - dir.y / (2.0 * az) + 0.5) }
-        else { (CubeFace::NegZ, 0.5 - dir.x / (2.0 * az) + 0.5, 0.5 - dir.y / (2.0 * az) + 0.5) }
+        if dir.z > 0.0 {
+            (CubeFace::PosZ, 0.5 + dir.x / (2.0 * az), 0.5 - dir.y / (2.0 * az) + 0.5)
+        } else {
+            (
+                CubeFace::NegZ,
+                0.5 - dir.x / (2.0 * az) + 0.5,
+                0.5 - dir.y / (2.0 * az) + 0.5,
+            )
+        }
     }
 }
 
@@ -195,7 +227,12 @@ pub struct ReflectionProbe {
 
 impl ReflectionProbe {
     pub fn new(position: Vec3, radius: f64, resolution: u32) -> Self {
-        ReflectionProbe { position, cubemap: None, influence_radius: radius, resolution }
+        ReflectionProbe {
+            position,
+            cubemap: None,
+            influence_radius: radius,
+            resolution,
+        }
     }
 
     /// Check if a point is within this probe's influence.
@@ -206,7 +243,9 @@ impl ReflectionProbe {
     /// Weight of this probe's contribution at a point (inverse distance).
     pub fn weight(&self, point: &Vec3) -> f64 {
         let d = self.position.sub(point).length();
-        if d >= self.influence_radius { return 0.0; }
+        if d >= self.influence_radius {
+            return 0.0;
+        }
         1.0 - (d / self.influence_radius)
     }
 }

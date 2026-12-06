@@ -1,7 +1,7 @@
 // JIT Compiler: Compile hot bytecode sections to native Rust for ~10x speedup
 use crate::bytecode::Instruction;
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 use std::collections::HashMap;
 
 /// Compiled code for a hot bytecode section
@@ -26,11 +26,7 @@ impl JitCompiler {
 
     /// Compile a bytecode sequence into a native function
     /// This is a simplified JIT that handles common patterns
-    pub fn compile_hot_path(
-        &mut self,
-        start_ip: usize,
-        instructions: &[Instruction],
-    ) -> Option<usize> {
+    pub fn compile_hot_path(&mut self, start_ip: usize, instructions: &[Instruction]) -> Option<usize> {
         if self.compilation_count >= self.max_compiled_functions {
             return None;
         }
@@ -92,9 +88,7 @@ impl JitCompiler {
     }
 
     /// Generate a compiled function for simple arithmetic sequences
-    fn generate_compiled_function(
-        instructions: &[Instruction],
-    ) -> Option<CompiledFunction> {
+    fn generate_compiled_function(instructions: &[Instruction]) -> Option<CompiledFunction> {
         // Clone instructions for the closure
         let instrs = instructions.to_vec();
 
@@ -161,9 +155,7 @@ impl JitCompiler {
                             _ => return Err(VmError::runtime_error("Type error".to_string())),
                         };
                         if rhs == 0.0 {
-                            return Err(VmError::runtime_error(
-                                "Floor division by zero".to_string(),
-                            ));
+                            return Err(VmError::runtime_error("Floor division by zero".to_string()));
                         }
                         stack.push(Value::Number((lhs / rhs).floor()));
                     }
@@ -172,9 +164,7 @@ impl JitCompiler {
                     }
                     _ => {
                         // For unsupported instructions in JIT, return error
-                        return Err(VmError::runtime_error(
-                            "Unsupported instruction in JIT".to_string(),
-                        ));
+                        return Err(VmError::runtime_error("Unsupported instruction in JIT".to_string()));
                     }
                 }
             }
@@ -183,14 +173,8 @@ impl JitCompiler {
     }
 
     /// Try to execute a compiled function
-    pub fn execute_compiled(
-        &self,
-        start_ip: usize,
-        stack: &mut Vec<Value>,
-    ) -> Option<Result<(), VmError>> {
-        self.compiled_cache
-            .get(&start_ip)
-            .map(|compiled_fn| compiled_fn(stack))
+    pub fn execute_compiled(&self, start_ip: usize, stack: &mut Vec<Value>) -> Option<Result<(), VmError>> {
+        self.compiled_cache.get(&start_ip).map(|compiled_fn| compiled_fn(stack))
     }
 
     /// Get compilation statistics
@@ -225,11 +209,7 @@ mod tests {
 
     #[test]
     fn test_jit_execution() {
-        let instructions = vec![
-            Instruction::ConstNum(5.0),
-            Instruction::ConstNum(3.0),
-            Instruction::Mul,
-        ];
+        let instructions = vec![Instruction::ConstNum(5.0), Instruction::ConstNum(3.0), Instruction::Mul];
 
         let mut jit = JitCompiler::new();
         jit.compile_hot_path(0, &instructions);

@@ -10,7 +10,11 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new() -> Dir {
-        let d = std::env::temp_dir().join(format!("killer_cli_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+        let d = std::env::temp_dir().join(format!(
+            "killer_cli_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Dir(d)
@@ -21,7 +25,11 @@ impl Dir {
         p
     }
     fn killer(&self, args: &[&str]) -> (i32, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_killer")).args(args).current_dir(&self.0).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
         (
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
@@ -70,7 +78,10 @@ fn fmt_check_then_write() {
     assert_eq!(code, 1);
     assert!(out.contains("would reformat"));
     assert_eq!(d.killer(&["fmt", "a.killer"]).0, 0);
-    assert_eq!(std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n"), "fn f() {\n  return 1\n}\n\nprint(f())\n");
+    assert_eq!(
+        std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n"),
+        "fn f() {\n  return 1\n}\n\nprint(f())\n"
+    );
     assert_eq!(d.killer(&["fmt", "--check", "a.killer"]).0, 0);
     // formatted program still runs the same
     assert_eq!(d.killer(&["run", "a.killer"]).1.trim(), "1");
@@ -99,7 +110,10 @@ fn test_command_runs_blocks_and_writes_junit() {
     d.write("test_legacy.killer", "x = 1\nassert(x == 1)\nprint(\"legacy ok\")\n");
     let (code, out, _) = d.killer(&["test", "--junit", "out.xml"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("ok    ./math_test.killer::doubles") || out.contains("math_test.killer::doubles"), "{out}");
+    assert!(
+        out.contains("ok    ./math_test.killer::doubles") || out.contains("math_test.killer::doubles"),
+        "{out}"
+    );
     assert!(out.contains("FAIL") && out.contains("fails with diff"), "{out}");
     assert!(out.contains("index 2: left 3, right 4"), "{out}");
     assert!(out.contains("legacy ok"), "legacy files still run whole: {out}");
@@ -121,7 +135,10 @@ fn run_resolves_imports_next_to_the_script_and_names_it_in_errors() {
     let d = Dir::new();
     std::fs::create_dir_all(d.0.join("sub")).unwrap();
     d.write("sub/helper.killer", "fn five() {\n  return 5\n}\n");
-    d.write("sub/main.killer", "import \"helper.killer\"\nprintln(five())\nprintln(nope)\n");
+    d.write(
+        "sub/main.killer",
+        "import \"helper.killer\"\nprintln(five())\nprintln(nope)\n",
+    );
     let (code, out, err) = d.killer(&["run", "sub/main.killer"]);
     assert_eq!(code, 1);
     assert_eq!(out.trim(), "5");
@@ -182,7 +199,10 @@ fn fmt_over_examples_converges_and_check_is_idempotent_and_keeps_comments() {
     let (code, out, _) = d.killer(&["fmt", "--check", "ex/messy.killer"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("would reformat"), "{out}");
-    assert_eq!(std::fs::read_to_string(d.0.join("ex/messy.killer")).unwrap(), "fn f(a) {\nreturn a   \n}\n");
+    assert_eq!(
+        std::fs::read_to_string(d.0.join("ex/messy.killer")).unwrap(),
+        "fn f(a) {\nreturn a   \n}\n"
+    );
 }
 
 #[test]

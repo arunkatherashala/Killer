@@ -21,19 +21,28 @@ pub struct VirtualScroll {
 
 impl VirtualScroll {
     pub fn new(total: usize, item_h: f64, viewport_h: f64) -> Self {
-        VirtualScroll { total_items: total, item_height: item_h, viewport_height: viewport_h, scroll_offset: 0.0, buffer_items: 3 }
+        VirtualScroll {
+            total_items: total,
+            item_height: item_h,
+            viewport_height: viewport_h,
+            scroll_offset: 0.0,
+            buffer_items: 3,
+        }
     }
 
     pub fn set_scroll(&mut self, offset: f64) {
         self.scroll_offset = offset.max(0.0).min(self.total_height() - self.viewport_height);
     }
 
-    pub fn total_height(&self) -> f64 { self.total_items as f64 * self.item_height }
+    pub fn total_height(&self) -> f64 {
+        self.total_items as f64 * self.item_height
+    }
 
     /// Range of visible item indices (start..end inclusive).
     pub fn visible_range(&self) -> (usize, usize) {
         let start = ((self.scroll_offset / self.item_height) as usize).saturating_sub(self.buffer_items);
-        let end = (((self.scroll_offset + self.viewport_height) / self.item_height).ceil() as usize + self.buffer_items)
+        let end = (((self.scroll_offset + self.viewport_height) / self.item_height).ceil() as usize
+            + self.buffer_items)
             .min(self.total_items.saturating_sub(1));
         (start, end)
     }
@@ -55,9 +64,15 @@ impl VirtualScroll {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayPosition {
-    TopLeft, TopCenter, TopRight,
-    CenterLeft, Center, CenterRight,
-    BottomLeft, BottomCenter, BottomRight,
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
 }
 
 #[derive(Debug, Clone)]
@@ -77,7 +92,10 @@ impl Default for OverlayConfig {
             position: OverlayPosition::Center,
             has_backdrop: true,
             backdrop_click_closes: true,
-            width: None, height: None, offset_x: 0.0, offset_y: 0.0,
+            width: None,
+            height: None,
+            offset_x: 0.0,
+            offset_y: 0.0,
         }
     }
 }
@@ -97,25 +115,40 @@ pub struct OverlayManager {
 }
 
 impl OverlayManager {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn create(&mut self, config: OverlayConfig) -> String {
         let id = format!("overlay-{}", self.next_id);
         self.next_id += 1;
-        self.overlays.insert(id.clone(), OverlayRef { id: id.clone(), config, open: false });
+        self.overlays.insert(
+            id.clone(),
+            OverlayRef {
+                id: id.clone(),
+                config,
+                open: false,
+            },
+        );
         id
     }
 
     pub fn open(&mut self, id: &str) {
-        if let Some(o) = self.overlays.get_mut(id) { o.open = true; }
+        if let Some(o) = self.overlays.get_mut(id) {
+            o.open = true;
+        }
     }
 
     pub fn close(&mut self, id: &str) {
-        if let Some(o) = self.overlays.get_mut(id) { o.open = false; }
+        if let Some(o) = self.overlays.get_mut(id) {
+            o.open = false;
+        }
     }
 
     pub fn close_all(&mut self) {
-        for o in self.overlays.values_mut() { o.open = false; }
+        for o in self.overlays.values_mut() {
+            o.open = false;
+        }
     }
 
     pub fn open_count(&self) -> usize {
@@ -135,16 +168,22 @@ pub struct Clipboard {
 }
 
 impl Clipboard {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn copy(&mut self, text: &str) {
         self.content = Some(text.into());
         self.history.push(text.into());
     }
 
-    pub fn paste(&self) -> Option<&str> { self.content.as_deref() }
+    pub fn paste(&self) -> Option<&str> {
+        self.content.as_deref()
+    }
 
-    pub fn clear(&mut self) { self.content = None; }
+    pub fn clear(&mut self) {
+        self.content = None;
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -160,7 +199,11 @@ pub struct Breakpoint {
 
 impl Breakpoint {
     pub fn new(name: &str, min: f64, max: f64) -> Self {
-        Breakpoint { name: name.into(), min_width: min, max_width: max }
+        Breakpoint {
+            name: name.into(),
+            min_width: min,
+            max_width: max,
+        }
     }
 }
 
@@ -185,10 +228,13 @@ impl BreakpointObserver {
         }
     }
 
-    pub fn set_width(&mut self, w: f64) { self.current_width = w; }
+    pub fn set_width(&mut self, w: f64) {
+        self.current_width = w;
+    }
 
     pub fn active_breakpoint(&self) -> Option<&str> {
-        self.breakpoints.iter()
+        self.breakpoints
+            .iter()
             .find(|b| self.current_width >= b.min_width && self.current_width <= b.max_width)
             .map(|b| b.name.as_str())
     }
@@ -199,7 +245,9 @@ impl BreakpointObserver {
 }
 
 impl Default for BreakpointObserver {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -217,7 +265,12 @@ pub struct FocusTrap {
 
 impl FocusTrap {
     pub fn new(container_id: &str, focusables: Vec<String>) -> Self {
-        FocusTrap { container_id: container_id.into(), focusable_ids: focusables, current_index: 0, active: false }
+        FocusTrap {
+            container_id: container_id.into(),
+            focusable_ids: focusables,
+            current_index: 0,
+            active: false,
+        }
     }
 
     pub fn activate(&mut self) {
@@ -225,22 +278,36 @@ impl FocusTrap {
         self.current_index = 0;
     }
 
-    pub fn deactivate(&mut self) { self.active = false; }
+    pub fn deactivate(&mut self) {
+        self.active = false;
+    }
 
     pub fn focus_next(&mut self) -> Option<&str> {
-        if !self.active || self.focusable_ids.is_empty() { return None; }
+        if !self.active || self.focusable_ids.is_empty() {
+            return None;
+        }
         self.current_index = (self.current_index + 1) % self.focusable_ids.len();
         Some(&self.focusable_ids[self.current_index])
     }
 
     pub fn focus_prev(&mut self) -> Option<&str> {
-        if !self.active || self.focusable_ids.is_empty() { return None; }
-        self.current_index = if self.current_index == 0 { self.focusable_ids.len() - 1 } else { self.current_index - 1 };
+        if !self.active || self.focusable_ids.is_empty() {
+            return None;
+        }
+        self.current_index = if self.current_index == 0 {
+            self.focusable_ids.len() - 1
+        } else {
+            self.current_index - 1
+        };
         Some(&self.focusable_ids[self.current_index])
     }
 
     pub fn current(&self) -> Option<&str> {
-        if self.active { self.focusable_ids.get(self.current_index).map(|s| s.as_str()) } else { None }
+        if self.active {
+            self.focusable_ids.get(self.current_index).map(|s| s.as_str())
+        } else {
+            None
+        }
     }
 }
 
@@ -262,9 +329,12 @@ impl Platform {
     /// Returns server-side platform (pure Rust).
     pub fn detect() -> Self {
         Platform {
-            is_browser: false, is_server: true,
-            is_ios: false, is_android: false,
-            supports_touch: false, supports_webgl: false,
+            is_browser: false,
+            is_server: true,
+            is_ios: false,
+            is_android: false,
+            supports_touch: false,
+            supports_webgl: false,
         }
     }
 }
@@ -331,7 +401,10 @@ mod tests {
 
     #[test]
     fn focus_trap_cycle() {
-        let mut ft = FocusTrap::new("dialog", vec!["btn-ok".into(), "btn-cancel".into(), "input-name".into()]);
+        let mut ft = FocusTrap::new(
+            "dialog",
+            vec!["btn-ok".into(), "btn-cancel".into(), "input-name".into()],
+        );
         ft.activate();
         assert_eq!(ft.focus_next(), Some("btn-cancel"));
         assert_eq!(ft.focus_next(), Some("input-name"));

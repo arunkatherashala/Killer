@@ -9,9 +9,9 @@
 //! - Post-processing (bloom, gamma, tone mapping)
 //! - LOD (Level of Detail) and frustum culling
 
-use super::scene3d::*;
 use super::geometry3d::*;
 use super::material3d::*;
+use super::scene3d::*;
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Render target
@@ -21,7 +21,7 @@ use super::material3d::*;
 pub struct RenderTarget {
     pub width: u32,
     pub height: u32,
-    pub color: Vec<u8>,  // RGBA, 4 bytes per pixel
+    pub color: Vec<u8>, // RGBA, 4 bytes per pixel
     pub depth: Vec<f64>,
 }
 
@@ -29,7 +29,8 @@ impl RenderTarget {
     pub fn new(width: u32, height: u32) -> Self {
         let size = (width * height) as usize;
         RenderTarget {
-            width, height,
+            width,
+            height,
             color: vec![0; size * 4],
             depth: vec![f64::MAX; size],
         }
@@ -47,7 +48,9 @@ impl RenderTarget {
     }
 
     pub fn set_pixel(&mut self, x: u32, y: u32, r: u8, g: u8, b: u8) {
-        if x >= self.width || y >= self.height { return; }
+        if x >= self.width || y >= self.height {
+            return;
+        }
         let idx = ((y * self.width + x) * 4) as usize;
         self.color[idx] = r;
         self.color[idx + 1] = g;
@@ -56,7 +59,9 @@ impl RenderTarget {
     }
 
     pub fn test_depth(&mut self, x: u32, y: u32, z: f64) -> bool {
-        if x >= self.width || y >= self.height { return false; }
+        if x >= self.width || y >= self.height {
+            return false;
+        }
         let idx = (y * self.width + x) as usize;
         if z < self.depth[idx] {
             self.depth[idx] = z;
@@ -66,7 +71,9 @@ impl RenderTarget {
         }
     }
 
-    pub fn pixel_count(&self) -> usize { (self.width * self.height) as usize }
+    pub fn pixel_count(&self) -> usize {
+        (self.width * self.height) as usize
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -114,7 +121,7 @@ impl Default for RenderConfig {
 struct ScreenVertex {
     x: f64,
     y: f64,
-    z: f64,       // depth
+    z: f64, // depth
     nx: f64,
     ny: f64,
     nz: f64,
@@ -122,7 +129,7 @@ struct ScreenVertex {
     u: f64,
     #[allow(dead_code)]
     v: f64,
-    wx: f64,      // world position for lighting
+    wx: f64, // world position for lighting
     wy: f64,
     wz: f64,
 }
@@ -144,25 +151,43 @@ pub fn render_mesh(
     let h = target.height as f64;
 
     // Transform vertices
-    let screen_verts: Vec<ScreenVertex> = geometry.vertices.iter().map(|vert| {
-        let world = model_matrix.transform_point(&vert.position);
-        let clip = mvp.transform_point(&vert.position);
-        // NDC to screen
-        let sx = (clip.x * 0.5 + 0.5) * w;
-        let sy = (1.0 - (clip.y * 0.5 + 0.5)) * h;
-        // Transform normal by model matrix (ignoring translation)
-        let wn = Vec3::new(
-            model_matrix.m[0] * vert.normal.x + model_matrix.m[4] * vert.normal.y + model_matrix.m[8] * vert.normal.z,
-            model_matrix.m[1] * vert.normal.x + model_matrix.m[5] * vert.normal.y + model_matrix.m[9] * vert.normal.z,
-            model_matrix.m[2] * vert.normal.x + model_matrix.m[6] * vert.normal.y + model_matrix.m[10] * vert.normal.z,
-        ).normalize();
-        ScreenVertex {
-            x: sx, y: sy, z: clip.z,
-            nx: wn.x, ny: wn.y, nz: wn.z,
-            u: vert.uv[0], v: vert.uv[1],
-            wx: world.x, wy: world.y, wz: world.z,
-        }
-    }).collect();
+    let screen_verts: Vec<ScreenVertex> = geometry
+        .vertices
+        .iter()
+        .map(|vert| {
+            let world = model_matrix.transform_point(&vert.position);
+            let clip = mvp.transform_point(&vert.position);
+            // NDC to screen
+            let sx = (clip.x * 0.5 + 0.5) * w;
+            let sy = (1.0 - (clip.y * 0.5 + 0.5)) * h;
+            // Transform normal by model matrix (ignoring translation)
+            let wn = Vec3::new(
+                model_matrix.m[0] * vert.normal.x
+                    + model_matrix.m[4] * vert.normal.y
+                    + model_matrix.m[8] * vert.normal.z,
+                model_matrix.m[1] * vert.normal.x
+                    + model_matrix.m[5] * vert.normal.y
+                    + model_matrix.m[9] * vert.normal.z,
+                model_matrix.m[2] * vert.normal.x
+                    + model_matrix.m[6] * vert.normal.y
+                    + model_matrix.m[10] * vert.normal.z,
+            )
+            .normalize();
+            ScreenVertex {
+                x: sx,
+                y: sy,
+                z: clip.z,
+                nx: wn.x,
+                ny: wn.y,
+                nz: wn.z,
+                u: vert.uv[0],
+                v: vert.uv[1],
+                wx: world.x,
+                wy: world.y,
+                wz: world.z,
+            }
+        })
+        .collect();
 
     let mut triangles_drawn = 0u32;
 
@@ -178,7 +203,9 @@ pub fn render_mesh(
             let edge2x = v2.x - v0.x;
             let edge2y = v2.y - v0.y;
             let cross = edge1x * edge2y - edge1y * edge2x;
-            if cross < 0.0 { continue; }
+            if cross < 0.0 {
+                continue;
+            }
         }
 
         // Bounding box
@@ -187,11 +214,15 @@ pub fn render_mesh(
         let min_y = v0.y.min(v1.y).min(v2.y).max(0.0) as u32;
         let max_y = v0.y.max(v1.y).max(v2.y).min(h - 1.0) as u32;
 
-        if min_x > max_x || min_y > max_y { continue; }
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
 
         // Edge function rasterization
         let area = edge_function(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
-        if area.abs() < 1e-6 { continue; }
+        if area.abs() < 1e-6 {
+            continue;
+        }
         let inv_area = 1.0 / area;
 
         for py in min_y..=max_y {
@@ -203,19 +234,24 @@ pub fn render_mesh(
                 let w1 = edge_function(v2.x, v2.y, v0.x, v0.y, cx, cy) * inv_area;
                 let w2 = 1.0 - w0 - w1;
 
-                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 { continue; }
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
 
                 // Interpolate depth
                 let z = w0 * v0.z + w1 * v1.z + w2 * v2.z;
 
-                if config.depth_test && !target.test_depth(px, py, z) { continue; }
+                if config.depth_test && !target.test_depth(px, py, z) {
+                    continue;
+                }
 
                 // Interpolate normal
                 let normal = Vec3::new(
                     w0 * v0.nx + w1 * v1.nx + w2 * v2.nx,
                     w0 * v0.ny + w1 * v1.ny + w2 * v2.ny,
                     w0 * v0.nz + w1 * v1.nz + w2 * v2.nz,
-                ).normalize();
+                )
+                .normalize();
 
                 // Interpolate world position
                 let frag_pos = Vec3::new(
@@ -260,17 +296,34 @@ fn shade_pixel(
             }
             result.add(emissive)
         }
-        Material::Phong { color, specular, shininess, emissive, .. } => {
+        Material::Phong {
+            color,
+            specular,
+            shininess,
+            emissive,
+            ..
+        } => {
             let mut result = ambient.multiply(color);
             for (dir, lcol, intensity) in lights {
-                result = result.add(&compute_phong(normal, dir, view_dir, color, specular, *shininess, lcol, *intensity));
+                result = result.add(&compute_phong(
+                    normal, dir, view_dir, color, specular, *shininess, lcol, *intensity,
+                ));
             }
             result.add(emissive)
         }
-        Material::Standard { color, metalness, roughness, emissive, emissive_intensity, .. } => {
+        Material::Standard {
+            color,
+            metalness,
+            roughness,
+            emissive,
+            emissive_intensity,
+            ..
+        } => {
             let mut result = ambient.multiply(color);
             for (dir, lcol, intensity) in lights {
-                result = result.add(&compute_pbr(normal, dir, view_dir, color, *metalness, *roughness, lcol, *intensity));
+                result = result.add(&compute_pbr(
+                    normal, dir, view_dir, color, *metalness, *roughness, lcol, *intensity,
+                ));
             }
             result.add(&emissive.scale(*emissive_intensity))
         }
@@ -284,9 +337,11 @@ fn apply_tone_mapping(color: &Color3, gamma: f64, exposure: f64) -> (u8, u8, u8)
     let r = (color.r * exposure / (color.r * exposure + 1.0)).powf(inv_gamma);
     let g = (color.g * exposure / (color.g * exposure + 1.0)).powf(inv_gamma);
     let b = (color.b * exposure / (color.b * exposure + 1.0)).powf(inv_gamma);
-    ((r * 255.0).clamp(0.0, 255.0) as u8,
-     (g * 255.0).clamp(0.0, 255.0) as u8,
-     (b * 255.0).clamp(0.0, 255.0) as u8)
+    (
+        (r * 255.0).clamp(0.0, 255.0) as u8,
+        (g * 255.0).clamp(0.0, 255.0) as u8,
+        (b * 255.0).clamp(0.0, 255.0) as u8,
+    )
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -311,7 +366,9 @@ impl ShadowMap {
 
     /// Clear shadow map.
     pub fn clear(&mut self) {
-        for d in &mut self.depth { *d = f64::MAX; }
+        for d in &mut self.depth {
+            *d = f64::MAX;
+        }
     }
 
     /// Test if a world-space point is in shadow.
@@ -319,7 +376,9 @@ impl ShadowMap {
         let lp = self.light_matrix.transform_point(world_pos);
         let sx = ((lp.x * 0.5 + 0.5) * self.size as f64) as u32;
         let sy = ((lp.y * 0.5 + 0.5) * self.size as f64) as u32;
-        if sx >= self.size || sy >= self.size { return false; }
+        if sx >= self.size || sy >= self.size {
+            return false;
+        }
         let idx = (sy * self.size + sx) as usize;
         lp.z - bias > self.depth[idx]
     }
@@ -430,20 +489,32 @@ pub fn render_scene(
     let cam_pos = scene.camera().map(|c| c.position).unwrap_or(Vec3::ZERO);
 
     // Collect lights
-    let lights: Vec<(Vec3, Color3, f64)> = scene.lights().iter().filter_map(|obj| {
-        match &obj.kind {
-            Object3DKind::Light(LightKind::Directional { color, intensity, direction }) =>
-                Some((direction.scale(-1.0).normalize(), *color, *intensity)),
-            Object3DKind::Light(LightKind::Point { color, intensity, .. }) =>
-                Some((obj.position.normalize(), *color, *intensity)),
+    let lights: Vec<(Vec3, Color3, f64)> = scene
+        .lights()
+        .iter()
+        .filter_map(|obj| match &obj.kind {
+            Object3DKind::Light(LightKind::Directional {
+                color,
+                intensity,
+                direction,
+            }) => Some((direction.scale(-1.0).normalize(), *color, *intensity)),
+            Object3DKind::Light(LightKind::Point { color, intensity, .. }) => {
+                Some((obj.position.normalize(), *color, *intensity))
+            }
             _ => None,
-        }
-    }).collect();
+        })
+        .collect();
 
     // Render each mesh
     for obj in scene.meshes() {
-        if !obj.visible { continue; }
-        if let Object3DKind::Mesh { geometry_id, material_id } = &obj.kind {
+        if !obj.visible {
+            continue;
+        }
+        if let Object3DKind::Mesh {
+            geometry_id,
+            material_id,
+        } = &obj.kind
+        {
             let geo = geometries.iter().find(|(id, _)| id == geometry_id).map(|(_, g)| g);
             let mat = materials.iter().find(|(id, _)| id == material_id).map(|(_, m)| m);
             if let (Some(geo), Some(mat)) = (geo, mat) {
@@ -480,7 +551,9 @@ pub struct LodGroup {
 }
 
 impl LodGroup {
-    pub fn new() -> Self { LodGroup { levels: Vec::new() } }
+    pub fn new() -> Self {
+        LodGroup { levels: Vec::new() }
+    }
 
     pub fn add_level(mut self, distance: f64, geometry_id: u64) -> Self {
         self.levels.push(LodLevel { distance, geometry_id });
@@ -499,7 +572,9 @@ impl LodGroup {
 }
 
 impl Default for LodGroup {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -530,7 +605,17 @@ pub fn render_instanced(
     let mut total = 0;
     for inst in instances {
         let model = Mat4::compose(&inst.position, &inst.rotation, &inst.scale);
-        total += render_mesh(target, geometry, material, &model, view_matrix, proj_matrix, config, lights, camera_pos);
+        total += render_mesh(
+            target,
+            geometry,
+            material,
+            &model,
+            view_matrix,
+            proj_matrix,
+            config,
+            lights,
+            camera_pos,
+        );
     }
     total
 }
@@ -566,15 +651,21 @@ mod tests {
         let geo = plane_geometry(2.0, 2.0, 1, 1);
         let mat = basic_material(1, "flat", Color3::RED);
         let model = Mat4::IDENTITY;
-        let view = Mat4::look_at(
-            &Vec3::new(0.0, 2.0, 2.0),
-            &Vec3::ZERO,
-            &Vec3::UP,
-        );
+        let view = Mat4::look_at(&Vec3::new(0.0, 2.0, 2.0), &Vec3::ZERO, &Vec3::UP);
         let proj = Mat4::perspective(1.0, 1.0, 0.1, 100.0);
         let config = RenderConfig::default();
         let lights = vec![(Vec3::new(0.0, 1.0, 0.0), Color3::WHITE, 1.0)];
-        let tris = render_mesh(&mut rt, &geo, &mat, &model, &view, &proj, &config, &lights, &Vec3::new(0.0, 2.0, 2.0));
+        let tris = render_mesh(
+            &mut rt,
+            &geo,
+            &mat,
+            &model,
+            &view,
+            &proj,
+            &config,
+            &lights,
+            &Vec3::new(0.0, 2.0, 2.0),
+        );
         assert!(tris > 0);
     }
 
@@ -583,10 +674,14 @@ mod tests {
         let mut scene = Scene::new("test");
         let cam = scene.add_perspective_camera("cam", 1.0, 1.0, 0.1, 100.0);
         scene.get_mut(cam).unwrap().position = Vec3::new(0.0, 2.0, 5.0);
-        scene.add_light("sun", LightKind::Directional {
-            color: Color3::WHITE, intensity: 1.0,
-            direction: Vec3::new(0.0, -1.0, -1.0).normalize(),
-        });
+        scene.add_light(
+            "sun",
+            LightKind::Directional {
+                color: Color3::WHITE,
+                intensity: 1.0,
+                direction: Vec3::new(0.0, -1.0, -1.0).normalize(),
+            },
+        );
         let _mesh = scene.add_mesh("cube", 100, 200);
 
         let geo = box_geometry(1.0, 1.0, 1.0);
@@ -612,8 +707,8 @@ mod tests {
     #[test]
     fn lod_selection() {
         let lod = LodGroup::new()
-            .add_level(0.0, 100)   // high detail
-            .add_level(50.0, 101)  // medium
+            .add_level(0.0, 100) // high detail
+            .add_level(50.0, 101) // medium
             .add_level(100.0, 102); // low
         assert_eq!(lod.select(10.0), Some(100));
         assert_eq!(lod.select(75.0), Some(101));
@@ -625,15 +720,35 @@ mod tests {
         let geo = box_geometry(1.0, 1.0, 1.0);
         let mat = basic_material(1, "flat", Color3::GREEN);
         let instances = vec![
-            MeshInstance { position: Vec3::new(-2.0, 0.0, 0.0), rotation: Quat::IDENTITY, scale: Vec3::ONE, color_tint: None },
-            MeshInstance { position: Vec3::new(2.0, 0.0, 0.0), rotation: Quat::IDENTITY, scale: Vec3::ONE, color_tint: None },
+            MeshInstance {
+                position: Vec3::new(-2.0, 0.0, 0.0),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+                color_tint: None,
+            },
+            MeshInstance {
+                position: Vec3::new(2.0, 0.0, 0.0),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+                color_tint: None,
+            },
         ];
         let mut target = RenderTarget::new(32, 32);
         target.clear(0, 0, 0);
         let view = Mat4::look_at(&Vec3::new(0.0, 5.0, 10.0), &Vec3::ZERO, &Vec3::UP);
         let proj = Mat4::perspective(1.0, 1.0, 0.1, 100.0);
         let config = RenderConfig::default();
-        let total = render_instanced(&mut target, &geo, &mat, &instances, &view, &proj, &config, &[], &Vec3::new(0.0, 5.0, 10.0));
+        let total = render_instanced(
+            &mut target,
+            &geo,
+            &mat,
+            &instances,
+            &view,
+            &proj,
+            &config,
+            &[],
+            &Vec3::new(0.0, 5.0, 10.0),
+        );
         assert!(total > 0);
     }
 
@@ -648,7 +763,10 @@ mod tests {
     #[test]
     fn gradient_background() {
         let mut scene = Scene::new("test");
-        scene.background = Background::Gradient { top: Color3::BLUE, bottom: Color3::WHITE };
+        scene.background = Background::Gradient {
+            top: Color3::BLUE,
+            bottom: Color3::WHITE,
+        };
         let cam = scene.add_perspective_camera("cam", 1.0, 1.0, 0.1, 100.0);
         scene.get_mut(cam).unwrap().position = Vec3::new(0.0, 0.0, 5.0);
         let mut target = RenderTarget::new(8, 8);

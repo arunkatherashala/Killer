@@ -14,7 +14,12 @@ use std::sync::{Mutex, OnceLock};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn unique(tag: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("killer_pgt_{}_{}_{}", tag, std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)))
+    std::env::temp_dir().join(format!(
+        "killer_pgt_{}_{}_{}",
+        tag,
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ))
 }
 
 struct Out {
@@ -44,16 +49,28 @@ fn run_env(src: &str, env: &[(&str, &str)]) -> Out {
     }
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_file(&path);
-    Out { stdout: norm(&out.stdout), stderr: norm(&out.stderr), code: out.status.code().unwrap_or(-1) }
+    Out {
+        stdout: norm(&out.stdout),
+        stderr: norm(&out.stderr),
+        code: out.status.code().unwrap_or(-1),
+    }
 }
 
 /// Like [`run_env`] but kills the run after `limit` (the test then fails instead of hanging) and
 /// lets the caller pick the working directory. Returns the output and the elapsed time.
-fn run_watch(src: &str, env: &[(&str, &str)], cwd: Option<&std::path::Path>, limit: std::time::Duration) -> (Out, std::time::Duration) {
+fn run_watch(
+    src: &str,
+    env: &[(&str, &str)],
+    cwd: Option<&std::path::Path>,
+    limit: std::time::Duration,
+) -> (Out, std::time::Duration) {
     let path = unique("src").with_extension("killer");
     std::fs::write(&path, src).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer"));
-    cmd.arg("run").arg(&path).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.arg("run")
+        .arg(&path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
@@ -78,7 +95,14 @@ fn run_watch(src: &str, env: &[(&str, &str)], cwd: Option<&std::path::Path>, lim
     let _ = std::fs::remove_file(&path);
     // bounded even when a foreign runtime the script started still holds the pipes
     let (_, o, e) = child.finish(std::time::Duration::from_secs(10));
-    (Out { stdout: norm(o.as_bytes()), stderr: norm(e.as_bytes()), code }, elapsed)
+    (
+        Out {
+            stdout: norm(o.as_bytes()),
+            stderr: norm(e.as_bytes()),
+            code,
+        },
+        elapsed,
+    )
 }
 
 fn run(src: &str) -> Out {
@@ -102,7 +126,11 @@ fn works(lang: &str) -> bool {
         "java" => "System.out.println(\"ok\");",
         _ => "",
     };
-    let src = format!("println(polyglot_exec(\"{}\", \"{}\"))\n", lang, probe.replace('\\', "\\\\").replace('"', "\\\""));
+    let src = format!(
+        "println(polyglot_exec(\"{}\", \"{}\"))\n",
+        lang,
+        probe.replace('\\', "\\\\").replace('"', "\\\"")
+    );
     let ok = run(&src).stdout.lines().any(|l| l.trim() == "ok");
     cache.lock().unwrap().insert(lang.to_string(), ok);
     ok
@@ -137,7 +165,8 @@ fn py_floor_div_and_comment_chars() {
 #[test]
 fn bash_double_dash_and_single_quotes() {
     need!("bash");
-    let o = run("z = @bash { echo a--b }\nprintln(z)\nw = @bash {\n    V=1\n    echo '$V literal // x'\n}\nprintln(w)\n");
+    let o =
+        run("z = @bash { echo a--b }\nprintln(z)\nw = @bash {\n    V=1\n    echo '$V literal // x'\n}\nprintln(w)\n");
     assert_eq!(o.stdout, "a--b\n$V literal // x", "{}", o.all());
 }
 
@@ -147,7 +176,12 @@ fn bash_if_fi_block_is_byte_identical() {
     // the script prints its own file: it must equal the dedented block, with no injected braces
     let src = "s = @bash {\n    if [ 1 -eq 1 ]; then\n      echo yes\n    fi\n    cat \"$0\"\n}\nprintln(s)\n";
     let o = run(src);
-    assert_eq!(o.stdout, "yes\nif [ 1 -eq 1 ]; then\n  echo yes\nfi\ncat \"$0\"", "{}", o.all());
+    assert_eq!(
+        o.stdout,
+        "yes\nif [ 1 -eq 1 ]; then\n  echo yes\nfi\ncat \"$0\"",
+        "{}",
+        o.all()
+    );
 }
 
 #[test]
@@ -160,7 +194,9 @@ fn block_in_expression_position() {
 #[test]
 fn braces_in_strings_and_dict_literal() {
     need!("python");
-    let o = run("d = @python {\n    d = {\"a\": 1, \"b\": {\"c\": 2}}\n    print(d[\"b\"][\"c\"], \"}{\")\n}\nprintln(d)\n");
+    let o = run(
+        "d = @python {\n    d = {\"a\": 1, \"b\": {\"c\": 2}}\n    print(d[\"b\"][\"c\"], \"}{\")\n}\nprintln(d)\n",
+    );
     assert_eq!(o.stdout, "2 }{", "{}", o.all());
 }
 
@@ -247,7 +283,11 @@ fn timeout_kills_python_and_is_catchable() {
 println(\"after\")
 ";
     let (o, took) = run_watch(src, &[("KILLER_POLYGLOT_TIMEOUT", "2")], None, WATCH);
-    assert!(o.stdout.contains("caught") && o.stdout.to_lowercase().contains("timed out"), "{}", o.all());
+    assert!(
+        o.stdout.contains("caught") && o.stdout.to_lowercase().contains("timed out"),
+        "{}",
+        o.all()
+    );
     assert!(o.stdout.ends_with("after"), "{}", o.all());
     assert!(took < std::time::Duration::from_secs(40), "took {:?}", took);
 }
@@ -294,7 +334,11 @@ fn run_grandchild(env: &[(&str, &str)]) -> (Out, bool) {
 /// The `polyglot list --json` row of python (empty when absent).
 fn python_row(env: &[(&str, &str)]) -> String {
     let o = cli(&["polyglot", "list", "--json"], env);
-    o.stdout.split("},").find(|r| r.contains("\"name\":\"python\"")).unwrap_or("").to_string()
+    o.stdout
+        .split("},")
+        .find(|r| r.contains("\"name\":\"python\""))
+        .unwrap_or("")
+        .to_string()
 }
 
 /// A Windows Store app alias resolves under a `WindowsApps` directory.
@@ -310,14 +354,26 @@ fn timeout_kills_a_grandchild_after_its_parent_exited() {
     assert!(o.stdout.contains("timed out"), "{}", o.all());
     if leaked {
         // whatever the runtime, a surviving grandchild must never be reported as killed
-        assert!(!o.stdout.contains("process tree was killed"), "the grandchild survived but the error says the tree was killed: {}", o.all());
+        assert!(
+            !o.stdout.contains("process tree was killed"),
+            "the grandchild survived but the error says the tree was killed: {}",
+            o.all()
+        );
     }
     if alias {
         // only a Store alias python is installed: its children escape the job, so the error must
         // say they may still run and how to fix it
-        assert!(o.stdout.contains("child processes may still be running") && o.stdout.contains("KILLER_POLYGLOT_PYTHON"), "{}", o.all());
+        assert!(
+            o.stdout.contains("child processes may still be running") && o.stdout.contains("KILLER_POLYGLOT_PYTHON"),
+            "{}",
+            o.all()
+        );
     } else {
-        assert!(!leaked, "the grandchild survived the timeout and wrote its marker: {}", o.all());
+        assert!(
+            !leaked,
+            "the grandchild survived the timeout and wrote its marker: {}",
+            o.all()
+        );
         assert!(o.stdout.contains("process tree was killed"), "{}", o.all());
     }
 }
@@ -325,8 +381,14 @@ fn timeout_kills_a_grandchild_after_its_parent_exited() {
 /// The Store alias python, when this machine has one.
 #[cfg(windows)]
 fn store_alias_python() -> Option<String> {
-    let dir = std::path::Path::new(&std::env::var_os("LOCALAPPDATA")?).join("Microsoft").join("WindowsApps");
-    ["python3.exe", "python.exe"].iter().map(|n| dir.join(n)).find(|p| std::fs::symlink_metadata(p).is_ok()).map(|p| p.to_string_lossy().into_owned())
+    let dir = std::path::Path::new(&std::env::var_os("LOCALAPPDATA")?)
+        .join("Microsoft")
+        .join("WindowsApps");
+    ["python3.exe", "python.exe"]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| std::fs::symlink_metadata(p).is_ok())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 #[cfg(windows)]
@@ -337,15 +399,29 @@ fn store_alias_python_timeout_does_not_claim_a_killed_tree() {
         return;
     };
     let env = [("KILLER_POLYGLOT_PYTHON", alias.as_str())];
-    if !run_env("println(polyglot_exec(\"python\", \"print('ok')\"))\n", &env).stdout.lines().any(|l| l.trim() == "ok") {
+    if !run_env("println(polyglot_exec(\"python\", \"print('ok')\"))\n", &env)
+        .stdout
+        .lines()
+        .any(|l| l.trim() == "ok")
+    {
         eprintln!("skip: the Store alias python {alias} does not run a block here");
         return;
     }
     let (o, _) = run_grandchild(&env);
     assert!(o.stdout.contains("timed out"), "{}", o.all());
-    assert!(!o.stdout.contains("process tree was killed"), "a Store alias python tree cannot be contained: {}", o.all());
+    assert!(
+        !o.stdout.contains("process tree was killed"),
+        "a Store alias python tree cannot be contained: {}",
+        o.all()
+    );
     assert!(o.stdout.contains("child processes may still be running"), "{}", o.all());
-    assert!(o.stdout.contains("Windows Store app alias python cannot be contained: set KILLER_POLYGLOT_PYTHON to a regular python.exe"), "{}", o.all());
+    assert!(
+        o.stdout.contains(
+            "Windows Store app alias python cannot be contained: set KILLER_POLYGLOT_PYTHON to a regular python.exe"
+        ),
+        "{}",
+        o.all()
+    );
 }
 
 #[cfg(windows)]
@@ -364,7 +440,12 @@ fn polyglot_list_warns_about_a_store_alias_runtime() {
     assert!(row.contains("\"app_alias\":true"), "{row}");
     for args in [&["polyglot", "list"][..], &["doctor"][..]] {
         let o = cli(args, &env);
-        assert!(o.stdout.contains("warning: python") && o.stdout.contains("Windows Store app alias"), "{:?}: {}", args, o.all());
+        assert!(
+            o.stdout.contains("warning: python") && o.stdout.contains("Windows Store app alias"),
+            "{:?}: {}",
+            args,
+            o.all()
+        );
     }
 }
 
@@ -379,7 +460,11 @@ fn output_cap_stops_a_flood() {
 }
 ";
     let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_MAX_OUTPUT", "1048576")], None, WATCH);
-    assert!(o.stdout.contains("output limit exceeded"), "{}", &o.all()[..o.all().len().min(400)]);
+    assert!(
+        o.stdout.contains("output limit exceeded"),
+        "{}",
+        &o.all()[..o.all().len().min(400)]
+    );
 }
 
 #[test]
@@ -398,9 +483,16 @@ fn env_is_scrubbed_and_pass_through_is_explicit() {
     let src = "e = @bash { env }\nprintln(e)\n";
     let env = [("SECRET_TEST_PG", "leak1"), ("KILLER_KHLM_LLM_API_KEY", "leak2")];
     let (o, _) = run_watch(src, &env, None, WATCH);
-    assert!(!o.stdout.contains("leak1") && !o.stdout.contains("leak2"), "{}", o.all());
+    assert!(
+        !o.stdout.contains("leak1") && !o.stdout.contains("leak2"),
+        "{}",
+        o.all()
+    );
     assert!(o.stdout.contains("PATH="), "{}", o.all());
-    let env = [("SECRET_TEST_PG", "leak1"), ("KILLER_POLYGLOT_ENV_PASS", "SECRET_TEST_PG")];
+    let env = [
+        ("SECRET_TEST_PG", "leak1"),
+        ("KILLER_POLYGLOT_ENV_PASS", "SECRET_TEST_PG"),
+    ];
     let (o, _) = run_watch(src, &env, None, WATCH);
     assert!(o.stdout.contains("SECRET_TEST_PG=leak1"), "{}", o.all());
 }
@@ -418,7 +510,12 @@ fn env_set_does_not_change_the_block_environment() {
 #[test]
 fn python_unicode_round_trips() {
     need!("python");
-    let (o, _) = run_watch("u = @python { print('h\u{e9}llo \u{65e5}\u{672c} \u{2713}') }\nprintln(u)\n", &[], None, WATCH);
+    let (o, _) = run_watch(
+        "u = @python { print('h\u{e9}llo \u{65e5}\u{672c} \u{2713}') }\nprintln(u)\n",
+        &[],
+        None,
+        WATCH,
+    );
     assert_eq!(o.stdout, "h\u{e9}llo \u{65e5}\u{672c} \u{2713}", "{}", o.all());
 }
 
@@ -433,11 +530,21 @@ fn temp_files_are_removed_after_success_failure_and_timeout() {
     need!("python");
     let tmp = fresh_dir("tmp");
     let t = tmp.to_string_lossy().to_string();
-    let env = [("TEMP", t.as_str()), ("TMP", t.as_str()), ("TMPDIR", t.as_str()), ("KILLER_POLYGLOT_TIMEOUT", "20")];
+    let env = [
+        ("TEMP", t.as_str()),
+        ("TMP", t.as_str()),
+        ("TMPDIR", t.as_str()),
+        ("KILLER_POLYGLOT_TIMEOUT", "20"),
+    ];
     let src = "a = @python { print(1) }\ntry {\n    b = @python { raise SystemExit(4) }\n} catch e {\n    println(\"x\")\n}\ntry {\n    c = @python {\n        import time\n        time.sleep(300)\n    }\n} catch e {\n    println(\"y\")\n}\nprintln(a)\n";
     let (o, _) = run_watch(src, &env, None, WATCH);
     assert_eq!(o.stdout, "x\ny\n1", "{}", o.all());
-    let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("killer_")).collect();
+    let left: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().starts_with("killer_"))
+        .collect();
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(left.is_empty(), "left behind: {:?}", left);
 }
@@ -450,7 +557,11 @@ fn block_runs_in_a_private_working_directory() {
     let (o, _) = run_watch(src, &[], Some(&cwd), WATCH);
     let lines: Vec<&str> = o.stdout.lines().collect();
     assert_eq!(lines.len(), 2, "{}", o.all());
-    let canon = |p: &str| std::fs::canonicalize(p).map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let canon = |p: &str| {
+        std::fs::canonicalize(p)
+            .map(|x| x.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
     assert_ne!(canon(lines[0]), canon(&cwd.to_string_lossy()), "{}", o.all());
     assert_eq!(canon(lines[1]), canon(&cwd.to_string_lossy()), "{}", o.all());
     let _ = std::fs::remove_dir_all(&cwd);
@@ -464,16 +575,29 @@ fn script_file_is_owner_only() {
     assert!(o.stdout.starts_with("-rw-------"), "{}", o.all());
 }
 
-
 // --- Item 4: absolute runtime resolution and overrides -------------------------------------------
 
 #[test]
 fn runtime_override_must_be_absolute_and_exist() {
-    let (o, _) = run_watch("println(polyglot_exec(\"python\", \"print(1)\"))\n", &[("KILLER_POLYGLOT_PYTHON", "python")], None, WATCH);
-    assert!(o.all().contains("KILLER_POLYGLOT_PYTHON") && o.all().contains("absolute"), "{}", o.all());
+    let (o, _) = run_watch(
+        "println(polyglot_exec(\"python\", \"print(1)\"))\n",
+        &[("KILLER_POLYGLOT_PYTHON", "python")],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.all().contains("KILLER_POLYGLOT_PYTHON") && o.all().contains("absolute"),
+        "{}",
+        o.all()
+    );
     let missing = std::env::temp_dir().join("killer_pgt_no_such_python_zz.exe");
     let m = missing.to_string_lossy().to_string();
-    let (o, _) = run_watch("println(polyglot_exec(\"python\", \"print(1)\"))\n", &[("KILLER_PYTHON", m.as_str())], None, WATCH);
+    let (o, _) = run_watch(
+        "println(polyglot_exec(\"python\", \"print(1)\"))\n",
+        &[("KILLER_PYTHON", m.as_str())],
+        None,
+        WATCH,
+    );
     assert!(o.all().contains("POLYGLOT_E_RUNTIME_MISSING"), "{}", o.all());
 }
 
@@ -481,7 +605,12 @@ fn runtime_override_must_be_absolute_and_exist() {
 fn polyglot_list_shows_absolute_paths() {
     need!("python");
     let (o, _) = run_watch("println(polyglot_list())\n", &[], None, WATCH);
-    let line = o.stdout.lines().find(|l| l.trim_start().starts_with("@python")).unwrap_or("").to_string();
+    let line = o
+        .stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with("@python"))
+        .unwrap_or("")
+        .to_string();
     let path = line.split_whitespace().nth(1).unwrap_or("");
     assert!(std::path::Path::new(path).is_absolute(), "{}", o.all());
 }
@@ -498,25 +627,47 @@ fn planted_runtime_in_a_relative_path_entry_is_not_run() {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let path = format!(".:{}", std::env::var("PATH").unwrap_or_default());
-    let (o, _) = run_watch("try {\n    println(polyglot_exec(\"python\", \"print(1)\"))\n} catch e {\n    println(\"err\")\n}\n", &[("PATH", path.as_str())], Some(&dir), WATCH);
+    let (o, _) = run_watch(
+        "try {\n    println(polyglot_exec(\"python\", \"print(1)\"))\n} catch e {\n    println(\"err\")\n}\n",
+        &[("PATH", path.as_str())],
+        Some(&dir),
+        WATCH,
+    );
     assert!(!marker.exists() && !o.stdout.contains("planted"), "{}", o.all());
     let _ = std::fs::remove_dir_all(&dir);
 }
-
 
 // --- Item 5: error taxonomy with exit codes ------------------------------------------------------
 
 #[test]
 fn nonzero_exit_names_the_exit_code() {
     need!("bash");
-    let (o, _) = run_watch("try {\n    x = @bash { exit 3 }\n} catch e {\n    println(str(e))\n}\n", &[], None, WATCH);
-    assert!(o.stdout.contains("POLYGLOT_E_EXIT") && o.stdout.contains("exit code 3"), "{}", o.all());
+    let (o, _) = run_watch(
+        "try {\n    x = @bash { exit 3 }\n} catch e {\n    println(str(e))\n}\n",
+        &[],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.stdout.contains("POLYGLOT_E_EXIT") && o.stdout.contains("exit code 3"),
+        "{}",
+        o.all()
+    );
 }
 
 #[test]
 fn unknown_language_has_a_stable_code() {
-    let (o, _) = run_watch("try {\n    polyglot_exec(\"cobol\", \"x\")\n} catch e {\n    println(str(e))\n}\n", &[], None, WATCH);
-    assert!(o.stdout.contains("POLYGLOT_E_UNKNOWN_LANG") && o.stdout.contains("Unknown language"), "{}", o.all());
+    let (o, _) = run_watch(
+        "try {\n    polyglot_exec(\"cobol\", \"x\")\n} catch e {\n    println(str(e))\n}\n",
+        &[],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.stdout.contains("POLYGLOT_E_UNKNOWN_LANG") && o.stdout.contains("Unknown language"),
+        "{}",
+        o.all()
+    );
 }
 
 #[test]
@@ -544,7 +695,11 @@ fn errors_carry_no_ai_boilerplate() {
     let src = "try {\n    x = @bash { exit 3 }\n} catch e {\n    println(str(e))\n}\n";
     for env in [&[][..], &[("KILLER_POLYGLOT_AI", "1")][..]] {
         let (o, _) = run_watch(src, env, None, WATCH);
-        assert!(o.stdout.contains("exit code 3") && !o.stdout.contains("AI Assassin Assist"), "{}", o.all());
+        assert!(
+            o.stdout.contains("exit code 3") && !o.stdout.contains("AI Assassin Assist"),
+            "{}",
+            o.all()
+        );
     }
 }
 
@@ -554,7 +709,11 @@ fn missing_runtime_error_is_short() {
     let m = missing.to_string_lossy().to_string();
     let src = "try {\n    x = @node { console.log(1) }\n} catch e {\n    println(str(e))\n}\n";
     let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_NODE", m.as_str())], None, WATCH);
-    assert!(o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING") && !o.stdout.contains("AI Assassin"), "{}", o.all());
+    assert!(
+        o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING") && !o.stdout.contains("AI Assassin"),
+        "{}",
+        o.all()
+    );
 }
 
 // --- Item 7: language policy -------------------------------------------------------------------
@@ -566,16 +725,35 @@ fn allow_list_admits_only_the_listed_languages() {
     let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_ALLOW", "python")], None, WATCH);
     let lines: Vec<&str> = o.stdout.lines().collect();
     assert_eq!(lines.first().copied(), Some("1"), "{}", o.all());
-    assert!(lines.get(1).map_or(false, |l| l.starts_with("POLYGLOT_E_POLICY_DENIED")), "{}", o.all());
-    assert!(!o.stderr.contains("warning"), "an explicit allow list silences the warning: {}", o.all());
+    assert!(
+        lines
+            .get(1)
+            .map_or(false, |l| l.starts_with("POLYGLOT_E_POLICY_DENIED")),
+        "{}",
+        o.all()
+    );
+    assert!(
+        !o.stderr.contains("warning"),
+        "an explicit allow list silences the warning: {}",
+        o.all()
+    );
 }
 
 #[test]
 fn allow_none_and_strict_profile_deny() {
     let src = "try {\n    x = @python { print(1) }\n    println(x)\n} catch e {\n    println(str(e))\n}\n";
-    for env in [&[("KILLER_POLYGLOT_ALLOW", "none")][..], &[("KILLER_PROFILE", "strict")][..], &[("KILLER_PROFILE", "prod")][..]] {
+    for env in [
+        &[("KILLER_POLYGLOT_ALLOW", "none")][..],
+        &[("KILLER_PROFILE", "strict")][..],
+        &[("KILLER_PROFILE", "prod")][..],
+    ] {
         let (o, _) = run_watch(src, env, None, WATCH);
-        assert!(o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED"), "{:?}: {}", env, o.all());
+        assert!(
+            o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED"),
+            "{:?}: {}",
+            env,
+            o.all()
+        );
     }
 }
 
@@ -583,22 +761,50 @@ fn allow_none_and_strict_profile_deny() {
 fn strict_profile_needs_a_sandbox_and_aliases_match() {
     let src = "try {\n    x = @python3 { print(1) }\n    println(x)\n} catch e {\n    println(str(e))\n}\n";
     // the allow list admits `python3` (an alias of python), but a strict profile also needs a sandbox
-    let (o, _) = run_watch(src, &[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "python3")], None, WATCH);
-    assert!(o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED") && o.stdout.contains("KILLER_POLYGLOT_SANDBOX is none"), "{}", o.all());
-    assert!(!o.stdout.contains("KILLER_POLYGLOT_ALLOW does not list it"), "{}", o.all());
+    let (o, _) = run_watch(
+        src,
+        &[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "python3")],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED") && o.stdout.contains("KILLER_POLYGLOT_SANDBOX is none"),
+        "{}",
+        o.all()
+    );
+    assert!(
+        !o.stdout.contains("KILLER_POLYGLOT_ALLOW does not list it"),
+        "{}",
+        o.all()
+    );
     // with a sandbox the policy admits it; `js` in the list admits `@node`. The sandbox program is
     // missing here (an absolute path that does not exist), so the run stops at RUNTIME_MISSING.
     let missing = unique("no_docker").with_extension("exe");
     let m = missing.to_string_lossy().to_string();
-    let env = [("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "js"), ("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", m.as_str())];
-    let (o, _) = run_watch("try {\n    x = @node { console.log(1) }\n} catch e {\n    println(str(e))\n}\n", &env, None, WATCH);
+    let env = [
+        ("KILLER_PROFILE", "strict"),
+        ("KILLER_POLYGLOT_ALLOW", "js"),
+        ("KILLER_POLYGLOT_SANDBOX", "docker"),
+        ("KILLER_POLYGLOT_DOCKER", m.as_str()),
+    ];
+    let (o, _) = run_watch(
+        "try {\n    x = @node { console.log(1) }\n} catch e {\n    println(str(e))\n}\n",
+        &env,
+        None,
+        WATCH,
+    );
     assert!(o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING"), "{}", o.all());
 }
 
 #[test]
 fn default_policy_warns_once_per_process() {
     need!("python");
-    let (o, _) = run_watch("a = @python { print(1) }\nb = @python { print(2) }\nprintln(a + b)\n", &[], None, WATCH);
+    let (o, _) = run_watch(
+        "a = @python { print(1) }\nb = @python { print(2) }\nprintln(a + b)\n",
+        &[],
+        None,
+        WATCH,
+    );
     assert_eq!(o.stdout, "12", "{}", o.all());
     assert_eq!(o.stderr.matches("warning").count(), 1, "{}", o.all());
 }
@@ -611,7 +817,11 @@ fn audit_lines(src: &str, extra: &[(&str, &str)]) -> (Out, Vec<String>) {
     let mut env: Vec<(&str, &str)> = vec![("KILLER_AUDIT_LOG", l.as_str())];
     env.extend_from_slice(extra);
     let (o, _) = run_watch(src, &env, None, WATCH);
-    let lines = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+    let lines = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
     let _ = std::fs::remove_file(&log);
     (o, lines)
 }
@@ -624,7 +834,16 @@ fn audit_log_has_one_json_line_per_run_without_the_source() {
     assert_eq!(lines.len(), 1, "{:?}", lines);
     let l = &lines[0];
     assert!(l.starts_with('{') && l.ends_with('}'), "{l}");
-    for key in ["\"ts\":", "\"lang\":\"python\"", "\"exe\":", "\"code_sha256\":\"", "\"code_len\":", "\"duration_ms\":", "\"exit_code\":0", "\"outcome\":\"ok\""] {
+    for key in [
+        "\"ts\":",
+        "\"lang\":\"python\"",
+        "\"exe\":",
+        "\"code_sha256\":\"",
+        "\"code_len\":",
+        "\"duration_ms\":",
+        "\"exit_code\":0",
+        "\"outcome\":\"ok\"",
+    ] {
         assert!(l.contains(key), "{key} missing: {l}");
     }
     assert!(!l.contains("41 + 1"), "the source must not be logged: {l}");
@@ -636,10 +855,17 @@ fn audit_log_has_one_json_line_per_run_without_the_source() {
 fn audit_log_records_stream_denials_and_timeouts() {
     need!("python");
     let src = "s = polyglot_stream(\"python\", \"print(1)\")\ntry {\n    y = @bash { echo 1 }\n} catch e {\n    println(\"denied\")\n}\ntry {\n    z = @python {\n        import time\n        time.sleep(600)\n    }\n} catch e {\n    println(\"timeout\")\n}\n";
-    let (o, lines) = audit_lines(src, &[("KILLER_POLYGLOT_ALLOW", "python"), ("KILLER_POLYGLOT_TIMEOUT", "30")]);
+    let (o, lines) = audit_lines(
+        src,
+        &[("KILLER_POLYGLOT_ALLOW", "python"), ("KILLER_POLYGLOT_TIMEOUT", "30")],
+    );
     assert_eq!(lines.len(), 3, "{:?} {}", lines, o.all());
     assert!(lines[0].contains("\"outcome\":\"ok\""), "{:?}", lines);
-    assert!(lines[1].contains("\"lang\":\"bash\"") && lines[1].contains("POLYGLOT_E_POLICY_DENIED"), "{:?}", lines);
+    assert!(
+        lines[1].contains("\"lang\":\"bash\"") && lines[1].contains("POLYGLOT_E_POLICY_DENIED"),
+        "{:?}",
+        lines
+    );
     assert!(lines[2].contains("POLYGLOT_E_TIMEOUT"), "{:?}", lines);
 }
 
@@ -652,7 +878,11 @@ fn cli(args: &[&str], env: &[(&str, &str)]) -> Out {
         cmd.env(k, v);
     }
     let out = cmd.output().unwrap();
-    Out { stdout: norm(&out.stdout), stderr: norm(&out.stderr), code: out.status.code().unwrap_or(-1) }
+    Out {
+        stdout: norm(&out.stdout),
+        stderr: norm(&out.stderr),
+        code: out.status.code().unwrap_or(-1),
+    }
 }
 
 #[test]
@@ -660,10 +890,21 @@ fn polyglot_list_json_has_paths_and_versions() {
     let o = cli(&["polyglot", "list", "--json"], &[]);
     assert_eq!(o.code, 0, "{}", o.all());
     assert!(o.stdout.starts_with('[') && o.stdout.ends_with(']'), "{}", o.all());
-    assert!(o.stdout.contains("\"name\":\"python\"") && o.stdout.contains("\"override\":\"KILLER_POLYGLOT_PYTHON\""), "{}", o.all());
+    assert!(
+        o.stdout.contains("\"name\":\"python\"") && o.stdout.contains("\"override\":\"KILLER_POLYGLOT_PYTHON\""),
+        "{}",
+        o.all()
+    );
     if works("python") {
-        let row = o.stdout.split("},").find(|r| r.contains("\"name\":\"python\"")).unwrap();
-        assert!(row.contains("\"status\":\"ok\"") && row.contains("\"version\":\"Python"), "{row}");
+        let row = o
+            .stdout
+            .split("},")
+            .find(|r| r.contains("\"name\":\"python\""))
+            .unwrap();
+        assert!(
+            row.contains("\"status\":\"ok\"") && row.contains("\"version\":\"Python"),
+            "{row}"
+        );
     }
 }
 
@@ -682,7 +923,12 @@ fn doctor_require_reports_missing_languages() {
 fn polyglot_list_shows_denied_languages() {
     let o = cli(&["polyglot", "list"], &[("KILLER_POLYGLOT_ALLOW", "python")]);
     assert_eq!(o.code, 0, "{}", o.all());
-    let bash = o.stdout.lines().find(|l| l.split_whitespace().next() == Some("bash")).unwrap_or("").to_string();
+    let bash = o
+        .stdout
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some("bash"))
+        .unwrap_or("")
+        .to_string();
     assert!(bash.contains("denied"), "{}", o.all());
 }
 
@@ -751,7 +997,12 @@ fn powershell_block_runs_under_the_default_policy() {
     // a GitHub Windows runner once needed more than the default 60 s to start PowerShell during the full suite:
     // give this one block more time (it still fails if PowerShell never answers)
     let slow = std::time::Duration::from_secs(240);
-    let (o, _) = run_watch("r = @ps { Write-Output 'ps ok' }\nprintln(r)\n", &[("KILLER_POLYGLOT_TIMEOUT", "200")], None, slow);
+    let (o, _) = run_watch(
+        "r = @ps { Write-Output 'ps ok' }\nprintln(r)\n",
+        &[("KILLER_POLYGLOT_TIMEOUT", "200")],
+        None,
+        slow,
+    );
     assert_eq!(o.stdout, "ps ok", "{}", o.all());
 }
 
@@ -827,7 +1078,11 @@ fn memory_limit_stops_a_2gb_allocation() {
     let src = "try {\n    x = @python {\n        b = bytearray(2 * 1024 * 1024 * 1024)\n        print(len(b))\n    }\n    println(\"no limit: \" + x)\n} catch e {\n    println(\"caught: \" + str(e))\n}\n";
     let (o, took) = run_watch(src, &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256")], None, WATCH);
     assert!(o.stdout.contains("caught: POLYGLOT_E_LIMIT"), "{}", o.all());
-    assert!(o.stdout.contains("memory limit (256 MB)") && o.stdout.contains("KILLER_POLYGLOT_MAX_MEMORY_MB"), "{}", o.all());
+    assert!(
+        o.stdout.contains("memory limit (256 MB)") && o.stdout.contains("KILLER_POLYGLOT_MAX_MEMORY_MB"),
+        "{}",
+        o.all()
+    );
     assert!(took < std::time::Duration::from_secs(60), "took {:?}", took);
 }
 
@@ -837,8 +1092,17 @@ fn cpu_limit_stops_a_spinning_block() {
         return;
     }
     let src = "try {\n    x = @python {\n        while True:\n            pass\n    }\n} catch e {\n    println(\"caught: \" + str(e))\n}\n";
-    let (o, took) = run_watch(src, &[("KILLER_POLYGLOT_MAX_CPU_S", "2"), ("KILLER_POLYGLOT_TIMEOUT", "90")], None, WATCH);
-    assert!(o.stdout.contains("caught: POLYGLOT_E_LIMIT") && o.stdout.contains("CPU time limit (2 s)"), "{}", o.all());
+    let (o, took) = run_watch(
+        src,
+        &[("KILLER_POLYGLOT_MAX_CPU_S", "2"), ("KILLER_POLYGLOT_TIMEOUT", "90")],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.stdout.contains("caught: POLYGLOT_E_LIMIT") && o.stdout.contains("CPU time limit (2 s)"),
+        "{}",
+        o.all()
+    );
     assert!(o.stdout.contains("KILLER_POLYGLOT_MAX_CPU_S"), "{}", o.all());
     // far below the 90 s timeout: the CPU limit stopped it, not the wall clock
     assert!(took < std::time::Duration::from_secs(45), "took {:?}", took);
@@ -851,43 +1115,98 @@ fn normal_blocks_run_under_tight_limits() {
     }
     let src = "a = @python { print(sum(range(1000))) }\nb = @python {\n    import time\n    time.sleep(3)\n    print('slept')\n}\nprintln(a + \" \" + b)\n";
     // sleeping uses no CPU: a 2 s CPU limit does not stop a 3 s sleep
-    let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2")], None, WATCH);
+    let (o, _) = run_watch(
+        src,
+        &[
+            ("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"),
+            ("KILLER_POLYGLOT_MAX_CPU_S", "2"),
+        ],
+        None,
+        WATCH,
+    );
     assert_eq!(o.stdout, "499500 slept", "{}", o.all());
     // 0 = no limit
-    let (o, _) = run_watch("println(@python { print(len(bytearray(64 * 1024 * 1024))) })\n", &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "0"), ("KILLER_POLYGLOT_MAX_CPU_S", "0")], None, WATCH);
+    let (o, _) = run_watch(
+        "println(@python { print(len(bytearray(64 * 1024 * 1024))) })\n",
+        &[
+            ("KILLER_POLYGLOT_MAX_MEMORY_MB", "0"),
+            ("KILLER_POLYGLOT_MAX_CPU_S", "0"),
+        ],
+        None,
+        WATCH,
+    );
     assert_eq!(o.stdout, "67108864", "{}", o.all());
 }
 
 #[test]
 fn doctor_prints_the_memory_and_cpu_limits() {
-    let o = cli(&["doctor"], &[("KILLER_POLYGLOT_MAX_MEMORY_MB", "300"), ("KILLER_POLYGLOT_MAX_CPU_S", "7")]);
-    assert!(o.stdout.contains("max memory: 300 MB") && o.stdout.contains("max CPU: 7 s"), "{}", o.all());
+    let o = cli(
+        &["doctor"],
+        &[
+            ("KILLER_POLYGLOT_MAX_MEMORY_MB", "300"),
+            ("KILLER_POLYGLOT_MAX_CPU_S", "7"),
+        ],
+    );
+    assert!(
+        o.stdout.contains("max memory: 300 MB") && o.stdout.contains("max CPU: 7 s"),
+        "{}",
+        o.all()
+    );
 }
 
 // --- Phase 2, item 2: sandbox backends ---------------------------------------------------------
 
-const TRY_PY: &str = "try {\n    x = @python { print('in sandbox') }\n    println(x)\n} catch e {\n    println(str(e))\n}\n";
+const TRY_PY: &str =
+    "try {\n    x = @python { print('in sandbox') }\n    println(x)\n} catch e {\n    println(str(e))\n}\n";
 
 #[test]
 fn missing_sandbox_program_is_runtime_missing() {
     let missing = unique("no_engine").with_extension("exe");
     let m = missing.to_string_lossy().to_string();
-    for (sb, var) in [("docker", "KILLER_POLYGLOT_DOCKER"), ("podman", "KILLER_POLYGLOT_PODMAN")] {
-        let (o, _) = run_watch(TRY_PY, &[("KILLER_POLYGLOT_SANDBOX", sb), (var, m.as_str())], None, WATCH);
-        assert!(o.stdout.starts_with(&format!("POLYGLOT_E_RUNTIME_MISSING: {sb} runtime not found")), "{sb}: {}", o.all());
-        assert!(o.stdout.contains(&format!("KILLER_POLYGLOT_SANDBOX={sb} for @python")) && o.stdout.contains(var), "{sb}: {}", o.all());
+    for (sb, var) in [
+        ("docker", "KILLER_POLYGLOT_DOCKER"),
+        ("podman", "KILLER_POLYGLOT_PODMAN"),
+    ] {
+        let (o, _) = run_watch(
+            TRY_PY,
+            &[("KILLER_POLYGLOT_SANDBOX", sb), (var, m.as_str())],
+            None,
+            WATCH,
+        );
+        assert!(
+            o.stdout
+                .starts_with(&format!("POLYGLOT_E_RUNTIME_MISSING: {sb} runtime not found")),
+            "{sb}: {}",
+            o.all()
+        );
+        assert!(
+            o.stdout.contains(&format!("KILLER_POLYGLOT_SANDBOX={sb} for @python")) && o.stdout.contains(var),
+            "{sb}: {}",
+            o.all()
+        );
         assert!(!o.stdout.contains("in sandbox"), "{}", o.all());
     }
     if !cfg!(target_os = "linux") {
         let (o, _) = run_watch(TRY_PY, &[("KILLER_POLYGLOT_SANDBOX", "bwrap")], None, WATCH);
-        assert!(o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING: bwrap runtime not found") && o.stdout.contains("Linux only"), "{}", o.all());
+        assert!(
+            o.stdout
+                .starts_with("POLYGLOT_E_RUNTIME_MISSING: bwrap runtime not found")
+                && o.stdout.contains("Linux only"),
+            "{}",
+            o.all()
+        );
     }
 }
 
 #[test]
 fn unknown_sandbox_value_denies_every_block() {
     let (o, _) = run_watch(TRY_PY, &[("KILLER_POLYGLOT_SANDBOX", "chroot")], None, WATCH);
-    assert!(o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED") && o.stdout.contains("KILLER_POLYGLOT_SANDBOX=chroot is not one of"), "{}", o.all());
+    assert!(
+        o.stdout.starts_with("POLYGLOT_E_POLICY_DENIED")
+            && o.stdout.contains("KILLER_POLYGLOT_SANDBOX=chroot is not one of"),
+        "{}",
+        o.all()
+    );
 }
 
 #[test]
@@ -895,8 +1214,20 @@ fn language_without_a_default_image_names_the_variable() {
     let Some(engine) = fake_engine() else { return };
     let e = engine.to_string_lossy().to_string();
     let src = "try {\n    x = @zig { const std = @import(\"std\"); }\n} catch e {\n    println(str(e))\n}\n";
-    let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", e.as_str())], None, WATCH);
-    assert!(o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING") && o.stdout.contains("KILLER_POLYGLOT_IMAGE_ZIG"), "{}", o.all());
+    let (o, _) = run_watch(
+        src,
+        &[
+            ("KILLER_POLYGLOT_SANDBOX", "docker"),
+            ("KILLER_POLYGLOT_DOCKER", e.as_str()),
+        ],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.stdout.starts_with("POLYGLOT_E_RUNTIME_MISSING") && o.stdout.contains("KILLER_POLYGLOT_IMAGE_ZIG"),
+        "{}",
+        o.all()
+    );
 }
 
 /// A stand-in for `docker` / `podman`, compiled with the rustc on PATH: prints every argument it
@@ -956,7 +1287,11 @@ fn main() {
 
 /// `ARG` lines of a fake engine run, in order.
 fn engine_args(stdout: &str) -> Vec<String> {
-    stdout.lines().filter_map(|l| l.strip_prefix("ARG ")).map(str::to_string).collect()
+    stdout
+        .lines()
+        .filter_map(|l| l.strip_prefix("ARG "))
+        .map(str::to_string)
+        .collect()
 }
 
 #[test]
@@ -968,26 +1303,78 @@ fn docker_sandbox_runs_the_block_through_an_argument_vector() {
     std::fs::create_dir_all(&tmp).unwrap();
     let t = tmp.to_string_lossy().to_string();
     let src = "v = \"it's \\\"q\\\" $HOME `id`\"\nr = @python(v) { print('hello from the block') }\nprintln(r)\n";
-    let env = [("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", e.as_str()), ("KILLER_POLYGLOT_MAX_MEMORY_MB", "300"), ("KILLER_POLYGLOT_MAX_CPU_S", "7"), ("TMP", t.as_str()), ("TEMP", t.as_str()), ("TMPDIR", t.as_str())];
+    let env = [
+        ("KILLER_POLYGLOT_SANDBOX", "docker"),
+        ("KILLER_POLYGLOT_DOCKER", e.as_str()),
+        ("KILLER_POLYGLOT_MAX_MEMORY_MB", "300"),
+        ("KILLER_POLYGLOT_MAX_CPU_S", "7"),
+        ("TMP", t.as_str()),
+        ("TEMP", t.as_str()),
+        ("TMPDIR", t.as_str()),
+    ];
     let (o, _) = run_watch(src, &env, None, WATCH);
     let args = engine_args(&o.stdout);
     assert!(args.len() > 20, "{}", o.all());
     assert_eq!(args[0], "run", "{}", o.all());
-    for pair in [["--network", "none"], ["--memory", "300m"], ["--memory-swap", "300m"], ["--ulimit", "cpu=7:8"], ["--pids-limit", "256"], ["--cpus", "1"], ["--pull", "never"], ["-w", "/work"], ["-e", "KILLER_ARGS"]] {
-        assert!(args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]), "{:?} missing: {:?}", pair, args);
+    for pair in [
+        ["--network", "none"],
+        ["--memory", "300m"],
+        ["--memory-swap", "300m"],
+        ["--ulimit", "cpu=7:8"],
+        ["--pids-limit", "256"],
+        ["--cpus", "1"],
+        ["--pull", "never"],
+        ["-w", "/work"],
+        ["-e", "KILLER_ARGS"],
+    ] {
+        assert!(
+            args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]),
+            "{:?} missing: {:?}",
+            pair,
+            args
+        );
     }
     for flag in ["--rm", "--read-only"] {
         assert!(args.iter().any(|a| a == flag), "{flag}: {:?}", args);
     }
-    let mount = args.iter().position(|a| a == "-v").map(|i| args[i + 1].clone()).unwrap_or_default();
-    assert!(mount.starts_with(&t) && mount.ends_with(":/work:rw"), "the private work directory under the spaced temp dir is one argument: {mount}");
-    assert_eq!(&args[args.len() - 3..], &["python:3-slim".to_string(), "python3".to_string(), "/work/block.py".to_string()], "{:?}", args);
+    let mount = args
+        .iter()
+        .position(|a| a == "-v")
+        .map(|i| args[i + 1].clone())
+        .unwrap_or_default();
+    assert!(
+        mount.starts_with(&t) && mount.ends_with(":/work:rw"),
+        "the private work directory under the spaced temp dir is one argument: {mount}"
+    );
+    assert_eq!(
+        &args[args.len() - 3..],
+        &[
+            "python:3-slim".to_string(),
+            "python3".to_string(),
+            "/work/block.py".to_string()
+        ],
+        "{:?}",
+        args
+    );
     // the value reaches the block through the environment, not the command line
-    assert!(o.stdout.contains("ENV KILLER_ARGS={\"v\":\"it's \\\"q\\\" $HOME `id`\"}"), "{}", o.all());
+    assert!(
+        o.stdout
+            .contains("ENV KILLER_ARGS={\"v\":\"it's \\\"q\\\" $HOME `id`\"}"),
+        "{}",
+        o.all()
+    );
     assert!(!args.iter().any(|a| a.contains("$HOME")), "{:?}", args);
-    assert!(o.stdout.contains("CODE ") && o.stdout.contains("print('hello from the block')"), "the block file is in the mounted directory: {}", o.all());
+    assert!(
+        o.stdout.contains("CODE ") && o.stdout.contains("print('hello from the block')"),
+        "the block file is in the mounted directory: {}",
+        o.all()
+    );
     // the work directory is removed afterwards
-    let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().map(|e| e.file_name()).collect();
+    let left: Vec<_> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert!(left.is_empty(), "{:?}", left);
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -998,17 +1385,41 @@ fn docker_sandbox_compiles_inside_the_image() {
     let e = engine.to_string_lossy().to_string();
     let log = unique("engine_log");
     let l = log.to_string_lossy().to_string();
-    let env = [("KILLER_POLYGLOT_SANDBOX", "podman"), ("KILLER_POLYGLOT_PODMAN", e.as_str()), ("KILLER_POLYGLOT_IMAGE_C", "my registry/gcc:13"), ("KILLER_POLYGLOT_ENV_PASS", "FAKE_ENGINE_LOG"), ("FAKE_ENGINE_LOG", l.as_str())];
+    let env = [
+        ("KILLER_POLYGLOT_SANDBOX", "podman"),
+        ("KILLER_POLYGLOT_PODMAN", e.as_str()),
+        ("KILLER_POLYGLOT_IMAGE_C", "my registry/gcc:13"),
+        ("KILLER_POLYGLOT_ENV_PASS", "FAKE_ENGINE_LOG"),
+        ("FAKE_ENGINE_LOG", l.as_str()),
+    ];
     let (o, _) = run_watch("r = @c { printf(\"%d\\n\", 6 * 7); }\nprintln(r)\n", &env, None, WATCH);
-    let calls: Vec<Vec<String>> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(|l| l.split('\u{1f}').map(str::to_string).collect()).collect();
+    let calls: Vec<Vec<String>> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.split('\u{1f}').map(str::to_string).collect())
+        .collect();
     let _ = std::fs::remove_file(&log);
     assert_eq!(calls.len(), 2, "compile and run: {:?} {}", calls, o.all());
-    let at = |c: &Vec<String>| c.iter().position(|a| a == "my registry/gcc:13").map(|i| c[i + 1..].to_vec()).unwrap_or_default();
-    assert_eq!(at(&calls[0]), ["gcc", "/work/block.c", "-o", "/work/block_bin", "-Wall"], "{:?}", calls[0]);
+    let at = |c: &Vec<String>| {
+        c.iter()
+            .position(|a| a == "my registry/gcc:13")
+            .map(|i| c[i + 1..].to_vec())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        at(&calls[0]),
+        ["gcc", "/work/block.c", "-o", "/work/block_bin", "-Wall"],
+        "{:?}",
+        calls[0]
+    );
     assert_eq!(at(&calls[1]), ["/work/block_bin"], "{:?}", calls[1]);
     // podman gets no --user (rootless podman maps the container root to the caller)
     assert!(!calls[0].iter().any(|a| a == "--user"), "{:?}", calls[0]);
-    assert!(calls[0].windows(2).any(|w| w[0] == "-e" && w[1] == "FAKE_ENGINE_LOG"), "{:?}", calls[0]);
+    assert!(
+        calls[0].windows(2).any(|w| w[0] == "-e" && w[1] == "FAKE_ENGINE_LOG"),
+        "{:?}",
+        calls[0]
+    );
 }
 
 #[test]
@@ -1017,23 +1428,58 @@ fn docker_sandbox_timeout_removes_the_container() {
     let e = engine.to_string_lossy().to_string();
     let log = unique("engine_log");
     let l = log.to_string_lossy().to_string();
-    let env = [("KILLER_POLYGLOT_SANDBOX", "docker"), ("KILLER_POLYGLOT_DOCKER", e.as_str()), ("KILLER_POLYGLOT_TIMEOUT", "2"), ("KILLER_POLYGLOT_ENV_PASS", "FAKE_ENGINE_LOG"), ("FAKE_ENGINE_LOG", l.as_str())];
-    let (o, took) = run_watch("try {\n    x = @python { print('FAKE_SLEEP') }\n} catch e {\n    println(str(e))\n}\n", &env, None, WATCH);
+    let env = [
+        ("KILLER_POLYGLOT_SANDBOX", "docker"),
+        ("KILLER_POLYGLOT_DOCKER", e.as_str()),
+        ("KILLER_POLYGLOT_TIMEOUT", "2"),
+        ("KILLER_POLYGLOT_ENV_PASS", "FAKE_ENGINE_LOG"),
+        ("FAKE_ENGINE_LOG", l.as_str()),
+    ];
+    let (o, took) = run_watch(
+        "try {\n    x = @python { print('FAKE_SLEEP') }\n} catch e {\n    println(str(e))\n}\n",
+        &env,
+        None,
+        WATCH,
+    );
     assert!(o.stdout.starts_with("POLYGLOT_E_TIMEOUT"), "{}", o.all());
     assert!(took < std::time::Duration::from_secs(40), "took {:?}", took);
-    let calls: Vec<Vec<String>> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(|l| l.split('\u{1f}').map(str::to_string).collect()).collect();
+    let calls: Vec<Vec<String>> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.split('\u{1f}').map(str::to_string).collect())
+        .collect();
     let _ = std::fs::remove_file(&log);
     assert_eq!(calls.len(), 2, "{:?}", calls);
-    let name = calls[0].iter().position(|a| a == "--name").map(|i| calls[0][i + 1].clone()).unwrap_or_default();
+    let name = calls[0]
+        .iter()
+        .position(|a| a == "--name")
+        .map(|i| calls[0][i + 1].clone())
+        .unwrap_or_default();
     assert!(name.starts_with("killer_"), "{:?}", calls[0]);
-    assert_eq!(calls[1], vec!["rm".to_string(), "-f".to_string(), name], "the container is removed after the client is killed");
+    assert_eq!(
+        calls[1],
+        vec!["rm".to_string(), "-f".to_string(), name],
+        "the container is removed after the client is killed"
+    );
 }
 
 /// A real engine with the python image pulled, or `None` (with a `skip:` line).
 fn real_engine(name: &str) -> Option<String> {
     let path = std::env::var_os("PATH")?;
-    let exe = std::env::split_paths(&path).map(|d| d.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() })).find(|p| p.is_file())?;
-    let ok = Command::new(&exe).args(["image", "inspect", "python:3-slim"]).output().map(|o| o.status.success()).unwrap_or(false);
+    let exe = std::env::split_paths(&path)
+        .map(|d| {
+            d.join(if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_string()
+            })
+        })
+        .find(|p| p.is_file())?;
+    let ok = Command::new(&exe)
+        .args(["image", "inspect", "python:3-slim"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
     if !ok {
         eprintln!("skip: {name} is installed but the python:3-slim image is not pulled (or the engine is not running)");
         return None;
@@ -1049,8 +1495,18 @@ fn real_container_sandbox_has_no_network_and_a_read_only_root() {
         ran = true;
         let src = "r = @python {\n    import os, socket\n    try:\n        socket.create_connection(('1.1.1.1', 53), timeout=3)\n        print('network: yes')\n    except OSError:\n        print('network: no')\n    try:\n        open('/etc/killer_probe', 'w')\n        print('root: writable')\n    except OSError:\n        print('root: read-only')\n    open('/work/out.txt', 'w').write('x')\n    print('cwd:', os.getcwd())\n}\nprintln(r)\n";
         let var = format!("KILLER_POLYGLOT_{}", name.to_uppercase());
-        let (o, _) = run_watch(src, &[("KILLER_POLYGLOT_SANDBOX", name), (var.as_str(), exe.as_str())], None, WATCH);
-        assert_eq!(o.stdout, "network: no\nroot: read-only\ncwd: /work", "{name}: {}", o.all());
+        let (o, _) = run_watch(
+            src,
+            &[("KILLER_POLYGLOT_SANDBOX", name), (var.as_str(), exe.as_str())],
+            None,
+            WATCH,
+        );
+        assert_eq!(
+            o.stdout,
+            "network: no\nroot: read-only\ncwd: /work",
+            "{name}: {}",
+            o.all()
+        );
     }
     if !ran {
         eprintln!("skip: neither docker nor podman (with python:3-slim) is available here");
@@ -1064,12 +1520,19 @@ fn bwrap_sandbox_has_no_network_and_works_in_work() {
         eprintln!("skip: the python runtime is not available here");
         return;
     }
-    let Some(bwrap) = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("bwrap")).find(|p| p.is_file())) else {
+    let Some(bwrap) =
+        std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("bwrap")).find(|p| p.is_file()))
+    else {
         eprintln!("skip: bwrap is not installed here");
         return;
     };
     let b = bwrap.to_string_lossy().to_string();
-    if !Command::new(&bwrap).args(["--unshare-all", "--ro-bind", "/", "/", "true"]).status().map(|s| s.success()).unwrap_or(false) {
+    if !Command::new(&bwrap)
+        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
         eprintln!("skip: bwrap cannot create namespaces here (unprivileged user namespaces disabled?)");
         return;
     }
@@ -1077,9 +1540,22 @@ fn bwrap_sandbox_has_no_network_and_works_in_work() {
     let marker = unique("bwrap_marker");
     std::fs::write(&marker, b"x").unwrap();
     let src = format!("r = @python {{\n    import os, socket\n    try:\n        socket.create_connection(('1.1.1.1', 53), timeout=3)\n        print('network: yes')\n    except OSError:\n        print('network: no')\n    print('cwd:', os.getcwd())\n    print('host tmp visible:', os.path.exists('{}'))\n}}\nprintln(r)\n", marker.display());
-    let (o, _) = run_watch(&src, &[("KILLER_POLYGLOT_SANDBOX", "bwrap"), ("KILLER_POLYGLOT_BWRAP", b.as_str())], None, WATCH);
+    let (o, _) = run_watch(
+        &src,
+        &[
+            ("KILLER_POLYGLOT_SANDBOX", "bwrap"),
+            ("KILLER_POLYGLOT_BWRAP", b.as_str()),
+        ],
+        None,
+        WATCH,
+    );
     let _ = std::fs::remove_file(&marker);
-    assert_eq!(o.stdout, "network: no\ncwd: /work\nhost tmp visible: False", "{}", o.all());
+    assert_eq!(
+        o.stdout,
+        "network: no\ncwd: /work\nhost tmp visible: False",
+        "{}",
+        o.all()
+    );
 }
 
 // --- Phase 2, item 3: persistent python worker -------------------------------------------------
@@ -1098,7 +1574,11 @@ fn worker_runs_blocks_in_one_process_with_fresh_namespaces() {
     // without the worker every block is a new process
     let (o, _) = run_watch(src, &[], None, WATCH);
     let lines: Vec<&str> = o.stdout.lines().collect();
-    assert!(lines.len() == 2 && !lines[1].starts_with(&format!("{} ", lines[0])), "{}", o.all());
+    assert!(
+        lines.len() == 2 && !lines[1].starts_with(&format!("{} ", lines[0])),
+        "{}",
+        o.all()
+    );
 }
 
 #[test]
@@ -1109,12 +1589,31 @@ fn worker_errors_values_and_child_output_match_normal_blocks() {
         let (o, _) = run_watch(src, env, None, WATCH);
         let all = o.all();
         assert!(o.stdout.starts_with("got it's \"x\""), "{env:?}: {all}");
-        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 1:\nTraceback (most recent call last):"), "{env:?}: {all}");
-        assert!(o.stdout.contains("block.py\", line 1, in <module>") && o.stdout.contains("ValueError: boom"), "{env:?}: {all}");
-        assert!(!o.stdout.contains("<string>"), "the worker's own frame is not in the traceback: {all}");
-        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 3"), "{env:?}: {all}");
-        assert!(o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 4"), "{env:?}: {all}");
-        assert!(o.stdout.contains("42\nstill here"), "output of a child process is captured: {env:?}: {all}");
+        assert!(
+            o.stdout
+                .contains("POLYGLOT_E_EXIT: @python failed with exit code 1:\nTraceback (most recent call last):"),
+            "{env:?}: {all}"
+        );
+        assert!(
+            o.stdout.contains("block.py\", line 1, in <module>") && o.stdout.contains("ValueError: boom"),
+            "{env:?}: {all}"
+        );
+        assert!(
+            !o.stdout.contains("<string>"),
+            "the worker's own frame is not in the traceback: {all}"
+        );
+        assert!(
+            o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 3"),
+            "{env:?}: {all}"
+        );
+        assert!(
+            o.stdout.contains("POLYGLOT_E_EXIT: @python failed with exit code 4"),
+            "{env:?}: {all}"
+        );
+        assert!(
+            o.stdout.contains("42\nstill here"),
+            "output of a child process is captured: {env:?}: {all}"
+        );
         assert!(o.stdout.ends_with("o e 2"), "{env:?}: {all}");
     }
 }
@@ -1124,8 +1623,16 @@ fn worker_timeout_kills_it_and_the_next_block_gets_a_new_one() {
     need!("python");
     let src = "a = @python { import os; print(os.getpid()) }\ntry {\n    @python {\n        import time\n        time.sleep(60)\n    }\n} catch e {\n    println(str(e))\n}\nb = @python { import os; print(os.getpid()) }\nprintln(a == b)\n";
     let (o, took) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_TIMEOUT", "2")], None, WATCH);
-    assert!(o.stdout.starts_with("POLYGLOT_E_TIMEOUT: @python timed out after 2 s"), "{}", o.all());
-    assert!(o.stdout.ends_with("false"), "a new worker after the timeout: {}", o.all());
+    assert!(
+        o.stdout.starts_with("POLYGLOT_E_TIMEOUT: @python timed out after 2 s"),
+        "{}",
+        o.all()
+    );
+    assert!(
+        o.stdout.ends_with("false"),
+        "a new worker after the timeout: {}",
+        o.all()
+    );
     assert!(took < std::time::Duration::from_secs(40), "took {:?}", took);
 }
 
@@ -1135,13 +1642,39 @@ fn worker_output_cap_env_scrub_and_audit() {
     let src = "try {\n    x = @python { print('x' * 50000000) }\n} catch e {\n    println(str(e))\n}\nprintln(@python {\n    import os\n    print('SECRET_TEST_PG' in os.environ, 'KILLER_CWD' in os.environ)\n})\n";
     let log = unique("audit").with_extension("jsonl");
     let l = log.to_string_lossy().to_string();
-    let (o, _) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_MAX_OUTPUT", "1048576"), ("SECRET_TEST_PG", "leak"), ("KILLER_AUDIT_LOG", l.as_str())], None, WATCH);
-    assert!(o.stdout.starts_with("POLYGLOT_E_OUTPUT_LIMIT"), "{}", &o.all()[..o.all().len().min(400)]);
-    assert!(o.stdout.ends_with("False True"), "{}", &o.all()[..o.all().len().min(400)]);
-    let lines: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().map(str::to_string).collect();
+    let (o, _) = run_watch(
+        src,
+        &[
+            WORKER_ON,
+            ("KILLER_POLYGLOT_MAX_OUTPUT", "1048576"),
+            ("SECRET_TEST_PG", "leak"),
+            ("KILLER_AUDIT_LOG", l.as_str()),
+        ],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.stdout.starts_with("POLYGLOT_E_OUTPUT_LIMIT"),
+        "{}",
+        &o.all()[..o.all().len().min(400)]
+    );
+    assert!(
+        o.stdout.ends_with("False True"),
+        "{}",
+        &o.all()[..o.all().len().min(400)]
+    );
+    let lines: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
     let _ = std::fs::remove_file(&log);
     assert_eq!(lines.len(), 2, "{:?}", lines);
-    assert!(lines[0].contains("POLYGLOT_E_OUTPUT_LIMIT") && lines[1].contains("\"outcome\":\"ok\""), "{:?}", lines);
+    assert!(
+        lines[0].contains("POLYGLOT_E_OUTPUT_LIMIT") && lines[1].contains("\"outcome\":\"ok\""),
+        "{:?}",
+        lines
+    );
 }
 
 #[test]
@@ -1160,9 +1693,29 @@ fn worker_memory_and_cpu_limits() {
         return;
     }
     let src = "try {\n    x = @python {\n        b = bytearray(2 * 1024 * 1024 * 1024)\n        print(len(b))\n    }\n} catch e {\n    println(str(e))\n}\ntry {\n    x = @python {\n        while True:\n            pass\n    }\n} catch e {\n    println(str(e))\n}\nprintln(@python { print('after') })\n";
-    let (o, took) = run_watch(src, &[WORKER_ON, ("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2"), ("KILLER_POLYGLOT_TIMEOUT", "90")], None, WATCH);
-    assert!(o.stdout.contains("POLYGLOT_E_LIMIT: @python exceeded its memory limit (256 MB)"), "{}", o.all());
-    assert!(o.stdout.contains("POLYGLOT_E_LIMIT: @python exceeded its CPU time limit (2 s)"), "{}", o.all());
+    let (o, took) = run_watch(
+        src,
+        &[
+            WORKER_ON,
+            ("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"),
+            ("KILLER_POLYGLOT_MAX_CPU_S", "2"),
+            ("KILLER_POLYGLOT_TIMEOUT", "90"),
+        ],
+        None,
+        WATCH,
+    );
+    assert!(
+        o.stdout
+            .contains("POLYGLOT_E_LIMIT: @python exceeded its memory limit (256 MB)"),
+        "{}",
+        o.all()
+    );
+    assert!(
+        o.stdout
+            .contains("POLYGLOT_E_LIMIT: @python exceeded its CPU time limit (2 s)"),
+        "{}",
+        o.all()
+    );
     assert!(o.stdout.ends_with("after"), "{}", o.all());
     assert!(took < std::time::Duration::from_secs(60), "took {:?}", took);
 }
@@ -1195,13 +1748,21 @@ fn worker_makes_python_blocks_faster() {
             let w = fifty_blocks(&[WORKER_ON]);
             (fifty_blocks(&[]), w)
         };
-        eprintln!("50 python blocks, pair {}: {:?} one process per block, {:?} worker", round + 1, spawn, worker);
+        eprintln!(
+            "50 python blocks, pair {}: {:?} one process per block, {:?} worker",
+            round + 1,
+            spawn,
+            worker
+        );
         pairs.push((spawn, worker));
         if worker < spawn {
             return;
         }
     }
-    panic!("the worker was not faster in any pair (one process per block, worker): {:?}", pairs);
+    panic!(
+        "the worker was not faster in any pair (one process per block, worker): {:?}",
+        pairs
+    );
 }
 
 // --- Item 13: docs name every polyglot variable the code reads ----------------------------------
@@ -1211,9 +1772,28 @@ fn operations_doc_lists_every_polyglot_variable() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ops = std::fs::read_to_string(root.join("docs").join("OPERATIONS.md")).unwrap();
     let src = std::fs::read_to_string(root.join("src").join("polyglot.rs")).unwrap();
-    for name in ["KILLER_POLYGLOT_ALLOW", "KILLER_PROFILE", "KILLER_POLYGLOT_TIMEOUT", "KILLER_POLYGLOT_MAX_OUTPUT", "KILLER_POLYGLOT_ENV_PASS", "KILLER_POLYGLOT_AI", "KILLER_AUDIT_LOG", "KILLER_AUDIT_CODE", "KILLER_POLYGLOT_MAX_MEMORY_MB", "KILLER_POLYGLOT_MAX_CPU_S", "KILLER_POLYGLOT_SANDBOX", "KILLER_POLYGLOT_WORKER"] {
-        assert!(src.contains(&format!("\"{}\"", name)), "{name} is documented but not read in src/polyglot.rs");
-        assert!(ops.contains(&format!("`{}`", name)), "{name} is read in src/polyglot.rs but not documented in OPERATIONS.md");
+    for name in [
+        "KILLER_POLYGLOT_ALLOW",
+        "KILLER_PROFILE",
+        "KILLER_POLYGLOT_TIMEOUT",
+        "KILLER_POLYGLOT_MAX_OUTPUT",
+        "KILLER_POLYGLOT_ENV_PASS",
+        "KILLER_POLYGLOT_AI",
+        "KILLER_AUDIT_LOG",
+        "KILLER_AUDIT_CODE",
+        "KILLER_POLYGLOT_MAX_MEMORY_MB",
+        "KILLER_POLYGLOT_MAX_CPU_S",
+        "KILLER_POLYGLOT_SANDBOX",
+        "KILLER_POLYGLOT_WORKER",
+    ] {
+        assert!(
+            src.contains(&format!("\"{}\"", name)),
+            "{name} is documented but not read in src/polyglot.rs"
+        );
+        assert!(
+            ops.contains(&format!("`{}`", name)),
+            "{name} is read in src/polyglot.rs but not documented in OPERATIONS.md"
+        );
     }
     assert!(ops.contains("KILLER_POLYGLOT_<LANG>") && ops.contains("KILLER_POLYGLOT_IMAGE_<LANG>"));
 }
@@ -1223,7 +1803,11 @@ fn operations_doc_lists_every_polyglot_variable() {
 #[test]
 fn at_signs_in_strings_do_not_make_compiling_quadratic() {
     fn source(at: bool) -> String {
-        let (mail, mention) = if at { ("user@example.com", "ping @team") } else { ("user_example.com", "ping _team") };
+        let (mail, mention) = if at {
+            ("user@example.com", "ping @team")
+        } else {
+            ("user_example.com", "ping _team")
+        };
         let mut s = String::new();
         for i in 0..30_000 {
             s.push_str(&format!("a{} = \"{}\"\nb{} = \"{}\"\n", i % 50, mail, i % 50, mention));
@@ -1254,7 +1838,13 @@ fn at_signs_in_strings_do_not_make_compiling_quadratic() {
             (at, time(&plain))
         };
         let bound = base.mul_f64(1.5) + std::time::Duration::from_secs(1);
-        eprintln!("60k lines, pair {}: {:?} with '@', {:?} without (bound {:?})", round + 1, at, base, bound);
+        eprintln!(
+            "60k lines, pair {}: {:?} with '@', {:?} without (bound {:?})",
+            round + 1,
+            at,
+            base,
+            bound
+        );
         pairs.push((at, base, bound));
         if at <= bound {
             return;

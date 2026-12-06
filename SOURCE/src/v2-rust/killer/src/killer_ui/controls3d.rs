@@ -2,7 +2,7 @@
 //!
 //! Replaces/supplements the OrbitControls in scene3d.rs.
 
-use super::scene3d::{Vec3, Quat, Mat4};
+use super::scene3d::{Mat4, Quat, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Fly Controls (6 DOF)
@@ -28,9 +28,15 @@ impl FlyControls {
         }
     }
 
-    pub fn forward(&self) -> Vec3 { self.rotation.rotate_vec3(&Vec3::new(0.0, 0.0, -1.0)) }
-    pub fn right(&self) -> Vec3 { self.rotation.rotate_vec3(&Vec3::new(1.0, 0.0, 0.0)) }
-    pub fn up(&self) -> Vec3 { self.rotation.rotate_vec3(&Vec3::UP) }
+    pub fn forward(&self) -> Vec3 {
+        self.rotation.rotate_vec3(&Vec3::new(0.0, 0.0, -1.0))
+    }
+    pub fn right(&self) -> Vec3 {
+        self.rotation.rotate_vec3(&Vec3::new(1.0, 0.0, 0.0))
+    }
+    pub fn up(&self) -> Vec3 {
+        self.rotation.rotate_vec3(&Vec3::UP)
+    }
 
     pub fn move_forward(&mut self, dt: f64) {
         let fwd = self.forward().scale(self.move_speed * dt);
@@ -84,7 +90,9 @@ impl FlyControls {
 }
 
 impl Default for FlyControls {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -94,8 +102,8 @@ impl Default for FlyControls {
 /// FPS camera — locked Y axis, mouse look, WASD movement.
 pub struct FirstPersonControls {
     pub position: Vec3,
-    pub yaw: f64,       // horizontal rotation (radians)
-    pub pitch: f64,     // vertical rotation (radians), clamped ±89°
+    pub yaw: f64,   // horizontal rotation (radians)
+    pub pitch: f64, // vertical rotation (radians), clamped ±89°
     pub move_speed: f64,
     pub look_speed: f64,
     pub height: f64,
@@ -107,9 +115,13 @@ impl FirstPersonControls {
     pub fn new() -> Self {
         FirstPersonControls {
             position: Vec3::new(0.0, 1.7, 0.0),
-            yaw: 0.0, pitch: 0.0,
-            move_speed: 5.0, look_speed: 0.002,
-            height: 1.7, gravity: true, velocity_y: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            move_speed: 5.0,
+            look_speed: 0.002,
+            height: 1.7,
+            gravity: true,
+            velocity_y: 0.0,
         }
     }
 
@@ -126,7 +138,8 @@ impl FirstPersonControls {
             -self.yaw.sin() * self.pitch.cos(),
             self.pitch.sin(),
             -self.yaw.cos() * self.pitch.cos(),
-        ).normalize()
+        )
+        .normalize()
     }
 
     pub fn mouse_move(&mut self, dx: f64, dy: f64) {
@@ -181,7 +194,9 @@ impl FirstPersonControls {
 }
 
 impl Default for FirstPersonControls {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -246,7 +261,9 @@ impl TrackballControls {
 }
 
 impl Default for TrackballControls {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -257,8 +274,8 @@ impl Default for TrackballControls {
 pub struct MapControls {
     pub center: Vec3,
     pub height: f64,
-    pub rotation: f64,  // yaw rotation in radians
-    pub tilt: f64,      // tilt angle (0 = top-down, PI/4 = 45°)
+    pub rotation: f64, // yaw rotation in radians
+    pub tilt: f64,     // tilt angle (0 = top-down, PI/4 = 45°)
     pub zoom_speed: f64,
     pub pan_speed: f64,
     pub min_height: f64,
@@ -291,7 +308,9 @@ impl MapControls {
         self.height = self.height.clamp(self.min_height, self.max_height);
     }
 
-    pub fn rotate(&mut self, angle: f64) { self.rotation += angle; }
+    pub fn rotate(&mut self, angle: f64) {
+        self.rotation += angle;
+    }
 
     pub fn camera_position(&self) -> Vec3 {
         Vec3::new(
@@ -308,7 +327,9 @@ impl MapControls {
 }
 
 impl Default for MapControls {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -369,7 +390,9 @@ mod tests {
     fn fps_gravity() {
         let mut fps = FirstPersonControls::new();
         fps.position.y = 10.0;
-        for _ in 0..100 { fps.update(0.016); }
+        for _ in 0..100 {
+            fps.update(0.016);
+        }
         // Should fall back to height
         assert!((fps.position.y - fps.height).abs() < 0.5);
     }

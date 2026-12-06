@@ -60,9 +60,14 @@ pub fn entry_of(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn file_in(dir: &Path, sub: &str) -> Option<PathBuf> {
-    [dir.join(sub), dir.join(format!("{}.killer", sub)), dir.join("src").join(sub), dir.join("src").join(format!("{}.killer", sub))]
-        .into_iter()
-        .find(|p| p.is_file())
+    [
+        dir.join(sub),
+        dir.join(format!("{}.killer", sub)),
+        dir.join("src").join(sub),
+        dir.join("src").join(format!("{}.killer", sub)),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
 }
 
 /// Find `spec` (`name` or `name/sub/path.killer`) in a package. On failure returns the places
@@ -78,7 +83,11 @@ pub fn find(spec: &str, base: &Path) -> Result<PathBuf, Vec<String>> {
     let mut tried = Vec::new();
     for dir in package_dirs(name, base) {
         let hit = if dir.is_dir() {
-            if sub.is_empty() { entry_of(&dir, name) } else { file_in(&dir, sub) }
+            if sub.is_empty() {
+                entry_of(&dir, name)
+            } else {
+                file_in(&dir, sub)
+            }
         } else {
             None
         };

@@ -35,7 +35,10 @@ fn roots(ca_file: Option<&str>, who: &str) -> Result<rustls::RootCertStore, VmEr
     if let Some(f) = ca_file {
         let (added, _) = roots.add_parsable_certificates(ca_certs(ca_file, who)?);
         if added == 0 {
-            return fail(format!("{}(): the ca_file '{}' holds no usable PEM certificate", who, f));
+            return fail(format!(
+                "{}(): the ca_file '{}' holds no usable PEM certificate",
+                who, f
+            ));
         }
     }
     Ok(roots)
@@ -45,7 +48,9 @@ fn roots(ca_file: Option<&str>, who: &str) -> Result<rustls::RootCertStore, VmEr
 fn ca_certs(ca_file: Option<&str>, who: &str) -> Result<Vec<CertificateDer<'static>>, VmError> {
     let Some(f) = ca_file else { return Ok(Vec::new()) };
     match CertificateDer::pem_file_iter(f) {
-        Ok(it) => it.collect::<Result<Vec<_>, _>>().map_err(|e| VmError::runtime_error(format!("{}(): cannot read the ca_file '{}': {}", who, f, e))),
+        Ok(it) => it
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| VmError::runtime_error(format!("{}(): cannot read the ca_file '{}': {}", who, f, e))),
         Err(e) => fail(format!("{}(): cannot read the ca_file '{}': {}", who, f, e)),
     }
 }
@@ -70,9 +75,13 @@ impl rustls::client::danger::ServerCertVerifier for Verifier {
         ocsp_response: &[u8],
         now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        match self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now) {
+        match self
+            .inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+        {
             Err(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(o)))
-                if format!("{:?}", o).contains("CaUsedAsEndEntity") && self.pinned.iter().any(|p| p.as_ref() == end_entity.as_ref()) =>
+                if format!("{:?}", o).contains("CaUsedAsEndEntity")
+                    && self.pinned.iter().any(|p| p.as_ref() == end_entity.as_ref()) =>
             {
                 let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
                 rustls::client::verify_server_name(&parsed, server_name)?;
@@ -113,7 +122,10 @@ fn client_config(ca_file: Option<&str>, who: &str) -> Result<Arc<rustls::ClientC
     let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots(ca_file, who)?), p.clone())
         .build()
         .map_err(|e| VmError::runtime_error(format!("{}(): TLS setup failed: {}", who, e)))?;
-    let verifier = Arc::new(Verifier { inner, pinned: ca_certs(ca_file, who)? });
+    let verifier = Arc::new(Verifier {
+        inner,
+        pinned: ca_certs(ca_file, who)?,
+    });
     let cfg = rustls::ClientConfig::builder_with_provider(p)
         .with_safe_default_protocol_versions()
         .map_err(|e| VmError::runtime_error(format!("{}(): TLS setup failed: {}", who, e)))?
@@ -135,15 +147,25 @@ pub fn server_config(cert: &str, key: &str, who: &str) -> Result<Arc<rustls::Ser
         }
     }
     let chain: Vec<CertificateDer<'static>> = match CertificateDer::pem_file_iter(cert) {
-        Ok(it) => it.collect::<Result<Vec<_>, _>>().map_err(|e| VmError::runtime_error(format!("{}(): '{}' is not a valid PEM certificate: {}", who, cert, e)))?,
+        Ok(it) => it.collect::<Result<Vec<_>, _>>().map_err(|e| {
+            VmError::runtime_error(format!("{}(): '{}' is not a valid PEM certificate: {}", who, cert, e))
+        })?,
         Err(e) => return fail(format!("{}(): '{}' is not a valid PEM certificate: {}", who, cert, e)),
     };
     if chain.is_empty() {
-        return fail(format!("{}(): '{}' is not a valid PEM certificate: no CERTIFICATE block", who, cert));
+        return fail(format!(
+            "{}(): '{}' is not a valid PEM certificate: no CERTIFICATE block",
+            who, cert
+        ));
     }
     let pk = match PrivateKeyDer::from_pem_file(key) {
         Ok(k) => k,
-        Err(e) => return fail(format!("{}(): '{}' is not a valid unencrypted PEM private key: {}", who, key, e)),
+        Err(e) => {
+            return fail(format!(
+                "{}(): '{}' is not a valid unencrypted PEM private key: {}",
+                who, key, e
+            ))
+        }
     };
     let builder = rustls::ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -151,8 +173,14 @@ pub fn server_config(cert: &str, key: &str, who: &str) -> Result<Arc<rustls::Ser
         .with_no_client_auth();
     match builder.with_single_cert(chain, pk) {
         Ok(c) => Ok(Arc::new(c)),
-        Err(rustls::Error::InconsistentKeys(_)) => fail(format!("{}(): the private key '{}' does not match the certificate '{}'", who, key, cert)),
-        Err(e) => fail(format!("{}(): cannot use the certificate '{}' with the key '{}': {}", who, cert, key, e)),
+        Err(rustls::Error::InconsistentKeys(_)) => fail(format!(
+            "{}(): the private key '{}' does not match the certificate '{}'",
+            who, key, cert
+        )),
+        Err(e) => fail(format!(
+            "{}(): cannot use the certificate '{}' with the key '{}': {}",
+            who, cert, key, e
+        )),
     }
 }
 
@@ -336,7 +364,10 @@ const HANDSHAKE_WRITE_WAIT: Duration = Duration::from_secs(30);
 impl Write for WriteHalf {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.closed {
-            return Err(std::io::Error::new(ErrorKind::BrokenPipe, "the TLS connection is closed"));
+            return Err(std::io::Error::new(
+                ErrorKind::BrokenPipe,
+                "the TLS connection is closed",
+            ));
         }
         let deadline = Instant::now() + HANDSHAKE_WRITE_WAIT;
         loop {
@@ -344,7 +375,11 @@ impl Write for WriteHalf {
                 return Ok(buf.len()); // dropped, as by a helper that has exited (see the module notes)
             }
             {
-                let mut g = self.sh.conn.lock().map_err(|_| std::io::Error::other("TLS state lost"))?;
+                let mut g = self
+                    .sh
+                    .conn
+                    .lock()
+                    .map_err(|_| std::io::Error::other("TLS state lost"))?;
                 let n = g.writer().write(buf)?;
                 flush_tls(&mut g, &self.sh.sock)?;
                 if n > 0 || buf.is_empty() {
@@ -356,7 +391,10 @@ impl Write for WriteHalf {
                 return Ok(buf.len());
             }
             if Instant::now() >= deadline {
-                return Err(std::io::Error::new(ErrorKind::TimedOut, "the TLS handshake did not finish"));
+                return Err(std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    "the TLS handshake did not finish",
+                ));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -365,7 +403,11 @@ impl Write for WriteHalf {
         if self.closed || self.sh.failed.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let mut g = self.sh.conn.lock().map_err(|_| std::io::Error::other("TLS state lost"))?;
+        let mut g = self
+            .sh
+            .conn
+            .lock()
+            .map_err(|_| std::io::Error::other("TLS state lost"))?;
         flush_tls(&mut g, &self.sh.sock)
     }
 }
@@ -409,27 +451,48 @@ fn start(conn: rustls::Connection, sock: TcpStream, who: &str) -> Result<(ReadHa
     let _ = sock.set_nonblocking(false);
     let _ = sock.set_read_timeout(None);
     let _ = sock.set_nodelay(true);
-    let sh = Arc::new(Shared { conn: Mutex::new(conn), sock, failed: AtomicBool::new(false), errors: Mutex::new(String::new()), done: AtomicBool::new(false) });
+    let sh = Arc::new(Shared {
+        conn: Mutex::new(conn),
+        sock,
+        failed: AtomicBool::new(false),
+        errors: Mutex::new(String::new()),
+        done: AtomicBool::new(false),
+    });
     {
         // a client sends its hello at once
-        let mut g = sh.conn.lock().map_err(|_| VmError::runtime_error(format!("{}(): TLS state lost", who)))?;
+        let mut g = sh
+            .conn
+            .lock()
+            .map_err(|_| VmError::runtime_error(format!("{}(): TLS state lost", who)))?;
         if let Err(e) = flush_tls(&mut g, &sh.sock) {
             return fail(format!("{}(): {}", who, e));
         }
     }
     let (tx, rx) = sync_channel::<Vec<u8>>(64);
     let sh2 = sh.clone();
-    if let Err(e) = std::thread::Builder::new().name("killer-tls".to_string()).spawn(move || reader(sh2, tx)) {
+    if let Err(e) = std::thread::Builder::new()
+        .name("killer-tls".to_string())
+        .spawn(move || reader(sh2, tx))
+    {
         return fail(format!("{}(): cannot start the TLS thread: {}", who, e));
     }
-    Ok((ReadHalf { rx, pending: Vec::new(), timeout: None }, WriteHalf { sh, closed: false }))
+    Ok((
+        ReadHalf {
+            rx,
+            pending: Vec::new(),
+            timeout: None,
+        },
+        WriteHalf { sh, closed: false },
+    ))
 }
 
 /// A verified TLS client connection over `sock` to `host` (a DNS name or an IP address).
 pub fn client(sock: TcpStream, host: &str, ca_file: Option<&str>, who: &str) -> Result<(ReadHalf, WriteHalf), VmError> {
     let cfg = client_config(ca_file, who)?;
-    let name = ServerName::try_from(host.to_string()).map_err(|_| VmError::runtime_error(format!("{}(): bad host name", who)))?;
-    let conn = rustls::ClientConnection::new(cfg, name).map_err(|e| VmError::runtime_error(format!("{}(): TLS setup failed: {}", who, e)))?;
+    let name = ServerName::try_from(host.to_string())
+        .map_err(|_| VmError::runtime_error(format!("{}(): bad host name", who)))?;
+    let conn = rustls::ClientConnection::new(cfg, name)
+        .map_err(|e| VmError::runtime_error(format!("{}(): TLS setup failed: {}", who, e)))?;
     start(rustls::Connection::Client(conn), sock, who)
 }
 
@@ -437,7 +500,8 @@ pub fn client(sock: TcpStream, host: &str, ca_file: Option<&str>, who: &str) -> 
 /// is used by the next connection).
 pub fn server(sock: TcpStream, cert: &str, key: &str, who: &str) -> Result<(ReadHalf, WriteHalf), VmError> {
     let cfg = server_config(cert, key, who)?;
-    let conn = rustls::ServerConnection::new(cfg).map_err(|e| VmError::runtime_error(format!("{}(): TLS setup failed: {}", who, e)))?;
+    let conn = rustls::ServerConnection::new(cfg)
+        .map_err(|e| VmError::runtime_error(format!("{}(): TLS setup failed: {}", who, e)))?;
     start(rustls::Connection::Server(conn), sock, who)
 }
 
@@ -455,7 +519,10 @@ mod tests {
 
     #[test]
     fn missing_files_are_reported_before_anything_else() {
-        let e = super::server_config("/no/such/cert.pem", "/no/such/key.pem", "tls_listen").err().map(|e| e.to_string()).unwrap_or_default();
+        let e = super::server_config("/no/such/cert.pem", "/no/such/key.pem", "tls_listen")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert!(e.contains("certificate file") && e.contains("does not exist"), "{e}");
     }
 }

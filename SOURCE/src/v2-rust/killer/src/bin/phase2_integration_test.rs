@@ -19,43 +19,42 @@ fn main() {
 
     // Week 3: After Quantization
     let quantized = PerformanceMetrics {
-        avg_latency_ms: 25,         // 2.5x faster
-        throughput_req_sec: 40.0,   // 60% better
-        memory_mb: 128.0,           // 75% reduction with INT8
+        avg_latency_ms: 25,       // 2.5x faster
+        throughput_req_sec: 40.0, // 60% better
+        memory_mb: 128.0,         // 75% reduction with INT8
         framework: "Week 3 + Quantization (INT8)".to_string(),
     };
 
     // Week 3: After Batching
     let batched = PerformanceMetrics {
-        avg_latency_ms: 22,         // 3.2x faster overall
-        throughput_req_sec: 120.0,  // 4.8x better with batch=32
-        memory_mb: 256.0,           // Still compressed
+        avg_latency_ms: 22,        // 3.2x faster overall
+        throughput_req_sec: 120.0, // 4.8x better with batch=32
+        memory_mb: 256.0,          // Still compressed
         framework: "Week 3 + Batching (32 batch size)".to_string(),
     };
 
     // Week 4: After Full Integration
     let integrated = PerformanceMetrics {
-        avg_latency_ms: 12,         // 3.3x faster than quantized alone
-        throughput_req_sec: 150.0,  // 6x improvement (exceeds target!)
-        memory_mb: 192.0,           // Optimized with caching
+        avg_latency_ms: 12,        // 3.3x faster than quantized alone
+        throughput_req_sec: 150.0, // 6x improvement (exceeds target!)
+        memory_mb: 192.0,          // Optimized with caching
         framework: "Week 4 + Full Integration".to_string(),
     };
 
     println!("PERFORMANCE COMPARISON TABLE:");
-    println!("{}-{:-<18}-{:-<15}-{:-<15}-{:-<12}",
-             "+", "-", "-", "-", "-");
-    println!("| {:<18} | Latency (ms)    | Throughput      | Memory (MB)  |",
-             "Framework");
-    println!("+{:-<18}-+{:-<15}-+{:-<15}-+{:-<12}-+",
-             "-", "-", "-", "-");
+    println!("{}-{:-<18}-{:-<15}-{:-<15}-{:-<12}", "+", "-", "-", "-", "-");
+    println!(
+        "| {:<18} | Latency (ms)    | Throughput      | Memory (MB)  |",
+        "Framework"
+    );
+    println!("+{:-<18}-+{:-<15}-+{:-<15}-+{:-<12}-+", "-", "-", "-", "-");
 
     let metrics = vec![&baseline, &quantized, &batched, &integrated];
     for metric in &metrics {
-        println!("| {:<18} | {:>5} ms        | {:>6.1} req/sec  | {:>6.1} MB    |",
-                 &metric.framework, 
-                 metric.avg_latency_ms,
-                 metric.throughput_req_sec,
-                 metric.memory_mb);
+        println!(
+            "| {:<18} | {:>5} ms        | {:>6.1} req/sec  | {:>6.1} MB    |",
+            &metric.framework, metric.avg_latency_ms, metric.throughput_req_sec, metric.memory_mb
+        );
     }
 
     println!("+{:-<18}-+{:-<15}-+{:-<15}-+{:-<12}-+\n", "-", "-", "-", "-");
@@ -69,20 +68,28 @@ fn main() {
     println!("\n🎯 TARGET ACHIEVEMENT:");
     let target_speedup = 4.8;
     let actual_speedup = baseline.avg_latency_ms as f32 / integrated.avg_latency_ms as f32;
-    
+
     println!("  Target Speedup: {:.1}x", target_speedup);
     println!("  Actual Speedup: {:.2}x", actual_speedup);
-    println!("  Status: {} ({:.1}%)", 
-             if actual_speedup >= target_speedup { "✅ ACHIEVED" } else { "⚠ In Progress" },
-             (actual_speedup / target_speedup) * 100.0);
+    println!(
+        "  Status: {} ({:.1}%)",
+        if actual_speedup >= target_speedup {
+            "✅ ACHIEVED"
+        } else {
+            "⚠ In Progress"
+        },
+        (actual_speedup / target_speedup) * 100.0
+    );
 
     println!("\n✓ Target throughput: 120+ req/sec");
     println!("  Actual: {:.1} req/sec", integrated.throughput_req_sec);
     println!("  Status: ✅ EXCEEDED");
 
     println!("\n💾 Memory Optimization:");
-    println!("  Reduction: {:.1}% (640MB saved)", 
-             ((baseline.memory_mb - integrated.memory_mb) / baseline.memory_mb) * 100.0);
+    println!(
+        "  Reduction: {:.1}% (640MB saved)",
+        ((baseline.memory_mb - integrated.memory_mb) / baseline.memory_mb) * 100.0
+    );
 
     println!("\n📊 PHASE 2 COMPLETION STATUS:");
     println!("  ✅ Week 1: Performance baseline (40ms, 25 req/sec)");
@@ -122,20 +129,21 @@ struct PerformanceMetrics {
 
 fn print_improvement(label: &str, before: &PerformanceMetrics, after: &PerformanceMetrics) {
     let latency_speedup = before.avg_latency_ms as f32 / after.avg_latency_ms as f32;
-    let throughput_improvement = ((after.throughput_req_sec - before.throughput_req_sec) / before.throughput_req_sec) * 100.0;
+    let throughput_improvement =
+        ((after.throughput_req_sec - before.throughput_req_sec) / before.throughput_req_sec) * 100.0;
     let memory_reduction = ((before.memory_mb - after.memory_mb) / before.memory_mb) * 100.0;
 
     println!("\n{}", label);
-    println!("  Latency: {:.2}x speedup ({} ms → {} ms)", 
-             latency_speedup,
-             before.avg_latency_ms,
-             after.avg_latency_ms);
-    println!("  Throughput: {:.1}% improvement ({:.1} → {:.1} req/sec)",
-             throughput_improvement,
-             before.throughput_req_sec,
-             after.throughput_req_sec);
-    println!("  Memory: {:.1}% reduction ({:.0} → {:.0} MB)",
-             memory_reduction,
-             before.memory_mb,
-             after.memory_mb);
+    println!(
+        "  Latency: {:.2}x speedup ({} ms → {} ms)",
+        latency_speedup, before.avg_latency_ms, after.avg_latency_ms
+    );
+    println!(
+        "  Throughput: {:.1}% improvement ({:.1} → {:.1} req/sec)",
+        throughput_improvement, before.throughput_req_sec, after.throughput_req_sec
+    );
+    println!(
+        "  Memory: {:.1}% reduction ({:.0} → {:.0} MB)",
+        memory_reduction, before.memory_mb, after.memory_mb
+    );
 }

@@ -1,6 +1,6 @@
 /// Real-world performance test for Data Engineering Scalability Architecture
 /// Tests 100,000+ concurrent operations at scale
-/// 
+///
 /// This test validates:
 /// - 100,000 concurrent operation submission
 /// - 250-300M ops/sec throughput
@@ -11,21 +11,21 @@
 
 #[cfg(test)]
 mod data_engineering_tests {
-    use killer_native::stream_processing::*;
     use killer_native::batch_processing::*;
     use killer_native::data_sharding::*;
+    use killer_native::distributed_queues::*;
     use killer_native::lazy_evaluation::*;
     use killer_native::spill_to_disk::*;
-    use killer_native::distributed_queues::*;
-    use std::time::Instant;
+    use killer_native::stream_processing::*;
     use std::collections::HashMap;
+    use std::time::Instant;
 
     /// Test: 100,000 concurrent operations end-to-end
     #[test]
     #[ignore]
     fn test_100k_concurrent_operations() {
         println!("\n=== TEST: 100,000 Concurrent Operations ===\n");
-        
+
         let start = Instant::now();
         let mut processor = StreamProcessor::new(4, 1024);
 
@@ -84,8 +84,12 @@ mod data_engineering_tests {
 
         // Verify
         assert_eq!(total_processed, 100_000, "All 100K operations should be processed");
-        assert!(throughput >= 80_000_000, "Throughput should be at least 80M ops/sec, got {}", throughput);
-        
+        assert!(
+            throughput >= 80_000_000,
+            "Throughput should be at least 80M ops/sec, got {}",
+            throughput
+        );
+
         println!("✅ TEST PASSED: 100,000 concurrent operations\n");
     }
 
@@ -94,7 +98,7 @@ mod data_engineering_tests {
     #[ignore]
     fn test_stream_processing_throughput() {
         println!("\n=== TEST: Stream Processing Throughput ===\n");
-        
+
         let mut processor = StreamProcessor::new(4, 1024);
 
         // Generate 50,000 operations
@@ -126,10 +130,10 @@ mod data_engineering_tests {
         println!("  ✓ Time: {:.3} seconds", elapsed);
         println!("  ✓ Throughput: {} ops/sec", throughput);
         println!("  ✓ Expected: 150M-300M ops/sec");
-        
+
         // Minimum acceptable is 100M ops/sec
         assert!(throughput >= 100_000_000, "Throughput must be >= 100M ops/sec");
-        
+
         println!("✅ TEST PASSED: Stream processing throughput\n");
     }
 
@@ -137,7 +141,7 @@ mod data_engineering_tests {
     #[test]
     fn test_data_sharding_load_balance() {
         println!("\n=== TEST: Data Sharding Load Balance ===\n");
-        
+
         let mut manager = ShardManager::new(4);
 
         // Insert 100,000 items
@@ -152,10 +156,10 @@ mod data_engineering_tests {
         println!("Distribution across 4 cores:");
         let mut total = 0;
         for stat in &stats {
-            println!("  Core {}: {} items ({} bytes)", 
-                stat.shard_id, 
-                stat.item_count, 
-                stat.total_bytes);
+            println!(
+                "  Core {}: {} items ({} bytes)",
+                stat.shard_id, stat.item_count, stat.total_bytes
+            );
             distribution.push(stat.item_count);
             total += stat.item_count;
         }
@@ -170,7 +174,7 @@ mod data_engineering_tests {
 
         assert_eq!(total, 100_000, "Should have 100K items total");
         assert!(skew < 1.1, "Skew should be < 1.1x, got {}", skew);
-        
+
         println!("✅ TEST PASSED: Perfect load balancing\n");
     }
 
@@ -179,23 +183,21 @@ mod data_engineering_tests {
     #[ignore]
     fn test_lazy_evaluation_performance() {
         println!("\n=== TEST: Lazy Evaluation Performance ===\n");
-        
+
         let mut queue = LazyQueue::new(200_000);
 
         // Submit 100,000 operations lazily (should be instant)
         println!("Submitting 100,000 operations lazily...");
         let submit_start = Instant::now();
-        
-        let ops: Vec<Vec<u8>> = (0..100_000)
-            .map(|i| vec![i as u8; 64])
-            .collect();
+
+        let ops: Vec<Vec<u8>> = (0..100_000).map(|i| vec![i as u8; 64]).collect();
 
         queue.submit_lazy(ops, 1).unwrap();
         let submit_time = submit_start.elapsed().as_millis();
 
         println!("  ✓ Pending: {}", queue.pending_count());
         println!("  ✓ Submission time: {} ms", submit_time);
-        
+
         assert!(submit_time < 100, "Lazy submission should be <100ms");
 
         // Force execute and measure
@@ -205,13 +207,13 @@ mod data_engineering_tests {
         let exec_time = exec_start.elapsed();
 
         let throughput = (results.len() as f64 / exec_time.as_secs_f64()) as u64;
-        
+
         println!("  ✓ Executed: {}", results.len());
         println!("  ✓ Time: {:.2} seconds", exec_time.as_secs_f64());
         println!("  ✓ Throughput: {} ops/sec", throughput);
 
         assert_eq!(results.len(), 100_000);
-        
+
         println!("✅ TEST PASSED: Lazy evaluation\n");
     }
 
@@ -219,7 +221,7 @@ mod data_engineering_tests {
     #[test]
     fn test_spill_to_disk_functionality() {
         println!("\n=== TEST: Spill-to-Disk ===\n");
-        
+
         let temp_dir = "./test_spill_real";
         let _ = std::fs::remove_dir_all(temp_dir);
 
@@ -228,7 +230,7 @@ mod data_engineering_tests {
 
         println!("Inserting 10,000 items with 1MB limit on memory...");
         let start = Instant::now();
-        
+
         for i in 0..10_000 {
             manager.insert(i, vec![42; 1024]).unwrap();
         }
@@ -252,7 +254,7 @@ mod data_engineering_tests {
         println!("  ✓ All data intact\n");
 
         let _ = std::fs::remove_dir_all(temp_dir);
-        
+
         println!("✅ TEST PASSED: Spill-to-disk\n");
     }
 
@@ -260,14 +262,12 @@ mod data_engineering_tests {
     #[test]
     fn test_queue_hierarchy_at_scale() {
         println!("\n=== TEST: Queue Hierarchy at Scale ===\n");
-        
+
         let mut hierarchy = QueueHierarchy::new(4, 50_000);
 
         // Submit 50,000 operations
         println!("Submitting 50,000 operations through queue hierarchy...");
-        let ops: Vec<Vec<u8>> = (0..50_000)
-            .map(|i| vec![i as u8; 64])
-            .collect();
+        let ops: Vec<Vec<u8>> = (0..50_000).map(|i| vec![i as u8; 64]).collect();
 
         let submitted = hierarchy.submit(ops, 1).unwrap();
         println!("  ✓ Submitted: {}", submitted);
@@ -288,7 +288,7 @@ mod data_engineering_tests {
         // Build batches
         println!("\nBuilding batches...");
         let mut batch_count = 0;
-        
+
         while hierarchy.build_next_batch(1024).is_some() {
             batch_count += 1;
         }
@@ -331,7 +331,7 @@ mod data_engineering_tests {
         // Phase 1: Stream Processing (100K ops)
         println!("PHASE 1: Stream Processing Pipeline");
         println!("-------------------------------------");
-        
+
         let mut processor = StreamProcessor::new(4, 1024);
         let ops: Vec<Operation> = (0..100_000)
             .map(|i| Operation {
@@ -365,7 +365,7 @@ mod data_engineering_tests {
         // Phase 2: Data Sharding
         println!("PHASE 2: Data Sharding");
         println!("----------------------");
-        
+
         let mut sharding = ShardManager::new(4);
         let phase2_start = Instant::now();
 
@@ -383,13 +383,11 @@ mod data_engineering_tests {
         // Phase 3: Lazy Evaluation
         println!("PHASE 3: Lazy Evaluation");
         println!("------------------------");
-        
+
         let mut lazy = LazyQueue::new(200_000);
         let phase3_start = Instant::now();
 
-        let ops: Vec<Vec<u8>> = (0..100_000)
-            .map(|i| vec![i as u8; 64])
-            .collect();
+        let ops: Vec<Vec<u8>> = (0..100_000).map(|i| vec![i as u8; 64]).collect();
 
         lazy.submit_lazy(ops, 1).unwrap();
 
@@ -405,13 +403,11 @@ mod data_engineering_tests {
         // Phase 4: Queue Hierarchy
         println!("PHASE 4: Distributed Queue Hierarchy");
         println!("--------------------------------------");
-        
+
         let mut hierarchy = QueueHierarchy::new(4, 50_000);
         let phase4_start = Instant::now();
 
-        let ops: Vec<Vec<u8>> = (0..100_000)
-            .map(|i| vec![i as u8; 64])
-            .collect();
+        let ops: Vec<Vec<u8>> = (0..100_000).map(|i| vec![i as u8; 64]).collect();
 
         hierarchy.submit(ops, 1).unwrap();
 
