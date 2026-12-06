@@ -4,19 +4,36 @@
 //! were first inserted; a plain hash map would scramble that. Entries live in a vector (so
 //! iteration is a straight walk) with a hash index for O(1) lookup. Removal leaves a tombstone
 //! that is compacted away once tombstones outnumber live entries.
+//!
+//! The index (built once the map outgrows [`SMALL`]) is CPython's compact-dict layout: an open
+//! addressing table of entry positions, 4 bytes per slot, linear probing, at most half full (so a
+//! 200k-key dict has a 2 MB index that stays in the CPU's L2 cache). A lookup reads one index slot
+//! and compares the key of the one entry it names; the key itself is stored only once, in
+//! `entries`. (It used to be a `HashMap<KStr, usize>`: a second copy of every key, 32 bytes per
+//! bucket, and one more random memory access per lookup, which dominated large-dict benchmarks.)
 
-use crate::fast_hash::FastMap;
 use crate::kstr::KStr;
 
 /// Up to this many entries the map is a plain vector scanned linearly: no hash table, no second
 /// copy of every key (a 4-key dictionary literal used to cost a table plus four extra strings).
 const SMALL: usize = 8;
 
+/// Index slot that was never used (ends a probe sequence).
+const EMPTY: u32 = u32::MAX;
+/// Index slot whose entry was removed (a probe continues past it).
+const DELETED: u32 = u32::MAX - 1;
+
 #[derive(Clone)]
 pub struct OrderedMap<V> {
     entries: Vec<Option<(KStr, V)>>,
-    /// key -> position in `entries`; only maintained once `indexed` is set.
-    index: FastMap<KStr, usize>,
+    /// Open-addressing table of positions in `entries`; empty while the map is small.
+    /// Its length is a power of two, at least twice the number of used slots. (Positions are `u32`:
+    /// 4 billion entries are far beyond the VM's memory caps.)
+    index: Vec<u32>,
+    /// Slots of `index` that are not `EMPTY` (live and `DELETED`).
+    used: usize,
+    /// Live entries (`entries` minus tombstones).
+    live: usize,
     /// False while the map is small: then `entries` has no tombstones and `index` is empty.
     indexed: bool,
 }
@@ -25,10 +42,23 @@ impl<V> Default for OrderedMap<V> {
     fn default() -> Self {
         OrderedMap {
             entries: Vec::new(),
-            index: Default::default(),
+            index: Vec::new(),
+            used: 0,
+            live: 0,
             indexed: false,
         }
     }
+}
+
+/// FNV-1a over the key bytes, folded to 32 bits (the same function the VM's other string maps use).
+#[inline]
+fn hash_key(key: &str) -> u32 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    (h ^ (h >> 32)) as u32
 }
 
 impl<V> OrderedMap<V> {
@@ -36,22 +66,60 @@ impl<V> OrderedMap<V> {
         Self::default()
     }
 
+    /// For an indexed map: `Ok((slot, position))` of `key`, or `Err(slot)`: the index slot a new
+    /// key with hash `h` goes to (the first deleted slot on its probe path, else the empty one).
+    #[inline]
+    fn probe(&self, key: &str, h: u32) -> Result<(usize, usize), usize> {
+        let mask = self.index.len() - 1;
+        let mut i = h as usize & mask;
+        let mut free: Option<usize> = None;
+        loop {
+            let pos = self.index[i];
+            if pos == EMPTY {
+                return Err(free.unwrap_or(i));
+            }
+            if pos == DELETED {
+                free.get_or_insert(i);
+            } else if let Some((k, _)) = &self.entries[pos as usize] {
+                if k.as_str() == key {
+                    return Ok((i, pos as usize));
+                }
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
     #[inline]
     fn find(&self, key: &str) -> Option<usize> {
         if self.indexed {
-            self.index.get(key).copied()
+            self.probe(key, hash_key(key)).ok().map(|(_, pos)| pos)
         } else {
             self.entries.iter().position(|e| matches!(e, Some((k, _)) if k == key))
         }
     }
 
+    /// Rebuild the index for the live entries with room for `want` of them.
+    fn rebuild_index(&mut self, want: usize) {
+        let cap = (want.max(SMALL) * 2).next_power_of_two();
+        self.index.clear();
+        self.index.resize(cap, EMPTY);
+        let mask = cap - 1;
+        for (p, e) in self.entries.iter().enumerate() {
+            if let Some((k, _)) = e {
+                let mut i = hash_key(k) as usize & mask;
+                while self.index[i] != EMPTY {
+                    i = (i + 1) & mask;
+                }
+                self.index[i] = p as u32;
+            }
+        }
+        self.used = self.live;
+        self.indexed = true;
+    }
+
     #[inline]
     pub fn len(&self) -> usize {
-        if self.indexed {
-            self.index.len()
-        } else {
-            self.entries.len()
-        }
+        self.live
     }
 
     #[inline]
@@ -79,24 +147,51 @@ impl<V> OrderedMap<V> {
     /// Insert or replace; a replaced key keeps its original position.
     pub fn insert<K: Into<KStr>>(&mut self, key: K, value: V) -> Option<V> {
         let key: KStr = key.into();
-        if let Some(i) = self.find(&key) {
-            if let Some((_, slot)) = self.entries[i].as_mut() {
-                return Some(std::mem::replace(slot, value));
-            }
-        }
-        if !self.indexed && self.entries.len() >= SMALL {
-            self.index.reserve(self.entries.len() * 2);
-            for (i, e) in self.entries.iter().enumerate() {
-                if let Some((k, _)) = e {
-                    self.index.insert(k.clone(), i);
+        if !self.indexed {
+            if let Some(i) = self.find(&key) {
+                if let Some((_, slot)) = self.entries[i].as_mut() {
+                    return Some(std::mem::replace(slot, value));
                 }
             }
-            self.indexed = true;
+            if self.entries.len() < SMALL {
+                self.entries.push(Some((key, value)));
+                self.live += 1;
+                return None;
+            }
+            self.rebuild_index(self.entries.len() + 1);
         }
-        if self.indexed {
-            self.index.insert(key.clone(), self.entries.len());
+        let h = hash_key(&key);
+        let slot = match self.probe(&key, h) {
+            Ok((_, i)) => {
+                return self.entries[i].as_mut().map(|(_, slot)| std::mem::replace(slot, value));
+            }
+            Err(slot) => slot,
+        };
+        if self.index[slot] == EMPTY {
+            if (self.used + 1) * 2 > self.index.len() {
+                // grow (or, with many deleted slots, just clean up) and find the slot again
+                self.rebuild_index(self.live + 1);
+                return self.insert_new(key, h, value);
+            }
+            self.used += 1;
         }
+        self.index[slot] = self.entries.len() as u32;
         self.entries.push(Some((key, value)));
+        self.live += 1;
+        None
+    }
+
+    /// Add a key known to be absent to a freshly rebuilt index (which has free room).
+    fn insert_new(&mut self, key: KStr, h: u32, value: V) -> Option<V> {
+        let mask = self.index.len() - 1;
+        let mut i = h as usize & mask;
+        while self.index[i] != EMPTY {
+            i = (i + 1) & mask;
+        }
+        self.index[i] = self.entries.len() as u32;
+        self.used += 1;
+        self.entries.push(Some((key, value)));
+        self.live += 1;
         None
     }
 
@@ -104,30 +199,31 @@ impl<V> OrderedMap<V> {
         if !self.indexed {
             let i = self.find(key)?;
             let (_, value) = self.entries.remove(i)?;
+            self.live -= 1;
             return Some(value);
         }
-        let i = self.index.remove(key)?;
+        let (s, i) = self.probe(key, hash_key(key)).ok()?;
+        self.index[s] = DELETED;
         let (_, value) = self.entries[i].take()?;
+        self.live -= 1;
         // compact once the dead entries dominate, so a queue-like use stays O(1) amortised
-        let dead = self.entries.len() - self.index.len();
-        if dead > 32 && dead > self.index.len() {
+        let dead = self.entries.len() - self.live;
+        if dead > 32 && dead > self.live {
             self.compact();
         }
         Some(value)
     }
 
     fn compact(&mut self) {
-        let live: Vec<(KStr, V)> = self.entries.drain(..).flatten().collect();
-        self.index.clear();
-        for (k, v) in live {
-            self.index.insert(k.clone(), self.entries.len());
-            self.entries.push(Some((k, v)));
-        }
+        self.entries.retain(|e| e.is_some());
+        self.rebuild_index(self.live);
     }
 
     /// Move every live value out (in insertion order), leaving the map empty.
     pub fn take_values(&mut self) -> Vec<V> {
-        self.index.clear();
+        self.index = Vec::new();
+        self.used = 0;
+        self.live = 0;
         self.indexed = false;
         std::mem::take(&mut self.entries)
             .into_iter()
@@ -138,7 +234,9 @@ impl<V> OrderedMap<V> {
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.index.clear();
+        self.index = Vec::new();
+        self.used = 0;
+        self.live = 0;
         self.indexed = false;
     }
 
@@ -215,6 +313,58 @@ mod tests {
         assert_eq!(first, ["k150", "k151"]);
         m.insert("k3".to_string(), 3);
         assert_eq!(m.keys().last().map(|k| k.as_str()), Some("k3"));
+    }
+
+    /// Random inserts, overwrites, removals and lookups against a plain reference (a vector of
+    /// pairs in insertion order), across the small/indexed switch, index growth, deleted-slot reuse
+    /// and compaction.
+    #[test]
+    fn randomized_against_a_reference() {
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        for round in 0..40 {
+            let keyspace = [4u64, 12, 60, 700][round % 4];
+            let mut m: OrderedMap<u64> = OrderedMap::new();
+            let mut reference: Vec<(String, u64)> = Vec::new();
+            for step in 0..3000u64 {
+                let k = format!("k{}", next(keyspace));
+                match next(10) {
+                    0..=4 => {
+                        let old = m.insert(k.clone(), step);
+                        let r = reference.iter_mut().find(|(rk, _)| *rk == k);
+                        match r {
+                            Some((_, v)) => assert_eq!(old, Some(std::mem::replace(v, step))),
+                            None => {
+                                assert_eq!(old, None);
+                                reference.push((k, step));
+                            }
+                        }
+                    }
+                    5..=7 => {
+                        let got = m.remove(&k);
+                        let at = reference.iter().position(|(rk, _)| *rk == k);
+                        assert_eq!(got, at.map(|i| reference.remove(i).1));
+                    }
+                    _ => {
+                        let want = reference.iter().find(|(rk, _)| *rk == k).map(|(_, v)| v);
+                        assert_eq!(m.get(&k), want);
+                        assert_eq!(m.contains_key(&k), want.is_some());
+                    }
+                }
+                assert_eq!(m.len(), reference.len());
+            }
+            let keys: Vec<&str> = m.keys().map(|k| k.as_str()).collect();
+            let want: Vec<&str> = reference.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(keys, want, "round {round}");
+            for (k, v) in &reference {
+                assert_eq!(m.get(k), Some(v));
+            }
+        }
     }
 
     #[test]

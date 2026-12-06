@@ -28,7 +28,7 @@ function with `n` parameters are the frame slots `0..n`:
   `call_value_nested` / `call_method_nested`). Both fill slots `0..arity` of the fresh frame, pad
   missing arguments with `null` and drop extra ones (they stay visible through `args` when the program
   mentions it). Frames come from `frame_pool` and go back to it at `Ret` / `TailCall`.
-* `this`, `args`, captured variables, shared (`Value::Cell`) variables and every name that is not a
+* `args`, captured variables, shared (`Value::Cell`) variables and every name that is not a
   parameter or a plain local stay in the named scope exactly as before.
 * The flag lives on the `Program` (`param_slots`), so every binder reads `program.param_slots`; there
   is no VM-wide mode that could go stale. Programs built by the AST compiler (`compile_statements`),
@@ -88,3 +88,23 @@ runs every program three ways). Only the text compiler emits the markers; the AS
 functions built by Rust (`Default` captures) behave as before. Closures are never entered through the
 function JIT (it only compiles static `Call` targets), so capture slots cannot be mis-read by it.
 Spawned tasks get a detached copy that keeps the flags (`Captures::new_like`).
+
+## `this` (speed plan A1)
+
+In slot mode an instance method reserves frame slot `arity` (right after its parameters) for its
+receiver. After the body is compiled, `this_slot_rewrite` (`compiler.rs`) turns every `Load("this")`
+(including the implicit `return this` of `init`) and `IndexWrite("this")` into `LoadSlot(arity)` /
+`IndexWriteSlot(arity)`, but only when those are the only mentions of `this` and the body contains no
+closure (`ConstFunc` captures by name), no nested function body, no generator and no debugger
+checkpoint; otherwise the body is left alone and `this` stays a named binding of the call scope. The
+method starts that were rewritten are listed in `Program::this_slots` (remapped through the optimizer's
+index map like `method_bytecode`); the optimizer then turns `LoadSlot; GetField; CallMethodDynamic` into
+the usual `LoadSlotField` shortcut.
+
+Every binder of `this` (`new C(..)` / `NewObjectN`, the AST constructor path, the method inline cache,
+the generic method call, `super` calls, `call_method_nested` for dunders / `toString` / getters and
+setters) binds the parameters first and then calls `bind_this`: the receiver is pushed as slot `arity`
+for a listed method, stored by name otherwise. A static call of an instance method (`C.method()`) binds
+no receiver: the unset slot's error path (`is_this_slot`) falls back to the named lookup, so the error
+is the old one. `killer debug` / DAP programs are never rewritten (they contain checkpoints).
+`KILLER_NO_IC=1` compiles without the rewrite.

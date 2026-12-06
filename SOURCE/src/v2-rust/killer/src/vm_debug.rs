@@ -205,6 +205,7 @@ fn step(vm: &mut VirtualMachine, program: &Program, s: &mut DebugSession) -> Res
             "bt" | "where" => {
                 println!("#0 {}:{}", file, line);
                 for (i, ret) in vm.call_stack.iter().rev().enumerate() {
+                    let ret = &crate::vm::return_address(*ret);
                     match program.line_table.lookup(ret.saturating_sub(1)) {
                         Some((f, l)) => println!("#{} called from {}:{}", i + 1, f, l),
                         None => println!("#{} called from instruction {}", i + 1, ret),

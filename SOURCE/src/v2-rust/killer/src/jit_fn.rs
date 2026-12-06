@@ -22,6 +22,8 @@ use crate::jit_x86::ExecPage;
 
 const CALL_THRESHOLD: u32 = 30;
 const MAX_ARGS: usize = 8;
+/// Mask bit marking a closure compilation (captures passed as trailing arguments, see `try_call_caps`).
+const CLOSURE_BIT: u8 = 0x80;
 const MAX_DEPTH: i32 = 3000;
 const MAX_FN_INSTRS: usize = 4096;
 const MAX_SLOTS: usize = 64;
@@ -59,11 +61,12 @@ enum Ty {
 }
 
 pub struct FnJit {
-    counts: HashMap<usize, u32>,
-    failed: HashSet<Key>,
-    loopy: HashMap<Key, bool>,
+    // (FNV maps: `try_call` probes them on every interpreted `Call`, SipHash was a visible cost)
+    counts: crate::fast_hash::FastMap<usize, u32>,
+    failed: crate::fast_hash::FastSet<Key>,
+    loopy: crate::fast_hash::FastMap<Key, bool>,
     #[cfg(target_arch = "x86_64")]
-    compiled: HashMap<Key, (usize, bool, Vec<String>)>, // key -> (thunk, writes arrays, named locals)
+    compiled: crate::fast_hash::FastMap<Key, (usize, bool, Vec<String>)>, // key -> (thunk, writes arrays, named locals)
     #[cfg(target_arch = "x86_64")]
     pages: Vec<ExecPage>,
     // [0] = bail flag, [1] = recursion depth, [2] = remaining loop iterations.
@@ -81,11 +84,11 @@ pub struct FnJit {
 impl FnJit {
     pub fn new() -> Self {
         FnJit {
-            counts: HashMap::new(),
-            failed: HashSet::new(),
-            loopy: HashMap::new(),
+            counts: Default::default(),
+            failed: Default::default(),
+            loopy: Default::default(),
             #[cfg(target_arch = "x86_64")]
-            compiled: HashMap::new(),
+            compiled: Default::default(),
             #[cfg(target_arch = "x86_64")]
             pages: Vec::new(),
             state: Box::new([0; 3]),
@@ -120,14 +123,33 @@ impl FnJit {
         args: &[Value],
         conflict: &dyn Fn(&str) -> bool,
     ) -> Option<f64> {
+        self.try_call_caps(instrs, arities, target, args, 0, conflict)
+    }
+
+    /// [`try_call`](Self::try_call) for a closure whose last `caps` entries of `args` are its
+    /// read-only, slot-bound captures (`Captures::slot_count`). The closure body reads capture `j`
+    /// as frame slot `arity + j`, exactly where argument `arity + j` would be, so it is compiled
+    /// as a function of `arity + caps` parameters (stores to parameter slots are rejected, and the
+    /// compiler never writes a read-only capture anyway). Its key carries bit 7 of the mask, so the
+    /// same body called as a plain function (`caps == 0`) is a separate compilation unit; at most
+    /// 7 arguments plus captures.
+    pub fn try_call_caps(
+        &mut self,
+        instrs: &[Instruction],
+        arities: &HashMap<usize, usize>,
+        target: usize,
+        args: &[Value],
+        caps: usize,
+        conflict: &dyn Fn(&str) -> bool,
+    ) -> Option<f64> {
         #[cfg(not(target_arch = "x86_64"))]
         {
-            let _ = (instrs, arities, target, args, conflict);
+            let _ = (instrs, arities, target, args, caps, conflict);
             return None;
         }
         #[cfg(target_arch = "x86_64")]
         {
-            if args.len() > MAX_ARGS {
+            if args.len() > MAX_ARGS || (caps > 0 && args.len() >= MAX_ARGS) {
                 return None;
             }
             if self.cooldown > 0 {
@@ -142,11 +164,27 @@ impl FnJit {
                     _ => return None,
                 }
             }
+            if caps > 0 {
+                mask |= CLOSURE_BIT;
+            }
             let key: Key = (target, mask);
-            if self.failed.contains(&key) {
+            // compiled already: one probe (the common case for a hot call site)
+            let hit = self.compiled.contains_key(&key);
+            if !hit && self.failed.contains(&key) {
                 return None;
             }
-            if !self.compiled.contains_key(&key) {
+            // a closure body is analysed with its captures counted as parameters
+            let with_caps: HashMap<usize, usize>;
+            let arities = if caps > 0 && !hit {
+                with_caps = arities
+                    .iter()
+                    .map(|(&k, &v)| (k, if k == target { v + caps } else { v }))
+                    .collect();
+                &with_caps
+            } else {
+                arities
+            };
+            if !hit {
                 if arities.get(&target).copied() != Some(args.len()) {
                     self.failed.insert(key);
                     return None;
@@ -179,21 +217,25 @@ impl FnJit {
                     return None;
                 }
             }
-            let (thunk, writes, names) = self.compiled.get(&key)?.clone();
-            // A plain `Store(name)` updates a same-named outer variable in place in the interpreter
-            // (`StoreLocal`, used by `for`, never does); native code keeps its own locals, so run
-            // natively only when no such outer variable exists.
-            if names.iter().any(|n| conflict(n)) {
-                return None;
-            }
+            let (thunk, writes) = {
+                let (thunk, writes, names) = self.compiled.get(&key)?;
+                // A plain `Store(name)` updates a same-named outer variable in place in the interpreter
+                // (`StoreLocal`, used by `for`, never does); native code keeps its own locals, so run
+                // natively only when no such outer variable exists.
+                if names.iter().any(|n| conflict(n)) {
+                    return None;
+                }
+                (*thunk, *writes)
+            };
 
-            // Marshal: numbers as f64 bits, arrays as flat [len, f64...] buffers.
-            let mut words: Vec<u64> = Vec::with_capacity(args.len());
+            // Marshal: numbers as f64 bits, arrays as flat [len, f64...] buffers (no allocation for
+            // number-only calls).
+            let mut words = [0u64; MAX_ARGS];
             let mut buffers: Vec<(usize, Vec<u64>)> = Vec::new();
             let mut seen_ptrs: Vec<usize> = Vec::new();
             for (i, a) in args.iter().enumerate() {
                 match a {
-                    Value::Number(x) => words.push(x.to_bits()),
+                    Value::Number(x) => words[i] = x.to_bits(),
                     Value::Array(arr) => {
                         let p = arr.rc_ptr();
                         if seen_ptrs.contains(&p) {
@@ -210,7 +252,7 @@ impl FnJit {
                             }
                         }
                         buffers.push((i, buf));
-                        words.push(0); // patched below once buffers stop moving
+                        // patched below once buffers stop moving
                     }
                     _ => return None,
                 }

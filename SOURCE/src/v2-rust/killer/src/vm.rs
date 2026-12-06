@@ -100,6 +100,59 @@ fn index_str(s: &crate::value::KStr, idx: f64) -> Value {
     s.char_str(u).map(Value::Str).unwrap_or(Value::Null)
 }
 
+/// `target[index] = value` in place for the shapes [`VirtualMachine::index_write_shape_ok`] accepts, with the
+/// generic `IndexWrite` semantics: an object field is set or added, a dict key is set (number keys as their
+/// decimal text), a list element is replaced when the index is in range (else nothing happens).
+#[inline]
+fn write_index_fast(target: &Value, index: &Value, value: Value) {
+    match (target, index) {
+        (Value::Object(o), Value::Str(k)) => o.set_field_k(k, value),
+        (Value::Dict(d), Value::Str(k)) => d.set_k(k, value),
+        (Value::Dict(d), Value::Number(n)) => {
+            let mut buf = [0u8; 24];
+            match int_key(*n, &mut buf) {
+                Some(key) => d.set(key, value),
+                None => {
+                    d.insert(n.to_string(), value);
+                }
+            }
+        }
+        (Value::Array(a), Value::Number(idx)) => {
+            let i = array_index(*idx, a.len());
+            if i < a.len() {
+                a.set(i, value);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Decimal text of `v` as an inline `KStr` (what `Value::Number(v as f64)` displays as for whole numbers).
+#[inline]
+fn int_text(v: i64) -> crate::value::KStr {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    let mut u = v.unsigned_abs();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    let mut out = [0u8; 21];
+    let mut len = 0;
+    if v < 0 {
+        out[0] = b'-';
+        len = 1;
+    }
+    let digits = &buf[i..];
+    out[len..len + digits.len()].copy_from_slice(digits);
+    len += digits.len();
+    crate::value::KStr::from(std::str::from_utf8(&out[..len]).unwrap_or("0"))
+}
+
 /// The decimal text of a whole number (what `n.to_string()` gives) written into `buf`, so number
 /// keys of dicts need no `String`. `None` for fractions, huge values and negative zero.
 fn int_key(n: f64, buf: &mut [u8; 24]) -> Option<&str> {
@@ -205,6 +258,14 @@ impl ValueStack for Vec<Value> {
             self.set_len(len + 1);
         }
     }
+}
+
+/// The A1 fast paths (method/field/dunder caches, see docs/ARCHITECTURE.md "Inline caches") are
+/// on unless `KILLER_NO_IC` is set. The switch exists for differential testing and for bisecting a
+/// report; read once per process.
+pub(crate) fn fast_ic_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
 }
 
 /// Grows the operand stack for [`ValueStack::push_fast`]. `extern "C"` makes the call `nounwind` for LLVM, so a `push_fast` site needs no landing pad to
@@ -376,6 +437,18 @@ fn repeat_sequence(lhs: &Value, rhs: &Value) -> Option<Result<Value, VmError>> {
 
 /// Return address used for calls made from Rust (see `call_value_nested`).
 const NESTED_RETURN: usize = usize::MAX;
+/// Marks a call-stack entry of a call that pushed no call scope (`Program::scopeless`): `Ret` then pops
+/// none. Return addresses stay far below this bit; `NESTED_RETURN` is checked first.
+const SCOPELESS_CALL: usize = 1 << 62;
+
+/// The return address of a call-stack entry (without the `SCOPELESS_CALL` mark).
+pub(crate) fn return_address(entry: usize) -> usize {
+    if entry == NESTED_RETURN {
+        entry
+    } else {
+        entry & !SCOPELESS_CALL
+    }
+}
 
 /// Largest string a script may build (matches the `*` repeat limit).
 pub(crate) const MAX_STRING_BYTES: usize = 1 << 28;
@@ -510,9 +583,21 @@ pub struct VirtualMachine {
     /// capacity avoids a malloc/free per call).
     frame_pool: Vec<Vec<Value>>,
     /// `new C(...)`: the constructor (`init`) found for each class, including inherited ones.
-    init_cache: crate::fast_hash::FastMap<String, Option<usize>>,
-    /// Inline cache for `CallMethodDynamic`, keyed by instruction index: (class, method start, arity).
-    method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize)>,
+    /// (Values: the constructor's start and arity.)
+    /// The flag: `this` lives in a frame slot (`Program::this_slots`).
+    /// The second flag: the constructor needs no call scope (`Program::scopeless`).
+    init_cache: crate::fast_hash::FastMap<String, Option<(usize, Option<usize>, bool, bool)>>,
+    /// Inline cache for `CallMethodDynamic`, keyed by instruction index: (class, method start, arity,
+    /// `this` in a slot).
+    /// The last flag: no call scope needed (`this` in a slot and a scope-free body).
+    method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize, bool, bool)>,
+    /// The object / method / dict fast paths of speed plan A1 are on (`KILLER_NO_IC=1` turns them
+    /// off, see [`fast_ic_enabled`]; tests/obj_fast_paths.rs compares both).
+    fast_ic: bool,
+    /// `Program::scopeless` as a table by instruction index, for the program identified by the key
+    /// (address and length of its code); rebuilt when a different program calls (`scope_free_call`).
+    scope_free_key: (usize, usize),
+    scope_free_at: Vec<bool>,
     /// Emptied scope tables kept for reuse by `push_scope` (one is created per call).
     scope_pool: Vec<Scope>,
     /// Key strings recycled from popped scope tables (a call binds the same few names each time).
@@ -587,6 +672,9 @@ impl Default for VirtualMachine {
             frame_pool: Vec::new(),
             init_cache: Default::default(),
             method_ic: Default::default(),
+            fast_ic: fast_ic_enabled(),
+            scope_free_key: (0, 0),
+            scope_free_at: Vec::new(),
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -935,6 +1023,9 @@ impl VirtualMachine {
             frame_pool: Vec::new(),
             init_cache: Default::default(),
             method_ic: Default::default(),
+            fast_ic: fast_ic_enabled(),
+            scope_free_key: (0, 0),
+            scope_free_at: Vec::new(),
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -1195,6 +1286,7 @@ impl VirtualMachine {
         }
         self.method_ic.clear();
         self.init_cache.clear();
+        self.scope_free_key = (0, 0);
         self.uses_args = self.repl_mode
             || VM_DBG.with(|c| c.borrow().is_some())
             || program.instructions.iter().any(|i| match i {
@@ -1860,6 +1952,8 @@ impl VirtualMachine {
                         Some(Value::Number(n)) => Value::Number(*n),
                         Some(Value::Bool(b)) => Value::Bool(*b),
                         Some(Value::Null) => Value::Null,
+                        // a method run without a receiver (`C.method()`): fail (or find a global) exactly as the named lookup did
+                        Some(Value::Unbound) | None if Self::is_this_slot(program, self.ip, idx) => self.load_var("this")?,
                         Some(Value::Unbound) | None => return Err(VmError::runtime_error("a local variable was used before it was assigned (assign it on every path before reading it)".to_string())),
                         Some(Value::Str(s)) => {
                             // `s[i]` / `len(s)` on a string slot: read it in place instead of
@@ -2550,12 +2644,18 @@ impl VirtualMachine {
 
                     match &lhs {
                         Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__eq__",
-                                vec![rhs.clone()],
-                                program,
-                            )? {
+                            // (no class defines `__eq__`: skip building the call's arguments)
+                            let hook = if !self.fast_ic || self.method_names.contains("__eq__") {
+                                self.try_call_operator_method(
+                                    Value::Object(obj.clone()),
+                                    "__eq__",
+                                    vec![rhs.clone()],
+                                    program,
+                                )?
+                            } else {
+                                None
+                            };
+                            if let Some(result) = hook {
                                 // Convert result to bool
                                 let bool_result = match result {
                                     Value::Bool(b) => b,
@@ -2594,12 +2694,18 @@ impl VirtualMachine {
 
                     match &lhs {
                         Value::Object(obj) => {
-                            if let Some(result) = self.try_call_operator_method(
-                                Value::Object(obj.clone()),
-                                "__ne__",
-                                vec![rhs.clone()],
-                                program,
-                            )? {
+                            // (no class defines `__ne__`: skip building the call's arguments)
+                            let hook = if !self.fast_ic || self.method_names.contains("__ne__") {
+                                self.try_call_operator_method(
+                                    Value::Object(obj.clone()),
+                                    "__ne__",
+                                    vec![rhs.clone()],
+                                    program,
+                                )?
+                            } else {
+                                None
+                            };
+                            if let Some(result) = hook {
                                 // Convert result to bool and negate
                                 let bool_result = match result {
                                     Value::Bool(b) => !b,
@@ -3816,9 +3922,8 @@ impl VirtualMachine {
                     }
 
                     self.check_call_depth()?;
-                    self.call_stack.push(self.ip + 1);
-                    self.push_call_scope();
-                    self.push_frame(); // new locals frame for this call
+                    let free = !self.uses_args && self.scope_free_call(program, *target);
+                    self.enter_call(self.ip + 1, free);
                     self.bind_call_args(*arg_count, expected_arity, self.uses_args, program.param_slots);
                     self.ip = *target;
                     continue;
@@ -3858,10 +3963,51 @@ impl VirtualMachine {
                             // Validate bytecode address
                             self.ensure_jump_target(program, bytecode_start)?;
 
+                            // A function value whose captures are all read-only frame-slot values (none, for
+                            // a plain function) runs through the function JIT first, like a static `Call`:
+                            // the captures go along as trailing arguments (see `FnJit::try_call_caps`).
+                            let caps = captured.slot_count();
+                            if self.fast_ic
+                                && *arg_count == expected_arity
+                                && *arg_count + caps < 8
+                                && (caps == 0 || captured.is_readonly())
+                                && captured.len() == caps
+                                && self.stack[self.stack.len() - *arg_count..]
+                                    .iter()
+                                    .all(|v| matches!(v, Value::Number(_) | Value::Array(_)))
+                                && (caps == 0 || captured.slots_numeric())
+                                && self.execution_budget.is_none()
+                                && !self.profiling
+                                && crate::security::current_capabilities().allow_native_jit
+                            {
+                                let base = self.stack.len() - *arg_count;
+                                captured.extend_slots(&mut self.stack, 0);
+                                let r = self.fn_jit.try_call_caps(
+                                    &program.instructions,
+                                    &program.function_arities,
+                                    bytecode_start,
+                                    &self.stack[base..],
+                                    caps,
+                                    &|name: &str| {
+                                        self.variable_cache.cache.get_index(name).is_some()
+                                            || Self::lookup_in(&self.scopes, name).is_some()
+                                    },
+                                );
+                                if let Some(r) = r {
+                                    self.stack.truncate(base);
+                                    self.stack.push_fast(Value::Number(r));
+                                    self.ip += 1;
+                                    continue;
+                                }
+                                self.stack.truncate(base + *arg_count);
+                            }
+
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame(); // new locals frame
+                            // no scope when nothing is bound by name (no named captures, no `args`)
+                            let free = !self.uses_args
+                                && captured.len() == captured.slot_count()
+                                && self.scope_free_call(program, bytecode_start);
+                            self.enter_call(self.ip + 1, free);
 
                             // Restore captured variables from closure; written back at `Ret`
                             captured.each_named(|var_name, var_value| self.store_local(var_name, var_value.clone()));
@@ -3919,7 +4065,14 @@ impl VirtualMachine {
                         let (_, caps) = self.closure_frames.pop().expect("checked");
                         caps.refresh_with(|name| self.load_var(name).ok());
                     }
-                    self.pop_scope()?;
+                    // a scope-free call (`enter_call`) pushed no scope
+                    let scoped = self
+                        .call_stack
+                        .last()
+                        .is_none_or(|&r| r == NESTED_RETURN || r & SCOPELESS_CALL == 0);
+                    if scoped {
+                        self.pop_scope()?;
+                    }
                     // Pop the locals frame pushed by Call (keep frame 0 for top-level)
                     self.pop_frame();
                     let return_ip = self
@@ -3931,6 +4084,7 @@ impl VirtualMachine {
                         // return value is left on top of the stack for the caller
                         return Ok(());
                     }
+                    let return_ip = return_ip & !SCOPELESS_CALL;
                     self.ensure_jump_target(program, return_ip)?;
                     self.ip = return_ip;
                     continue;
@@ -4047,6 +4201,21 @@ impl VirtualMachine {
                     self.stack.push_fast(result);
                 }
                 Instruction::IndexWrite(name) => {
+                    // `obj.f = v` / `d[k] = v` / `a[i] = v` on a variable: in place through the shared handle
+                    if self.fast_ic && self.stack.len() >= 2 && !self.is_special_load_name(name) {
+                        let n = self.stack.len();
+                        if let Some(target) = self.lookup(name) {
+                            if self.index_write_shape_ok(target, &self.stack[n - 2], program) {
+                                let value = self.stack.pop().unwrap_or(Value::Null);
+                                let index = self.stack.pop().unwrap_or(Value::Null);
+                                if let Some(target) = self.lookup(name) {
+                                    write_index_fast(target, &index, value);
+                                }
+                                self.ip += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let value = self.pop_value()?;
                     let index = crate::bigint_ops::demote_index(self.pop_value()?);
                     let object = self.load_var(name)?;
@@ -4092,15 +4261,7 @@ impl VirtualMachine {
                             }
                         }
                         (Value::Object(obj), Value::Str(key)) => {
-                            {
-                                let mut inst = obj.borrow_mut();
-                                match inst.fields.get_mut(key.as_str()) {
-                                    Some(slot) => *slot = value,
-                                    None => {
-                                        inst.fields.insert(key.clone().into_string(), value);
-                                    }
-                                }
-                            }
+                            obj.set_field_k(key, value);
                             if write_back {
                                 self.store_var(name, Value::Object(obj))?;
                             }
@@ -4109,6 +4270,21 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::IndexWriteSlot(slot) => {
+                    // the same on a slot (`this.f = v` in a method, a local dict or list)
+                    if self.fast_ic && self.stack.len() >= 2 {
+                        let (n, si) = (self.stack.len(), *slot as usize);
+                        if let Some(target) = self.locals_stack.last().and_then(|f| f.get(si)) {
+                            if self.index_write_shape_ok(target, &self.stack[n - 2], program) {
+                                let value = self.stack.pop().unwrap_or(Value::Null);
+                                let index = self.stack.pop().unwrap_or(Value::Null);
+                                if let Some(target) = self.locals_stack.last().and_then(|f| f.get(si)) {
+                                    write_index_fast(target, &index, value);
+                                }
+                                self.ip += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let value = self.pop_value()?;
                     let index = crate::bigint_ops::demote_index(self.pop_value()?);
                     let si = *slot as usize;
@@ -4117,7 +4293,12 @@ impl VirtualMachine {
                             .locals_stack
                             .last()
                             .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                        frame.get(si).cloned().unwrap_or(Value::Null)
+                        match frame.get(si) {
+                            Some(Value::Unbound) | None if Self::is_this_slot(program, self.ip, si) => {
+                                self.load_var("this")?
+                            }
+                            other => other.cloned().unwrap_or(Value::Null),
+                        }
                     };
                     if self.object_setitem(&object, &index, &value, program)? {
                         self.ip += 1;
@@ -4172,7 +4353,7 @@ impl VirtualMachine {
                             frame[si] = Value::Dict(dict);
                         }
                         (Value::Object(obj), Value::Str(key)) => {
-                            obj.set_field(key.clone().into_string(), value);
+                            obj.set_field_k(key, value);
                             let frame = self
                                 .locals_stack
                                 .last_mut()
@@ -4191,6 +4372,19 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::CallBuiltin(name, arg_count) => {
+                    // `delete(d, "k")` on a dict: what the `delete` builtin does, without the name dispatch
+                    if self.fast_ic && *arg_count == 2 && name == "delete" {
+                        let n = self.stack.len();
+                        if n >= 2 {
+                            if let (Value::Dict(d), Value::Str(k)) = (&self.stack[n - 2], &self.stack[n - 1]) {
+                                let r = d.remove(k).unwrap_or(Value::Null);
+                                self.stack.truncate(n - 2);
+                                self.stack.push_fast(r);
+                                self.ip += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let mut args = Vec::with_capacity(*arg_count);
                     for _ in 0..*arg_count {
                         args.push(self.pop_value()?);
@@ -5246,6 +5440,19 @@ impl VirtualMachine {
                 }
                 // Allocation-free paths for the very common 1- and 2-argument builtins.
                 Instruction::CallBuiltinId(id, 1) => {
+                    // `str(n)` of a whole number (keys like `"k" + str(i)`): the same text, written straight
+                    // into an inline string (no formatter, no heap `String`)
+                    if *id == 1 && self.fast_ic && crate::panic_guard::test_panic_site().is_none() {
+                        if let Some(top) = self.stack.last_mut() {
+                            if let Value::Number(n) = *top {
+                                if n.fract() == 0.0 && n.abs() < 9.0e18 {
+                                    *top = Value::Str(int_text(n as i64));
+                                    self.ip += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     let mut a = self.pop_value()?;
                     if matches!(a, Value::Generator(_)) && !matches!(*id, 0 | 1 | 3 | 49) {
                         self.drain_generators(std::slice::from_mut(&mut a), "builtin", program)?;
@@ -5380,16 +5587,23 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::NewObjectN(class_name, arg_count) => {
-                    if !self.classes.contains_key(class_name) {
+                    // nearest `init` along class -> parent -> grandparent ... and its arity, cached per
+                    // class. An entry exists only for a class that passed the `classes` check below, and
+                    // both tables are only reset together (by `run`), so a hit needs no second probe.
+                    let cached = if self.fast_ic {
+                        self.init_cache.get(class_name.as_str()).copied()
+                    } else {
+                        None
+                    };
+                    if cached.is_none() && !self.classes.contains_key(class_name) {
                         return Err(VmError::runtime_error(format!("Class {} not defined", class_name)));
                     }
                     if self.stack.len() < *arg_count {
                         return Err(VmError::runtime_error("Stack underflow".to_string()));
                     }
 
-                    // nearest `init` along class -> parent -> grandparent ... (cached per class)
-                    let found: Option<usize> = match self.init_cache.get(class_name.as_str()) {
-                        Some(f) => *f,
+                    let found: Option<(usize, Option<usize>, bool, bool)> = match cached {
+                        Some(f) => f,
                         None => {
                             let mut found: Option<usize> = None;
                             let mut current = class_name.clone();
@@ -5405,25 +5619,28 @@ impl VirtualMachine {
                                     _ => break,
                                 }
                             }
+                            let found = found.map(|start| {
+                                let this_slot = program.this_in_slot(start);
+                                let free = this_slot && self.scope_free_call(program, start);
+                                (start, program.function_arities.get(&start).copied(), this_slot, free)
+                            });
                             self.init_cache.insert(class_name.clone(), found);
                             found
                         }
                     };
 
                     let instance = ObjectInstance {
-                        class_name: class_name.clone(),
+                        class_name: class_name.as_str().into(),
                         fields: Default::default(),
                     };
                     let object = Value::Object(crate::value::SharedObject::new(instance));
                     match found {
-                        Some(start) => {
-                            let arity = program.function_arities.get(&start).copied().unwrap_or(*arg_count);
+                        Some((start, arity, this_slot, free)) => {
+                            let arity = arity.unwrap_or(*arg_count);
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame();
-                            self.store_local("this", object);
+                            self.enter_call(self.ip + 1, free);
                             self.bind_call_args(*arg_count, arity, false, program.param_slots);
+                            self.bind_this(object, this_slot, arity);
                             self.ip = start;
                             continue; // init's Ret pushes the object
                         }
@@ -5458,7 +5675,7 @@ impl VirtualMachine {
                     }
 
                     let mut instance = ObjectInstance {
-                        class_name: class_name.clone(),
+                        class_name: class_name.as_str().into(),
                         fields: Default::default(),
                     };
 
@@ -5479,11 +5696,13 @@ impl VirtualMachine {
                         self.call_stack.push(self.ip + 1);
                         self.push_call_scope();
                         self.push_frame();
-                        self.store_local("this", Value::Object(crate::value::SharedObject::new(instance)));
+                        let this = Value::Object(crate::value::SharedObject::new(instance));
                         if program.param_slots {
                             let arity = program.function_arities.get(&bytecode_start).copied().unwrap_or(0);
                             self.bind_args_owned(ctor_args, arity, true);
+                            self.bind_this(this, program.this_in_slot(bytecode_start), arity);
                         } else {
+                            self.store_local("this", this);
                             for (idx, arg) in ctor_args.into_iter().enumerate() {
                                 self.store_local(&format!("arg{}", idx), arg);
                             }
@@ -5546,19 +5765,22 @@ impl VirtualMachine {
                     if self.stack.len() > *arg_count {
                         let obj_at = self.stack.len() - *arg_count - 1;
                         let hit = match (&self.stack[obj_at], self.method_ic.get(&self.ip)) {
-                            (Value::Object(o), Some((cls, start, arity))) if o.borrow().class_name == *cls => {
-                                Some((*start, *arity))
+                            (Value::Object(o), Some((cls, start, arity, this_slot, free))) if o.class_is(cls) => {
+                                Some((*start, *arity, *this_slot, *free))
                             }
                             _ => None,
                         };
-                        if let Some((start, arity)) = hit {
-                            let object = self.stack.remove(obj_at);
+                        if let Some((start, arity, this_slot, free)) = hit {
+                            // (`obj.m()`: the receiver is on top, no shifting)
+                            let object = if *arg_count == 0 {
+                                self.stack.pop().unwrap_or(Value::Null)
+                            } else {
+                                self.stack.remove(obj_at)
+                            };
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame();
-                            self.store_local("this", object);
+                            self.enter_call(self.ip + 1, free);
                             self.bind_call_args(*arg_count, arity, false, program.param_slots);
+                            self.bind_this(object, this_slot, arity);
                             self.ip = start;
                             continue;
                         }
@@ -5698,24 +5920,19 @@ impl VirtualMachine {
                                     .get(&method_bytecode_start)
                                     .copied()
                                     .unwrap_or(0);
-                                self.method_ic
-                                    .insert(self.ip, (obj_inst.class_name(), method_bytecode_start, arity));
+                                let this_slot = program.this_in_slot(method_bytecode_start);
+                                let free = this_slot && self.scope_free_call(program, method_bytecode_start);
+                                self.method_ic.insert(
+                                    self.ip,
+                                    (obj_inst.class_name(), method_bytecode_start, arity, this_slot, free),
+                                );
                                 // Save current state and prepare for method call
                                 self.check_call_depth()?;
-                                self.call_stack.push(self.ip + 1);
-                                self.push_call_scope();
-                                self.push_frame(); // new locals frame for method
+                                self.enter_call(self.ip + 1, free);
 
-                                // Store "this" in the scope
-                                self.store_local("this", object);
-
-                                // Store parameters
-                                let arity = program
-                                    .function_arities
-                                    .get(&method_bytecode_start)
-                                    .copied()
-                                    .unwrap_or(0);
+                                // parameters, then `this` (named, or the slot after the parameters)
                                 self.bind_args_owned(args, arity, program.param_slots);
+                                self.bind_this(object, this_slot, arity);
 
                                 // Jump to method
                                 self.ip = method_bytecode_start;
@@ -7122,12 +7339,12 @@ impl VirtualMachine {
                     match self.find_method_in_class(class, method_name, program) {
                         Some((start, _)) => {
                             self.check_call_depth()?;
-                            self.call_stack.push(self.ip + 1);
-                            self.push_call_scope();
-                            self.push_frame();
-                            self.store_local("this", this);
+                            let this_slot = program.this_in_slot(start);
+                            let free = this_slot && self.scope_free_call(program, start);
+                            self.enter_call(self.ip + 1, free);
                             let arity = program.function_arities.get(&start).copied().unwrap_or(0);
                             self.bind_args_owned(args, arity, program.param_slots);
+                            self.bind_this(this, this_slot, arity);
                             self.ip = start;
                             continue;
                         }
@@ -7896,6 +8113,7 @@ impl VirtualMachine {
     /// Reset the function JIT for `program` (compiled code is keyed by bytecode address, so a
     /// pooled VM must never keep code of an earlier program) and match its calling convention.
     pub(crate) fn prepare_task_jit(&mut self, program: &Program) {
+        self.scope_free_key = (0, 0);
         self.fn_jit.reset();
         self.fn_jit.set_param_slots(program.param_slots);
     }
@@ -8098,6 +8316,25 @@ impl VirtualMachine {
                 for item in arr.to_vec() {
                     let key = self.call_value_nested(&f, vec![item.clone()], program)?;
                     keyed.push((key, item));
+                }
+                // all keys numbers (the common case): sort 16-byte (key, position) pairs instead of moving
+                // the (key, item) value pairs around; the same comparison and the same stable order
+                if keyed.iter().all(|(k, _)| matches!(k, Value::Number(_))) {
+                    let mut order: Vec<(f64, usize)> = keyed
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (k, _))| (if let Value::Number(n) = k { *n } else { 0.0 }, i))
+                        .collect();
+                    order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    let mut items: Vec<Option<Value>> = keyed.into_iter().map(|(_, v)| Some(v)).collect();
+                    let mut out: Vec<Value> = order
+                        .iter()
+                        .map(|&(_, i)| items[i].take().unwrap_or(Value::Null))
+                        .collect();
+                    if reverse {
+                        out.reverse();
+                    }
+                    return Ok(Value::from(out));
                 }
                 let mut failure: Option<VmError> = None;
                 keyed.sort_by(|a, b| match compare_sort_keys(&a.0, &b.0) {
@@ -8371,6 +8608,76 @@ impl VirtualMachine {
         }
     }
 
+    /// Push the call-stack entry, call scope and locals frame of a call returning to `ret`. `free`: the
+    /// callee touches no named variable and the caller binds nothing by name, so no scope is pushed and
+    /// the entry carries `SCOPELESS_CALL` (`Ret` pops no scope for it).
+    #[inline]
+    fn enter_call(&mut self, ret: usize, free: bool) {
+        if free {
+            self.call_stack.push(ret | SCOPELESS_CALL);
+        } else {
+            self.call_stack.push(ret);
+            self.push_call_scope();
+        }
+        self.push_frame();
+    }
+
+    /// The body starting at `start` is scope-free (`Program::scopeless`) and calls may skip their scope
+    /// (A1 fast paths on, not profiling). One table read; the table follows the calling program.
+    #[inline]
+    fn scope_free_call(&mut self, program: &Program, start: usize) -> bool {
+        if !self.fast_ic || self.profiling || program.scopeless.is_empty() {
+            return false;
+        }
+        let key = (program.instructions.as_ptr() as usize, program.instructions.len());
+        if self.scope_free_key != key {
+            self.rebuild_scope_free(program, key);
+        }
+        self.scope_free_at.get(start).copied().unwrap_or(false)
+    }
+
+    #[cold]
+    fn rebuild_scope_free(&mut self, program: &Program, key: (usize, usize)) {
+        self.scope_free_at.clear();
+        self.scope_free_at.resize(program.instructions.len(), false);
+        for &s in &program.scopeless {
+            if let Some(f) = self.scope_free_at.get_mut(s) {
+                *f = true;
+            }
+        }
+        self.scope_free_key = key;
+    }
+
+    /// Bind the receiver of a method call whose new frame holds exactly its `arity` parameters:
+    /// frame slot `arity` when the method was compiled with `this` in a slot (`Program::this_slots`),
+    /// the named `this` of the call scope otherwise.
+    #[inline]
+    fn bind_this(&mut self, this: Value, in_slot: bool, arity: usize) {
+        if in_slot {
+            if let Some(frame) = self.locals_stack.last_mut() {
+                frame.resize(arity, Value::Null);
+                frame.push(this);
+                return;
+            }
+        }
+        self.store_local("this", this);
+    }
+
+    /// The slot `slot` read at `ip` is the `this` slot of the method being run (`Program::this_slots`):
+    /// the largest function start at or before `ip` is a marked method of that arity (marked bodies
+    /// contain no nested functions). Only asked on the error path of an unset slot, so that a method
+    /// run without a receiver (`C.method()`) fails exactly as the named `this` lookup did.
+    #[cold]
+    fn is_this_slot(program: &Program, ip: usize, slot: usize) -> bool {
+        !program.this_slots.is_empty()
+            && program
+                .function_arities
+                .iter()
+                .filter(|(&s, _)| s <= ip)
+                .max_by_key(|(&s, _)| s)
+                .is_some_and(|(s, &a)| a == slot && program.this_in_slot(*s))
+    }
+
     /// A locals frame for a new call, recycled from the pool when possible.
     #[inline]
     fn push_frame(&mut self) {
@@ -8449,6 +8756,7 @@ impl VirtualMachine {
 
     /// The scope of a new call frame: lookups made inside the call stop here (then the global
     /// scope), they never reach the caller's scopes.
+    #[inline]
     fn push_call_scope(&mut self) {
         let mut scope = self.scope_pool.pop().unwrap_or_default();
         scope.frame = true;
@@ -8495,6 +8803,7 @@ impl VirtualMachine {
         }
     }
 
+    #[inline]
     fn pop_scope(&mut self) -> Result<(), VmError> {
         if self.scopes.len() <= 1 {
             return Err(VmError::runtime_error("Cannot exit root scope".to_string()));
@@ -8826,9 +9135,31 @@ impl VirtualMachine {
         Ok(false)
     }
 
+    /// `target[index] = v` can take [`write_index_fast`]: an object field with a string key whose class
+    /// defines no `set name(v)` accessor, a dict with a string or number key, a list with a number index.
+    /// Every other shape (setters, `__setitem__`, big-integer indexes, errors) takes the generic path.
+    #[inline]
+    fn index_write_shape_ok(&self, target: &Value, index: &Value, program: &Program) -> bool {
+        match (target, index) {
+            (Value::Object(_), Value::Str(k)) => self.property_method(target, "__set_", k, program).is_none(),
+            (Value::Dict(_), Value::Str(_) | Value::Number(_)) | (Value::Array(_), Value::Number(_)) => true,
+            _ => false,
+        }
+    }
+
     /// Start of the property method `prefix + name` (`__get_x` / `__set_x`) on the class of `v`. Cheap when the
     /// program defines no property methods at all (one cached flag), which is the common case.
+    #[inline]
     fn property_method(&self, v: &Value, prefix: &str, name: &str, program: &Program) -> Option<usize> {
+        let (len, any) = self.accessor_cache.get();
+        if len == program.method_bytecode.len() && !any {
+            return None;
+        }
+        self.property_method_slow(v, prefix, name, program)
+    }
+
+    #[inline(never)]
+    fn property_method_slow(&self, v: &Value, prefix: &str, name: &str, program: &Program) -> Option<usize> {
         let (len, any) = self.accessor_cache.get();
         let any = if len == program.method_bytecode.len() {
             any
@@ -9027,9 +9358,9 @@ impl VirtualMachine {
         self.call_stack.push(NESTED_RETURN);
         self.push_call_scope();
         self.push_frame();
-        self.store_local("this", this);
         let arity = program.function_arities.get(&start).copied().unwrap_or(args.len());
         self.bind_args_owned(args, arity, program.param_slots);
+        self.bind_this(this, program.this_in_slot(start), arity);
         self.ip = start;
         let outcome = self.run_loop(program);
         self.ip = saved_ip;
@@ -9082,6 +9413,14 @@ impl VirtualMachine {
         method_name: &str,
         program: &Program,
     ) -> Option<(usize, Vec<String>)> {
+        // `method_names` holds every method name of every class of the running program (set by `run`,
+        // copied into task / worker VMs with the class table), so a name no class defines is not found
+        // anywhere: answer without the walk. Hot for `obj == null` (`__eq__`), `obj.x = v` and `obj[k]`
+        // probes (`__set_x`, `__getitem__`), `str(obj)` (`toString`), which allocated a visited set and
+        // two key strings per probe.
+        if self.fast_ic && !self.method_names.contains(method_name) {
+            return None;
+        }
         let mut current_class = class_name.to_string();
         let mut visited = std::collections::HashSet::new();
 

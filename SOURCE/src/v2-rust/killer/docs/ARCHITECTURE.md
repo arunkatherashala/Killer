@@ -87,6 +87,70 @@ slot-and-constant arithmetic, `CallBuiltin`, `Call`, `LoadOrBuiltin` (a bare bui
 - **VM-level builtins**: names that must call back into bytecode (`serve`, `serve_once`) are handled in the
   `CallBuiltin` arm of `run` via `http_serve::vm_call` before the ordinary dispatcher.
 
+### Inline caches and fast paths (speed plan A1)
+
+What the object, method, dict and closure fast paths assume, and what invalidates them. All of this
+state is per VM (one VM per thread; task and worker VMs get their own), so nothing here is shared between
+threads. `KILLER_NO_IC=1` turns the fast paths off (the compiler's `this` rewrite included) so a report can
+be bisected; `tests/obj_fast_paths.rs` runs every program both ways. The data-structure changes (object
+fields as `FieldMap`, the dict index) have no switch.
+
+- **Classes and methods are static per program.** `Program::method_bytecode` and `Program::classes` are
+  fixed at compile time and `run` registers every class before the first instruction; scripts cannot
+  add, replace or delete a method at run time (`C.m = f` is an error), and a method always wins over an
+  instance field of the same name (a function stored in a field is only called when no class on the
+  chain has the method). So a method resolution is valid for the whole run:
+  - `method_ic` (keyed by the `CallMethodDynamic` instruction index): receiver class name, method start,
+    arity, `this`-in-slot flag, scope-free flag. A different receiver class is a miss (the slow path walks
+    the chain and re-fills the entry). Cleared by `run`.
+  - `init_cache` (class name -> constructor start, arity, `this`-in-slot flag): an entry exists only for
+    a class that passed the `classes` check, and `run` clears both together, so a hit skips that probe.
+  - `method_names`: every method name of every class of the running program. `find_method_in_class`
+    answers "not found" for any other name without walking (every dunder probe: `obj == null`,
+    `obj.x = v` -> `__set_x`, `obj[k]` -> `__getitem__`, `str(obj)` -> `toString`), and the field-read
+    shortcuts (`GetField`, `LoadField`, `LoadSlotField`) only apply to names that are not methods. **Rule:
+    any new way of running program code on a VM must set it** (`run` does; `TaskContext` / `worker_seed`
+    copy it into task, `parallel_map` and server worker VMs).
+- **`this` in a frame slot** (`Program::this_slots`, see [call_frames.md](call_frames.md)): an instance
+  method of a slot-mode program whose only uses of `this` are `Load("this")` / `IndexWrite("this")` (no
+  closure, nested function, generator or debugger checkpoint in the body) reads `this` from slot
+  `arity`. Every binder binds the parameters first and then calls `bind_this`. An instance method run
+  without a receiver (`C.method()`) reaches the cold path of `LoadSlot` / `IndexWriteSlot`, which falls
+  back to the named lookup, so it fails exactly as before.
+- **Object fields** are a `FieldMap` (`OrderedMap<Value>`: linear up to 8 fields, then the hashed
+  index; `KStr` keys). Field order is not observable from scripts.
+- **In-place index writes** (`IndexWrite` / `IndexWriteSlot`): `obj.f = v` with a string key, `d[k] = v`
+  with a string or number key and `a[i] = v` with a number index go straight through the shared handle.
+  The object case is only taken when no `set f(v)` accessor exists (`property_method`, whose "the program
+  has no accessors at all" flag is cached against `method_bytecode.len()`); setters, `__setitem__`,
+  big-integer indexes and errors use the generic path.
+- **Closures through the function JIT** (`CallDynamic` -> `FnJit::try_call_caps`): only for a function
+  value whose captures are all read-only and slot-bound (or that has none), called with exactly its
+  arity. Read-only captures are copied when the closure is created and never written back, so the values
+  passed to native code cannot go stale. The compiled unit is keyed with `CLOSURE_BIT`, separate from the
+  same body called as a plain function.
+- **Calls without a call scope** (`Program::scopeless`): bodies whose every instruction is `scope_free`
+  (`compiler.rs`: slots, stack, arithmetic, jumps, calls, returns, field reads, slot index writes,
+  builtins by id; no named load or store, `for` variable, block scope, closure, generator, `try`,
+  builtin by name, tail call; none at all in debugger builds) are entered without pushing a scope when
+  the caller binds nothing by name either (no implicit `args`, no named captures, `this` in a slot).
+  The call-stack entry carries `SCOPELESS_CALL` and `Ret` pops no scope for it (`return_address` strips
+  the mark for the debugger). Everything that unwinds (handlers, generators, nested runs) truncates the
+  scope stack to a recorded length, so it needs no change. **Rule:** a new instruction that reads or
+  writes a named variable must not be added to `scope_free`; a new binder that stores a name into the
+  call scope must pass `free = false`.
+- **Builtin shortcuts**: `str(n)` of a whole number below 9e18 writes the digits into an inline string
+  (same text as `Value`'s `Display`); `delete(d, "k")` on a dict removes in place. Both are skipped while
+  a debug build injects builtin panics (`KILLER_TEST_PANIC_AT`).
+- **GC**: leaf containers (holding no container) are left out of the trial-deletion graph; they cannot be
+  on a cycle and are freed when their holders are. The edges found while counting are reused for the
+  liveness pass, and the registry is rebuilt from what the first pass saw alive (minus what it cleared), so a
+  leaf that only a cleared cycle held keeps a dead registry entry until the next prune.
+
+For a purity / memoization pass (speed plan B1): because method dispatch is static per program, the
+target of `obj.m()` is determined by the receiver's class alone, and the only ways a method body can read
+`this` by name are the ones that disable the slot rewrite above.
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,

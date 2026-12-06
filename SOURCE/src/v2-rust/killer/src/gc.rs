@@ -123,15 +123,23 @@ impl Node {
             Node::Cell(r) => r.try_borrow().map(|b| f(&b)).is_ok(),
         }
     }
+    /// Holds no container (so it cannot be on a cycle). A container borrowed right now is not a leaf:
+    /// it stays in the graph, where it is treated as live.
+    fn is_leaf(&self) -> bool {
+        let mut edge = false;
+        let readable = self.each_value(&mut |v| {
+            if !edge {
+                each_edge(v, &mut |_| edge = true);
+            }
+        });
+        readable && !edge
+    }
     /// Move the contents out (to be dropped by the caller once no borrow is held); None when borrowed.
     fn take_contents(&self) -> Option<Vec<Value>> {
         match self {
             Node::Arr(r) => r.try_borrow_mut().ok().map(|mut b| std::mem::take(&mut *b)),
             Node::Dict(r) => r.try_borrow_mut().ok().map(|mut b| b.take_values()),
-            Node::Obj(r) => r
-                .try_borrow_mut()
-                .ok()
-                .map(|mut b| b.fields.drain().map(|(_, v)| v).collect()),
+            Node::Obj(r) => r.try_borrow_mut().ok().map(|mut b| b.fields.take_values()),
             Node::Caps(r) => r
                 .try_borrow_mut()
                 .ok()
@@ -233,18 +241,42 @@ where
 {
     // Work on a private copy of the registry: dropping garbage below may run code that registers or prunes.
     let heap: Vec<WeakNode> = GC_HEAP.with(|h| std::mem::take(&mut *h.borrow_mut()));
-    let nodes: Vec<Node> = heap.iter().filter_map(|w| w.upgrade()).collect();
+    // Leaves (containers holding no container: a list of numbers, a dict of strings) cannot be part of a
+    // cycle, so they are left out of the graph: nothing they hold can be counted, and they are never
+    // cleared themselves (one held only by a garbage cycle is freed when the cycle's contents are
+    // dropped). The result for every other container is the same as with them included; the map and the
+    // passes below shrink by the leaves (typically half the containers of record-like data).
+    // `alive[k]`: registry entry `k` was alive when the collection started (it is kept below unless the
+    // collection clears it); `slot_of[i]`: the registry entry of graph node `i`.
+    let mut alive = vec![false; heap.len()];
+    let mut slot_of: Vec<usize> = Vec::new();
+    let mut nodes: Vec<Node> = Vec::new();
+    for (k, w) in heap.iter().enumerate() {
+        if let Some(node) = w.upgrade() {
+            alive[k] = true;
+            if !node.is_leaf() {
+                nodes.push(node);
+                slot_of.push(k);
+            }
+        }
+    }
     let n = nodes.len();
     let index: PtrMap = nodes.iter().enumerate().map(|(i, nd)| (nd.ptr(), i)).collect();
 
-    // References held inside registered containers.
+    // References held inside registered containers. The edges found are kept (`edges[starts[i]..starts[i + 1]]`
+    // are the nodes `i` holds) so that the liveness pass below neither scans the containers again nor looks
+    // the addresses up a second time; nothing runs in between, so they are exactly what it would find.
     let mut internal = vec![0usize; n];
     let mut live = vec![false; n];
+    let mut starts: Vec<usize> = Vec::with_capacity(n + 1);
+    let mut edges: Vec<u32> = Vec::with_capacity(n);
     for (i, node) in nodes.iter().enumerate() {
+        starts.push(edges.len());
         let readable = node.each_value(&mut |v| {
             each_edge(v, &mut |p| {
                 if let Some(&j) = index.get(&p) {
                     internal[j] += 1;
+                    edges.push(j as u32);
                 }
             })
         });
@@ -252,6 +284,7 @@ where
             live[i] = true; // being mutated right now: leave it alone (its targets stay live by the count)
         }
     }
+    starts.push(edges.len());
 
     // A holder outside the registered containers (`nodes` itself holds exactly one reference) keeps it live.
     let mut work: Vec<usize> = Vec::new();
@@ -263,22 +296,21 @@ where
     }
     // Everything reachable from a live container is live.
     while let Some(i) = work.pop() {
-        let mut found: Vec<usize> = Vec::new();
-        nodes[i].each_value(&mut |v| each_edge(v, &mut |p| found.push(p)));
-        for p in found {
-            if let Some(&j) = index.get(&p) {
-                if !live[j] {
-                    live[j] = true;
-                    work.push(j);
-                }
+        for &j in &edges[starts[i]..starts[i + 1]] {
+            let j = j as usize;
+            if !live[j] {
+                live[j] = true;
+                work.push(j);
             }
         }
     }
+    drop(index);
 
     // The rest are unreachable cycles: take their contents out and drop them with no borrow held.
     let mut garbage: Vec<Vec<Value>> = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
         if !live[i] {
+            alive[slot_of[i]] = false;
             if let Some(c) = node.take_contents() {
                 garbage.push(c);
             }
@@ -291,7 +323,14 @@ where
     GC_HEAP.with(|h| {
         let mut h = h.borrow_mut();
         let added = std::mem::take(&mut *h);
-        let mut kept: Vec<WeakNode> = heap.into_iter().filter(|w| w.alive()).collect();
+        // survivors without touching every container again: the entries that were alive and not cleared
+        // (a leaf that only a cleared cycle held is dead now; its entry goes at the next prune)
+        let mut kept: Vec<WeakNode> = heap
+            .into_iter()
+            .zip(alive)
+            .filter(|(_, a)| *a)
+            .map(|(w, _)| w)
+            .collect();
         kept.extend(added);
         PRUNE_AT.with(|p| p.set((kept.len() * 2).max(4096)));
         *h = kept;
