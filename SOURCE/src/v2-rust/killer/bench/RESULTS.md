@@ -524,3 +524,30 @@ tick count). try_catch read one tick higher at its normal size (0.094 -> 0.109 s
 iterations it is 11.6% faster (0.672 -> 0.594 s CPU).
 
 Tests: 4285 passed, 0 failed (full `cargo test --lib --tests`); parity 166/166.
+
+## Cross-language comparison (bench/xlang, release f4ef025, 2026-12-06)
+
+Same nine programs in Killer, Python 3.12.10, Ruby 3.3.11 (no YJIT in this build), Java (OpenJDK 21.0.3) and Rust
+1.96 (`-C opt-level=3`); all five print identical output. Whole-process wall seconds (startup included: about
+0.05 s for Rust and 0.15 s for the JVM on this Windows machine), median of 9 alternating runs on a quiet machine.
+Java and Rust use a string builder for str_concat. Reproduce with `python bench/xlang/run.py` (see its header).
+
+| benchmark | Killer | Python | Ruby | Java | Rust |
+|---|---:|---:|---:|---:|---:|
+| fib | 0.089 | 0.135 | 0.378 | 0.189 | 0.079 |
+| closures | 0.310 | 0.197 | 0.424 | 0.255 | 0.194 |
+| dict_ops | 0.442 | 0.245 | 0.573 | 0.311 | 0.189 |
+| obj_methods | 0.486 | 0.164 | 0.359 | 0.195 | 0.053 |
+| str_concat | 0.089 | 2.261 | 10.180 | 0.230 | 0.054 |
+| sorted_key | 0.152 | 0.129 | 0.820 | 0.251 | 0.052 |
+| word_freq | 0.281 | 0.211 | 0.531 | 0.264 | 0.100 |
+| nested_data | 0.393 | 0.206 | 0.438 | 0.290 | 0.146 |
+| list_comp | 0.360 | 0.219 | 0.423 | 0.269 | 0.068 |
+
+Geometric mean of time relative to Python (lower is faster): Killer  1.01, Python  1.00, Ruby    2.76, Java    1.02, Rust    0.37.
+
+Killer is level with Python overall and with Java on these short programs (where JVM startup dominates); it wins
+fib (JIT) and str_concat, and is behind Python on obj_methods (about 3x), dict_ops, nested_data, list_comp and
+closures (1.6-1.9x). Ruby without YJIT is about 2.8x slower than Python; Rust is about 2.7x faster than Python
+here and far more on long-running work.
+

@@ -1,0 +1,4 @@
+*.class
+rs/bench.exe
+rs/bench
+rs/*.pdb
