@@ -3,8 +3,8 @@
 //! Union, Intersect, Subtract operations using BSP tree decomposition.
 //! Also: extrude path, lathe (revolve), and parametric surface generators.
 
+use super::geometry3d::{BufferGeometry, Triangle, Vertex};
 use super::scene3d::Vec3;
-use super::geometry3d::{BufferGeometry, Vertex, Triangle};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // CSG Polygon / Plane
@@ -22,7 +22,10 @@ impl CsgPolygon {
         let ab = b.sub(&a);
         let ac = c.sub(&a);
         let normal = ab.cross(&ac).normalize();
-        CsgPolygon { vertices: vec![a, b, c], normal }
+        CsgPolygon {
+            vertices: vec![a, b, c],
+            normal,
+        }
     }
 
     pub fn flip(&mut self) {
@@ -31,7 +34,10 @@ impl CsgPolygon {
     }
 
     pub fn plane(&self) -> CsgPlane {
-        CsgPlane { normal: self.normal, w: self.normal.dot(&self.vertices[0]) }
+        CsgPlane {
+            normal: self.normal,
+            w: self.normal.dot(&self.vertices[0]),
+        }
     }
 }
 
@@ -52,20 +58,34 @@ const SPANNING: u8 = 3;
 impl CsgPlane {
     pub fn classify_point(&self, p: &Vec3) -> u8 {
         let t = self.normal.dot(p) - self.w;
-        if t > EPSILON { FRONT }
-        else if t < -EPSILON { BACK }
-        else { COPLANAR }
+        if t > EPSILON {
+            FRONT
+        } else if t < -EPSILON {
+            BACK
+        } else {
+            COPLANAR
+        }
     }
 
     /// Split polygon by this plane into front/back/coplanar lists.
-    pub fn split_polygon(&self, polygon: &CsgPolygon, coplanar_front: &mut Vec<CsgPolygon>,
-                          coplanar_back: &mut Vec<CsgPolygon>, front: &mut Vec<CsgPolygon>, back: &mut Vec<CsgPolygon>) {
+    pub fn split_polygon(
+        &self,
+        polygon: &CsgPolygon,
+        coplanar_front: &mut Vec<CsgPolygon>,
+        coplanar_back: &mut Vec<CsgPolygon>,
+        front: &mut Vec<CsgPolygon>,
+        back: &mut Vec<CsgPolygon>,
+    ) {
         let mut polygon_type = 0u8;
-        let types: Vec<u8> = polygon.vertices.iter().map(|v| {
-            let t = self.classify_point(v);
-            polygon_type |= t;
-            t
-        }).collect();
+        let types: Vec<u8> = polygon
+            .vertices
+            .iter()
+            .map(|v| {
+                let t = self.classify_point(v);
+                polygon_type |= t;
+                t
+            })
+            .collect();
 
         match polygon_type {
             COPLANAR => {
@@ -88,8 +108,12 @@ impl CsgPlane {
                     let vi = &polygon.vertices[i];
                     let vj = &polygon.vertices[j];
 
-                    if ti != BACK { f_verts.push(*vi); }
-                    if ti != FRONT { b_verts.push(*vi); }
+                    if ti != BACK {
+                        f_verts.push(*vi);
+                    }
+                    if ti != FRONT {
+                        b_verts.push(*vi);
+                    }
 
                     if (ti | tj) == SPANNING {
                         let t = (self.w - self.normal.dot(vi)) / self.normal.dot(&vj.sub(vi));
@@ -99,10 +123,16 @@ impl CsgPlane {
                     }
                 }
                 if f_verts.len() >= 3 {
-                    front.push(CsgPolygon { vertices: f_verts, normal: polygon.normal });
+                    front.push(CsgPolygon {
+                        vertices: f_verts,
+                        normal: polygon.normal,
+                    });
                 }
                 if b_verts.len() >= 3 {
-                    back.push(CsgPolygon { vertices: b_verts, normal: polygon.normal });
+                    back.push(CsgPolygon {
+                        vertices: b_verts,
+                        normal: polygon.normal,
+                    });
                 }
             }
         }
@@ -123,19 +153,32 @@ pub struct CsgNode {
 
 impl CsgNode {
     pub fn new(polygons: Vec<CsgPolygon>) -> Self {
-        let mut node = CsgNode { plane: None, front: None, back: None, polygons: Vec::new() };
-        if !polygons.is_empty() { node.build(polygons); }
+        let mut node = CsgNode {
+            plane: None,
+            front: None,
+            back: None,
+            polygons: Vec::new(),
+        };
+        if !polygons.is_empty() {
+            node.build(polygons);
+        }
         node
     }
 
     fn invert(&mut self) {
-        for poly in &mut self.polygons { poly.flip(); }
+        for poly in &mut self.polygons {
+            poly.flip();
+        }
         if let Some(ref mut plane) = self.plane {
             plane.normal = plane.normal.scale(-1.0);
             plane.w = -plane.w;
         }
-        if let Some(ref mut f) = self.front { f.invert(); }
-        if let Some(ref mut b) = self.back { b.invert(); }
+        if let Some(ref mut f) = self.front {
+            f.invert();
+        }
+        if let Some(ref mut b) = self.back {
+            b.invert();
+        }
         std::mem::swap(&mut self.front, &mut self.back);
     }
 
@@ -153,27 +196,43 @@ impl CsgNode {
             front.extend(cf);
             back.extend(cb);
         }
-        if let Some(ref f) = self.front { front = f.clip_polygons(&front); }
-        if let Some(ref b) = self.back { back = b.clip_polygons(&back); } else { back.clear(); }
+        if let Some(ref f) = self.front {
+            front = f.clip_polygons(&front);
+        }
+        if let Some(ref b) = self.back {
+            back = b.clip_polygons(&back);
+        } else {
+            back.clear();
+        }
         front.extend(back);
         front
     }
 
     fn clip_to(&mut self, bsp: &CsgNode) {
         self.polygons = bsp.clip_polygons(&self.polygons);
-        if let Some(ref mut f) = self.front { f.clip_to(bsp); }
-        if let Some(ref mut b) = self.back { b.clip_to(bsp); }
+        if let Some(ref mut f) = self.front {
+            f.clip_to(bsp);
+        }
+        if let Some(ref mut b) = self.back {
+            b.clip_to(bsp);
+        }
     }
 
     fn all_polygons(&self) -> Vec<CsgPolygon> {
         let mut polys = self.polygons.clone();
-        if let Some(ref f) = self.front { polys.extend(f.all_polygons()); }
-        if let Some(ref b) = self.back { polys.extend(b.all_polygons()); }
+        if let Some(ref f) = self.front {
+            polys.extend(f.all_polygons());
+        }
+        if let Some(ref b) = self.back {
+            polys.extend(b.all_polygons());
+        }
         polys
     }
 
     fn build(&mut self, polygons: Vec<CsgPolygon>) {
-        if polygons.is_empty() { return; }
+        if polygons.is_empty() {
+            return;
+        }
         if self.plane.is_none() {
             self.plane = Some(polygons[0].plane());
         }
@@ -190,11 +249,25 @@ impl CsgNode {
         }
         self.polygons.extend(coplanar);
         if !front.is_empty() {
-            if self.front.is_none() { self.front = Some(Box::new(CsgNode { plane: None, front: None, back: None, polygons: Vec::new() })); }
+            if self.front.is_none() {
+                self.front = Some(Box::new(CsgNode {
+                    plane: None,
+                    front: None,
+                    back: None,
+                    polygons: Vec::new(),
+                }));
+            }
             self.front.as_mut().unwrap().build(front);
         }
         if !back.is_empty() {
-            if self.back.is_none() { self.back = Some(Box::new(CsgNode { plane: None, front: None, back: None, polygons: Vec::new() })); }
+            if self.back.is_none() {
+                self.back = Some(Box::new(CsgNode {
+                    plane: None,
+                    front: None,
+                    back: None,
+                    polygons: Vec::new(),
+                }));
+            }
             self.back.as_mut().unwrap().build(back);
         }
     }
@@ -206,12 +279,15 @@ impl CsgNode {
 
 /// Convert BufferGeometry to CSG polygons.
 pub fn geometry_to_csg(geo: &BufferGeometry) -> Vec<CsgPolygon> {
-    geo.indices.iter().map(|tri| {
-        let a = geo.vertices[tri.0 as usize].position;
-        let b = geo.vertices[tri.1 as usize].position;
-        let c = geo.vertices[tri.2 as usize].position;
-        CsgPolygon::from_triangle(a, b, c)
-    }).collect()
+    geo.indices
+        .iter()
+        .map(|tri| {
+            let a = geo.vertices[tri.0 as usize].position;
+            let b = geo.vertices[tri.1 as usize].position;
+            let c = geo.vertices[tri.2 as usize].position;
+            CsgPolygon::from_triangle(a, b, c)
+        })
+        .collect()
 }
 
 /// Convert CSG polygons back to BufferGeometry.
@@ -221,14 +297,23 @@ pub fn csg_to_geometry(polygons: &[CsgPolygon]) -> BufferGeometry {
     for poly in polygons {
         let base = vertices.len() as u32;
         for v in &poly.vertices {
-            vertices.push(Vertex { position: *v, normal: poly.normal, uv: [0.0, 0.0] });
+            vertices.push(Vertex {
+                position: *v,
+                normal: poly.normal,
+                uv: [0.0, 0.0],
+            });
         }
         // Fan triangulate
         for i in 1..poly.vertices.len() as u32 - 1 {
             indices.push(Triangle(base, base + i, base + i + 1));
         }
     }
-    let mut geo = BufferGeometry { vertices, indices, bounding_box: None, bounding_sphere: None };
+    let mut geo = BufferGeometry {
+        vertices,
+        indices,
+        bounding_box: None,
+        bounding_sphere: None,
+    };
     geo.compute_bounds();
     geo
 }
@@ -286,12 +371,20 @@ pub fn extrude(path: &[Vec3], direction: &Vec3, cap: bool) -> BufferGeometry {
 
     // Bottom ring
     for p in path {
-        vertices.push(Vertex { position: *p, normal: direction.scale(-1.0).normalize(), uv: [0.0, 0.0] });
+        vertices.push(Vertex {
+            position: *p,
+            normal: direction.scale(-1.0).normalize(),
+            uv: [0.0, 0.0],
+        });
     }
     // Top ring
     for p in path {
         let top = p.add(direction);
-        vertices.push(Vertex { position: top, normal: direction.normalize(), uv: [0.0, 1.0] });
+        vertices.push(Vertex {
+            position: top,
+            normal: direction.normalize(),
+            uv: [0.0, 1.0],
+        });
     }
     // Side quads
     for i in 0..n {
@@ -310,7 +403,12 @@ pub fn extrude(path: &[Vec3], direction: &Vec3, cap: bool) -> BufferGeometry {
             indices.push(Triangle(n as u32, n as u32 + i, n as u32 + i + 1));
         }
     }
-    let mut geo = BufferGeometry { vertices, indices, bounding_box: None, bounding_sphere: None };
+    let mut geo = BufferGeometry {
+        vertices,
+        indices,
+        bounding_box: None,
+        bounding_sphere: None,
+    };
     geo.compute_bounds();
     geo
 }
@@ -329,7 +427,11 @@ pub fn lathe(profile: &[Vec3], segments: usize) -> BufferGeometry {
             let x = p.x * cos_a;
             let z = p.x * sin_a;
             let normal = Vec3::new(cos_a, 0.0, sin_a);
-            vertices.push(Vertex { position: Vec3::new(x, p.y, z), normal, uv: [s as f64 / segments as f64, 0.0] });
+            vertices.push(Vertex {
+                position: Vec3::new(x, p.y, z),
+                normal,
+                uv: [s as f64 / segments as f64, 0.0],
+            });
         }
     }
 
@@ -344,7 +446,12 @@ pub fn lathe(profile: &[Vec3], segments: usize) -> BufferGeometry {
             indices.push(Triangle(b, c, d));
         }
     }
-    let mut geo = BufferGeometry { vertices, indices, bounding_box: None, bounding_sphere: None };
+    let mut geo = BufferGeometry {
+        vertices,
+        indices,
+        bounding_box: None,
+        bounding_sphere: None,
+    };
     geo.compute_bounds();
     geo
 }
@@ -355,8 +462,8 @@ pub fn lathe(profile: &[Vec3], segments: usize) -> BufferGeometry {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::geometry3d::box_geometry;
+    use super::*;
 
     #[test]
     fn polygon_from_triangle() {

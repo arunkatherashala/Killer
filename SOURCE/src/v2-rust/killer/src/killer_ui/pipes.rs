@@ -30,7 +30,13 @@ impl PipeValue {
             PipeValue::Float(f) => format!("{f}"),
             PipeValue::Str(s) => s.clone(),
             PipeValue::List(l) => format!("[{}]", l.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(", ")),
-            PipeValue::Map(m) => format!("{{{}}}", m.iter().map(|(k, v)| format!("{k}: {}", v.as_str())).collect::<Vec<_>>().join(", ")),
+            PipeValue::Map(m) => format!(
+                "{{{}}}",
+                m.iter()
+                    .map(|(k, v)| format!("{k}: {}", v.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 }
@@ -49,25 +55,46 @@ pub fn pipe_lowercase(val: &PipeValue, _args: &[PipeValue]) -> PipeValue {
 
 pub fn pipe_titlecase(val: &PipeValue, _args: &[PipeValue]) -> PipeValue {
     let s = val.as_str();
-    let result: String = s.split_whitespace().map(|word| {
-        let mut chars = word.chars();
-        match chars.next() {
-            Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str().to_lowercase()),
-            None => String::new(),
-        }
-    }).collect::<Vec<_>>().join(" ");
+    let result: String = s
+        .split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str().to_lowercase()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     PipeValue::Str(result)
 }
 
 pub fn pipe_json(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
-    let indent = args.first().and_then(|a| if let PipeValue::Int(n) = a { Some(*n as usize) } else { None }).unwrap_or(0);
+    let indent = args
+        .first()
+        .and_then(|a| {
+            if let PipeValue::Int(n) = a {
+                Some(*n as usize)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
     let json = to_json(val, indent, 0);
     PipeValue::Str(json)
 }
 
 fn to_json(val: &PipeValue, indent: usize, depth: usize) -> String {
-    let prefix = if indent > 0 { " ".repeat(indent * depth) } else { String::new() };
-    let inner_prefix = if indent > 0 { " ".repeat(indent * (depth + 1)) } else { String::new() };
+    let prefix = if indent > 0 {
+        " ".repeat(indent * depth)
+    } else {
+        String::new()
+    };
+    let inner_prefix = if indent > 0 {
+        " ".repeat(indent * (depth + 1))
+    } else {
+        String::new()
+    };
     let nl = if indent > 0 { "\n" } else { "" };
     match val {
         PipeValue::Null => "null".into(),
@@ -76,13 +103,23 @@ fn to_json(val: &PipeValue, indent: usize, depth: usize) -> String {
         PipeValue::Float(f) => format!("{f}"),
         PipeValue::Str(s) => format!("\"{s}\""),
         PipeValue::List(items) => {
-            if items.is_empty() { return "[]".into(); }
-            let inner: Vec<String> = items.iter().map(|v| format!("{inner_prefix}{}", to_json(v, indent, depth + 1))).collect();
+            if items.is_empty() {
+                return "[]".into();
+            }
+            let inner: Vec<String> = items
+                .iter()
+                .map(|v| format!("{inner_prefix}{}", to_json(v, indent, depth + 1)))
+                .collect();
             format!("[{nl}{}{nl}{prefix}]", inner.join(&format!(",{nl}")))
         }
         PipeValue::Map(pairs) => {
-            if pairs.is_empty() { return "{}".into(); }
-            let inner: Vec<String> = pairs.iter().map(|(k, v)| format!("{inner_prefix}\"{k}\": {}", to_json(v, indent, depth + 1))).collect();
+            if pairs.is_empty() {
+                return "{}".into();
+            }
+            let inner: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| format!("{inner_prefix}\"{k}\": {}", to_json(v, indent, depth + 1)))
+                .collect();
             format!("{{{nl}{}{nl}{prefix}}}", inner.join(&format!(",{nl}")))
         }
     }
@@ -95,7 +132,16 @@ pub fn pipe_number(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
         PipeValue::Float(f) => *f,
         _ => return val.clone(),
     };
-    let decimals = args.first().and_then(|a| if let PipeValue::Int(n) = a { Some(*n as usize) } else { None }).unwrap_or(0);
+    let decimals = args
+        .first()
+        .and_then(|a| {
+            if let PipeValue::Int(n) = a {
+                Some(*n as usize)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
     PipeValue::Str(format!("{:.prec$}", num, prec = decimals))
 }
 
@@ -117,14 +163,38 @@ pub fn pipe_percent(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
         PipeValue::Float(f) => *f,
         _ => return val.clone(),
     };
-    let decimals = args.first().and_then(|a| if let PipeValue::Int(n) = a { Some(*n as usize) } else { None }).unwrap_or(0);
+    let decimals = args
+        .first()
+        .and_then(|a| {
+            if let PipeValue::Int(n) = a {
+                Some(*n as usize)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
     PipeValue::Str(format!("{:.prec$}%", num * 100.0, prec = decimals))
 }
 
 /// Slice pipe: `{{ list | slice:1:3 }}`.
 pub fn pipe_slice(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
-    let start = args.first().and_then(|a| if let PipeValue::Int(n) = a { Some(*n as usize) } else { None }).unwrap_or(0);
-    let end = args.get(1).and_then(|a| if let PipeValue::Int(n) = a { Some(*n as usize) } else { None });
+    let start = args
+        .first()
+        .and_then(|a| {
+            if let PipeValue::Int(n) = a {
+                Some(*n as usize)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    let end = args.get(1).and_then(|a| {
+        if let PipeValue::Int(n) = a {
+            Some(*n as usize)
+        } else {
+            None
+        }
+    });
     match val {
         PipeValue::Str(s) => {
             let e = end.unwrap_or(s.len()).min(s.len());
@@ -142,7 +212,16 @@ pub fn pipe_slice(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
 
 /// Truncate pipe: `{{ text | truncate:50 }}`.
 pub fn pipe_truncate(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
-    let max_len = args.first().and_then(|a| if let PipeValue::Int(n) = a { Some(*n as usize) } else { None }).unwrap_or(100);
+    let max_len = args
+        .first()
+        .and_then(|a| {
+            if let PipeValue::Int(n) = a {
+                Some(*n as usize)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(100);
     let suffix = args.get(1).map(|a| a.as_str()).unwrap_or_else(|| "...".into());
     let s = val.as_str();
     if s.len() <= max_len {
@@ -155,12 +234,17 @@ pub fn pipe_truncate(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
 /// KeyValue pipe: converts Map to List of {key, value} pairs.
 pub fn pipe_keyvalue(val: &PipeValue, _args: &[PipeValue]) -> PipeValue {
     if let PipeValue::Map(pairs) = val {
-        PipeValue::List(pairs.iter().map(|(k, v)| {
-            PipeValue::Map(vec![
-                ("key".into(), PipeValue::Str(k.clone())),
-                ("value".into(), v.clone()),
-            ])
-        }).collect())
+        PipeValue::List(
+            pairs
+                .iter()
+                .map(|(k, v)| {
+                    PipeValue::Map(vec![
+                        ("key".into(), PipeValue::Str(k.clone())),
+                        ("value".into(), v.clone()),
+                    ])
+                })
+                .collect(),
+        )
     } else {
         val.clone()
     }
@@ -178,8 +262,14 @@ pub fn pipe_date(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
     let mut y = 1970i64;
     let mut remaining = days;
     while remaining >= 365 {
-        let leap = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
-        if remaining < leap { break; }
+        let leap = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+            366
+        } else {
+            365
+        };
+        if remaining < leap {
+            break;
+        }
         remaining -= leap;
         y += 1;
     }
@@ -187,7 +277,9 @@ pub fn pipe_date(val: &PipeValue, args: &[PipeValue]) -> PipeValue {
     let mdays = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let mut m = 0;
     for md in &mdays {
-        if remaining < *md { break; }
+        if remaining < *md {
+            break;
+        }
         remaining -= md;
         m += 1;
     }
@@ -248,12 +340,18 @@ impl PipeRegistry {
         current
     }
 
-    pub fn pipe_count(&self) -> usize { self.pipes.len() }
-    pub fn has_pipe(&self, name: &str) -> bool { self.pipes.contains_key(name) }
+    pub fn pipe_count(&self) -> usize {
+        self.pipes.len()
+    }
+    pub fn has_pipe(&self, name: &str) -> bool {
+        self.pipes.contains_key(name)
+    }
 }
 
 impl Default for PipeRegistry {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -284,8 +382,8 @@ mod tests {
 
     #[test]
     fn number_format() {
-        let r = pipe_number(&PipeValue::Float(3.14159), &[PipeValue::Int(2)]);
-        assert_eq!(r, PipeValue::Str("3.14".into()));
+        let r = pipe_number(&PipeValue::Float(1.23456), &[PipeValue::Int(2)]);
+        assert_eq!(r, PipeValue::Str("1.23".into()));
     }
 
     #[test]
@@ -302,13 +400,21 @@ mod tests {
 
     #[test]
     fn slice_string() {
-        let r = pipe_slice(&PipeValue::Str("abcdef".into()), &[PipeValue::Int(1), PipeValue::Int(4)]);
+        let r = pipe_slice(
+            &PipeValue::Str("abcdef".into()),
+            &[PipeValue::Int(1), PipeValue::Int(4)],
+        );
         assert_eq!(r, PipeValue::Str("bcd".into()));
     }
 
     #[test]
     fn slice_list() {
-        let list = PipeValue::List(vec![PipeValue::Int(10), PipeValue::Int(20), PipeValue::Int(30), PipeValue::Int(40)]);
+        let list = PipeValue::List(vec![
+            PipeValue::Int(10),
+            PipeValue::Int(20),
+            PipeValue::Int(30),
+            PipeValue::Int(40),
+        ]);
         let r = pipe_slice(&list, &[PipeValue::Int(1), PipeValue::Int(3)]);
         assert_eq!(r, PipeValue::List(vec![PipeValue::Int(20), PipeValue::Int(30)]));
     }

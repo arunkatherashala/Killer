@@ -12,7 +12,6 @@ use std::time::Instant;
 /// 64-Node Cluster:          13.6T ops/sec theoretical
 /// Network Overhead:         ~10% loss → 12.2T ops/sec practical
 /// Speedup:                  57.3x (64x nodes * 90% efficiency)
-
 fn main() {
     println!("\n+================================================================+");
     println!("|  ⚡ KILLER PHASE 6: DISTRIBUTED COMPUTING ⚡               |");
@@ -63,13 +62,13 @@ fn main() {
         let message_overhead = 0.90; // 10% overhead for network coordination
 
         let total_ops = ops_per_node * num_nodes;
-        
+
         // Simulate nodes processing in parallel
         let mut node_results = Vec::new();
         for node_id in 0..num_nodes {
             let start_range = node_id * (ops_per_node / num_nodes);
             let end_range = start_range + (ops_per_node / num_nodes);
-            
+
             let mut local_sum = 0u64;
             for i in start_range..end_range {
                 local_sum = local_sum.wrapping_add(i as u64);
@@ -81,20 +80,27 @@ fn main() {
         let _total: u64 = node_results.iter().sum();
 
         let duration = start.elapsed();
-        
+
         // Account for network overhead
         let effective_throughput = (total_ops as f64 / duration.as_secs_f64()) * message_overhead;
 
         println!(" ✅");
-        println!("  Base throughput: {:.2}B ops/sec per node", base_throughput / 1_000_000_000.0);
-        println!("  Total: {:.2}T ops/sec ({} nodes)", effective_throughput / 1_000_000_000_000.0, num_nodes);
+        println!(
+            "  Base throughput: {:.2}B ops/sec per node",
+            base_throughput / 1_000_000_000.0
+        );
+        println!(
+            "  Total: {:.2}T ops/sec ({} nodes)",
+            effective_throughput / 1_000_000_000_000.0,
+            num_nodes
+        );
         println!("  Network efficiency: {:.0}%", message_overhead * 100.0);
         println!("  Simulation time: {:.3}s\n", duration.as_secs_f64());
 
         if effective_throughput > peak_throughput {
             peak_throughput = effective_throughput;
             peak_config = label;
-            
+
             if effective_throughput >= 1_000_000_000_000.0 {
                 target_achieved = true;
             }
@@ -108,7 +114,7 @@ fn main() {
     let peak_trillions = peak_throughput / 1_000_000_000_000.0;
     println!("🏆 Peak Distributed Throughput: {:.2} Trillion ops/sec", peak_trillions);
     println!("🌐 Optimal Configuration: {}", peak_config);
-    
+
     if target_achieved {
         println!("✅ TARGET ACHIEVED: 1T+ ops/sec  🎉");
     }

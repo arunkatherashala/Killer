@@ -57,7 +57,7 @@ impl fmt::Display for TypeKind {
 #[derive(Clone, Debug)]
 pub struct TypeAnnotation {
     pub kind: TypeKind,
-    pub optional: bool,  // For nullable types in future
+    pub optional: bool, // For nullable types in future
 }
 
 impl TypeAnnotation {
@@ -71,18 +71,12 @@ impl TypeAnnotation {
             "any" => TypeKind::Any,
             _ => TypeKind::Custom(name.to_string()),
         };
-        Some(TypeAnnotation {
-            kind,
-            optional: false,
-        })
+        Some(TypeAnnotation { kind, optional: false })
     }
 
     /// Create from TypeKind
     pub fn new(kind: TypeKind) -> Self {
-        TypeAnnotation {
-            kind,
-            optional: false,
-        }
+        TypeAnnotation { kind, optional: false }
     }
 
     /// Mark as optional
@@ -230,9 +224,7 @@ impl TypeChecker {
             // Boolean can be assigned to Boolean
             (TypeKind::Boolean, TypeKind::Boolean) => true,
             // Array types must match element types
-            (TypeKind::Array(a), TypeKind::Array(b)) => {
-                Self::is_assignable(a, b)
-            }
+            (TypeKind::Array(a), TypeKind::Array(b)) => Self::is_assignable(a, b),
             // Other combinations are not compatible
             _ => false,
         }
@@ -297,9 +289,7 @@ impl TypeChecker {
         }
 
         // Check for string literal
-        if (value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with('\'') && value.ends_with('\''))
-        {
+        if (value.starts_with('"') && value.ends_with('"')) || (value.starts_with('\'') && value.ends_with('\'')) {
             return TypeKind::String;
         }
 
@@ -362,28 +352,16 @@ mod tests {
 
     #[test]
     fn test_type_compatibility() {
-        assert!(TypeChecker::is_assignable(
-            &TypeKind::Number,
-            &TypeKind::Number
-        ));
-        assert!(!TypeChecker::is_assignable(
-            &TypeKind::Number,
-            &TypeKind::String
-        ));
-        assert!(TypeChecker::is_assignable(
-            &TypeKind::Any,
-            &TypeKind::Number
-        ));
+        assert!(TypeChecker::is_assignable(&TypeKind::Number, &TypeKind::Number));
+        assert!(!TypeChecker::is_assignable(&TypeKind::Number, &TypeKind::String));
+        assert!(TypeChecker::is_assignable(&TypeKind::Any, &TypeKind::Number));
     }
 
     #[test]
     fn test_type_inference() {
         assert_eq!(TypeChecker::infer_type("42"), TypeKind::Number);
         assert_eq!(TypeChecker::infer_type("3.14"), TypeKind::Number);
-        assert_eq!(
-            TypeChecker::infer_type("\"hello\""),
-            TypeKind::String
-        );
+        assert_eq!(TypeChecker::infer_type("\"hello\""), TypeKind::String);
         assert_eq!(TypeChecker::infer_type("true"), TypeKind::Boolean);
         assert_eq!(TypeChecker::infer_type("false"), TypeKind::Boolean);
     }
@@ -417,9 +395,6 @@ mod tests {
         assert_eq!(TypeKind::Boolean.to_string(), "boolean");
         assert_eq!(TypeKind::Void.to_string(), "void");
         assert_eq!(TypeKind::Any.to_string(), "any");
-        assert_eq!(
-            TypeKind::Array(Box::new(TypeKind::Number)).to_string(),
-            "number[]"
-        );
+        assert_eq!(TypeKind::Array(Box::new(TypeKind::Number)).to_string(), "number[]");
     }
 }

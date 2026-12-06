@@ -69,7 +69,16 @@ impl Proc {
         });
         let err = Arc::new(Mutex::new(Vec::new()));
         let err_done = child.stderr.take().map(|e| drain_into(e, err.clone()));
-        Proc { child: Some(child), what: what.to_string(), rx, buf: Vec::new(), seen: Vec::new(), err, err_done, status: None }
+        Proc {
+            child: Some(child),
+            what: what.to_string(),
+            rx,
+            buf: Vec::new(),
+            seen: Vec::new(),
+            err,
+            err_done,
+            status: None,
+        }
     }
 
     pub fn id(&self) -> u32 {
@@ -77,7 +86,10 @@ impl Proc {
     }
 
     pub fn stdin(&mut self) -> &mut ChildStdin {
-        self.child.as_mut().and_then(|c| c.stdin.as_mut()).expect("stdin was not piped")
+        self.child
+            .as_mut()
+            .and_then(|c| c.stdin.as_mut())
+            .expect("stdin was not piped")
     }
 
     /// Close the child's stdin (EOF for it).
@@ -120,7 +132,7 @@ impl Proc {
             if exited_at.is_none() && self.try_status().is_some() {
                 exited_at = Some(Instant::now());
             }
-            if exited_at.map_or(false, |t| t.elapsed() >= DRAIN) {
+            if exited_at.is_some_and(|t| t.elapsed() >= DRAIN) {
                 return Ok(false);
             }
         }
@@ -238,7 +250,11 @@ impl Proc {
         panic!(
             "{}: {why} ({})\n--- stdout ---\n{}\n--- stderr ---\n{}",
             self.what,
-            if running { "killed it".to_string() } else { format!("it exited: {:?}", self.status) },
+            if running {
+                "killed it".to_string()
+            } else {
+                format!("it exited: {:?}", self.status)
+            },
             self.stdout_so_far(),
             self.stderr()
         );
@@ -253,7 +269,8 @@ impl Drop for Proc {
 
 /// `cmd` with piped stdout and stderr, run to the end with a deadline: (status, stdout, stderr).
 pub fn output(cmd: &mut Command, what: &str, limit: Duration) -> (ExitStatus, String, String) {
-    cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let mut p = Proc::spawn(cmd, what);
     p.finish(limit)
 }
@@ -263,5 +280,9 @@ pub fn output(cmd: &mut Command, what: &str, limit: Duration) -> (ExitStatus, St
 pub fn wait_output(child: Child, limit: Duration) -> std::process::Output {
     let mut p = Proc::from_child(child, "child process");
     let (status, out, err) = p.finish(limit);
-    std::process::Output { status, stdout: out.into_bytes(), stderr: err.into_bytes() }
+    std::process::Output {
+        status,
+        stdout: out.into_bytes(),
+        stderr: err.into_bytes(),
+    }
 }

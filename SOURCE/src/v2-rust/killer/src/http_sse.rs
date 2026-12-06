@@ -27,10 +27,19 @@ pub struct StreamReply {
 /// Recognise a streaming reply value.
 pub fn stream_reply(v: &Value) -> Option<StreamReply> {
     match v {
-        Value::Generator(_) => Some(StreamReply { status: 200, headers: vec![], source: v.clone() }),
+        Value::Generator(_) => Some(StreamReply {
+            status: 200,
+            headers: vec![],
+            source: v.clone(),
+        }),
         Value::Dict(d) => {
             let src = d.get("stream")?;
-            if !matches!(src, Value::Generator(_) | Value::Array(_)) || !d.keys().iter().all(|k| k == "stream" || k == "status" || k == "headers") {
+            if !matches!(src, Value::Generator(_) | Value::Array(_))
+                || !d
+                    .keys()
+                    .iter()
+                    .all(|k| k == "stream" || k == "status" || k == "headers")
+            {
                 return None;
             }
             let status = match d.get("status") {
@@ -41,10 +50,20 @@ pub fn stream_reply(v: &Value) -> Option<StreamReply> {
             let mut headers = Vec::new();
             if let Some(Value::Dict(h)) = d.get("headers") {
                 for (k, val) in h.iter() {
-                    headers.push((k, match val { Value::Str(s) => s.into_string(), o => format!("{}", o) }));
+                    headers.push((
+                        k,
+                        match val {
+                            Value::Str(s) => s.into_string(),
+                            o => format!("{}", o),
+                        },
+                    ));
                 }
             }
-            Some(StreamReply { status, headers, source: src })
+            Some(StreamReply {
+                status,
+                headers,
+                source: src,
+            })
         }
         _ => None,
     }
@@ -93,7 +112,10 @@ pub fn item_event(v: &Value) -> String {
                 let id: String = id.chars().filter(|c| *c != '\r' && *c != '\n').collect();
                 s.push_str(&format!("id: {}\n", id));
             }
-            s.push_str(&crate::sse::encode_event(ev.as_deref(), &show(&d.get("data").unwrap_or(Value::Null))));
+            s.push_str(&crate::sse::encode_event(
+                ev.as_deref(),
+                &show(&d.get("data").unwrap_or(Value::Null)),
+            ));
             return s;
         }
     }
@@ -101,7 +123,13 @@ pub fn item_event(v: &Value) -> String {
 }
 
 /// Write the whole stream to `conn`. Returns false when the client went away.
-pub fn write_stream(conn: &mut TcpStream, vm: &mut VirtualMachine, program: &Program, reply: &StreamReply, limit: Duration) -> bool {
+pub fn write_stream(
+    conn: &mut TcpStream,
+    vm: &mut VirtualMachine,
+    program: &Program,
+    reply: &StreamReply,
+    limit: Duration,
+) -> bool {
     if conn.write_all(&head_bytes(reply)).is_err() || conn.flush().is_err() {
         return false;
     }
@@ -149,7 +177,9 @@ mod tests {
     use crate::value::SharedDict;
 
     fn d(p: Vec<(&str, Value)>) -> Value {
-        Value::Dict(SharedDict::from_pairs(p.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
+        Value::Dict(SharedDict::from_pairs(
+            p.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        ))
     }
 
     #[test]
@@ -165,13 +195,26 @@ mod tests {
     fn items_become_events() {
         assert_eq!(item_event(&Value::Str("hi".into())), "data: hi\n\n");
         assert_eq!(item_event(&Value::Str("a\nb".into())), "data: a\ndata: b\n\n");
-        assert_eq!(item_event(&d(vec![("event", Value::Str("tick".into())), ("data", Value::Number(5.0))])), "event: tick\ndata: 5\n\n");
+        assert_eq!(
+            item_event(&d(vec![
+                ("event", Value::Str("tick".into())),
+                ("data", Value::Number(5.0))
+            ])),
+            "event: tick\ndata: 5\n\n"
+        );
         assert_eq!(item_event(&d(vec![("x", Value::Number(1.0))])), "data: {\"x\":1}\n\n");
     }
 
     #[test]
     fn head_has_event_stream_type_and_no_length() {
-        let r = StreamReply { status: 200, headers: vec![("Content-Length".into(), "5".into()), ("X-A".into(), "b\r\nEvil: 1".into())], source: Value::Null };
+        let r = StreamReply {
+            status: 200,
+            headers: vec![
+                ("Content-Length".into(), "5".into()),
+                ("X-A".into(), "b\r\nEvil: 1".into()),
+            ],
+            source: Value::Null,
+        };
         let h = String::from_utf8(head_bytes(&r)).unwrap();
         assert!(h.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(h.contains("Content-Type: text/event-stream"));

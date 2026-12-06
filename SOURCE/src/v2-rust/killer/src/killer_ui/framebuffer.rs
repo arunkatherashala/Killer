@@ -37,14 +37,14 @@ impl Framebuffer {
         }
         let idx = ((y as u32 * self.width + x as u32) * 4) as usize;
         if color.a == 255 {
-            self.pixels[idx]     = color.r;
+            self.pixels[idx] = color.r;
             self.pixels[idx + 1] = color.g;
             self.pixels[idx + 2] = color.b;
             self.pixels[idx + 3] = 255;
         } else if color.a > 0 {
             let a = color.a as u16;
             let inv = 255 - a;
-            self.pixels[idx]     = ((color.r as u16 * a + self.pixels[idx]     as u16 * inv) / 255) as u8;
+            self.pixels[idx] = ((color.r as u16 * a + self.pixels[idx] as u16 * inv) / 255) as u8;
             self.pixels[idx + 1] = ((color.g as u16 * a + self.pixels[idx + 1] as u16 * inv) / 255) as u8;
             self.pixels[idx + 2] = ((color.b as u16 * a + self.pixels[idx + 2] as u16 * inv) / 255) as u8;
             self.pixels[idx + 3] = 255;
@@ -132,10 +132,18 @@ impl Framebuffer {
         let mut err = dx + dy;
         loop {
             self.set_pixel(x0, y0, color);
-            if x0 == x1 && y0 == y1 { break; }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
             let e2 = 2 * err;
-            if e2 >= dy { err += dy; x0 += sx; }
-            if e2 <= dx { err += dx; y0 += sy; }
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
         }
     }
 
@@ -205,13 +213,15 @@ impl Framebuffer {
     pub fn measure_text(text: &str, scale: u32) -> i32 {
         let scale = scale.max(1);
         let chars = text.chars().count() as i32;
-        if chars == 0 { return 0; }
+        if chars == 0 {
+            return 0;
+        }
         chars * (FONT_W as i32 * scale as i32 + scale as i32)
     }
 
     /// Convert to BGR (no alpha) for Win32 StretchDIBits (bottom-up row order).
     pub fn to_bgr_bottom_up(&self) -> Vec<u8> {
-        let stride = ((self.width * 3 + 3) / 4 * 4) as usize; // 4-byte aligned rows
+        let stride = ((self.width * 3).div_ceil(4) * 4) as usize; // 4-byte aligned rows
         let mut out = vec![0u8; stride * self.height as usize];
         for y in 0..self.height {
             let flip_y = self.height - 1 - y;
@@ -220,9 +230,9 @@ impl Framebuffer {
             for x in 0..self.width as usize {
                 let si = src_row + x * 4;
                 let di = dst_row + x * 3;
-                out[di]     = self.pixels[si + 2]; // B
+                out[di] = self.pixels[si + 2]; // B
                 out[di + 1] = self.pixels[si + 1]; // G
-                out[di + 2] = self.pixels[si];     // R
+                out[di + 2] = self.pixels[si]; // R
             }
         }
         out
@@ -237,7 +247,7 @@ const FONT_H: u8 = 10;
 /// Returns 10-byte glyph bitmap for char `ch`. Each byte = 1 row, MSB-first, 6 bits wide.
 fn font_glyph(ch: char) -> [u8; 10] {
     let idx = ch as u32;
-    if idx < 32 || idx > 126 {
+    if !(32..=126).contains(&idx) {
         return FONT_DATA[0]; // space fallback
     }
     FONT_DATA[(idx - 32) as usize]
@@ -448,7 +458,7 @@ impl Framebuffer {
         for y in min_y..=max_y {
             let mut min_x = self.width as i32;
             let mut max_x = 0i32;
-            for &(ax, ay, bx, by) in &[(x0,y0,x1,y1),(x1,y1,x2,y2),(x2,y2,x0,y0)] {
+            for &(ax, ay, bx, by) in &[(x0, y0, x1, y1), (x1, y1, x2, y2), (x2, y2, x0, y0)] {
                 if (ay <= y && by > y) || (by <= y && ay > y) {
                     let t = (y - ay) as f64 / (by - ay) as f64;
                     let ix = ax + (t * (bx - ax) as f64) as i32;

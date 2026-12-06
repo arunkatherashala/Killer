@@ -21,9 +21,9 @@
 #[derive(Debug, Clone)]
 pub struct KoreVersion {
     pub version: u64,
-    pub timestamp: u64,    // Unix epoch seconds
+    pub timestamp: u64, // Unix epoch seconds
     pub message: String,
-    pub filename: String,  // actual .kore file for this version
+    pub filename: String, // actual .kore file for this version
     pub nrows: usize,
     pub size_bytes: u64,
 }
@@ -39,23 +39,31 @@ impl KoreVersionLog {
     pub fn open(kore_path: &str) -> Self {
         let manifest_path = format!("{}.versions", kore_path);
         let versions = if let Ok(contents) = std::fs::read_to_string(&manifest_path) {
-            contents.lines().filter_map(|line| {
-                let parts: Vec<&str> = line.split('|').collect();
-                if parts.len() >= 6 {
-                    Some(KoreVersion {
-                        version: parts[0].parse().ok()?,
-                        timestamp: parts[1].parse().ok()?,
-                        message: parts[2].to_string(),
-                        filename: parts[3].to_string(),
-                        nrows: parts[4].parse().ok()?,
-                        size_bytes: parts[5].parse().ok()?,
-                    })
-                } else { None }
-            }).collect()
+            contents
+                .lines()
+                .filter_map(|line| {
+                    let parts: Vec<&str> = line.split('|').collect();
+                    if parts.len() >= 6 {
+                        Some(KoreVersion {
+                            version: parts[0].parse().ok()?,
+                            timestamp: parts[1].parse().ok()?,
+                            message: parts[2].to_string(),
+                            filename: parts[3].to_string(),
+                            nrows: parts[4].parse().ok()?,
+                            size_bytes: parts[5].parse().ok()?,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect()
         } else {
             Vec::new()
         };
-        KoreVersionLog { base_path: kore_path.to_string(), versions }
+        KoreVersionLog {
+            base_path: kore_path.to_string(),
+            versions,
+        }
     }
 
     /// Get the latest version number.
@@ -64,15 +72,25 @@ impl KoreVersionLog {
     }
 
     /// Record a new version in the manifest.
-    pub fn record_version(&mut self, message: &str, filename: &str, nrows: usize, size_bytes: u64) -> Result<u64, String> {
+    pub fn record_version(
+        &mut self,
+        message: &str,
+        filename: &str,
+        nrows: usize,
+        size_bytes: u64,
+    ) -> Result<u64, String> {
         let version = self.latest_version() + 1;
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let entry = KoreVersion {
-            version, timestamp, message: message.to_string(),
-            filename: filename.to_string(), nrows, size_bytes,
+            version,
+            timestamp,
+            message: message.to_string(),
+            filename: filename.to_string(),
+            nrows,
+            size_bytes,
         };
         self.versions.push(entry);
         self.save()?;
@@ -86,9 +104,12 @@ impl KoreVersionLog {
         let mut f = std::fs::File::create(&manifest_path)
             .map_err(|e| format!("Cannot create manifest {}: {}", manifest_path, e))?;
         for v in &self.versions {
-            writeln!(f, "{}|{}|{}|{}|{}|{}",
+            writeln!(
+                f,
+                "{}|{}|{}|{}|{}|{}",
                 v.version, v.timestamp, v.message, v.filename, v.nrows, v.size_bytes
-            ).map_err(|e| e.to_string())?;
+            )
+            .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -105,11 +126,16 @@ impl KoreVersionLog {
 
     /// List all versions with metadata.
     pub fn list(&self) -> Vec<String> {
-        self.versions.iter().map(|v| {
-            let ts = format_timestamp(v.timestamp);
-            format!("v{}: {} | {} rows | {} bytes | \"{}\"",
-                v.version, ts, v.nrows, v.size_bytes, v.message)
-        }).collect()
+        self.versions
+            .iter()
+            .map(|v| {
+                let ts = format_timestamp(v.timestamp);
+                format!(
+                    "v{}: {} | {} rows | {} bytes | \"{}\"",
+                    v.version, ts, v.nrows, v.size_bytes, v.message
+                )
+            })
+            .collect()
     }
 }
 
@@ -124,16 +150,40 @@ fn format_timestamp(ts: u64) -> String {
     let mut y = 1970u64;
     let mut remaining_days = days;
     loop {
-        let days_in_year = if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
-        if remaining_days < days_in_year { break; }
+        let days_in_year = if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) {
+            366
+        } else {
+            365
+        };
+        if remaining_days < days_in_year {
+            break;
+        }
         remaining_days -= days_in_year;
         y += 1;
     }
-    let month_days = [31, 28 + if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 1 } else { 0 },
-        31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let month_days = [
+        31,
+        28 + if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) {
+            1
+        } else {
+            0
+        },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut mo = 1u64;
     for md in &month_days {
-        if remaining_days < *md as u64 { break; }
+        if remaining_days < *md as u64 {
+            break;
+        }
         remaining_days -= *md as u64;
         mo += 1;
     }
@@ -158,19 +208,24 @@ impl KoreTxn {
             .unwrap_or_default()
             .as_millis();
         let temp_path = format!("{}.tmp.{}.{}", kore_path, pid, ts);
-        KoreTxn { base_path: kore_path.to_string(), temp_path, committed: false }
+        KoreTxn {
+            base_path: kore_path.to_string(),
+            temp_path,
+            committed: false,
+        }
     }
 
     /// Get the temp path for writing.
-    pub fn temp_path(&self) -> &str { &self.temp_path }
+    pub fn temp_path(&self) -> &str {
+        &self.temp_path
+    }
 
     /// Atomically commit: rename temp → final + record version.
     pub fn commit(mut self, message: &str) -> Result<u64, String> {
         if !std::path::Path::new(&self.temp_path).exists() {
             return Err("Nothing written to transaction".to_string());
         }
-        let size = std::fs::metadata(&self.temp_path)
-            .map(|m| m.len()).unwrap_or(0);
+        let size = std::fs::metadata(&self.temp_path).map(|m| m.len()).unwrap_or(0);
 
         // Versioned filename: data.kore.v3
         let mut log = KoreVersionLog::open(&self.base_path);
@@ -178,17 +233,17 @@ impl KoreTxn {
         let versioned_path = format!("{}.v{}", self.base_path, next_ver);
 
         // Atomic: rename temp → versioned file
-        std::fs::rename(&self.temp_path, &versioned_path)
-            .map_err(|e| format!("Atomic rename failed: {}", e))?;
+        std::fs::rename(&self.temp_path, &versioned_path).map_err(|e| format!("Atomic rename failed: {}", e))?;
 
         // Also copy as the "latest" (overwrite base_path)
-        std::fs::copy(&versioned_path, &self.base_path)
-            .map_err(|e| format!("Copy to latest failed: {}", e))?;
+        std::fs::copy(&versioned_path, &self.base_path).map_err(|e| format!("Copy to latest failed: {}", e))?;
 
         // Count rows from file
         let nrows = if let Ok(reader) = crate::kore_v2::KoreReader::open(&versioned_path) {
             reader.nrows
-        } else { 0 };
+        } else {
+            0
+        };
 
         let version = log.record_version(message, &versioned_path, nrows, size)?;
         self.committed = true;
@@ -215,7 +270,8 @@ impl Drop for KoreTxn {
 /// Read a specific version of a KORE table (time travel).
 pub fn checkout(kore_path: &str, version: u64) -> Result<crate::kore_v2::KoreReader, String> {
     let log = KoreVersionLog::open(kore_path);
-    let ver = log.get_version(version)
+    let ver = log
+        .get_version(version)
         .ok_or(format!("Version {} not found", version))?;
     crate::kore_v2::KoreReader::open(&ver.filename)
 }
@@ -223,7 +279,8 @@ pub fn checkout(kore_path: &str, version: u64) -> Result<crate::kore_v2::KoreRea
 /// Read the KORE table as it existed at a specific Unix timestamp.
 pub fn as_of(kore_path: &str, timestamp: u64) -> Result<crate::kore_v2::KoreReader, String> {
     let log = KoreVersionLog::open(kore_path);
-    let ver = log.as_of(timestamp)
+    let ver = log
+        .as_of(timestamp)
         .ok_or("No version found for specified timestamp".to_string())?;
     crate::kore_v2::KoreReader::open(&ver.filename)
 }
@@ -240,8 +297,8 @@ pub fn diff_versions(kore_path: &str, v1: u64, v2: u64) -> Result<(usize, usize,
     let ver1 = log.get_version(v1).ok_or(format!("Version {} not found", v1))?;
     let ver2 = log.get_version(v2).ok_or(format!("Version {} not found", v2))?;
     // Simple diff: row count comparison
-    let added = if ver2.nrows > ver1.nrows { ver2.nrows - ver1.nrows } else { 0 };
-    let removed = if ver1.nrows > ver2.nrows { ver1.nrows - ver2.nrows } else { 0 };
+    let added = ver2.nrows.saturating_sub(ver1.nrows);
+    let removed = ver1.nrows.saturating_sub(ver2.nrows);
     Ok((added, removed, 0))
 }
 
@@ -260,10 +317,12 @@ mod tests {
         };
         assert_eq!(log.latest_version(), 0);
         log.versions.push(KoreVersion {
-            version: 1, timestamp: 1700000000,
+            version: 1,
+            timestamp: 1700000000,
             message: "initial".to_string(),
             filename: "test.kore.v1".to_string(),
-            nrows: 1000, size_bytes: 5000,
+            nrows: 1000,
+            size_bytes: 5000,
         });
         assert_eq!(log.latest_version(), 1);
         assert!(log.get_version(1).is_some());

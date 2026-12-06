@@ -56,7 +56,10 @@ impl DomNode {
     }
 
     pub fn text(content: &str) -> DomNode {
-        DomNode::Text { handle: 0, content: content.into() }
+        DomNode::Text {
+            handle: 0,
+            content: content.into(),
+        }
     }
 
     pub fn handle(&self) -> DomHandle {
@@ -162,14 +165,32 @@ pub struct DomEvent {
 /// Event payload variants.
 #[derive(Debug, Clone)]
 pub enum DomEventData {
-    Click { x: f64, y: f64, button: u8 },
-    Input { value: String },
-    Key { key: String, code: String, ctrl: bool, shift: bool, alt: bool },
+    Click {
+        x: f64,
+        y: f64,
+        button: u8,
+    },
+    Input {
+        value: String,
+    },
+    Key {
+        key: String,
+        code: String,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    },
     Focus,
     Blur,
     Submit,
-    Scroll { x: f64, y: f64 },
-    Resize { width: f64, height: f64 },
+    Scroll {
+        x: f64,
+        y: f64,
+    },
+    Resize {
+        width: f64,
+        height: f64,
+    },
     Custom(HashMap<String, String>),
 }
 
@@ -180,19 +201,62 @@ pub enum DomEventData {
 /// Patch operations to apply to the DOM.
 #[derive(Debug, Clone)]
 pub enum DomPatch {
-    CreateElement { parent: DomHandle, tag: String, handle: DomHandle },
-    CreateText { parent: DomHandle, content: String, handle: DomHandle },
-    RemoveNode { handle: DomHandle },
-    SetAttribute { handle: DomHandle, key: String, value: String },
-    RemoveAttribute { handle: DomHandle, key: String },
-    SetStyle { handle: DomHandle, prop: String, value: String },
-    SetText { handle: DomHandle, content: String },
-    AddClass { handle: DomHandle, class: String },
-    RemoveClass { handle: DomHandle, class: String },
-    InsertBefore { parent: DomHandle, child: DomHandle, before: DomHandle },
-    ReplaceNode { old: DomHandle, new_node: DomNode },
-    AddEventListener { handle: DomHandle, listener: DomEventListener },
-    RemoveEventListener { handle: DomHandle, event_type: String },
+    CreateElement {
+        parent: DomHandle,
+        tag: String,
+        handle: DomHandle,
+    },
+    CreateText {
+        parent: DomHandle,
+        content: String,
+        handle: DomHandle,
+    },
+    RemoveNode {
+        handle: DomHandle,
+    },
+    SetAttribute {
+        handle: DomHandle,
+        key: String,
+        value: String,
+    },
+    RemoveAttribute {
+        handle: DomHandle,
+        key: String,
+    },
+    SetStyle {
+        handle: DomHandle,
+        prop: String,
+        value: String,
+    },
+    SetText {
+        handle: DomHandle,
+        content: String,
+    },
+    AddClass {
+        handle: DomHandle,
+        class: String,
+    },
+    RemoveClass {
+        handle: DomHandle,
+        class: String,
+    },
+    InsertBefore {
+        parent: DomHandle,
+        child: DomHandle,
+        before: DomHandle,
+    },
+    ReplaceNode {
+        old: DomHandle,
+        new_node: DomNode,
+    },
+    AddEventListener {
+        handle: DomHandle,
+        listener: DomEventListener,
+    },
+    RemoveEventListener {
+        handle: DomHandle,
+        event_type: String,
+    },
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -243,21 +307,28 @@ impl HeadlessDom {
             next_handle: 1,
             root: 0,
         };
-        dom.nodes.insert(0, HeadlessDomNode {
-            tag: Some("body".into()),
-            text: None,
-            attributes: HashMap::new(),
-            styles: HashMap::new(),
-            classes: Vec::new(),
-            children: Vec::new(),
-            listeners: Vec::new(),
-        });
+        dom.nodes.insert(
+            0,
+            HeadlessDomNode {
+                tag: Some("body".into()),
+                text: None,
+                attributes: HashMap::new(),
+                styles: HashMap::new(),
+                classes: Vec::new(),
+                children: Vec::new(),
+                listeners: Vec::new(),
+            },
+        );
         dom
     }
 
-    pub fn root(&self) -> DomHandle { self.root }
+    pub fn root(&self) -> DomHandle {
+        self.root
+    }
 
-    pub fn node_count(&self) -> usize { self.nodes.len() }
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
 
     pub fn get_tag(&self, handle: DomHandle) -> Option<&str> {
         self.nodes.get(&handle).and_then(|n| n.tag.as_deref())
@@ -293,8 +364,7 @@ impl HeadlessDom {
             html.push_str(&format!(" class=\"{}\"", node.classes.join(" ")));
         }
         if !node.styles.is_empty() {
-            let style_str: Vec<String> = node.styles.iter()
-                .map(|(k, v)| format!("{}:{}", k, v)).collect();
+            let style_str: Vec<String> = node.styles.iter().map(|(k, v)| format!("{}:{}", k, v)).collect();
             html.push_str(&format!(" style=\"{}\"", style_str.join(";")));
         }
         html.push('>');
@@ -313,31 +383,50 @@ impl HeadlessDom {
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 impl Default for HeadlessDom {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DomRenderer for HeadlessDom {
     fn create_element(&mut self, tag: &str) -> DomHandle {
         let h = self.alloc_handle();
-        self.nodes.insert(h, HeadlessDomNode {
-            tag: Some(tag.into()), text: None,
-            attributes: HashMap::new(), styles: HashMap::new(),
-            classes: Vec::new(), children: Vec::new(), listeners: Vec::new(),
-        });
+        self.nodes.insert(
+            h,
+            HeadlessDomNode {
+                tag: Some(tag.into()),
+                text: None,
+                attributes: HashMap::new(),
+                styles: HashMap::new(),
+                classes: Vec::new(),
+                children: Vec::new(),
+                listeners: Vec::new(),
+            },
+        );
         h
     }
 
     fn create_text(&mut self, content: &str) -> DomHandle {
         let h = self.alloc_handle();
-        self.nodes.insert(h, HeadlessDomNode {
-            tag: None, text: Some(content.into()),
-            attributes: HashMap::new(), styles: HashMap::new(),
-            classes: Vec::new(), children: Vec::new(), listeners: Vec::new(),
-        });
+        self.nodes.insert(
+            h,
+            HeadlessDomNode {
+                tag: None,
+                text: Some(content.into()),
+                attributes: HashMap::new(),
+                styles: HashMap::new(),
+                classes: Vec::new(),
+                children: Vec::new(),
+                listeners: Vec::new(),
+            },
+        );
         h
     }
 
@@ -403,34 +492,70 @@ impl DomRenderer for HeadlessDom {
         for patch in patches {
             match patch {
                 DomPatch::CreateElement { parent, tag, handle } => {
-                    self.nodes.insert(*handle, HeadlessDomNode {
-                        tag: Some(tag.clone()), text: None,
-                        attributes: HashMap::new(), styles: HashMap::new(),
-                        classes: Vec::new(), children: Vec::new(), listeners: Vec::new(),
-                    });
+                    self.nodes.insert(
+                        *handle,
+                        HeadlessDomNode {
+                            tag: Some(tag.clone()),
+                            text: None,
+                            attributes: HashMap::new(),
+                            styles: HashMap::new(),
+                            classes: Vec::new(),
+                            children: Vec::new(),
+                            listeners: Vec::new(),
+                        },
+                    );
                     self.append_child(*parent, *handle);
                 }
-                DomPatch::CreateText { parent, content, handle } => {
-                    self.nodes.insert(*handle, HeadlessDomNode {
-                        tag: None, text: Some(content.clone()),
-                        attributes: HashMap::new(), styles: HashMap::new(),
-                        classes: Vec::new(), children: Vec::new(), listeners: Vec::new(),
-                    });
+                DomPatch::CreateText {
+                    parent,
+                    content,
+                    handle,
+                } => {
+                    self.nodes.insert(
+                        *handle,
+                        HeadlessDomNode {
+                            tag: None,
+                            text: Some(content.clone()),
+                            attributes: HashMap::new(),
+                            styles: HashMap::new(),
+                            classes: Vec::new(),
+                            children: Vec::new(),
+                            listeners: Vec::new(),
+                        },
+                    );
                     self.append_child(*parent, *handle);
                 }
-                DomPatch::RemoveNode { handle } => { self.nodes.remove(handle); }
-                DomPatch::SetAttribute { handle, key, value } => { self.set_attribute(*handle, key, value); }
-                DomPatch::RemoveAttribute { handle, key } => { self.remove_attribute(*handle, key); }
-                DomPatch::SetStyle { handle, prop, value } => { self.set_style(*handle, prop, value); }
-                DomPatch::SetText { handle, content } => { self.set_text(*handle, content); }
+                DomPatch::RemoveNode { handle } => {
+                    self.nodes.remove(handle);
+                }
+                DomPatch::SetAttribute { handle, key, value } => {
+                    self.set_attribute(*handle, key, value);
+                }
+                DomPatch::RemoveAttribute { handle, key } => {
+                    self.remove_attribute(*handle, key);
+                }
+                DomPatch::SetStyle { handle, prop, value } => {
+                    self.set_style(*handle, prop, value);
+                }
+                DomPatch::SetText { handle, content } => {
+                    self.set_text(*handle, content);
+                }
                 DomPatch::AddClass { handle, class } => {
-                    if let Some(n) = self.nodes.get_mut(handle) { n.classes.push(class.clone()); }
+                    if let Some(n) = self.nodes.get_mut(handle) {
+                        n.classes.push(class.clone());
+                    }
                 }
                 DomPatch::RemoveClass { handle, class } => {
-                    if let Some(n) = self.nodes.get_mut(handle) { n.classes.retain(|c| c != class); }
+                    if let Some(n) = self.nodes.get_mut(handle) {
+                        n.classes.retain(|c| c != class);
+                    }
                 }
-                DomPatch::InsertBefore { parent, child, before } => { self.insert_before(*parent, *child, *before); }
-                DomPatch::ReplaceNode { old, new_node: _ } => { self.nodes.remove(old); }
+                DomPatch::InsertBefore { parent, child, before } => {
+                    self.insert_before(*parent, *child, *before);
+                }
+                DomPatch::ReplaceNode { old, new_node: _ } => {
+                    self.nodes.remove(old);
+                }
                 DomPatch::AddEventListener { handle, listener } => {
                     self.add_event_listener(*handle, &listener.event_type, &listener.handler_id);
                 }
@@ -448,17 +573,25 @@ impl DomRenderer for HeadlessDom {
 
 /// Convert a Killer Widget tree to an abstract DomNode tree.
 pub fn widget_to_dom(widget: &Widget, handle_counter: &mut DomHandle) -> DomNode {
-    let alloc = |ctr: &mut DomHandle| -> DomHandle { let h = *ctr; *ctr += 1; h };
+    let alloc = |ctr: &mut DomHandle| -> DomHandle {
+        let h = *ctr;
+        *ctr += 1;
+        h
+    };
 
     match widget {
-        Widget::Label { text, id, .. } => {
-            DomNode::element("span")
-                .attr("id", id)
-                .attr("data-widget", "label")
-                .child(DomNode::text(text))
-                .build(alloc(handle_counter))
-        }
-        Widget::Button { label, id, disabled, variant, .. } => {
+        Widget::Label { text, id, .. } => DomNode::element("span")
+            .attr("id", id)
+            .attr("data-widget", "label")
+            .child(DomNode::text(text))
+            .build(alloc(handle_counter)),
+        Widget::Button {
+            label,
+            id,
+            disabled,
+            variant,
+            ..
+        } => {
             let cls = match variant {
                 super::patch::ButtonVariant::Primary => "btn-primary",
                 super::patch::ButtonVariant::Secondary => "btn-secondary",
@@ -471,24 +604,35 @@ pub fn widget_to_dom(widget: &Widget, handle_counter: &mut DomHandle) -> DomNode
                 .class(cls)
                 .on("click", id)
                 .child(DomNode::text(label));
-            if *disabled { b = b.attr("disabled", "true"); }
+            if *disabled {
+                b = b.attr("disabled", "true");
+            }
             b.build(alloc(handle_counter))
         }
-        Widget::TextInput { id, label, value, placeholder, .. } => {
-            DomNode::element("div")
-                .attr("id", &format!("{}_wrap", id))
-                .child(DomNode::element("label").child(DomNode::text(label)).build(alloc(handle_counter)))
-                .child(DomNode::element("input")
+        Widget::TextInput {
+            id,
+            label,
+            value,
+            placeholder,
+            ..
+        } => DomNode::element("div")
+            .attr("id", &format!("{}_wrap", id))
+            .child(
+                DomNode::element("label")
+                    .child(DomNode::text(label))
+                    .build(alloc(handle_counter)),
+            )
+            .child(
+                DomNode::element("input")
                     .attr("id", id)
                     .attr("value", value)
                     .attr("placeholder", placeholder)
                     .on("input", id)
-                    .build(alloc(handle_counter)))
-                .build(alloc(handle_counter))
-        }
+                    .build(alloc(handle_counter)),
+            )
+            .build(alloc(handle_counter)),
         Widget::Column { id, children, .. } => {
-            let child_nodes: Vec<DomNode> = children.iter()
-                .map(|c| widget_to_dom(c, handle_counter)).collect();
+            let child_nodes: Vec<DomNode> = children.iter().map(|c| widget_to_dom(c, handle_counter)).collect();
             DomNode::element("div")
                 .attr("id", id)
                 .class("flex-col")
@@ -496,8 +640,7 @@ pub fn widget_to_dom(widget: &Widget, handle_counter: &mut DomHandle) -> DomNode
                 .build(alloc(handle_counter))
         }
         Widget::Row { id, children, gap, .. } => {
-            let child_nodes: Vec<DomNode> = children.iter()
-                .map(|c| widget_to_dom(c, handle_counter)).collect();
+            let child_nodes: Vec<DomNode> = children.iter().map(|c| widget_to_dom(c, handle_counter)).collect();
             DomNode::element("div")
                 .attr("id", id)
                 .class("flex-row")
@@ -505,20 +648,32 @@ pub fn widget_to_dom(widget: &Widget, handle_counter: &mut DomHandle) -> DomNode
                 .children(child_nodes)
                 .build(alloc(handle_counter))
         }
-        Widget::Card { id, title, children, elevated, .. } => {
-            let mut card = DomNode::element("div")
-                .attr("id", id)
-                .class("card");
-            if *elevated { card = card.class("card-elevated"); }
+        Widget::Card {
+            id,
+            title,
+            children,
+            elevated,
+            ..
+        } => {
+            let mut card = DomNode::element("div").attr("id", id).class("card");
+            if *elevated {
+                card = card.class("card-elevated");
+            }
             if let Some(t) = title {
-                card = card.child(DomNode::element("h3").child(DomNode::text(t)).build(alloc(handle_counter)));
+                card = card.child(
+                    DomNode::element("h3")
+                        .child(DomNode::text(t))
+                        .build(alloc(handle_counter)),
+                );
             }
             for child in children {
                 card = card.child(widget_to_dom(child, handle_counter));
             }
             card.build(alloc(handle_counter))
         }
-        Widget::Alert { id, message, severity, .. } => {
+        Widget::Alert {
+            id, message, severity, ..
+        } => {
             let sev_class = match severity {
                 super::patch::Severity::Info => "alert-info",
                 super::patch::Severity::Success => "alert-success",
@@ -533,11 +688,9 @@ pub fn widget_to_dom(widget: &Widget, handle_counter: &mut DomHandle) -> DomNode
                 .build(alloc(handle_counter))
         }
         // Default passthrough for other widget types
-        _ => {
-            DomNode::element("div")
-                .attr("data-widget", "unknown")
-                .build(alloc(handle_counter))
-        }
+        _ => DomNode::element("div")
+            .attr("data-widget", "unknown")
+            .build(alloc(handle_counter)),
     }
 }
 
@@ -586,9 +739,21 @@ mod tests {
     fn headless_dom_apply_patches() {
         let mut dom = HeadlessDom::new();
         dom.apply_patches(&[
-            DomPatch::CreateElement { parent: 0, tag: "p".into(), handle: 100 },
-            DomPatch::SetAttribute { handle: 100, key: "id".into(), value: "para".into() },
-            DomPatch::CreateText { parent: 100, content: "Text".into(), handle: 101 },
+            DomPatch::CreateElement {
+                parent: 0,
+                tag: "p".into(),
+                handle: 100,
+            },
+            DomPatch::SetAttribute {
+                handle: 100,
+                key: "id".into(),
+                value: "para".into(),
+            },
+            DomPatch::CreateText {
+                parent: 100,
+                content: "Text".into(),
+                handle: 101,
+            },
         ]);
         assert_eq!(dom.get_tag(100), Some("p"));
         assert_eq!(dom.get_text(101), Some("Text"));
@@ -605,38 +770,57 @@ mod tests {
             .on("click", "handler1")
             .child(DomNode::text("Click"))
             .build(42);
-        if let DomNode::Element { tag, attributes, classes, children, event_listeners, .. } = &node {
+        if let DomNode::Element {
+            tag,
+            attributes,
+            classes,
+            children,
+            event_listeners,
+            ..
+        } = &node
+        {
             assert_eq!(tag, "button");
             assert_eq!(attributes.get("type").unwrap(), "submit");
             assert_eq!(classes.len(), 2);
             assert_eq!(children.len(), 1);
             assert_eq!(event_listeners.len(), 1);
-        } else { panic!("Expected Element"); }
+        } else {
+            panic!("Expected Element");
+        }
     }
 
     #[test]
     fn widget_to_dom_label() {
-        let w = Widget::Label { id: "lbl".into(), text: "Hello".into() };
+        let w = Widget::Label {
+            id: "lbl".into(),
+            text: "Hello".into(),
+        };
         let mut ctr = 1;
         let node = widget_to_dom(&w, &mut ctr);
         if let DomNode::Element { tag, children, .. } = &node {
             assert_eq!(tag, "span");
             assert_eq!(children.len(), 1);
-        } else { panic!("Expected Element"); }
+        } else {
+            panic!("Expected Element");
+        }
     }
 
     #[test]
     fn widget_to_dom_button() {
         let w = Widget::Button {
-            id: "btn".into(), label: "Click".into(),
-            variant: super::super::patch::ButtonVariant::Primary, disabled: false,
+            id: "btn".into(),
+            label: "Click".into(),
+            variant: super::super::patch::ButtonVariant::Primary,
+            disabled: false,
         };
         let mut ctr = 1;
         let node = widget_to_dom(&w, &mut ctr);
         if let DomNode::Element { tag, classes, .. } = &node {
             assert_eq!(tag, "button");
             assert!(classes.contains(&"btn-primary".to_string()));
-        } else { panic!("Expected Element"); }
+        } else {
+            panic!("Expected Element");
+        }
     }
 
     #[test]
@@ -644,8 +828,14 @@ mod tests {
         let w = Widget::Column {
             id: "col".into(),
             children: vec![
-                Widget::Label { id: "a".into(), text: "A".into() },
-                Widget::Label { id: "b".into(), text: "B".into() },
+                Widget::Label {
+                    id: "a".into(),
+                    text: "A".into(),
+                },
+                Widget::Label {
+                    id: "b".into(),
+                    text: "B".into(),
+                },
             ],
         };
         let mut ctr = 1;
@@ -682,7 +872,11 @@ mod tests {
             current_handle: 42,
             prevented: false,
             stopped: false,
-            data: DomEventData::Click { x: 100.0, y: 200.0, button: 0 },
+            data: DomEventData::Click {
+                x: 100.0,
+                y: 200.0,
+                button: 0,
+            },
         };
         assert_eq!(evt.event_type, "click");
         if let DomEventData::Click { x, y, .. } = &evt.data {

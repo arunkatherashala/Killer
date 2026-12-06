@@ -17,7 +17,9 @@ fn n(x: f64) -> Value {
 }
 
 fn dict(pairs: &[(&str, Value)]) -> Value {
-    Value::Dict(SharedDict::from_pairs(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()))
+    Value::Dict(SharedDict::from_pairs(
+        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+    ))
 }
 
 fn list(items: &[Value]) -> Value {
@@ -25,7 +27,10 @@ fn list(items: &[Value]) -> Value {
 }
 
 fn now() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as f64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as f64
 }
 
 fn sign(claims: Value, secret: &Value, opts: Option<Value>) -> Result<String, String> {
@@ -56,7 +61,10 @@ fn field(v: &Value, k: &str) -> Option<Value> {
 
 fn expect_err(r: Result<Value, String>, needle: &str) {
     match r {
-        Err(m) => assert!(m.to_lowercase().contains(&needle.to_lowercase()), "error {m:?} should mention {needle:?}"),
+        Err(m) => assert!(
+            m.to_lowercase().contains(&needle.to_lowercase()),
+            "error {m:?} should mention {needle:?}"
+        ),
         Ok(v) => panic!("expected an error mentioning {needle:?}, got {v:?}"),
     }
 }
@@ -131,7 +139,10 @@ fn tampered_payload_is_rejected() {
     let mut sig = parts[2].to_string();
     sig.replace_range(0..1, if sig.starts_with('A') { "B" } else { "A" });
     let t = format!("{}.{}.{}", parts[0], parts[1], sig);
-    expect_err(verify(&t, &a1_key(), Some(dict(&[("now", n(A1_EXP - 100.0))]))), "signature");
+    expect_err(
+        verify(&t, &a1_key(), Some(dict(&[("now", n(A1_EXP - 100.0))]))),
+        "signature",
+    );
 }
 
 #[test]
@@ -159,7 +170,11 @@ fn algorithm_confusion_is_rejected() {
     // default allow list is only HS256
     expect_err(verify(&t512, &key64, None), "not allowed");
     // explicitly allowed: accepted
-    let ok = verify(&t512, &key64, Some(dict(&[("algorithms", list(&[s("HS256"), s("HS512")]))])));
+    let ok = verify(
+        &t512,
+        &key64,
+        Some(dict(&[("algorithms", list(&[s("HS256"), s("HS512")]))])),
+    );
     assert!(ok.is_ok(), "{ok:?}");
     // an HS256 token whose header was rewritten to HS384 is refused (not allowed, or bad signature)
     let t256 = sign(claims, &key64, None).unwrap();
@@ -172,22 +187,40 @@ fn algorithm_confusion_is_rejected() {
     // a header without alg, or with a non-string alg
     for hdr in [&b"{\"typ\":\"JWT\"}"[..], b"{\"alg\":256}", b"[\"HS256\"]", b"not json"] {
         let t = format!("{}.{}.{}", b64url(hdr), parts[1], parts[2]);
-        assert!(verify(&t, &key64, None).is_err(), "header {:?}", String::from_utf8_lossy(hdr));
+        assert!(
+            verify(&t, &key64, None).is_err(),
+            "header {:?}",
+            String::from_utf8_lossy(hdr)
+        );
     }
 }
 
 #[test]
 fn es512_is_not_built_in_any_configuration() {
     let want = "unsupported algorithm ES512: P-521 is not supported";
-    let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("ES512"))])));
+    let r = sign(
+        dict(&[("sub", s("x"))]),
+        &secret32(),
+        Some(dict(&[("alg", s("ES512"))])),
+    );
     assert!(matches!(&r, Err(m) if m.contains(want)), "{r:?}");
     let h = b64url(b"{\"alg\":\"ES512\"}");
     let p = b64url(format!("{{\"exp\":{}}}", now() + 600.0).as_bytes());
     let t = format!("{h}.{p}.c2ln");
-    expect_err(verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s("ES512")]))]))), want);
+    expect_err(
+        verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s("ES512")]))]))),
+        want,
+    );
     // names are case-sensitive (RFC 7518): "rs256" is not RS256
-    let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s("rs256"))])));
-    assert!(matches!(&r, Err(m) if m.contains("unsupported algorithm rs256")), "{r:?}");
+    let r = sign(
+        dict(&[("sub", s("x"))]),
+        &secret32(),
+        Some(dict(&[("alg", s("rs256"))])),
+    );
+    assert!(
+        matches!(&r, Err(m) if m.contains("unsupported algorithm rs256")),
+        "{r:?}"
+    );
 }
 
 #[cfg(not(feature = "jwt-pubkey"))]
@@ -200,10 +233,16 @@ fn public_key_algorithms_without_the_feature_name_the_feature() {
         let want = format!("unsupported algorithm {alg}: needs the jwt-pubkey feature");
         let r = sign(dict(&[("sub", s("x"))]), &secret32(), Some(dict(&[("alg", s(alg))])));
         assert!(matches!(&r, Err(m) if m.contains(&want)), "{alg}: {r:?}");
-        expect_err(verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s(alg)]))]))), &want);
+        expect_err(
+            verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s(alg)]))]))),
+            &want,
+        );
     }
     // only in the token header
-    expect_err(verify(&t, &secret32(), None), "unsupported algorithm RS256: needs the jwt-pubkey feature");
+    expect_err(
+        verify(&t, &secret32(), None),
+        "unsupported algorithm RS256: needs the jwt-pubkey feature",
+    );
 }
 
 #[cfg(not(feature = "jwt-pubkey"))]
@@ -228,8 +267,15 @@ fn es256_signing_without_the_feature_names_the_feature() {
 fn es256_verification_without_the_feature_names_the_feature() {
     let want = "unsupported algorithm ES256: needs the jwt-pubkey feature";
     // in the allow list, or only in the token header
-    let t = format!("{}.{}.c2ln", b64url(b"{\"alg\":\"ES256\"}"), b64url(b"{\"exp\":99999999999}"));
-    expect_err(verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s("ES256")]))]))), want);
+    let t = format!(
+        "{}.{}.c2ln",
+        b64url(b"{\"alg\":\"ES256\"}"),
+        b64url(b"{\"exp\":99999999999}")
+    );
+    expect_err(
+        verify(&t, &secret32(), Some(dict(&[("algorithms", list(&[s("ES256")]))]))),
+        want,
+    );
     expect_err(verify(&t, &secret32(), None), want);
 }
 
@@ -240,7 +286,9 @@ fn a_pem_key_is_never_an_hmac_secret() {
     for alg in ["HS256", "HS384", "HS512"] {
         let r = sign(dict(&[("sub", s("x"))]), &s(&pem), Some(dict(&[("alg", s(alg))])));
         assert!(matches!(&r, Err(m) if m.contains("PEM")), "{alg}: {r:?}");
-        assert!(matches!(sign(dict(&[]), &Value::Bytes(pem.as_bytes().to_vec()), Some(dict(&[("alg", s(alg))]))), Err(m) if m.contains("PEM")));
+        assert!(
+            matches!(sign(dict(&[]), &Value::Bytes(pem.as_bytes().to_vec()), Some(dict(&[("alg", s(alg))]))), Err(m) if m.contains("PEM"))
+        );
     }
     let good = sign(dict(&[("exp", n(now() + 600.0))]), &secret32(), None).unwrap();
     let parts: Vec<&str> = good.split('.').collect();
@@ -256,12 +304,20 @@ fn a_pem_key_is_never_an_hmac_secret() {
 /// HMAC-SHA256 (RFC 2104) on top of the sha2 crate, for forging test tokens independently of src/jwt.rs.
 fn hmac256(key: &[u8], data: &[u8]) -> Vec<u8> {
     use sha2::{Digest, Sha256};
-    let mut k = if key.len() > 64 { Sha256::digest(key).to_vec() } else { key.to_vec() };
+    let mut k = if key.len() > 64 {
+        Sha256::digest(key).to_vec()
+    } else {
+        key.to_vec()
+    };
     k.resize(64, 0);
     let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
     let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
     let inner = Sha256::new().chain_update(&ipad).chain_update(data).finalize();
-    Sha256::new().chain_update(&opad).chain_update(inner).finalize().to_vec()
+    Sha256::new()
+        .chain_update(&opad)
+        .chain_update(inner)
+        .finalize()
+        .to_vec()
 }
 
 /// A P-384 public key (openssl genpkey): not usable for ES256 and never usable as an HMAC secret.
@@ -315,16 +371,29 @@ fn exp_is_required_by_default() {
 fn audience_and_issuer_are_checked() {
     let k = secret32();
     let exp = n(now() + 600.0);
-    let t = sign(dict(&[("exp", exp.clone()), ("aud", s("api")), ("iss", s("auth.example"))]), &k, None).unwrap();
+    let t = sign(
+        dict(&[("exp", exp.clone()), ("aud", s("api")), ("iss", s("auth.example"))]),
+        &k,
+        None,
+    )
+    .unwrap();
     expect_err(verify(&t, &k, Some(dict(&[("aud", s("other"))]))), "audience");
     assert!(verify(&t, &k, Some(dict(&[("aud", s("api"))]))).is_ok());
     assert!(verify(&t, &k, Some(dict(&[("aud", list(&[s("x"), s("api")]))]))).is_ok());
     // a token with an audience must be checked against one
     expect_err(verify(&t, &k, None), "audience");
-    expect_err(verify(&t, &k, Some(dict(&[("aud", s("api")), ("iss", s("evil"))]))), "issuer");
+    expect_err(
+        verify(&t, &k, Some(dict(&[("aud", s("api")), ("iss", s("evil"))]))),
+        "issuer",
+    );
     assert!(verify(&t, &k, Some(dict(&[("aud", s("api")), ("iss", s("auth.example"))]))).is_ok());
     // aud as a list in the token
-    let t = sign(dict(&[("exp", exp.clone()), ("aud", list(&[s("a"), s("b")]))]), &k, None).unwrap();
+    let t = sign(
+        dict(&[("exp", exp.clone()), ("aud", list(&[s("a"), s("b")]))]),
+        &k,
+        None,
+    )
+    .unwrap();
     assert!(verify(&t, &k, Some(dict(&[("aud", s("b"))]))).is_ok());
     expect_err(verify(&t, &k, Some(dict(&[("aud", s("c"))]))), "audience");
     // expected audience / issuer but the token has none
@@ -374,7 +443,12 @@ fn round_trip_all_hmac_algorithms() {
         ("exp", n(now() + 600.0)),
     ]);
     for alg in ["HS256", "HS384", "HS512"] {
-        let t = sign(claims.clone(), &key, Some(dict(&[("alg", s(alg)), ("kid", s("key-1"))]))).unwrap();
+        let t = sign(
+            claims.clone(),
+            &key,
+            Some(dict(&[("alg", s(alg)), ("kid", s("key-1"))])),
+        )
+        .unwrap();
         assert_eq!(t.split('.').count(), 3);
         assert!(!t.contains('=') && !t.contains('+') && !t.contains('/'), "{t}");
         let opts = dict(&[("algorithms", list(&[s(alg)]))]);
@@ -466,7 +540,12 @@ try {
 "#,
     )
     .unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).current_dir(&dir).output().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
@@ -500,8 +579,8 @@ mod es256 {
     const SCRIPT_TOKEN: &str = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzY3JpcHQiLCJleHAiOjQxMDI0NDQ4MDB9.kRKhfd4YPcb7sNbxFmk2rhFd3v-CYNAQQI6wy2S8s025u71BB8pnVTpkihXeVNjGoUfLYGBJ1ktc463Vzak4PA";
     /// The P-256 group order n.
     const N: [u8; 32] = [
-        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17,
-        0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6,
+        0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
     ];
     /// A 1024-bit RSA public key (openssl genpkey -algorithm RSA): the wrong key type for ES256, and too small for RS*.
     pub(super) const RSA_PUB_PEM: &str = "-----BEGIN PUBLIC KEY-----
@@ -550,15 +629,26 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         for c in der.chunks(3) {
             let v = ((c[0] as u32) << 16) | ((*c.get(1).unwrap_or(&0) as u32) << 8) | *c.get(2).unwrap_or(&0) as u32;
             for i in 0..4 {
-                b.push(if i <= c.len() { A[((v >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+                b.push(if i <= c.len() {
+                    A[((v >> (18 - 6 * i)) & 63) as usize] as char
+                } else {
+                    '='
+                });
             }
         }
-        let lines: Vec<String> = b.as_bytes().chunks(64).map(|l| String::from_utf8(l.to_vec()).unwrap()).collect();
+        let lines: Vec<String> = b
+            .as_bytes()
+            .chunks(64)
+            .map(|l| String::from_utf8(l.to_vec()).unwrap())
+            .collect();
         format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", lines.join("\n"))
     }
 
     fn hexb(h: &str) -> Vec<u8> {
-        (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     fn point() -> Vec<u8> {
@@ -599,7 +689,13 @@ w8Hk2kzsgPwu2NI3swIDAQAB
     }
 
     fn jwk_priv() -> Value {
-        dict(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_Y)), ("d", s(A3_D))])
+        dict(&[
+            ("kty", s("EC")),
+            ("crv", s("P-256")),
+            ("x", s(A3_X)),
+            ("y", s(A3_Y)),
+            ("d", s(A3_D)),
+        ])
     }
 
     fn es_only() -> Value {
@@ -662,24 +758,50 @@ w8Hk2kzsgPwu2NI3swIDAQAB
             assert_eq!(field(&c, "exp"), Some(n(4102444800.0)));
         }
         let hdr = String::from_utf8(unb64url(ES_TOKEN.split('.').next().unwrap())).unwrap();
-        assert!(hdr.contains("\"alg\":\"ES256\"") && hdr.contains("\"kid\":\"k1\""), "{hdr}");
+        assert!(
+            hdr.contains("\"alg\":\"ES256\"") && hdr.contains("\"kid\":\"k1\""),
+            "{hdr}"
+        );
         assert_eq!(sig_of(ES_TOKEN).len(), 64);
     }
 
     #[test]
     fn es256_must_be_in_the_allow_list() {
         expect_err(verify(ES_TOKEN, &jwk_pub(), None), "not allowed");
-        expect_err(verify(ES_TOKEN, &jwk_pub(), Some(dict(&[("algorithms", list(&[s("HS256"), s("HS512")]))]))), "not allowed");
-        assert!(verify(ES_TOKEN, &jwk_pub(), Some(dict(&[("algorithms", list(&[s("HS256"), s("ES256")]))]))).is_ok());
+        expect_err(
+            verify(
+                ES_TOKEN,
+                &jwk_pub(),
+                Some(dict(&[("algorithms", list(&[s("HS256"), s("HS512")]))])),
+            ),
+            "not allowed",
+        );
+        assert!(verify(
+            ES_TOKEN,
+            &jwk_pub(),
+            Some(dict(&[("algorithms", list(&[s("HS256"), s("ES256")]))]))
+        )
+        .is_ok());
     }
 
     #[test]
     fn hmac_secrets_and_ec_keys_never_cross() {
         let both = dict(&[("algorithms", list(&[s("HS256"), s("ES256")]))]);
-        let hs = sign(dict(&[("sub", s("arun")), ("exp", n(now() + 600.0))]), &secret32(), None).unwrap();
+        let hs = sign(
+            dict(&[("sub", s("arun")), ("exp", n(now() + 600.0))]),
+            &secret32(),
+            None,
+        )
+        .unwrap();
         // an HMAC secret (string or bytes) never verifies ES256
-        expect_err(verify(ES_TOKEN, &secret32(), Some(both.clone())), "HMAC secret is never used");
-        expect_err(verify(ES_TOKEN, &Value::Bytes(vec![1; 64]), Some(both.clone())), "HMAC secret is never used");
+        expect_err(
+            verify(ES_TOKEN, &secret32(), Some(both.clone())),
+            "HMAC secret is never used",
+        );
+        expect_err(
+            verify(ES_TOKEN, &Value::Bytes(vec![1; 64]), Some(both.clone())),
+            "HMAC secret is never used",
+        );
         // an EC key never verifies or signs HS256
         expect_err(verify(&hs, &jwk_pub(), Some(both.clone())), "not a key dict");
         expect_err(verify(&hs, &s(&spki_pem()), Some(both.clone())), "PEM");
@@ -691,7 +813,12 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         let forged = format!("{input}.{}", b64url(&hmac256(spki_pem().as_bytes(), input.as_bytes())));
         expect_err(verify(&forged, &s(&spki_pem()), Some(both.clone())), "PEM");
         // an ES256 header on an HMAC-signed token, verified with the EC key: wrong signature length
-        let relabel = format!("{}.{}.{}", b64url(b"{\"alg\":\"ES256\"}"), hs.split('.').nth(1).unwrap(), hs.split('.').nth(2).unwrap());
+        let relabel = format!(
+            "{}.{}.{}",
+            b64url(b"{\"alg\":\"ES256\"}"),
+            hs.split('.').nth(1).unwrap(),
+            hs.split('.').nth(2).unwrap()
+        );
         expect_err(verify(&relabel, &jwk_pub(), Some(both)), "64 bytes");
     }
 
@@ -714,29 +841,57 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         let mut der = vec![0x30, body.len() as u8];
         der.extend(body);
         expect_err(verify(&with_sig(t, &der), &jwk_pub(), Some(es_only())), "64 bytes");
-        expect_err(verify(&with_sig(t, &sig[..63]), &jwk_pub(), Some(es_only())), "64 bytes");
+        expect_err(
+            verify(&with_sig(t, &sig[..63]), &jwk_pub(), Some(es_only())),
+            "64 bytes",
+        );
         let mut longer = sig.clone();
         longer.push(0);
         expect_err(verify(&with_sig(t, &longer), &jwk_pub(), Some(es_only())), "64 bytes");
         expect_err(verify(&with_sig(t, &[]), &jwk_pub(), Some(es_only())), "64 bytes");
         // r = 0, s = 0, s = n, r = n: out of range
-        for (r, s_) in [(vec![0u8; 32], sig[32..].to_vec()), (sig[..32].to_vec(), vec![0u8; 32]), (sig[..32].to_vec(), N.to_vec()), (N.to_vec(), sig[32..].to_vec())] {
+        for (r, s_) in [
+            (vec![0u8; 32], sig[32..].to_vec()),
+            (sig[..32].to_vec(), vec![0u8; 32]),
+            (sig[..32].to_vec(), N.to_vec()),
+            (N.to_vec(), sig[32..].to_vec()),
+        ] {
             let mut bad = r.clone();
             bad.extend(s_);
-            expect_err(verify(&with_sig(t, &bad), &jwk_pub(), Some(es_only())), "invalid signature");
+            expect_err(
+                verify(&with_sig(t, &bad), &jwk_pub(), Some(es_only())),
+                "invalid signature",
+            );
         }
         // one flipped bit anywhere in the signature
         for i in [0usize, 31, 32, 63] {
             let mut bad = sig.clone();
             bad[i] ^= 1;
-            expect_err(verify(&with_sig(t, &bad), &jwk_pub(), Some(es_only())), "invalid signature");
+            expect_err(
+                verify(&with_sig(t, &bad), &jwk_pub(), Some(es_only())),
+                "invalid signature",
+            );
         }
         // tampered payload or header
         let parts: Vec<&str> = t.split('.').collect();
         let p2 = b64url(b"{\"sub\":\"admin\",\"exp\":4102444800}");
-        expect_err(verify(&format!("{}.{}.{}", parts[0], p2, parts[2]), &jwk_pub(), Some(es_only())), "invalid signature");
+        expect_err(
+            verify(
+                &format!("{}.{}.{}", parts[0], p2, parts[2]),
+                &jwk_pub(),
+                Some(es_only()),
+            ),
+            "invalid signature",
+        );
         let h2 = b64url(b"{\"alg\":\"ES256\",\"typ\":\"JWT\",\"kid\":\"x\"}");
-        expect_err(verify(&format!("{}.{}.{}", h2, parts[1], parts[2]), &jwk_pub(), Some(es_only())), "invalid signature");
+        expect_err(
+            verify(
+                &format!("{}.{}.{}", h2, parts[1], parts[2]),
+                &jwk_pub(),
+                Some(es_only()),
+            ),
+            "invalid signature",
+        );
     }
 
     #[test]
@@ -767,8 +922,14 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         ]);
         expect_err(verify(t, &other, Some(es_only())), "invalid signature");
         // other key types / curves in PEM
-        expect_err(verify(t, &s(super::P384_PUB_PEM), Some(es_only())), "not a valid P-256 public key");
-        expect_err(verify(t, &s(RSA_PUB_PEM), Some(es_only())), "not a valid P-256 public key");
+        expect_err(
+            verify(t, &s(super::P384_PUB_PEM), Some(es_only())),
+            "not a valid P-256 public key",
+        );
+        expect_err(
+            verify(t, &s(RSA_PUB_PEM), Some(es_only())),
+            "not a valid P-256 public key",
+        );
         // a private key PEM is not accepted for verification
         expect_err(verify(t, &s(&pkcs8_pem()), Some(es_only())), "public key");
         expect_err(verify(t, &s(&sec1_pem()), Some(es_only())), "public key");
@@ -778,13 +939,45 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         // malformed JWK dicts
         let jwk = |pairs: &[(&str, Value)]| dict(pairs);
         let cases: Vec<(Value, &str)> = vec![
-            (jwk(&[("kty", s("RSA")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_Y))]), "kty"),
-            (jwk(&[("kty", s("EC")), ("crv", s("P-384")), ("x", s(A3_X)), ("y", s(A3_Y))]), "crv"),
-            (jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X))]), "y must be"),
-            (jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s("AAAA")), ("y", s(A3_Y))]), "32 bytes"),
-            (jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_X))]), "not a point"),
-            (jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(&format!("{A3_X}="))), ("y", s(A3_Y))]), "padding"),
-            (jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("alg", s("ES384")), ("x", s(A3_X)), ("y", s(A3_Y))]), "alg"),
+            (
+                jwk(&[("kty", s("RSA")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_Y))]),
+                "kty",
+            ),
+            (
+                jwk(&[("kty", s("EC")), ("crv", s("P-384")), ("x", s(A3_X)), ("y", s(A3_Y))]),
+                "crv",
+            ),
+            (
+                jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X))]),
+                "y must be",
+            ),
+            (
+                jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s("AAAA")), ("y", s(A3_Y))]),
+                "32 bytes",
+            ),
+            (
+                jwk(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(A3_X)), ("y", s(A3_X))]),
+                "not a point",
+            ),
+            (
+                jwk(&[
+                    ("kty", s("EC")),
+                    ("crv", s("P-256")),
+                    ("x", s(&format!("{A3_X}="))),
+                    ("y", s(A3_Y)),
+                ]),
+                "padding",
+            ),
+            (
+                jwk(&[
+                    ("kty", s("EC")),
+                    ("crv", s("P-256")),
+                    ("alg", s("ES384")),
+                    ("x", s(A3_X)),
+                    ("y", s(A3_Y)),
+                ]),
+                "alg",
+            ),
         ];
         for (k, needle) in cases {
             expect_err(verify(t, &k, Some(es_only())), needle);
@@ -796,9 +989,17 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         let claims = dict(&[("sub", s("arun")), ("exp", n(4102444800.0))]);
         let mut tokens = Vec::new();
         for key in [s(&pkcs8_pem()), s(&sec1_pem()), jwk_priv()] {
-            let t = sign(claims.clone(), &key, Some(dict(&[("alg", s("ES256")), ("kid", s("k1"))]))).unwrap();
+            let t = sign(
+                claims.clone(),
+                &key,
+                Some(dict(&[("alg", s("ES256")), ("kid", s("k1"))])),
+            )
+            .unwrap();
             let hdr = String::from_utf8(unb64url(t.split('.').next().unwrap())).unwrap();
-            assert!(hdr.contains("\"alg\":\"ES256\"") && hdr.contains("\"kid\":\"k1\""), "{hdr}");
+            assert!(
+                hdr.contains("\"alg\":\"ES256\"") && hdr.contains("\"kid\":\"k1\""),
+                "{hdr}"
+            );
             assert_eq!(sig_of(&t).len(), 64);
             for public in [jwk_pub(), s(&spki_pem())] {
                 let c = verify(&t, &public, Some(es_only())).unwrap();
@@ -810,7 +1011,12 @@ w8Hk2kzsgPwu2NI3swIDAQAB
         assert_eq!(tokens[0], tokens[1]);
         assert_eq!(tokens[0], tokens[2]);
         // expires_in works for ES256 too
-        let t = sign(dict(&[("sub", s("x"))]), &jwk_priv(), Some(dict(&[("alg", s("ES256")), ("expires_in", n(60.0))]))).unwrap();
+        let t = sign(
+            dict(&[("sub", s("x"))]),
+            &jwk_priv(),
+            Some(dict(&[("alg", s("ES256")), ("expires_in", n(60.0))])),
+        )
+        .unwrap();
         assert!(verify(&t, &jwk_pub(), Some(es_only())).is_ok());
         // a token signed with the A.3 key does not verify with another P-256 key
         let other = dict(&[
@@ -852,7 +1058,10 @@ w8Hk2kzsgPwu2NI3swIDAQAB
     fn pem_fixtures_match_the_jwk() {
         // the SPKI PEM built above is the same key as the JWK: the same openssl-signed tokens verify with both
         for token in [ES_TOKEN, SCRIPT_TOKEN] {
-            assert_eq!(verify(token, &s(&spki_pem()), Some(es_only())), verify(token, &jwk_pub(), Some(es_only())));
+            assert_eq!(
+                verify(token, &s(&spki_pem()), Some(es_only())),
+                verify(token, &jwk_pub(), Some(es_only()))
+            );
             assert!(verify(token, &jwk_pub(), Some(es_only())).is_ok());
         }
     }
@@ -885,11 +1094,19 @@ println(jwt_verify(t2, pub, {{"algorithms": ["ES256"]}})["sub"])
 "#
         );
         std::fs::write(&file, script).unwrap();
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).current_dir(&dir).output().unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(stdout.trim_end(), "script\nrejected\npublic key cannot sign\nround-trip");
+        assert_eq!(
+            stdout.trim_end(),
+            "script\nrejected\npublic key cannot sign\nround-trip"
+        );
     }
 }
 
@@ -1032,7 +1249,12 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
     }
 
     fn p384_jwk(private: bool) -> Value {
-        let mut p = vec![("kty", s("EC")), ("crv", s("P-384")), ("x", s(P384_X)), ("y", s(P384_Y))];
+        let mut p = vec![
+            ("kty", s("EC")),
+            ("crv", s("P-384")),
+            ("x", s(P384_X)),
+            ("y", s(P384_Y)),
+        ];
         if private {
             p.push(("d", s(P384_D)));
         }
@@ -1105,7 +1327,12 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
         for alg in RSA_ALGS {
             check(alg, &rsa_privs, &rsa_pubs, 256);
         }
-        check("ES384", &[s(P384_PKCS8), s(P384_SEC1), p384_jwk(true)], &[s(P384_SPKI), p384_jwk(false)], 96);
+        check(
+            "ES384",
+            &[s(P384_PKCS8), s(P384_SEC1), p384_jwk(true)],
+            &[s(P384_SPKI), p384_jwk(false)],
+            96,
+        );
         check("EdDSA", &[s(ED_PKCS8), ed_jwk(true)], &[s(ED_SPKI), ed_jwk(false)], 64);
     }
 
@@ -1113,8 +1340,16 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
     fn deterministic_and_randomized_signatures() {
         let c = || dict(&[("sub", s("x")), ("exp", n(4102444800.0))]);
         // RS*, ES384 (RFC 6979) and EdDSA are deterministic; PS* uses a fresh random salt each time
-        for (alg, key) in [("RS256", s(RSA_PKCS8)), ("ES384", s(P384_PKCS8)), ("EdDSA", s(ED_PKCS8))] {
-            assert_eq!(sign(c(), &key, alg_opt(alg)).unwrap(), sign(c(), &key, alg_opt(alg)).unwrap(), "{alg}");
+        for (alg, key) in [
+            ("RS256", s(RSA_PKCS8)),
+            ("ES384", s(P384_PKCS8)),
+            ("EdDSA", s(ED_PKCS8)),
+        ] {
+            assert_eq!(
+                sign(c(), &key, alg_opt(alg)).unwrap(),
+                sign(c(), &key, alg_opt(alg)).unwrap(),
+                "{alg}"
+            );
         }
         let a = sign(c(), &s(RSA_PKCS8), alg_opt("PS256")).unwrap();
         let b = sign(c(), &s(RSA_PKCS8), alg_opt("PS256")).unwrap();
@@ -1136,35 +1371,87 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
         expect_err(verify(&forged, &rsa_jwk(false), both.clone()), "not a key dict");
         assert!(matches!(sign(dict(&[]), &s(RSA_SPKI), None), Err(m) if m.contains("PEM")));
         // an HMAC secret never verifies or signs a public-key algorithm
-        for (alg, token) in [("RS256", OPENSSL_RS256), ("PS256", OPENSSL_PS256), ("ES384", OPENSSL_ES384), ("EdDSA", OPENSSL_EDDSA)] {
+        for (alg, token) in [
+            ("RS256", OPENSSL_RS256),
+            ("PS256", OPENSSL_PS256),
+            ("ES384", OPENSSL_ES384),
+            ("EdDSA", OPENSSL_EDDSA),
+        ] {
             expect_err(verify(token, &secret32(), only(alg)), "HMAC secret is never used");
-            assert!(matches!(sign(dict(&[]), &secret32(), alg_opt(alg)), Err(m) if m.contains("HMAC secret is never used")), "{alg}");
-            assert!(matches!(sign(dict(&[]), &Value::Bytes(vec![7; 64]), alg_opt(alg)), Err(m) if m.contains("HMAC secret is never used")));
+            assert!(
+                matches!(sign(dict(&[]), &secret32(), alg_opt(alg)), Err(m) if m.contains("HMAC secret is never used")),
+                "{alg}"
+            );
+            assert!(
+                matches!(sign(dict(&[]), &Value::Bytes(vec![7; 64]), alg_opt(alg)), Err(m) if m.contains("HMAC secret is never used"))
+            );
         }
         // RS256 relabelled PS256 (or the reverse) does not verify
         let relabel = |token: &str, alg: &str| {
             let p: Vec<&str> = token.split('.').collect();
-            format!("{}.{}.{}", b64url(format!("{{\"alg\":\"{alg}\"}}").as_bytes()), p[1], p[2])
+            format!(
+                "{}.{}.{}",
+                b64url(format!("{{\"alg\":\"{alg}\"}}").as_bytes()),
+                p[1],
+                p[2]
+            )
         };
-        expect_err(verify(&relabel(OPENSSL_RS256, "PS256"), &s(RSA_SPKI), only("PS256")), "invalid signature");
-        expect_err(verify(&relabel(OPENSSL_PS256, "RS256"), &s(RSA_SPKI), only("RS256")), "invalid signature");
-        expect_err(verify(&relabel(OPENSSL_RS256, "RS384"), &s(RSA_SPKI), only("RS384")), "invalid signature");
+        expect_err(
+            verify(&relabel(OPENSSL_RS256, "PS256"), &s(RSA_SPKI), only("PS256")),
+            "invalid signature",
+        );
+        expect_err(
+            verify(&relabel(OPENSSL_PS256, "RS256"), &s(RSA_SPKI), only("RS256")),
+            "invalid signature",
+        );
+        expect_err(
+            verify(&relabel(OPENSSL_RS256, "RS384"), &s(RSA_SPKI), only("RS384")),
+            "invalid signature",
+        );
         // keys of another type
-        expect_err(verify(OPENSSL_RS256, &p384_jwk(false), only("RS256")), "kty must be \"RSA\"");
-        expect_err(verify(OPENSSL_RS256, &s(P384_SPKI), only("RS256")), "not a valid RSA public key");
-        expect_err(verify(OPENSSL_EDDSA, &s(RSA_SPKI), only("EdDSA")), "not a valid Ed25519 public key");
-        expect_err(verify(OPENSSL_EDDSA, &rsa_jwk(false), only("EdDSA")), "kty must be \"OKP\"");
-        expect_err(verify(OPENSSL_ES384, &s(&super::es256_spki_pem()), only("ES384")), "not a valid P-384 public key");
+        expect_err(
+            verify(OPENSSL_RS256, &p384_jwk(false), only("RS256")),
+            "kty must be \"RSA\"",
+        );
+        expect_err(
+            verify(OPENSSL_RS256, &s(P384_SPKI), only("RS256")),
+            "not a valid RSA public key",
+        );
+        expect_err(
+            verify(OPENSSL_EDDSA, &s(RSA_SPKI), only("EdDSA")),
+            "not a valid Ed25519 public key",
+        );
+        expect_err(
+            verify(OPENSSL_EDDSA, &rsa_jwk(false), only("EdDSA")),
+            "kty must be \"OKP\"",
+        );
+        expect_err(
+            verify(OPENSSL_ES384, &s(&super::es256_spki_pem()), only("ES384")),
+            "not a valid P-384 public key",
+        );
         // alg: none is refused even when public-key algorithms are allowed
         let none = format!("{}.{}.", b64url(b"{\"alg\":\"none\"}"), parts[1]);
-        expect_err(verify(&none, &s(RSA_SPKI), Some(dict(&[("algorithms", list(&[s("RS256"), s("none")]))]))), "none");
+        expect_err(
+            verify(
+                &none,
+                &s(RSA_SPKI),
+                Some(dict(&[("algorithms", list(&[s("RS256"), s("none")]))])),
+            ),
+            "none",
+        );
         // a JWK alg / use must fit
         let mut wrong_alg = vec![("kty", s("RSA")), ("n", s(RSA_N)), ("e", s(RSA_E)), ("alg", s("RS256"))];
         assert!(verify(OPENSSL_RS256, &dict(&wrong_alg), only("RS256")).is_ok());
-        expect_err(verify(OPENSSL_PS256, &dict(&wrong_alg), only("PS256")), "alg, when given, must be \"PS256\"");
+        expect_err(
+            verify(OPENSSL_PS256, &dict(&wrong_alg), only("PS256")),
+            "alg, when given, must be \"PS256\"",
+        );
         wrong_alg.pop();
         wrong_alg.push(("use", s("enc")));
-        expect_err(verify(OPENSSL_RS256, &dict(&wrong_alg), only("RS256")), "use, when given, must be \"sig\"");
+        expect_err(
+            verify(OPENSSL_RS256, &dict(&wrong_alg), only("RS256")),
+            "use, when given, must be \"sig\"",
+        );
     }
 
     #[test]
@@ -1183,10 +1470,16 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
         ] {
             let sig = sig_bytes(token);
             assert_eq!(sig.len(), len);
-            expect_err(verify(&with_sig(token, &sig[..len - 1]), &key, only(alg)), &format!("needs {len} bytes"));
+            expect_err(
+                verify(&with_sig(token, &sig[..len - 1]), &key, only(alg)),
+                &format!("needs {len} bytes"),
+            );
             let mut longer = sig.clone();
             longer.push(0);
-            expect_err(verify(&with_sig(token, &longer), &key, only(alg)), &format!("needs {len} bytes"));
+            expect_err(
+                verify(&with_sig(token, &longer), &key, only(alg)),
+                &format!("needs {len} bytes"),
+            );
             for i in [0, len / 2, len - 1] {
                 let mut bad = sig.clone();
                 bad[i] ^= 0x10;
@@ -1194,7 +1487,10 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
             }
             let p: Vec<&str> = token.split('.').collect();
             let p2 = b64url(b"{\"sub\":\"admin\",\"exp\":4102444800}");
-            expect_err(verify(&format!("{}.{}.{}", p[0], p2, p[2]), &key, only(alg)), "invalid signature");
+            expect_err(
+                verify(&format!("{}.{}.{}", p[0], p2, p[2]), &key, only(alg)),
+                "invalid signature",
+            );
         }
     }
 
@@ -1221,15 +1517,29 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
             expect_err(verify(token, &s(key), only(alg)), "takes the public key");
         }
         // RSA keys below 2048 bits (RFC 7518 section 3.3)
-        expect_err(verify(OPENSSL_RS256, &s(super::es256::RSA_PUB_PEM), only("RS256")), "at least 2048");
+        expect_err(
+            verify(OPENSSL_RS256, &s(super::es256::RSA_PUB_PEM), only("RS256")),
+            "at least 2048",
+        );
         // private keys of another kind
         sign_err(s(P384_PKCS8), "RS256", "not a valid RSA private key");
         sign_err(s(RSA_PKCS8), "EdDSA", "not a valid Ed25519 private key");
         sign_err(s(ED_PKCS8), "ES384", "not a valid P-384 private key");
         sign_err(s(P384_SEC1), "EdDSA", "is not an Ed25519 private key");
         // encrypted keys and certificates
-        sign_err(s("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n"), "RS256", "encrypted private keys are not supported");
-        expect_err(verify(OPENSSL_RS256, &s("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"), only("RS256")), "certificate is not accepted");
+        sign_err(
+            s("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n"),
+            "RS256",
+            "encrypted private keys are not supported",
+        );
+        expect_err(
+            verify(
+                OPENSSL_RS256,
+                &s("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"),
+                only("RS256"),
+            ),
+            "certificate is not accepted",
+        );
         // malformed JWKs
         let rsa = |extra: &[(&str, Value)]| {
             let mut p = vec![("kty", s("RSA")), ("n", s(RSA_N)), ("e", s(RSA_E)), ("d", s(RSA_D))];
@@ -1237,22 +1547,79 @@ e+mrnEcQRsWeDsCS61UH+WgSJGnfALCb
             dict(&p)
         };
         sign_err(rsa(&[("p", s(RSA_P))]), "RS256", "give both p and q");
-        sign_err(rsa(&[("p", s(RSA_Q)), ("q", s(RSA_Q))]), "RS256", "not a valid RSA private key");
+        sign_err(
+            rsa(&[("p", s(RSA_Q)), ("q", s(RSA_Q))]),
+            "RS256",
+            "not a valid RSA private key",
+        );
         sign_err(rsa(&[("oth", list(&[]))]), "RS256", "multi-prime");
-        sign_err(dict(&[("kty", s("RSA")), ("n", s("AQAB")), ("e", s(RSA_E)), ("d", s("AQAB"))]), "RS256", "not a valid RSA private key");
-        expect_err(verify(OPENSSL_RS256, &dict(&[("kty", s("RSA")), ("e", s(RSA_E))]), only("RS256")), "n must be a base64url string");
-        expect_err(verify(OPENSSL_RS256, &dict(&[("kty", s("RSA")), ("n", s(RSA_N)), ("e", s("AA"))]), only("RS256")), "e must not be zero");
+        sign_err(
+            dict(&[("kty", s("RSA")), ("n", s("AQAB")), ("e", s(RSA_E)), ("d", s("AQAB"))]),
+            "RS256",
+            "not a valid RSA private key",
+        );
+        expect_err(
+            verify(
+                OPENSSL_RS256,
+                &dict(&[("kty", s("RSA")), ("e", s(RSA_E))]),
+                only("RS256"),
+            ),
+            "n must be a base64url string",
+        );
+        expect_err(
+            verify(
+                OPENSSL_RS256,
+                &dict(&[("kty", s("RSA")), ("n", s(RSA_N)), ("e", s("AA"))]),
+                only("RS256"),
+            ),
+            "e must not be zero",
+        );
         let ed = |crv: &str, x: &str| dict(&[("kty", s("OKP")), ("crv", s(crv)), ("x", s(x))]);
-        expect_err(verify(OPENSSL_EDDSA, &ed("Ed448", ED_X), only("EdDSA")), "Ed448 is not supported");
-        expect_err(verify(OPENSSL_EDDSA, &ed("Ed25519", "AAAA"), only("EdDSA")), "x must be 32 bytes");
+        expect_err(
+            verify(OPENSSL_EDDSA, &ed("Ed448", ED_X), only("EdDSA")),
+            "Ed448 is not supported",
+        );
+        expect_err(
+            verify(OPENSSL_EDDSA, &ed("Ed25519", "AAAA"), only("EdDSA")),
+            "x must be 32 bytes",
+        );
         let mut ed_wrong = vec![("kty", s("OKP")), ("crv", s("Ed25519")), ("x", s(ED_X))];
         ed_wrong.push(("d", s("nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A")));
         sign_err(dict(&ed_wrong), "EdDSA", "d does not match x");
-        let mut ec_wrong = vec![("kty", s("EC")), ("crv", s("P-384")), ("x", s(P384_X)), ("y", s(P384_Y))];
+        let mut ec_wrong = vec![
+            ("kty", s("EC")),
+            ("crv", s("P-384")),
+            ("x", s(P384_X)),
+            ("y", s(P384_Y)),
+        ];
         ec_wrong.push(("d", s(&format!("{}AAAA", &P384_D[..60]))));
         sign_err(dict(&ec_wrong), "ES384", "d does not match x, y");
-        expect_err(verify(OPENSSL_ES384, &dict(&[("kty", s("EC")), ("crv", s("P-256")), ("x", s(P384_X)), ("y", s(P384_Y))]), only("ES384")), "crv must be \"P-384\"");
-        expect_err(verify(OPENSSL_ES384, &dict(&[("kty", s("EC")), ("crv", s("P-384")), ("x", s(P384_X)), ("y", s(P384_X))]), only("ES384")), "not a point on P-384");
+        expect_err(
+            verify(
+                OPENSSL_ES384,
+                &dict(&[
+                    ("kty", s("EC")),
+                    ("crv", s("P-256")),
+                    ("x", s(P384_X)),
+                    ("y", s(P384_Y)),
+                ]),
+                only("ES384"),
+            ),
+            "crv must be \"P-384\"",
+        );
+        expect_err(
+            verify(
+                OPENSSL_ES384,
+                &dict(&[
+                    ("kty", s("EC")),
+                    ("crv", s("P-384")),
+                    ("x", s(P384_X)),
+                    ("y", s(P384_X)),
+                ]),
+                only("ES384"),
+            ),
+            "not a point on P-384",
+        );
     }
 
     #[test]
@@ -1288,7 +1655,11 @@ try {{
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
-        assert!(out.status.success(), "stdout: {stdout} stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "stdout: {stdout} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert_eq!(stdout.trim_end(), "rs\ned\nrejected");
     }
 }

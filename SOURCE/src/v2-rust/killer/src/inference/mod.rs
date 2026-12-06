@@ -29,31 +29,30 @@
 //   Run: killer-native --model path/to/model.gguf "Your question here"
 //   RLM: killer-native --think path/to/deepseek-r1.gguf "Solve: 2x+5=13"
 
-pub mod gguf;
-pub mod quant;
-pub mod tokenizer;
-pub mod pretokenizer;   // GPT-2 / LLaMA 3 / Qwen2 pre-token splitting before BPE merges
-pub mod unicode_tables; // generated \p{L} / \p{N} / White_Space tables for the pre-tokenizer
-pub mod sampler;
+pub mod embeddings; // Text embedding engine + RAG pipeline
 pub mod engine;
-pub mod rlm;            // Reasoning Language Model — <think>...</think> support
-pub mod vector_store;   // In-memory vector store for RAG
-pub mod embeddings;     // Text embedding engine + RAG pipeline
-pub mod model_registry; // ~/.killer/models/ path resolution + install + list
+pub mod gguf;
+pub mod model_registry;
+pub mod pretokenizer; // GPT-2 / LLaMA 3 / Qwen2 pre-token splitting before BPE merges
+pub mod quant;
+pub mod rlm; // Reasoning Language Model — <think>...</think> support
+pub mod sampler;
+pub mod tokenizer;
+pub mod unicode_tables; // generated \p{L} / \p{N} / White_Space tables for the pre-tokenizer
+pub mod vector_store; // In-memory vector store for RAG // ~/.killer/models/ path resolution + install + list
 
 // --- Re-exports for convenience -----------------------------------------------
 
-pub use gguf::{GgufFile, GgufValue, GgmlType, TensorInfo};
-pub use tokenizer::KillerTokenizer;
-pub use sampler::{GenerateConfig, SamplingStrategy};
-pub use engine::{KillerInference, ModelConfig, ArchType};
-pub use rlm::{RlmResponse, split_thinking, killer_think, killer_think_with_system};
-pub use vector_store::{VectorStore, Chunk, cosine_similarity, chunk_text, build_rag_prompt};
-pub use embeddings::{KillerEmbedder, killer_rag, killer_rag_single_model};
+pub use embeddings::{killer_rag, killer_rag_single_model, KillerEmbedder};
+pub use engine::{ArchType, KillerInference, ModelConfig};
+pub use gguf::{GgmlType, GgufFile, GgufValue, TensorInfo};
 pub use model_registry::{
-    resolve_model_path, list_models, install_model, killer_models_dir, migrate_local_models,
-    pick_default_gguf_for_khlm,
+    install_model, killer_models_dir, list_models, migrate_local_models, pick_default_gguf_for_khlm, resolve_model_path,
 };
+pub use rlm::{killer_think, killer_think_with_system, split_thinking, RlmResponse};
+pub use sampler::{GenerateConfig, SamplingStrategy};
+pub use tokenizer::KillerTokenizer;
+pub use vector_store::{build_rag_prompt, chunk_text, cosine_similarity, Chunk, VectorStore};
 
 // --- Top-level convenience functions -----------------------------------------
 
@@ -84,15 +83,18 @@ pub fn killer_generate(model_path: &str, prompt: &str, cfg: &GenerateConfig) -> 
 pub fn killer_model_info(model_path: &str) -> Result<String, String> {
     let gguf = GgufFile::open(model_path)?;
 
-    let arch    = gguf.meta_str("general.architecture").unwrap_or_else(|| "unknown".to_string());
-    let name    = gguf.meta_str("general.name").unwrap_or_else(|| model_path.to_string());
-    let quant   = gguf.meta_str("general.quantization_version").unwrap_or_default();
-    let ctx     = gguf.meta_u64(&format!("{}.context_length", arch)).unwrap_or(0);
-    let embd    = gguf.meta_u64(&format!("{}.embedding_length", arch)).unwrap_or(0);
-    let layers  = gguf.meta_u64(&format!("{}.block_count", arch)).unwrap_or(0);
-    let heads   = gguf.meta_u64(&format!("{}.attention.head_count", arch)).unwrap_or(0);
+    let arch = gguf
+        .meta_str("general.architecture")
+        .unwrap_or_else(|| "unknown".to_string());
+    let name = gguf.meta_str("general.name").unwrap_or_else(|| model_path.to_string());
+    let quant = gguf.meta_str("general.quantization_version").unwrap_or_default();
+    let ctx = gguf.meta_u64(&format!("{}.context_length", arch)).unwrap_or(0);
+    let embd = gguf.meta_u64(&format!("{}.embedding_length", arch)).unwrap_or(0);
+    let layers = gguf.meta_u64(&format!("{}.block_count", arch)).unwrap_or(0);
+    let heads = gguf.meta_u64(&format!("{}.attention.head_count", arch)).unwrap_or(0);
     // vocab_size: try metadata key, then fall back to counting the token array
-    let vocab = gguf.meta_u64(&format!("{}.vocab_size", arch))
+    let vocab = gguf
+        .meta_u64(&format!("{}.vocab_size", arch))
         .unwrap_or_else(|| gguf.meta_array_strings("tokenizer.ggml.tokens").len() as u64);
 
     Ok(format!(
@@ -162,17 +164,28 @@ pub fn apply_chat_template(arch: &str, user_msg: &str, system: Option<&str>) -> 
 ///                          "What is the capital of France?", None, 256).unwrap();
 /// println!("{}", answer);  // "Paris"
 /// ```
-pub fn killer_chat(model_path: &str, arch: &str, user_msg: &str,
-                   system: Option<&str>, max_tokens: usize) -> Result<String, String> {
+pub fn killer_chat(
+    model_path: &str,
+    arch: &str,
+    user_msg: &str,
+    system: Option<&str>,
+    max_tokens: usize,
+) -> Result<String, String> {
     let prompt = apply_chat_template(arch, user_msg, system);
     killer_ask(model_path, &prompt, max_tokens)
 }
 
 /// Auto-detect arch from the model file, apply template, then generate.
-pub fn killer_chat_auto(model_path: &str, user_msg: &str,
-                        system: Option<&str>, max_tokens: usize) -> Result<String, String> {
+pub fn killer_chat_auto(
+    model_path: &str,
+    user_msg: &str,
+    system: Option<&str>,
+    max_tokens: usize,
+) -> Result<String, String> {
     let gguf = GgufFile::open(model_path)?;
-    let arch  = gguf.meta_str("general.architecture").unwrap_or_else(|| "llama".to_string());
+    let arch = gguf
+        .meta_str("general.architecture")
+        .unwrap_or_else(|| "llama".to_string());
     // Detect Zephyr-style template (TinyLlama, Zephyr, StableLM-Zephyr, etc.)
     // by reading the embedded chat template from metadata.
     let chat_tmpl = gguf.meta_str("tokenizer.chat_template").unwrap_or_default();
@@ -181,7 +194,7 @@ pub fn killer_chat_auto(model_path: &str, user_msg: &str,
     } else {
         arch
     };
-    drop(gguf);  // release file handle before loading weights
+    drop(gguf); // release file handle before loading weights
     let prompt = apply_chat_template(&effective_arch, user_msg, system);
     killer_ask(model_path, &prompt, max_tokens)
 }
@@ -198,9 +211,7 @@ pub fn killer_chat_auto(model_path: &str, user_msg: &str,
 /// println!("Thinking:\n{}", resp.thinking);
 /// println!("Answer: {}", resp.answer);
 /// ```
-pub fn killer_think_rlm(model_path: &str, question: &str, max_tokens: usize)
-    -> Result<RlmResponse, String>
-{
+pub fn killer_think_rlm(model_path: &str, question: &str, max_tokens: usize) -> Result<RlmResponse, String> {
     killer_think(model_path, question, max_tokens)
 }
 
@@ -218,9 +229,7 @@ pub fn killer_think_rlm(model_path: &str, question: &str, max_tokens: usize)
 /// println!("Thinking:\n{}", resp.thinking);
 /// println!("Answer: {}", resp.answer);
 /// ```
-pub fn killer_llm_as_rlm(model_path: &str, question: &str, max_tokens: usize)
-    -> Result<RlmResponse, String>
-{
+pub fn killer_llm_as_rlm(model_path: &str, question: &str, max_tokens: usize) -> Result<RlmResponse, String> {
     rlm::killer_llm_as_rlm(model_path, question, max_tokens)
 }
 
@@ -258,12 +267,13 @@ pub fn killer_embed(model_path: &str, text: &str) -> Result<Vec<f32>, String> {
 /// )?;
 /// println!("{}", answer);
 /// ```
-pub fn killer_rag_ask(embed_model: &str,
-                      llm_model:   &str,
-                      docs:        &[(&str, Option<&str>)],
-                      question:    &str,
-                      top_k:       usize,
-                      max_tokens:  usize) -> Result<String, String>
-{
+pub fn killer_rag_ask(
+    embed_model: &str,
+    llm_model: &str,
+    docs: &[(&str, Option<&str>)],
+    question: &str,
+    top_k: usize,
+    max_tokens: usize,
+) -> Result<String, String> {
     killer_rag(embed_model, llm_model, docs, question, top_k, max_tokens)
 }

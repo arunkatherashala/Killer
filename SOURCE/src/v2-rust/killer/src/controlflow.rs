@@ -91,7 +91,10 @@ fn keyword_at(m: &[u8], pos: usize, kw: &str) -> bool {
 
 fn indent_of(src: &str, pos: usize) -> String {
     let line_start = src[..pos].rfind('\n').map_or(0, |p| p + 1);
-    src[line_start..pos].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+    src[line_start..pos]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
 }
 
 /// The `{` that opens the block whose header starts at `from`: the first top-level `{`.
@@ -248,7 +251,11 @@ fn lower_mapped_inner(src: &str) -> (String, Vec<usize>) {
     let text = String::from_utf8_lossy(&probe).to_string();
     let mut counter = Counter(0);
     // labeled loops first: they only rewrite loop headers, jumps and the line after an inner loop
-    let labeled = if crate::linemask::has_any(&text, &["for", "while"]) { lower_labels_mapped(src, &mut counter) } else { None };
+    let labeled = if crate::linemask::has_any(&text, &["for", "while"]) {
+        lower_labels_mapped(src, &mut counter)
+    } else {
+        None
+    };
     let (src_owned, label_map) = match labeled {
         Some((t, m)) => (t, Some(m)),
         None => (src.to_string(), None),
@@ -256,7 +263,24 @@ fn lower_mapped_inner(src: &str) -> (String, Vec<usize>) {
     let src2 = src_owned.as_str();
     let probe = mask(src2);
     let text = String::from_utf8_lossy(&probe).to_string();
-    let has_any = crate::linemask::has_any(&text, &["match", "switch", "do", "for", "with", "get", "set", "enum", "abstract", "interface", "implements", "} =", "}="]);
+    let has_any = crate::linemask::has_any(
+        &text,
+        &[
+            "match",
+            "switch",
+            "do",
+            "for",
+            "with",
+            "get",
+            "set",
+            "enum",
+            "abstract",
+            "interface",
+            "implements",
+            "} =",
+            "}=",
+        ],
+    );
     let (out, map) = if has_any {
         lower_with_map(src2, &mut counter)
     } else {
@@ -287,7 +311,19 @@ fn lower_with_map(src: &str, counter: &mut Counter) -> (String, Vec<usize>) {
             continue;
         }
         let c = m[i];
-        if !(c == b'm' || c == b's' || c == b'd' || c == b'f' || c == b'w' || c == b'g' || c == b'e' || c == b'a' || c == b'i' || c == b'c' || c == b'{') || !at_statement_start(&m, i) {
+        if !(c == b'm'
+            || c == b's'
+            || c == b'd'
+            || c == b'f'
+            || c == b'w'
+            || c == b'g'
+            || c == b'e'
+            || c == b'a'
+            || c == b'i'
+            || c == b'c'
+            || c == b'{')
+            || !at_statement_start(&m, i)
+        {
             i += 1;
             continue;
         }
@@ -474,7 +510,11 @@ fn lower_match(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Option<
             for (name, expr) in &list_binds {
                 g = replace_word(&g, name, expr);
             }
-            cond = if cond == "true" { format!("({g})") } else { format!("({cond}) && ({g})") };
+            cond = if cond == "true" {
+                format!("({g})")
+            } else {
+                format!("({cond}) && ({g})")
+            };
         }
         let mut block = String::new();
         if let Some(name) = bind {
@@ -547,7 +587,13 @@ fn dict_pattern(pattern: &str, var: &str) -> Option<(String, Vec<(String, String
             Some(i) => (item[..i].trim().to_string(), Some(item[i + 1..].trim().to_string())),
             None => (item.trim().to_string(), None),
         };
-        let key_expr = if is_ident(&key) { format!("\"{key}\"") } else if key.starts_with('"') && key.ends_with('"') && key.len() >= 2 { key.clone() } else { return None };
+        let key_expr = if is_ident(&key) {
+            format!("\"{key}\"")
+        } else if key.starts_with('"') && key.ends_with('"') && key.len() >= 2 {
+            key.clone()
+        } else {
+            return None;
+        };
         conds.push(format!("({key_expr} in {var})"));
         let slot = format!("{var}[{key_expr}]");
         match sub {
@@ -614,7 +660,11 @@ fn list_pattern(pattern: &str, var: &str) -> Option<(String, Vec<(String, String
     }
     let n = items.len();
     let mut conds = vec![format!("type_of({var}) == \"array\"")];
-    conds.push(if rest.is_some() { format!("len({var}) >= {n}") } else { format!("len({var}) == {n}") });
+    conds.push(if rest.is_some() {
+        format!("len({var}) >= {n}")
+    } else {
+        format!("len({var}) == {n}")
+    });
     let mut binds = Vec::new();
     for (i, it) in items.iter().enumerate() {
         if it.is_empty() {
@@ -712,12 +762,17 @@ fn lower_switch(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Option
         let lead = line.len() - line.trim_start().len();
         pos += line.len();
         let is_case = keyword_at(lm, lead, "case");
-        let is_default = keyword_at(lm, lead, "default") && t.trim_start_matches("default").trim_start().starts_with(':');
+        let is_default =
+            keyword_at(lm, lead, "default") && t.trim_start_matches("default").trim_start().starts_with(':');
         if is_case || is_default {
             if let Some(c) = cur.take() {
                 cases.push(c);
             }
-            let after = if is_case { &t["case".len()..] } else { &t["default".len()..] };
+            let after = if is_case {
+                &t["case".len()..]
+            } else {
+                &t["default".len()..]
+            };
             let am = mask(after);
             let colons = top_level_positions(&am, 0, after.len(), b':');
             let colon = *colons.first()?;
@@ -736,7 +791,14 @@ fn lower_switch(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Option
                 Vec::new()
             };
             let rest = after[colon + 1..].trim();
-            cur = Some(Case { values, stmts: if rest.is_empty() { String::new() } else { format!("{rest}\n") } });
+            cur = Some(Case {
+                values,
+                stmts: if rest.is_empty() {
+                    String::new()
+                } else {
+                    format!("{rest}\n")
+                },
+            });
         } else if let Some(c) = cur.as_mut() {
             c.stmts.push_str(line);
         } else if !t.is_empty() {
@@ -792,7 +854,10 @@ fn lower_switch(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Option
         if first {
             out.push_str(&format!("{indent}{}\n", body));
         } else {
-            out.push_str(&format!(" else {{\n{indent}  {}\n{indent}}}", body.replace('\n', &format!("\n{indent}  "))));
+            out.push_str(&format!(
+                " else {{\n{indent}  {}\n{indent}}}",
+                body.replace('\n', &format!("\n{indent}  "))
+            ));
         }
     }
     Some((out.trim_end_matches('\n').to_string(), close + 1))
@@ -838,7 +903,7 @@ fn lower_do_while(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Opti
     let flag = format!("__dw_{}", counter.next());
     let out = format!(
         "{flag} = true\n{indent}while true {{\n{indent}  if {flag} {{\n{indent}    {flag} = false\n{indent}  }} else {{\n{indent}    if !({cond}) {{\n{indent}      break\n{indent}    }}\n{indent}  }}{}\n{indent}}}",
-        body.trim_end_matches(|c| c == ' ' || c == '\t')
+        body.trim_end_matches([' ', '\t'])
     );
     Some((out, cond_end))
 }
@@ -904,7 +969,10 @@ fn lower_enum(src: &str, m: &[u8], at: usize) -> Option<(String, usize)> {
     let mut bm_owned = m[open + 1..close].to_vec();
     let mut line_start = 0usize;
     while line_start < bm_owned.len() {
-        let line_end = bm_owned[line_start..].iter().position(|c| *c == b'\n').map_or(bm_owned.len(), |e| line_start + e);
+        let line_end = bm_owned[line_start..]
+            .iter()
+            .position(|c| *c == b'\n')
+            .map_or(bm_owned.len(), |e| line_start + e);
         if let Some(h) = bm_owned[line_start..line_end].iter().position(|c| *c == b'#') {
             for c in &mut bm_owned[line_start + h..line_end] {
                 *c = b' ';
@@ -944,7 +1012,9 @@ fn lower_enum(src: &str, m: &[u8], at: usize) -> Option<(String, usize)> {
         let lead = mtext.len() - mtext.trim_start().len();
         let written = body[s + lead..s + lead + mtrim.len()].trim();
         let (mname, value) = match top_level_positions(mtrim.as_bytes(), 0, mtrim.len(), b'=').first() {
-            Some(&eq) if mtrim.as_bytes().get(eq + 1) != Some(&b'=') => (written[..eq].trim(), Some(written[eq + 1..].trim())),
+            Some(&eq) if mtrim.as_bytes().get(eq + 1) != Some(&b'=') => {
+                (written[..eq].trim(), Some(written[eq + 1..].trim()))
+            }
             _ => (written, None),
         };
         if !is_ident(mname) || seen.contains(&mname) {
@@ -992,7 +1062,13 @@ fn lower_dict_destructure(src: &str, m: &[u8], at: usize, counter: &mut Counter)
         match part.split_once(':') {
             Some((k, v)) => {
                 let (k, v) = (k.trim(), v.trim());
-                let key = if is_ident(k) { format!("\"{}\"", k) } else if k.len() >= 2 && k.starts_with('"') && k.ends_with('"') { k.to_string() } else { return None };
+                let key = if is_ident(k) {
+                    format!("\"{}\"", k)
+                } else if k.len() >= 2 && k.starts_with('"') && k.ends_with('"') {
+                    k.to_string()
+                } else {
+                    return None;
+                };
                 if !is_ident(v) {
                     return None;
                 }
@@ -1042,7 +1118,10 @@ fn lower_abstract(src: &str, m: &[u8], at: usize) -> Option<(String, usize)> {
         return None;
     }
     let (name, _) = read_ident(src, skip_blanks(m, p + 2))?;
-    Some((format!("{header} {{ throw \"{name}() is abstract: a subclass must define it\" }}"), eol))
+    Some((
+        format!("{header} {{ throw \"{name}() is abstract: a subclass must define it\" }}"),
+        eol,
+    ))
 }
 
 /// `interface Shape { fn area() ... }` -> `class Shape { ... }` where a method with no body throws when called
@@ -1065,8 +1144,14 @@ fn lower_interface(src: &str, m: &[u8], at: usize) -> Option<(String, usize)> {
         let is_bodiless_fn = t.starts_with("fn ") && t.contains('(') && !t.contains('{');
         if is_bodiless_fn {
             let header = line.trim_end();
-            let fname = header.trim_start()[3..].trim_start().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
-            body.push_str(&format!("{header} {{ throw \"{fname}() is part of interface {name}: the class must define it\" }}"));
+            let fname = header.trim_start()[3..]
+                .trim_start()
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()
+                .unwrap_or("");
+            body.push_str(&format!(
+                "{header} {{ throw \"{fname}() is part of interface {name}: the class must define it\" }}"
+            ));
         } else {
             body.push_str(line);
         }
@@ -1091,7 +1176,11 @@ fn lower_implements(src: &str, m: &[u8], at: usize) -> Option<(String, usize)> {
         return None;
     }
     let tail = &src[at + brace..eol];
-    let head = if before.contains(" extends ") { before.to_string() } else { format!("{before} extends {first}") };
+    let head = if before.contains(" extends ") {
+        before.to_string()
+    } else {
+        format!("{before} extends {first}")
+    };
     Some((format!("{head} {tail}"), eol))
 }
 
@@ -1168,7 +1257,11 @@ fn lower_one_label(src: &str, counter: &mut Counter) -> Option<(String, Vec<usiz
             }
             // an inner `label: for ...` counts as a loop too
             let k0 = skip_blanks(&m, j);
-            let k = if k0 < m.len() && m[k0] == b':' && m.get(k0 + 1) != Some(&b':') { skip_blanks(&m, k0 + 1) } else { p };
+            let k = if k0 < m.len() && m[k0] == b':' && m.get(k0 + 1) != Some(&b':') {
+                skip_blanks(&m, k0 + 1)
+            } else {
+                p
+            };
             let len = if keyword_at(&m, k, "for") {
                 3
             } else if keyword_at(&m, k, "while") {
@@ -1222,10 +1315,18 @@ fn lower_one_label(src: &str, counter: &mut Counter) -> Option<(String, Vec<usiz
     let indent = indent_of(src, label_at);
     let mut edits: Vec<LabelEdit> = Vec::new();
     if jumps.is_empty() {
-        edits.push(LabelEdit { start: label_at, end: kw, text: String::new() });
+        edits.push(LabelEdit {
+            start: label_at,
+            end: kw,
+            text: String::new(),
+        });
     } else {
         let flag = format!("__lb_{}", counter.next());
-        edits.push(LabelEdit { start: label_at, end: kw, text: format!("{flag} = 0\n{indent}") });
+        edits.push(LabelEdit {
+            start: label_at,
+            end: kw,
+            text: format!("{flag} = 0\n{indent}"),
+        });
         let inside = |s: usize, e: usize, pos: usize| s < pos && pos < e;
         let mut needs_check: Vec<(usize, usize)> = Vec::new();
         for &(start, end, is_break) in &jumps {
@@ -1249,7 +1350,11 @@ fn lower_one_label(src: &str, counter: &mut Counter) -> Option<(String, Vec<usiz
             } else {
                 format!("}} if {flag} == 1 {{ break }} if {flag} == 2 {{ {flag} = 0; continue }}")
             };
-            edits.push(LabelEdit { start: c, end: c + 1, text: after });
+            edits.push(LabelEdit {
+                start: c,
+                end: c + 1,
+                text: after,
+            });
         }
     }
     edits.sort_by_key(|e| e.start);
@@ -1273,7 +1378,9 @@ fn assigns_at(m: &[u8], after_name: usize) -> bool {
     let p = skip_blanks(m, after_name);
     match m.get(p) {
         Some(b'=') => !matches!(m.get(p + 1), Some(b'=') | Some(b'>')),
-        Some(c @ (b'+' | b'-' | b'*' | b'/' | b'%')) => m.get(p + 1) == Some(&b'=') || ((*c == b'+' || *c == b'-') && m.get(p + 1) == Some(c)),
+        Some(c @ (b'+' | b'-' | b'*' | b'/' | b'%')) => {
+            m.get(p + 1) == Some(&b'=') || ((*c == b'+' || *c == b'-') && m.get(p + 1) == Some(c))
+        }
         _ => false,
     }
 }
@@ -1290,7 +1397,11 @@ pub fn check_consts(src: &str) -> Result<String, crate::error::VmError> {
     let m = mask(src);
     let line_of = |pos: usize| src[..pos.min(src.len())].matches('\n').count() + 1;
     let fail = |pos: usize, msg: String| -> Result<String, crate::error::VmError> {
-        Err(crate::error::VmError::parse_error_simple(format!("Line {}: {}", line_of(pos), msg)))
+        Err(crate::error::VmError::parse_error_simple(format!(
+            "Line {}: {}",
+            line_of(pos),
+            msg
+        )))
     };
 
     // declarations: (name, start of `const`, start of the name, end of the statement, block depth)
@@ -1342,14 +1453,18 @@ pub fn check_consts(src: &str) -> Result<String, crate::error::VmError> {
         let mut skipped: Vec<(usize, usize)> = Vec::new();
         let mut p = *stmt_end;
         while p < scope_end {
-            let is_fn = m[p] == b'f' && keyword_at(&m, p, "fn") && (at_statement_start(&m, p) || (p >= 6 && &m[p - 6..p] == b"async "));
+            let is_fn = m[p] == b'f'
+                && keyword_at(&m, p, "fn")
+                && (at_statement_start(&m, p) || (p >= 6 && &m[p - 6..p] == b"async "));
             if is_fn {
                 if let Some(open) = find_block_open(&m, p + 2) {
                     if let Some(close) = matching(&m, open) {
                         let body = String::from_utf8_lossy(&m[open..close]).to_string();
                         let declares_global = body.lines().any(|l| {
                             let t = l.trim_start();
-                            t.strip_prefix("global ").map_or(false, |rest| rest.split(|c: char| c == ',' || c.is_whitespace()).any(|w| w == name))
+                            t.strip_prefix("global ").is_some_and(|rest| {
+                                rest.split(|c: char| c == ',' || c.is_whitespace()).any(|w| w == name)
+                            })
                         });
                         if !declares_global {
                             skipped.push((open, close));
@@ -1368,17 +1483,40 @@ pub fn check_consts(src: &str) -> Result<String, crate::error::VmError> {
                 while e < m.len() && is_word(m[e]) {
                     e += 1;
                 }
-                if &src[q..e] == name.as_str() && at_statement_start(&m, q) && !skipped.iter().any(|(s, c)| *s < q && q < *c) {
-                    if assigns_at(&m, e) {
-                        return fail(q, format!("cannot assign to constant `{}` (declared with const on line {})", name, line_of(*name_at)));
-                    }
+                if &src[q..e] == name.as_str()
+                    && at_statement_start(&m, q)
+                    && !skipped.iter().any(|(s, c)| *s < q && q < *c)
+                    && assigns_at(&m, e)
+                {
+                    return fail(
+                        q,
+                        format!(
+                            "cannot assign to constant `{}` (declared with const on line {})",
+                            name,
+                            line_of(*name_at)
+                        ),
+                    );
                 }
                 // a second declaration of the same name in the same block
                 if &src[q..e] == "const" {
                     let n2 = skip_blanks(&m, e);
                     if let Some((other, _)) = read_ident(src, n2) {
-                        if other == name && at_statement_start(&m, q) && decls.iter().enumerate().any(|(j, d)| j != idx && d.1 == q && d.4 == *decl_depth) && !skipped.iter().any(|(s, c)| *s < q && q < *c) {
-                            return fail(q, format!("the constant `{}` is already declared (line {})", name, line_of(*name_at)));
+                        if other == name
+                            && at_statement_start(&m, q)
+                            && decls
+                                .iter()
+                                .enumerate()
+                                .any(|(j, d)| j != idx && d.1 == q && d.4 == *decl_depth)
+                            && !skipped.iter().any(|(s, c)| *s < q && q < *c)
+                        {
+                            return fail(
+                                q,
+                                format!(
+                                    "the constant `{}` is already declared (line {})",
+                                    name,
+                                    line_of(*name_at)
+                                ),
+                            );
                         }
                     }
                 }
@@ -1466,7 +1604,7 @@ fn lower_with_block(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Op
         Some(i) => (header[..i].trim(), Some(header[i + 4..].trim())),
         None => (header, None),
     };
-    if expr.is_empty() || name.map_or(false, |n| !is_ident(n)) {
+    if expr.is_empty() || name.is_some_and(|n| !is_ident(n)) {
         return None;
     }
     let close = matching(m, open)?;
@@ -1488,7 +1626,7 @@ fn lower_with_block(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Op
 {indent}}} finally {{
 {indent}  {w}.__exit__({e})
 {indent}}}",
-        body = body.trim_end_matches(|ch| ch == ' ' || ch == '\t')
+        body = body.trim_end_matches([' ', '\t'])
     );
     Some((out, close + 1))
 }
@@ -1542,7 +1680,10 @@ fn lower_for(src: &str, m: &[u8], at: usize, counter: &mut Counter) -> Option<(S
     // destructuring: `for a, b in expr` / `for (a, b) of expr`
     let sep = [" in ", " of "].iter().filter_map(|s| hm_find(&hm, s)).min()?;
     let names_part = header[..sep].trim();
-    let names_part = names_part.strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or(names_part);
+    let names_part = names_part
+        .strip_prefix('(')
+        .and_then(|n| n.strip_suffix(')'))
+        .unwrap_or(names_part);
     let names: Vec<&str> = names_part.split(',').map(|n| n.trim()).collect();
     if names.len() < 2 || !names.iter().all(|n| is_ident(n)) {
         return None;
@@ -1576,102 +1717,6 @@ fn hm_find(masked: &[u8], pat: &str) -> Option<usize> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn line_map_follows_lowered_constructs() {
-        let s = "a = 1\nmatch a {\n  1 => foo()\n  _ => bar()\n}\nz = 2\n";
-        let (out, map) = lower_mapped(s);
-        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
-        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
-        assert_eq!(map[line_of("a = 1")], 0, "{out}");
-        assert_eq!(map[line_of("foo()")], 2, "{out}");
-        assert_eq!(map[line_of("bar()")], 3, "{out}");
-        assert_eq!(map[line_of("z = 2")], 5, "{out}");
-        // a do-while: the body keeps its own lines, the trailing statement its own
-        let s = "n = 0\ndo {\n  n = n + 1\n  work(n)\n} while n < 3\nafter()\n";
-        let (out, map) = lower_mapped(s);
-        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
-        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
-        assert_eq!(map[line_of("work(n)")], 3, "{out}");
-        assert_eq!(map[line_of("after()")], 5, "{out}");
-    }
-
-    #[test]
-    fn plain_source_is_unchanged() {
-        let s = "x = 1\nfor i in range(3) {\n  println(i)\n}\nwhile x < 3 {\n  x = x + 1\n}\n";
-        assert_eq!(lower(s), s);
-    }
-
-    #[test]
-    fn match_becomes_an_if_chain() {
-        let out = lower("match x {\n  1 => println(\"one\")\n  2 | 3 => println(\"few\")\n  _ => println(\"other\")\n}\n");
-        assert!(out.contains("__m_0 = x"), "{out}");
-        assert!(out.contains("if (__m_0 == 1)"), "{out}");
-        assert!(out.contains("else if (__m_0 == 2) || (__m_0 == 3)"), "{out}");
-        assert!(out.contains("else {"), "{out}");
-        assert!(!out.contains("=>"), "{out}");
-    }
-
-    #[test]
-    fn match_binding_and_guard() {
-        let out = lower("match v {\n  n if n > 9 => big(n)\n  _ => small()\n}\n");
-        assert!(out.contains("if (__m_0 > 9)"), "{out}");
-        assert!(out.contains("n = __m_0"), "{out}");
-    }
-
-    #[test]
-    fn match_as_identifier_or_call_is_left_alone() {
-        let s = "match = 5\nr = match(a, b)\n";
-        assert_eq!(lower(s), s);
-    }
-
-    #[test]
-    fn switch_has_no_fallthrough_and_drops_trailing_break() {
-        let out = lower("switch x {\n  case 1:\n    a()\n    break\n  case 2, 3:\n    b()\n  default:\n    c()\n}\n");
-        assert!(out.contains("if (__s_0 == 1)"), "{out}");
-        assert!(out.contains("(__s_0 == 2) || (__s_0 == 3)"), "{out}");
-        assert!(!out.contains("break"), "{out}");
-        assert!(out.contains("else {"), "{out}");
-    }
-
-    #[test]
-    fn do_while_tests_at_the_top_after_the_first_pass() {
-        let out = lower("do {\n  i = i + 1\n} while i < 3\nprintln(i)\n");
-        assert!(out.contains("while true {"), "{out}");
-        assert!(out.contains("if !(i < 3)"), "{out}");
-        assert!(out.contains("println(i)"), "{out}");
-    }
-
-    #[test]
-    fn c_style_for_with_and_without_parentheses() {
-        for header in ["for (i = 0; i < 4; i++) {", "for i = 0; i < 4; i++ {"] {
-            let out = lower(&format!("{header}\n  t = t + i\n}}\n"));
-            assert!(out.contains("i = 0\n"), "{out}");
-            assert!(out.contains("while true {"), "{out}");
-            assert!(out.contains("i++"), "{out}");
-            assert!(out.contains("if !(i < 4)"), "{out}");
-        }
-    }
-
-    #[test]
-    fn for_destructuring() {
-        let out = lower("for i, x in enumerate(xs) {\n  println(i)\n}\n");
-        assert!(out.contains("for __it_0 in __iter_pairs(enumerate(xs)) {"), "{out}");
-        assert!(out.contains("i = __it_0[0]"), "{out}");
-        assert!(out.contains("x = __it_0[1]"), "{out}");
-    }
-
-    #[test]
-    fn nested_constructs_and_strings() {
-        let out = lower("match a {\n  1 => {\n    do {\n      n = n + 1\n    } while n < 2\n  }\n  _ => println(\"match x { 1 => 2 }\")\n}\n");
-        assert!(out.contains("while true"), "{out}");
-        assert!(out.contains("\"match x { 1 => 2 }\""), "{out}");
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // private members
 
@@ -1685,7 +1730,13 @@ pub fn check_private(src: &str) -> Result<String, crate::error::VmError> {
     }
     let m = mask(src);
     let line_of = |pos: usize| src[..pos.min(src.len())].matches('\n').count() + 1;
-    let fail = |pos: usize, msg: String| Err(crate::error::VmError::parse_error_simple(format!("Line {}: {}", line_of(pos), msg)));
+    let fail = |pos: usize, msg: String| {
+        Err(crate::error::VmError::parse_error_simple(format!(
+            "Line {}: {}",
+            line_of(pos),
+            msg
+        )))
+    };
 
     // class bodies: (name, open brace, close brace)
     let mut classes: Vec<(String, usize, usize)> = Vec::new();
@@ -1730,7 +1781,13 @@ pub fn check_private(src: &str) -> Result<String, crate::error::VmError> {
                 for part in src[after..end].split(',') {
                     let n = part.trim();
                     if !is_ident(n) {
-                        return fail(i, format!("private expects `fn name(...)` or a list of field names, got `{}`", src[i..end].trim()));
+                        return fail(
+                            i,
+                            format!(
+                                "private expects `fn name(...)` or a list of field names, got `{}`",
+                                src[i..end].trim()
+                            ),
+                        );
                     }
                     names.push(n.to_string());
                 }
@@ -1794,7 +1851,10 @@ pub fn check_private(src: &str) -> Result<String, crate::error::VmError> {
                 && m[p..].starts_with(name.as_bytes())
                 && !is_word(*m.get(p + name.len()).unwrap_or(&b' '))
             {
-                return fail(p, format!("`{}` is private to class {} and cannot be used outside it", name, cname));
+                return fail(
+                    p,
+                    format!("`{}` is private to class {} and cannot be used outside it", name, cname),
+                );
             }
             p += 1;
         }
@@ -1855,11 +1915,21 @@ fn expand_macros(src: &str) -> Option<(String, Vec<usize>)> {
                 Some(c) => c,
                 None => continue,
             };
-            let params: Vec<String> = src[q + 1..close_p].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let params: Vec<String> = src[q + 1..close_p]
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
             if !params.iter().all(|p| is_ident(p)) {
                 continue;
             }
-            macros.insert(name.to_string(), Macro { params, body: src[open_b + 1..close_b].trim().to_string() });
+            macros.insert(
+                name.to_string(),
+                Macro {
+                    params,
+                    body: src[open_b + 1..close_b].trim().to_string(),
+                },
+            );
             defs.push((i, close_b + 1));
         }
     }
@@ -1891,7 +1961,15 @@ fn expand_macros(src: &str) -> Option<(String, Vec<usize>)> {
                 if let Some(close) = matching(&m, j + 1) {
                     let args = split_top_commas(&src[j + 2..close]);
                     let indent = indent_of(src, i);
-                    let expanded = expand_one(&macros[&src[i..j]], &args, &macros, &indent, at_statement_start(&m, i), 0, &mut counter);
+                    let expanded = expand_one(
+                        &macros[&src[i..j]],
+                        &args,
+                        &macros,
+                        &indent,
+                        at_statement_start(&m, i),
+                        0,
+                        &mut counter,
+                    );
                     out.copy(copied, i);
                     out.replace(i, close + 1, &expanded);
                     copied = close + 1;
@@ -1933,9 +2011,10 @@ fn protect_arg(arg: &str) -> String {
 }
 
 const HYGIENE_KEYWORDS: &[&str] = &[
-    "if", "else", "while", "for", "in", "fn", "return", "let", "const", "var", "class", "try", "catch", "finally", "throw", "match",
-    "switch", "case", "default", "do", "break", "continue", "this", "self", "true", "false", "null", "new", "import", "from", "as",
-    "with", "and", "or", "not", "is", "yield", "await", "async", "enum", "super", "private", "static",
+    "if", "else", "while", "for", "in", "fn", "return", "let", "const", "var", "class", "try", "catch", "finally",
+    "throw", "match", "switch", "case", "default", "do", "break", "continue", "this", "self", "true", "false", "null",
+    "new", "import", "from", "as", "with", "and", "or", "not", "is", "yield", "await", "async", "enum", "super",
+    "private", "static",
 ];
 
 fn prev_nonblank(m: &[u8], i: usize) -> Option<u8> {
@@ -2028,7 +2107,10 @@ fn introduced_names(body: &str, m: &[u8]) -> Vec<String> {
                 }
             }
             _ => {
-                if at_statement_start(m, i) && m.get(q) == Some(&b'=') && !matches!(m.get(q + 1), Some(b'=') | Some(b'>')) {
+                if at_statement_start(m, i)
+                    && m.get(q) == Some(&b'=')
+                    && !matches!(m.get(q + 1), Some(b'=') | Some(b'>'))
+                {
                     add(w);
                 }
             }
@@ -2044,7 +2126,10 @@ fn introduced_names(body: &str, m: &[u8]) -> Vec<String> {
 /// `$name` in the body is an intentional capture: the `$` is dropped and the name is left as the caller sees it.
 fn hygienic_body(body: &str, params: &[String], n: usize) -> String {
     let m = mask(body);
-    let names: Vec<String> = introduced_names(body, &m).into_iter().filter(|x| !params.contains(x)).collect();
+    let names: Vec<String> = introduced_names(body, &m)
+        .into_iter()
+        .filter(|x| !params.contains(x))
+        .collect();
     if names.is_empty() && !body.contains('$') {
         return body.to_string();
     }
@@ -2056,7 +2141,10 @@ fn hygienic_body(body: &str, params: &[String], n: usize) -> String {
         if at > 0 && matches!(m[at - 1], b'.' | b'$') {
             return None;
         }
-        if key_check && m.get(skip_blanks(m, end)) == Some(&b':') && matches!(prev_nonblank(m, at), Some(b'{') | Some(b',')) {
+        if key_check
+            && m.get(skip_blanks(m, end)) == Some(&b':')
+            && matches!(prev_nonblank(m, at), Some(b'{') | Some(b','))
+        {
             return None;
         }
         Some(format!("_m{n}__{w}"))
@@ -2074,7 +2162,11 @@ fn hygienic_body(body: &str, params: &[String], n: usize) -> String {
         if c == b'"' || c == b'`' {
             if !in_str && c == b'"' && i > 0 && matches!(m[i - 1], b'f' | b'k') && (i < 2 || !is_word(m[i - 2])) {
                 // an interpolated string: rename inside its `{...}` parts (raw text, the mask hides them)
-                let close = m[i + 1..].iter().position(|&x| x == b'"').map(|p| p + i + 1).unwrap_or(m.len());
+                let close = m[i + 1..]
+                    .iter()
+                    .position(|&x| x == b'"')
+                    .map(|p| p + i + 1)
+                    .unwrap_or(m.len());
                 let raw = body.as_bytes();
                 let mut k = i + 1;
                 let mut depth = 0u32;
@@ -2110,7 +2202,7 @@ fn hygienic_body(body: &str, params: &[String], n: usize) -> String {
             i += 1;
             continue;
         }
-        if c == b'$' && m.get(i + 1).map_or(false, |&x| is_word(x) && !x.is_ascii_digit()) {
+        if c == b'$' && m.get(i + 1).is_some_and(|&x| is_word(x) && !x.is_ascii_digit()) {
             out.push_str(&body[last..i]);
             last = i + 1;
             i = word_end(&m, i + 1);
@@ -2132,7 +2224,15 @@ fn hygienic_body(body: &str, params: &[String], n: usize) -> String {
     out
 }
 
-fn expand_one(mac: &Macro, args: &[String], all: &HashMap<String, Macro>, indent: &str, statement: bool, depth: u32, counter: &mut usize) -> String {
+fn expand_one(
+    mac: &Macro,
+    args: &[String],
+    all: &HashMap<String, Macro>,
+    indent: &str,
+    statement: bool,
+    depth: u32,
+    counter: &mut usize,
+) -> String {
     *counter += 1;
     let mut text = hygienic_body(&mac.body, &mac.params, *counter);
     for (k, p) in mac.params.iter().enumerate() {
@@ -2155,7 +2255,15 @@ fn expand_one(mac: &Macro, args: &[String], all: &HashMap<String, Macro>, indent
                     if let (Some(inner), Some(close)) = (all.get(&text[i..j]), matching(&m, j + 1)) {
                         let a = split_top_commas(&text[j + 2..close]);
                         out.push_str(&text[last..i]);
-                        out.push_str(&expand_one(inner, &a, all, indent, at_statement_start(&m, i), depth + 1, counter));
+                        out.push_str(&expand_one(
+                            inner,
+                            &a,
+                            all,
+                            indent,
+                            at_statement_start(&m, i),
+                            depth + 1,
+                            counter,
+                        ));
                         last = close + 1;
                         i = close + 1;
                         continue;
@@ -2171,11 +2279,112 @@ fn expand_one(mac: &Macro, args: &[String], all: &HashMap<String, Macro>, indent
     }
     if statement {
         // several statements: one per line at the caller's indentation (`;` separates statements in the body)
-        let parts: Vec<String> = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let parts: Vec<String> = text
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
         parts.join(&format!("\n{indent}"))
     } else if text.contains('\n') {
         text
     } else {
         format!("({})", text.trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_map_follows_lowered_constructs() {
+        let s = "a = 1\nmatch a {\n  1 => foo()\n  _ => bar()\n}\nz = 2\n";
+        let (out, map) = lower_mapped(s);
+        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
+        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
+        assert_eq!(map[line_of("a = 1")], 0, "{out}");
+        assert_eq!(map[line_of("foo()")], 2, "{out}");
+        assert_eq!(map[line_of("bar()")], 3, "{out}");
+        assert_eq!(map[line_of("z = 2")], 5, "{out}");
+        // a do-while: the body keeps its own lines, the trailing statement its own
+        let s = "n = 0\ndo {\n  n = n + 1\n  work(n)\n} while n < 3\nafter()\n";
+        let (out, map) = lower_mapped(s);
+        assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
+        let line_of = |needle: &str| out.split('\n').position(|l| l.contains(needle)).unwrap();
+        assert_eq!(map[line_of("work(n)")], 3, "{out}");
+        assert_eq!(map[line_of("after()")], 5, "{out}");
+    }
+
+    #[test]
+    fn plain_source_is_unchanged() {
+        let s = "x = 1\nfor i in range(3) {\n  println(i)\n}\nwhile x < 3 {\n  x = x + 1\n}\n";
+        assert_eq!(lower(s), s);
+    }
+
+    #[test]
+    fn match_becomes_an_if_chain() {
+        let out =
+            lower("match x {\n  1 => println(\"one\")\n  2 | 3 => println(\"few\")\n  _ => println(\"other\")\n}\n");
+        assert!(out.contains("__m_0 = x"), "{out}");
+        assert!(out.contains("if (__m_0 == 1)"), "{out}");
+        assert!(out.contains("else if (__m_0 == 2) || (__m_0 == 3)"), "{out}");
+        assert!(out.contains("else {"), "{out}");
+        assert!(!out.contains("=>"), "{out}");
+    }
+
+    #[test]
+    fn match_binding_and_guard() {
+        let out = lower("match v {\n  n if n > 9 => big(n)\n  _ => small()\n}\n");
+        assert!(out.contains("if (__m_0 > 9)"), "{out}");
+        assert!(out.contains("n = __m_0"), "{out}");
+    }
+
+    #[test]
+    fn match_as_identifier_or_call_is_left_alone() {
+        let s = "match = 5\nr = match(a, b)\n";
+        assert_eq!(lower(s), s);
+    }
+
+    #[test]
+    fn switch_has_no_fallthrough_and_drops_trailing_break() {
+        let out = lower("switch x {\n  case 1:\n    a()\n    break\n  case 2, 3:\n    b()\n  default:\n    c()\n}\n");
+        assert!(out.contains("if (__s_0 == 1)"), "{out}");
+        assert!(out.contains("(__s_0 == 2) || (__s_0 == 3)"), "{out}");
+        assert!(!out.contains("break"), "{out}");
+        assert!(out.contains("else {"), "{out}");
+    }
+
+    #[test]
+    fn do_while_tests_at_the_top_after_the_first_pass() {
+        let out = lower("do {\n  i = i + 1\n} while i < 3\nprintln(i)\n");
+        assert!(out.contains("while true {"), "{out}");
+        assert!(out.contains("if !(i < 3)"), "{out}");
+        assert!(out.contains("println(i)"), "{out}");
+    }
+
+    #[test]
+    fn c_style_for_with_and_without_parentheses() {
+        for header in ["for (i = 0; i < 4; i++) {", "for i = 0; i < 4; i++ {"] {
+            let out = lower(&format!("{header}\n  t = t + i\n}}\n"));
+            assert!(out.contains("i = 0\n"), "{out}");
+            assert!(out.contains("while true {"), "{out}");
+            assert!(out.contains("i++"), "{out}");
+            assert!(out.contains("if !(i < 4)"), "{out}");
+        }
+    }
+
+    #[test]
+    fn for_destructuring() {
+        let out = lower("for i, x in enumerate(xs) {\n  println(i)\n}\n");
+        assert!(out.contains("for __it_0 in __iter_pairs(enumerate(xs)) {"), "{out}");
+        assert!(out.contains("i = __it_0[0]"), "{out}");
+        assert!(out.contains("x = __it_0[1]"), "{out}");
+    }
+
+    #[test]
+    fn nested_constructs_and_strings() {
+        let out = lower("match a {\n  1 => {\n    do {\n      n = n + 1\n    } while n < 2\n  }\n  _ => println(\"match x { 1 => 2 }\")\n}\n");
+        assert!(out.contains("while true"), "{out}");
+        assert!(out.contains("\"match x { 1 => 2 }\""), "{out}");
     }
 }

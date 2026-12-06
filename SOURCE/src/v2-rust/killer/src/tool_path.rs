@@ -64,11 +64,20 @@ fn is_file(p: &Path) -> bool {
 
 /// Pure resolution step (testable): `path_var` is the PATH value, `override_val` the KILLER_* value, `cwd` the
 /// current directory to exclude.
-pub fn resolve_in(tool: &str, env_name: &str, override_val: Option<&str>, path_var: Option<&std::ffi::OsStr>, cwd: Option<&Path>) -> Result<PathBuf, String> {
+pub fn resolve_in(
+    tool: &str,
+    env_name: &str,
+    override_val: Option<&str>,
+    path_var: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
+) -> Result<PathBuf, String> {
     if let Some(o) = override_val.filter(|o| !o.is_empty()) {
         let p = Path::new(o);
         if !p.is_absolute() {
-            return Err(format!("{} must be an absolute path to the `{}` program, got '{}'", env_name, tool, o));
+            return Err(format!(
+                "{} must be an absolute path to the `{}` program, got '{}'",
+                env_name, tool, o
+            ));
         }
         if !is_file(p) {
             return Err(format!("{} points at '{}', which is not a file", env_name, o));
@@ -129,7 +138,11 @@ pub fn curl() -> Result<PathBuf, String> {
 #[cfg(windows)]
 pub fn powershell() -> Result<PathBuf, String> {
     if let Some(root) = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")) {
-        let p = Path::new(&root).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+        let p = Path::new(&root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
         if is_file(&p) {
             return Ok(p);
         }
@@ -140,7 +153,17 @@ pub fn powershell() -> Result<PathBuf, String> {
 /// A `KILLER_*` variable as it was when the environment snapshot was taken (a script's `env_set`
 /// cannot change it afterwards).
 pub fn var(name: &str) -> Option<String> {
-    snap().killer_vars.iter().find(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case(name) } else { k == name }).map(|(_, v)| v.clone())
+    snap()
+        .killer_vars
+        .iter()
+        .find(|(k, _)| {
+            if cfg!(windows) {
+                k.eq_ignore_ascii_case(name)
+            } else {
+                k == name
+            }
+        })
+        .map(|(_, v)| v.clone())
 }
 
 /// Any environment variable as it was when the snapshot was taken (`env_set` cannot change it
@@ -149,7 +172,13 @@ pub fn var_os(name: &str) -> Option<OsString> {
     snap()
         .env
         .iter()
-        .find(|(k, _)| if cfg!(windows) { k.to_string_lossy().eq_ignore_ascii_case(name) } else { k.as_os_str() == std::ffi::OsStr::new(name) })
+        .find(|(k, _)| {
+            if cfg!(windows) {
+                k.to_string_lossy().eq_ignore_ascii_case(name)
+            } else {
+                k.as_os_str() == std::ffi::OsStr::new(name)
+            }
+        })
         .map(|(_, v)| v.clone())
 }
 
@@ -186,7 +215,10 @@ pub fn find_all_in(tool: &str, path_var: Option<&std::ffi::OsStr>, cwd: Option<&
         if Path::new(tool).extension().is_some() {
             vec![tool.to_string()]
         } else {
-            ["exe", "cmd", "bat"].iter().map(|e| format!("{}.{}", tool, e)).collect()
+            ["exe", "cmd", "bat"]
+                .iter()
+                .map(|e| format!("{}.{}", tool, e))
+                .collect()
         }
     } else {
         vec![tool.to_string()]
@@ -230,7 +262,9 @@ pub fn find_all_on_path(tool: &str) -> Vec<PathBuf> {
 /// (`%LOCALAPPDATA%\Microsoft\WindowsApps\python3.exe`) or the packaged app behind it
 /// (`C:\Program Files\WindowsApps\...`). Pure path test, also usable off Windows.
 pub fn in_windows_apps_dir(p: &Path) -> bool {
-    p.to_string_lossy().split(['\\', '/']).any(|c| c.eq_ignore_ascii_case("WindowsApps"))
+    p.to_string_lossy()
+        .split(['\\', '/'])
+        .any(|c| c.eq_ignore_ascii_case("WindowsApps"))
 }
 
 /// A Windows Store app alias or packaged app ([`in_windows_apps_dir`], Windows only). Such a

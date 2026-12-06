@@ -5,9 +5,9 @@
 // Supports: GPT-4, GPT-3.5-turbo, text-embedding-ada-002, etc.
 
 use super::Provider;
+use crate::ai::ClassifyResult;
 use crate::value::Value;
 use std::collections::HashMap;
-use crate::ai::ClassifyResult;
 
 /// OpenAI Provider
 #[allow(dead_code)]
@@ -34,7 +34,8 @@ impl OpenAIProvider {
     }
 
     fn resolve_api_key(&self) -> Option<String> {
-        self.api_key.clone()
+        self.api_key
+            .clone()
             .or_else(|| std::env::var("OPENAI_API_KEY").ok())
             .or_else(|| std::env::var("KILLER_KHLM_LLM_API_KEY").ok())
     }
@@ -49,7 +50,10 @@ impl OpenAIProvider {
     /// over TLS (curl, config on stdin); http_req refuses non-loopback http:// URLs, so the key can never
     /// travel in clear text.
     pub fn build_chat_spec(&self, api_key: &str, body: &str) -> crate::http_req::ReqSpec {
-        let mut spec = crate::http_req::ReqSpec::new("POST", &format!("{}/chat/completions", self.base_url.trim_end_matches('/')));
+        let mut spec = crate::http_req::ReqSpec::new(
+            "POST",
+            &format!("{}/chat/completions", self.base_url.trim_end_matches('/')),
+        );
         spec.headers = vec![
             ("Content-Type".to_string(), "application/json".to_string()),
             ("Authorization".to_string(), format!("Bearer {}", api_key)),
@@ -83,9 +87,9 @@ impl OpenAIProvider {
                     return result;
                 }
                 self.simulate_chat_response(body)
-            },
+            }
             "/embeddings" => self.simulate_embedding_response(body),
-            _ => Err(format!("Unknown endpoint: {}", endpoint))
+            _ => Err(format!("Unknown endpoint: {}", endpoint)),
         }
     }
 
@@ -119,13 +123,11 @@ impl OpenAIProvider {
         let embedding: Vec<f32> = (0..1536).map(|i| (i as f32 / 1536.0) - 0.5).collect();
         let embedding_json = format!(
             r#"[{}]"#,
-            embedding.iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
+            embedding.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")
         );
 
-        Ok(format!(r#"{{
+        Ok(format!(
+            r#"{{
             "object": "list",
             "data": [{{
                 "object": "embedding",
@@ -137,7 +139,9 @@ impl OpenAIProvider {
                 "prompt_tokens": 5,
                 "total_tokens": 5
             }}
-        }}"#, embedding_json))
+        }}"#,
+            embedding_json
+        ))
     }
 
     /// Parse JSON response
@@ -157,9 +161,7 @@ impl Default for OpenAIProvider {
 }
 
 impl Provider for OpenAIProvider {
-    fn generate(&self, prompt: &str, _model: &str, _temperature: f64, _max_tokens: usize) 
-        -> Result<String, String> {
-        
+    fn generate(&self, prompt: &str, _model: &str, _temperature: f64, _max_tokens: usize) -> Result<String, String> {
         // Build request body
         let body = format!(
             r#"{{
@@ -191,9 +193,7 @@ impl Provider for OpenAIProvider {
         Ok(embedding)
     }
 
-    fn classify(&self, text: &str, categories: Vec<String>, _model: &str) 
-        -> Result<ClassifyResult, String> {
-        
+    fn classify(&self, text: &str, categories: Vec<String>, _model: &str) -> Result<ClassifyResult, String> {
         // Zero-shot classification using GPT
         let categories_str = categories.join(", ");
         let prompt = format!(
@@ -202,11 +202,11 @@ impl Provider for OpenAIProvider {
         );
 
         let response = self.generate(&prompt, "gpt-4", 0.0, 50)?;
-        
+
         // Parse classification result
         let category = response.trim().to_string();
         let confidence = 0.95; // Simulated confidence
-        
+
         let mut all_scores = HashMap::new();
         for cat in &categories {
             all_scores.insert(cat.clone(), 0.5);
@@ -222,11 +222,15 @@ impl Provider for OpenAIProvider {
         })
     }
 
-    fn extract(&self, text: &str, schema: HashMap<String, String>, _model: &str)
-        -> Result<HashMap<String, Value>, String> {
-        
+    fn extract(
+        &self,
+        text: &str,
+        schema: HashMap<String, String>,
+        _model: &str,
+    ) -> Result<HashMap<String, Value>, String> {
         // Build extraction prompt based on schema
-        let schema_str = schema.iter()
+        let schema_str = schema
+            .iter()
             .map(|(k, v)| format!("{}: {}", k, v))
             .collect::<Vec<_>>()
             .join("\n");
@@ -247,8 +251,7 @@ impl Provider for OpenAIProvider {
         Ok(result)
     }
 
-    fn local_infer(&self, _model_path: &str, _input: HashMap<String, Value>)
-        -> Result<HashMap<String, Value>, String> {
+    fn local_infer(&self, _model_path: &str, _input: HashMap<String, Value>) -> Result<HashMap<String, Value>, String> {
         Err("OpenAI provider does not support local inference. Use 'local' provider instead.".to_string())
     }
 
@@ -278,17 +281,18 @@ fn extract_json_content_value(json: &str) -> Option<String> {
         match chars.next() {
             None => return None,
             Some('"') => break,
-            Some('\\') => {
-                match chars.next() {
-                    Some('"') => result.push('"'),
-                    Some('\\') => result.push('\\'),
-                    Some('n') => result.push('\n'),
-                    Some('r') => result.push('\r'),
-                    Some('t') => result.push('\t'),
-                    Some(c) => { result.push('\\'); result.push(c); }
-                    None => return None,
+            Some('\\') => match chars.next() {
+                Some('"') => result.push('"'),
+                Some('\\') => result.push('\\'),
+                Some('n') => result.push('\n'),
+                Some('r') => result.push('\r'),
+                Some('t') => result.push('\t'),
+                Some(c) => {
+                    result.push('\\');
+                    result.push(c);
                 }
-            }
+                None => return None,
+            },
             Some(c) => result.push(c),
         }
     }
@@ -298,12 +302,13 @@ fn extract_json_content_value(json: &str) -> Option<String> {
 
 /// Escape string for JSON
 fn escape_json_string(s: &str) -> String {
-    format!("\"{}\"", 
+    format!(
+        "\"{}\"",
         s.replace("\\", "\\\\")
-         .replace("\"", "\\\"")
-         .replace("\n", "\\n")
-         .replace("\r", "\\r")
-         .replace("\t", "\\t")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
     )
 }
 
@@ -323,7 +328,10 @@ mod tests {
         let spec = p.build_chat_spec("sk-secret", "{}");
         assert!(spec.url.starts_with("https://"), "{}", spec.url);
         assert!(crate::http_req::validate_url(&spec.url, false).is_ok());
-        assert!(spec.headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer sk-secret"));
+        assert!(spec
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "Bearer sk-secret"));
         // a configured clear-text, non-loopback endpoint is refused before anything is sent
         let bad = OpenAIProvider::new().with_base_url("http://api.openai.com/v1");
         let spec = bad.build_chat_spec("sk-secret", "{}");
@@ -364,8 +372,12 @@ mod tests {
         assert!(text.contains("simulated"), "Response should be the simulated fallback");
 
         // Restore env vars
-        if let Some(v) = saved_oai { std::env::set_var("OPENAI_API_KEY", v); }
-        if let Some(v) = saved_killer { std::env::set_var("KILLER_KHLM_LLM_API_KEY", v); }
+        if let Some(v) = saved_oai {
+            std::env::set_var("OPENAI_API_KEY", v);
+        }
+        if let Some(v) = saved_killer {
+            std::env::set_var("KILLER_KHLM_LLM_API_KEY", v);
+        }
     }
 
     #[test]
@@ -374,7 +386,10 @@ mod tests {
         assert_eq!(extract_json_content_value(json), Some("Hello world".to_string()));
 
         let json_escaped = r#"{"content":"line1\nline2"}"#;
-        assert_eq!(extract_json_content_value(json_escaped), Some("line1\nline2".to_string()));
+        assert_eq!(
+            extract_json_content_value(json_escaped),
+            Some("line1\nline2".to_string())
+        );
 
         let no_content = r#"{"error":"something"}"#;
         assert_eq!(extract_json_content_value(no_content), None);
@@ -400,8 +415,16 @@ mod tests {
                 req.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&req).into_owned();
                 if let Some(at) = text.find("\r\n\r\n") {
-                    let want = text.to_ascii_lowercase().split("content-length:").nth(1)
-                        .and_then(|r| r.trim_start().split(|c: char| !c.is_ascii_digit()).next().and_then(|d| d.parse::<usize>().ok()))
+                    let want = text
+                        .to_ascii_lowercase()
+                        .split("content-length:")
+                        .nth(1)
+                        .and_then(|r| {
+                            r.trim_start()
+                                .split(|c: char| !c.is_ascii_digit())
+                                .next()
+                                .and_then(|d| d.parse::<usize>().ok())
+                        })
                         .unwrap_or(0);
                     if text.len() >= at + 4 + want {
                         break;
@@ -423,22 +446,36 @@ mod tests {
     /// parse_chat_response then searched that text for the literal `"content": "`.
     #[test]
     fn generate_with_a_key_returns_the_message_text_from_the_server() {
-        let (port, server) = fake_chat_server(r#"{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"pong \"quoted\" ok"},"finish_reason":"stop"}]}"#);
-        let provider = OpenAIProvider::new().with_api_key("sk-test-fake".into()).with_base_url(&format!("http://127.0.0.1:{port}/v1"));
+        let (port, server) = fake_chat_server(
+            r#"{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"pong \"quoted\" ok"},"finish_reason":"stop"}]}"#,
+        );
+        let provider = OpenAIProvider::new()
+            .with_api_key("sk-test-fake".into())
+            .with_base_url(&format!("http://127.0.0.1:{port}/v1"));
         let out = provider.generate("ping", "gpt-4", 0.0, 10);
         let request = server.join().unwrap();
         assert_eq!(out.unwrap(), "pong \"quoted\" ok");
         assert!(request.starts_with("POST /v1/chat/completions"), "{request}");
-        assert!(request.to_ascii_lowercase().contains("authorization: bearer sk-test-fake"), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sk-test-fake"),
+            "{request}"
+        );
         assert!(request.contains("ping"), "{request}");
     }
 
     #[test]
     fn an_unparsable_reply_is_a_clear_error() {
         let (port, server) = fake_chat_server(r#"{"error":{"message":"bad key"}}"#);
-        let provider = OpenAIProvider::new().with_api_key("sk-test-fake".into()).with_base_url(&format!("http://127.0.0.1:{port}/v1"));
+        let provider = OpenAIProvider::new()
+            .with_api_key("sk-test-fake".into())
+            .with_base_url(&format!("http://127.0.0.1:{port}/v1"));
         let err = provider.generate("ping", "gpt-4", 0.0, 10).unwrap_err();
         let _ = server.join();
-        assert!(err.contains("Failed to parse OpenAI response") && err.contains("bad key"), "{err}");
+        assert!(
+            err.contains("Failed to parse OpenAI response") && err.contains("bad key"),
+            "{err}"
+        );
     }
 }

@@ -1,6 +1,6 @@
 // SIMD Acceleration: Vectorized array operations for ~2-4x speedup
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 
 /// SIMD-optimized array operations
 pub struct SimdArrayOps;
@@ -56,27 +56,18 @@ impl SimdArrayOps {
     }
 
     /// Fast numeric array operations using contiguous memory
-    pub fn numeric_array_reduce<F>(
-        array: &[Value],
-        initial: f64,
-        mut op: F,
-    ) -> Result<f64, VmError>
+    pub fn numeric_array_reduce<F>(array: &[Value], initial: f64, mut op: F) -> Result<f64, VmError>
     where
         F: FnMut(f64, f64) -> f64,
     {
-        Ok(array.iter().fold(initial, |acc, v| {
-            match v {
-                Value::Number(n) => op(acc, *n),
-                _ => acc,
-            }
+        Ok(array.iter().fold(initial, |acc, v| match v {
+            Value::Number(n) => op(acc, *n),
+            _ => acc,
         }))
     }
 
     /// Optimized array map for numeric operations
-    pub fn numeric_array_map<F>(
-        array: &[Value],
-        op: F,
-    ) -> Result<Vec<Value>, VmError>
+    pub fn numeric_array_map<F>(array: &[Value], op: F) -> Result<Vec<Value>, VmError>
     where
         F: Fn(f64) -> f64,
     {
@@ -100,13 +91,7 @@ impl SimdArrayOps {
         array
             .iter()
             .enumerate()
-            .filter_map(|(i, v)| {
-                if matches!(v, Value::Number(_)) {
-                    Some(i)
-                } else {
-                    None
-                }
-            })
+            .filter_map(|(i, v)| if matches!(v, Value::Number(_)) { Some(i) } else { None })
             .collect()
     }
 
@@ -142,11 +127,11 @@ impl BatchOperations {
     ) -> Result<Vec<Value>, VmError> {
         // Pre-allocate with capacity
         let mut result = Vec::with_capacity(array.len());
-        
+
         for item in array {
             result.push(callback_fn(item)?);
         }
-        
+
         Ok(result)
     }
 
@@ -156,13 +141,13 @@ impl BatchOperations {
         callback_fn: impl Fn(&Value) -> Result<bool, VmError>,
     ) -> Result<Vec<Value>, VmError> {
         let mut result = Vec::new();
-        
+
         for item in array {
             if callback_fn(item)? {
                 result.push(item.clone());
             }
         }
-        
+
         Ok(result)
     }
 
@@ -198,11 +183,11 @@ impl BatchOperations {
     pub fn array_concat(arrays: &[Vec<Value>]) -> Vec<Value> {
         let total_len: usize = arrays.iter().map(|a| a.len()).sum();
         let mut result = Vec::with_capacity(total_len);
-        
+
         for array in arrays {
             result.extend_from_slice(array);
         }
-        
+
         result
     }
 }
@@ -215,7 +200,7 @@ mod tests {
     fn test_array_add_scalar() {
         let array = vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)];
         let result = SimdArrayOps::array_add_scalar(&array, 10.0).unwrap();
-        
+
         assert_eq!(result.len(), 3);
         match &result[0] {
             Value::Number(n) => assert_eq!(*n, 11.0),

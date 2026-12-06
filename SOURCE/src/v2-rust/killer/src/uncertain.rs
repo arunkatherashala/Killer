@@ -66,17 +66,23 @@ fn parts(v: &Value) -> Option<(f64, f64, Option<Kind>)> {
 
 fn make(kind: Kind, center: f64, spread: f64) -> Value {
     match kind {
-        Kind::Interval => Value::Uncertain { value: center, margin: spread.abs() },
-        Kind::Gauss => Value::Gauss { mean: center, sigma: spread.abs() },
+        Kind::Interval => Value::Uncertain {
+            value: center,
+            margin: spread.abs(),
+        },
+        Kind::Gauss => Value::Gauss {
+            mean: center,
+            sigma: spread.abs(),
+        },
     }
 }
 
 /// The kind two operands share (a plain number adopts the other's kind).
 fn common_kind(k1: Option<Kind>, k2: Option<Kind>) -> Result<Kind, String> {
     match (k1, k2) {
-        (Some(a), Some(b)) if a != b => Err(
-            "Cannot combine an interval (\u{b1}) uncertainty with a statistical (gauss) one".to_string(),
-        ),
+        (Some(a), Some(b)) if a != b => {
+            Err("Cannot combine an interval (\u{b1}) uncertainty with a statistical (gauss) one".to_string())
+        }
         (Some(a), _) | (_, Some(a)) => Ok(a),
         (None, None) => Ok(Kind::Interval),
     }
@@ -195,7 +201,11 @@ fn interval_compare(op: CmpOp, v1: f64, m1: f64, v2: f64, m2: f64) -> i8 {
             let disjoint = hi1 < lo2 || hi2 < lo1;
             let exact_equal = m1 == 0.0 && m2 == 0.0 && v1 == v2;
             let (eq_yes, eq_no) = (exact_equal, disjoint);
-            if op == CmpOp::Eq { (eq_yes, eq_no) } else { (eq_no, eq_yes) }
+            if op == CmpOp::Eq {
+                (eq_yes, eq_no)
+            } else {
+                (eq_no, eq_yes)
+            }
         }
     };
     if yes {
@@ -239,8 +249,20 @@ fn gauss_compare(op: CmpOp, v1: f64, s1: f64, v2: f64, s2: f64) -> i8 {
     match op {
         CmpOp::Lt | CmpOp::Le => ordered(true),
         CmpOp::Gt | CmpOp::Ge => ordered(false),
-        CmpOp::Eq => if d.abs() >= Z95 { -1 } else { 0 },
-        CmpOp::Ne => if d.abs() >= Z95 { 1 } else { 0 },
+        CmpOp::Eq => {
+            if d.abs() >= Z95 {
+                -1
+            } else {
+                0
+            }
+        }
+        CmpOp::Ne => {
+            if d.abs() >= Z95 {
+                1
+            } else {
+                0
+            }
+        }
     }
 }
 
@@ -371,7 +393,10 @@ mod tests {
     struct Lcg(u64);
     impl Lcg {
         fn next(&mut self) -> f64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
         }
         fn between(&mut self, lo: f64, hi: f64) -> f64 {
@@ -422,7 +447,18 @@ mod tests {
                         BinOp::Div => x / y,
                     };
                     let slack = 1e-9 * (1.0 + z.abs());
-                    assert!(z >= lo - slack && z <= hi + slack, "{:?}: {} not in [{}, {}] for ({}±{}) ({}±{})", op, z, lo, hi, v1, m1, v2, m2);
+                    assert!(
+                        z >= lo - slack && z <= hi + slack,
+                        "{:?}: {} not in [{}, {}] for ({}±{}) ({}±{})",
+                        op,
+                        z,
+                        lo,
+                        hi,
+                        v1,
+                        m1,
+                        v2,
+                        m2
+                    );
                 }
             }
         }
@@ -437,9 +473,13 @@ mod tests {
 
     #[test]
     fn non_numbers_are_rejected() {
-        assert!(binary(BinOp::Add, &u(1.0, 0.1), &Value::Str("x".into())).unwrap().is_err());
+        assert!(binary(BinOp::Add, &u(1.0, 0.1), &Value::Str("x".into()))
+            .unwrap()
+            .is_err());
         assert!(compare(CmpOp::Lt, &u(1.0, 0.1), &Value::Null).unwrap().is_err());
-        assert!(binary(BinOp::Add, &g(1.0, 0.1), &Value::Str("x".into())).unwrap().is_err());
+        assert!(binary(BinOp::Add, &g(1.0, 0.1), &Value::Str("x".into()))
+            .unwrap()
+            .is_err());
     }
 
     fn trit(op: CmpOp, a: Value, b: Value) -> i8 {
@@ -578,8 +618,24 @@ mod tests {
                 let emp_mean = sum / n as f64;
                 let emp_sigma = (sumsq / n as f64 - emp_mean * emp_mean).sqrt();
                 let tol = 0.05 * sigma.max(1e-9);
-                assert!((emp_mean - mean).abs() <= 0.05 * sigma + 0.002 * mean.abs(), "{:?} mean {} vs {}", op, emp_mean, mean);
-                assert!((emp_sigma - sigma).abs() <= tol + 0.02 * sigma, "{:?} sigma {} vs {} for ({}±{}) ({}±{})", op, emp_sigma, sigma, m1, s1, m2, s2);
+                assert!(
+                    (emp_mean - mean).abs() <= 0.05 * sigma + 0.002 * mean.abs(),
+                    "{:?} mean {} vs {}",
+                    op,
+                    emp_mean,
+                    mean
+                );
+                assert!(
+                    (emp_sigma - sigma).abs() <= tol + 0.02 * sigma,
+                    "{:?} sigma {} vs {} for ({}±{}) ({}±{})",
+                    op,
+                    emp_sigma,
+                    sigma,
+                    m1,
+                    s1,
+                    m2,
+                    s2
+                );
             }
         }
     }
@@ -625,7 +681,12 @@ mod tests {
         }
         assert!(decided > 200, "too few decided cases: {}", decided);
         // a 95%-confidence claim can be wrong at most ~2.5% of the time (plus slack)
-        assert!((wrong as f64) < 0.03 * (decided * 20) as f64, "wrong {} of {}", wrong, decided * 20);
+        assert!(
+            (wrong as f64) < 0.03 * (decided * 20) as f64,
+            "wrong {} of {}",
+            wrong,
+            decided * 20
+        );
     }
 
     #[test]

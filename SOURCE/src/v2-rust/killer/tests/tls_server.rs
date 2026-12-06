@@ -13,7 +13,13 @@ const LIMIT: Duration = Duration::from_secs(180);
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn have_openssl() -> bool {
-    Command::new("openssl").arg("version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    Command::new("openssl")
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 struct Dir(PathBuf);
@@ -29,12 +35,28 @@ fn creds() -> Option<(Dir, String, String)> {
         eprintln!("openssl not found: skipping");
         return None;
     }
-    let dir = std::env::temp_dir().join(format!("killer_tlss_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_tlss_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
     let made = Command::new("openssl")
         .env("MSYS_NO_PATHCONV", "1")
-        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"])
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+        ])
         .arg("-keyout")
         .arg(&key)
         .arg("-out")
@@ -48,7 +70,11 @@ fn creds() -> Option<(Dir, String, String)> {
 }
 
 fn script(src: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("killer_tlss_s_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_tlss_s_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, src).unwrap();
@@ -57,14 +83,24 @@ fn script(src: &str) -> PathBuf {
 
 fn run(src: &str) -> (bool, String, String) {
     let file = script(src);
-    let (st, out, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file), "killer client", LIMIT);
+    let (st, out, err) = proc::output(
+        Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file),
+        "killer client",
+        LIMIT,
+    );
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     let s = |t: String| t.replace("\r\n", "\n");
     (st.success(), s(out).trim_end().to_string(), s(err))
 }
 
 fn have_curl() -> bool {
-    Command::new("curl").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    Command::new("curl")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// With KILLER_TLS_DEBUG set the server's TLS trace goes to the terminal, otherwise it is collected.
@@ -80,7 +116,14 @@ fn server_stderr() -> Stdio {
 /// when the returned `Proc` is dropped (a failed assertion), and every read from it has a deadline.
 fn start(src: &str) -> (Proc, String, PathBuf) {
     let file = script(src);
-    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()), "TLS server script");
+    let mut server = Proc::spawn(
+        Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .stdout(Stdio::piped())
+            .stderr(server_stderr()),
+        "TLS server script",
+    );
     let addr = server.line(LIMIT).trim().to_string();
     (server, addr, file)
 }
@@ -94,7 +137,11 @@ fn curl(addr: &str, path: &str, insecure: bool) -> (bool, Vec<u8>) {
     }
     let o = c.arg(format!("https://{addr}{path}")).output().unwrap();
     if !o.status.success() && insecure {
-        eprintln!("curl {path} failed: {} {}", o.status, String::from_utf8_lossy(&o.stderr).trim());
+        eprintln!(
+            "curl {path} failed: {} {}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
     }
     (o.status.success(), o.stdout)
 }
@@ -241,17 +288,32 @@ println("served", n)
 "#
     );
     let file = script(&server_src);
-    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()), "https server script");
+    let mut server = Proc::spawn(
+        Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .stdout(Stdio::piped())
+            .stderr(server_stderr()),
+        "https server script",
+    );
     for p in ["/a", "/b", "/c"] {
         let mut got = None;
         let mut last_err = String::new();
         for _ in 0..100 {
-            let o = Command::new("curl").args(["-sS", "-k", "-i", "--max-time", "90"]).arg(format!("https://127.0.0.1:{port}{p}")).output().unwrap();
+            let o = Command::new("curl")
+                .args(["-sS", "-k", "-i", "--max-time", "90"])
+                .arg(format!("https://127.0.0.1:{port}{p}"))
+                .output()
+                .unwrap();
             if o.status.success() {
                 got = Some(String::from_utf8_lossy(&o.stdout).to_string());
                 break;
             }
-            last_err.push_str(&format!(" | [{p}] {} {}", o.status, String::from_utf8_lossy(&o.stderr).trim()));
+            last_err.push_str(&format!(
+                " | [{p}] {} {}",
+                o.status,
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
             if o.status.code() != Some(7) {
                 break; // only "could not connect" (server not up yet) may be retried: anything else is a real failure
             }
@@ -295,8 +357,21 @@ println("served", n)
 "#
     );
     let file = script(&server_src);
-    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(server_stderr()), "https server script");
-    let curl = move |p: &str| Command::new("curl").args(["-sS", "-k", "--max-time", "90"]).arg(format!("https://127.0.0.1:{port}{p}")).output().unwrap();
+    let mut server = Proc::spawn(
+        Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .stdout(Stdio::piped())
+            .stderr(server_stderr()),
+        "https server script",
+    );
+    let curl = move |p: &str| {
+        Command::new("curl")
+            .args(["-sS", "-k", "--max-time", "90"])
+            .arg(format!("https://127.0.0.1:{port}{p}"))
+            .output()
+            .unwrap()
+    };
     let mut up = false;
     for _ in 0..300 {
         let o = curl("/ping");
@@ -312,10 +387,13 @@ println("served", n)
     }
     let parallel = |paths: &[&str], want: &dyn Fn(&str) -> String| {
         let started = std::time::Instant::now();
-        let clients: Vec<_> = paths.iter().map(|p| {
-            let p = p.to_string();
-            std::thread::spawn(move || (p.clone(), curl(&p)))
-        }).collect();
+        let clients: Vec<_> = paths
+            .iter()
+            .map(|p| {
+                let p = p.to_string();
+                std::thread::spawn(move || (p.clone(), curl(&p)))
+            })
+            .collect();
         for c in clients {
             let (p, o) = c.join().unwrap();
             assert!(o.status.success(), "{p}: {}", String::from_utf8_lossy(&o.stderr));
@@ -331,7 +409,14 @@ println("served", n)
     let after = parallel(&["/ping", "/ping", "/ping"], &|_| "pong".to_string());
     let overhead = before.max(after);
     // three 3 s handlers on four workers overlap (about overhead + 3 s); one at a time: overhead + 9 s
-    assert!(slow < overhead + std::time::Duration::from_secs(7), "slow {:?}, overhead {:?} (before {:?}, after {:?})", slow, overhead, before, after);
+    assert!(
+        slow < overhead + std::time::Duration::from_secs(7),
+        "slow {:?}, overhead {:?} (before {:?}, after {:?})",
+        slow,
+        overhead,
+        before,
+        after
+    );
     assert_eq!(server.line(LIMIT).trim(), "served 10", "server report");
     assert!(server.wait(LIMIT).success());
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -342,13 +427,36 @@ fn clear_errors_for_missing_or_mismatched_credentials() {
     let Some((d, cert, key)) = creds() else { return };
     let other = creds().unwrap();
     for (src, needle) in [
-        (format!("tls_listen(\"127.0.0.1:0\", \"{cert}.missing\", \"{key}\")"), "certificate file"),
-        (format!("tls_listen(\"127.0.0.1:0\", \"{cert}\", \"{key}.missing\")"), "private key file"),
-        (format!("tls_listen(\"127.0.0.1:0\", \"{key}\", \"{key}\")"), "not a valid PEM certificate"),
-        (format!("tls_listen(\"127.0.0.1:0\", \"{cert}\", \"{}\")", other.2), "does not match"),
-        (format!("l = tcp_listen(\"127.0.0.1:0\")\ntls_accept(l, 10)"), "not a TLS listener"),
-        (format!("serve(0, fn(r) {{ return \"x\" }}, {{\"tls\": {{\"cert\": \"{cert}\"}}}})"), "tls must be a dict"),
-        (format!("serve(0, fn(r) {{ return \"x\" }}, {{\"tls\": {{\"cert\": \"{cert}.nope\", \"key\": \"{key}\"}}}})"), "certificate file"),
+        (
+            format!("tls_listen(\"127.0.0.1:0\", \"{cert}.missing\", \"{key}\")"),
+            "certificate file",
+        ),
+        (
+            format!("tls_listen(\"127.0.0.1:0\", \"{cert}\", \"{key}.missing\")"),
+            "private key file",
+        ),
+        (
+            format!("tls_listen(\"127.0.0.1:0\", \"{key}\", \"{key}\")"),
+            "not a valid PEM certificate",
+        ),
+        (
+            format!("tls_listen(\"127.0.0.1:0\", \"{cert}\", \"{}\")", other.2),
+            "does not match",
+        ),
+        (
+            "l = tcp_listen(\"127.0.0.1:0\")\ntls_accept(l, 10)".to_string(),
+            "not a TLS listener",
+        ),
+        (
+            format!("serve(0, fn(r) {{ return \"x\" }}, {{\"tls\": {{\"cert\": \"{cert}\"}}}})"),
+            "tls must be a dict",
+        ),
+        (
+            format!(
+                "serve(0, fn(r) {{ return \"x\" }}, {{\"tls\": {{\"cert\": \"{cert}.nope\", \"key\": \"{key}\"}}}})"
+            ),
+            "certificate file",
+        ),
     ] {
         let (ok, _, err) = run(&src);
         assert!(!ok, "should fail: {src}");
@@ -363,7 +471,14 @@ fn clear_errors_for_missing_or_mismatched_credentials() {
 fn a_missing_openssl_is_reported() {
     let Some((_d, cert, key)) = creds() else { return };
     let file = script(&format!("tls_listen(\"127.0.0.1:0\", \"{cert}\", \"{key}\")"));
-    let (st, _, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", ""), "killer", LIMIT);
+    let (st, _, err) = proc::output(
+        Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .env("PATH", ""),
+        "killer",
+        LIMIT,
+    );
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     assert!(!st.success());
     assert!(err.contains("openssl"), "{err}");
@@ -388,7 +503,14 @@ sock_close(s)
 sock_close(l)
 "#
     ));
-    let (st, out, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).env("PATH", ""), "killer", LIMIT);
+    let (st, out, err) = proc::output(
+        Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .env("PATH", ""),
+        "killer",
+        LIMIT,
+    );
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     assert!(st.success(), "{err}");
     assert_eq!(out.replace("\r\n", "\n").trim(), "ping\npong");

@@ -34,9 +34,17 @@ pub fn run_target(t: &Target, data: &[u8]) {
     }
     let run = t.run;
     let r = std::thread::scope(|sc| {
-        match std::thread::Builder::new().name(format!("fuzz-{}", t.name)).stack_size(t.stack).spawn_scoped(sc, move || run(data)) {
+        match std::thread::Builder::new()
+            .name(format!("fuzz-{}", t.name))
+            .stack_size(t.stack)
+            .spawn_scoped(sc, move || run(data))
+        {
             Ok(h) => h.join(),
-            Err(_) => Ok(run(data)), // no thread available: run on this one
+            Err(_) => {
+                // no thread available: run on this one
+                run(data);
+                Ok(())
+            }
         }
     });
     if let Err(p) = r {
@@ -45,17 +53,72 @@ pub fn run_target(t: &Target, data: &[u8]) {
 }
 
 pub const TARGETS: &[Target] = &[
-    Target { name: "lexer", run: lexer, seeds: killer_seeds, stack: DECODER_STACK },
-    Target { name: "compiler", run: compiler, seeds: killer_seeds, stack: SCRIPT_STACK },
-    Target { name: "json", run: json, seeds: json_seeds, stack: DECODER_STACK },
-    Target { name: "csv", run: csv, seeds: csv_seeds, stack: DECODER_STACK },
-    Target { name: "http_request", run: http_request, seeds: http_seeds, stack: DECODER_STACK },
-    Target { name: "websocket", run: websocket, seeds: ws_seeds, stack: DECODER_STACK },
-    Target { name: "sql", run: sql, seeds: sql_seeds, stack: SCRIPT_STACK },
-    Target { name: "gguf", run: gguf, seeds: gguf_seeds, stack: DECODER_STACK },
-    Target { name: "kore", run: kore, seeds: kore_seeds, stack: DECODER_STACK },
-    Target { name: "jwt", run: jwt, seeds: jwt_seeds, stack: DECODER_STACK },
-    Target { name: "polyglot", run: polyglot, seeds: polyglot_seeds, stack: DECODER_STACK },
+    Target {
+        name: "lexer",
+        run: lexer,
+        seeds: killer_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "compiler",
+        run: compiler,
+        seeds: killer_seeds,
+        stack: SCRIPT_STACK,
+    },
+    Target {
+        name: "json",
+        run: json,
+        seeds: json_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "csv",
+        run: csv,
+        seeds: csv_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "http_request",
+        run: http_request,
+        seeds: http_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "websocket",
+        run: websocket,
+        seeds: ws_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "sql",
+        run: sql,
+        seeds: sql_seeds,
+        stack: SCRIPT_STACK,
+    },
+    Target {
+        name: "gguf",
+        run: gguf,
+        seeds: gguf_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "kore",
+        run: kore,
+        seeds: kore_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "jwt",
+        run: jwt,
+        seeds: jwt_seeds,
+        stack: DECODER_STACK,
+    },
+    Target {
+        name: "polyglot",
+        run: polyglot,
+        seeds: polyglot_seeds,
+        stack: DECODER_STACK,
+    },
 ];
 
 /// The target called `name`.
@@ -129,12 +192,27 @@ pub fn websocket(data: &[u8]) {
     loop {
         match ws_parse_frame(buf, message) {
             WsParse::Need(n) => {
-                assert!(n > buf.len(), "ws_parse_frame asked for {} bytes with {} buffered", n, buf.len());
+                assert!(
+                    n > buf.len(),
+                    "ws_parse_frame asked for {} bytes with {} buffered",
+                    n,
+                    buf.len()
+                );
                 return;
             }
             WsParse::Fail(..) => return,
-            WsParse::Frame { fin, opcode, payload, consumed } => {
-                assert!(consumed >= 2 && consumed <= buf.len(), "ws_parse_frame consumed {} of {}", consumed, buf.len());
+            WsParse::Frame {
+                fin,
+                opcode,
+                payload,
+                consumed,
+            } => {
+                assert!(
+                    consumed >= 2 && consumed <= buf.len(),
+                    "ws_parse_frame consumed {} of {}",
+                    consumed,
+                    buf.len()
+                );
                 if opcode <= 2 {
                     message = if fin { 0 } else { message + payload.len() };
                 }
@@ -199,7 +277,10 @@ pub const JWT_SECRET: &str = "fuzz-secret-of-at-least-32-bytes!!";
 pub fn jwt(data: &[u8]) {
     let token = text(data);
     let opts = Value::Dict(SharedDict::from_pairs(vec![
-        ("algorithms".to_string(), Value::from(vec![s("HS256"), s("HS384"), s("HS512"), s("none")])),
+        (
+            "algorithms".to_string(),
+            Value::from(vec![s("HS256"), s("HS384"), s("HS512"), s("none")]),
+        ),
         ("leeway".to_string(), Value::Number(5.0)),
     ]));
     let _ = crate::jwt::call("jwt_verify", &[s(&token), s(JWT_SECRET)]);
@@ -226,7 +307,11 @@ pub fn jwt_resign(head: &str) -> String {
 pub fn polyglot(data: &[u8]) {
     let src = text(data);
     if let Ok(out) = crate::polyglot_front::extract(&src) {
-        assert_eq!(out.split('\n').count(), src.split('\n').count(), "extract changed the line count");
+        assert_eq!(
+            out.split('\n').count(),
+            src.split('\n').count(),
+            "extract changed the line count"
+        );
         let mut rest = &out[..];
         while let Some(i) = rest.find(crate::polyglot_front::BLOCK_PREFIX) {
             let lit = &rest[i..];
@@ -390,14 +475,26 @@ fn gguf_seeds() -> Vec<Vec<u8>> {
 fn kore_seeds() -> Vec<Vec<u8>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("killer_fuzz_seed_kore_{}_{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_fuzz_seed_kore_{}_{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
     if std::fs::create_dir_all(&dir).is_err() {
         return Vec::new();
     }
     let (csv_p, kore_p) = (dir.join("s.csv"), dir.join("s.kore"));
     let mut t = String::from("id,name,score,city,flag\n");
     for i in 0..60 {
-        t.push_str(&format!("{},user{},{}.{},{},{}\n", i, i % 7, i * 3 % 101, i % 10, ["paris", "rome", "oslo"][i % 3], i % 2 == 0));
+        t.push_str(&format!(
+            "{},user{},{}.{},{},{}\n",
+            i,
+            i % 7,
+            i * 3 % 101,
+            i % 10,
+            ["paris", "rome", "oslo"][i % 3],
+            i % 2 == 0
+        ));
     }
     let mut out = Vec::new();
     if std::fs::write(&csv_p, t).is_ok() {
@@ -418,9 +515,19 @@ fn jwt_seeds() -> Vec<Vec<u8>> {
     let h = b("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
     vec![
         jwt_resign(&format!("{}.{}", h, b("{\"sub\":\"1\",\"name\":\"x\",\"iat\":1}"))).into_bytes(),
-        jwt_resign(&format!("{}.{}", h, b("{\"exp\":1,\"nbf\":99999999999,\"aud\":[\"a\"],\"iss\":\"i\"}"))).into_bytes(),
+        jwt_resign(&format!(
+            "{}.{}",
+            h,
+            b("{\"exp\":1,\"nbf\":99999999999,\"aud\":[\"a\"],\"iss\":\"i\"}")
+        ))
+        .into_bytes(),
         jwt_resign(&format!("{}.{}", b("{\"alg\":\"none\"}"), b("{}"))).into_bytes(),
-        jwt_resign(&format!("{}.{}", b("{\"alg\":\"HS512\",\"kid\":\"k\",\"crit\":[\"x\"]}"), b("[1,2]"))).into_bytes(),
+        jwt_resign(&format!(
+            "{}.{}",
+            b("{\"alg\":\"HS512\",\"kid\":\"k\",\"crit\":[\"x\"]}"),
+            b("[1,2]")
+        ))
+        .into_bytes(),
         b"a.b.c".to_vec(),
     ]
 }

@@ -95,7 +95,7 @@ fn find_last(src: &str, m: &[u8]) -> Option<Found> {
     while j + 1 < m.len() {
         if m[j] == b'=' && m[j + 1] == b'>' && (j == 0 || !matches!(m[j - 1], b'=' | b'<' | b'>' | b'!')) {
             if let Some(f) = arrow_at(src, m, j) {
-                if best.as_ref().map_or(true, |b| f.start > b.start) {
+                if best.as_ref().is_none_or(|b| f.start > b.start) {
                     best = Some(f);
                 }
             }
@@ -181,7 +181,13 @@ fn arrow_at(src: &str, m: &[u8], arrow: usize) -> Option<Found> {
     } else {
         (format!("return {}", body), body_start)
     };
-    Some(Found { start, end: body_end, params, body: body_text, body_at })
+    Some(Found {
+        start,
+        end: body_end,
+        params,
+        body: body_text,
+        body_at,
+    })
 }
 
 /// Lift every lambda in `src`. Returns the source unchanged when there are none.
@@ -210,7 +216,11 @@ pub fn lift_mapped(src: &str) -> (String, Vec<usize>) {
         let (byte_end, line_end) = cuts.get(k + 1).copied().unwrap_or((src.len(), total_lines));
         let segment = &src[byte_start..byte_end];
         // one entry per line of the segment text, which ends in an empty line after its last '\n'
-        let map: Vec<usize> = if k + 1 < cuts.len() { (line_start..line_end + 1).collect() } else { (line_start..total_lines).collect() };
+        let map: Vec<usize> = if k + 1 < cuts.len() {
+            (line_start..line_end + 1).collect()
+        } else {
+            (line_start..total_lines).collect()
+        };
         if !segment.contains("=>") && !contains_anonymous_fn(segment) {
             // keep the line count of the text exactly: a segment ending in '\n' owns its lines only
             pieces.push((segment.to_string(), map));
@@ -301,7 +311,10 @@ fn lift_segment(segment: &str, mut map: Vec<usize>, counter: &mut usize) -> (Str
         *counter += 1;
         // the line that holds the start of the lambda
         let line_start = text[..found.start].rfind('\n').map_or(0, |p| p + 1);
-        let indent: String = text[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let indent: String = text[line_start..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
         let body = found.body.trim_matches(|c| c == '\n' || c == '\r');
         let definition = format!("{indent}fn {name}({}) {{\n{}\n{indent}}}\n", found.params.trim(), body);
 
@@ -312,7 +325,7 @@ fn lift_segment(segment: &str, mut map: Vec<usize>, counter: &mut usize) -> (Str
         // body line k sits on line `first_body + k` of the text (the leading line breaks trimmed
         // off the body are counted back in); searching for the line's text instead matched short
         // lines such as `return w` to the line above, so a breakpoint on them never hit
-        let trimmed = found.body.len() - found.body.trim_start_matches(|c| c == '\n' || c == '\r').len();
+        let trimmed = found.body.len() - found.body.trim_start_matches(['\n', '\r']).len();
         let first_body = start_line
             + text[found.start..found.body_at].bytes().filter(|&b| b == b'\n').count()
             + found.body[..trimmed].bytes().filter(|&b| b == b'\n').count();
@@ -325,7 +338,7 @@ fn lift_segment(segment: &str, mut map: Vec<usize>, counter: &mut usize) -> (Str
         next_map.extend_from_slice(&map[..start_line.min(map.len())]);
         next_map.extend(def_map);
         next_map.push(map[start_line.min(map.len() - 1)]);
-        if end_line + 1 <= map.len() {
+        if end_line < map.len() {
             next_map.extend_from_slice(&map[end_line + 1..]);
         }
         map = next_map;
@@ -364,7 +377,10 @@ mod tests {
     fn short_body_lines_keep_their_own_line() {
         // `return w` used to be matched by its text and mapped to the line above (`w = v * v`)
         let (out, map) = lift_mapped("x = 1\nout = map(xs, fn(v) {\n  w = v * v\n  return w\n})\n");
-        assert_eq!(out, "x = 1\nfn __lambda_0(v) {\n  w = v * v\n  return w\n}\nout = map(xs, __lambda_0)\n");
+        assert_eq!(
+            out,
+            "x = 1\nfn __lambda_0(v) {\n  w = v * v\n  return w\n}\nout = map(xs, __lambda_0)\n"
+        );
         assert_eq!(&map[..6], &[0, 1, 2, 3, 4, 1]);
         // a body that starts after blank lines, and nested lambdas
         let (_, map) = lift_mapped("f = fn(a) {\n\n  b = a\n  return b\n}\n");
@@ -378,7 +394,10 @@ mod tests {
     #[test]
     fn line_map_follows_lifted_lambdas() {
         let (out, map) = lift_mapped("f = fn(a) {\n  return a * 3\n}\nprintln(f(4))\n");
-        assert_eq!(out, "fn __lambda_0(a) {\n  return a * 3\n}\nf = __lambda_0\nprintln(f(4))\n");
+        assert_eq!(
+            out,
+            "fn __lambda_0(a) {\n  return a * 3\n}\nf = __lambda_0\nprintln(f(4))\n"
+        );
         assert_eq!(map, vec![0, 1, 2, 0, 3, 4]);
         let (out, map) = lift_mapped("x = 1\nf = (a, b) => a + b\nprintln(f(1, 2))\n");
         assert_eq!(map.len(), crate::sourcemap::line_count(&out), "{out}");
@@ -404,8 +423,14 @@ println(a(1))
         let line = out.lines().position(|l| l == "b = __lambda_1").unwrap();
         assert_eq!(map[line], 1);
         // many lambdas stay linear (this took seconds in debug builds before segmenting)
-        let many: String = (0..3000).map(|i| format!("f{i} = fn(a) {{ return a + {i} }}
-")).collect();
+        let many: String = (0..3000)
+            .map(|i| {
+                format!(
+                    "f{i} = fn(a) {{ return a + {i} }}
+"
+                )
+            })
+            .collect();
         let t = std::time::Instant::now();
         let (out, map) = lift_mapped(&many);
         assert_eq!(out.matches("fn __lambda_").count(), 3000);
@@ -422,7 +447,10 @@ println(a(1))
     #[test]
     fn fn_expression_is_lifted_above_its_statement() {
         let out = lift("f = fn(a) {\n  return a * 3\n}\nprintln(f(4))\n");
-        assert_eq!(out, "fn __lambda_0(a) {\n  return a * 3\n}\nf = __lambda_0\nprintln(f(4))\n");
+        assert_eq!(
+            out,
+            "fn __lambda_0(a) {\n  return a * 3\n}\nf = __lambda_0\nprintln(f(4))\n"
+        );
     }
 
     #[test]

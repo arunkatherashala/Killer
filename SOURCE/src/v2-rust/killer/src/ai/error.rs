@@ -33,9 +33,7 @@ pub enum AIError {
     CacheError(String),
 
     /// Rate limit exceeded
-    RateLimitExceeded {
-        retry_after_secs: u64,
-    },
+    RateLimitExceeded { retry_after_secs: u64 },
 
     /// Request timeout
     Timeout(String),
@@ -93,13 +91,8 @@ impl AIError {
             AIError::InvalidParams(msg) => format!("Invalid parameters: {}", msg),
             AIError::InferenceFailed(msg) => format!("Inference failed: {}", msg),
             AIError::CacheError(msg) => format!("Cache error: {}", msg),
-            AIError::RateLimitExceeded {
-                retry_after_secs,
-            } => {
-                format!(
-                    "Rate limit exceeded, retry after {} seconds",
-                    retry_after_secs
-                )
+            AIError::RateLimitExceeded { retry_after_secs } => {
+                format!("Rate limit exceeded, retry after {} seconds", retry_after_secs)
             }
             AIError::Timeout(msg) => format!("Timeout: {}", msg),
             AIError::InvalidConfig(msg) => format!("Invalid configuration: {}", msg),
@@ -132,9 +125,7 @@ impl AIError {
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
-            AIError::APIError { .. }
-                | AIError::Timeout(_)
-                | AIError::RateLimitExceeded { .. }
+            AIError::APIError { .. } | AIError::Timeout(_) | AIError::RateLimitExceeded { .. }
         )
     }
 }
@@ -177,9 +168,7 @@ mod tests {
 
     #[test]
     fn test_rate_limit_error() {
-        let err = AIError::RateLimitExceeded {
-            retry_after_secs: 60,
-        };
+        let err = AIError::RateLimitExceeded { retry_after_secs: 60 };
         assert!(err.is_retryable());
         assert!(err.description().contains("60"));
     }

@@ -10,16 +10,16 @@ pub struct QuantizationConfig {
     pub enabled: bool,
     pub precision: QuantizationPrecision,
     pub calibration_data: Option<Vec<Vec<f32>>>,
-    pub accuracy_threshold: f32,  // Max accuracy loss allowed (0.005 = 0.5%)
+    pub accuracy_threshold: f32, // Max accuracy loss allowed (0.005 = 0.5%)
 }
 
 /// Supported quantization precisions
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum QuantizationPrecision {
-    FP32,      // No quantization (baseline)
-    FP16,      // Half precision (2x memory reduction)
-    INT8,      // 8-bit integer (4x memory reduction)
-    INT4,      // 4-bit integer (8x memory reduction, experimental)
+    FP32, // No quantization (baseline)
+    FP16, // Half precision (2x memory reduction)
+    INT8, // 8-bit integer (4x memory reduction)
+    INT4, // 4-bit integer (8x memory reduction, experimental)
 }
 
 /// Quantized model representation
@@ -27,9 +27,9 @@ pub enum QuantizationPrecision {
 pub struct QuantizedModel {
     pub name: String,
     pub precision: QuantizationPrecision,
-    pub scale_factors: Vec<f32>,      // Scaling between quantized and original values
-    pub zero_points: Vec<i32>,         // Zero point for asymmetric quantization
-    pub weights_quantized: Vec<u8>,    // Quantized weight data
+    pub scale_factors: Vec<f32>,    // Scaling between quantized and original values
+    pub zero_points: Vec<i32>,      // Zero point for asymmetric quantization
+    pub weights_quantized: Vec<u8>, // Quantized weight data
     pub original_size_mb: f32,
     pub quantized_size_mb: f32,
 }
@@ -40,7 +40,7 @@ impl QuantizationConfig {
             enabled: true,
             precision,
             calibration_data: None,
-            accuracy_threshold: 0.005,  // 0.5% max accuracy loss
+            accuracy_threshold: 0.005, // 0.5% max accuracy loss
         }
     }
 
@@ -51,30 +51,26 @@ impl QuantizationConfig {
 
     pub fn compression_ratio(&self) -> f32 {
         match self.precision {
-            QuantizationPrecision::FP32 => 1.0,  // Baseline
-            QuantizationPrecision::FP16 => 2.0,  // 2x reduction
-            QuantizationPrecision::INT8 => 4.0,  // 4x reduction
-            QuantizationPrecision::INT4 => 8.0,  // 8x reduction
+            QuantizationPrecision::FP32 => 1.0, // Baseline
+            QuantizationPrecision::FP16 => 2.0, // 2x reduction
+            QuantizationPrecision::INT8 => 4.0, // 4x reduction
+            QuantizationPrecision::INT4 => 8.0, // 8x reduction
         }
     }
 
     pub fn speedup_factor(&self) -> f32 {
         match self.precision {
             QuantizationPrecision::FP32 => 1.0,
-            QuantizationPrecision::FP16 => 1.5,  // 1.5x faster
-            QuantizationPrecision::INT8 => 2.5,  // 2.5x faster
-            QuantizationPrecision::INT4 => 4.0,  // 4x faster
+            QuantizationPrecision::FP16 => 1.5, // 1.5x faster
+            QuantizationPrecision::INT8 => 2.5, // 2.5x faster
+            QuantizationPrecision::INT4 => 4.0, // 4x faster
         }
     }
 }
 
 impl QuantizedModel {
     /// Create quantized model and measure performance
-    pub fn quantize(
-        name: &str,
-        weights: &[f32],
-        precision: QuantizationPrecision,
-    ) -> Self {
+    pub fn quantize(name: &str, weights: &[f32], precision: QuantizationPrecision) -> Self {
         let original_size_mb = (weights.len() as f32 * 4.0) / (1024.0 * 1024.0);
 
         let (weights_quantized, scale_factors, zero_points) = match precision {
@@ -83,15 +79,9 @@ impl QuantizedModel {
                 let quantized = weights.iter().map(|&w| w as u8).collect();
                 (quantized, vec![1.0], vec![0])
             }
-            QuantizationPrecision::FP16 => {
-                Self::quantize_fp16(weights)
-            }
-            QuantizationPrecision::INT8 => {
-                Self::quantize_int8(weights)
-            }
-            QuantizationPrecision::INT4 => {
-                Self::quantize_int4(weights)
-            }
+            QuantizationPrecision::FP16 => Self::quantize_fp16(weights),
+            QuantizationPrecision::INT8 => Self::quantize_int8(weights),
+            QuantizationPrecision::INT4 => Self::quantize_int4(weights),
         };
 
         let quantized_size_mb = (weights_quantized.len() as f32) / (1024.0 * 1024.0);
@@ -121,7 +111,11 @@ impl QuantizedModel {
                 let f16_bits = if exponent < 0 {
                     0
                 } else if exponent >= 31 {
-                    if sign == 1 { 0xFC00 } else { 0x7C00 }
+                    if sign == 1 {
+                        0xFC00
+                    } else {
+                        0x7C00
+                    }
                 } else {
                     ((sign << 15) | ((exponent as u32) << 10) | mantissa) as u16
                 };
@@ -167,7 +161,7 @@ impl QuantizedModel {
             let mut byte = 0u8;
             for (i, &w) in chunk.iter().enumerate() {
                 let q = ((w - min) / scale) as u8;
-                let q = q.max(0).min(15);
+                let q = q.min(15);
                 byte |= (q & 0xF) << (4 - i * 4);
             }
             quantized.push(byte);
@@ -190,8 +184,8 @@ impl QuantizedModel {
     /// Get compression stats
     pub fn stats(&self) -> QuantStats {
         // Use byte-level ratio to avoid float precision loss on very small (< 1 KB) quantized data
-        let original_bytes = (self.original_size_mb * 1024.0 * 1024.0) as f32;
-        let quantized_bytes = (self.quantized_size_mb * 1024.0 * 1024.0).max(1.0) as f32;
+        let original_bytes = self.original_size_mb * 1024.0 * 1024.0;
+        let quantized_bytes = (self.quantized_size_mb * 1024.0 * 1024.0).max(1.0);
         let compression_ratio = original_bytes / quantized_bytes;
         let speedup = match self.precision {
             QuantizationPrecision::FP32 => 1.0,
@@ -233,17 +227,9 @@ impl QuantizationCache {
         }
     }
 
-    pub fn load_or_create(
-        &mut self,
-        model_name: &str,
-        weights: &[f32],
-    ) -> &QuantizedModel {
+    pub fn load_or_create(&mut self, model_name: &str, weights: &[f32]) -> &QuantizedModel {
         if !self.models.contains_key(model_name) {
-            let model = QuantizedModel::quantize(
-                model_name,
-                weights,
-                self.config.precision,
-            );
+            let model = QuantizedModel::quantize(model_name, weights, self.config.precision);
             self.models.insert(model_name.to_string(), model);
         }
         &self.models[model_name]
@@ -280,8 +266,14 @@ mod tests {
         let stats_int4 = qc.stats();
 
         println!("FP32: {:.2}x compression", stats_fp32.compression_ratio);
-        println!("INT8: {:.2}x compression, {:.2}x speedup", stats_int8.compression_ratio, stats_int8.speedup);
-        println!("INT4: {:.2}x compression, {:.2}x speedup", stats_int4.compression_ratio, stats_int4.speedup);
+        println!(
+            "INT8: {:.2}x compression, {:.2}x speedup",
+            stats_int8.compression_ratio, stats_int8.speedup
+        );
+        println!(
+            "INT4: {:.2}x compression, {:.2}x speedup",
+            stats_int4.compression_ratio, stats_int4.speedup
+        );
 
         assert!(stats_int8.compression_ratio > 2.0);
         assert!(stats_int4.compression_ratio > 4.0);

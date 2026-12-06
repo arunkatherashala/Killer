@@ -59,7 +59,9 @@ macro_rules! skip {
 /// `KILLER_LIVE_REQUIRE` is a comma list of providers (`ollama`, `openai`, `anthropic`) whose live
 /// tests must run: a CI job that sets the provider up fails instead of passing by skipping.
 fn live_required(provider: &str) -> bool {
-    std::env::var("KILLER_LIVE_REQUIRE").map(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case(provider))).unwrap_or(false)
+    std::env::var("KILLER_LIVE_REQUIRE")
+        .map(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case(provider)))
+        .unwrap_or(false)
 }
 
 /// Like `skip!`, but a failure when `KILLER_LIVE_REQUIRE` lists the provider.
@@ -81,32 +83,65 @@ const OPENAI_OK: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","model"
 #[test]
 fn offline_openai_complete_builds_request_and_parses_reply() {
     let fake = Fake::start(|_| Reply::json(200, OPENAI_OK));
-    let cfg = LlmConfig::openai("sk-fake-key-AAA", "gpt-fake").with_base_url(&fake.base).with_temperature(0.25).with_max_tokens(77);
-    let msgs = vec![LlmMessage::system("be brief"), LlmMessage::user("offline openai complete \"quoted\"\nsecond line")];
+    let cfg = LlmConfig::openai("sk-fake-key-AAA", "gpt-fake")
+        .with_base_url(&fake.base)
+        .with_temperature(0.25)
+        .with_max_tokens(77);
+    let msgs = vec![
+        LlmMessage::system("be brief"),
+        LlmMessage::user("offline openai complete \"quoted\"\nsecond line"),
+    ];
     let resp = llm::complete(&cfg, &msgs).expect("complete");
 
     assert_eq!(resp.content, "caf\u{e9} \"ok\"\nline two \u{1F600}");
     assert_eq!(resp.model, "gpt-fake-2024");
-    assert_eq!((resp.prompt_tokens, resp.completion_tokens, resp.total_tokens()), (11, 7, 18));
+    assert_eq!(
+        (resp.prompt_tokens, resp.completion_tokens, resp.total_tokens()),
+        (11, 7, 18)
+    );
 
     let r = fake.only_request();
     assert_eq!(r.method, "POST");
     assert_eq!(r.path, "/chat/completions");
-    assert_eq!(r.headers.get("authorization").map(String::as_str), Some("Bearer sk-fake-key-AAA"));
-    assert_eq!(r.headers.get("content-type").map(String::as_str), Some("application/json"));
-    assert!(r.headers.get("x-api-key").is_none());
+    assert_eq!(
+        r.headers.get("authorization").map(String::as_str),
+        Some("Bearer sk-fake-key-AAA")
+    );
+    assert_eq!(
+        r.headers.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
+    assert!(!r.headers.contains_key("x-api-key"));
     assert!(r.body.contains(r#""model":"gpt-fake""#), "{}", r.body);
     assert!(r.body.contains(r#""max_tokens":77"#), "{}", r.body);
     assert!(r.body.contains(r#""temperature":0.25"#), "{}", r.body);
-    assert!(r.body.contains(r#"{"role":"system","content":"be brief"}"#), "{}", r.body);
+    assert!(
+        r.body.contains(r#"{"role":"system","content":"be brief"}"#),
+        "{}",
+        r.body
+    );
     // quotes and newlines in the prompt are JSON-escaped, so the body is one valid line
-    assert!(r.body.contains(r#"offline openai complete \"quoted\"\nsecond line"#), "{}", r.body);
+    assert!(
+        r.body.contains(r#"offline openai complete \"quoted\"\nsecond line"#),
+        "{}",
+        r.body
+    );
 }
 
 #[test]
 fn offline_openai_cache_does_not_cross_endpoints_or_keys() {
-    let a = Fake::start(|_| Reply::json(200, r#"{"choices":[{"message":{"role":"assistant","content":"from A"}}]}"#));
-    let b = Fake::start(|_| Reply::json(200, r#"{"choices":[{"message":{"role":"assistant","content":"from B"}}]}"#));
+    let a = Fake::start(|_| {
+        Reply::json(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"from A"}}]}"#,
+        )
+    });
+    let b = Fake::start(|_| {
+        Reply::json(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"from B"}}]}"#,
+        )
+    });
     let msgs = vec![LlmMessage::user("offline cache isolation prompt")];
     let ra = llm::complete(&LlmConfig::openai("k1", "m").with_base_url(&a.base), &msgs).unwrap();
     let rb = llm::complete(&LlmConfig::openai("k1", "m").with_base_url(&b.base), &msgs).unwrap();
@@ -116,7 +151,12 @@ fn offline_openai_cache_does_not_cross_endpoints_or_keys() {
     assert_eq!(again.content, "from A");
     assert_eq!(a.requests().len(), 1);
     // a different (bad) key must not be answered from the cache of a good one
-    let bad = Fake::start(|_| Reply::json(401, r#"{"error":{"message":"Incorrect API key provided: sk-...","type":"invalid_request_error"}}"#));
+    let bad = Fake::start(|_| {
+        Reply::json(
+            401,
+            r#"{"error":{"message":"Incorrect API key provided: sk-...","type":"invalid_request_error"}}"#,
+        )
+    });
     let err = llm::complete(&LlmConfig::openai("wrong", "m").with_base_url(&bad.base), &msgs);
     assert!(err.is_err(), "a bad key got a cached success");
 }
@@ -124,13 +164,20 @@ fn offline_openai_cache_does_not_cross_endpoints_or_keys() {
 #[test]
 fn offline_openai_bad_key_is_a_clear_error_not_a_panic() {
     let fake = Fake::start(|_| {
-        Reply::json(401, r#"{"error":{"message":"Incorrect API key provided: sk-bad.","type":"invalid_request_error","code":"invalid_api_key"}}"#)
+        Reply::json(
+            401,
+            r#"{"error":{"message":"Incorrect API key provided: sk-bad.","type":"invalid_request_error","code":"invalid_api_key"}}"#,
+        )
     });
     let cfg = LlmConfig::openai("sk-bad-key-ZZZ", "gpt-fake").with_base_url(&fake.base);
     let err = llm::complete(&cfg, &[LlmMessage::user("offline openai bad key")]).unwrap_err();
     assert!(err.contains("OpenAI API error"), "{}", err);
     assert!(err.contains("Incorrect API key"), "{}", err);
-    assert!(!err.contains("sk-bad-key-ZZZ"), "the key leaked into the error: {}", err);
+    assert!(
+        !err.contains("sk-bad-key-ZZZ"),
+        "the key leaked into the error: {}",
+        err
+    );
 }
 
 #[test]
@@ -155,18 +202,35 @@ fn offline_connection_refused_is_an_error() {
 
 #[test]
 fn offline_openai_embeddings_use_base_url_and_bearer_key() {
-    let fake = Fake::start(|_| Reply::json(200, r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5,-1.25,3e-2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":3,"total_tokens":3}}"#));
+    let fake = Fake::start(|_| {
+        Reply::json(
+            200,
+            r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5,-1.25,3e-2]}],"model":"text-embedding-3-small","usage":{"prompt_tokens":3,"total_tokens":3}}"#,
+        )
+    });
     let cfg = LlmConfig::openai("sk-embed-key", "text-embedding-3-small").with_base_url(&fake.base);
     let v = llm::embed(&cfg, "offline embed text").expect("embed");
     assert_eq!(v, vec![0.5, -1.25, 0.03]);
     let r = fake.only_request();
     assert_eq!(r.path, "/embeddings");
-    assert_eq!(r.headers.get("authorization").map(String::as_str), Some("Bearer sk-embed-key"));
+    assert_eq!(
+        r.headers.get("authorization").map(String::as_str),
+        Some("Bearer sk-embed-key")
+    );
     assert!(r.body.contains(r#""input":"offline embed text""#), "{}", r.body);
     assert!(r.body.contains(r#""model":"text-embedding-3-small""#), "{}", r.body);
 
-    let bad = Fake::start(|_| Reply::json(401, r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}"#));
-    let err = llm::embed(&LlmConfig::openai("nope", "text-embedding-3-small").with_base_url(&bad.base), "x").unwrap_err();
+    let bad = Fake::start(|_| {
+        Reply::json(
+            401,
+            r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}"#,
+        )
+    });
+    let err = llm::embed(
+        &LlmConfig::openai("nope", "text-embedding-3-small").with_base_url(&bad.base),
+        "x",
+    )
+    .unwrap_err();
     assert!(err.contains("Incorrect API key"), "{}", err);
 }
 
@@ -175,24 +239,41 @@ fn offline_llm_embed_batch_options_path() {
     use killer_native::embed_builtins::embed_many;
     let fake = Fake::start(|req| {
         let n = req.body.matches("\"t").count();
-        let items: Vec<String> = (0..n).rev().map(|i| format!(r#"{{"index":{},"embedding":[{}.0,1.0]}}"#, i, i)).collect();
+        let items: Vec<String> = (0..n)
+            .rev()
+            .map(|i| format!(r#"{{"index":{},"embedding":[{}.0,1.0]}}"#, i, i))
+            .collect();
         Reply::json(200, &format!(r#"{{"data":[{}]}}"#, items.join(",")))
     });
-    let o = opts(vec![("provider", s("openai_compatible")), ("base_url", s(&fake.base)), ("key", s("sk-batch")), ("model", s("emb"))]);
+    let o = opts(vec![
+        ("provider", s("openai_compatible")),
+        ("base_url", s(&fake.base)),
+        ("key", s("sk-batch")),
+        ("model", s("emb")),
+    ]);
     let rows = embed_many(&o, &["t0".to_string(), "t1".to_string(), "t2".to_string()]).expect("embed_many");
     // the server answered out of order; rows come back sorted by index
     assert_eq!(rows, vec![vec![0.0, 1.0], vec![1.0, 1.0], vec![2.0, 1.0]]);
     let r = fake.only_request();
-    assert_eq!(r.headers.get("authorization").map(String::as_str), Some("Bearer sk-batch"));
+    assert_eq!(
+        r.headers.get("authorization").map(String::as_str),
+        Some("Bearer sk-batch")
+    );
     assert_eq!(r.path, "/embeddings");
 }
 
 #[test]
 fn offline_anthropic_complete_builds_request_and_parses_reply() {
     let fake = Fake::start(|_| {
-        Reply::json(200, r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-fake-1","content":[{"type":"text","text":"Bonjour caf\u00e9, \"ami\"\nfin"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":5}}"#)
+        Reply::json(
+            200,
+            r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-fake-1","content":[{"type":"text","text":"Bonjour caf\u00e9, \"ami\"\nfin"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":5}}"#,
+        )
     });
-    let cfg = LlmConfig::anthropic("sk-ant-fake-key", "claude-fake").with_base_url(&fake.base).with_max_tokens(64).with_temperature(0.0);
+    let cfg = LlmConfig::anthropic("sk-ant-fake-key", "claude-fake")
+        .with_base_url(&fake.base)
+        .with_max_tokens(64)
+        .with_temperature(0.0);
     let msgs = vec![
         LlmMessage::system("first rule"),
         LlmMessage::user("offline anthropic complete"),
@@ -207,24 +288,43 @@ fn offline_anthropic_complete_builds_request_and_parses_reply() {
     assert_eq!(r.method, "POST");
     assert_eq!(r.path, "/messages");
     assert_eq!(r.headers.get("x-api-key").map(String::as_str), Some("sk-ant-fake-key"));
-    assert_eq!(r.headers.get("anthropic-version").map(String::as_str), Some("2023-06-01"));
-    assert!(r.headers.get("authorization").is_none());
+    assert_eq!(
+        r.headers.get("anthropic-version").map(String::as_str),
+        Some("2023-06-01")
+    );
+    assert!(!r.headers.contains_key("authorization"));
     assert!(r.body.contains(r#""max_tokens":64"#), "{}", r.body);
     // system messages become the top-level "system" field (all of them), never a message role
     assert!(r.body.contains(r#""system":"first rule\nsecond rule""#), "{}", r.body);
     assert!(!r.body.contains(r#""role":"system""#), "{}", r.body);
-    assert!(r.body.contains(r#"{"role":"user","content":"offline anthropic complete"}"#), "{}", r.body);
+    assert!(
+        r.body
+            .contains(r#"{"role":"user","content":"offline anthropic complete"}"#),
+        "{}",
+        r.body
+    );
 }
 
 #[test]
 fn offline_anthropic_bad_key_is_a_clear_error() {
     let fake = Fake::start(|_| {
-        Reply::json(401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#)
+        Reply::json(
+            401,
+            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+        )
     });
     let cfg = LlmConfig::anthropic("sk-ant-bad-KEY", "claude-fake").with_base_url(&fake.base);
     let err = llm::complete(&cfg, &[LlmMessage::user("offline anthropic bad key")]).unwrap_err();
-    assert!(err.contains("Anthropic API error") && err.contains("invalid x-api-key"), "{}", err);
-    assert!(!err.contains("sk-ant-bad-KEY"), "the key leaked into the error: {}", err);
+    assert!(
+        err.contains("Anthropic API error") && err.contains("invalid x-api-key"),
+        "{}",
+        err
+    );
+    assert!(
+        !err.contains("sk-ant-bad-KEY"),
+        "the key leaked into the error: {}",
+        err
+    );
 }
 
 #[test]
@@ -234,12 +334,19 @@ fn offline_ollama_chat_and_embeddings() {
             // chunked transfer encoding, as Ollama may send it
             let body = r#"{"model":"llama-fake","message":{"role":"assistant","content":"pong \u00e9"},"done":true,"prompt_eval_count":9,"eval_count":2}"#;
             let (a, b) = body.split_at(40);
-            Reply { parts: vec![a.to_string(), b.to_string()], chunked: true, ..Reply::json(200, "") }
+            Reply {
+                parts: vec![a.to_string(), b.to_string()],
+                chunked: true,
+                ..Reply::json(200, "")
+            }
         }
         "/api/embeddings" => Reply::json(200, r#"{"embedding":[0.1,0.2,0.3]}"#),
         _ => Reply::json(404, r#"{"error":"not found"}"#),
     });
-    let cfg = LlmConfig::ollama("llama-fake").with_base_url(&fake.base).with_temperature(0.5).with_max_tokens(33);
+    let cfg = LlmConfig::ollama("llama-fake")
+        .with_base_url(&fake.base)
+        .with_temperature(0.5)
+        .with_max_tokens(33);
     let resp = llm::complete(&cfg, &[LlmMessage::user("offline ollama chat")]).expect("ollama chat");
     assert_eq!(resp.content, "pong \u{e9}");
     assert_eq!((resp.prompt_tokens, resp.completion_tokens), (9, 2));
@@ -253,7 +360,7 @@ fn offline_ollama_chat_and_embeddings() {
     assert!(chat.body.contains(r#""num_predict":33"#), "{}", chat.body);
     assert!(chat.body.contains(r#""model":"llama-fake""#), "{}", chat.body);
     // Ollama needs no key, so none may be sent
-    assert!(chat.headers.get("authorization").is_none() && chat.headers.get("x-api-key").is_none());
+    assert!(!chat.headers.contains_key("authorization") && !chat.headers.contains_key("x-api-key"));
 }
 
 #[test]
@@ -311,22 +418,39 @@ fn openai_sse_events() -> Vec<String> {
 #[test]
 fn offline_openai_streaming_yields_deltas_in_order() {
     let fake = Fake::start(|_| Reply::sse(openai_sse_events()));
-    let o = opts(vec![("provider", s("openai_compatible")), ("base_url", s(&fake.base)), ("key", s("sk-stream-key")), ("model", s("m"))]);
+    let o = opts(vec![
+        ("provider", s("openai_compatible")),
+        ("base_url", s(&fake.base)),
+        ("key", s("sk-stream-key")),
+        ("model", s("m")),
+    ]);
     let (chunks, err) = drain(&o, "offline openai stream");
     assert_eq!(err, None);
     assert_eq!(chunks.concat(), "Hello world\n");
     assert!(chunks.len() >= 3, "expected incremental chunks, got {:?}", chunks);
     let r = fake.only_request();
     assert_eq!(r.path, "/chat/completions");
-    assert_eq!(r.headers.get("authorization").map(String::as_str), Some("Bearer sk-stream-key"));
+    assert_eq!(
+        r.headers.get("authorization").map(String::as_str),
+        Some("Bearer sk-stream-key")
+    );
     assert_eq!(r.headers.get("accept").map(String::as_str), Some("text/event-stream"));
     assert!(r.body.contains(r#""stream":true"#), "{}", r.body);
 }
 
 #[test]
 fn offline_openai_streaming_bad_key_and_mid_stream_error() {
-    let bad = Fake::start(|_| Reply::json(401, r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}"#));
-    let o = opts(vec![("provider", s("openai_compatible")), ("base_url", s(&bad.base)), ("key", s("sk-nope-KEY"))]);
+    let bad = Fake::start(|_| {
+        Reply::json(
+            401,
+            r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}"#,
+        )
+    });
+    let o = opts(vec![
+        ("provider", s("openai_compatible")),
+        ("base_url", s(&bad.base)),
+        ("key", s("sk-nope-KEY")),
+    ]);
     let (chunks, err) = drain(&o, "offline stream bad key");
     assert!(chunks.is_empty());
     let err = err.expect("a bad key must be an error");
@@ -350,13 +474,28 @@ fn offline_anthropic_streaming_uses_content_block_deltas() {
     let fake = Fake::start(|_| {
         let ev = |name: &str, data: &str| format!("event: {}\ndata: {}\n\n", name, data);
         Reply::sse(vec![
-            ev("message_start", r#"{"type":"message_start","message":{"id":"m","role":"assistant","content":[]}}"#),
-            ev("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#),
+            ev(
+                "message_start",
+                r#"{"type":"message_start","message":{"id":"m","role":"assistant","content":[]}}"#,
+            ),
+            ev(
+                "content_block_start",
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            ),
             ev("ping", r#"{"type":"ping"}"#),
-            ev("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi "}}"#),
-            ev("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"there"}}"#),
+            ev(
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi "}}"#,
+            ),
+            ev(
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"there"}}"#,
+            ),
             ev("content_block_stop", r#"{"type":"content_block_stop","index":0}"#),
-            ev("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#),
+            ev(
+                "message_delta",
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#,
+            ),
             ev("message_stop", r#"{"type":"message_stop"}"#),
         ])
     });
@@ -373,11 +512,27 @@ fn offline_anthropic_streaming_uses_content_block_deltas() {
     let r = fake.only_request();
     assert_eq!(r.path, "/messages");
     assert_eq!(r.headers.get("x-api-key").map(String::as_str), Some("sk-ant-stream"));
-    assert_eq!(r.headers.get("anthropic-version").map(String::as_str), Some("2023-06-01"));
-    assert!(r.body.contains(r#""system":"be nice""#) && r.body.contains(r#""stream":true"#), "{}", r.body);
+    assert_eq!(
+        r.headers.get("anthropic-version").map(String::as_str),
+        Some("2023-06-01")
+    );
+    assert!(
+        r.body.contains(r#""system":"be nice""#) && r.body.contains(r#""stream":true"#),
+        "{}",
+        r.body
+    );
 
-    let bad = Fake::start(|_| Reply::json(401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#));
-    let o = opts(vec![("provider", s("anthropic")), ("base_url", s(&bad.base)), ("key", s("bad"))]);
+    let bad = Fake::start(|_| {
+        Reply::json(
+            401,
+            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+        )
+    });
+    let o = opts(vec![
+        ("provider", s("anthropic")),
+        ("base_url", s(&bad.base)),
+        ("key", s("bad")),
+    ]);
     let (_, err) = drain(&o, "offline anthropic stream bad key");
     assert!(err.expect("error").contains("invalid x-api-key"));
 }
@@ -391,13 +546,17 @@ fn offline_ollama_streaming_reads_ndjson() {
             "\"done\":false}\n{\"message\":{\"content\":\"\"},\"done\":true}\n".to_string(),
         ])
     });
-    let o = opts(vec![("provider", s("ollama")), ("base_url", s(&fake.base)), ("model", s("llama-fake"))]);
+    let o = opts(vec![
+        ("provider", s("ollama")),
+        ("base_url", s(&fake.base)),
+        ("model", s("llama-fake")),
+    ]);
     let (chunks, err) = drain(&o, "offline ollama stream");
     assert_eq!(err, None);
     assert_eq!(chunks.concat(), "Olla!");
     let r = fake.only_request();
     assert_eq!(r.path, "/api/chat");
-    assert!(r.headers.get("authorization").is_none());
+    assert!(!r.headers.contains_key("authorization"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -409,7 +568,10 @@ fn env_nonempty(name: &str) -> bool {
 }
 
 fn env_or(name: &str, default: &str) -> String {
-    std::env::var(name).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
 }
 
 fn assert_no_secret_in(text: &str, env_name: &str) {
@@ -424,7 +586,10 @@ const LIVE_PROMPT: &str = "Reply with exactly one word: pong";
 
 /// Distinct text per run so the in-process inference cache cannot answer for the provider.
 fn live_prompt(tag: &str) -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
     format!("{} ({} {})", LIVE_PROMPT, tag, nanos)
 }
 
@@ -432,7 +597,9 @@ fn live_prompt(tag: &str) -> String {
 
 fn openai_live_cfg() -> LlmConfig {
     // an empty key makes the library read OPENAI_API_KEY itself; the key is never copied here
-    let mut cfg = LlmConfig::openai("", &env_or("OPENAI_TEST_MODEL", "gpt-4o-mini")).with_max_tokens(16).with_temperature(0.0);
+    let mut cfg = LlmConfig::openai("", &env_or("OPENAI_TEST_MODEL", "gpt-4o-mini"))
+        .with_max_tokens(16)
+        .with_temperature(0.0);
     if env_nonempty("OPENAI_BASE_URL") {
         cfg = cfg.with_base_url(env_or("OPENAI_BASE_URL", "").trim_end_matches('/'));
     }
@@ -444,8 +611,13 @@ fn live_openai_completion() {
     if !env_nonempty("OPENAI_API_KEY") {
         skip_live!("openai", "OPENAI_API_KEY is not set");
     }
-    let resp = llm::complete(&openai_live_cfg(), &[LlmMessage::user(&live_prompt("openai"))]).expect("OpenAI completion failed");
-    println!("openai completion ok: model={} tokens={}", resp.model, resp.total_tokens());
+    let resp = llm::complete(&openai_live_cfg(), &[LlmMessage::user(&live_prompt("openai"))])
+        .expect("OpenAI completion failed");
+    println!(
+        "openai completion ok: model={} tokens={}",
+        resp.model,
+        resp.total_tokens()
+    );
     assert!(!resp.content.trim().is_empty(), "empty completion");
     assert!(resp.total_tokens() > 0, "no token usage reported");
     assert_no_secret_in(&resp.content, "OPENAI_API_KEY");
@@ -456,7 +628,11 @@ fn live_openai_streaming() {
     if !env_nonempty("OPENAI_API_KEY") {
         skip_live!("openai", "OPENAI_API_KEY is not set");
     }
-    let mut pairs = vec![("provider", s("openai")), ("model", s(&env_or("OPENAI_TEST_MODEL", "gpt-4o-mini"))), ("max_tokens", Value::Number(16.0))];
+    let mut pairs = vec![
+        ("provider", s("openai")),
+        ("model", s(&env_or("OPENAI_TEST_MODEL", "gpt-4o-mini"))),
+        ("max_tokens", Value::Number(16.0)),
+    ];
     if env_nonempty("OPENAI_BASE_URL") {
         pairs.push(("base_url", s(&env_or("OPENAI_BASE_URL", ""))));
     }
@@ -494,14 +670,20 @@ fn live_openai_bad_key_is_an_error_not_a_panic() {
     let err = llm::complete(&cfg, &[LlmMessage::user(&live_prompt("openai badkey"))]).expect_err("a bad key must fail");
     println!("openai bad key error ok: {}", err.chars().take(120).collect::<String>());
     assert!(!err.trim().is_empty());
-    assert!(!err.contains("sk-invalid-key-for-the-live-error-test"), "the bad key was echoed: {}", err);
+    assert!(
+        !err.contains("sk-invalid-key-for-the-live-error-test"),
+        "the bad key was echoed: {}",
+        err
+    );
     assert_no_secret_in(&err, "OPENAI_API_KEY");
 }
 
 // --- Anthropic (ANTHROPIC_API_KEY; ANTHROPIC_TEST_MODEL) ---
 
 fn anthropic_live_cfg() -> LlmConfig {
-    LlmConfig::anthropic("", &env_or("ANTHROPIC_TEST_MODEL", "claude-3-5-haiku-latest")).with_max_tokens(16).with_temperature(0.0)
+    LlmConfig::anthropic("", &env_or("ANTHROPIC_TEST_MODEL", "claude-3-5-haiku-latest"))
+        .with_max_tokens(16)
+        .with_temperature(0.0)
 }
 
 #[test]
@@ -509,9 +691,16 @@ fn live_anthropic_completion() {
     if !env_nonempty("ANTHROPIC_API_KEY") {
         skip_live!("anthropic", "ANTHROPIC_API_KEY is not set");
     }
-    let msgs = [LlmMessage::system("Answer in one word."), LlmMessage::user(&live_prompt("anthropic"))];
+    let msgs = [
+        LlmMessage::system("Answer in one word."),
+        LlmMessage::user(&live_prompt("anthropic")),
+    ];
     let resp = llm::complete(&anthropic_live_cfg(), &msgs).expect("Anthropic completion failed");
-    println!("anthropic completion ok: model={} tokens={}", resp.model, resp.total_tokens());
+    println!(
+        "anthropic completion ok: model={} tokens={}",
+        resp.model,
+        resp.total_tokens()
+    );
     assert!(!resp.content.trim().is_empty(), "empty completion");
     assert!(resp.total_tokens() > 0, "no token usage reported");
     assert_no_secret_in(&resp.content, "ANTHROPIC_API_KEY");
@@ -542,10 +731,18 @@ fn live_anthropic_bad_key_is_an_error_not_a_panic() {
     }
     let mut cfg = anthropic_live_cfg();
     cfg.api_key = Some("sk-ant-invalid-key-for-the-live-error-test".to_string());
-    let err = llm::complete(&cfg, &[LlmMessage::user(&live_prompt("anthropic badkey"))]).expect_err("a bad key must fail");
-    println!("anthropic bad key error ok: {}", err.chars().take(120).collect::<String>());
+    let err =
+        llm::complete(&cfg, &[LlmMessage::user(&live_prompt("anthropic badkey"))]).expect_err("a bad key must fail");
+    println!(
+        "anthropic bad key error ok: {}",
+        err.chars().take(120).collect::<String>()
+    );
     assert!(!err.trim().is_empty());
-    assert!(!err.contains("sk-ant-invalid-key-for-the-live-error-test"), "the bad key was echoed: {}", err);
+    assert!(
+        !err.contains("sk-ant-invalid-key-for-the-live-error-test"),
+        "the bad key was echoed: {}",
+        err
+    );
     assert_no_secret_in(&err, "ANTHROPIC_API_KEY");
 }
 
@@ -564,13 +761,20 @@ fn ollama_chat_model(models: &[String]) -> Option<String> {
         return Some(env_or("OLLAMA_TEST_MODEL", ""));
     }
     // embedding-only models cannot chat
-    models.iter().find(|m| !["embed", "minilm", "bge-"].iter().any(|e| m.contains(e))).cloned()
+    models
+        .iter()
+        .find(|m| !["embed", "minilm", "bge-"].iter().any(|e| m.contains(e)))
+        .cloned()
 }
 
 #[test]
 fn live_ollama_completion_and_streaming() {
-    let Some(models) = ollama_models() else { skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434") };
-    let Some(model) = ollama_chat_model(&models) else { skip_live!("ollama", "Ollama is running but has no chat model installed") };
+    let Some(models) = ollama_models() else {
+        skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434")
+    };
+    let Some(model) = ollama_chat_model(&models) else {
+        skip_live!("ollama", "Ollama is running but has no chat model installed")
+    };
     let cfg = LlmConfig::ollama(&model).with_max_tokens(32).with_temperature(0.0);
     let resp = llm::complete(&cfg, &[LlmMessage::user(&live_prompt("ollama"))]).expect("Ollama completion failed");
     println!("ollama completion ok: model={} tokens={}", model, resp.total_tokens());
@@ -591,10 +795,20 @@ fn live_ollama_completion_and_streaming() {
 
 #[test]
 fn live_ollama_embeddings() {
-    let Some(models) = ollama_models() else { skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434") };
+    let Some(models) = ollama_models() else {
+        skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434")
+    };
     let want = env_or("OLLAMA_EMBED_MODEL", "nomic-embed-text");
-    if !models.iter().any(|m| m == &want || m.starts_with(&format!("{}:", want))) {
-        skip_live!("ollama", "Ollama has no embedding model {} (run `ollama pull {}` or set OLLAMA_EMBED_MODEL)", want, want);
+    if !models
+        .iter()
+        .any(|m| m == &want || m.starts_with(&format!("{}:", want)))
+    {
+        skip_live!(
+            "ollama",
+            "Ollama has no embedding model {} (run `ollama pull {}` or set OLLAMA_EMBED_MODEL)",
+            want,
+            want
+        );
     }
     let cfg = LlmConfig::ollama(&want);
     let v = llm::embed(&cfg, "the cat sat on the mat").expect("Ollama embedding failed");
@@ -608,7 +822,11 @@ fn live_ollama_missing_model_is_an_error_not_a_panic() {
         skip_live!("ollama", "no Ollama reachable at OLLAMA_HOST / localhost:11434");
     }
     let cfg = LlmConfig::ollama("killer-no-such-model-xyz");
-    let err = llm::complete(&cfg, &[LlmMessage::user(&live_prompt("ollama nomodel"))]).expect_err("a missing model must fail");
-    println!("ollama missing model error ok: {}", err.chars().take(120).collect::<String>());
+    let err = llm::complete(&cfg, &[LlmMessage::user(&live_prompt("ollama nomodel"))])
+        .expect_err("a missing model must fail");
+    println!(
+        "ollama missing model error ok: {}",
+        err.chars().take(120).collect::<String>()
+    );
     assert!(err.contains("Ollama error") || err.contains("not found"), "{}", err);
 }

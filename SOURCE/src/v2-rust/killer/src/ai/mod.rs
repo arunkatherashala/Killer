@@ -3,24 +3,24 @@
 //
 // Main AI subsystem module that brings everything together
 
+pub mod batching;
 pub mod cache;
 pub mod config;
 pub mod error;
+pub mod optimizer;
 pub mod providers;
+pub mod quantization;
 pub mod runtime;
 pub mod utils;
-pub mod quantization;
-pub mod batching;
-pub mod optimizer;
 
+pub use batching::{BatchConfig, BatchMetrics, BatchProcessor, Pipeline};
 pub use cache::AICache;
 pub use config::AIConfig;
 pub use error::{AIError, AIResult};
-pub use runtime::AIRuntime;
+pub use optimizer::{AIOptimizer, AdaptiveOptimizer, OptimizationImpact, OptimizationResults, OptimizerConfig};
 pub use providers::{Provider, ProviderManager};
-pub use quantization::{QuantizationConfig, QuantizedModel, QuantizationPrecision, QuantizationCache};
-pub use batching::{BatchConfig, BatchProcessor, Pipeline, BatchMetrics};
-pub use optimizer::{AIOptimizer, OptimizerConfig, OptimizationResults, OptimizationImpact, AdaptiveOptimizer};
+pub use quantization::{QuantizationCache, QuantizationConfig, QuantizationPrecision, QuantizedModel};
+pub use runtime::AIRuntime;
 
 use crate::value::Value;
 use std::collections::HashMap;
@@ -101,10 +101,7 @@ pub struct ClassifyResult {
 impl ClassifyResult {
     pub fn to_value(&self) -> Value {
         let mut map = HashMap::new();
-        map.insert(
-            "category".to_string(),
-            Value::Str(self.category.clone().into()),
-        );
+        map.insert("category".to_string(), Value::Str(self.category.clone().into()));
         map.insert("confidence".to_string(), Value::Number(self.confidence));
 
         let scores: HashMap<String, Value> = self
@@ -112,7 +109,10 @@ impl ClassifyResult {
             .iter()
             .map(|(k, v)| (k.clone(), Value::Number(*v)))
             .collect();
-        map.insert("all_scores".to_string(), Value::Dict(crate::value::SharedDict::new(scores)));
+        map.insert(
+            "all_scores".to_string(),
+            Value::Dict(crate::value::SharedDict::new(scores)),
+        );
 
         Value::Dict(crate::value::SharedDict::new(map))
     }
@@ -131,11 +131,13 @@ mod tests {
 
     #[test]
     fn test_ai_stats() {
-        let mut stats = AIStats::default();
-        stats.total_requests = 100;
-        stats.successful_requests = 95;
-        stats.cache_hits = 50;
-        stats.cache_misses = 50;
+        let stats = AIStats {
+            total_requests: 100,
+            successful_requests: 95,
+            cache_hits: 50,
+            cache_misses: 50,
+            ..Default::default()
+        };
 
         assert_eq!(stats.cache_hit_rate(), 50.0);
         assert!(stats.success_rate() > 94.0 && stats.success_rate() < 96.0);

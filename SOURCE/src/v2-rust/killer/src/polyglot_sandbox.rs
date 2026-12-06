@@ -154,8 +154,25 @@ pub fn plan(rt: &LangRuntime) -> (String, Option<Step>, Step) {
         }
         Kind::Java => {
             let file = "KillerMain.java".to_string();
-            let compile = Step { prog: Prog::Javac, args: vec![text("-encoding"), text("UTF-8"), text("-d"), Arg::WorkDir, Arg::Work(file.clone())] };
-            let run = Step { prog: Prog::Main, args: vec![text("-Dfile.encoding=UTF-8"), text("-cp"), Arg::WorkDir, text("KillerMain")] };
+            let compile = Step {
+                prog: Prog::Javac,
+                args: vec![
+                    text("-encoding"),
+                    text("UTF-8"),
+                    text("-d"),
+                    Arg::WorkDir,
+                    Arg::Work(file.clone()),
+                ],
+            };
+            let run = Step {
+                prog: Prog::Main,
+                args: vec![
+                    text("-Dfile.encoding=UTF-8"),
+                    text("-cp"),
+                    Arg::WorkDir,
+                    text("KillerMain"),
+                ],
+            };
             (file, Some(compile), run)
         }
         Kind::Rust | Kind::C | Kind::Cpp => {
@@ -172,14 +189,25 @@ pub fn plan(rt: &LangRuntime) -> (String, Option<Step>, Step) {
             if rt.kind != Kind::Rust {
                 args.push(text("-Wall"));
             }
-            (file, Some(Step { prog: Prog::Main, args }), Step { prog: Prog::Bin, args: Vec::new() })
+            (
+                file,
+                Some(Step { prog: Prog::Main, args }),
+                Step {
+                    prog: Prog::Bin,
+                    args: Vec::new(),
+                },
+            )
         }
     }
 }
 
 /// The compiled binary's file name on the host.
 pub fn host_binary_name() -> String {
-    if cfg!(windows) { "block_bin.exe".to_string() } else { "block_bin".to_string() }
+    if cfg!(windows) {
+        "block_bin.exe".to_string()
+    } else {
+        "block_bin".to_string()
+    }
 }
 
 /// Render an argument for the host: files are absolute paths in `wd`.
@@ -237,7 +265,11 @@ pub struct ContainerRun<'a> {
 pub fn mount_source(wd: &Path) -> Result<String, String> {
     let s = wd.to_string_lossy().into_owned();
     let b = s.as_bytes();
-    let body = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() { &s[2..] } else { s.as_str() };
+    let body = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        &s[2..]
+    } else {
+        s.as_str()
+    };
     if body.contains(':') {
         return Err(format!("the work directory '{}' contains ':', which a container volume cannot name (set TMPDIR / TEMP to a directory without one)", s));
     }
@@ -250,13 +282,38 @@ pub fn mount_source(wd: &Path) -> Result<String, String> {
 /// The arguments after the engine program (`run ... <image> <program> <args>`).
 pub fn container_args(c: &ContainerRun, program: &str, args: &[String]) -> Result<Vec<String>, String> {
     let src = mount_source(c.work_dir)?;
-    let mut v: Vec<String> = ["run", "--rm", "--name", c.name, "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,size=256m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--cpus", "1"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut v: Vec<String> = [
+        "run",
+        "--rm",
+        "--name",
+        c.name,
+        "--pull",
+        "never",
+        "--network",
+        "none",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,exec,nosuid,size=256m",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--pids-limit",
+        "256",
+        "--cpus",
+        "1",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     if let Some(mb) = c.limits.memory_mb {
         // swap equal to memory: no swap on top of the limit
-        v.extend(["--memory".to_string(), format!("{}m", mb), "--memory-swap".to_string(), format!("{}m", mb)]);
+        v.extend([
+            "--memory".to_string(),
+            format!("{}m", mb),
+            "--memory-swap".to_string(),
+            format!("{}m", mb),
+        ]);
     }
     if let Some(s) = c.limits.cpu_secs() {
         v.extend(["--ulimit".to_string(), format!("cpu={}:{}", s, s.saturating_add(1))]);
@@ -268,7 +325,14 @@ pub fn container_args(c: &ContainerRun, program: &str, args: &[String]) -> Resul
     for n in c.env_names {
         v.extend(["-e".to_string(), n.clone()]);
     }
-    v.extend(["-v".to_string(), format!("{}:{}:rw", src, WORK), "-w".to_string(), WORK.to_string(), c.image.to_string(), program.to_string()]);
+    v.extend([
+        "-v".to_string(),
+        format!("{}:{}:rw", src, WORK),
+        "-w".to_string(),
+        WORK.to_string(),
+        c.image.to_string(),
+        program.to_string(),
+    ]);
     v.extend(args.iter().cloned());
     Ok(v)
 }
@@ -281,7 +345,16 @@ pub fn container_rm_args(name: &str) -> Vec<String> {
 
 /// Engine client variables (they reach the engine program, not the container).
 pub const ENGINE_ENV: &[&str] = &[
-    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "CONTAINER_HOST", "CONTAINERS_CONF", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "CONTAINER_HOST",
+    "CONTAINERS_CONF",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
     "DBUS_SESSION_BUS_ADDRESS",
 ];
 
@@ -297,7 +370,21 @@ pub enum HostDir {
 }
 
 /// System directories bound read-only when they exist.
-pub const BWRAP_SYSTEM: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/alternatives", "/etc/ld.so.cache", "/etc/ssl", "/etc/ca-certificates", "/etc/localtime", "/etc/passwd", "/etc/group"];
+pub const BWRAP_SYSTEM: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/lib32",
+    "/etc/alternatives",
+    "/etc/ld.so.cache",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/etc/localtime",
+    "/etc/passwd",
+    "/etc/group",
+];
 
 /// The layout of this machine: every [`BWRAP_SYSTEM`] entry that exists, plus the install prefix of
 /// each runtime that is not under one of them (`~/.pyenv/versions/3.12` for
@@ -331,8 +418,17 @@ pub fn host_layout(runtimes: &[&Path]) -> Vec<HostDir> {
 /// The arguments after `bwrap`: `layout` read-only, a private `/proc`, `/dev` and `/tmp`, the
 /// work directory read-write at `/work`, every namespace unshared (no network), the sandbox dies
 /// with Killer, and `--` before the program, so an argument is never read as a bwrap option.
-pub fn bwrap_args(layout: &[HostDir], work_dir: &Path, env: &[(String, String)], program: &Path, args: &[String]) -> Vec<OsString> {
-    let mut v: Vec<OsString> = ["--unshare-all", "--die-with-parent", "--new-session"].iter().map(OsString::from).collect();
+pub fn bwrap_args(
+    layout: &[HostDir],
+    work_dir: &Path,
+    env: &[(String, String)],
+    program: &Path,
+    args: &[String],
+) -> Vec<OsString> {
+    let mut v: Vec<OsString> = ["--unshare-all", "--die-with-parent", "--new-session"]
+        .iter()
+        .map(OsString::from)
+        .collect();
     for d in layout {
         match d {
             HostDir::Dir(p) => {
@@ -380,11 +476,29 @@ mod tests {
     use std::time::Duration;
 
     fn spaced_dir() -> PathBuf {
-        if cfg!(windows) { PathBuf::from(r"C:\Users\John Smith\AppData\Local\Temp\killer_nova_galaxy_1_2_3") } else { PathBuf::from("/tmp/with space/killer_nova_galaxy_1_2_3") }
+        if cfg!(windows) {
+            PathBuf::from(r"C:\Users\John Smith\AppData\Local\Temp\killer_nova_galaxy_1_2_3")
+        } else {
+            PathBuf::from("/tmp/with space/killer_nova_galaxy_1_2_3")
+        }
     }
 
-    fn run<'a>(engine: Sandbox, wd: &'a Path, env: &'a [String], limits: Limits, user: Option<(u32, u32)>) -> ContainerRun<'a> {
-        ContainerRun { engine, image: "python:3-slim", name: "killer_9_8_7", work_dir: wd, limits, env_names: env, user }
+    fn run<'a>(
+        engine: Sandbox,
+        wd: &'a Path,
+        env: &'a [String],
+        limits: Limits,
+        user: Option<(u32, u32)>,
+    ) -> ContainerRun<'a> {
+        ContainerRun {
+            engine,
+            image: "python:3-slim",
+            name: "killer_9_8_7",
+            work_dir: wd,
+            limits,
+            env_names: env,
+            user,
+        }
     }
 
     #[test]
@@ -403,17 +517,62 @@ mod tests {
     fn docker_python_command_is_an_exact_argument_vector() {
         let wd = spaced_dir();
         let env = vec!["PYTHONIOENCODING".to_string(), "KILLER_ARGS".to_string()];
-        let limits = Limits { memory_mb: Some(256), cpu: Some(Duration::from_secs(2)) };
+        let limits = Limits {
+            memory_mb: Some(256),
+            cpu: Some(Duration::from_secs(2)),
+        };
         let rt = find_runtime("python").unwrap();
         let (file, compile, step) = plan(rt);
         assert!(compile.is_none());
         let args: Vec<String> = step.args.iter().map(sandbox_arg).collect();
-        let v = container_args(&run(Sandbox::Docker, &wd, &env, limits, Some((1000, 1001))), container_program(rt), &args).unwrap();
+        let v = container_args(
+            &run(Sandbox::Docker, &wd, &env, limits, Some((1000, 1001))),
+            container_program(rt),
+            &args,
+        )
+        .unwrap();
         let w = wd.to_string_lossy();
         let expected: Vec<String> = [
-            "run", "--rm", "--name", "killer_9_8_7", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,size=256m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--pids-limit", "256", "--cpus", "1", "--memory", "256m", "--memory-swap", "256m", "--ulimit", "cpu=2:3", "--user", "1000:1001", "-e", "HOME=/tmp", "-e", "PYTHONIOENCODING", "-e", "KILLER_ARGS", "-v",
-            &format!("{}:/work:rw", w), "-w", "/work", "python:3-slim", "python3", "/work/block.py",
+            "run",
+            "--rm",
+            "--name",
+            "killer_9_8_7",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,exec,nosuid,size=256m",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--pids-limit",
+            "256",
+            "--cpus",
+            "1",
+            "--memory",
+            "256m",
+            "--memory-swap",
+            "256m",
+            "--ulimit",
+            "cpu=2:3",
+            "--user",
+            "1000:1001",
+            "-e",
+            "HOME=/tmp",
+            "-e",
+            "PYTHONIOENCODING",
+            "-e",
+            "KILLER_ARGS",
+            "-v",
+            &format!("{}:/work:rw", w),
+            "-w",
+            "/work",
+            "python:3-slim",
+            "python3",
+            "/work/block.py",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -427,21 +586,43 @@ mod tests {
     #[test]
     fn podman_has_no_user_and_no_limits_means_no_limit_flags() {
         let wd = spaced_dir();
-        let v = container_args(&run(Sandbox::Podman, &wd, &[], Limits::default(), None), "node", &["/work/block.js".to_string()]).unwrap();
+        let v = container_args(
+            &run(Sandbox::Podman, &wd, &[], Limits::default(), None),
+            "node",
+            &["/work/block.js".to_string()],
+        )
+        .unwrap();
         for absent in ["--memory", "--memory-swap", "--ulimit", "--user"] {
             assert!(!v.iter().any(|a| a == absent), "{absent} in {v:?}");
         }
         for present in ["--network", "none", "--read-only", "--pids-limit", "--cpus", "--rm"] {
             assert!(v.iter().any(|a| a == present), "{present} missing from {v:?}");
         }
-        assert_eq!(&v[v.len() - 3..], &["python:3-slim".to_string(), "node".to_string(), "/work/block.js".to_string()]);
+        assert_eq!(
+            &v[v.len() - 3..],
+            &[
+                "python:3-slim".to_string(),
+                "node".to_string(),
+                "/work/block.js".to_string()
+            ]
+        );
     }
 
     #[test]
     fn arguments_with_shell_characters_stay_single_and_unquoted() {
         let wd = spaced_dir();
-        let tricky = vec!["a b".to_string(), "it's \"q\"".to_string(), "$HOME `id`; rm -rf /".to_string(), "--network=host".to_string()];
-        let v = container_args(&run(Sandbox::Docker, &wd, &[], Limits::default(), None), "python3", &tricky).unwrap();
+        let tricky = vec![
+            "a b".to_string(),
+            "it's \"q\"".to_string(),
+            "$HOME `id`; rm -rf /".to_string(),
+            "--network=host".to_string(),
+        ];
+        let v = container_args(
+            &run(Sandbox::Docker, &wd, &[], Limits::default(), None),
+            "python3",
+            &tricky,
+        )
+        .unwrap();
         // the program's arguments come after the image and program, verbatim: none is read as an engine option
         let at = v.iter().position(|a| a == "python:3-slim").unwrap();
         assert_eq!(&v[at + 2..], &tricky[..]);
@@ -449,17 +630,35 @@ mod tests {
         let b = bwrap_args(&[], &wd, &[], Path::new("/usr/bin/python3"), &tricky);
         let dd = b.iter().position(|a| a == "--").unwrap();
         assert_eq!(b[dd + 1], OsString::from("/usr/bin/python3"));
-        assert_eq!(b[dd + 2..].iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(), tricky);
+        assert_eq!(
+            b[dd + 2..]
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            tricky
+        );
     }
 
     #[test]
     fn a_colon_in_the_work_directory_is_refused() {
-        let bad = if cfg!(windows) { PathBuf::from(r"C:\tmp\a:b\k") } else { PathBuf::from("/tmp/a:b/k") };
-        let e = container_args(&run(Sandbox::Docker, &bad, &[], Limits::default(), None), "python3", &[]).unwrap_err();
+        let bad = if cfg!(windows) {
+            PathBuf::from(r"C:\tmp\a:b\k")
+        } else {
+            PathBuf::from("/tmp/a:b/k")
+        };
+        let e = container_args(
+            &run(Sandbox::Docker, &bad, &[], Limits::default(), None),
+            "python3",
+            &[],
+        )
+        .unwrap_err();
         assert!(e.contains("contains ':'"), "{e}");
         assert!(mount_source(Path::new("relative/dir")).is_err());
         if cfg!(windows) {
-            assert!(mount_source(Path::new(r"D:\Temp\k")).is_ok(), "a drive letter is allowed");
+            assert!(
+                mount_source(Path::new(r"D:\Temp\k")).is_ok(),
+                "a drive letter is allowed"
+            );
         }
     }
 
@@ -470,22 +669,40 @@ mod tests {
         assert_eq!(f, "KillerMain.java");
         let c = c.unwrap();
         assert_eq!(c.prog, Prog::Javac);
-        assert_eq!(c.args.iter().map(sandbox_arg).collect::<Vec<_>>(), ["-encoding", "UTF-8", "-d", "/work", "/work/KillerMain.java"]);
-        assert_eq!(r.args.iter().map(sandbox_arg).collect::<Vec<_>>(), ["-Dfile.encoding=UTF-8", "-cp", "/work", "KillerMain"]);
+        assert_eq!(
+            c.args.iter().map(sandbox_arg).collect::<Vec<_>>(),
+            ["-encoding", "UTF-8", "-d", "/work", "/work/KillerMain.java"]
+        );
+        assert_eq!(
+            r.args.iter().map(sandbox_arg).collect::<Vec<_>>(),
+            ["-Dfile.encoding=UTF-8", "-cp", "/work", "KillerMain"]
+        );
         assert_eq!(container_compiler(java), "javac");
         let cpp = find_runtime("cpp").unwrap();
         let (f, c, r) = plan(cpp);
         assert_eq!(f, "block.cpp");
-        assert_eq!(c.unwrap().args.iter().map(sandbox_arg).collect::<Vec<_>>(), ["/work/block.cpp", "-o", "/work/block_bin", "-std=c++17", "-Wall"]);
+        assert_eq!(
+            c.unwrap().args.iter().map(sandbox_arg).collect::<Vec<_>>(),
+            ["/work/block.cpp", "-o", "/work/block_bin", "-std=c++17", "-Wall"]
+        );
         assert_eq!(r.prog, Prog::Bin);
         assert_eq!(container_program(cpp), "g++");
         let wd = spaced_dir();
         assert_eq!(host_arg(&Arg::Bin, &wd), wd.join(host_binary_name()).into_os_string());
-        assert_eq!(host_arg(&Arg::Work("block.c".into()), &wd), wd.join("block.c").into_os_string());
+        assert_eq!(
+            host_arg(&Arg::Work("block.c".into()), &wd),
+            wd.join("block.c").into_os_string()
+        );
         let rust = find_runtime("rust").unwrap();
-        assert_eq!(plan(rust).1.unwrap().args.iter().map(sandbox_arg).collect::<Vec<_>>(), ["/work/block.rs", "-o", "/work/block_bin"]);
+        assert_eq!(
+            plan(rust).1.unwrap().args.iter().map(sandbox_arg).collect::<Vec<_>>(),
+            ["/work/block.rs", "-o", "/work/block_bin"]
+        );
         let go = find_runtime("go").unwrap();
-        assert_eq!(plan(go).2.args.iter().map(sandbox_arg).collect::<Vec<_>>(), ["run", "/work/block.go"]);
+        assert_eq!(
+            plan(go).2.args.iter().map(sandbox_arg).collect::<Vec<_>>(),
+            ["run", "/work/block.go"]
+        );
         assert_eq!(container_program(find_runtime("ps").unwrap()), "pwsh");
     }
 
@@ -509,14 +726,67 @@ mod tests {
     #[test]
     fn bwrap_isolates_and_binds_only_what_it_needs() {
         let wd = spaced_dir();
-        let layout = vec![HostDir::Dir(PathBuf::from("/usr")), HostDir::Link(PathBuf::from("usr/bin"), PathBuf::from("/bin")), HostDir::Dir(PathBuf::from("/opt/py 3"))];
+        let layout = vec![
+            HostDir::Dir(PathBuf::from("/usr")),
+            HostDir::Link(PathBuf::from("usr/bin"), PathBuf::from("/bin")),
+            HostDir::Dir(PathBuf::from("/opt/py 3")),
+        ];
         let env = vec![("KILLER_ARGS_FILE".to_string(), "/work/killer_args.json".to_string())];
-        let v: Vec<String> = bwrap_args(&layout, &wd, &env, Path::new("/opt/py 3/bin/python3"), &["/work/block.py".to_string()]).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let v: Vec<String> = bwrap_args(
+            &layout,
+            &wd,
+            &env,
+            Path::new("/opt/py 3/bin/python3"),
+            &["/work/block.py".to_string()],
+        )
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
         let w = wd.to_string_lossy().into_owned();
         let expected: Vec<String> = [
-            "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--ro-bind", "/opt/py 3", "/opt/py 3", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", &w, "/work",
-            "--chdir", "/work", "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp", "--setenv", "TMP", "/tmp", "--setenv", "TEMP", "/tmp", "--setenv", "KILLER_ARGS_FILE", "/work/killer_args.json", "--unsetenv", "KILLER_CWD",
-            "--", "/opt/py 3/bin/python3", "/work/block.py",
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--ro-bind",
+            "/opt/py 3",
+            "/opt/py 3",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+            &w,
+            "/work",
+            "--chdir",
+            "/work",
+            "--setenv",
+            "HOME",
+            "/tmp",
+            "--setenv",
+            "TMPDIR",
+            "/tmp",
+            "--setenv",
+            "TMP",
+            "/tmp",
+            "--setenv",
+            "TEMP",
+            "/tmp",
+            "--setenv",
+            "KILLER_ARGS_FILE",
+            "/work/killer_args.json",
+            "--unsetenv",
+            "KILLER_CWD",
+            "--",
+            "/opt/py 3/bin/python3",
+            "/work/block.py",
         ]
         .iter()
         .map(|s| s.to_string())

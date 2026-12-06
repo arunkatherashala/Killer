@@ -38,7 +38,10 @@ fn panic_text(p: Box<dyn std::any::Any + Send>) -> String {
 
 /// Compile and run `src` in this thread. Capabilities: no files / network / processes / ffi / llm.
 fn execute(src: &str, budget: Option<ExecutionBudget>) -> Outcome {
-    let caps = CapabilitySet { allow_native_jit: true, ..CapabilitySet::restricted() };
+    let caps = CapabilitySet {
+        allow_native_jit: true,
+        ..CapabilitySet::restricted()
+    };
     let _guard = CapabilityScopeGuard::install(caps);
     let r = catch_unwind(AssertUnwindSafe(|| {
         let program = match compile_killer_subset(src) {
@@ -59,7 +62,11 @@ fn execute(src: &str, budget: Option<ExecutionBudget>) -> Outcome {
 }
 
 fn fuzz_budget() -> Option<ExecutionBudget> {
-    Some(ExecutionBudget { max_instruction_steps: 400_000, max_wall_ms: 4_000, max_heap_bytes: 0 })
+    Some(ExecutionBudget {
+        max_instruction_steps: 400_000,
+        max_wall_ms: 4_000,
+        max_heap_bytes: 0,
+    })
 }
 
 /// A long-lived worker thread with a big stack (like the `killer_super` binary's) so one thread
@@ -97,7 +104,8 @@ impl Worker {
 /// Run one program on a fresh big-stack thread (no budget) and return its outcome; panics on a hang.
 fn run_big(src: &str) -> Outcome {
     let w = Worker::new();
-    w.run(src, false, Duration::from_secs(120)).unwrap_or_else(|| panic!("hang on:\n{}", &src[..src.len().min(400)]))
+    w.run(src, false, Duration::from_secs(120))
+        .unwrap_or_else(|| panic!("hang on:\n{}", &src[..src.len().min(400)]))
 }
 
 fn save_repro(tag: &str, src: &str) -> PathBuf {
@@ -137,30 +145,238 @@ impl Rng {
 }
 
 const TOKENS: &[&str] = &[
-    "fn", "if", "else", "while", "for", "in", "return", "break", "continue", "match", "try", "catch", "finally",
-    "throw", "class", "extends", "new", "this", "super", "yield", "let", "true", "false", "null", "and", "or",
-    "not", "(", ")", "[", "]", "{", "}", ",", ";", ":", ".", "=>", "->", "=", "==", "!=", "<", ">", "<=", ">=",
-    "+", "-", "*", "/", "%", "**", "&&", "||", "!", "?", "|", "&", "^", "~", "<<", ">>", "+=", "-=", "..", "...",
-    "x", "y", "i", "n", "a", "b", "f", "g", "xs", "len", "push", "pop", "range", "map", "filter", "reduce", "str",
-    "keys", "values", "sorted", "slice", "split", "join", "replace", "json_parse", "json_stringify", "println",
-    "print", "0", "1", "2", "3", "10", "255", "1e9", "1e300", "-1", "0.5", "\"s\"", "\"\"", "\"abc\"", "'q'",
-    "f\"v={x}\"", "\"{\"", "\"\\", "\"\\u{", "#", "//", "/*", "*/", "@", "$", "`", "\n", "\n", "\n", "\t", "\\",
-    "__add__", "toString", "init", "set", "set_add", "chan_new", "mutex_new", "regex_match", "abs", "min", "max",
-    "sum", "round", "floor", "int", "float", "type", "is_null", "assert", "assert_eq",
+    "fn",
+    "if",
+    "else",
+    "while",
+    "for",
+    "in",
+    "return",
+    "break",
+    "continue",
+    "match",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "class",
+    "extends",
+    "new",
+    "this",
+    "super",
+    "yield",
+    "let",
+    "true",
+    "false",
+    "null",
+    "and",
+    "or",
+    "not",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    ",",
+    ";",
+    ":",
+    ".",
+    "=>",
+    "->",
+    "=",
+    "==",
+    "!=",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "**",
+    "&&",
+    "||",
+    "!",
+    "?",
+    "|",
+    "&",
+    "^",
+    "~",
+    "<<",
+    ">>",
+    "+=",
+    "-=",
+    "..",
+    "...",
+    "x",
+    "y",
+    "i",
+    "n",
+    "a",
+    "b",
+    "f",
+    "g",
+    "xs",
+    "len",
+    "push",
+    "pop",
+    "range",
+    "map",
+    "filter",
+    "reduce",
+    "str",
+    "keys",
+    "values",
+    "sorted",
+    "slice",
+    "split",
+    "join",
+    "replace",
+    "json_parse",
+    "json_stringify",
+    "println",
+    "print",
+    "0",
+    "1",
+    "2",
+    "3",
+    "10",
+    "255",
+    "1e9",
+    "1e300",
+    "-1",
+    "0.5",
+    "\"s\"",
+    "\"\"",
+    "\"abc\"",
+    "'q'",
+    "f\"v={x}\"",
+    "\"{\"",
+    "\"\\",
+    "\"\\u{",
+    "#",
+    "//",
+    "/*",
+    "*/",
+    "@",
+    "$",
+    "`",
+    "\n",
+    "\n",
+    "\n",
+    "\t",
+    "\\",
+    "__add__",
+    "toString",
+    "init",
+    "set",
+    "set_add",
+    "chan_new",
+    "mutex_new",
+    "regex_match",
+    "abs",
+    "min",
+    "max",
+    "sum",
+    "round",
+    "floor",
+    "int",
+    "float",
+    "type",
+    "is_null",
+    "assert",
+    "assert_eq",
 ];
 
 const NUMBERS: &[&str] = &[
-    "0", "1", "-1", "2", "7", "100", "1000", "65536", "1e9", "1e12", "1e15", "1e300", "-1e300", "0.1", "9007199254740993",
-    "4294967296", "18446744073709551616", "1e-9", "0.0",
+    "0",
+    "1",
+    "-1",
+    "2",
+    "7",
+    "100",
+    "1000",
+    "65536",
+    "1e9",
+    "1e12",
+    "1e15",
+    "1e300",
+    "-1e300",
+    "0.1",
+    "9007199254740993",
+    "4294967296",
+    "18446744073709551616",
+    "1e-9",
+    "0.0",
 ];
 
 /// Words that could touch the outside world; lines that mention them are never fuzzed.
 const DANGEROUS: &[&str] = &[
-    "exec", "system", "shell", "delete", "remove", "unlink", "write_file", "append_file", "http", "fetch", "download",
-    "upload", "socket", "ffi", "python", "spawn", "kill", "rmdir", "mkdir", "rename", "copy_file", "ssh", "curl",
-    "env", "listen", "serve", "connect", "llm", "ask", "chat", "think", "agent", "open", "save", "export", "dump",
-    "file", "dir", "path", "read", "import", "include", "use ", "sleep", "input", "prompt", "jit", "native", "load",
-    "mount", "tcp", "udp", "tmp", "temp", "pip", "cargo", "git ", "gpu", "cluster", "ghost", "kore", "novz",
+    "exec",
+    "system",
+    "shell",
+    "delete",
+    "remove",
+    "unlink",
+    "write_file",
+    "append_file",
+    "http",
+    "fetch",
+    "download",
+    "upload",
+    "socket",
+    "ffi",
+    "python",
+    "spawn",
+    "kill",
+    "rmdir",
+    "mkdir",
+    "rename",
+    "copy_file",
+    "ssh",
+    "curl",
+    "env",
+    "listen",
+    "serve",
+    "connect",
+    "llm",
+    "ask",
+    "chat",
+    "think",
+    "agent",
+    "open",
+    "save",
+    "export",
+    "dump",
+    "file",
+    "dir",
+    "path",
+    "read",
+    "import",
+    "include",
+    "use ",
+    "sleep",
+    "input",
+    "prompt",
+    "jit",
+    "native",
+    "load",
+    "mount",
+    "tcp",
+    "udp",
+    "tmp",
+    "temp",
+    "pip",
+    "cargo",
+    "git ",
+    "gpu",
+    "cluster",
+    "ghost",
+    "kore",
+    "novz",
 ];
 
 fn is_safe_line(l: &str) -> bool {
@@ -170,7 +386,11 @@ fn is_safe_line(l: &str) -> bool {
 
 fn collect_seed_dirs() -> Vec<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    vec![root.join("examples"), root.join("parity").join("realworld"), root.join("tests")]
+    vec![
+        root.join("examples"),
+        root.join("parity").join("realworld"),
+        root.join("tests"),
+    ]
 }
 
 fn load_seeds() -> Vec<String> {
@@ -183,7 +403,9 @@ fn load_seeds() -> Vec<String> {
             if p.extension().and_then(|e| e.to_str()) != Some("killer") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
             if text.len() > 20_000 {
                 continue;
             }
@@ -194,8 +416,13 @@ fn load_seeds() -> Vec<String> {
             }
         }
     }
-    seeds.push("fn fib(n) {\n  if n < 2 {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\nprintln(fib(10))\n".to_string());
-    seeds.push("xs = [3, 1, 2]\nfor v in sorted(xs) {\n  println(v)\n}\nd = {\"a\": 1}\nprintln(d[\"a\"])\n".to_string());
+    seeds.push(
+        "fn fib(n) {\n  if n < 2 {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\nprintln(fib(10))\n"
+            .to_string(),
+    );
+    seeds.push(
+        "xs = [3, 1, 2]\nfor v in sorted(xs) {\n  println(v)\n}\nd = {\"a\": 1}\nprintln(d[\"a\"])\n".to_string(),
+    );
     seeds
 }
 
@@ -226,7 +453,9 @@ fn mutate(rng: &mut Rng, seed: &str) -> String {
             2 => {
                 // overwrite one char with punctuation
                 let at = rng.below(s.len());
-                s[at] = *rng.pick(&['(', ')', '{', '}', '[', ']', '"', '\'', '\\', ',', ';', '=', '.', '-', '\n', '0', '9', ' ']);
+                s[at] = *rng.pick(&[
+                    '(', ')', '{', '}', '[', ']', '"', '\'', '\\', ',', ';', '=', '.', '-', '\n', '0', '9', ' ',
+                ]);
             }
             3 => {
                 // truncate
@@ -316,11 +545,17 @@ fn token_soup(rng: &mut Rng) -> String {
 }
 
 fn fuzz_iterations(default: usize) -> usize {
-    std::env::var("KILLER_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var("KILLER_FUZZ_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn fuzz_seed(default: u64) -> u64 {
-    std::env::var("KILLER_FUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var("KILLER_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 fn run_fuzz(iters: usize, seed: u64) {
@@ -357,8 +592,15 @@ fn run_fuzz(iters: usize, seed: u64) {
             break;
         }
     }
-    assert!(failures.is_empty(), "fuzzing found problems (seed {seed}):\n{}", failures.join("\n"));
-    assert!(ran_ok > 0, "no fuzz case ran to completion; the harness is not exercising the VM");
+    assert!(
+        failures.is_empty(),
+        "fuzzing found problems (seed {seed}):\n{}",
+        failures.join("\n")
+    );
+    assert!(
+        ran_ok > 0,
+        "no fuzz case ran to completion; the harness is not exercising the VM"
+    );
 }
 
 #[test]
@@ -394,14 +636,20 @@ fn assert_clean(name: &str, src: &str) {
 #[test]
 fn deeply_nested_parentheses() {
     for n in [50, 500, 5_000, 50_000] {
-        assert_clean("parens", &format!("x = {}1{}\nprintln(x)\n", "(".repeat(n), ")".repeat(n)));
+        assert_clean(
+            "parens",
+            &format!("x = {}1{}\nprintln(x)\n", "(".repeat(n), ")".repeat(n)),
+        );
     }
 }
 
 #[test]
 fn deeply_nested_brackets() {
     for n in [50, 500, 5_000, 50_000] {
-        assert_clean("brackets", &format!("x = {}1{}\nprintln(len(x))\n", "[".repeat(n), "]".repeat(n)));
+        assert_clean(
+            "brackets",
+            &format!("x = {}1{}\nprintln(len(x))\n", "[".repeat(n), "]".repeat(n)),
+        );
         assert_clean("unclosed", &format!("x = {}\n", "[".repeat(n)));
     }
 }
@@ -409,10 +657,26 @@ fn deeply_nested_brackets() {
 #[test]
 fn deeply_nested_blocks_and_lambdas() {
     for n in [50, 500, 5_000, 30_000] {
-        assert_clean("blocks", &format!("x = 0\n{}x = 1\n{}\n", "if true {\n".repeat(n), "}\n".repeat(n)));
-        assert_clean("whiles", &format!("x = 0\n{}x = 1\n{}\n", "while x < 1 {\n".repeat(n), "}\n".repeat(n)));
-        assert_clean("lambdas", &format!("f = {}1{}\n", "fn() { return ".repeat(n), " }".repeat(n)));
-        assert_clean("match", &format!("x = 1\n{}println(1)\n{}\n", "match x {\n 1 => {\n".repeat(n), "}\n}\n".repeat(n)));
+        assert_clean(
+            "blocks",
+            &format!("x = 0\n{}x = 1\n{}\n", "if true {\n".repeat(n), "}\n".repeat(n)),
+        );
+        assert_clean(
+            "whiles",
+            &format!("x = 0\n{}x = 1\n{}\n", "while x < 1 {\n".repeat(n), "}\n".repeat(n)),
+        );
+        assert_clean(
+            "lambdas",
+            &format!("f = {}1{}\n", "fn() { return ".repeat(n), " }".repeat(n)),
+        );
+        assert_clean(
+            "match",
+            &format!(
+                "x = 1\n{}println(1)\n{}\n",
+                "match x {\n 1 => {\n".repeat(n),
+                "}\n}\n".repeat(n)
+            ),
+        );
         assert_clean("dicts", &format!("x = {}1{}\n", "{\"a\": ".repeat(n), "}".repeat(n)));
         assert_clean("calls", &format!("x = {}1{}\n", "abs(".repeat(n), ")".repeat(n)));
         assert_clean("unary", &format!("x = {}1\n", "-".repeat(n)));
@@ -427,21 +691,76 @@ fn huge_literals_and_long_expressions() {
     assert_clean("array100k", &format!("x = [{}]\nprintln(len(x))\n", items.join(", ")));
     let sum: Vec<String> = (0..n).map(|_| "1".to_string()).collect();
     assert_clean("sum100k", &format!("x = {}\nprintln(x)\n", sum.join(" + ")));
-    assert_clean("longstring", &format!("x = \"{}\"\nprintln(len(x))\n", "a".repeat(2_000_000)));
+    assert_clean(
+        "longstring",
+        &format!("x = \"{}\"\nprintln(len(x))\n", "a".repeat(2_000_000)),
+    );
     let stmts: Vec<String> = (0..20_000).map(|i| format!("v{} = {}", i % 50, i)).collect();
     assert_clean("stmts20k", &format!("{}\nprintln(v1)\n", stmts.join("\n")));
     let params: Vec<String> = (0..2000).map(|i| format!("p{i}")).collect();
-    assert_clean("params", &format!("fn f({}) {{\n return p0\n}}\nprintln(1)\n", params.join(", ")));
+    assert_clean(
+        "params",
+        &format!("fn f({}) {{\n return p0\n}}\nprintln(1)\n", params.join(", ")),
+    );
 }
 
 #[test]
 fn unclosed_and_garbage_input() {
     for src in [
-        "\"abc", "'abc", "f\"{", "f\"{x", "/* never closed", "fn", "fn (", "class", "class A {", "match", "match x {",
-        "x = ", "x = [", "x = {", "if", "if true {", "try {", "for", "for i in", "for i in range(", "}}}}", ")))))",
-        "\\", "\u{0}", "\u{feff}\u{feff}", "x = \"\\u{110000}\"", "x = \"\\u{zz}\"", "@", "$$$", "`", "1e", "1e+", "0x", "0xzz",
-        "1..", "x.", "x?.", "x[", "x[1", "-", "!", "yield", "throw", "return", "import", "import \"", "import \"nope_nope\"",
-        "x = 1 2 3", "fn f( {", "fn f() => ", "a ? b :", "a ?? ", "😀 = 1", "x = \"😀\" * 3\nprintln(x)",
+        "\"abc",
+        "'abc",
+        "f\"{",
+        "f\"{x",
+        "/* never closed",
+        "fn",
+        "fn (",
+        "class",
+        "class A {",
+        "match",
+        "match x {",
+        "x = ",
+        "x = [",
+        "x = {",
+        "if",
+        "if true {",
+        "try {",
+        "for",
+        "for i in",
+        "for i in range(",
+        "}}}}",
+        ")))))",
+        "\\",
+        "\u{0}",
+        "\u{feff}\u{feff}",
+        "x = \"\\u{110000}\"",
+        "x = \"\\u{zz}\"",
+        "@",
+        "$$$",
+        "`",
+        "1e",
+        "1e+",
+        "0x",
+        "0xzz",
+        "1..",
+        "x.",
+        "x?.",
+        "x[",
+        "x[1",
+        "-",
+        "!",
+        "yield",
+        "throw",
+        "return",
+        "import",
+        "import \"",
+        "import \"nope_nope\"",
+        "x = 1 2 3",
+        "fn f( {",
+        "fn f() => ",
+        "a ? b :",
+        "a ?? ",
+        "😀 = 1",
+        "x = \"😀\" * 3\nprintln(x)",
     ] {
         assert_clean("garbage", src);
     }
@@ -467,7 +786,10 @@ fn expect_ok(src: &str) {
 
 #[test]
 fn unbounded_recursion_is_a_catchable_error() {
-    expect_err("fn f(n) {\n  return f(n + 1)\n}\nf(0)\n", "stack overflow: recursion too deep");
+    expect_err(
+        "fn f(n) {\n  return f(n + 1)\n}\nf(0)\n",
+        "stack overflow: recursion too deep",
+    );
     expect_ok(
         "fn f(n) {\n  return f(n + 1)\n}\ntry {\n  f(0)\n} catch e {\n  println(\"caught: \" + e)\n}\nprintln(\"after\")\n",
     );
@@ -507,7 +829,10 @@ fn giant_allocations_are_refused() {
     expect_err("x = range(1000000000000)\n", "range is too large");
     expect_err("for i in range(1000000000000) {\n  break\n}\n", "range is too large");
     expect_err("x = range(0, 9223372036854775807, 1)\n", "range is too large");
-    expect_err("s = \"a\"\nfor i in range(40) {\n  s = s + s\n}\n", "string is too large");
+    expect_err(
+        "s = \"a\"\nfor i in range(40) {\n  s = s + s\n}\n",
+        "string is too large",
+    );
     expect_err("s = \"a\"\nfor i in range(40) {\n  s = s * 2\n}\n", "too large");
     expect_err("a = [1]\nfor i in range(40) {\n  a = a + a\n}\n", "too large");
 }
@@ -523,13 +848,19 @@ fn range_edge_cases_do_not_overflow() {
 fn self_referencing_containers_do_not_overflow_the_stack() {
     expect_ok("a = []\npush(a, a)\nprintln(a)\ns = str(a)\nassert(len(s) > 0)\n");
     expect_ok("d = {}\nd[\"self\"] = d\nprintln(d)\nprintln(str(d))\n");
-    expect_err("d = {}\nd[\"self\"] = d\nprintln(json_stringify(d))\n", "nested too deeply");
+    expect_err(
+        "d = {}\nd[\"self\"] = d\nprintln(json_stringify(d))\n",
+        "nested too deeply",
+    );
 }
 
 #[test]
 fn exponentially_shared_structures_stay_bounded() {
     // 2^40 leaves if expanded: printing and serialising must stop with a bounded result
-    expect_err("x = []\nfor i in range(40) {\n  x = [x, x]\n}\njson_stringify(x)\n", "too");
+    expect_err(
+        "x = []\nfor i in range(40) {\n  x = [x, x]\n}\njson_stringify(x)\n",
+        "too",
+    );
     expect_ok("x = []\nfor i in range(40) {\n  x = [x, x]\n}\ns = str(x)\nassert(len(s) > 0)\n");
 }
 
@@ -576,11 +907,16 @@ fn comparison_chain_with_unterminated_string_does_not_hang() {
         std::thread::spawn(move || {
             let _ = tx.send(killer_native::compiler::compile_killer_subset(&owned).is_ok());
         });
-        let ok = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("compiler hung on {src:?}"));
+        let ok = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("compiler hung on {src:?}"));
         assert!(!ok, "{src:?} should be a compile error");
     }
     // a real chain still works
-    assert!(killer_native::compiler::compile_killer_subset("a = 1\nb = 2\nc = 3\nprintln(a < b < c)\nprintln(a == b == c)\n").is_ok());
+    assert!(killer_native::compiler::compile_killer_subset(
+        "a = 1\nb = 2\nc = 3\nprintln(a < b < c)\nprintln(a == b == c)\n"
+    )
+    .is_ok());
 }
 
 /// Fuzz seed 1 case 11928: unbounded recursion that reads a global at every level got quadratically
@@ -591,17 +927,32 @@ fn wall_budget_stops_deep_recursion_that_reads_globals() {
     let src = "g = 5\nfn rec(n) {\n  x = g\n  return 1 + rec(n + 1)\n}\nprintln(rec(0))\n";
     let (tx, rx) = std::sync::mpsc::channel();
     let owned = src.to_string();
-    std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(move || {
-        let caps = CapabilitySet { allow_native_jit: true, ..CapabilitySet::restricted() };
-        let _g = CapabilityScopeGuard::install(caps);
-        let p = compile_killer_subset(&owned).unwrap();
-        let mut vm = VirtualMachine::new();
-        vm.set_execution_budget(Some(ExecutionBudget { max_instruction_steps: 0, max_wall_ms: 1_000, max_heap_bytes: 0 }));
-        let _ = tx.send(vm.run(&p).map_err(|e| e.to_string()));
-    }).unwrap();
-    let r = rx.recv_timeout(Duration::from_secs(60)).expect("budgeted recursion did not stop");
+    std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(move || {
+            let caps = CapabilitySet {
+                allow_native_jit: true,
+                ..CapabilitySet::restricted()
+            };
+            let _g = CapabilityScopeGuard::install(caps);
+            let p = compile_killer_subset(&owned).unwrap();
+            let mut vm = VirtualMachine::new();
+            vm.set_execution_budget(Some(ExecutionBudget {
+                max_instruction_steps: 0,
+                max_wall_ms: 1_000,
+                max_heap_bytes: 0,
+            }));
+            let _ = tx.send(vm.run(&p).map_err(|e| e.to_string()));
+        })
+        .unwrap();
+    let r = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("budgeted recursion did not stop");
     let msg = r.expect_err("must hit a limit");
-    assert!(msg.contains("time limit") || msg.contains("recursion too deep"), "{msg}");
+    assert!(
+        msg.contains("time limit") || msg.contains("recursion too deep"),
+        "{msg}"
+    );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -680,7 +1031,11 @@ assert(f() == 2)
 fn expect_ok_within(label: &str, src: &str, secs: u64) {
     let t = std::time::Instant::now();
     expect_ok(src);
-    assert!(t.elapsed() < Duration::from_secs(secs), "{label}: took {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(secs),
+        "{label}: took {:?}",
+        t.elapsed()
+    );
 }
 
 #[test]
@@ -703,7 +1058,10 @@ fn long_expressions_within_the_limit_compile_quickly() {
     // beyond the limit: a clear error, quickly, for every spelling
     for join in [" + ", " and ", " or ", " == ", " ?? "] {
         let t = std::time::Instant::now();
-        expect_err(&format!("x = {}\n", vec!["1"; 30000].join(join)), "expression is too long");
+        expect_err(
+            &format!("x = {}\n", vec!["1"; 30000].join(join)),
+            "expression is too long",
+        );
         assert!(t.elapsed() < Duration::from_secs(30), "{join}: {:?}", t.elapsed());
     }
 }
@@ -728,7 +1086,10 @@ fn very_long_else_if_chains_and_function_bodies_compile_linearly() {
     for i in 0..5000 {
         g.push_str(&format!("fn g{i}(a) {{\n  return a + {i}\n}}\n"));
     }
-    g.push_str(&format!("xs = [{}]\nassert(len(xs) == 20000)\nassert(g4999(1) == 5000)\n", (0..20000).map(|i| i.to_string()).collect::<Vec<_>>().join(", ")));
+    g.push_str(&format!(
+        "xs = [{}]\nassert(len(xs) == 20000)\nassert(g4999(1) == 5000)\n",
+        (0..20000).map(|i| i.to_string()).collect::<Vec<_>>().join(", ")
+    ));
     expect_ok_within("5000 functions + 20000-element literal", &g, 60);
 }
 
@@ -784,7 +1145,8 @@ fn run_small_stack(src: &str) -> Outcome {
             let _ = tx.send(execute(&src, None));
         })
         .unwrap();
-    rx.recv_timeout(Duration::from_secs(300)).unwrap_or_else(|_| panic!("hang on a deep structure"))
+    rx.recv_timeout(Duration::from_secs(300))
+        .unwrap_or_else(|_| panic!("hang on a deep structure"))
 }
 
 fn deep_build(kind: &str, depth: usize) -> String {
@@ -828,7 +1190,9 @@ fn deep_values_never_overflow_the_native_stack() {
             if kind == "obj" && op.contains("copy(") {
                 continue;
             }
-            src.push_str(&format!("try {{\n{op}\n}} catch err {{\n  println(\"caught\", str(err)[0:60])\n}}\n"));
+            src.push_str(&format!(
+                "try {{\n{op}\n}} catch err {{\n  println(\"caught\", str(err)[0:60])\n}}\n"
+            ));
         }
         src.push_str("println(\"survived\")\n");
         match run_small_stack(&src) {

@@ -1,3 +1,7 @@
+// VmError carries rich diagnostics (as in the library); boxing every `Err` would touch most call sites.
+#![allow(clippy::result_large_err)]
+use killer_native::compiler::compile_killer_subset;
+use killer_native::vm::VirtualMachine;
 /// Killer Language REPL — interactive read-eval-print loop
 ///
 /// Features:
@@ -11,8 +15,6 @@
 ///   • .clear — clear screen
 ///   • .help  — help
 use std::io::{self, Write};
-use killer_native::compiler::compile_killer_subset;
-use killer_native::vm::VirtualMachine;
 
 // The eval memory cap needs the counting allocator. The library does not install it (an embedder may have its own);
 // this binary does, unless the `mem-cap` feature already makes the library install it (two would not compile).
@@ -26,7 +28,7 @@ fn main() {
 
     let stdin = io::stdin();
     let mut vm = VirtualMachine::default();
-    vm.repl_mode = true;   // preserve variables between lines
+    vm.repl_mode = true; // preserve variables between lines
 
     let mut history: Vec<String> = Vec::new();
 
@@ -77,7 +79,11 @@ fn main() {
                     println!("─── variables ───");
                     for (k, v) in &vars {
                         // Truncate long values for display
-                        let display = if v.len() > 80 { format!("{}…", killer_native::text_util::truncate_utf8(v, 80)) } else { v.clone() };
+                        let display = if v.len() > 80 {
+                            format!("{}…", killer_native::text_util::truncate_utf8(v, 80))
+                        } else {
+                            v.clone()
+                        };
                         println!("  {} = {}", k, display);
                     }
                 }
@@ -89,7 +95,14 @@ fn main() {
                 println!("─── JIT stats ───");
                 println!("  Compiled loops : {}", compiled);
                 println!("  Hot threshold  : {} iterations", threshold);
-                println!("  Status         : {}", if compiled > 0 { "active — native x86-64 running" } else { "warming up (no loops hit threshold yet)" });
+                println!(
+                    "  Status         : {}",
+                    if compiled > 0 {
+                        "active — native x86-64 running"
+                    } else {
+                        "warming up (no loops hit threshold yet)"
+                    }
+                );
                 continue;
             }
 
@@ -131,7 +144,9 @@ fn main() {
             print!("  ... ");
             io::stdout().flush().ok();
             let mut more = String::new();
-            if stdin.read_line(&mut more).is_err() { break; }
+            if stdin.read_line(&mut more).is_err() {
+                break;
+            }
             let more_trimmed = more.trim_end_matches('\n').trim_end_matches('\r');
             // Strip trailing backslash continuation
             if full_input.trim_end().ends_with('\\') {
@@ -141,7 +156,9 @@ fn main() {
             full_input.push('\n');
             full_input.push_str(more_trimmed);
             open_braces += count_open_braces(more_trimmed);
-            if more_trimmed.trim().is_empty() && open_braces <= 0 { break; }
+            if more_trimmed.trim().is_empty() && open_braces <= 0 {
+                break;
+            }
         }
 
         history.push(full_input.clone());

@@ -37,7 +37,11 @@ fn string<'a>(v: &'a Value, who: &str) -> Result<&'a str, VmError> {
 fn numbers(v: &Value, who: &str) -> Result<Vec<f64>, VmError> {
     match v {
         Value::Array(a) => a.to_vec().iter().map(|x| num(x, who)).collect(),
-        other => err(format!("{}() expects an array of numbers, got {}", who, other.type_name())),
+        other => err(format!(
+            "{}() expects an array of numbers, got {}",
+            who,
+            other.type_name()
+        )),
     }
 }
 
@@ -50,7 +54,9 @@ pub fn truthy(v: &Value) -> bool {
 /// most 255 bytes. Counting in `u8` lanes lets the compiler vectorise it.
 #[inline]
 fn lead_bytes(block: &[u8]) -> usize {
-    block.iter().fold(0u8, |a, b| a.wrapping_add(((*b as i8) >= -0x40) as u8)) as usize
+    block
+        .iter()
+        .fold(0u8, |a, b| a.wrapping_add(((*b as i8) >= -0x40) as u8)) as usize
 }
 
 /// Number of characters (not bytes): one vectorised pass over the bytes, no decoding.
@@ -109,7 +115,9 @@ pub fn char_slice(s: &str, start: usize, end: usize) -> String {
         None => return String::new(),
     };
     // continue from `from`, counting `end - start` characters; past the last one = end of text
-    let to = char_byte_offset(&s[from..], end - start).map(|o| from + o).unwrap_or(s.len());
+    let to = char_byte_offset(&s[from..], end - start)
+        .map(|o| from + o)
+        .unwrap_or(s.len());
     s[from..to].to_string()
 }
 
@@ -121,7 +129,9 @@ pub fn slice_bounds(start: &Value, end: &Value, len: usize) -> Result<(usize, us
             Value::Null => Ok(default),
             Value::Number(n) if n.is_finite() => Ok(n.trunc() as i64),
             Value::Integer(i) => Ok(*i),
-            Value::BigInt(b) => Ok(b.to_i64().unwrap_or(if b.is_negative() { i64::MIN / 2 } else { i64::MAX / 2 })),
+            Value::BigInt(b) => Ok(b
+                .to_i64()
+                .unwrap_or(if b.is_negative() { i64::MIN / 2 } else { i64::MAX / 2 })),
             other => err(format!("slice bounds must be numbers, got {}", other.type_name())),
         }
     };
@@ -140,7 +150,12 @@ fn set_from(items: &[Value]) -> Result<Value, VmError> {
             Some(k) => {
                 set.insert(k);
             }
-            None => return err(format!("set() elements must be numbers, strings or booleans, got {}", item.type_name())),
+            None => {
+                return err(format!(
+                    "set() elements must be numbers, strings or booleans, got {}",
+                    item.type_name()
+                ))
+            }
         }
     }
     Ok(Value::Set(crate::value::SharedSet::new(set)))
@@ -149,14 +164,22 @@ fn set_from(items: &[Value]) -> Result<Value, VmError> {
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
         out.push(B64[(n >> 18) as usize & 63] as char);
         out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -197,7 +220,7 @@ fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
     if data_chars % 4 == 1 {
         return Err("invalid base64: truncated input".to_string());
     }
-    if padding > 2 || (padding > 0 && (data_chars + padding) % 4 != 0) {
+    if padding > 2 || (padding > 0 && !(data_chars + padding).is_multiple_of(4)) {
         return Err("invalid base64: wrong padding".to_string());
     }
     if buf != 0 {
@@ -214,7 +237,11 @@ fn bytes_of(v: &Value, who: &str) -> Result<Vec<u8>, VmError> {
     match v {
         Value::Str(s) => Ok(s.as_bytes().to_vec()),
         Value::Bytes(b) => Ok(b.clone()),
-        other => err(format!("{}() expects a string or bytes, got {}", who, other.type_name())),
+        other => err(format!(
+            "{}() expects a string or bytes, got {}",
+            who,
+            other.type_name()
+        )),
     }
 }
 
@@ -233,7 +260,13 @@ fn arity<'a>(who: &str, args: &'a [Value], min: usize, max: usize) -> Result<&'a
         return if min == max {
             err(format!("{}() expects {} argument(s), got {}", who, min, args.len()))
         } else {
-            err(format!("{}() expects {} to {} arguments, got {}", who, min, max, args.len()))
+            err(format!(
+                "{}() expects {} to {} arguments, got {}",
+                who,
+                min,
+                max,
+                args.len()
+            ))
         };
     }
     Ok(args)
@@ -242,7 +275,8 @@ fn arity<'a>(who: &str, args: &'a [Value], min: usize, max: usize) -> Result<&'a
 /// Process-wide cells for `mutex_*`. Contents are stored as JSON text, so only plain data (numbers,
 /// strings, booleans, null, lists, dicts) crosses between threads - never shared references.
 fn mutex_store() -> &'static std::sync::Mutex<std::collections::HashMap<u64, String>> {
-    static STORE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, String>>> = std::sync::OnceLock::new();
+    static STORE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, String>>> =
+        std::sync::OnceLock::new();
     STORE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -303,7 +337,9 @@ fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let id = handle(&a[0])?;
             let delta = num(&a[1], name)?;
             let mut store = lock_store();
-            crate::vm::test_panic_point(crate::vm::TestPanic::Mutex, |want| want.parse::<f64>().ok() == Some(delta));
+            crate::vm::test_panic_point(crate::vm::TestPanic::Mutex, |want| {
+                want.parse::<f64>().ok() == Some(delta)
+            });
             match store.get_mut(&id) {
                 Some(slot) => match decode(slot)? {
                     Value::Number(n) => {
@@ -311,7 +347,10 @@ fn mutex_call(name: &str, args: &[Value]) -> Result<Value, VmError> {
                         *slot = crate::json_lang::stringify(&Value::Number(sum), 0).map_err(VmError::runtime_error)?;
                         Ok(Value::Number(sum))
                     }
-                    other => err(format!("mutex_add() needs a numeric mutex, it holds {}", other.type_name())),
+                    other => err(format!(
+                        "mutex_add() needs a numeric mutex, it holds {}",
+                        other.type_name()
+                    )),
                 },
                 None => err("mutex_add(): unknown or freed mutex"),
             }
@@ -343,7 +382,11 @@ fn radix_digits(mut n: u128, radix: u32, upper: bool) -> String {
     if n == 0 {
         return "0".to_string();
     }
-    let digits: &[u8] = if upper { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
+    let digits: &[u8] = if upper {
+        b"0123456789ABCDEF"
+    } else {
+        b"0123456789abcdef"
+    };
     let mut out = Vec::new();
     while n > 0 {
         out.push(digits[(n % radix as u128) as usize]);
@@ -366,7 +409,7 @@ fn group_thousands(int_part: &str) -> String {
     let n = int_part.len();
     let mut out = String::new();
     for (i, ch) in int_part.chars().enumerate() {
-        if i > 0 && (n - i) % 3 == 0 {
+        if i > 0 && (n - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -460,7 +503,13 @@ pub fn format_spec(value: &Value, spec: &str) -> Result<String, String> {
                     }
                 }
                 other => {
-                    let f = spec_float(other).ok_or_else(|| format!("format type `{}` needs a number, got {}", ty.unwrap(), other.type_name()))?;
+                    let f = spec_float(other).ok_or_else(|| {
+                        format!(
+                            "format type `{}` needs a number, got {}",
+                            ty.unwrap(),
+                            other.type_name()
+                        )
+                    })?;
                     if f.fract() != 0.0 || !f.is_finite() {
                         return Err(format!("format type `{}` needs a whole number, got {}", ty.unwrap(), f));
                     }
@@ -479,7 +528,13 @@ pub fn format_spec(value: &Value, spec: &str) -> Result<String, String> {
             (neg, mag, true)
         }
         Some('f') | Some('F') | Some('e') | Some('E') | Some('g') | Some('%') => {
-            let f = spec_float(value).ok_or_else(|| format!("format type `{}` needs a number, got {}", ty.unwrap(), value.type_name()))?;
+            let f = spec_float(value).ok_or_else(|| {
+                format!(
+                    "format type `{}` needs a number, got {}",
+                    ty.unwrap(),
+                    value.type_name()
+                )
+            })?;
             let p = prec.unwrap_or(6);
             let neg = f.is_sign_negative() && f != 0.0;
             let a = f.abs();
@@ -497,7 +552,16 @@ pub fn format_spec(value: &Value, spec: &str) -> Result<String, String> {
                 if let (Some(p), Some(f)) = (prec, spec_float(value)) {
                     if !matches!(value, Value::BigInt(_) | Value::Bool(_)) {
                         let neg = f < 0.0;
-                        return Ok(pad_spec(neg, format!("{:.*}", p, f.abs()), true, fill, align, width, sign, thousands));
+                        return Ok(pad_spec(
+                            neg,
+                            format!("{:.*}", p, f.abs()),
+                            true,
+                            fill,
+                            align,
+                            width,
+                            sign,
+                            thousands,
+                        ));
                     }
                 }
             }
@@ -518,7 +582,16 @@ pub fn format_spec(value: &Value, spec: &str) -> Result<String, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pad_spec(neg: bool, mut body: String, numeric: bool, fill: char, align: Option<char>, width: usize, sign: char, thousands: bool) -> String {
+fn pad_spec(
+    neg: bool,
+    mut body: String,
+    numeric: bool,
+    fill: char,
+    align: Option<char>,
+    width: usize,
+    sign: char,
+    thousands: bool,
+) -> String {
     if thousands && numeric {
         let (int_part, rest) = match body.find(|ch: char| !ch.is_ascii_digit()) {
             Some(p) => body.split_at(p),
@@ -542,7 +615,7 @@ fn pad_spec(neg: bool, mut body: String, numeric: bool, fill: char, align: Optio
         return format!("{}{}", sign_text, body);
     }
     let pad = width - len;
-    let fillers = |n: usize| std::iter::repeat(fill).take(n).collect::<String>();
+    let fillers = |n: usize| std::iter::repeat_n(fill, n).collect::<String>();
     match align.unwrap_or(if numeric { '>' } else { '<' }) {
         '<' => format!("{}{}{}", sign_text, body, fillers(pad)),
         '^' => format!("{}{}{}{}", fillers(pad / 2), sign_text, body, fillers(pad - pad / 2)),
@@ -628,10 +701,16 @@ pub fn percent_format(fmt: &str, args: &Value) -> Result<String, String> {
                 Value::Str(_) => return Err("%c needs a single character or a number".to_string()),
                 other => {
                     let n = spec_float(other).ok_or("%c needs a single character or a number")?;
-                    (char::from_u32(n as u32).ok_or("%c: not a valid character code")?.to_string()).into()
+                    (char::from_u32(n as u32)
+                        .ok_or("%c: not a valid character code")?
+                        .to_string())
+                    .into()
                 }
             };
-            out.push_str(&format_spec(&Value::Str(ch), &format!("{}{}", if left { "<" } else { ">" }, width))?);
+            out.push_str(&format_spec(
+                &Value::Str(ch),
+                &format!("{}{}", if left { "<" } else { ">" }, width),
+            )?);
             continue;
         }
         let mut spec = String::new();
@@ -697,7 +776,15 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             if n.fract() != 0.0 || !n.is_finite() || n.abs() >= 3.4e38 {
                 return err(format!("{}() expects a whole number, got {}", name, n));
             }
-            Ok(Value::Str(format!("{}{}{}", if n < 0.0 { "-" } else { "" }, prefix, radix_digits(n.abs() as u128, radix, false)).into()))
+            Ok(Value::Str(
+                format!(
+                    "{}{}{}",
+                    if n < 0.0 { "-" } else { "" },
+                    prefix,
+                    radix_digits(n.abs() as u128, radix, false)
+                )
+                .into(),
+            ))
         })(),
         // dict_merge(a, b, ...): a new dict with the keys of every argument; a later argument wins a repeated key.
         // `{...a, "k": 1}` is compiled to this.
@@ -721,7 +808,9 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     }
                 }
             }
-            Ok(Value::Dict(SharedDict::from_pairs(order.into_iter().zip(vals).collect())))
+            Ok(Value::Dict(SharedDict::from_pairs(
+                order.into_iter().zip(vals).collect(),
+            )))
         })(),
         // uuid(): a random (version 4) UUID such as "3f2b8c1e-9a4d-4e0b-8c53-1d2f7a9b6e04"
         "uuid" => (|| {
@@ -732,7 +821,17 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             bytes[6] = (bytes[6] & 0x0f) | 0x40;
             bytes[8] = (bytes[8] & 0x3f) | 0x80;
             let hex: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
-            Ok(Value::Str(format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]).into()))
+            Ok(Value::Str(
+                format!(
+                    "{}-{}-{}-{}-{}",
+                    &hex[0..8],
+                    &hex[8..12],
+                    &hex[12..16],
+                    &hex[16..20],
+                    &hex[20..32]
+                )
+                .into(),
+            ))
         })(),
         // ---- characters and strings ----
         "ord" => (|| {
@@ -762,8 +861,12 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 _ => return err(format!("{}() fill must be a single character", name)),
             };
             let len = char_len(s);
-            let pad: String = std::iter::repeat(fill).take(width.saturating_sub(len)).collect();
-            Ok(Value::Str(if name == "pad_left" { format!("{}{}", pad, s).into() } else { format!("{}{}", s, pad).into() }))
+            let pad: String = std::iter::repeat_n(fill, width.saturating_sub(len)).collect();
+            Ok(Value::Str(if name == "pad_left" {
+                format!("{}{}", pad, s).into()
+            } else {
+                format!("{}{}", s, pad).into()
+            }))
         })(),
         "repeat" => (|| {
             let a = arity("repeat", args, 2, 2)?;
@@ -777,16 +880,24 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
         "strip" | "lstrip" | "rstrip" => (|| {
             let a = arity(name, args, 1, 1)?;
             let s = string(&a[0], name)?;
-            Ok(Value::Str((match name {
-                "strip" => s.trim(),
-                "lstrip" => s.trim_start(),
-                _ => s.trim_end(),
-            }.to_string()).into()))
+            Ok(Value::Str(
+                (match name {
+                    "strip" => s.trim(),
+                    "lstrip" => s.trim_start(),
+                    _ => s.trim_end(),
+                }
+                .to_string())
+                .into(),
+            ))
         })(),
         "startsWith" | "endsWith" => (|| {
             let a = arity(name, args, 2, 2)?;
             let (s, p) = (string(&a[0], name)?, string(&a[1], name)?);
-            Ok(Value::Bool(if name == "startsWith" { s.starts_with(p) } else { s.ends_with(p) }))
+            Ok(Value::Bool(if name == "startsWith" {
+                s.starts_with(p)
+            } else {
+                s.ends_with(p)
+            }))
         })(),
         "base64_encode" => (|| {
             let a = arity("base64_encode", args, 1, 1)?;
@@ -913,7 +1024,11 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     let mut s = xs.clone();
                     s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                     let m = s.len() / 2;
-                    if s.len() % 2 == 1 { s[m] } else { (s[m - 1] + s[m]) / 2.0 }
+                    if s.len() % 2 == 1 {
+                        s[m]
+                    } else {
+                        (s[m - 1] + s[m]) / 2.0
+                    }
                 }
                 "variance" => sample("variance")?,
                 "stdev" => sample("stdev")?.sqrt(),
@@ -939,7 +1054,11 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let all: Vec<String> = std::env::args().collect();
             let script_at = all.iter().position(|a| a.ends_with(".killer") || a.ends_with(".kl"));
             let rest: Vec<Value> = match script_at {
-                Some(i) => all[i + 1..].iter().filter(|a| a.as_str() != "--run").map(|a| Value::Str(a.clone().into())).collect(),
+                Some(i) => all[i + 1..]
+                    .iter()
+                    .filter(|a| a.as_str() != "--run")
+                    .map(|a| Value::Str(a.clone().into()))
+                    .collect(),
                 None => Vec::new(),
             };
             Ok(Value::from(rest))
@@ -1018,7 +1137,11 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     if i < 0 || i >= len {
                         return err(format!("delete() index {} out of range", i));
                     }
-                    Ok(arr.drain_range(i as usize, i as usize + 1).into_iter().next().unwrap_or(Value::Null))
+                    Ok(arr
+                        .drain_range(i as usize, i as usize + 1)
+                        .into_iter()
+                        .next()
+                        .unwrap_or(Value::Null))
                 }
                 _ => err("delete() expects (dict, key) or (array, index)"),
             }
@@ -1077,7 +1200,8 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     let Some(value) = rest.get(index) else {
                         return err(format!("format(): placeholder {} has no argument", index));
                     };
-                    let text = format_spec(value, style).map_err(|e| VmError::runtime_error(format!("format(): {}", e)))?;
+                    let text =
+                        format_spec(value, style).map_err(|e| VmError::runtime_error(format!("format(): {}", e)))?;
                     crate::size_caps::check_string("format()", out.len().saturating_add(text.len()))?;
                     out.push_str(&text);
                     i += close + 1;
@@ -1180,10 +1304,10 @@ mod tests {
     #[test]
     fn statistics_match_known_values() {
         let xs = Value::from(vec![n(2.0), n(4.0), n(4.0), n(4.0), n(5.0), n(5.0), n(7.0), n(9.0)]);
-        assert_eq!(run("mean", &[xs.clone()]), n(5.0));
-        assert_eq!(run("median", &[xs.clone()]), n(4.5));
-        assert_eq!(run("pstdev", &[xs.clone()]), n(2.0));
-        assert_eq!(run("pvariance", &[xs.clone()]), n(4.0));
+        assert_eq!(run("mean", std::slice::from_ref(&xs)), n(5.0));
+        assert_eq!(run("median", std::slice::from_ref(&xs)), n(4.5));
+        assert_eq!(run("pstdev", std::slice::from_ref(&xs)), n(2.0));
+        assert_eq!(run("pvariance", std::slice::from_ref(&xs)), n(4.0));
         match run("stdev", &[xs]) {
             Value::Number(v) => assert!((v - 2.138089935299395).abs() < 1e-12),
             other => panic!("{:?}", other),
@@ -1194,7 +1318,15 @@ mod tests {
 
     #[test]
     fn base64_round_trips_and_matches_rfc4648() {
-        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(run("base64_encode", &[s(plain)]), s(enc));
             assert_eq!(run("base64_decode", &[s(enc)]), s(plain));
         }
@@ -1205,7 +1337,10 @@ mod tests {
     fn hmac_sha256_matches_rfc4231() {
         // RFC 4231 test case 2
         let mac = run("hmac_sha256", &[s("Jefe"), s("what do ya want for nothing?")]);
-        assert_eq!(mac, s("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
+        assert_eq!(
+            mac,
+            s("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+        );
     }
 
     #[test]
@@ -1245,23 +1380,32 @@ mod tests {
     #[test]
     fn mutex_cells_hold_plain_data_and_add_atomically() {
         let m = run("mutex_new", &[n(1.0)]);
-        assert_eq!(run("mutex_get", &[m.clone()]), n(1.0));
+        assert_eq!(run("mutex_get", std::slice::from_ref(&m)), n(1.0));
         assert_eq!(run("mutex_add", &[m.clone(), n(4.0)]), n(5.0));
         run("mutex_set", &[m.clone(), Value::from(vec![n(1.0), s("x")])]);
-        assert_eq!(format!("{}", run("mutex_get", &[m.clone()])), "[1, x]");
-        assert_eq!(run("mutex_free", &[m.clone()]), Value::Bool(true));
+        assert_eq!(format!("{}", run("mutex_get", std::slice::from_ref(&m))), "[1, x]");
+        assert_eq!(run("mutex_free", std::slice::from_ref(&m)), Value::Bool(true));
         assert!(call("mutex_get", &[m]).unwrap().is_err());
         // many threads incrementing one counter never lose an update
         let counter = run("mutex_new", &[n(0.0)]);
-        let id = match counter { Value::Number(x) => x, _ => unreachable!() };
+        let id = match counter {
+            Value::Number(x) => x,
+            _ => unreachable!(),
+        };
         let handles: Vec<_> = (0..8)
-            .map(|_| std::thread::spawn(move || {
-                for _ in 0..500 {
-                    call("mutex_add", &[Value::Number(id), Value::Number(1.0)]).unwrap().unwrap();
-                }
-            }))
+            .map(|_| {
+                std::thread::spawn(move || {
+                    for _ in 0..500 {
+                        call("mutex_add", &[Value::Number(id), Value::Number(1.0)])
+                            .unwrap()
+                            .unwrap();
+                    }
+                })
+            })
             .collect();
-        for h in handles { h.join().unwrap(); }
+        for h in handles {
+            h.join().unwrap();
+        }
         assert_eq!(run("mutex_get", &[Value::Number(id)]), n(4000.0));
     }
 

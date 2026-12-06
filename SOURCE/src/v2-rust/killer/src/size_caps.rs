@@ -10,9 +10,9 @@
 //! builtin is the last thing the evaluation does.
 
 use crate::error::VmError;
+use crate::value::DisplayLen;
 use crate::value::Value;
 use crate::vm::{check_string_size, MAX_STRING_BYTES};
-use crate::value::DisplayLen;
 
 /// Most elements a builtin builds into one list from a string or a count (same as `range`).
 pub const MAX_LIST_LEN: usize = crate::builtin::MAX_RANGE_LEN;
@@ -24,7 +24,10 @@ const CHECK_EVERY: usize = 4096;
 
 #[cold]
 fn list_too_large(what: &str) -> VmError {
-    VmError::runtime_error(format!("{}: the result list is too large (limit {} elements)", what, MAX_LIST_LEN))
+    VmError::runtime_error(format!(
+        "{}: the result list is too large (limit {} elements)",
+        what, MAX_LIST_LEN
+    ))
 }
 
 #[cold]
@@ -54,7 +57,10 @@ pub fn check_string(what: &str, bytes: usize) -> Result<(), VmError> {
 /// A byte buffer of `bytes` bytes may be built by `what`.
 pub fn check_bytes(what: &str, bytes: usize) -> Result<(), VmError> {
     if bytes > MAX_BYTES_LEN {
-        return Err(VmError::runtime_error(format!("{}: the result is too large (limit 1 GB)", what)));
+        return Err(VmError::runtime_error(format!(
+            "{}: the result is too large (limit 1 GB)",
+            what
+        )));
     }
     crate::memcap::reserve(bytes)
 }
@@ -72,7 +78,7 @@ pub fn collect_list<I: Iterator<Item = Value>>(what: &str, items: I) -> Result<V
             let grow = out.capacity().saturating_mul(2).clamp(16, MAX_LIST_LEN);
             crate::memcap::reserve(grow.saturating_mul(std::mem::size_of::<Value>()))?;
             out.reserve_exact(grow - out.len());
-        } else if out.len() % CHECK_EVERY == 0 {
+        } else if out.len().is_multiple_of(CHECK_EVERY) {
             crate::memcap::check()?;
         }
         out.push(v);
@@ -112,7 +118,11 @@ fn joined_list_bytes(parts: &[&[Value]], limit: usize) -> usize {
 /// The elements of `a` followed by those of `b` (`concat`, `a.concat(b)`, `a + b`), after checking the size of
 /// the result against [`MAX_JOINED_LIST_BYTES`] and the eval memory cap BEFORE copying anything: doubling a list
 /// in a loop then stops in a fraction of a second instead of first building gigabytes.
-pub fn concat_lists(what: &str, a: &crate::value::SharedArray, b: &crate::value::SharedArray) -> Result<Vec<Value>, VmError> {
+pub fn concat_lists(
+    what: &str,
+    a: &crate::value::SharedArray,
+    b: &crate::value::SharedArray,
+) -> Result<Vec<Value>, VmError> {
     let (l, r) = (a.borrow(), b.borrow());
     concat_slices(what, &l, &r)
 }
@@ -121,7 +131,11 @@ pub fn concat_lists(what: &str, a: &crate::value::SharedArray, b: &crate::value:
 pub fn concat_slices(what: &str, l: &[Value], r: &[Value]) -> Result<Vec<Value>, VmError> {
     let bytes = joined_list_bytes(&[l, r], MAX_JOINED_LIST_BYTES);
     if bytes > MAX_JOINED_LIST_BYTES {
-        let prefix = if what.is_empty() { String::new() } else { format!("{}: ", what) };
+        let prefix = if what.is_empty() {
+            String::new()
+        } else {
+            format!("{}: ", what)
+        };
         return Err(VmError::runtime_error(format!(
             "{}the result list is too large ({} elements; limit {} MB)",
             prefix,
@@ -153,7 +167,11 @@ pub fn collect_strings<'a, I: Iterator<Item = &'a str>>(what: &str, pieces: I) -
 pub fn replace(what: &str, s: &str, old: &str, new: &str) -> Result<String, VmError> {
     if new.len() > old.len() {
         // an empty pattern matches before every character and at the end
-        let hits = if old.is_empty() { s.chars().count() + 1 } else { s.matches(old).count() };
+        let hits = if old.is_empty() {
+            s.chars().count() + 1
+        } else {
+            s.matches(old).count()
+        };
         let total = s.len().saturating_add(hits.saturating_mul(new.len() - old.len()));
         check_string(what, total)?;
     }
@@ -234,7 +252,12 @@ struct Capped<'w> {
 
 impl<'w> Capped<'w> {
     fn new(what: &'w str, out: String, limit: usize) -> Self {
-        Capped { what, out, limit, err: None }
+        Capped {
+            what,
+            out,
+            limit,
+            err: None,
+        }
     }
 
     fn push_str(&mut self, s: &str) -> Result<(), VmError> {
@@ -283,7 +306,10 @@ pub struct StringBuilder<'w> {
 
 impl<'w> StringBuilder<'w> {
     pub fn new(what: &'w str) -> Self {
-        StringBuilder { what, out: String::new() }
+        StringBuilder {
+            what,
+            out: String::new(),
+        }
     }
 
     pub fn push_str(&mut self, s: &str) -> Result<(), VmError> {
@@ -329,7 +355,13 @@ mod tests {
     fn printed_length_bound_never_exceeds_the_text() {
         use crate::value::{SharedArray, SharedDict};
         let n = |x: f64| Value::Number(x);
-        let inner = Value::from(vec![n(1.0), n(-23.0), Value::Str("abc".into()), Value::Bool(false), Value::Null]);
+        let inner = Value::from(vec![
+            n(1.0),
+            n(-23.0),
+            Value::Str("abc".into()),
+            Value::Bool(false),
+            Value::Null,
+        ]);
         let dict = SharedDict::empty();
         dict.insert("key", inner.clone());
         dict.insert("f", n(0.25));
@@ -341,7 +373,10 @@ mod tests {
             (inner.clone(), true),
             (Value::Dict(dict), false),
             (shared, true),
-            (Value::from(vec![n(f64::NAN), n(1e300), n(0.5), Value::Integer(-1234)]), false),
+            (
+                Value::from(vec![n(f64::NAN), n(1e300), n(0.5), Value::Integer(-1234)]),
+                false,
+            ),
             (Value::Array(selfref), false),
             // 2^100 paths: cut by the depth limit and the container budget, exactly as `Display` does
             (deep, false),
@@ -349,7 +384,13 @@ mod tests {
         for (v, exact) in cases {
             let text = v.to_string();
             let bound = DisplayLen::new(usize::MAX).add_value(&v);
-            assert!(bound <= text.len(), "bound {} > {} for {}", bound, text.len(), &text[..text.len().min(80)]);
+            assert!(
+                bound <= text.len(),
+                "bound {} > {} for {}",
+                bound,
+                text.len(),
+                &text[..text.len().min(80)]
+            );
             if exact {
                 assert_eq!(bound, text.len(), "{}", text);
             }
@@ -361,8 +402,14 @@ mod tests {
     fn oversized_results_are_refused_before_building() {
         let big_sep = "x".repeat(1 << 20);
         let items: Vec<Value> = (0..300).map(|i| Value::Number(i as f64)).collect();
-        assert!(join("join", &items, &big_sep).unwrap_err().to_string().contains("too large"));
-        assert!(replace("replace", &"a".repeat(300), "a", &big_sep).unwrap_err().to_string().contains("too large"));
+        assert!(join("join", &items, &big_sep)
+            .unwrap_err()
+            .to_string()
+            .contains("too large"));
+        assert!(replace("replace", &"a".repeat(300), "a", &big_sep)
+            .unwrap_err()
+            .to_string()
+            .contains("too large"));
         assert!(check_bytes("bytes_concat", (1 << 30) + 1).is_err());
         assert!(check_string("hex_encode", MAX_STRING_BYTES + 1).is_err());
         let mut b = StringBuilder::new("regex_replace");

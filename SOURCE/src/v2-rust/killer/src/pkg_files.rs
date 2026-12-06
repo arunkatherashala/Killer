@@ -10,7 +10,10 @@
 use std::path::{Path, PathBuf};
 
 pub fn sha256_hex(data: &[u8]) -> String {
-    crate::builtin::sha256_digest(data).iter().map(|b| format!("{:02x}", b)).collect()
+    crate::builtin::sha256_digest(data)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 /// Directory names that are never part of a package.
@@ -37,7 +40,11 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()
         if ft.is_symlink() {
             continue;
         }
-        let rel = if prefix.is_empty() { name.clone() } else { format!("{}/{}", prefix, name) };
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{}/{}", prefix, name)
+        };
         if ft.is_dir() {
             if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
@@ -53,7 +60,11 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()
 pub fn read_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     collect_files(dir)?
         .into_iter()
-        .map(|(rel, abs)| std::fs::read(&abs).map(|b| (rel, b)).map_err(|e| format!("cannot read {}: {}", abs.display(), e)))
+        .map(|(rel, abs)| {
+            std::fs::read(&abs)
+                .map(|b| (rel, b))
+                .map_err(|e| format!("cannot read {}: {}", abs.display(), e))
+        })
         .collect()
 }
 
@@ -99,7 +110,11 @@ pub fn unpack(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut pos = 0usize;
     let mut out = Vec::new();
     while pos < rest.len() {
-        let nl = rest[pos..].iter().position(|&b| b == b'\n').ok_or_else(|| bad("truncated header"))? + pos;
+        let nl = rest[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or_else(|| bad("truncated header"))?
+            + pos;
         let head = std::str::from_utf8(&rest[pos..nl]).map_err(|_| bad("bad header"))?;
         let (len, path) = head.split_once(' ').ok_or_else(|| bad("bad header"))?;
         let len: usize = len.parse().map_err(|_| bad("bad length"))?;
@@ -160,12 +175,24 @@ mod tests {
 
     #[test]
     fn hash_is_order_independent_and_content_sensitive() {
-        let a = vec![("b.killer".to_string(), b"2".to_vec()), ("a.killer".to_string(), b"1".to_vec())];
-        let b = vec![("a.killer".to_string(), b"1".to_vec()), ("b.killer".to_string(), b"2".to_vec())];
+        let a = vec![
+            ("b.killer".to_string(), b"2".to_vec()),
+            ("a.killer".to_string(), b"1".to_vec()),
+        ];
+        let b = vec![
+            ("a.killer".to_string(), b"1".to_vec()),
+            ("b.killer".to_string(), b"2".to_vec()),
+        ];
         assert_eq!(content_hash(&a), content_hash(&b));
-        let c = vec![("a.killer".to_string(), b"1".to_vec()), ("b.killer".to_string(), b"3".to_vec())];
+        let c = vec![
+            ("a.killer".to_string(), b"1".to_vec()),
+            ("b.killer".to_string(), b"3".to_vec()),
+        ];
         assert_ne!(content_hash(&a), content_hash(&c));
-        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]
@@ -179,7 +206,10 @@ mod tests {
 
     #[test]
     fn pack_round_trips_and_rejects_traversal() {
-        let files = vec![("src/a.killer".to_string(), b"line\nline2".to_vec()), ("killer.toml".to_string(), Vec::new())];
+        let files = vec![
+            ("src/a.killer".to_string(), b"line\nline2".to_vec()),
+            ("killer.toml".to_string(), Vec::new()),
+        ];
         assert_eq!(unpack(&pack(&files)).unwrap(), files);
         let evil = pack(&[("../x".to_string(), b"x".to_vec())]);
         assert!(unpack(&evil).unwrap_err().contains("unsafe"));

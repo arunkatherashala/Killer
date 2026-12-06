@@ -4,10 +4,10 @@
 
 pub mod harness;
 pub mod metrics;
-pub mod runner;
 pub mod optimization_harness;
+pub mod runner;
 
 pub use harness::BenchmarkHarness;
-pub use metrics::{BenchmarkMetrics, PerformanceReport, LoopType};
+pub use metrics::{BenchmarkMetrics, LoopType, PerformanceReport};
+pub use optimization_harness::{OptimizationComparisonResult, OptimizedBenchmarkHarness};
 pub use runner::BenchmarkRunner;
-pub use optimization_harness::{OptimizedBenchmarkHarness, OptimizationComparisonResult};

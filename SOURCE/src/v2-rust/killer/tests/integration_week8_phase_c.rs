@@ -6,9 +6,8 @@
 #[cfg(test)]
 mod phase_c_integration_tests {
     use killer_rcore::optimization::{
-        ScalingStudyOrchestrator, BinarySize, LoopCategory,
-        BatchLoopOptimizer,
-        IncrementalInjectionFramework, InjectionSchedule,
+        BatchLoopOptimizer, BinarySize, IncrementalInjectionFramework, InjectionSchedule, LoopCategory,
+        ScalingStudyOrchestrator,
     };
 
     /// Test scaling orchestrator with small binary
@@ -159,13 +158,7 @@ mod phase_c_integration_tests {
     fn test_incremental_injection_immediate_schedule() {
         let mut framework = IncrementalInjectionFramework::new();
 
-        let event = framework.schedule_injection(
-            "loop_1",
-            "unroll_factor",
-            4.0,
-            8.0,
-            InjectionSchedule::Immediate,
-        );
+        let event = framework.schedule_injection("loop_1", "unroll_factor", 4.0, 8.0, InjectionSchedule::Immediate);
 
         assert_eq!(event.schedule, InjectionSchedule::Immediate);
         assert_eq!(framework.pending_count, 1);
@@ -224,13 +217,7 @@ mod phase_c_integration_tests {
         let mut framework = IncrementalInjectionFramework::new();
 
         for i in 0..10 {
-            framework.schedule_injection(
-                &format!("loop_{}", i),
-                "param",
-                1.0,
-                2.0,
-                InjectionSchedule::Immediate,
-            );
+            framework.schedule_injection(&format!("loop_{}", i), "param", 1.0, 2.0, InjectionSchedule::Immediate);
         }
 
         for i in 0..8 {
@@ -287,9 +274,9 @@ mod phase_c_integration_tests {
         assert!(injection.average_speedup() > 1.5);
 
         // Phase C Success Criteria
-        assert!(scaling.pass_rate() > 0.7);           // 70%+ scaling tests pass
-        assert!(batch.average_speedup() > 4.0);        // 4x+ speedup
-        assert!(injection.success_rate() > 0.4);       // 40%+ injection success
+        assert!(scaling.pass_rate() > 0.7); // 70%+ scaling tests pass
+        assert!(batch.average_speedup() > 4.0); // 4x+ speedup
+        assert!(injection.success_rate() > 0.4); // 40%+ injection success
     }
 
     /// Test large-scale scenario: 500 loops with dynamic scheduling
@@ -299,9 +286,7 @@ mod phase_c_integration_tests {
         batch.set_worker_count(8); // Use more workers for large scale
 
         let loop_ids: Vec<&str> = (0..500)
-            .map(|i| {
-                Box::leak(format!("loop_{}", i).into_boxed_str()) as &str
-            })
+            .map(|i| Box::leak(format!("loop_{}", i).into_boxed_str()) as &str)
             .collect();
 
         let results = batch.optimize_batch(&loop_ids);

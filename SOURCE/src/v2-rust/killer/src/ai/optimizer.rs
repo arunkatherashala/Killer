@@ -24,7 +24,7 @@ impl Default for OptimizerConfig {
             enable_batching: true,
             batch_size: 32,
             enable_caching: true,
-            cache_ttl_seconds: 300,  // 5 minutes
+            cache_ttl_seconds: 300, // 5 minutes
             enable_profiling: true,
         }
     }
@@ -101,18 +101,18 @@ impl AIOptimizer {
                 _ => 1.0,
             };
             results.latency_reduction_percent = ((speedup - 1.0) / speedup) * 100.0;
-            results.accuracy_loss_percent = 0.3;  // Assume 0.3% for INT8
+            results.accuracy_loss_percent = 0.3; // Assume 0.3% for INT8
         }
 
         // Batching benefits
         if self.config.enable_batching {
-            let batch_throughput_gain = (self.config.batch_size as f32) / 1.5;  // Overhead factor
+            let batch_throughput_gain = (self.config.batch_size as f32) / 1.5; // Overhead factor
             results.throughput_improvement = ((batch_throughput_gain - 1.0) / 1.0) * 100.0;
         }
 
         // Caching benefits (estimated)
         if self.config.enable_caching {
-            results.throughput_improvement += 20.0;  // 20% additional from cache hits
+            results.throughput_improvement += 20.0; // 20% additional from cache hits
         }
 
         // Calculate final metrics (based on Week 1 baseline of 40ms, 25 req/sec)
@@ -136,9 +136,9 @@ impl AIOptimizer {
     /// Get optimization impact
     pub fn get_impact(&self) -> OptimizationImpact {
         let est = self.estimate_optimization();
-        
+
         OptimizationImpact {
-            latency_before_ms: 40,  // Week 1 baseline
+            latency_before_ms: 40, // Week 1 baseline
             latency_after_ms: est.estimated_latency_ms,
             throughput_before_req_sec: 25.0,
             throughput_after_req_sec: est.estimated_throughput_req_sec,
@@ -204,9 +204,9 @@ pub struct AdaptiveOptimizer {
 
 #[derive(Debug, Clone, Copy)]
 pub enum WorkloadType {
-    HighThroughput,  // Many requests, accept some latency
-    LowLatency,      // Few requests, minimize latency
-    Balanced,        // Default
+    HighThroughput, // Many requests, accept some latency
+    LowLatency,     // Few requests, minimize latency
+    Balanced,       // Default
 }
 
 impl AdaptiveOptimizer {
@@ -223,15 +223,15 @@ impl AdaptiveOptimizer {
 
         match self.workload_type {
             WorkloadType::HighThroughput => {
-                self.optimizer.config.batch_size = 64;  // Larger batches
-                self.optimizer.config.enable_quantization = true;  // Aggressive optimization
+                self.optimizer.config.batch_size = 64; // Larger batches
+                self.optimizer.config.enable_quantization = true; // Aggressive optimization
             }
             WorkloadType::LowLatency => {
-                self.optimizer.config.batch_size = 4;   // Smaller batches
-                self.optimizer.config.enable_batching = false;  // Prefer latency
+                self.optimizer.config.batch_size = 4; // Smaller batches
+                self.optimizer.config.enable_batching = false; // Prefer latency
             }
             WorkloadType::Balanced => {
-                self.optimizer.config.batch_size = 32;  // Standard
+                self.optimizer.config.batch_size = 32; // Standard
             }
         }
     }
@@ -275,8 +275,8 @@ mod tests {
         let results = optimizer.estimate_optimization();
 
         // Should show improvement
-        assert!(results.estimated_latency_ms < 40);  // Better than 40ms baseline
-        assert!(results.estimated_throughput_req_sec > 25.0);  // Better than 25 req/sec
+        assert!(results.estimated_latency_ms < 40); // Better than 40ms baseline
+        assert!(results.estimated_throughput_req_sec > 25.0); // Better than 25 req/sec
     }
 
     #[test]

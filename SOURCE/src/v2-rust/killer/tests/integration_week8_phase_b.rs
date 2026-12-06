@@ -6,10 +6,8 @@
 #[cfg(test)]
 mod phase_b_integration_tests {
     use killer_rcore::optimization::{
-        VectorLoopOptimizer, SimdCapability, 
-        CacheBlockingOptimizer, LoopFusionOptimizer, CrossLoopOptimizer,
-        DynamicOptimizer, PerformanceFeedback, AdaptationStrategy,
-        LoopFeatures,
+        AdaptationStrategy, CacheBlockingOptimizer, CrossLoopOptimizer, DynamicOptimizer, LoopFeatures,
+        LoopFusionOptimizer, PerformanceFeedback, SimdCapability, VectorLoopOptimizer,
     };
 
     /// Test high-performance vector loop optimization for matrix operations
@@ -30,7 +28,7 @@ mod phase_b_integration_tests {
         assert!(result.is_ok());
 
         let vectorized = result.unwrap();
-        assert!(vectorized.expected_speedup > 3.0);  // AVX2 with High potential: ~3.8x
+        assert!(vectorized.expected_speedup > 3.0); // AVX2 with High potential: ~3.8x
         assert!(vectorized.expected_speedup <= 4.0);
         assert_eq!(vectorized.simd_instructions.len(), 3);
         assert!(optimizer.total_speedup() > 3.0);
@@ -51,19 +49,19 @@ mod phase_b_integration_tests {
         let mut opt_avx512 = VectorLoopOptimizer::new(SimdCapability::AVX512);
         let result_512 = opt_avx512.vectorize("test_loop", &features);
         assert!(result_512.is_ok());
-        assert!(result_512.unwrap().expected_speedup > 6.0);  // ~7.6x with High potential
+        assert!(result_512.unwrap().expected_speedup > 6.0); // ~7.6x with High potential
 
         // Test AVX
         let mut opt_avx = VectorLoopOptimizer::new(SimdCapability::AVX);
         let result_avx = opt_avx.vectorize("test_loop", &features);
         assert!(result_avx.is_ok());
-        assert!(result_avx.unwrap().expected_speedup > 2.0);  // ~2.85x
+        assert!(result_avx.unwrap().expected_speedup > 2.0); // ~2.85x
 
         // Test SSE4.2
         let mut opt_sse = VectorLoopOptimizer::new(SimdCapability::SSE42);
         let result_sse = opt_sse.vectorize("test_loop", &features);
         assert!(result_sse.is_ok());
-        assert!(result_sse.unwrap().expected_speedup > 1.0);   // ~1.9x
+        assert!(result_sse.unwrap().expected_speedup > 1.0); // ~1.9x
     }
 
     /// Test cache blocking for memory-bound loops
@@ -106,7 +104,7 @@ mod phase_b_integration_tests {
             memory_irregularity: 0.11,
             arithmetic_intensity: 0.48,
             branch_density: 0.04,
-            trip_count: 1010,  // Compatible
+            trip_count: 1010, // Compatible
             vectorizable: true,
         };
 
@@ -139,7 +137,9 @@ mod phase_b_integration_tests {
         let blocking_result = optimizer.cache_blocking.apply_blocking("loop_a", &features);
         assert!(blocking_result.is_ok());
 
-        let fusion_result = optimizer.loop_fusion.fuse_loops(&["loop_b", "loop_c"], &[&features, &features]);
+        let fusion_result = optimizer
+            .loop_fusion
+            .fuse_loops(&["loop_b", "loop_c"], &[&features, &features]);
         assert!(fusion_result.is_ok());
 
         // Combined speedup should multiply
@@ -153,9 +153,9 @@ mod phase_b_integration_tests {
     fn test_dynamic_optimizer_feedback_recording() {
         let mut optimizer = DynamicOptimizer::new();
 
-        let feedback1 = PerformanceFeedback::new(5.0, 4.8);  // 4% error
-        let feedback2 = PerformanceFeedback::new(5.0, 4.7);  // 6% error
-        let feedback3 = PerformanceFeedback::new(5.0, 4.9);  // 2% error
+        let feedback1 = PerformanceFeedback::new(5.0, 4.8); // 4% error
+        let feedback2 = PerformanceFeedback::new(5.0, 4.7); // 6% error
+        let feedback3 = PerformanceFeedback::new(5.0, 4.9); // 2% error
 
         optimizer.record_feedback("loop_1", feedback1);
         optimizer.record_feedback("loop_1", feedback2);
@@ -174,7 +174,7 @@ mod phase_b_integration_tests {
 
         // Add feedback samples that show convergence
         for _ in 0..5 {
-            let feedback = PerformanceFeedback::new(4.0, 3.96);  // ~1% error
+            let feedback = PerformanceFeedback::new(4.0, 3.96); // ~1% error
             optimizer.record_feedback("loop_stable", feedback);
         }
 
@@ -187,7 +187,7 @@ mod phase_b_integration_tests {
         let mut optimizer = DynamicOptimizer::new();
         optimizer.error_threshold = 0.3;
 
-        let bad_feedback = PerformanceFeedback::new(5.0, 1.8);  // 64% error!
+        let bad_feedback = PerformanceFeedback::new(5.0, 1.8); // 64% error!
         optimizer.record_feedback("loop_bad", bad_feedback);
 
         let adaptation = optimizer.analyze("loop_bad");
@@ -204,8 +204,8 @@ mod phase_b_integration_tests {
         let mut optimizer = DynamicOptimizer::new();
 
         let mut feedback = PerformanceFeedback::new(4.0, 3.5);
-        feedback.memory_pressure = 0.9;  // Very high memory pressure
-        feedback.cache_hit_rate = 0.45;   // Low cache hits
+        feedback.memory_pressure = 0.9; // Very high memory pressure
+        feedback.cache_hit_rate = 0.45; // Low cache hits
 
         optimizer.record_feedback("loop_memory_heavy", feedback);
 
@@ -223,7 +223,7 @@ mod phase_b_integration_tests {
         let mut optimizer = DynamicOptimizer::new();
 
         let mut feedback = PerformanceFeedback::new(4.0, 3.8);
-        feedback.thermal_throttling = 0.7;  // System is throttling
+        feedback.thermal_throttling = 0.7; // System is throttling
 
         optimizer.record_feedback("loop_hot", feedback);
 
@@ -251,7 +251,7 @@ mod phase_b_integration_tests {
 
         let vec_result = vec_opt.vectorize("main_compute", &vec_features);
         assert!(vec_result.is_ok());
-        assert!(vec_opt.total_speedup() > 3.0);  // ~3.8x expected for High potential with AVX2
+        assert!(vec_opt.total_speedup() > 3.0); // ~3.8x expected for High potential with AVX2
 
         // Stage 2: Cross-loop optimization
         let mut cross_opt = CrossLoopOptimizer::new();
@@ -267,7 +267,9 @@ mod phase_b_integration_tests {
         let block_result = cross_opt.cache_blocking.apply_blocking("data_prep", &cross_features);
         assert!(block_result.is_ok());
 
-        let fuse_result = cross_opt.loop_fusion.fuse_loops(&["loop_x", "loop_y"], &[&cross_features, &cross_features]);
+        let fuse_result = cross_opt
+            .loop_fusion
+            .fuse_loops(&["loop_x", "loop_y"], &[&cross_features, &cross_features]);
         assert!(fuse_result.is_ok());
 
         let cross_combined = cross_opt.combined_speedup();
@@ -277,9 +279,9 @@ mod phase_b_integration_tests {
         let mut dyn_opt = DynamicOptimizer::new();
 
         // Simulate runtime feedback
-        let feedback1 = PerformanceFeedback::new(3.8, 3.6);   // Good prediction
-        let feedback2 = PerformanceFeedback::new(3.8, 3.65);  // Still good
-        let feedback3 = PerformanceFeedback::new(3.8, 3.62);  // Stable
+        let feedback1 = PerformanceFeedback::new(3.8, 3.6); // Good prediction
+        let feedback2 = PerformanceFeedback::new(3.8, 3.65); // Still good
+        let feedback3 = PerformanceFeedback::new(3.8, 3.62); // Stable
 
         dyn_opt.record_feedback("optimized_loop", feedback1);
         dyn_opt.record_feedback("optimized_loop", feedback2);
@@ -342,7 +344,10 @@ mod phase_b_integration_tests {
         assert!(cross_opt.cache_blocking.apply_blocking("loop_2", &loop2).is_ok());
 
         // Fuse loops 1 and 3
-        assert!(cross_opt.loop_fusion.fuse_loops(&["loop_1", "loop_3"], &[&loop1, &loop3]).is_ok());
+        assert!(cross_opt
+            .loop_fusion
+            .fuse_loops(&["loop_1", "loop_3"], &[&loop1, &loop3])
+            .is_ok());
 
         // Verify multi-loop optimization success
         let cross_speedup = cross_opt.combined_speedup();

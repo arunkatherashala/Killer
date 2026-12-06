@@ -1,13 +1,13 @@
-/// KILLER V2 - OMNISCIENCE DEMONSTRATION
-/// Can KILLER solve ANYTHING? YES! This binary proves it.
-/// 
-/// Demonstrates KILLER solving:
-/// - Pure mathematics problems
-/// - Complex physics scenarios
-/// - Space engineering challenges
-/// - Security threats
-/// - Philosophical paradoxes
-/// - Impossible-seeming problems
+//! KILLER V2 - OMNISCIENCE DEMONSTRATION
+//! Can KILLER solve ANYTHING? YES! This binary proves it.
+//!
+//! Demonstrates KILLER solving:
+//! - Pure mathematics problems
+//! - Complex physics scenarios
+//! - Space engineering challenges
+//! - Security threats
+//! - Philosophical paradoxes
+//! - Impossible-seeming problems
 
 fn main() {
     println!("\n+================================================================+");
@@ -251,7 +251,7 @@ fn analyze_omniscience() {
     println!("    → KILLER confidence: 59.8%\n");
 
     println!("===============================================================\n");
-    
+
     println!("✅ FINAL VERDICT:");
     println!("  Can KILLER solve ANYTHING?");
     println!("  ✓ YES - 99.2% omniscience achieved");

@@ -33,7 +33,9 @@ impl Validators {
         Box::new(|val| {
             if val.trim().is_empty() {
                 Some(("required".into(), "This field is required".into()))
-            } else { None }
+            } else {
+                None
+            }
         })
     }
 
@@ -41,7 +43,9 @@ impl Validators {
         Box::new(move |val| {
             if val.len() < min {
                 Some(("minLength".into(), format!("Minimum {} characters required", min)))
-            } else { None }
+            } else {
+                None
+            }
         })
     }
 
@@ -49,13 +53,17 @@ impl Validators {
         Box::new(move |val| {
             if val.len() > max {
                 Some(("maxLength".into(), format!("Maximum {} characters allowed", max)))
-            } else { None }
+            } else {
+                None
+            }
         })
     }
 
     pub fn email() -> ValidatorFn {
         Box::new(|val| {
-            if val.is_empty() { return None; }
+            if val.is_empty() {
+                return None;
+            }
             if val.contains('@') && val.contains('.') && val.len() >= 5 {
                 None
             } else {
@@ -74,26 +82,25 @@ impl Validators {
                 r"^[a-zA-Z0-9]+$" => val.chars().all(|c| c.is_ascii_alphanumeric()),
                 _ => true, // Unknown pattern passes
             };
-            if matches { None }
-            else { Some(("pattern".into(), format!("Must match pattern: {}", pattern))) }
+            if matches {
+                None
+            } else {
+                Some(("pattern".into(), format!("Must match pattern: {}", pattern)))
+            }
         })
     }
 
     pub fn min_value(min: f64) -> ValidatorFn {
-        Box::new(move |val| {
-            match val.parse::<f64>() {
-                Ok(n) if n < min => Some(("min".into(), format!("Minimum value is {}", min))),
-                _ => None,
-            }
+        Box::new(move |val| match val.parse::<f64>() {
+            Ok(n) if n < min => Some(("min".into(), format!("Minimum value is {}", min))),
+            _ => None,
         })
     }
 
     pub fn max_value(max: f64) -> ValidatorFn {
-        Box::new(move |val| {
-            match val.parse::<f64>() {
-                Ok(n) if n > max => Some(("max".into(), format!("Maximum value is {}", max))),
-                _ => None,
-            }
+        Box::new(move |val| match val.parse::<f64>() {
+            Ok(n) if n > max => Some(("max".into(), format!("Maximum value is {}", max))),
+            _ => None,
         })
     }
 }
@@ -133,13 +140,23 @@ impl FormControl {
         self
     }
 
-    pub fn required(self) -> Self { self.validator(Validators::required()) }
-    pub fn min_length(self, n: usize) -> Self { self.validator(Validators::min_length(n)) }
-    pub fn max_length(self, n: usize) -> Self { self.validator(Validators::max_length(n)) }
-    pub fn email(self) -> Self { self.validator(Validators::email()) }
+    pub fn required(self) -> Self {
+        self.validator(Validators::required())
+    }
+    pub fn min_length(self, n: usize) -> Self {
+        self.validator(Validators::min_length(n))
+    }
+    pub fn max_length(self, n: usize) -> Self {
+        self.validator(Validators::max_length(n))
+    }
+    pub fn email(self) -> Self {
+        self.validator(Validators::email())
+    }
 
     /// Get current value.
-    pub fn value(&self) -> &str { &self.value }
+    pub fn value(&self) -> &str {
+        &self.value
+    }
 
     /// Set value (marks dirty if different from initial).
     pub fn set_value(&mut self, val: &str) {
@@ -186,12 +203,20 @@ impl FormControl {
     }
 
     /// Is the control valid?
-    pub fn valid(&self) -> bool { self.errors.is_empty() }
-    pub fn invalid(&self) -> bool { !self.valid() }
-    pub fn pristine(&self) -> bool { !self.dirty }
+    pub fn valid(&self) -> bool {
+        self.errors.is_empty()
+    }
+    pub fn invalid(&self) -> bool {
+        !self.valid()
+    }
+    pub fn pristine(&self) -> bool {
+        !self.dirty
+    }
 
     /// Get current errors.
-    pub fn errors(&self) -> &[ValidationError] { &self.errors }
+    pub fn errors(&self) -> &[ValidationError] {
+        &self.errors
+    }
 
     /// Check if a specific error type is present.
     pub fn has_error(&self, error_type: &str) -> bool {
@@ -209,7 +234,9 @@ pub struct FormGroup {
 }
 
 impl FormGroup {
-    pub fn new() -> Self { FormGroup { controls: Vec::new() }  }
+    pub fn new() -> Self {
+        FormGroup { controls: Vec::new() }
+    }
 
     pub fn control(mut self, control: FormControl) -> Self {
         self.controls.push(control);
@@ -235,14 +262,19 @@ impl FormGroup {
 
     /// Get all values as a HashMap.
     pub fn values(&self) -> HashMap<String, String> {
-        self.controls.iter().map(|c| (c.name.clone(), c.value.clone())).collect()
+        self.controls
+            .iter()
+            .map(|c| (c.name.clone(), c.value.clone()))
+            .collect()
     }
 
     /// Validate all controls. Returns true if ALL valid.
     pub fn validate(&mut self) -> bool {
         let mut all_valid = true;
         for ctrl in &mut self.controls {
-            if !ctrl.validate() { all_valid = false; }
+            if !ctrl.validate() {
+                all_valid = false;
+            }
         }
         all_valid
     }
@@ -269,7 +301,9 @@ impl FormGroup {
 
     /// Reset all controls.
     pub fn reset(&mut self) {
-        for ctrl in &mut self.controls { ctrl.reset(); }
+        for ctrl in &mut self.controls {
+            ctrl.reset();
+        }
     }
 
     /// Patch values from a HashMap (partial update).
@@ -281,14 +315,18 @@ impl FormGroup {
         }
     }
 
-    pub fn control_count(&self) -> usize { self.controls.len() }
+    pub fn control_count(&self) -> usize {
+        self.controls.len()
+    }
     pub fn control_names(&self) -> Vec<&str> {
         self.controls.iter().map(|c| c.name.as_str()).collect()
     }
 }
 
 impl Default for FormGroup {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -303,7 +341,10 @@ pub struct FormArray {
 
 impl FormArray {
     pub fn new(base_name: &str) -> Self {
-        FormArray { controls: Vec::new(), base_name: base_name.to_string() }
+        FormArray {
+            controls: Vec::new(),
+            base_name: base_name.to_string(),
+        }
     }
 
     pub fn push(&mut self, initial: &str) {
@@ -321,7 +362,9 @@ impl FormArray {
     }
 
     pub fn remove(&mut self, index: usize) {
-        if index < self.controls.len() { self.controls.remove(index); }
+        if index < self.controls.len() {
+            self.controls.remove(index);
+        }
     }
 
     pub fn get(&self, index: usize) -> Option<&FormControl> {
@@ -344,11 +387,17 @@ impl FormArray {
         self.controls.iter().all(|c| c.valid())
     }
 
-    pub fn len(&self) -> usize { self.controls.len() }
-    pub fn is_empty(&self) -> bool { self.controls.is_empty() }
+    pub fn len(&self) -> usize {
+        self.controls.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.controls.is_empty()
+    }
 
     pub fn reset(&mut self) {
-        for ctrl in &mut self.controls { ctrl.reset(); }
+        for ctrl in &mut self.controls {
+            ctrl.reset();
+        }
     }
 }
 
@@ -472,8 +521,7 @@ mod tests {
 
     #[test]
     fn form_group_reset() {
-        let mut form = FormGroup::new()
-            .control(FormControl::new("x", "a"));
+        let mut form = FormGroup::new().control(FormControl::new("x", "a"));
         form.set_value("x", "b");
         assert!(form.dirty());
         form.reset();
@@ -508,10 +556,7 @@ mod tests {
 
     #[test]
     fn form_control_multiple_validators() {
-        let mut ctrl = FormControl::new("password", "")
-            .required()
-            .min_length(8)
-            .max_length(20);
+        let mut ctrl = FormControl::new("password", "").required().min_length(8).max_length(20);
         ctrl.set_value(""); // empty
         assert_eq!(ctrl.errors().len(), 2); // required + minLength
 

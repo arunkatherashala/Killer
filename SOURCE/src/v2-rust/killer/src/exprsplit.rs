@@ -90,10 +90,6 @@ fn starts_at(b: &[u8], i: usize, pat: &str) -> bool {
     b.len() >= i + pat.len() && &b[i..i + pat.len()] == pat.as_bytes()
 }
 
-fn is_word_byte(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
-}
-
 /// `cond ? a : b`  ->  (cond, a, b). The `:` matching the first `?` is found by counting nested `?`.
 pub fn split_ternary(expr: &str) -> Option<(&str, &str, &str)> {
     let b = expr.as_bytes();
@@ -213,7 +209,7 @@ pub fn split_comparison_chain(expr: &str) -> Option<(Vec<&str>, Vec<&'static str
         // two-character comparisons
         if (c == b'=' || c == b'!' || c == b'<' || c == b'>') && next == b'=' && !(c == b'=' && prev == b'=') {
             // `<=` `>=` `==` `!=`, but not part of `<<=`, `=>`, etc.
-            if !(prev == b'<' && c == b'<') && !(prev == b'>' && c == b'>') {
+            if !(prev == b'<' && c == b'<' || prev == b'>' && c == b'>') {
                 let op = match c {
                     b'=' => "==",
                     b'!' => "!=",
@@ -417,10 +413,8 @@ pub fn has_top_level_operator(expr: &str) -> bool {
                 // a leading unary minus is also looser than member access (`-c.n` is `-(c.n)`)
                 return true;
             }
-            b' ' => {
-                if starts_at(b, i, " in ") || starts_at(b, i, " not in ") || starts_at(b, i, " if ") {
-                    return true;
-                }
+            b' ' if (starts_at(b, i, " in ") || starts_at(b, i, " not in ") || starts_at(b, i, " if ")) => {
+                return true;
             }
             _ => {}
         }
@@ -435,20 +429,32 @@ mod tests {
 
     #[test]
     fn ternary_forms() {
-        assert_eq!(split_ternary("x > 2 ? \"big\" : \"small\""), Some(("x > 2", "\"big\"", "\"small\"")));
+        assert_eq!(
+            split_ternary("x > 2 ? \"big\" : \"small\""),
+            Some(("x > 2", "\"big\"", "\"small\""))
+        );
         assert_eq!(split_ternary("a ? b ? 1 : 2 : 3"), Some(("a", "b ? 1 : 2", "3")));
         assert_eq!(split_ternary("a ? 1 : b ? 2 : 3"), Some(("a", "1", "b ? 2 : 3")));
         assert_eq!(split_ternary("a ?? b"), None);
         assert_eq!(split_ternary("a?.b"), None);
         assert_eq!(split_ternary("f(a ? 1 : 2)"), None);
         assert_eq!(split_ternary("\"a ? b : c\""), None);
-        assert_eq!(split_ternary("d[\"k\"] ? {\"a\": 1} : [1, 2]"), Some(("d[\"k\"]", "{\"a\": 1}", "[1, 2]")));
+        assert_eq!(
+            split_ternary("d[\"k\"] ? {\"a\": 1} : [1, 2]"),
+            Some(("d[\"k\"]", "{\"a\": 1}", "[1, 2]"))
+        );
     }
 
     #[test]
     fn python_conditional() {
-        assert_eq!(split_python_conditional("\"big\" if x > 2 else \"small\""), Some(("x > 2", "\"big\"", "\"small\"")));
-        assert_eq!(split_python_conditional("a if c else b if d else e"), Some(("c", "a", "b if d else e")));
+        assert_eq!(
+            split_python_conditional("\"big\" if x > 2 else \"small\""),
+            Some(("x > 2", "\"big\"", "\"small\""))
+        );
+        assert_eq!(
+            split_python_conditional("a if c else b if d else e"),
+            Some(("c", "a", "b if d else e"))
+        );
         assert_eq!(split_python_conditional("if x { y }"), None);
         assert_eq!(split_python_conditional("[x for x in xs if x > 1]"), None);
         assert_eq!(split_python_conditional("f(a if c else b)"), None);
@@ -469,10 +475,19 @@ mod tests {
     #[test]
     fn comparison_chains_and_membership() {
         assert_eq!(split_comparison_chain("a < b"), Some((vec!["a", "b"], vec!["<"])));
-        assert_eq!(split_comparison_chain("1 < 2 < 3"), Some((vec!["1", "2", "3"], vec!["<", "<"])));
-        assert_eq!(split_comparison_chain("a <= b == c"), Some((vec!["a", "b", "c"], vec!["<=", "=="])));
+        assert_eq!(
+            split_comparison_chain("1 < 2 < 3"),
+            Some((vec!["1", "2", "3"], vec!["<", "<"]))
+        );
+        assert_eq!(
+            split_comparison_chain("a <= b == c"),
+            Some((vec!["a", "b", "c"], vec!["<=", "=="]))
+        );
         assert_eq!(split_comparison_chain("x in xs"), Some((vec!["x", "xs"], vec!["in"])));
-        assert_eq!(split_comparison_chain("x not in xs"), Some((vec!["x", "xs"], vec!["not in"])));
+        assert_eq!(
+            split_comparison_chain("x not in xs"),
+            Some((vec!["x", "xs"], vec!["not in"]))
+        );
         assert_eq!(split_comparison_chain("a != b"), Some((vec!["a", "b"], vec!["!="])));
         assert_eq!(split_comparison_chain("1 << 4"), None);
         assert_eq!(split_comparison_chain("8 >> 1"), None);

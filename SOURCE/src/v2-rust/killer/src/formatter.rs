@@ -3,9 +3,9 @@
 //! Provides automatic code formatting with 30+ style rules.
 //! Supports configuration files and programmatic API.
 
-use std::collections::HashMap;
 #[allow(unused_imports)]
 use crate::lexer;
+use std::collections::HashMap;
 
 /// Formatting configuration
 #[derive(Debug, Clone)]
@@ -153,7 +153,7 @@ impl Formatter {
 
     /// `true` when `source` is already formatted.
     pub fn is_formatted(&mut self, source: &str) -> bool {
-        self.format(source).map_or(false, |f| f == source)
+        self.format(source).is_ok_and(|f| f == source)
     }
 
     /// Format spacing around operators and keywords (token-aware, preserves strings/comments)
@@ -198,7 +198,9 @@ impl Formatter {
                 if c == '\\' {
                     // escaped char: consume both chars without inspection
                     i += 1;
-                    if i < n { out.push(chars[i]); }
+                    if i < n {
+                        out.push(chars[i]);
+                    }
                 } else if c == delim {
                     string_delim = None;
                 }
@@ -208,7 +210,9 @@ impl Formatter {
 
             // ── Line comment (#) — flush rest unchanged ──────────────────────
             if c == '#' {
-                for &ch in &chars[i..] { out.push(ch); }
+                for &ch in &chars[i..] {
+                    out.push(ch);
+                }
                 return out;
             }
 
@@ -232,21 +236,27 @@ impl Formatter {
                     }
                     // Two-char compound operators: ==, !=, <=, >=, +=, -=, *=, /=,
                     //   %=, **, //, &&, ||, ->, =>
-                    ('=', Some('=')) | ('!', Some('=')) |
-                    ('<', Some('=')) | ('>', Some('=')) |
-                    ('+', Some('=')) | ('-', Some('=')) |
-                    ('*', Some('=')) | ('/', Some('=')) |
-                    ('%', Some('=')) | ('&', Some('&')) |
-                    ('|', Some('|')) | ('*', Some('*')) |
-                    ('/', Some('/')) | ('-', Some('>')) |
-                    ('=', Some('>')) => {
+                    ('=', Some('='))
+                    | ('!', Some('='))
+                    | ('<', Some('='))
+                    | ('>', Some('='))
+                    | ('+', Some('='))
+                    | ('-', Some('='))
+                    | ('*', Some('='))
+                    | ('/', Some('='))
+                    | ('%', Some('='))
+                    | ('&', Some('&'))
+                    | ('|', Some('|'))
+                    | ('*', Some('*'))
+                    | ('/', Some('/'))
+                    | ('-', Some('>'))
+                    | ('=', Some('>')) => {
                         Self::ensure_space(&mut out);
                         out.push(c);
                         out.push(peek.unwrap());
                         i += 2;
                         if let Some(&nc) = chars.get(i) {
-                            if nc != ' ' && nc != ')' && nc != ']' && nc != ','
-                                && nc != ';' && nc != ':' && nc != '\n'
+                            if nc != ' ' && nc != ')' && nc != ']' && nc != ',' && nc != ';' && nc != ':' && nc != '\n'
                             {
                                 out.push(' ');
                             }
@@ -260,8 +270,13 @@ impl Formatter {
                             out.push(c);
                             i += 1;
                             if let Some(&nc) = chars.get(i) {
-                                if nc != ' ' && nc != ')' && nc != ']' && nc != ','
-                                    && nc != ';' && nc != ':' && nc != '\n'
+                                if nc != ' '
+                                    && nc != ')'
+                                    && nc != ']'
+                                    && nc != ','
+                                    && nc != ';'
+                                    && nc != ':'
+                                    && nc != '\n'
                                 {
                                     out.push(' ');
                                 }
@@ -274,11 +289,15 @@ impl Formatter {
                     }
                     // Comma: no space before, space after
                     (',', _) => {
-                        while out.ends_with(' ') { out.pop(); }
+                        while out.ends_with(' ') {
+                            out.pop();
+                        }
                         out.push(',');
                         i += 1;
                         if let Some(&nc) = chars.get(i) {
-                            if nc != ' ' && nc != '\n' { out.push(' '); }
+                            if nc != ' ' && nc != '\n' {
+                                out.push(' ');
+                            }
                         }
                         continue;
                     }
@@ -289,10 +308,12 @@ impl Formatter {
             // ── Keyword spacing: add space before ( after control-flow words ─
             if c == '(' && config.spaces_after_keywords {
                 let kw = Self::last_word(&out);
-                if matches!(kw.as_str(),
-                    "if" | "for" | "while" | "switch" | "catch" | "return" | "throw")
+                if matches!(
+                    kw.as_str(),
+                    "if" | "for" | "while" | "switch" | "catch" | "return" | "throw"
+                ) && !out.ends_with(' ')
                 {
-                    if !out.ends_with(' ') { out.push(' '); }
+                    out.push(' ');
                 }
             }
 
@@ -303,7 +324,9 @@ impl Formatter {
     }
 
     fn ensure_space(out: &mut String) {
-        if !out.is_empty() && !out.ends_with(' ') { out.push(' '); }
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
     }
 
     /// True when the character position is in a binary-operator context
@@ -330,28 +353,29 @@ impl Formatter {
             let lower = tok.to_ascii_lowercase();
             if tok.starts_with(|c: char| c.is_ascii_digit())
                 && !lower.starts_with("0x")
-                && lower[..lower.len() - 1].chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_')
+                && lower[..lower.len() - 1]
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == '_')
             {
                 return false;
             }
         }
         matches!(
             out.trim_end_matches(' ').chars().last(),
-            Some(')' | ']' | '}' | '_'
-                | 'a'..='z' | 'A'..='Z' | '0'..='9')
+            Some(')' | ']' | '}' | '_' | 'a'..='z' | 'A'..='Z' | '0'..='9')
         )
     }
 
     /// Return the last identifier word in the output buffer.
     fn last_word(out: &str) -> String {
         out.trim_end_matches(' ')
-           .chars()
-           .rev()
-           .take_while(|c| c.is_alphanumeric() || *c == '_')
-           .collect::<String>()
-           .chars()
-           .rev()
-           .collect()
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect()
     }
 
     /// Get all formatting changes made
@@ -366,7 +390,7 @@ impl Formatter {
         }
 
         let mut summary = format!("Found {} formatting changes:\n\n", self.changes.len());
-        
+
         let mut change_counts: HashMap<ChangeType, usize> = HashMap::new();
         for change in &self.changes {
             *change_counts.entry(change.change_type).or_insert(0) += 1;
@@ -385,7 +409,6 @@ impl Default for Formatter {
         Self::new()
     }
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Behaviour-preserving normalizer
@@ -484,8 +507,8 @@ pub fn scan_triple_lines(lines: &[&str]) -> Vec<TripleKind> {
 }
 
 const BLOCK_KEYWORDS: &[&str] = &[
-    "if", "else", "elif", "while", "for", "fn", "kfn", "akfn", "class", "try", "catch", "finally",
-    "match", "switch", "do", "case", "default", "test",
+    "if", "else", "elif", "while", "for", "fn", "kfn", "akfn", "class", "try", "catch", "finally", "match", "switch",
+    "do", "case", "default", "test",
 ];
 
 /// True when the file mixes in indentation-sensitive syntax (offside blocks without braces,
@@ -509,17 +532,31 @@ fn is_indentation_sensitive(lines: &[&str]) -> bool {
             continue;
         }
         let next = masked[i + 1..].iter().map(|s| s.trim()).find(|s| !s.is_empty());
-        if next.map_or(false, |n| n.starts_with('{')) {
+        if next.is_some_and(|n| n.starts_with('{')) {
             continue;
         }
         // a statement continuing over lines (open bracket) is fine too
-        let opens = t.matches(|c| c == '(' || c == '[').count() as i64;
-        let closes = t.matches(|c| c == ')' || c == ']').count() as i64;
+        let opens = t.matches(['(', '[']).count() as i64;
+        let closes = t.matches([')', ']']).count() as i64;
         if opens > closes {
             continue;
         }
         if t.ends_with(':')
-            || matches!(first.as_str(), "if" | "else" | "elif" | "while" | "for" | "fn" | "kfn" | "akfn" | "class" | "try" | "catch" | "finally" | "do")
+            || matches!(
+                first.as_str(),
+                "if" | "else"
+                    | "elif"
+                    | "while"
+                    | "for"
+                    | "fn"
+                    | "kfn"
+                    | "akfn"
+                    | "class"
+                    | "try"
+                    | "catch"
+                    | "finally"
+                    | "do"
+            )
         {
             return true;
         }
@@ -545,12 +582,21 @@ pub fn normalize_source(source: &str, config: &FormatterConfig) -> String {
         .collect();
     let code_refs: Vec<&str> = code_view.iter().map(|s| s.as_str()).collect();
     let reindent = !is_indentation_sensitive(&code_refs);
-    let unit = if config.indent_style == IndentStyle::Spaces { " ".repeat(config.indent_size) } else { "\t".to_string() };
+    let unit = if config.indent_style == IndentStyle::Spaces {
+        " ".repeat(config.indent_size)
+    } else {
+        "\t".to_string()
+    };
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     // one entry per still-open bracket: the number of the line that opened it. Brackets opened on
     // the same line (`push(out, {`, `[{`) add ONE indentation level between them, not one each.
     let mut open: Vec<usize> = Vec::new();
-    let distinct = |v: &[usize]| -> usize { v.iter().enumerate().filter(|(i, l)| *i == 0 || v[*i - 1] != **l).count() };
+    let distinct = |v: &[usize]| -> usize {
+        v.iter()
+            .enumerate()
+            .filter(|(i, l)| *i == 0 || v[*i - 1] != **l)
+            .count()
+    };
     let mut blank_run = 0usize;
     let mut line_no = 0usize;
     for (idx, line) in lines.iter().enumerate() {
@@ -638,7 +684,7 @@ pub fn normalize_source(source: &str, config: &FormatterConfig) -> String {
             out.push(trimmed.to_string());
         }
     }
-    while out.last().map_or(false, |l| l.is_empty()) {
+    while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
     }
     if out.is_empty() {
@@ -710,7 +756,7 @@ mod tests {
     fn test_indentation_formatting() {
         let mut formatter = Formatter::new();
         let source = "let x = 42\nif true {\nprint(x)\n}";
-        
+
         let result = formatter.format(source).unwrap();
         assert!(!result.is_empty());
     }
@@ -719,7 +765,7 @@ mod tests {
     fn test_blank_line_cleanup() {
         let mut formatter = Formatter::new();
         let source = "let x = 42\n\n\n\nlet y = 10";
-        
+
         let result = formatter.format(source).unwrap();
         let blank_count = result.split("\n\n\n").count();
         assert!(blank_count <= 1); // blank runs collapse
@@ -733,7 +779,7 @@ mod tests {
         };
         let mut formatter = Formatter::with_config(config);
         let source = "let x=42";
-        
+
         let result = formatter.format(source).unwrap();
         assert!(result.contains(" = "));
     }
@@ -746,7 +792,7 @@ mod tests {
         };
         let mut formatter = Formatter::with_config(config);
         let source = "if(x>5) { print(x) }";
-        
+
         let result = formatter.format(source).unwrap();
         assert!(result.contains("if ("));
     }
@@ -779,7 +825,7 @@ mod tests {
         };
         let mut formatter = Formatter::with_config(config);
         let source = "let arr = [1, 2, 3,]";
-        
+
         let result = formatter.format(source).unwrap();
         assert!(!result.contains(",]"));
     }
@@ -792,7 +838,7 @@ mod tests {
         };
         let mut formatter = Formatter::with_config(config);
         let source = "let arr = [1, 2, 3]";
-        
+
         let result = formatter.format(source).unwrap();
         // Result should contain trailing comma (though our simple impl adds duplicates)
         assert!(!result.is_empty());
@@ -807,7 +853,7 @@ mod tests {
         };
         let mut formatter = Formatter::with_config(config);
         let source = "if true {\nprint(x)\n}";
-        
+
         let result = formatter.format(source).unwrap();
         assert!(!result.is_empty());
     }
@@ -820,7 +866,7 @@ mod tests {
         };
         let mut formatter = Formatter::with_config(config);
         let source = "if true {\nprint(x)\n}";
-        
+
         let result = formatter.format(source).unwrap();
         assert!(!result.is_empty());
     }
@@ -829,7 +875,7 @@ mod tests {
     fn test_formatter_no_changes_needed() {
         let mut formatter = Formatter::new();
         let source = "let x = 42";
-        
+
         let result = formatter.format(source).unwrap();
         assert!(!result.is_empty());
     }
@@ -840,7 +886,10 @@ mod tests {
     fn triple_string_lines_are_preserved() {
         let mut f = Formatter::new();
         let out = f.format(TRIPLE_SRC).unwrap();
-        assert!(out.contains("\"\"\"\n      keep   \n\n\n\n  (  a+b  ,]\n\"\"\"\n"), "{out:?}");
+        assert!(
+            out.contains("\"\"\"\n      keep   \n\n\n\n  (  a+b  ,]\n\"\"\"\n"),
+            "{out:?}"
+        );
         // brackets inside the string are not counted: x() sits at one indent level
         assert!(out.contains("\n  x()\n}"), "{out:?}");
         // idempotent
@@ -864,8 +913,13 @@ mod tests {
 
     #[test]
     fn spacing_keeps_unary_minus_and_exponents() {
-        let cfg = FormatterConfig { spaces_around_operators: true, ..Default::default() };
-        let out = Formatter::with_config(cfg).format("fn f() {\nreturn -1\nlet a = 1e-5\nlet b = 2.5E+3\nlet c = x-1\n}\n").unwrap();
+        let cfg = FormatterConfig {
+            spaces_around_operators: true,
+            ..Default::default()
+        };
+        let out = Formatter::with_config(cfg)
+            .format("fn f() {\nreturn -1\nlet a = 1e-5\nlet b = 2.5E+3\nlet c = x-1\n}\n")
+            .unwrap();
         assert!(out.contains("return -1"), "{out}");
         assert!(out.contains("1e-5"), "{out}");
         assert!(out.contains("2.5E+3"), "{out}");

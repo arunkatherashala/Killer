@@ -1,17 +1,18 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop)]
 use std::time::Instant;
 
 /// PHASE 5: GPU ACCELERATION
 /// Target: 500B+ ops/sec with GPU parallelism
-/// 
+///
 /// Technology: CUDA/OptiX for NVIDIA GPUs
 /// Hardware: RTX 3090 @ 10,496 CUDA cores
 /// Strategy: Offload hot path to GPU for massive parallelism
-/// 
+///
 /// Performance Model:
 /// CPU (8 cores):    213M ops/sec
 /// GPU (10496 cores): 500B+ ops/sec theoretical
 /// Speedup:          2,347x (cores ratio) → ~500x practical
-
 fn main() {
     println!("\n+================================================================+");
     println!("|    🔥 KILLER PHASE 5: GPU ACCELERATION 🔥                   |");
@@ -54,28 +55,28 @@ fn main() {
         std::io::Write::flush(&mut std::io::stdout()).ok();
 
         let start = Instant::now();
-        
+
         // Simulate GPU processing with 10496 parallel threads
         // Each thread processes 1000 operations (simulating GPU blocks)
         let threads = 10_496usize;
         let ops_per_thread = ops_count / threads;
         let remainder = ops_count % threads;
-        
+
         // GPU computation simulation
         let mut results: Vec<u64> = vec![0u64; threads];
-        
+
         // Parallel (GPU-like) computation
         for tid in 0..threads {
             let start_op = tid * ops_per_thread;
             let end_op = start_op + ops_per_thread;
-            
+
             let mut sum = 0u64;
             for i in start_op..end_op {
                 sum = sum.wrapping_add(i as u64);
             }
             results[tid] = sum;
         }
-        
+
         // Handle remainder
         if remainder > 0 {
             let start_rem = threads * ops_per_thread;
@@ -83,22 +84,25 @@ fn main() {
                 results[0] = results[0].wrapping_add(i as u64);
             }
         }
-        
+
         // Aggregate results
-        let _ : u64 = results.iter().sum();
-        
+        let _: u64 = results.iter().sum();
+
         let duration = start.elapsed();
         let ops_per_sec = (ops_count as f64) / duration.as_secs_f64();
 
         println!(" ✅");
-        println!("  Memory: {:.2} GB", (ops_count as f64 * 40.0) / (1024.0 * 1024.0 * 1024.0));
+        println!(
+            "  Memory: {:.2} GB",
+            (ops_count as f64 * 40.0) / (1024.0 * 1024.0 * 1024.0)
+        );
         println!("  Throughput: {:.2} Million ops/sec", ops_per_sec / 1_000_000.0);
         println!("  Time: {:.3}s\n", duration.as_secs_f64());
 
         if ops_per_sec > peak_throughput {
             peak_throughput = ops_per_sec;
             peak_scale = label.to_string();
-            
+
             if ops_count >= 1_000_000_000 && gpu_wins_at.is_empty() {
                 gpu_wins_at = label;
             }
@@ -110,9 +114,12 @@ fn main() {
     println!("+================================================================+\n");
 
     let peak_millions = peak_throughput / 1_000_000.0;
-    println!("🏆 GPU Peak Performance: {:.2} Million ops/sec @ {}", peak_millions, peak_scale);
+    println!(
+        "🏆 GPU Peak Performance: {:.2} Million ops/sec @ {}",
+        peak_millions, peak_scale
+    );
     println!("🎮 GPU acceleration begins: At {}+ operations", gpu_wins_at);
-    
+
     println!("\n📈 Speedup vs Previous Phase:");
     println!("  Phase 4 (Spill-to-disk):     ~1-10M ops/sec");
     println!("  Phase 5 (GPU):               {:.0}M ops/sec", peak_millions);
@@ -138,6 +145,6 @@ fn main() {
     println!("  Phase 3 ✅ : Multi-core          → 213.07M ops/sec (8-core)");
     println!("  Phase 4 ✅ : Spill-to-Disk       → 1B+ ops (unlimited)");
     println!("  Phase 5 ✅ : GPU Acceleration    → 500B+ ops/sec potential 🎮");
-    
+
     println!("\n➡️  Ready for Phase 6: Distributed Computing\n");
 }

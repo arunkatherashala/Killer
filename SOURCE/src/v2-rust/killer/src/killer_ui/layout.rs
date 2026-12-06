@@ -3,7 +3,7 @@
 //! Implements the core flexbox spec: main/cross axis, flex-grow/shrink, justify-content,
 //! align-items, wrapping, and gap. Runs purely on [`LayoutNode`] trees — no rendering.
 
-use super::style::{AlignItems, Display, FlexDirection, FlexWrap, JustifyContent, BoxEdges, Unit};
+use super::style::{AlignItems, BoxEdges, Display, FlexDirection, FlexWrap, JustifyContent, Unit};
 
 // ── Computed layout result ───────────────────────────────────────────────────
 
@@ -83,7 +83,10 @@ impl Default for LayoutNode {
 
 impl LayoutNode {
     pub fn new(id: &str) -> Self {
-        Self { id: id.to_string(), ..Default::default() }
+        Self {
+            id: id.to_string(),
+            ..Default::default()
+        }
     }
 
     pub fn with_size(mut self, w: f64, h: f64) -> Self {
@@ -144,8 +147,20 @@ impl LayoutNode {
 pub fn compute_layout(root: &mut LayoutNode, container_width: f64, container_height: f64) {
     root.computed.x = 0.0;
     root.computed.y = 0.0;
-    root.computed.width = resolve_size(root.width, container_width, root.min_width, root.max_width, container_width);
-    root.computed.height = resolve_size(root.height, container_height, root.min_height, root.max_height, container_height);
+    root.computed.width = resolve_size(
+        root.width,
+        container_width,
+        root.min_width,
+        root.max_width,
+        container_width,
+    );
+    root.computed.height = resolve_size(
+        root.height,
+        container_height,
+        root.min_height,
+        root.max_height,
+        container_height,
+    );
     layout_flex(root);
 }
 
@@ -177,7 +192,11 @@ fn layout_flex(node: &mut LayoutNode) {
 
     // ── Step 1: Determine base main sizes ────────────────────────────────
     let child_count = node.children.len();
-    let _total_gap = if child_count > 1 { node.gap * (child_count - 1) as f64 } else { 0.0 };
+    let _total_gap = if child_count > 1 {
+        node.gap * (child_count - 1) as f64
+    } else {
+        0.0
+    };
 
     struct FlexItem {
         base_main: f64,
@@ -236,19 +255,29 @@ fn layout_flex(node: &mut LayoutNode) {
                 lines.push(std::mem::take(&mut line));
                 line_main = 0.0;
             }
-            if !line.is_empty() { line_main += node.gap; }
+            if !line.is_empty() {
+                line_main += node.gap;
+            }
             line_main += item_main;
             line.push(i);
         }
-        if !line.is_empty() { lines.push(line); }
+        if !line.is_empty() {
+            lines.push(line);
+        }
     } else {
         lines.push((0..child_count).collect());
     }
-    if matches!(node.wrap, FlexWrap::WrapReverse) { lines.reverse(); }
+    if matches!(node.wrap, FlexWrap::WrapReverse) {
+        lines.reverse();
+    }
 
     // ── Step 3: Per-line flex distribution + positioning ──────────────────
     let line_count = lines.len();
-    let cross_per_line = if line_count > 0 { cross_size / line_count as f64 } else { cross_size };
+    let cross_per_line = if line_count > 0 {
+        cross_size / line_count as f64
+    } else {
+        cross_size
+    };
     let pad_main_start = if is_row { node.padding.left } else { node.padding.top };
     let pad_cross_start = if is_row { node.padding.top } else { node.padding.left };
     let mut cross_offset = 0.0_f64;
@@ -259,17 +288,28 @@ fn layout_flex(node: &mut LayoutNode) {
 
         // Compute main sizes with grow/shrink
         let mut main_sizes: Vec<f64> = line.iter().map(|&i| items[i].base_main).collect();
-        let total_base: f64 = line.iter().enumerate().map(|(li, &i)| main_sizes[li] + items[i].margin_main).sum::<f64>() + line_gap;
+        let total_base: f64 = line
+            .iter()
+            .enumerate()
+            .map(|(li, &i)| main_sizes[li] + items[i].margin_main)
+            .sum::<f64>()
+            + line_gap;
         let free = main_size - total_base;
         if free > 0.0 {
             let tg: f64 = line.iter().map(|&i| items[i].flex_grow).sum();
             if tg > 0.0 {
                 for (li, &i) in line.iter().enumerate() {
-                    main_sizes[li] = (main_sizes[li] + items[i].flex_grow / tg * free).min(items[i].max_main).max(items[i].min_main);
+                    main_sizes[li] = (main_sizes[li] + items[i].flex_grow / tg * free)
+                        .min(items[i].max_main)
+                        .max(items[i].min_main);
                 }
             }
         } else if free < 0.0 {
-            let tsw: f64 = line.iter().enumerate().map(|(li, &i)| items[i].flex_shrink * main_sizes[li]).sum();
+            let tsw: f64 = line
+                .iter()
+                .enumerate()
+                .map(|(li, &i)| items[i].flex_shrink * main_sizes[li])
+                .sum();
             if tsw > 0.0 {
                 let over = -free;
                 for (li, &i) in line.iter().enumerate() {
@@ -281,50 +321,90 @@ fn layout_flex(node: &mut LayoutNode) {
 
         // Cross sizes per item in this line
         let line_cross = if do_wrap { cross_per_line } else { cross_size };
-        let cross_sizes: Vec<f64> = line.iter().map(|&i| {
-            let align = node.children[i].align_self.unwrap_or(node.align_items);
-            if matches!(align, AlignItems::Stretch) && items[i].base_cross == 0.0 {
-                (line_cross - items[i].margin_cross).max(0.0)
-            } else if items[i].base_cross > 0.0 {
-                items[i].base_cross
-            } else {
-                0.0
-            }
-        }).collect();
+        let cross_sizes: Vec<f64> = line
+            .iter()
+            .map(|&i| {
+                let align = node.children[i].align_self.unwrap_or(node.align_items);
+                if matches!(align, AlignItems::Stretch) && items[i].base_cross == 0.0 {
+                    (line_cross - items[i].margin_cross).max(0.0)
+                } else if items[i].base_cross > 0.0 {
+                    items[i].base_cross
+                } else {
+                    0.0
+                }
+            })
+            .collect();
 
         // Justify (main-axis)
-        let used: f64 = main_sizes.iter().sum::<f64>() + line.iter().map(|&i| items[i].margin_main).sum::<f64>() + line_gap;
+        let used: f64 =
+            main_sizes.iter().sum::<f64>() + line.iter().map(|&i| items[i].margin_main).sum::<f64>() + line_gap;
         let remaining = (main_size - used).max(0.0);
         let (mut off_main, gap_extra) = match node.justify {
             JustifyContent::Start => (0.0, 0.0),
             JustifyContent::End => (remaining, 0.0),
             JustifyContent::Center => (remaining / 2.0, 0.0),
-            JustifyContent::SpaceBetween => if lc > 1 { (0.0, remaining / (lc - 1) as f64) } else { (0.0, 0.0) },
-            JustifyContent::SpaceAround => { let g = remaining / lc as f64; (g / 2.0, g) },
-            JustifyContent::SpaceEvenly => { let g = remaining / (lc + 1) as f64; (g, g) },
+            JustifyContent::SpaceBetween => {
+                if lc > 1 {
+                    (0.0, remaining / (lc - 1) as f64)
+                } else {
+                    (0.0, 0.0)
+                }
+            }
+            JustifyContent::SpaceAround => {
+                let g = remaining / lc as f64;
+                (g / 2.0, g)
+            }
+            JustifyContent::SpaceEvenly => {
+                let g = remaining / (lc + 1) as f64;
+                (g, g)
+            }
         };
 
-        let order: Vec<usize> = if is_reverse { (0..lc).rev().collect() } else { (0..lc).collect() };
+        let order: Vec<usize> = if is_reverse {
+            (0..lc).rev().collect()
+        } else {
+            (0..lc).collect()
+        };
         for &li in &order {
             let i = line[li];
-            let mm_before = if is_row { node.children[i].margin.left } else { node.children[i].margin.top };
-            let mc_before = if is_row { node.children[i].margin.top } else { node.children[i].margin.left };
-            let mm_after = if is_row { node.children[i].margin.right } else { node.children[i].margin.bottom };
+            let mm_before = if is_row {
+                node.children[i].margin.left
+            } else {
+                node.children[i].margin.top
+            };
+            let mc_before = if is_row {
+                node.children[i].margin.top
+            } else {
+                node.children[i].margin.left
+            };
+            let mm_after = if is_row {
+                node.children[i].margin.right
+            } else {
+                node.children[i].margin.bottom
+            };
 
             let main_pos = pad_main_start + off_main + mm_before;
             let align = node.children[i].align_self.unwrap_or(node.align_items);
-            let cross_pos = pad_cross_start + cross_offset + mc_before + match align {
-                AlignItems::Start | AlignItems::Stretch | AlignItems::Baseline => 0.0,
-                AlignItems::End => (line_cross - cross_sizes[li] - items[i].margin_cross).max(0.0),
-                AlignItems::Center => ((line_cross - cross_sizes[li] - items[i].margin_cross) / 2.0).max(0.0),
-            };
+            let cross_pos = pad_cross_start
+                + cross_offset
+                + mc_before
+                + match align {
+                    AlignItems::Start | AlignItems::Stretch | AlignItems::Baseline => 0.0,
+                    AlignItems::End => (line_cross - cross_sizes[li] - items[i].margin_cross).max(0.0),
+                    AlignItems::Center => ((line_cross - cross_sizes[li] - items[i].margin_cross) / 2.0).max(0.0),
+                };
 
             let (x, y, w, h) = if is_row {
                 (main_pos, cross_pos, main_sizes[li], cross_sizes[li])
             } else {
                 (cross_pos, main_pos, cross_sizes[li], main_sizes[li])
             };
-            node.children[i].computed = ComputedLayout { x, y, width: w, height: h };
+            node.children[i].computed = ComputedLayout {
+                x,
+                y,
+                width: w,
+                height: h,
+            };
             off_main += mm_before + main_sizes[li] + mm_after + node.gap + gap_extra;
             layout_flex(&mut node.children[i]);
         }
@@ -361,12 +441,16 @@ pub fn layout_to_json(node: &LayoutNode) -> String {
 
 fn layout_to_json_inner(node: &LayoutNode, s: &mut String, indent: usize) {
     let pad = " ".repeat(indent);
-    s.push_str(&format!("{}{{\"id\": \"{}\", \"x\": {:.1}, \"y\": {:.1}, \"w\": {:.1}, \"h\": {:.1}",
-        pad, node.id, node.computed.x, node.computed.y, node.computed.width, node.computed.height));
+    s.push_str(&format!(
+        "{}{{\"id\": \"{}\", \"x\": {:.1}, \"y\": {:.1}, \"w\": {:.1}, \"h\": {:.1}",
+        pad, node.id, node.computed.x, node.computed.y, node.computed.width, node.computed.height
+    ));
     if !node.children.is_empty() {
         s.push_str(", \"children\": [\n");
         for (i, child) in node.children.iter().enumerate() {
-            if i > 0 { s.push_str(",\n"); }
+            if i > 0 {
+                s.push_str(",\n");
+            }
             layout_to_json_inner(child, s, indent + 2);
         }
         s.push_str(&format!("\n{}]", pad));
@@ -497,13 +581,12 @@ mod tests {
             .with_size(800.0, 600.0)
             .with_direction(FlexDirection::Row)
             .add_child(
-                LayoutNode::new("sidebar").with_size(200.0, 600.0)
+                LayoutNode::new("sidebar")
+                    .with_size(200.0, 600.0)
                     .add_child(LayoutNode::new("nav").with_size(200.0, 300.0))
-                    .add_child(LayoutNode::new("ads").with_size(200.0, 300.0))
+                    .add_child(LayoutNode::new("ads").with_size(200.0, 300.0)),
             )
-            .add_child(
-                LayoutNode::new("main").with_size(600.0, 600.0)
-            );
+            .add_child(LayoutNode::new("main").with_size(600.0, 600.0));
         compute_layout(&mut root, 800.0, 600.0);
         assert_eq!(root.children[0].computed.x, 0.0);
         assert_eq!(root.children[1].computed.x, 200.0);
@@ -586,7 +669,14 @@ pub struct GridCell {
 
 impl GridLayout {
     pub fn new(columns: usize, rows: usize, column_gap: f64, row_gap: f64) -> Self {
-        Self { columns: columns.max(1), rows: rows.max(1), column_gap, row_gap, column_tracks: Vec::new(), row_tracks: Vec::new() }
+        Self {
+            columns: columns.max(1),
+            rows: rows.max(1),
+            column_gap,
+            row_gap,
+            column_tracks: Vec::new(),
+            row_tracks: Vec::new(),
+        }
     }
 
     /// Compute cell positions for the given container size.
@@ -599,7 +689,14 @@ impl GridLayout {
         for r in 0..self.rows {
             let mut cx = 0.0_f64;
             for c in 0..self.columns {
-                cells.push(GridCell { col: c, row: r, x: cx, y: cy, width: col_widths[c], height: row_heights[r] });
+                cells.push(GridCell {
+                    col: c,
+                    row: r,
+                    x: cx,
+                    y: cy,
+                    width: col_widths[c],
+                    height: row_heights[r],
+                });
                 cx += col_widths[c] + self.column_gap;
             }
             cy += row_heights[r] + self.row_gap;
@@ -612,7 +709,12 @@ impl GridLayout {
         let cells = self.compute(container_w, container_h);
         for (i, child) in children.iter_mut().enumerate() {
             if i < cells.len() {
-                child.computed = ComputedLayout { x: cells[i].x, y: cells[i].y, width: cells[i].width, height: cells[i].height };
+                child.computed = ComputedLayout {
+                    x: cells[i].x,
+                    y: cells[i].y,
+                    width: cells[i].width,
+                    height: cells[i].height,
+                };
                 layout_flex(child);
             }
         }
@@ -630,7 +732,9 @@ fn resolve_tracks(tracks: &[f64], count: usize, total: f64, gap: f64) -> Vec<f64
             vec![avail / count as f64; count]
         } else {
             let mut out: Vec<f64> = tracks.iter().map(|&fr| avail * fr / fr_total).collect();
-            while out.len() < count { out.push(avail / count as f64); }
+            while out.len() < count {
+                out.push(avail / count as f64);
+            }
             out.truncate(count);
             out
         }
@@ -640,17 +744,37 @@ fn resolve_tracks(tracks: &[f64], count: usize, total: f64, gap: f64) -> Vec<f64
 // ── Absolute / Fixed positioning ─────────────────────────────────────────────
 
 /// Position an absolutely-positioned node relative to a container.
-pub fn apply_absolute_position(node: &mut LayoutNode, container_w: f64, container_h: f64,
-    left: Option<f64>, top: Option<f64>, right: Option<f64>, bottom: Option<f64>) {
+pub fn apply_absolute_position(
+    node: &mut LayoutNode,
+    container_w: f64,
+    container_h: f64,
+    left: Option<f64>,
+    top: Option<f64>,
+    right: Option<f64>,
+    bottom: Option<f64>,
+) {
     let w = resolve_size(node.width, container_w, node.min_width, node.max_width, 0.0);
     let h = resolve_size(node.height, container_h, node.min_height, node.max_height, 0.0);
-    let x = if let Some(l) = left { l }
-            else if let Some(r) = right { container_w - w - r }
-            else { 0.0 };
-    let y = if let Some(t) = top { t }
-            else if let Some(b) = bottom { container_h - h - b }
-            else { 0.0 };
-    node.computed = ComputedLayout { x, y, width: w, height: h };
+    let x = if let Some(l) = left {
+        l
+    } else if let Some(r) = right {
+        container_w - w - r
+    } else {
+        0.0
+    };
+    let y = if let Some(t) = top {
+        t
+    } else if let Some(b) = bottom {
+        container_h - h - b
+    } else {
+        0.0
+    };
+    node.computed = ComputedLayout {
+        x,
+        y,
+        width: w,
+        height: h,
+    };
     layout_flex(node);
 }
 
@@ -663,7 +787,11 @@ pub struct BreakpointSet {
 }
 
 impl BreakpointSet {
-    pub fn new() -> Self { Self { breakpoints: Vec::new() } }
+    pub fn new() -> Self {
+        Self {
+            breakpoints: Vec::new(),
+        }
+    }
 
     /// Standard Material Design breakpoints.
     pub fn material() -> Self {
@@ -685,7 +813,9 @@ impl BreakpointSet {
     pub fn active(&self, viewport_width: f64) -> &str {
         let mut result = "";
         for (name, threshold) in &self.breakpoints {
-            if viewport_width >= *threshold { result = name; }
+            if viewport_width >= *threshold {
+                result = name;
+            }
         }
         result
     }
@@ -693,8 +823,12 @@ impl BreakpointSet {
     /// Get the number of grid columns for the current breakpoint (responsive grid).
     pub fn grid_columns(&self, viewport_width: f64) -> usize {
         match self.active(viewport_width) {
-            "xs" => 1, "sm" => 2, "md" => 3, "lg" => 4, "xl" => 6,
-            _ => 3
+            "xs" => 1,
+            "sm" => 2,
+            "md" => 3,
+            "lg" => 4,
+            "xl" => 6,
+            _ => 3,
         }
     }
 }

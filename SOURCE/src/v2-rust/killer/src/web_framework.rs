@@ -1,9 +1,9 @@
 // Phase 8: Web Framework Module - HTTP server, routing, middleware, request/response handling
 // Features: HTTP server, routing, middleware, static files, JSON API support, CORS
 
-use std::collections::HashMap;
 #[allow(unused_imports)]
 use crate::value::Value;
+use std::collections::HashMap;
 
 /// HTTP methods
 #[derive(Clone, Debug, PartialEq)]
@@ -35,13 +35,13 @@ impl HttpMethod {
 /// HTTP status codes
 #[derive(Clone, Debug)]
 pub enum StatusCode {
-    OK,             // 200
-    Created,        // 201
-    BadRequest,     // 400
-    Unauthorized,   // 401
-    Forbidden,      // 403
-    NotFound,       // 404
-    InternalError,  // 500
+    OK,                 // 200
+    Created,            // 201
+    BadRequest,         // 400
+    Unauthorized,       // 401
+    Forbidden,          // 403
+    NotFound,           // 404
+    InternalError,      // 500
     ServiceUnavailable, // 503
 }
 
@@ -134,8 +134,7 @@ impl HttpRequest {
     /// Parse JSON body using json_module
     /// Returns Err if body is not valid JSON
     pub fn parse_json(&self) -> Result<crate::json_module::JsonValue, String> {
-        crate::json_module::JsonModule::parse(&self.body)
-            .map_err(|e| format!("JSON parse error: {}", e))
+        crate::json_module::JsonModule::parse(&self.body).map_err(|e| format!("JSON parse error: {}", e))
     }
 
     /// Check if request body is valid JSON
@@ -164,7 +163,9 @@ impl HttpResponse {
             headers: HashMap::new(),
             body: String::new(),
         };
-        response.headers.insert("Content-Type".to_string(), "text/plain".to_string());
+        response
+            .headers
+            .insert("Content-Type".to_string(), "text/plain".to_string());
         response
     }
 
@@ -176,7 +177,8 @@ impl HttpResponse {
 
     /// Set JSON body
     pub fn json(mut self, json: String) -> Self {
-        self.headers.insert("Content-Type".to_string(), "application/json".to_string());
+        self.headers
+            .insert("Content-Type".to_string(), "application/json".to_string());
         self.body = json;
         self
     }
@@ -194,9 +196,16 @@ impl HttpResponse {
 
     /// Enable CORS
     pub fn enable_cors(mut self) -> Self {
-        self.headers.insert("Access-Control-Allow-Origin".to_string(), "*".to_string());
-        self.headers.insert("Access-Control-Allow-Methods".to_string(), "GET, POST, PUT, DELETE, OPTIONS".to_string());
-        self.headers.insert("Access-Control-Allow-Headers".to_string(), "Content-Type, Authorization".to_string());
+        self.headers
+            .insert("Access-Control-Allow-Origin".to_string(), "*".to_string());
+        self.headers.insert(
+            "Access-Control-Allow-Methods".to_string(),
+            "GET, POST, PUT, DELETE, OPTIONS".to_string(),
+        );
+        self.headers.insert(
+            "Access-Control-Allow-Headers".to_string(),
+            "Content-Type, Authorization".to_string(),
+        );
         self
     }
 
@@ -207,7 +216,13 @@ impl HttpResponse {
         for (key, value) in &self.headers {
             headers_str.push_str(&format!("{}: {}\r\n", key, value));
         }
-        format!("{}{}Content-Length: {}\r\n\r\n{}", status_line, headers_str, self.body.len(), self.body)
+        format!(
+            "{}{}Content-Length: {}\r\n\r\n{}",
+            status_line,
+            headers_str,
+            self.body.len(),
+            self.body
+        )
     }
 }
 
@@ -257,9 +272,9 @@ impl Router {
 
     /// Match route
     pub fn match_route(&self, method: &HttpMethod, path: &str) -> Option<&Route> {
-        self.routes.iter().find(|route| {
-            route.method == *method && (route.path == path || Self::path_matches(&route.path, path))
-        })
+        self.routes
+            .iter()
+            .find(|route| route.method == *method && (route.path == path || Self::path_matches(&route.path, path)))
     }
 
     /// Check if path matches pattern (supports :param)
@@ -271,9 +286,10 @@ impl Router {
             return false;
         }
 
-        pattern_parts.iter().zip(path_parts.iter()).all(|(pat, p)| {
-            pat.starts_with(':') || pat == p
-        })
+        pattern_parts
+            .iter()
+            .zip(path_parts.iter())
+            .all(|(pat, p)| pat.starts_with(':') || pat == p)
     }
 
     /// Extract path parameters
@@ -386,15 +402,13 @@ impl WebServer {
         // Check for static file
         if let Some(_static_dir) = &self.static_dir {
             if request.path.starts_with("/static/") {
-                return HttpResponse::new(StatusCode::OK)
-                    .set_body(format!("Static file: {}", request.path));
+                return HttpResponse::new(StatusCode::OK).set_body(format!("Static file: {}", request.path));
             }
         }
 
         // Try to match route
         if let Some(_route) = self.router.match_route(&request.method, &request.path) {
-            response = HttpResponse::new(StatusCode::OK)
-                .set_body(format!("Response from route: {}", request.path));
+            response = HttpResponse::new(StatusCode::OK).set_body(format!("Response from route: {}", request.path));
         }
 
         // Apply CORS if enabled
@@ -523,15 +537,13 @@ mod tests {
 
     #[test]
     fn test_http_response_json() {
-        let resp = HttpResponse::new(StatusCode::OK)
-            .json("{\"key\": \"value\"}".to_string());
+        let resp = HttpResponse::new(StatusCode::OK).json("{\"key\": \"value\"}".to_string());
         assert_eq!(resp.get_header("Content-Type"), Some("application/json".to_string()));
     }
 
     #[test]
     fn test_http_response_cors() {
-        let resp = HttpResponse::new(StatusCode::OK)
-            .enable_cors();
+        let resp = HttpResponse::new(StatusCode::OK).enable_cors();
         assert!(resp.get_header("Access-Control-Allow-Origin").is_some());
     }
 
@@ -594,22 +606,19 @@ mod tests {
 
     #[test]
     fn test_web_server_middleware() {
-        let server = WebServer::new("127.0.0.1".to_string(), 8080)
-            .use_middleware(Middleware::cors());
+        let server = WebServer::new("127.0.0.1".to_string(), 8080).use_middleware(Middleware::cors());
         assert_eq!(server.middlewares.len(), 1);
     }
 
     #[test]
     fn test_web_server_static_files() {
-        let server = WebServer::new("127.0.0.1".to_string(), 8080)
-            .static_files("./public".to_string());
+        let server = WebServer::new("127.0.0.1".to_string(), 8080).static_files("./public".to_string());
         assert!(server.static_dir.is_some());
     }
 
     #[test]
     fn test_template_rendering() {
-        let template = Template::new("Hello {{name}}!".to_string())
-            .set("name".to_string(), "World".to_string());
+        let template = Template::new("Hello {{name}}!".to_string()).set("name".to_string(), "World".to_string());
         assert_eq!(template.render(), "Hello World!");
     }
 

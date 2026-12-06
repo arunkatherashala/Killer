@@ -1,5 +1,6 @@
+use crate::allocation_pool::{ScopeVariableCache, ValueBufferPool};
 /// Killer Optimization Engine - Consolidates all VM optimization modules
-/// 
+///
 /// This module provides a unified interface for all performance optimization layers:
 /// - Instruction caching
 /// - JIT compilation (tiered)
@@ -32,42 +33,40 @@
 /// - Testability: Each optimizer tested independently
 /// - Maintainability: Easy to enable/disable optimizations
 /// - Profiling: Statistics gathered per module
-
 use crate::bytecode::Program;
+use crate::call_site_cache::CallSiteCache;
 use crate::instruction_cache::InstructionCache;
 use crate::jit_compiler::JitCompiler;
-use crate::native_codegen::NativeCodeGenerator;
-use crate::variable_caching::LoopOptimization;
-use crate::runtime_optimization::{HotCodeDetector, BasecodeJITCompiler, ArithmeticLoopFastPath, OptimizationLevel};
-use crate::call_site_cache::CallSiteCache;
-use crate::allocation_pool::{ValueBufferPool, ScopeVariableCache};
 use crate::loop_pattern_detection::LoopPatternDetector;
+use crate::native_codegen::NativeCodeGenerator;
+use crate::runtime_optimization::{ArithmeticLoopFastPath, BasecodeJITCompiler, HotCodeDetector, OptimizationLevel};
+use crate::variable_caching::LoopOptimization;
 
 /// Central optimization engine managing all performance modules
 #[allow(dead_code)]
 pub struct OptimizationEngine {
     // Core caching layer
     instruction_cache: Option<InstructionCache>,
-    
+
     // JIT compilation pipeline (tier 0 → tier 3)
     jit_compiler: JitCompiler,           // Tier 0: Simple JIT
     hot_detector: HotCodeDetector,       // Tier 1: Hot path detection
     baseline_jit: BasecodeJITCompiler,   // Tier 2: Baseline JIT
     fast_path: ArithmeticLoopFastPath,   // Tier 3: Fast-path specialization
     native_codegen: NativeCodeGenerator, // Tier 4: Native x86-64 codegen
-    
+
     // Loop optimization
-    variable_cache: LoopOptimization,       // O(1) variable access in hot loops
-    numeric_fast_mode: bool,                // Skip type checking in arithmetic loops
+    variable_cache: LoopOptimization,           // O(1) variable access in hot loops
+    numeric_fast_mode: bool,                    // Skip type checking in arithmetic loops
     loop_pattern_detector: LoopPatternDetector, // Identify optimization opportunities
-    
+
     // Call optimization
-    call_site_cache: CallSiteCache,      // Cache method/function call targets
-    
+    call_site_cache: CallSiteCache, // Cache method/function call targets
+
     // Memory management
-    value_buffer_pool: ValueBufferPool,   // Reuse Value allocations
-    scope_var_cache: ScopeVariableCache,  // Cache scope lookups
-    
+    value_buffer_pool: ValueBufferPool,  // Reuse Value allocations
+    scope_var_cache: ScopeVariableCache, // Cache scope lookups
+
     // Configuration
     level: OptimizationLevel,             // O0-O3 optimization level
     enabled_modules: OptimizationModules, // Which modules are active
@@ -93,11 +92,11 @@ impl Default for OptimizationModules {
     fn default() -> Self {
         OptimizationModules {
             instruction_cache: true,
-            jit_compiler: false,           // Disabled by default (experimental)
-            hot_detector: false,           // Disabled by default (experimental)
-            baseline_jit: false,           // Disabled by default (experimental)
-            fast_path: false,              // Disabled by default (experimental)
-            native_codegen: false,         // Disabled by default (experimental)
+            jit_compiler: false,   // Disabled by default (experimental)
+            hot_detector: false,   // Disabled by default (experimental)
+            baseline_jit: false,   // Disabled by default (experimental)
+            fast_path: false,      // Disabled by default (experimental)
+            native_codegen: false, // Disabled by default (experimental)
             variable_cache: true,
             call_site_cache: true,
             value_buffer_pool: true,
@@ -116,7 +115,7 @@ impl OptimizationEngine {
     /// Create with specific optimization level
     pub fn with_level(level: OptimizationLevel) -> Self {
         let mut modules = OptimizationModules::default();
-        
+
         // Enable modules based on optimization level
         match level {
             OptimizationLevel::O0 => {
@@ -165,7 +164,7 @@ impl OptimizationEngine {
         OptimizationEngine {
             instruction_cache: None,
             jit_compiler: JitCompiler::new(),
-            hot_detector: HotCodeDetector::new(1000),  // 1K warm-up threshold
+            hot_detector: HotCodeDetector::new(1000), // 1K warm-up threshold
             baseline_jit: BasecodeJITCompiler::new(),
             fast_path: ArithmeticLoopFastPath::new(),
             native_codegen: NativeCodeGenerator::new(),

@@ -25,7 +25,6 @@
 ///
 ///   Pattern 5 (SUM-RANGE): Lt header + `LoadSlot(acc), LoadSlot(i), Add, StoreSlot(acc)` where
 ///     `i` is the loop counter — closed form `n*start + step*n*(n-1)/2` with `n=(limit-start)/step`.
-
 use crate::bytecode::Instruction;
 
 /// A JIT-compiled loop function.
@@ -79,10 +78,7 @@ pub enum HotPattern {
 }
 
 /// Detect hot patterns starting at `ip` in the bytecode.
-pub fn detect_hot_pattern(
-    instructions: &[Instruction],
-    ip: usize,
-) -> Option<HotPattern> {
+pub fn detect_hot_pattern(instructions: &[Instruction], ip: usize) -> Option<HotPattern> {
     let n = instructions.len();
     if ip + 3 >= n {
         return None;
@@ -97,9 +93,7 @@ pub fn detect_hot_pattern(
         let mut j = ip + 2;
         while j + 1 < n && j < ip + 20 {
             match (&instructions[j], &instructions[j + 1]) {
-                (Instruction::SubSlotConst(s, step), Instruction::Jump(back))
-                    if *s == *counter_slot && *back == ip =>
-                {
+                (Instruction::SubSlotConst(s, step), Instruction::Jump(back)) if *s == *counter_slot && *back == ip => {
                     return Some(HotPattern::CountDown {
                         counter_slot: *counter_slot,
                         bound: *bound,
@@ -130,8 +124,8 @@ pub fn detect_hot_pattern(
     };
 
     // CounterLoop (body = ONLY counter increment):
-    if let (Some(Instruction::AddSlotConst(s, step)), Some(Instruction::Jump(back)))
-        = (instructions.get(ip + 2), instructions.get(ip + 3))
+    if let (Some(Instruction::AddSlotConst(s, step)), Some(Instruction::Jump(back))) =
+        (instructions.get(ip + 2), instructions.get(ip + 3))
     {
         if *s == counter_slot && *back == ip {
             return Some(HotPattern::CounterLoop {
@@ -149,9 +143,7 @@ pub fn detect_hot_pattern(
     let mut j = ip + 2;
     while j + 1 < n && j < ip + 20 {
         match (&instructions[j], &instructions[j + 1]) {
-            (Instruction::AddSlotConst(s, st), Instruction::Jump(back))
-                if *s == counter_slot && *back == ip =>
-            {
+            (Instruction::AddSlotConst(s, st), Instruction::Jump(back)) if *s == counter_slot && *back == ip => {
                 back_j = Some((j, *st));
                 break;
             }
@@ -193,9 +185,7 @@ pub fn detect_hot_pattern(
     j = ip + 2;
     while j + 1 < n && j < ip + 20 {
         match (&instructions[j], &instructions[j + 1]) {
-            (Instruction::AddSlotConst(s, _step), Instruction::Jump(back))
-                if *s == counter_slot && *back == ip =>
-            {
+            (Instruction::AddSlotConst(s, _step), Instruction::Jump(back)) if *s == counter_slot && *back == ip => {
                 if let Some(a) = acc_slot {
                     return Some(HotPattern::AccumLoop {
                         counter_slot,
@@ -225,12 +215,8 @@ fn detect_mul_accum_body(body: &[Instruction], counter_slot: u16) -> Option<(u16
         return None;
     }
     for w in body.windows(4) {
-        if let (
-            Instruction::LoadSlot(acc),
-            Instruction::ConstNum(k),
-            Instruction::Mul,
-            Instruction::StoreSlot(st),
-        ) = (&w[0], &w[1], &w[2], &w[3])
+        if let (Instruction::LoadSlot(acc), Instruction::ConstNum(k), Instruction::Mul, Instruction::StoreSlot(st)) =
+            (&w[0], &w[1], &w[2], &w[3])
         {
             if *acc == *st && *acc != counter_slot {
                 return Some((*acc, *k));
@@ -246,12 +232,8 @@ fn detect_sum_range_body(body: &[Instruction], counter_slot: u16) -> Option<u16>
         return None;
     }
     for w in body.windows(4) {
-        if let (
-            Instruction::LoadSlot(acc),
-            Instruction::LoadSlot(i),
-            Instruction::Add,
-            Instruction::StoreSlot(st),
-        ) = (&w[0], &w[1], &w[2], &w[3])
+        if let (Instruction::LoadSlot(acc), Instruction::LoadSlot(i), Instruction::Add, Instruction::StoreSlot(st)) =
+            (&w[0], &w[1], &w[2], &w[3])
         {
             if *i == counter_slot && *acc == *st && *acc != counter_slot {
                 return Some(*acc);
@@ -279,18 +261,18 @@ impl ExecPage {
         }
         #[cfg(target_arch = "x86_64")]
         {
-        #[cfg(target_os = "windows")]
-        unsafe {
-            // Windows: VirtualAlloc
-            let ptr = windows_virtual_alloc(size)?;
-            Some(ExecPage { ptr, size })
-        }
-        #[cfg(not(target_os = "windows"))]
-        unsafe {
-            // Unix: mmap
-            let ptr = unix_mmap(size)?;
-            Some(ExecPage { ptr, size })
-        }
+            #[cfg(target_os = "windows")]
+            unsafe {
+                // Windows: VirtualAlloc
+                let ptr = windows_virtual_alloc(size)?;
+                Some(ExecPage { ptr, size })
+            }
+            #[cfg(not(target_os = "windows"))]
+            unsafe {
+                // Unix: mmap
+                let ptr = unix_mmap(size)?;
+                Some(ExecPage { ptr, size })
+            }
         }
     }
 
@@ -329,8 +311,8 @@ unsafe fn windows_virtual_alloc(size: usize) -> Option<*mut u8> {
             flProtect: u32,
         ) -> *mut std::ffi::c_void;
     }
-    const MEM_COMMIT: u32   = 0x1000;
-    const MEM_RESERVE: u32  = 0x2000;
+    const MEM_COMMIT: u32 = 0x1000;
+    const MEM_RESERVE: u32 = 0x2000;
     const PAGE_EXECUTE_READWRITE: u32 = 0x40;
     let ptr = VirtualAlloc(
         std::ptr::null_mut(),
@@ -338,7 +320,11 @@ unsafe fn windows_virtual_alloc(size: usize) -> Option<*mut u8> {
         MEM_COMMIT | MEM_RESERVE,
         PAGE_EXECUTE_READWRITE,
     );
-    if ptr.is_null() { None } else { Some(ptr as *mut u8) }
+    if ptr.is_null() {
+        None
+    } else {
+        Some(ptr as *mut u8)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -407,14 +393,10 @@ fn emit_counter_loop() -> Vec<u8> {
     // 12: ret                (1 byte)
     vec![
         // ucomisd xmm0, xmm1  (compare counter with limit)
-        0x66, 0x0F, 0x2E, 0xC1,
-        // jae +6 (jump if counter >= limit → exit)
-        0x73, 0x06,
-        // addsd xmm0, xmm2  (counter += step)
-        0xF2, 0x0F, 0x58, 0xC2,
-        // jmp -12 (back to ucomisd)
-        0xEB, 0xF4,
-        // ret
+        0x66, 0x0F, 0x2E, 0xC1, // jae +6 (jump if counter >= limit → exit)
+        0x73, 0x06, // addsd xmm0, xmm2  (counter += step)
+        0xF2, 0x0F, 0x58, 0xC2, // jmp -12 (back to ucomisd)
+        0xEB, 0xF4, // ret
         0xC3,
     ]
 }
@@ -446,20 +428,13 @@ fn emit_accum_loop() -> Vec<u8> {
     // 24: ret                (1 byte)
     vec![
         // xorpd xmm3, xmm3 (zero the accumulator)
-        0x66, 0x0F, 0x57, 0xDB,
-        // loop_top: ucomisd xmm0, xmm1
-        0x66, 0x0F, 0x2E, 0xC1,
-        // jae +10 (exit: jump to movsd at byte 20)
-        0x73, 0x0A,
-        // addsd xmm3, xmm0   (acc += counter)
-        0xF2, 0x0F, 0x58, 0xD8,
-        // addsd xmm0, xmm2   (counter += step)
-        0xF2, 0x0F, 0x58, 0xC2,
-        // jmp -16 (back to ucomisd at byte 4)
-        0xEB, 0xF0,
-        // exit: movsd xmm0, xmm3 (return accumulated sum)
-        0xF2, 0x0F, 0x10, 0xC3,
-        // ret
+        0x66, 0x0F, 0x57, 0xDB, // loop_top: ucomisd xmm0, xmm1
+        0x66, 0x0F, 0x2E, 0xC1, // jae +10 (exit: jump to movsd at byte 20)
+        0x73, 0x0A, // addsd xmm3, xmm0   (acc += counter)
+        0xF2, 0x0F, 0x58, 0xD8, // addsd xmm0, xmm2   (counter += step)
+        0xF2, 0x0F, 0x58, 0xC2, // jmp -16 (back to ucomisd at byte 4)
+        0xEB, 0xF0, // exit: movsd xmm0, xmm3 (return accumulated sum)
+        0xF2, 0x0F, 0x10, 0xC3, // ret
         0xC3,
     ]
 }
@@ -469,14 +444,10 @@ fn emit_accum_loop() -> Vec<u8> {
 fn emit_countdown_loop() -> Vec<u8> {
     vec![
         // loop_top: ucomisd xmm0, xmm1
-        0x66, 0x0F, 0x2E, 0xC1,
-        // jbe +6 → ret at byte 12 (fall-through runs subsd)
-        0x76, 0x06,
-        // subsd xmm0, xmm2  (counter -= step)
-        0xF2, 0x0F, 0x5C, 0xC2,
-        // jmp -12 → ucomisd at 0
-        0xEB, 0xF4,
-        // ret
+        0x66, 0x0F, 0x2E, 0xC1, // jbe +6 → ret at byte 12 (fall-through runs subsd)
+        0x76, 0x06, // subsd xmm0, xmm2  (counter -= step)
+        0xF2, 0x0F, 0x5C, 0xC2, // jmp -12 → ucomisd at 0
+        0xEB, 0xF4, // ret
         0xC3,
     ]
 }
@@ -560,7 +531,7 @@ fn emit_sum_range_closed() -> Vec<u8> {
 
 /// A compiled JIT function entry — wraps raw executable page.
 pub struct JitEntry {
-    _page: ExecPage,  // keeps the page alive
+    _page: ExecPage, // keeps the page alive
     pub func: JitLoopFn,
     pub pattern: HotPatternKind,
 }
@@ -589,7 +560,7 @@ impl JitEngine {
         JitEngine {
             cache: std::collections::HashMap::new(),
             hit_counts: std::collections::HashMap::new(),
-            threshold: 500,  // JIT fires after 500 loop iterations observed at this ip
+            threshold: 500, // JIT fires after 500 loop iterations observed at this ip
         }
     }
 
@@ -602,11 +573,7 @@ impl JitEngine {
         self.hit_counts.insert(ip, usize::MAX);
     }
 
-    pub fn on_loop_back(
-        &mut self,
-        ip: usize,
-        instructions: &[Instruction],
-    ) -> Option<(JitLoopFn, HotPatternKind)> {
+    pub fn on_loop_back(&mut self, ip: usize, instructions: &[Instruction]) -> Option<(JitLoopFn, HotPatternKind)> {
         // Already compiled? Return Copy fn-ptr + kind immediately.
         if let Some(entry) = self.cache.get(&ip) {
             return Some((entry.func, entry.pattern));
@@ -656,7 +623,14 @@ impl JitEngine {
         unsafe {
             page.write(&code);
             let func = page.as_fn();
-            self.cache.insert(ip, JitEntry { _page: page, func, pattern: kind });
+            self.cache.insert(
+                ip,
+                JitEntry {
+                    _page: page,
+                    func,
+                    pattern: kind,
+                },
+            );
         }
     }
 
@@ -749,14 +723,21 @@ mod tests {
     fn test_detect_counter_pattern() {
         use crate::bytecode::Instruction;
         let instrs = vec![
-            Instruction::LtSlotConst(0, 1000.0),  // ip=0
-            Instruction::JumpIfFalse(4),            // ip=1 exit=4
-            Instruction::AddSlotConst(0, 1.0),      // ip=2
-            Instruction::Jump(0),                   // ip=3
-            Instruction::Halt,                      // ip=4
+            Instruction::LtSlotConst(0, 1000.0), // ip=0
+            Instruction::JumpIfFalse(4),         // ip=1 exit=4
+            Instruction::AddSlotConst(0, 1.0),   // ip=2
+            Instruction::Jump(0),                // ip=3
+            Instruction::Halt,                   // ip=4
         ];
         let p = detect_hot_pattern(&instrs, 0);
-        assert!(matches!(p, Some(HotPattern::CounterLoop { counter_slot: 0, limit: 1000.0, .. })));
+        assert!(matches!(
+            p,
+            Some(HotPattern::CounterLoop {
+                counter_slot: 0,
+                limit: 1000.0,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -797,7 +778,11 @@ mod tests {
         ];
         assert!(matches!(
             detect_hot_pattern(&instrs, 0),
-            Some(HotPattern::SumRange { counter_slot: 0, acc_slot: 1, limit: 100.0 })
+            Some(HotPattern::SumRange {
+                counter_slot: 0,
+                acc_slot: 1,
+                limit: 100.0
+            })
         ));
     }
 

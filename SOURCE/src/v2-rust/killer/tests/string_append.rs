@@ -5,7 +5,11 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
     let dir = std::env::temp_dir();
-    let path = dir.join(format!("killer_append_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = dir.join(format!(
+        "killer_append_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
         .arg(&path)

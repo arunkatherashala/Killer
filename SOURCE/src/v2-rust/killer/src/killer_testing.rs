@@ -26,10 +26,20 @@ pub struct AssertResult {
 
 impl AssertResult {
     pub fn pass() -> Self {
-        Self { passed: true, message: String::new(), expected: String::new(), actual: String::new() }
+        Self {
+            passed: true,
+            message: String::new(),
+            expected: String::new(),
+            actual: String::new(),
+        }
     }
     pub fn fail(msg: &str, expected: &str, actual: &str) -> Self {
-        Self { passed: false, message: msg.to_string(), expected: expected.to_string(), actual: actual.to_string() }
+        Self {
+            passed: false,
+            message: msg.to_string(),
+            expected: expected.to_string(),
+            actual: actual.to_string(),
+        }
     }
 }
 
@@ -39,7 +49,8 @@ pub fn assert_approx_eq(a: f64, b: f64, epsilon: f64) -> AssertResult {
     } else {
         AssertResult::fail(
             &format!("{} ≈ {} (ε={})", a, b, epsilon),
-            &b.to_string(), &a.to_string(),
+            &b.to_string(),
+            &a.to_string(),
         )
     }
 }
@@ -48,10 +59,7 @@ pub fn assert_contains(haystack: &str, needle: &str) -> AssertResult {
     if haystack.contains(needle) {
         AssertResult::pass()
     } else {
-        AssertResult::fail(
-            &format!("expected to contain \"{}\"", needle),
-            needle, haystack,
-        )
+        AssertResult::fail(&format!("expected to contain \"{}\"", needle), needle, haystack)
     }
 }
 
@@ -67,19 +75,24 @@ pub fn assert_len(collection_len: usize, expected: usize) -> AssertResult {
     if collection_len == expected {
         AssertResult::pass()
     } else {
-        AssertResult::fail("length mismatch",
-            &expected.to_string(), &collection_len.to_string())
+        AssertResult::fail("length mismatch", &expected.to_string(), &collection_len.to_string())
     }
 }
 
 pub fn assert_none(value: &Option<String>) -> AssertResult {
-    if value.is_none() { AssertResult::pass() }
-    else { AssertResult::fail("expected None", "None", &format!("{:?}", value)) }
+    if value.is_none() {
+        AssertResult::pass()
+    } else {
+        AssertResult::fail("expected None", "None", &format!("{:?}", value))
+    }
 }
 
 pub fn assert_some(value: &Option<String>) -> AssertResult {
-    if value.is_some() { AssertResult::pass() }
-    else { AssertResult::fail("expected Some", "Some(_)", "None") }
+    if value.is_some() {
+        AssertResult::pass()
+    } else {
+        AssertResult::fail("expected Some", "Some(_)", "None")
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -99,7 +112,7 @@ pub struct MockCall {
 pub struct Mock {
     pub name: String,
     calls: Vec<MockCall>,
-    returns: HashMap<String, Vec<String>>,  // method → return values (FIFO)
+    returns: HashMap<String, Vec<String>>, // method → return values (FIFO)
     expected_calls: HashMap<String, ExpectedCall>,
     call_count: u64,
 }
@@ -125,29 +138,38 @@ impl Mock {
 
     /// Configure a return value for a method (FIFO queue).
     pub fn when(&mut self, method: &str, return_value: &str) -> &mut Self {
-        self.returns.entry(method.to_string()).or_default().push(return_value.to_string());
+        self.returns
+            .entry(method.to_string())
+            .or_default()
+            .push(return_value.to_string());
         self
     }
 
     /// Set an expectation: this method should be called N times.
     pub fn expect(&mut self, method: &str, min: usize, max: Option<usize>) -> &mut Self {
-        self.expected_calls.insert(method.to_string(), ExpectedCall {
-            method: method.to_string(),
-            min_times: min,
-            max_times: max,
-            with_args: None,
-        });
+        self.expected_calls.insert(
+            method.to_string(),
+            ExpectedCall {
+                method: method.to_string(),
+                min_times: min,
+                max_times: max,
+                with_args: None,
+            },
+        );
         self
     }
 
     /// Expect with specific args.
     pub fn expect_with_args(&mut self, method: &str, args: Vec<String>) -> &mut Self {
-        self.expected_calls.insert(method.to_string(), ExpectedCall {
-            method: method.to_string(),
-            min_times: 1,
-            max_times: None,
-            with_args: Some(args),
-        });
+        self.expected_calls.insert(
+            method.to_string(),
+            ExpectedCall {
+                method: method.to_string(),
+                min_times: 1,
+                max_times: None,
+                with_args: Some(args),
+            },
+        );
         self
     }
 
@@ -174,17 +196,23 @@ impl Mock {
         for (method, expected) in &self.expected_calls {
             let actual_count = self.calls.iter().filter(|c| c.method == *method).count();
             if actual_count < expected.min_times {
-                failures.push(format!("{}(): expected at least {} calls, got {}",
-                    method, expected.min_times, actual_count));
+                failures.push(format!(
+                    "{}(): expected at least {} calls, got {}",
+                    method, expected.min_times, actual_count
+                ));
             }
             if let Some(max) = expected.max_times {
                 if actual_count > max {
-                    failures.push(format!("{}(): expected at most {} calls, got {}",
-                        method, max, actual_count));
+                    failures.push(format!(
+                        "{}(): expected at most {} calls, got {}",
+                        method, max, actual_count
+                    ));
                 }
             }
             if let Some(ref expected_args) = expected.with_args {
-                let matching = self.calls.iter()
+                let matching = self
+                    .calls
+                    .iter()
                     .filter(|c| c.method == *method && c.args == *expected_args)
                     .count();
                 if matching == 0 {
@@ -217,7 +245,9 @@ impl Mock {
     }
 
     /// Total calls recorded.
-    pub fn total_calls(&self) -> usize { self.calls.len() }
+    pub fn total_calls(&self) -> usize {
+        self.calls.len()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -290,7 +320,9 @@ pub struct PropGen {
 }
 
 impl PropGen {
-    pub fn new(seed: u64) -> Self { Self { seed } }
+    pub fn new(seed: u64) -> Self {
+        Self { seed }
+    }
 
     fn next_u64(&mut self) -> u64 {
         // xorshift64
@@ -300,10 +332,14 @@ impl PropGen {
         self.seed
     }
 
-    pub fn gen_bool(&mut self) -> bool { self.next_u64() % 2 == 0 }
+    pub fn gen_bool(&mut self) -> bool {
+        self.next_u64().is_multiple_of(2)
+    }
 
     pub fn gen_int(&mut self, min: i64, max: i64) -> i64 {
-        if min >= max { return min; }
+        if min >= max {
+            return min;
+        }
         min + (self.next_u64() as i64).abs() % (max - min + 1)
     }
 
@@ -314,10 +350,12 @@ impl PropGen {
 
     pub fn gen_string(&mut self, max_len: usize) -> String {
         let len = (self.next_u64() as usize) % (max_len + 1);
-        (0..len).map(|_| {
-            let c = b'a' + (self.next_u64() as u8) % 26;
-            c as char
-        }).collect()
+        (0..len)
+            .map(|_| {
+                let c = b'a' + (self.next_u64() as u8) % 26;
+                c as char
+            })
+            .collect()
     }
 
     pub fn gen_vec_int(&mut self, max_len: usize, min_val: i64, max_val: i64) -> Vec<i64> {
@@ -358,7 +396,9 @@ impl PropTest {
 
     /// Run a property check for integers: property(i64) -> bool.
     pub fn for_all_ints<F>(&mut self, min: i64, max: i64, property: F)
-    where F: Fn(i64) -> bool {
+    where
+        F: Fn(i64) -> bool,
+    {
         let mut gen = PropGen::new(self.seed);
         for i in 0..self.iterations {
             let val = gen.gen_int(min, max);
@@ -374,7 +414,9 @@ impl PropTest {
 
     /// Run a property check for strings.
     pub fn for_all_strings<F>(&mut self, max_len: usize, property: F)
-    where F: Fn(&str) -> bool {
+    where
+        F: Fn(&str) -> bool,
+    {
         let mut gen = PropGen::new(self.seed);
         for i in 0..self.iterations {
             let val = gen.gen_string(max_len);
@@ -390,7 +432,9 @@ impl PropTest {
 
     /// Run a property check for float pairs.
     pub fn for_all_float_pairs<F>(&mut self, min: f64, max: f64, property: F)
-    where F: Fn(f64, f64) -> bool {
+    where
+        F: Fn(f64, f64) -> bool,
+    {
         let mut gen = PropGen::new(self.seed);
         for i in 0..self.iterations {
             let a = gen.gen_float(min, max);
@@ -405,8 +449,12 @@ impl PropTest {
         }
     }
 
-    pub fn passed(&self) -> bool { self.failures.is_empty() }
-    pub fn failure_count(&self) -> usize { self.failures.len() }
+    pub fn passed(&self) -> bool {
+        self.failures.is_empty()
+    }
+    pub fn failure_count(&self) -> usize {
+        self.failures.len()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -428,7 +476,9 @@ pub struct SnapshotMismatch {
 }
 
 impl SnapshotStore {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Record a snapshot. If a previous snapshot exists with the same name, compare.
     pub fn assert_snapshot(&mut self, name: &str, actual: &str) -> bool {
@@ -455,7 +505,9 @@ impl SnapshotStore {
         self.snapshots.insert(name.to_string(), value.to_string());
     }
 
-    pub fn count(&self) -> usize { self.snapshots.len() }
+    pub fn count(&self) -> usize {
+        self.snapshots.len()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -487,7 +539,11 @@ pub struct ParamResult {
 
 impl ParamTest {
     pub fn new(name: &str) -> Self {
-        Self { name: name.to_string(), cases: Vec::new(), results: Vec::new() }
+        Self {
+            name: name.to_string(),
+            cases: Vec::new(),
+            results: Vec::new(),
+        }
     }
 
     pub fn add_case(&mut self, label: &str, inputs: HashMap<String, String>, expected: &str) {
@@ -500,7 +556,9 @@ impl ParamTest {
 
     /// Run all cases with a test function that produces a string result.
     pub fn run<F>(&mut self, test_fn: F)
-    where F: Fn(&HashMap<String, String>) -> String {
+    where
+        F: Fn(&HashMap<String, String>) -> String,
+    {
         for case in &self.cases {
             let actual = test_fn(&case.inputs);
             let passed = actual == case.expected;
@@ -508,16 +566,24 @@ impl ParamTest {
                 label: case.label.clone(),
                 passed,
                 actual: actual.clone(),
-                message: if passed { String::new() } else {
+                message: if passed {
+                    String::new()
+                } else {
                     format!("expected \"{}\", got \"{}\"", case.expected, actual)
                 },
             });
         }
     }
 
-    pub fn all_passed(&self) -> bool { self.results.iter().all(|r| r.passed) }
-    pub fn pass_count(&self) -> usize { self.results.iter().filter(|r| r.passed).count() }
-    pub fn fail_count(&self) -> usize { self.results.iter().filter(|r| !r.passed).count() }
+    pub fn all_passed(&self) -> bool {
+        self.results.iter().all(|r| r.passed)
+    }
+    pub fn pass_count(&self) -> usize {
+        self.results.iter().filter(|r| r.passed).count()
+    }
+    pub fn fail_count(&self) -> usize {
+        self.results.iter().filter(|r| !r.passed).count()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -537,8 +603,11 @@ pub struct TestReport {
 
 impl fmt::Display for TestReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Tests: {} total, {} passed, {} failed, {} skipped ({:.1}ms)",
-            self.total, self.passed, self.failed, self.skipped, self.duration_ms)
+        write!(
+            f,
+            "Tests: {} total, {} passed, {} failed, {} skipped ({:.1}ms)",
+            self.total, self.passed, self.failed, self.skipped, self.duration_ms
+        )
     }
 }
 
@@ -552,7 +621,7 @@ mod tests {
 
     #[test]
     fn assertion_approx_eq() {
-        assert!(assert_approx_eq(3.14159, 3.14160, 0.001).passed);
+        assert!(assert_approx_eq(1.23456, 1.23457, 0.001).passed);
         assert!(!assert_approx_eq(1.0, 2.0, 0.5).passed);
     }
 

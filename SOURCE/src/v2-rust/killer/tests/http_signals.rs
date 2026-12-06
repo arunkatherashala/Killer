@@ -42,7 +42,12 @@ struct Started(std::path::PathBuf);
 impl Started {
     fn new() -> Started {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("killer_started_{}_{}_{}.txt", module_path!(), std::process::id(), n));
+        let p = std::env::temp_dir().join(format!(
+            "killer_started_{}_{}_{}.txt",
+            module_path!(),
+            std::process::id(),
+            n
+        ));
         let _ = std::fs::remove_file(&p);
         Started(p)
     }
@@ -55,7 +60,11 @@ impl Started {
     fn wait(&self) {
         let started = Instant::now();
         while !self.0.exists() {
-            assert!(started.elapsed() < Duration::from_secs(60), "the handler never started ({})", self.0.display());
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the handler never started ({})",
+                self.0.display()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -91,7 +100,11 @@ fn start_with(src: &str, new_group: bool) -> Server {
     let _ = std::fs::remove_file(&trigger);
     std::fs::write(&script, src).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer"));
-    cmd.arg("run").arg(&script).env("KILLER_TEST_SIGNAL_FILE", &trigger).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg("run")
+        .arg(&script)
+        .env("KILLER_TEST_SIGNAL_FILE", &trigger)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     if new_group {
         use std::os::windows::process::CommandExt;
@@ -99,7 +112,11 @@ fn start_with(src: &str, new_group: bool) -> Server {
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
     }
     let _ = new_group;
-    Server { child: Some(cmd.spawn().unwrap()), script, trigger }
+    Server {
+        child: Some(cmd.spawn().unwrap()),
+        script,
+        trigger,
+    }
 }
 
 fn start(src: &str) -> Server {
@@ -116,7 +133,11 @@ impl Server {
         #[cfg(unix)]
         {
             let _ = &self.trigger;
-            let st = Command::new("kill").arg(format!("-{}", which)).arg(self.pid().to_string()).status().unwrap();
+            let st = Command::new("kill")
+                .arg(format!("-{}", which))
+                .arg(self.pid().to_string())
+                .status()
+                .unwrap();
             assert!(st.success(), "kill -{} failed", which);
         }
         #[cfg(not(unix))]
@@ -137,12 +158,24 @@ impl Server {
             if started.elapsed() > Duration::from_secs(secs) {
                 let _ = child.kill();
                 let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
-                panic!("server script did not exit within {} s: {}{}", secs, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                panic!(
+                    "server script did not exit within {} s: {}{}",
+                    secs,
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
-        (o.status, format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+        (
+            o.status,
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        )
     }
 }
 
@@ -177,7 +210,11 @@ fn wait_ready(port: u16) {
         if get(port, "/ping", 30).0 == 200 {
             return;
         }
-        assert!(started.elapsed() < Duration::from_secs(120), "server never came up on port {}", port);
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "server never came up on port {}",
+            port
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -186,7 +223,12 @@ fn wait_ready(port: u16) {
 fn wait_closed(port: u16, secs: u64) {
     let started = Instant::now();
     while TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)).is_ok() {
-        assert!(started.elapsed() < Duration::from_secs(secs), "port {} still open after {} s", port, secs);
+        assert!(
+            started.elapsed() < Duration::from_secs(secs),
+            "port {} still open after {} s",
+            port,
+            secs
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -225,7 +267,11 @@ fn drains_on(which: &str) {
     wait_closed(port, 30);
     let after = get(port, "/ping", 10).0;
     assert!(after == 0 || after == 503, "a request after the signal got {}", after);
-    assert_eq!(slow.join().unwrap(), (200, "slow done".to_string()), "the in-flight request was cut");
+    assert_eq!(
+        slow.join().unwrap(),
+        (200, "slow done".to_string()),
+        "the in-flight request was cut"
+    );
     let (status, out) = srv.finish(60);
     assert!(status.success(), "exit status {:?}: {}", status, out);
     assert!(out.contains("served 2"), "{}", out);
@@ -259,7 +305,11 @@ fn a_second_signal_exits_at_once() {
     srv.signal("TERM");
     let (status, out) = srv.finish(30);
     // without the second signal serve would wait for the 60 s handler
-    assert!(t.elapsed() < Duration::from_secs(20), "the second signal took {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(20),
+        "the second signal took {:?}",
+        t.elapsed()
+    );
     assert!(!status.success(), "a second signal must not exit 0: {}", out);
     assert!(!out.contains("after serve"), "{}", out);
     #[cfg(unix)]
@@ -279,13 +329,21 @@ fn handle_signals_false_installs_nothing() {
     {
         use std::os::unix::process::ExitStatusExt;
         let (status, out) = srv.finish(30);
-        assert_eq!(status.signal(), Some(15), "the default SIGTERM action must end the process: {}", out);
+        assert_eq!(
+            status.signal(),
+            Some(15),
+            "the default SIGTERM action must end the process: {}",
+            out
+        );
     }
     #[cfg(not(unix))]
     {
         // nobody consumes the event: the hook thread runs only while handlers are installed
         std::thread::sleep(Duration::from_millis(1500));
-        assert!(srv.trigger.exists(), "the event was consumed although handle_signals is false");
+        assert!(
+            srv.trigger.exists(),
+            "the event was consumed although handle_signals is false"
+        );
         assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()));
     }
 }
@@ -310,7 +368,12 @@ println("slept")
     {
         use std::os::unix::process::ExitStatusExt;
         let (status, out) = srv.finish(30);
-        assert_eq!(status.signal(), Some(15), "SIGTERM after serve must take the default action again: {}", out);
+        assert_eq!(
+            status.signal(),
+            Some(15),
+            "SIGTERM after serve must take the default action again: {}",
+            out
+        );
         assert!(!out.contains("slept"), "{}", out);
     }
     #[cfg(not(unix))]
@@ -350,7 +413,9 @@ println("served", n)
 
 #[test]
 fn handle_signals_must_be_a_bool() {
-    let srv = start("try {\n  serve(0, fn(r) { return 1 }, {\"handle_signals\": 1})\n} catch e {\n  println(\"error:\", e)\n}\n");
+    let srv = start(
+        "try {\n  serve(0, fn(r) { return 1 }, {\"handle_signals\": 1})\n} catch e {\n  println(\"error:\", e)\n}\n",
+    );
     let (status, out) = srv.finish(60);
     assert!(status.success(), "{}", out);
     assert!(out.contains("handle_signals must be true or false"), "{}", out);

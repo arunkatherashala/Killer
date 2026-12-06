@@ -1,5 +1,5 @@
 /// AI-First Language: Phase 2 - AI Code Analyzer
-/// 
+///
 /// This module implements intelligent code analysis that:
 /// 1. Reads @ai_assist annotations from functions (Phase 1)
 /// 2. Analyzes function bodies for optimization patterns
@@ -12,34 +12,33 @@
 /// - HintGenerator: Creates AIHint from detected patterns
 /// - AnalysisResult: Collects all hints for a function
 /// - AICodeAnalyzer: Main orchestrator
-
 use crate::ai_annotations::{AIHint, AIHintSet};
-use crate::ast::{Stmt, Expr, BinaryOp};
+use crate::ast::{BinaryOp, Expr, Stmt};
 
 /// Types of optimization patterns detected
 #[derive(Debug, Clone, PartialEq)]
 pub enum OptimizationPattern {
     /// Nested loops detected (vectorization opportunity)
     NestedLoops { depth: usize, loop_types: Vec<String> },
-    
+
     /// Repeated allocation in loop (memory optimization)
     AllocationInLoop { allocation_type: String, count: usize },
-    
+
     /// Complex arithmetic in hot loop
     ComplexArithmetic { operation_count: usize, types: Vec<String> },
-    
+
     /// Array access pattern (cache optimization)
     ArrayAccess { accesses: usize, pattern: String },
-    
+
     /// String concatenation in loop (GC pressure)
     StringConcatInLoop { count: usize },
-    
+
     /// Potential deadlock pattern
     PotentialDeadlock { shared_resources: Vec<String> },
-    
+
     /// Redundant computation (common subexpression)
     RedundantComputation { computation: String, count: usize },
-    
+
     /// Large function (refactoring candidate)
     LargeFunction { line_count: usize },
 }
@@ -57,7 +56,7 @@ pub struct AnalysisResult {
     pub function_name: String,
     pub patterns_detected: Vec<DetectedPattern>,
     pub hints: AIHintSet,
-    pub analysis_quality: f32, // 0.0-1.0 confidence in analysis
+    pub analysis_quality: f32,      // 0.0-1.0 confidence in analysis
     pub estimated_improvement: f32, // 0.0-100.0 % improvement
 }
 
@@ -76,12 +75,7 @@ impl AICodeAnalyzer {
     }
 
     /// Analyze a function and generate AI hints
-    pub fn analyze_function(
-        &mut self,
-        name: &str,
-        _params: &[String],
-        body: &[Stmt],
-    ) -> AnalysisResult {
+    pub fn analyze_function(&mut self, name: &str, _params: &[String], body: &[Stmt]) -> AnalysisResult {
         // Detect patterns in function body
         let patterns = self.detector.detect_patterns(body);
 
@@ -160,8 +154,7 @@ impl PatternDetector {
                 },
                 location: (1, body.len() * 5),
                 severity: 0.4,
-                description: "Function exceeds 50 statements - consider refactoring"
-                    .to_string(),
+                description: "Function exceeds 50 statements - consider refactoring".to_string(),
             });
         }
 
@@ -190,12 +183,9 @@ impl PatternDetector {
                             depth: self.loop_depth,
                             loop_types: vec!["for/while".to_string(); self.loop_depth],
                         },
-                        location: (self.current_line, self.current_line + (body.len() as usize)),
+                        location: (self.current_line, self.current_line + body.len()),
                         severity: (self.loop_depth as f32) * 0.2,
-                        description: format!(
-                            "Nested loop (depth={}) - vectorization opportunity",
-                            self.loop_depth
-                        ),
+                        description: format!("Nested loop (depth={}) - vectorization opportunity", self.loop_depth),
                     });
                 }
 
@@ -276,10 +266,7 @@ impl PatternDetector {
                                 },
                                 location: (self.current_line, self.current_line),
                                 severity: 0.5,
-                                description: format!(
-                                    "Complex operation '{:?}' in loop - precompute if possible",
-                                    op
-                                ),
+                                description: format!("Complex operation '{:?}' in loop - precompute if possible", op),
                             });
                         }
                         _ => {}
@@ -302,12 +289,7 @@ impl PatternDetector {
             Expr::Array(_) => true,
             Expr::Dict(_) => true,
             Expr::New { .. } => true,
-            Expr::Call {
-                callee,
-                ..
-            } => {
-                callee.contains("vec") || callee.contains("list") || callee.contains("map")
-            }
+            Expr::Call { callee, .. } => callee.contains("vec") || callee.contains("list") || callee.contains("map"),
             _ => false,
         }
     }
@@ -320,9 +302,7 @@ struct HintGenerator {
 
 impl HintGenerator {
     pub fn new() -> Self {
-        HintGenerator {
-            priority_counter: 100,
-        }
+        HintGenerator { priority_counter: 100 }
     }
 
     pub fn generate_hint(&mut self, pattern: &DetectedPattern) -> Option<AIHint> {
@@ -335,10 +315,7 @@ impl HintGenerator {
                 let improvement_pct = 15.0 + ((depth * 10) as f64);
                 Some(AIHint {
                     category: "vectorization".to_string(),
-                    suggestion: format!(
-                        "Consider SIMD vectorization for {}-level nested loop",
-                        depth
-                    ),
+                    suggestion: format!("Consider SIMD vectorization for {}-level nested loop", depth),
                     confidence,
                     improvement: Some(improvement_pct),
                     priority,
@@ -356,14 +333,16 @@ impl HintGenerator {
             OptimizationPattern::ComplexArithmetic { operation_count: _, .. } => {
                 Some(AIHint {
                     category: "performance".to_string(),
-                    suggestion: "Precompute complex arithmetic operations outside loop"
-                        .to_string(),
+                    suggestion: "Precompute complex arithmetic operations outside loop".to_string(),
                     confidence: 0.7,
                     improvement: Some(15.0), // 10-20% average
                     priority,
                 })
             }
-            OptimizationPattern::ArrayAccess { accesses, pattern: access_pattern } => {
+            OptimizationPattern::ArrayAccess {
+                accesses,
+                pattern: access_pattern,
+            } => {
                 Some(AIHint {
                     category: "caching".to_string(),
                     suggestion: format!(
@@ -411,10 +390,7 @@ impl HintGenerator {
             OptimizationPattern::LargeFunction { line_count } => {
                 Some(AIHint {
                     category: "refactoring".to_string(),
-                    suggestion: format!(
-                        "Function has ~{} lines - break into smaller functions",
-                        line_count
-                    ),
+                    suggestion: format!("Function has ~{} lines - break into smaller functions", line_count),
                     confidence: 0.6,
                     improvement: Some(0.0), // Maintainability improvement, not performance
                     priority,
@@ -432,7 +408,7 @@ impl HintGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::{Stmt, Expr};
+    use crate::ast::{Expr, Stmt};
 
     #[test]
     fn test_analyzer_creation() {
@@ -455,16 +431,15 @@ mod tests {
         let mut analyzer = AICodeAnalyzer::new();
 
         // Create a large function body
-        let large_body: Vec<Stmt> = (0..60)
-            .map(|_| Stmt::Expr(Expr::Number(1.0)))
-            .collect();
+        let large_body: Vec<Stmt> = (0..60).map(|_| Stmt::Expr(Expr::Number(1.0))).collect();
 
         let result = analyzer.analyze_function("big_fn", &[], &large_body);
 
         // Should detect "large function" pattern
-        let has_large_fn = result.patterns_detected.iter().any(|p| {
-            matches!(p.pattern, OptimizationPattern::LargeFunction { .. })
-        });
+        let has_large_fn = result
+            .patterns_detected
+            .iter()
+            .any(|p| matches!(p.pattern, OptimizationPattern::LargeFunction { .. }));
 
         assert!(has_large_fn);
         println!("✓ Large function detected (60 statements)");
@@ -500,9 +475,10 @@ mod tests {
         let result = analyzer.analyze_function("loop_fn", &[], &[outer_loop]);
 
         // Should detect nested loops
-        let has_nested = result.patterns_detected.iter().any(|p| {
-            matches!(p.pattern, OptimizationPattern::NestedLoops { depth: 2, .. })
-        });
+        let has_nested = result
+            .patterns_detected
+            .iter()
+            .any(|p| matches!(p.pattern, OptimizationPattern::NestedLoops { depth: 2, .. }));
 
         assert!(has_nested);
         println!("✓ Nested loop (depth 2) detected");
@@ -535,9 +511,10 @@ mod tests {
         let result = analyzer.analyze_function("alloc_fn", &[], &[for_loop]);
 
         // Should detect allocation in loop
-        let has_allocation = result.patterns_detected.iter().any(|p| {
-            matches!(p.pattern, OptimizationPattern::AllocationInLoop { .. })
-        });
+        let has_allocation = result
+            .patterns_detected
+            .iter()
+            .any(|p| matches!(p.pattern, OptimizationPattern::AllocationInLoop { .. }));
 
         assert!(has_allocation);
         println!("✓ Allocation in loop detected");
@@ -590,9 +567,7 @@ mod tests {
 
         // Function with patterns - higher quality
         let mut analyzer2 = AICodeAnalyzer::new();
-        let large_body: Vec<Stmt> = (0..60)
-            .map(|_| Stmt::Expr(Expr::Number(1.0)))
-            .collect();
+        let large_body: Vec<Stmt> = (0..60).map(|_| Stmt::Expr(Expr::Number(1.0))).collect();
         let result2 = analyzer2.analyze_function("large", &[], &large_body);
         assert!(result2.analysis_quality > result1.analysis_quality);
 

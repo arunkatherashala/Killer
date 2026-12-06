@@ -37,14 +37,20 @@ where
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             let e = h.join().err();
-            panic!("{label}: decoder panicked: {:?}", e.and_then(|e| e.downcast_ref::<String>().cloned()));
+            panic!(
+                "{label}: decoder panicked: {:?}",
+                e.and_then(|e| e.downcast_ref::<String>().cloned())
+            );
         }
         Err(mpsc::RecvTimeoutError::Timeout) => panic!("{label}: decoder hung (>60s)"),
     }
 }
 
 fn sample_kore() -> Vec<u8> {
-    let dir = std::env::temp_dir().join(format!("killer_fuzz_kore_{}_{}", std::process::id(), { static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) }));
+    let dir = std::env::temp_dir().join(format!("killer_fuzz_kore_{}_{}", std::process::id(), {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }));
     std::fs::create_dir_all(&dir).unwrap();
     let csv = dir.join("s.csv");
     let kore = dir.join("s.kore");
@@ -98,7 +104,10 @@ fn kore_header_claims_are_validated_before_allocating() {
 fn kore_mutation_fuzz() {
     let good = sample_kore();
     let mut rng = Rng(0x9E3779B97F4A7C15);
-    let iters: usize = std::env::var("KILLER_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+    let iters: usize = std::env::var("KILLER_FUZZ_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500);
     for it in 0..iters {
         let mut b = good.clone();
         match rng.below(4) {
@@ -123,7 +132,11 @@ fn kore_mutation_fuzz() {
             }
             _ => {
                 // bit flips in the first 64 bytes / last 64 bytes
-                let i = if rng.below(2) == 0 { rng.below(64.min(b.len())) } else { b.len() - 1 - rng.below(64.min(b.len())) };
+                let i = if rng.below(2) == 0 {
+                    rng.below(64.min(b.len()))
+                } else {
+                    b.len() - 1 - rng.below(64.min(b.len()))
+                };
                 b[i] ^= 1 << rng.below(8);
             }
         }
@@ -161,7 +174,15 @@ fn msgpack_and_toml_mutation_fuzz() {
         ("name".into(), SerValue::Str("killer".into())),
         ("n".into(), SerValue::Int(-5)),
         ("f".into(), SerValue::Float(1.5)),
-        ("list".into(), SerValue::Array(vec![SerValue::Int(1), SerValue::Null, SerValue::Bool(true), SerValue::Str("x".into())])),
+        (
+            "list".into(),
+            SerValue::Array(vec![
+                SerValue::Int(1),
+                SerValue::Null,
+                SerValue::Bool(true),
+                SerValue::Str("x".into()),
+            ]),
+        ),
     ]);
     let mp = msgpack_encode(&sample);
     let toml = b"title = \"x\"\nn = 3\narr = [1, [2, 3], \"a\"]\n[server]\nhost = 'h'\nport = 80\n".to_vec();
@@ -196,7 +217,10 @@ fn msgpack_and_toml_mutation_fuzz() {
 
 fn sample_pack() -> Vec<u8> {
     killer_native::pkg_files::pack(&[
-        ("killer.toml".to_string(), b"[package]\nname = \"fz\"\nversion = \"1.0.0\"\n\n[dependencies]\nother = \"^1.2\"\n".to_vec()),
+        (
+            "killer.toml".to_string(),
+            b"[package]\nname = \"fz\"\nversion = \"1.0.0\"\n\n[dependencies]\nother = \"^1.2\"\n".to_vec(),
+        ),
         ("src/lib.killer".to_string(), b"fn f() {\n  return 1\n}\n".to_vec()),
         ("README.md".to_string(), b"# fz\n\nline\n".to_vec()),
         ("data/a/b.txt".to_string(), Vec::new()),
@@ -226,7 +250,10 @@ fn package_archive_mutation_fuzz() {
     assert_eq!(killer_native::pkg_files::unpack(&good).map(|f| f.len()), Ok(4));
     let base = std::env::temp_dir().join(format!("killer_fuzz_pkg_{}", std::process::id()));
     let mut rng = Rng(0x51ED_2701_C0FF_EE11);
-    let iters: usize = std::env::var("KILLER_FUZZ_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+    let iters: usize = std::env::var("KILLER_FUZZ_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500);
     // hand-picked hostile headers first, then random mutations
     let mut inputs: Vec<Vec<u8>> = [
         &b"KPK1\n"[..],
@@ -266,10 +293,19 @@ fn package_archive_mutation_fuzz() {
             }
             3 => {
                 // rewrite one length field with a hostile number
-                let heads: Vec<usize> = (5..b.len()).filter(|&i| b[i - 1] == b'\n' && b[i].is_ascii_digit()).collect();
+                let heads: Vec<usize> = (5..b.len())
+                    .filter(|&i| b[i - 1] == b'\n' && b[i].is_ascii_digit())
+                    .collect();
                 if let Some(&h) = heads.get(rng.below(heads.len())) {
                     let end = h + b[h..].iter().position(|&c| c == b' ').unwrap_or(0);
-                    let n = ["0", "1", "18446744073709551615", "18446744073709551616", "4294967296", "999999"][rng.below(6)];
+                    let n = [
+                        "0",
+                        "1",
+                        "18446744073709551615",
+                        "18446744073709551616",
+                        "4294967296",
+                        "999999",
+                    ][rng.below(6)];
                     b.splice(h..end, n.bytes());
                 }
             }

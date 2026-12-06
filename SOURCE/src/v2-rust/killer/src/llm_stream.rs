@@ -25,10 +25,10 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
+use crate::bytecode::Program;
 use crate::error::VmError;
 use crate::generator::NativeSource;
 use crate::http_req::{build_argv, build_config, ReqSpec};
-use crate::bytecode::Program;
 use crate::sse::{LineParser, SseParser};
 use crate::value::{SharedArray, SharedDict, Value};
 use crate::vm::VirtualMachine;
@@ -82,7 +82,9 @@ pub fn openai_delta(data: &str) -> Delta {
     if d == "[DONE]" {
         return Delta::Done;
     }
-    let Ok(v) = crate::json_lang::parse(d) else { return Delta::Skip };
+    let Ok(v) = crate::json_lang::parse(d) else {
+        return Delta::Skip;
+    };
     if let Some(m) = error_message(&v) {
         return Delta::Err(format!("provider error: {}", m));
     }
@@ -90,7 +92,10 @@ pub fn openai_delta(data: &str) -> Delta {
         Some(Value::Array(a)) => a.get(0),
         _ => None,
     };
-    match first.and_then(|c| dict_get(&c, "delta")).and_then(|d| text_of(dict_get(&d, "content"))) {
+    match first
+        .and_then(|c| dict_get(&c, "delta"))
+        .and_then(|d| text_of(dict_get(&d, "content")))
+    {
         Some(t) => Delta::Text(t),
         None => Delta::Skip,
     }
@@ -98,13 +103,16 @@ pub fn openai_delta(data: &str) -> Delta {
 
 /// One Anthropic SSE event (`event:` name may be absent: the JSON `type` is used then).
 pub fn anthropic_delta(event: Option<&str>, data: &str) -> Delta {
-    let Ok(v) = crate::json_lang::parse(data.trim()) else { return Delta::Skip };
+    let Ok(v) = crate::json_lang::parse(data.trim()) else {
+        return Delta::Skip;
+    };
     let ty = match event {
         Some(e) => e.to_string(),
         None => (match dict_get(&v, "type") {
             Some(Value::Str(t)) => t,
             _ => String::new().into(),
-        }).into_string(),
+        })
+        .into_string(),
     };
     match ty.as_str() {
         "content_block_delta" => match dict_get(&v, "delta").and_then(|d| text_of(dict_get(&d, "text"))) {
@@ -112,7 +120,10 @@ pub fn anthropic_delta(event: Option<&str>, data: &str) -> Delta {
             None => Delta::Skip,
         },
         "message_stop" => Delta::Done,
-        "error" => Delta::Err(format!("provider error: {}", error_message(&v).unwrap_or_else(|| "unknown".to_string()))),
+        "error" => Delta::Err(format!(
+            "provider error: {}",
+            error_message(&v).unwrap_or_else(|| "unknown".to_string())
+        )),
         _ => Delta::Skip,
     }
 }
@@ -120,7 +131,10 @@ pub fn anthropic_delta(event: Option<&str>, data: &str) -> Delta {
 /// One Ollama NDJSON line (`/api/chat`: `message.content`; `/api/generate`: `response`).
 pub fn ollama_delta(line: &str) -> Delta {
     let Ok(v) = crate::json_lang::parse(line.trim()) else {
-        return Delta::Err(format!("unexpected response: {}", line.chars().take(200).collect::<String>()));
+        return Delta::Err(format!(
+            "unexpected response: {}",
+            line.chars().take(200).collect::<String>()
+        ));
     };
     if let Some(Value::Str(e)) = dict_get(&v, "error") {
         return Delta::Err(format!("provider error: {}", e));
@@ -131,7 +145,11 @@ pub fn ollama_delta(line: &str) -> Delta {
     if let Some(t) = t {
         return Delta::Text(t);
     }
-    if matches!(dict_get(&v, "done"), Some(Value::Bool(true))) { Delta::Done } else { Delta::Skip }
+    if matches!(dict_get(&v, "done"), Some(Value::Bool(true))) {
+        Delta::Done
+    } else {
+        Delta::Skip
+    }
 }
 
 // --- request building -----------------------------------------------------------
@@ -152,11 +170,16 @@ fn opt_num(d: &SharedDict, k: &str) -> Option<f64> {
 }
 
 fn dict(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Dict(SharedDict::from_pairs(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
+    Value::Dict(SharedDict::from_pairs(
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+    ))
 }
 
 fn msg(role: &str, content: &str) -> Value {
-    dict(vec![("role", Value::Str(role.to_string().into())), ("content", Value::Str(content.to_string().into()))])
+    dict(vec![
+        ("role", Value::Str(role.to_string().into())),
+        ("content", Value::Str(content.to_string().into())),
+    ])
 }
 
 /// `(role, content)` pairs from a prompt string or an array of `{role, content}` dicts.
@@ -187,17 +210,32 @@ pub struct Plan {
 }
 
 pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Plan, String> {
-    let provider = opt_str(opts, "provider").unwrap_or_else(|| "openai".to_string()).to_lowercase();
+    let provider = opt_str(opts, "provider")
+        .unwrap_or_else(|| "openai".to_string())
+        .to_lowercase();
     let max_tokens = opt_num(opts, "max_tokens").unwrap_or(1024.0).max(1.0);
     let temperature = opt_num(opts, "temperature");
     let system = opt_str(opts, "system");
     let (wire, default_base, default_env) = match provider.as_str() {
         "openai" => (Wire::OpenAi, Some("https://api.openai.com/v1"), Some("OPENAI_API_KEY")),
-        "groq" => (Wire::OpenAi, Some("https://api.groq.com/openai/v1"), Some("GROQ_API_KEY")),
+        "groq" => (
+            Wire::OpenAi,
+            Some("https://api.groq.com/openai/v1"),
+            Some("GROQ_API_KEY"),
+        ),
         "openai_compatible" | "compat" => (Wire::OpenAi, None, None),
-        "anthropic" => (Wire::Anthropic, Some("https://api.anthropic.com/v1"), Some("ANTHROPIC_API_KEY")),
+        "anthropic" => (
+            Wire::Anthropic,
+            Some("https://api.anthropic.com/v1"),
+            Some("ANTHROPIC_API_KEY"),
+        ),
         "ollama" => (Wire::Ollama, Some("http://127.0.0.1:11434"), None),
-        other => return Err(format!("llm_stream: provider {} is not supported (openai, openai_compatible, groq, anthropic, ollama, mock)", other)),
+        other => {
+            return Err(format!(
+                "llm_stream: provider {} is not supported (openai, openai_compatible, groq, anthropic, ollama, mock)",
+                other
+            ))
+        }
     };
     let base = match (opt_str(opts, "base_url"), default_base) {
         (Some(b), _) => b.trim_end_matches('/').to_string(),
@@ -205,7 +243,11 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
         (None, None) => return Err("llm_stream: provider openai_compatible needs a base_url".to_string()),
     };
     let key = crate::embed_builtins::resolve_key(opts, default_env)?;
-    let key = if key.is_none() { crate::embed_builtins::resolve_key(&alias_key(opts), None)? } else { key };
+    let key = if key.is_none() {
+        crate::embed_builtins::resolve_key(&alias_key(opts), None)?
+    } else {
+        key
+    };
     let model = opt_str(opts, "model").unwrap_or_else(|| match wire {
         Wire::OpenAi => "gpt-4o-mini".to_string(),
         Wire::Anthropic => "claude-3-5-haiku-latest".to_string(),
@@ -213,7 +255,10 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
     });
     let needs_key = matches!(provider.as_str(), "openai" | "groq" | "anthropic") && opt_str(opts, "base_url").is_none();
     if needs_key && key.is_none() {
-        return Err(format!("llm_stream: no API key: pass key, key_env, or set {}", default_env.unwrap_or("the provider key variable")));
+        return Err(format!(
+            "llm_stream: no API key: pass key, key_env, or set {}",
+            default_env.unwrap_or("the provider key variable")
+        ));
     }
 
     let mut all: Vec<Value> = Vec::new();
@@ -279,21 +324,32 @@ pub fn build_plan(opts: &SharedDict, messages: &[(String, String)]) -> Result<Pl
         }
     };
     let mut spec = ReqSpec::new("POST", &url);
-    spec.headers.push(("Content-Type".to_string(), "application/json".to_string()));
+    spec.headers
+        .push(("Content-Type".to_string(), "application/json".to_string()));
     match wire {
         Wire::Anthropic => {
             if let Some(k) = &key {
                 spec.headers.push(("x-api-key".to_string(), k.clone()));
             }
-            spec.headers.push(("anthropic-version".to_string(), "2023-06-01".to_string()));
+            spec.headers
+                .push(("anthropic-version".to_string(), "2023-06-01".to_string()));
         }
         _ => {
             if let Some(k) = &key {
-                spec.headers.push(("Authorization".to_string(), format!("Bearer {}", k)));
+                spec.headers
+                    .push(("Authorization".to_string(), format!("Bearer {}", k)));
             }
         }
     }
-    spec.headers.push(("Accept".to_string(), if wire == Wire::Ollama { "application/x-ndjson" } else { "text/event-stream" }.to_string()));
+    spec.headers.push((
+        "Accept".to_string(),
+        if wire == Wire::Ollama {
+            "application/x-ndjson"
+        } else {
+            "text/event-stream"
+        }
+        .to_string(),
+    ));
     spec.body = Some(crate::json_lang::stringify(&body, 0)?);
     spec.timeout_s = opt_num(opts, "timeout").unwrap_or(120.0);
     spec.allow_private = true; // user-configured provider endpoint (local Ollama / gateway)
@@ -321,8 +377,16 @@ pub fn stream_argv(spec: &ReqSpec) -> Vec<String> {
 // --- the source -----------------------------------------------------------------
 
 enum Inner {
-    Curl { child: Child, stdout: ChildStdout },
-    Mock { chunks: VecDeque<String>, delay_ms: u64, fail_after: Option<usize>, emitted: usize },
+    Curl {
+        child: Child,
+        stdout: ChildStdout,
+    },
+    Mock {
+        chunks: VecDeque<String>,
+        delay_ms: u64,
+        fail_after: Option<usize>,
+        emitted: usize,
+    },
     Closed,
 }
 
@@ -341,7 +405,12 @@ pub struct StreamSource {
 impl StreamSource {
     fn mock(chunks: Vec<String>, delay_ms: u64, fail_after: Option<usize>) -> Self {
         StreamSource {
-            inner: Inner::Mock { chunks: chunks.into(), delay_ms, fail_after, emitted: 0 },
+            inner: Inner::Mock {
+                chunks: chunks.into(),
+                delay_ms,
+                fail_after,
+                emitted: 0,
+            },
             wire: Wire::OpenAi,
             sse: SseParser::new(),
             lines: LineParser::new(),
@@ -406,7 +475,11 @@ impl StreamSource {
             w => {
                 for e in self.sse.feed(bytes) {
                     self.saw_event = true;
-                    let d = if w == Wire::OpenAi { openai_delta(&e.data) } else { anthropic_delta(e.event.as_deref(), &e.data) };
+                    let d = if w == Wire::OpenAi {
+                        openai_delta(&e.data)
+                    } else {
+                        anthropic_delta(e.event.as_deref(), &e.data)
+                    };
                     self.push_delta(d);
                 }
                 if !self.saw_event && self.raw_head.len() < 600 {
@@ -427,7 +500,11 @@ impl StreamSource {
             w => {
                 for e in self.sse.finish() {
                     self.saw_event = true;
-                    let d = if w == Wire::OpenAi { openai_delta(&e.data) } else { anthropic_delta(e.event.as_deref(), &e.data) };
+                    let d = if w == Wire::OpenAi {
+                        openai_delta(&e.data)
+                    } else {
+                        anthropic_delta(e.event.as_deref(), &e.data)
+                    };
                     self.push_delta(d);
                 }
             }
@@ -446,11 +523,20 @@ impl StreamSource {
         };
         if !ok && !self.done_with_error() {
             let m = stderr_text.trim();
-            self.queue.push_back(Err(format!("HTTP request failed: {}", if m.is_empty() { "curl exited with an error" } else { m })));
+            self.queue.push_back(Err(format!(
+                "HTTP request failed: {}",
+                if m.is_empty() { "curl exited with an error" } else { m }
+            )));
         } else if !self.saw_event && !self.raw_head.is_empty() && !self.done_with_error() {
             let raw = String::from_utf8_lossy(&self.raw_head).trim().to_string();
-            let msg = crate::json_lang::parse(&raw).ok().and_then(|v| error_message(&v)).unwrap_or(raw);
-            self.queue.push_back(Err(format!("unexpected response: {}", msg.chars().take(300).collect::<String>())));
+            let msg = crate::json_lang::parse(&raw)
+                .ok()
+                .and_then(|v| error_message(&v))
+                .unwrap_or(raw);
+            self.queue.push_back(Err(format!(
+                "unexpected response: {}",
+                msg.chars().take(300).collect::<String>()
+            )));
         }
     }
 
@@ -473,7 +559,12 @@ impl StreamSource {
             }
             match &mut self.inner {
                 Inner::Closed => return Ok(None),
-                Inner::Mock { chunks, delay_ms, fail_after, emitted } => {
+                Inner::Mock {
+                    chunks,
+                    delay_ms,
+                    fail_after,
+                    emitted,
+                } => {
                     if *fail_after == Some(*emitted) {
                         self.inner = Inner::Closed;
                         return Err("mock stream failed".to_string());
@@ -543,19 +634,33 @@ fn open(opts_v: &Value, prompt: &Value, who: &str) -> Result<StreamSource, VmErr
     let opts = match opts_v {
         Value::Dict(d) => d.clone(),
         Value::Str(p) => SharedDict::from_pairs(vec![("provider".to_string(), Value::Str(p.clone()))]),
-        _ => return Err(VmError::runtime_error(format!("{}(opts, prompt) expects an options dict", who))),
+        _ => {
+            return Err(VmError::runtime_error(format!(
+                "{}(opts, prompt) expects an options dict",
+                who
+            )))
+        }
     };
     let messages = messages_of(prompt).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))?;
-    let provider = opt_str(&opts, "provider").unwrap_or_else(|| "openai".to_string()).to_lowercase();
+    let provider = opt_str(&opts, "provider")
+        .unwrap_or_else(|| "openai".to_string())
+        .to_lowercase();
     if provider == "mock" {
         let chunks: Vec<String> = match opts.get("chunks") {
-            Some(Value::Array(a)) => a.to_vec().iter().map(|c| match c {
-                Value::Str(s) => s.to_string(),
-                other => format!("{}", other),
-            }).collect(),
+            Some(Value::Array(a)) => a
+                .to_vec()
+                .iter()
+                .map(|c| match c {
+                    Value::Str(s) => s.to_string(),
+                    other => format!("{}", other),
+                })
+                .collect(),
             _ => match opt_str(&opts, "reply") {
                 Some(r) => mock_words(&r),
-                None => mock_words(&format!("Mock reply to: {}", messages.last().map(|m| m.1.as_str()).unwrap_or(""))),
+                None => mock_words(&format!(
+                    "Mock reply to: {}",
+                    messages.last().map(|m| m.1.as_str()).unwrap_or("")
+                )),
             },
         };
         let delay = opt_num(&opts, "delay_ms").unwrap_or(0.0).max(0.0) as u64;
@@ -563,19 +668,27 @@ fn open(opts_v: &Value, prompt: &Value, who: &str) -> Result<StreamSource, VmErr
         return Ok(StreamSource::mock(chunks, delay, fail));
     }
     crate::security::require_network()?;
-    let plan = build_plan(&opts, &messages).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e.trim_start_matches("llm_stream: "))))?;
+    let plan = build_plan(&opts, &messages)
+        .map_err(|e| VmError::runtime_error(format!("{}: {}", who, e.trim_start_matches("llm_stream: "))))?;
     StreamSource::start(plan).map_err(|e| VmError::runtime_error(format!("{}: {}", who, e)))
 }
 
 /// VM-level entry for `llm_stream`, `llm_stream_cb` and `gen_close`.
-pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Program) -> Option<Result<Value, VmError>> {
+pub fn vm_call(
+    vm: &mut VirtualMachine,
+    name: &str,
+    args: &[Value],
+    program: &Program,
+) -> Option<Result<Value, VmError>> {
     match name {
         "llm_stream" => Some((|| match args {
             [o, p] => {
                 let src = open(o, p, "llm_stream")?;
                 Ok(vm.register_native_gen(Box::new(src)))
             }
-            _ => Err(VmError::runtime_error("llm_stream(opts, prompt) expects 2 arguments".to_string())),
+            _ => Err(VmError::runtime_error(
+                "llm_stream(opts, prompt) expects 2 arguments".to_string(),
+            )),
         })()),
         "llm_stream_cb" => Some((|| match args {
             [o, p, f @ Value::Function { .. }] => {
@@ -597,14 +710,18 @@ pub fn vm_call(vm: &mut VirtualMachine, name: &str, args: &[Value], program: &Pr
                 }
                 Ok(Value::Str(all.into()))
             }
-            _ => Err(VmError::runtime_error("llm_stream_cb(opts, prompt, fn) expects options, a prompt and a function".to_string())),
+            _ => Err(VmError::runtime_error(
+                "llm_stream_cb(opts, prompt, fn) expects options, a prompt and a function".to_string(),
+            )),
         })()),
         "gen_close" => Some(match args {
             [Value::Generator(id)] => {
                 vm.close_generator(id);
                 Ok(Value::Null)
             }
-            _ => Err(VmError::runtime_error("gen_close(generator) expects a generator".to_string())),
+            _ => Err(VmError::runtime_error(
+                "gen_close(generator) expects a generator".to_string(),
+            )),
         }),
         _ => None,
     }
@@ -676,34 +793,67 @@ mod tests {
 
     #[test]
     fn openai_deltas() {
-        assert_eq!(openai_delta(r#"{"choices":[{"delta":{"content":"Hel"}}]}"#), Delta::Text("Hel".into()));
-        assert_eq!(openai_delta(r#"{"choices":[{"delta":{"role":"assistant"}}]}"#), Delta::Skip);
-        assert_eq!(openai_delta(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#), Delta::Skip);
+        assert_eq!(
+            openai_delta(r#"{"choices":[{"delta":{"content":"Hel"}}]}"#),
+            Delta::Text("Hel".into())
+        );
+        assert_eq!(
+            openai_delta(r#"{"choices":[{"delta":{"role":"assistant"}}]}"#),
+            Delta::Skip
+        );
+        assert_eq!(
+            openai_delta(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#),
+            Delta::Skip
+        );
         assert_eq!(openai_delta(" [DONE]"), Delta::Done);
         assert_eq!(openai_delta("not json"), Delta::Skip);
-        assert_eq!(openai_delta(r#"{"error":{"message":"bad key"}}"#), Delta::Err("provider error: bad key".into()));
+        assert_eq!(
+            openai_delta(r#"{"error":{"message":"bad key"}}"#),
+            Delta::Err("provider error: bad key".into())
+        );
     }
 
     #[test]
     fn anthropic_deltas() {
         let d = r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#;
-        assert_eq!(anthropic_delta(Some("content_block_delta"), d), Delta::Text("Hi".into()));
+        assert_eq!(
+            anthropic_delta(Some("content_block_delta"), d),
+            Delta::Text("Hi".into())
+        );
         assert_eq!(anthropic_delta(None, d), Delta::Text("Hi".into()));
         assert_eq!(anthropic_delta(Some("ping"), r#"{"type":"ping"}"#), Delta::Skip);
-        assert_eq!(anthropic_delta(Some("message_start"), r#"{"type":"message_start"}"#), Delta::Skip);
-        assert_eq!(anthropic_delta(Some("message_stop"), r#"{"type":"message_stop"}"#), Delta::Done);
         assert_eq!(
-            anthropic_delta(Some("error"), r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
+            anthropic_delta(Some("message_start"), r#"{"type":"message_start"}"#),
+            Delta::Skip
+        );
+        assert_eq!(
+            anthropic_delta(Some("message_stop"), r#"{"type":"message_stop"}"#),
+            Delta::Done
+        );
+        assert_eq!(
+            anthropic_delta(
+                Some("error"),
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+            ),
             Delta::Err("provider error: Overloaded".into())
         );
     }
 
     #[test]
     fn ollama_deltas() {
-        assert_eq!(ollama_delta(r#"{"message":{"role":"assistant","content":"Yo"},"done":false}"#), Delta::Text("Yo".into()));
-        assert_eq!(ollama_delta(r#"{"response":"x","done":false}"#), Delta::Text("x".into()));
+        assert_eq!(
+            ollama_delta(r#"{"message":{"role":"assistant","content":"Yo"},"done":false}"#),
+            Delta::Text("Yo".into())
+        );
+        assert_eq!(
+            ollama_delta(r#"{"response":"x","done":false}"#),
+            Delta::Text("x".into())
+        );
         assert_eq!(ollama_delta(r#"{"message":{"content":""},"done":true}"#), Delta::Done);
-        assert_eq!(ollama_delta(r#"{"error":"model not found"}"#), Delta::Err("provider error: model not found".into()));
+        assert_eq!(
+            ollama_delta(r#"{"error":"model not found"}"#),
+            Delta::Err("provider error: model not found".into())
+        );
         assert!(matches!(ollama_delta("<html>"), Delta::Err(_)));
     }
 
@@ -713,9 +863,20 @@ mod tests {
 
     #[test]
     fn plan_for_each_wire_streams_and_keeps_secrets_off_argv() {
-        let msgs = vec![("system".to_string(), "be brief".to_string()), ("user".to_string(), "SECRETPROMPT".to_string())];
-        for (prov, path) in [("openai", "/chat/completions"), ("anthropic", "/messages"), ("ollama", "/api/chat")] {
-            let o = opts(vec![("provider", Value::Str(prov.into())), ("key", Value::Str("SK-SECRET".into())), ("model", Value::Str("m".into()))]);
+        let msgs = vec![
+            ("system".to_string(), "be brief".to_string()),
+            ("user".to_string(), "SECRETPROMPT".to_string()),
+        ];
+        for (prov, path) in [
+            ("openai", "/chat/completions"),
+            ("anthropic", "/messages"),
+            ("ollama", "/api/chat"),
+        ] {
+            let o = opts(vec![
+                ("provider", Value::Str(prov.into())),
+                ("key", Value::Str("SK-SECRET".into())),
+                ("model", Value::Str("m".into())),
+            ]);
             let p = build_plan(&o, &msgs).unwrap();
             assert!(p.spec.url.ends_with(path), "{}", p.spec.url);
             let body = p.spec.body.clone().unwrap();
@@ -726,7 +887,14 @@ mod tests {
                 assert!(!argv.contains(s), "{} leaked: {}", s, argv);
             }
         }
-        let a = build_plan(&opts(vec![("provider", Value::Str("anthropic".into())), ("key", Value::Str("k".into()))]), &msgs).unwrap();
+        let a = build_plan(
+            &opts(vec![
+                ("provider", Value::Str("anthropic".into())),
+                ("key", Value::Str("k".into())),
+            ]),
+            &msgs,
+        )
+        .unwrap();
         assert!(a.spec.body.unwrap().contains("\"system\":\"be brief\""));
         assert!(a.spec.headers.iter().any(|(k, _)| k == "x-api-key"));
     }
@@ -738,7 +906,14 @@ mod tests {
         assert!(build_plan(&opts(vec![("provider", Value::Str("groq".into()))]), &m).is_err());
         assert!(build_plan(&opts(vec![("provider", Value::Str("nope".into()))]), &m).is_err());
         assert!(build_plan(&opts(vec![("provider", Value::Str("compat".into()))]), &m).is_err());
-        assert!(build_plan(&opts(vec![("provider", Value::Str("compat".into())), ("base_url", Value::Str("http://127.0.0.1:1/v1".into()))]), &m).is_ok());
+        assert!(build_plan(
+            &opts(vec![
+                ("provider", Value::Str("compat".into())),
+                ("base_url", Value::Str("http://127.0.0.1:1/v1".into()))
+            ]),
+            &m
+        )
+        .is_ok());
     }
 
     #[test]
@@ -756,7 +931,10 @@ mod tests {
 
     #[test]
     fn messages_from_string_and_array() {
-        assert_eq!(messages_of(&Value::Str("hi".into())).unwrap(), vec![("user".to_string(), "hi".to_string())]);
+        assert_eq!(
+            messages_of(&Value::Str("hi".into())).unwrap(),
+            vec![("user".to_string(), "hi".to_string())]
+        );
         assert!(messages_of(&Value::Number(1.0)).is_err());
         assert!(messages_of(&Value::Array(SharedArray::new(vec![]))).is_err());
     }

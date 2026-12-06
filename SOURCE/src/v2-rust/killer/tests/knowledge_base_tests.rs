@@ -7,8 +7,8 @@ use killer_native::builtin::BuiltinFunctions;
 use killer_native::llm::{knowledge_base_lookup_pub, native_think};
 
 fn assert_kb_contains(question: &str, must_all_substrings: &[&str]) {
-    let ans = knowledge_base_lookup_pub(question)
-        .unwrap_or_else(|| panic!("expected knowledge hit for {:?}", question));
+    let ans =
+        knowledge_base_lookup_pub(question).unwrap_or_else(|| panic!("expected knowledge hit for {:?}", question));
     let lower = ans.to_lowercase();
     for needle in must_all_substrings {
         assert!(

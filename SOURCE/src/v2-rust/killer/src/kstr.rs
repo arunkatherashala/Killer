@@ -43,7 +43,11 @@ const MARK_MIN: usize = 256;
 impl Inner {
     #[inline]
     fn new(s: String, chars: usize) -> Inner {
-        Inner { s, chars, marks: OnceLock::new() }
+        Inner {
+            s,
+            chars,
+            marks: OnceLock::new(),
+        }
     }
 
     fn build_marks(s: &str) -> Vec<u32> {
@@ -58,7 +62,7 @@ impl Inner {
         let mut c = c0;
         for (j, &b) in bytes.iter().enumerate() {
             if (b as i8) >= -0x40 {
-                if c % MARK_STEP == 0 {
+                if c.is_multiple_of(MARK_STEP) {
                     m.push((b0 + j) as u32);
                 }
                 c += 1;
@@ -598,9 +602,20 @@ mod tests {
         let chars: Vec<char> = text.chars().collect();
         for i in 0..chars.len() + 3 {
             assert_eq!(k.char_at(i), chars.get(i).copied(), "index {i}");
-            assert_eq!(k.char_byte_offset(i), crate::lang_builtins::char_byte_offset(&text, i), "offset {i}");
+            assert_eq!(
+                k.char_byte_offset(i),
+                crate::lang_builtins::char_byte_offset(&text, i),
+                "offset {i}"
+            );
         }
-        for (a, b) in [(0usize, 5usize), (250, 300), (300, 1000), (1000, 5000), (2390, 2400), (700, 700)] {
+        for (a, b) in [
+            (0usize, 5usize),
+            (250, 300),
+            (300, 1000),
+            (1000, 5000),
+            (2390, 2400),
+            (700, 700),
+        ] {
             let want: String = chars.iter().skip(a).take(b.saturating_sub(a)).collect();
             assert_eq!(k.char_slice(a, b).as_str(), want, "slice {a}..{b}");
         }

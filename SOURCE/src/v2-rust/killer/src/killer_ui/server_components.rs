@@ -25,7 +25,7 @@ pub struct ServerComponent {
     pub props: HashMap<String, PropValue>,
     pub children: Vec<ServerComponent>,
     pub rendered_html: Option<String>,
-    pub payload: Option<String>,  // serialized RSC payload
+    pub payload: Option<String>, // serialized RSC payload
 }
 
 /// Prop values that cross the server/client boundary.
@@ -45,17 +45,23 @@ pub enum PropValue {
 impl ServerComponent {
     pub fn server(name: &str) -> Self {
         ServerComponent {
-            name: name.into(), env: ComponentEnv::Server,
-            props: HashMap::new(), children: Vec::new(),
-            rendered_html: None, payload: None,
+            name: name.into(),
+            env: ComponentEnv::Server,
+            props: HashMap::new(),
+            children: Vec::new(),
+            rendered_html: None,
+            payload: None,
         }
     }
 
     pub fn client(name: &str) -> Self {
         ServerComponent {
-            name: name.into(), env: ComponentEnv::Client,
-            props: HashMap::new(), children: Vec::new(),
-            rendered_html: None, payload: None,
+            name: name.into(),
+            env: ComponentEnv::Client,
+            props: HashMap::new(),
+            children: Vec::new(),
+            rendered_html: None,
+            payload: None,
         }
     }
 
@@ -69,8 +75,12 @@ impl ServerComponent {
         self
     }
 
-    pub fn is_server(&self) -> bool { self.env == ComponentEnv::Server }
-    pub fn is_client(&self) -> bool { self.env == ComponentEnv::Client }
+    pub fn is_server(&self) -> bool {
+        self.env == ComponentEnv::Server
+    }
+    pub fn is_client(&self) -> bool {
+        self.env == ComponentEnv::Client
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -107,7 +117,11 @@ pub struct ClientRef {
 
 impl RscRenderer {
     pub fn new() -> Self {
-        RscRenderer { chunks: Vec::new(), client_refs: Vec::new(), budget_ms: 5000 }
+        RscRenderer {
+            chunks: Vec::new(),
+            client_refs: Vec::new(),
+            budget_ms: 5000,
+        }
     }
 
     /// Render a server component tree, producing chunks and client refs.
@@ -120,7 +134,9 @@ impl RscRenderer {
             ComponentEnv::Server | ComponentEnv::Shared => {
                 // Server-render: produce HTML chunk
                 let mut html = format!("<div data-rsc=\"{}\" data-depth=\"{}\">", node.name, depth);
-                let props_str: Vec<String> = node.props.iter()
+                let props_str: Vec<String> = node
+                    .props
+                    .iter()
                     .map(|(k, v)| format!("{}={}", k, prop_to_string(v)))
                     .collect();
                 if !props_str.is_empty() {
@@ -149,7 +165,10 @@ impl RscRenderer {
                 });
                 self.chunks.push(RscChunk {
                     component_name: node.name.clone(),
-                    html: format!("<div id=\"{}\" data-client-component=\"{}\"></div>", placeholder, node.name),
+                    html: format!(
+                        "<div id=\"{}\" data-client-component=\"{}\"></div>",
+                        placeholder, node.name
+                    ),
                     boundary_id: placeholder,
                     is_final: true,
                 });
@@ -159,20 +178,33 @@ impl RscRenderer {
 
     /// Collect all HTML chunks into a single document.
     pub fn to_html(&self) -> String {
-        self.chunks.iter().map(|c| c.html.as_str()).collect::<Vec<_>>().join("\n")
+        self.chunks
+            .iter()
+            .map(|c| c.html.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Generate the RSC payload (JSON-like serialization of client refs).
     pub fn to_payload(&self) -> String {
-        let refs: Vec<String> = self.client_refs.iter().map(|r| {
-            format!("{{\"component\":\"{}\",\"id\":\"{}\",\"props\":{}}}", r.component_name, r.placeholder_id, r.serialized_props)
-        }).collect();
+        let refs: Vec<String> = self
+            .client_refs
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"component\":\"{}\",\"id\":\"{}\",\"props\":{}}}",
+                    r.component_name, r.placeholder_id, r.serialized_props
+                )
+            })
+            .collect();
         format!("[{}]", refs.join(","))
     }
 }
 
 impl Default for RscRenderer {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn prop_to_string(v: &PropValue) -> String {
@@ -183,13 +215,20 @@ fn prop_to_string(v: &PropValue) -> String {
         PropValue::Float(f) => format!("{:.6}", f),
         PropValue::Str(s) => format!("\"{}\"", s),
         PropValue::List(l) => format!("[{}]", l.iter().map(prop_to_string).collect::<Vec<_>>().join(",")),
-        PropValue::Map(m) => format!("{{{}}}", m.iter().map(|(k,v)| format!("\"{}\":{}", k, prop_to_string(v))).collect::<Vec<_>>().join(",")),
+        PropValue::Map(m) => format!(
+            "{{{}}}",
+            m.iter()
+                .map(|(k, v)| format!("\"{}\":{}", k, prop_to_string(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         PropValue::ClientRef(name) => format!("$ref:{}", name),
     }
 }
 
 fn serialize_props(props: &HashMap<String, PropValue>) -> String {
-    let entries: Vec<String> = props.iter()
+    let entries: Vec<String> = props
+        .iter()
         .map(|(k, v)| format!("\"{}\":{}", k, prop_to_string(v)))
         .collect();
     format!("{{{}}}", entries.join(","))
@@ -223,15 +262,20 @@ pub struct HydrationScheduler {
 }
 
 impl HydrationScheduler {
-    pub fn new() -> Self { HydrationScheduler { tasks: Vec::new() } }
+    pub fn new() -> Self {
+        HydrationScheduler { tasks: Vec::new() }
+    }
 
     pub fn from_client_refs(refs: &[ClientRef]) -> Self {
-        let tasks = refs.iter().map(|r| HydrationTask {
-            placeholder_id: r.placeholder_id.clone(),
-            component_name: r.component_name.clone(),
-            priority: HydrationPriority::Idle,
-            hydrated: false,
-        }).collect();
+        let tasks = refs
+            .iter()
+            .map(|r| HydrationTask {
+                placeholder_id: r.placeholder_id.clone(),
+                component_name: r.component_name.clone(),
+                priority: HydrationPriority::Idle,
+                hydrated: false,
+            })
+            .collect();
         HydrationScheduler { tasks }
     }
 
@@ -255,7 +299,9 @@ impl HydrationScheduler {
         let mut hydrated = Vec::new();
         let mut count = 0;
         for task in &mut self.tasks {
-            if task.hydrated || count >= max_tasks { continue; }
+            if task.hydrated || count >= max_tasks {
+                continue;
+            }
             task.hydrated = true;
             hydrated.push(task.placeholder_id.clone());
             count += 1;
@@ -273,7 +319,9 @@ impl HydrationScheduler {
 }
 
 impl Default for HydrationScheduler {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -286,8 +334,7 @@ mod tests {
 
     #[test]
     fn server_component_basic() {
-        let sc = ServerComponent::server("App")
-            .with_prop("title", PropValue::Str("Hello".into()));
+        let sc = ServerComponent::server("App").with_prop("title", PropValue::Str("Hello".into()));
         assert!(sc.is_server());
         assert_eq!(sc.props.len(), 1);
     }
@@ -314,8 +361,7 @@ mod tests {
     #[test]
     fn rsc_render_mixed() {
         let tree = ServerComponent::server("Page")
-            .with_child(ServerComponent::client("InteractiveWidget")
-                .with_prop("count", PropValue::Int(0)));
+            .with_child(ServerComponent::client("InteractiveWidget").with_prop("count", PropValue::Int(0)));
         let mut r = RscRenderer::new();
         r.render(&tree);
         assert_eq!(r.client_refs.len(), 1);
@@ -338,9 +384,21 @@ mod tests {
     #[test]
     fn hydration_scheduler_priority() {
         let refs = vec![
-            ClientRef { component_name: "A".into(), placeholder_id: "p-a".into(), serialized_props: "{}".into() },
-            ClientRef { component_name: "B".into(), placeholder_id: "p-b".into(), serialized_props: "{}".into() },
-            ClientRef { component_name: "C".into(), placeholder_id: "p-c".into(), serialized_props: "{}".into() },
+            ClientRef {
+                component_name: "A".into(),
+                placeholder_id: "p-a".into(),
+                serialized_props: "{}".into(),
+            },
+            ClientRef {
+                component_name: "B".into(),
+                placeholder_id: "p-b".into(),
+                serialized_props: "{}".into(),
+            },
+            ClientRef {
+                component_name: "C".into(),
+                placeholder_id: "p-c".into(),
+                serialized_props: "{}".into(),
+            },
         ];
         let mut sched = HydrationScheduler::from_client_refs(&refs);
         sched.mark_critical("p-b");
@@ -354,9 +412,11 @@ mod tests {
 
     #[test]
     fn hydration_scheduler_flush_all() {
-        let refs = vec![
-            ClientRef { component_name: "X".into(), placeholder_id: "p-x".into(), serialized_props: "{}".into() },
-        ];
+        let refs = vec![ClientRef {
+            component_name: "X".into(),
+            placeholder_id: "p-x".into(),
+            serialized_props: "{}".into(),
+        }];
         let mut sched = HydrationScheduler::from_client_refs(&refs);
         sched.flush(10);
         assert!(sched.all_hydrated());

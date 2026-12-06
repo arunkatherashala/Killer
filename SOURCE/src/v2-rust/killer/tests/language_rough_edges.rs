@@ -6,11 +6,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_re_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_re_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
@@ -39,17 +54,27 @@ fn compound_assignment_on_index_targets_fields_and_in_functions() {
 
 #[test]
 fn compound_assignment_evaluates_a_call_in_the_index_once() {
-    let src = "calls = [0]\nfn k() {\n  calls[0] += 1\n  return 0\n}\na = [3]\na[k()] <<= 1\nprintln(a)\nprintln(calls[0])\n";
+    let src =
+        "calls = [0]\nfn k() {\n  calls[0] += 1\n  return 0\n}\na = [3]\na[k()] <<= 1\nprintln(a)\nprintln(calls[0])\n";
     assert_eq!(run(src), "[6]\n1");
 }
 
 #[test]
 fn unterminated_string_names_the_line_it_started_on() {
     let out = run("x = 1\ns = \"abc\ndef\"\nprintln(s)\n");
-    assert!(out.contains("Line 2") && out.contains("unterminated string literal"), "{out}");
-    assert!(out.contains("\"\"\"") && out.contains("or \\n for a line break"),"{out}");
+    assert!(
+        out.contains("Line 2") && out.contains("unterminated string literal"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"\"\"") && out.contains("or \\n for a line break"),
+        "{out}"
+    );
     let out = run("fn f() {\n  return 1\n}\nprintln(\"abc)\n");
-    assert!(out.contains("Line 4") && out.contains("unterminated string literal"), "{out}");
+    assert!(
+        out.contains("Line 4") && out.contains("unterminated string literal"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -64,7 +89,10 @@ fn closed_strings_and_triple_quotes_are_not_reported() {
 #[test]
 fn chan_poll_tells_an_empty_channel_from_a_received_null() {
     let src = "ch = chan_new()\nprintln(chan_poll(ch))\nchan_send(ch, null)\nchan_send(ch, 7)\nprintln(chan_poll(ch))\nr = chan_poll(ch)\nok = r[0]\nv = r[1]\nprintln(ok)\nprintln(v)\nprintln(chan_poll(ch))\nchan_send(ch, null)\nprintln(chan_try_recv(ch))\nprintln(chan_try_recv(ch))\nchan_send(ch, 1)\nchan_close(ch)\nprintln(chan_poll(ch))\nprintln(chan_poll(ch))\n";
-    assert_eq!(run(src), "[false, null]\n[true, null]\ntrue\n7\n[false, null]\nnull\nnull\n[true, 1]\n[false, null]");
+    assert_eq!(
+        run(src),
+        "[false, null]\n[true, null]\ntrue\n7\n[false, null]\nnull\nnull\n[true, 1]\n[false, null]"
+    );
 }
 
 #[test]

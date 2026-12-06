@@ -16,27 +16,43 @@
 //                   external model.
 // ============================================================================
 
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 use std::process::Command;
 
 /// Run curl with the request (URL, headers incl. API keys, body) given as a config on stdin, so no secret or large
 /// body appears in the process list or hits the command-line length limit.
 fn curl_with_config(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<std::process::Output, String> {
+    use crate::http_req::cfg_quote;
     use std::io::Write;
     use std::process::Stdio;
-    use crate::http_req::cfg_quote;
-    let mut cfg = format!("url = {}
+    let mut cfg = format!(
+        "url = {}
 request = \"POST\"
-", cfg_quote(url));
+",
+        cfg_quote(url)
+    );
     for h in headers {
-        cfg.push_str(&format!("header = {}
-", cfg_quote(h)));
+        cfg.push_str(&format!(
+            "header = {}
+",
+            cfg_quote(h)
+        ));
     }
-    cfg.push_str(&format!("data = {}
-", cfg_quote(body)));
+    cfg.push_str(&format!(
+        "data = {}
+",
+        cfg_quote(body)
+    ));
     let mut child = Command::new(crate::tool_path::curl()?)
-        .args(["-s", "--fail-with-body", "--max-time", &timeout_s.to_string(), "-K", "-"])
+        .args([
+            "-s",
+            "--fail-with-body",
+            "--max-time",
+            &timeout_s.to_string(),
+            "-K",
+            "-",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,7 +80,9 @@ pub fn builtin_image_describe(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_llm()?;
     let path = str_arg(args, 0, "image_describe(path)")?;
-    Ok(Value::Str(image_describe(&path, "Describe this image in detail.").into()))
+    Ok(Value::Str(
+        image_describe(&path, "Describe this image in detail.").into(),
+    ))
 }
 
 /// khlm_vision(path, question) → String
@@ -76,7 +94,7 @@ pub fn builtin_khlm_vision(args: &[Value]) -> Result<Value, VmError> {
             "khlm_vision expects 2 args: khlm_vision(image_path, question)".to_string(),
         ));
     }
-    let path     = str_arg(args, 0, "path")?;
+    let path = str_arg(args, 0, "path")?;
     let question = str_arg(args, 1, "question")?;
     Ok(Value::Str(image_describe(&path, &question).into()))
 }
@@ -87,7 +105,7 @@ pub fn builtin_khlm_vision(args: &[Value]) -> Result<Value, VmError> {
 
 pub fn image_load(path: &str) -> String {
     let bytes = match std::fs::read(path) {
-        Ok(b)  => b,
+        Ok(b) => b,
         Err(e) => return format!("+-- Image Load Error -----\n|  {}\n+------------------------\n", e),
     };
 
@@ -102,8 +120,12 @@ pub fn image_load(path: &str) -> String {
          |  Height  : {} px\n\
          |  Size    : {} bytes ({:.1} KB)\n\
          +---------------------------------------------------------\n",
-        path, fmt, width, height,
-        size_bytes, size_bytes as f64 / 1024.0
+        path,
+        fmt,
+        width,
+        height,
+        size_bytes,
+        size_bytes as f64 / 1024.0
     )
 }
 
@@ -114,12 +136,15 @@ pub fn image_load(path: &str) -> String {
 fn image_describe(path: &str, question: &str) -> String {
     // Read file bytes (needed for both offline analysis and base64 encoding)
     let bytes = match std::fs::read(path) {
-        Ok(b)  => b,
+        Ok(b) => b,
         Err(e) => return format!("[Vision] Cannot read image: {}", e),
     };
 
     // Try LLM vision if a backend is configured
-    let cfg = crate::khlm_polyglot::config().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let cfg = crate::khlm_polyglot::config()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if cfg.llm_available() {
         if let Some(answer) = llm_vision_call(&bytes, path, question, &cfg) {
             return answer;
@@ -141,50 +166,38 @@ fn llm_vision_call(
     cfg: &crate::khlm_polyglot::KhLmPolyglotConfig,
 ) -> Option<String> {
     let (fmt, _, _) = detect_image(bytes);
-    let mime = fmt_to_mime(&fmt);
-    let b64  = base64_encode(bytes);
+    let mime = fmt_to_mime(fmt);
+    let b64 = base64_encode(bytes);
 
     let result = match cfg.llm_provider.to_lowercase().as_str() {
         "openai" => {
             let key = &cfg.llm_api_key;
-            let model = if cfg.llm_model.contains("vision") || cfg.llm_model.contains("gpt-4")
-                { cfg.llm_model.clone() } else { "gpt-4o".to_string() };
-            vision_openai(
-                key,
-                &model,
-                &b64,
-                mime,
-                question,
-                cfg.max_tokens,
-                cfg.llm_temperature,
-            )
+            let model = if cfg.llm_model.contains("vision") || cfg.llm_model.contains("gpt-4") {
+                cfg.llm_model.clone()
+            } else {
+                "gpt-4o".to_string()
+            };
+            vision_openai(key, &model, &b64, mime, question, cfg.max_tokens, cfg.llm_temperature)
         }
         "anthropic" => {
             let key = &cfg.llm_api_key;
-            let model = if cfg.llm_model.contains("claude") { cfg.llm_model.clone() }
-                        else { "claude-3-5-sonnet-20241022".to_string() };
-            vision_anthropic(
-                key,
-                &model,
-                &b64,
-                mime,
-                question,
-                cfg.max_tokens,
-                cfg.llm_temperature,
-            )
+            let model = if cfg.llm_model.contains("claude") {
+                cfg.llm_model.clone()
+            } else {
+                "claude-3-5-sonnet-20241022".to_string()
+            };
+            vision_anthropic(key, &model, &b64, mime, question, cfg.max_tokens, cfg.llm_temperature)
         }
-        "gemini" => {
-            vision_gemini(
-                &cfg.llm_api_key,
-                &cfg.llm_model,
-                &b64,
-                mime,
-                question,
-                cfg.max_tokens,
-                cfg.llm_temperature,
-            )
-        }
-        _ => return None,   // ollama / groq don't support vision in text-only mode
+        "gemini" => vision_gemini(
+            &cfg.llm_api_key,
+            &cfg.llm_model,
+            &b64,
+            mime,
+            question,
+            cfg.max_tokens,
+            cfg.llm_temperature,
+        ),
+        _ => return None, // ollama / groq don't support vision in text-only mode
     };
 
     match result {
@@ -193,7 +206,10 @@ fn llm_vision_call(
              |  Image   : {}\n\
              |  Q: {}\n+-----------------------------------------------------\n\n\
              {}\n",
-            cfg.llm_provider, path, question, answer.trim()
+            cfg.llm_provider,
+            path,
+            question,
+            answer.trim()
         )),
         Err(_e) => None,
     }
@@ -216,7 +232,8 @@ fn vision_openai(
     let image_url = format!("data:{};base64,{}", mime, b64);
     let content_json = format!(
         r#"[{{"type":"text","text":{}}},{{"type":"image_url","image_url":{{"url":{}}}}}]"#,
-        json_str(question), json_str(&image_url)
+        json_str(question),
+        json_str(&image_url)
     );
     let body = format!(
         r#"{{"model":{},"messages":[{{"role":"user","content":{}}}],"max_tokens":{},"temperature":{}}}"#,
@@ -246,7 +263,9 @@ fn vision_anthropic(
 
     let content_json = format!(
         r#"[{{"type":"image","source":{{"type":"base64","media_type":{},"data":{}}}}},{{"type":"text","text":{}}}]"#,
-        json_str(mime), json_str(b64), json_str(question)
+        json_str(mime),
+        json_str(b64),
+        json_str(question)
     );
     let body = format!(
         r#"{{"model":{},"max_tokens":{},"temperature":{},"messages":[{{"role":"user","content":{}}}]}}"#,
@@ -256,7 +275,16 @@ fn vision_anthropic(
         content_json
     );
 
-    let output = curl_with_config(url, &[format!("x-api-key: {}", api_key), "anthropic-version: 2023-06-01".to_string(), "Content-Type: application/json".to_string()], &body, 60)?;
+    let output = curl_with_config(
+        url,
+        &[
+            format!("x-api-key: {}", api_key),
+            "anthropic-version: 2023-06-01".to_string(),
+            "Content-Type: application/json".to_string(),
+        ],
+        &body,
+        60,
+    )?;
 
     let raw = String::from_utf8_lossy(&output.stdout).to_string();
     // { "content":[{"type":"text","text":"..."}], ... }
@@ -301,28 +329,35 @@ fn vision_gemini(
 
 fn offline_vision(bytes: &[u8], path: &str, question: &str) -> String {
     let (fmt, width, height) = detect_image(bytes);
-    let colours = sample_colours(bytes, &fmt);
+    let colours = sample_colours(bytes, fmt);
     let palette = describe_palette(&colours);
     let brightness = brightness_class(&colours);
-    let complexity = if width * height > 500_000 { "detailed" }
-                     else if width * height > 100_000 { "medium-detail" }
-                     else { "compact" };
-    let orientation = if width > height { "landscape" }
-                      else if height > width { "portrait" }
-                      else { "square" };
+    let complexity = if width * height > 500_000 {
+        "detailed"
+    } else if width * height > 100_000 {
+        "medium-detail"
+    } else {
+        "compact"
+    };
+    let orientation = if width > height {
+        "landscape"
+    } else if height > width {
+        "portrait"
+    } else {
+        "square"
+    };
 
     // Determine file name for description
     let file_stem = std::path::Path::new(path)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("image")
-        .replace('_', " ")
-        .replace('-', " ");
+        .replace(['_', '-'], " ");
 
     format!(
         "+-- Vision (Offline Analysis) ───────────────────────────\n\
          |  File      : {}\n\
-         |  Format    : {}  |  {}x{}px  |  {}\n\
+         |  Format    : {}  |  {}x{}px  |  {} bytes\n\
          |  Q: {}\n\
          +─────────────────────────────────────────────────────────\n\n\
          This is a {fmt} image ({orientation}, {complexity}). \
@@ -336,13 +371,22 @@ fn offline_vision(bytes: &[u8], path: &str, question: &str) -> String {
            khlm_set_llm(\"openai\",    \"sk-...\", \"gpt-4o\")\n\
            khlm_set_llm(\"anthropic\", \"sk-ant-...\", \"claude-3-5-sonnet-20241022\")\n\
            khlm_set_llm(\"gemini\",    \"AIza...\", \"gemini-1.5-pro\")\n",
-        std::path::Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path),
-        fmt, width, height,
-        format!("{} bytes", bytes.len()),
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(path),
+        fmt,
+        width,
+        height,
+        bytes.len(),
         question,
-        fmt = fmt, orientation = orientation, complexity = complexity,
-        width = width, height = height,
-        palette = palette, brightness = brightness,
+        fmt = fmt,
+        orientation = orientation,
+        complexity = complexity,
+        width = width,
+        height = height,
+        palette = palette,
+        brightness = brightness,
         file_stem = file_stem,
     )
 }
@@ -350,11 +394,11 @@ fn offline_vision(bytes: &[u8], path: &str, question: &str) -> String {
 // colour sampling — read every 64th byte group after the header
 fn sample_colours(bytes: &[u8], fmt: &str) -> Vec<(u8, u8, u8)> {
     let skip = match fmt {
-        "PNG"  => 33,   // after PNG sig(8) + IHDR chunk(25) skip to IDAT area
-        "JPEG" | "JPG" => 200,  // skip JPEG headers
-        "BMP"  => 54,   // standard BMP header
-        "GIF"  => 13,   // GIF header (6 + 7 logical screen)
-        _      => 50,
+        "PNG" => 33,           // after PNG sig(8) + IHDR chunk(25) skip to IDAT area
+        "JPEG" | "JPG" => 200, // skip JPEG headers
+        "BMP" => 54,           // standard BMP header
+        "GIF" => 13,           // GIF header (6 + 7 logical screen)
+        _ => 50,
     };
     let data = if bytes.len() > skip { &bytes[skip..] } else { bytes };
     let step = (data.len() / 64).max(3);
@@ -368,41 +412,69 @@ fn sample_colours(bytes: &[u8], fmt: &str) -> Vec<(u8, u8, u8)> {
 }
 
 fn describe_palette(colours: &[(u8, u8, u8)]) -> String {
-    if colours.is_empty() { return "undetermined colours".to_string(); }
+    if colours.is_empty() {
+        return "undetermined colours".to_string();
+    }
     let avg_r: u32 = colours.iter().map(|c| c.0 as u32).sum::<u32>() / colours.len() as u32;
     let avg_g: u32 = colours.iter().map(|c| c.1 as u32).sum::<u32>() / colours.len() as u32;
     let avg_b: u32 = colours.iter().map(|c| c.2 as u32).sum::<u32>() / colours.len() as u32;
 
-    let dominant = if avg_r > avg_g && avg_r > avg_b { "warm red/orange tones" }
-        else if avg_g > avg_r && avg_g > avg_b { "cool green tones" }
-        else if avg_b > avg_r && avg_b > avg_g { "blue/cool tones" }
-        else if avg_r > 200 && avg_g > 200 && avg_b > 200 { "mostly white/light tones" }
-        else if avg_r < 60 && avg_g < 60 && avg_b < 60 { "dark/near-black tones" }
-        else { "mixed neutral tones" };
+    let dominant = if avg_r > avg_g && avg_r > avg_b {
+        "warm red/orange tones"
+    } else if avg_g > avg_r && avg_g > avg_b {
+        "cool green tones"
+    } else if avg_b > avg_r && avg_b > avg_g {
+        "blue/cool tones"
+    } else if avg_r > 200 && avg_g > 200 && avg_b > 200 {
+        "mostly white/light tones"
+    } else if avg_r < 60 && avg_g < 60 && avg_b < 60 {
+        "dark/near-black tones"
+    } else {
+        "mixed neutral tones"
+    };
 
     // Calculate colour variance (saturation proxy)
-    let saturation: u32 = colours.iter().map(|c| {
-        let mx = c.0.max(c.1).max(c.2) as u32;
-        let mn = c.0.min(c.1).min(c.2) as u32;
-        mx - mn
-    }).sum::<u32>() / colours.len() as u32;
+    let saturation: u32 = colours
+        .iter()
+        .map(|c| {
+            let mx = c.0.max(c.1).max(c.2) as u32;
+            let mn = c.0.min(c.1).min(c.2) as u32;
+            mx - mn
+        })
+        .sum::<u32>()
+        / colours.len() as u32;
 
-    let variety = if saturation > 80 { "highly colourful/saturated" }
-        else if saturation > 40 { "moderately colourful" }
-        else { "low saturation/greyscale-like" };
+    let variety = if saturation > 80 {
+        "highly colourful/saturated"
+    } else if saturation > 40 {
+        "moderately colourful"
+    } else {
+        "low saturation/greyscale-like"
+    };
 
     format!("{}, {}", dominant, variety)
 }
 
 fn brightness_class(colours: &[(u8, u8, u8)]) -> &'static str {
-    if colours.is_empty() { return "unknown brightness"; }
-    let avg: u32 = colours.iter().map(|c| (c.0 as u32 + c.1 as u32 + c.2 as u32) / 3).sum::<u32>()
+    if colours.is_empty() {
+        return "unknown brightness";
+    }
+    let avg: u32 = colours
+        .iter()
+        .map(|c| (c.0 as u32 + c.1 as u32 + c.2 as u32) / 3)
+        .sum::<u32>()
         / colours.len() as u32;
-    if avg > 200 { "very bright / high-key" }
-    else if avg > 140 { "bright / well-lit" }
-    else if avg > 80  { "medium brightness" }
-    else if avg > 40  { "dark / low-key" }
-    else              { "very dark / near-black" }
+    if avg > 200 {
+        "very bright / high-key"
+    } else if avg > 140 {
+        "bright / well-lit"
+    } else if avg > 80 {
+        "medium brightness"
+    } else if avg > 40 {
+        "dark / low-key"
+    } else {
+        "very dark / near-black"
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -410,7 +482,9 @@ fn brightness_class(colours: &[(u8, u8, u8)]) -> &'static str {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn detect_image(bytes: &[u8]) -> (&'static str, u32, u32) {
-    if bytes.len() < 4 { return ("Unknown", 0, 0); }
+    if bytes.len() < 4 {
+        return ("Unknown", 0, 0);
+    }
 
     // PNG: magic = 137 80 78 71 13 10 26 10
     if bytes.len() >= 24 && bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -441,10 +515,7 @@ fn detect_image(bytes: &[u8]) -> (&'static str, u32, u32) {
     }
 
     // WebP: RIFF....WEBP
-    if bytes.len() >= 12
-        && bytes.starts_with(b"RIFF")
-        && &bytes[8..12] == b"WEBP"
-    {
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         let (w, h) = parse_webp_size(bytes);
         return ("WebP", w, h);
     }
@@ -460,26 +531,37 @@ fn detect_image(bytes: &[u8]) -> (&'static str, u32, u32) {
 fn parse_jpeg_size(bytes: &[u8]) -> (u32, u32) {
     let mut i = 2;
     while i + 3 < bytes.len() {
-        if bytes[i] != 0xFF { break; }
+        if bytes[i] != 0xFF {
+            break;
+        }
         let marker = bytes[i + 1];
         // SOF markers: C0, C1, C2, C3, C5, C6, C7, C9, CA, CB, CD, CE, CF
-        let is_sof = matches!(marker, 0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF);
+        let is_sof = matches!(
+            marker,
+            0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF
+        );
         if is_sof && i + 9 < bytes.len() {
             // SOF: FF Cx  len(2)  bits(1)  height(2)  width(2)
             let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
             let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
             return (w, h);
         }
-        if i + 3 >= bytes.len() { break; }
+        if i + 3 >= bytes.len() {
+            break;
+        }
         let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
-        if len < 2 { break; }
+        if len < 2 {
+            break;
+        }
         i += 2 + len;
     }
     (0, 0)
 }
 
 fn parse_webp_size(bytes: &[u8]) -> (u32, u32) {
-    if bytes.len() < 30 { return (0, 0); }
+    if bytes.len() < 30 {
+        return (0, 0);
+    }
     // VP8 bitstream: "VP8 " at offset 12
     if &bytes[12..16] == b"VP8 " && bytes.len() >= 30 {
         // VP8 frame: skip 3 bytes frame tag, then "9d012a" signature
@@ -510,7 +592,15 @@ fn curl_post_json(url: &str, api_key: &str, body: &str, timeout_s: u64) -> Resul
     if !url.starts_with("https://") {
         return Err(format!("URL must use HTTPS: {}", &url[..url.len().min(60)]));
     }
-    let output = curl_with_config(url, &[format!("Authorization: Bearer {}", api_key), "Content-Type: application/json".to_string()], body, timeout_s)?;
+    let output = curl_with_config(
+        url,
+        &[
+            format!("Authorization: Bearer {}", api_key),
+            "Content-Type: application/json".to_string(),
+        ],
+        body,
+        timeout_s,
+    )?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -557,24 +647,27 @@ fn extract_str_val(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\":", key);
     let pos = json.find(&needle)?;
     let rest = json[pos + needle.len()..].trim_start();
-    if !rest.starts_with('"') { return None; }
+    if !rest.starts_with('"') {
+        return None;
+    }
     let inner = &rest[1..];
     let mut result = String::new();
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
         match ch {
-            '"'  => break,
-            '\\' => {
-                match chars.next() {
-                    Some('n')  => result.push('\n'),
-                    Some('t')  => result.push('\t'),
-                    Some('r')  => result.push('\r'),
-                    Some('"')  => result.push('"'),
-                    Some('\\') => result.push('\\'),
-                    Some(c)    => { result.push('\\'); result.push(c); }
-                    None       => break,
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => result.push('\n'),
+                Some('t') => result.push('\t'),
+                Some('r') => result.push('\r'),
+                Some('"') => result.push('"'),
+                Some('\\') => result.push('\\'),
+                Some(c) => {
+                    result.push('\\');
+                    result.push(c);
                 }
-            }
+                None => break,
+            },
             c => result.push(c),
         }
     }
@@ -587,21 +680,24 @@ fn extract_str_val(json: &str, key: &str) -> Option<String> {
 
 fn fmt_to_mime(fmt: &str) -> &'static str {
     match fmt {
-        "PNG"  => "image/png",
+        "PNG" => "image/png",
         "JPEG" | "JPG" => "image/jpeg",
-        "GIF"  => "image/gif",
-        "BMP"  => "image/bmp",
+        "GIF" => "image/gif",
+        "BMP" => "image/bmp",
         "WebP" => "image/webp",
         "TIFF" => "image/tiff",
-        _      => "image/jpeg",
+        _ => "image/jpeg",
     }
 }
 
 fn str_arg(args: &[Value], idx: usize, ctx: &str) -> Result<String, VmError> {
     match args.get(idx) {
         Some(Value::Str(s)) => Ok(s.clone().into_string()),
-        Some(_) => Err(VmError::runtime_error(format!("{}: argument {} must be a String", ctx, idx))),
-        None    => Err(VmError::runtime_error(format!("{}: missing argument {}", ctx, idx))),
+        Some(_) => Err(VmError::runtime_error(format!(
+            "{}: argument {} must be a String",
+            ctx, idx
+        ))),
+        None => Err(VmError::runtime_error(format!("{}: missing argument {}", ctx, idx))),
     }
 }
 
@@ -611,12 +707,12 @@ fn json_str(s: &str) -> String {
     out.push('"');
     for ch in s.chars() {
         match ch {
-            '"'  => out.push_str("\\\""),
+            '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c    => out.push(c),
+            c => out.push(c),
         }
     }
     out.push('"');
@@ -626,7 +722,7 @@ fn json_str(s: &str) -> String {
 /// Minimal base64 encoder — no external crate needed
 fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     let mut i = 0;
     while i < data.len() {
         let b0 = data[i] as u32;
@@ -635,8 +731,16 @@ fn base64_encode(data: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        if i + 1 < data.len() { out.push(TABLE[((n >> 6) & 63) as usize] as char); } else { out.push('='); }
-        if i + 2 < data.len() { out.push(TABLE[(n & 63) as usize] as char); } else { out.push('='); }
+        if i + 1 < data.len() {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < data.len() {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
         i += 3;
     }
     out
@@ -647,7 +751,15 @@ mod b64_rfc4648_vectors {
     /// RFC 4648 section 10 test vectors, plus high bytes and padding, for this module's own encoder.
     #[test]
     fn encoder_matches_rfc_4648() {
-        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(super::base64_encode(plain.as_bytes()), enc);
         }
         assert_eq!(super::base64_encode(&[0xfb, 0xff, 0xfe]), "+//+");

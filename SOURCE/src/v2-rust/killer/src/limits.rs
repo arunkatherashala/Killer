@@ -71,8 +71,8 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
     let mut line = 1usize;
     let mut prev: u8 = b'\n'; // previous non-space byte
     let mut prefix_run = 0usize; // length of the current run of `!` / `~`
-    // length of the current run of the prefix words `not` / `await` (`not not not x`): each one is
-    // a level of compiler recursion without a bracket
+                                 // length of the current run of the prefix words `not` / `await` (`not not not x`): each one is
+                                 // a level of compiler recursion without a bracket
     let mut word_run = 0usize;
     // a line ended: restart the count unless the next token continues the expression
     let mut pending_reset = false;
@@ -83,7 +83,10 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
         // within a run of `_` (the masked contents of a string) each further byte only lengthens the current
         // word, so the run is skipped at once: a multi-megabyte literal is not walked through the full step
         if c == b'_' && prev == b'_' && !pending_reset {
-            let run = masked[at..].iter().position(|&x| x != b'_').unwrap_or(masked.len() - at);
+            let run = masked[at..]
+                .iter()
+                .position(|&x| x != b'_')
+                .unwrap_or(masked.len() - at);
             wlen += run;
             at += run;
             continue;
@@ -110,7 +113,10 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
             }
             // `else` of an inline conditional (`a if c else b if d else ...`) chains like an operator;
             // after a block's `}` (statement `if` / `else`) the count has just restarted
-            if (wlen == 3 && wbuf[..3] == *b"and") || (wlen == 2 && wbuf[..2] == *b"or") || (wlen == 4 && wbuf[..4] == *b"else") {
+            if (wlen == 3 && wbuf[..3] == *b"and")
+                || (wlen == 2 && wbuf[..2] == *b"or")
+                || (wlen == 4 && wbuf[..4] == *b"else")
+            {
                 if let Some(last) = counts.last_mut() {
                     *last += 1;
                     if *last > MAX_OPERATORS {
@@ -122,7 +128,10 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
         }
         if c == b'\n' {
             line += 1;
-            let continues = matches!(prev, b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'&' | b'|' | b'^' | b'=' | b'?' | b'(' | b'[' | b',');
+            let continues = matches!(
+                prev,
+                b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'&' | b'|' | b'^' | b'=' | b'?' | b'(' | b'[' | b','
+            );
             if depth == 0 {
                 counts[0] = 0;
                 pending_reset = false;
@@ -140,7 +149,10 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
         }
         if pending_reset {
             pending_reset = false;
-            if !matches!(c, b'+' | b'*' | b'/' | b'%' | b'<' | b'>' | b'&' | b'|' | b'^' | b'?' | b'.' | b',') {
+            if !matches!(
+                c,
+                b'+' | b'*' | b'/' | b'%' | b'<' | b'>' | b'&' | b'|' | b'^' | b'?' | b'.' | b','
+            ) {
                 if let Some(last) = counts.last_mut() {
                     *last = 0;
                 }
@@ -171,7 +183,29 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
                 counts.push(0);
                 // `{` after an operand (`)`, a word, `else`) opens a block; after `=`, `(`, `,`, an
                 // operator or at the start of a statement it is a dict literal
-                braces.push(c == b'{' && !matches!(prev, b'=' | b'(' | b'[' | b',' | b':' | b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'&' | b'|' | b'^' | b'?' | b'!' | b'~'));
+                braces.push(
+                    c == b'{'
+                        && !matches!(
+                            prev,
+                            b'=' | b'('
+                                | b'['
+                                | b','
+                                | b':'
+                                | b'+'
+                                | b'-'
+                                | b'*'
+                                | b'/'
+                                | b'%'
+                                | b'<'
+                                | b'>'
+                                | b'&'
+                                | b'|'
+                                | b'^'
+                                | b'?'
+                                | b'!'
+                                | b'~'
+                        ),
+                );
             }
             b')' | b']' | b'}' => {
                 if depth > 0 {
@@ -201,9 +235,14 @@ pub fn check_source(source: &str) -> Result<(), VmError> {
                 }
             }
             b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'&' | b'|' | b'^' | b'?' | b'=' => {
-                let operand_before = prev.is_ascii_alphanumeric() || matches!(prev, b')' | b']' | b'}' | b'_' | b'"' | b'\'' | b'`');
+                let operand_before =
+                    prev.is_ascii_alphanumeric() || matches!(prev, b')' | b']' | b'}' | b'_' | b'"' | b'\'' | b'`');
                 // `==` and `!=` count at their second character; a lone `=` is an assignment
-                let counts_here = if c == b'=' { matches!(prev, b'=' | b'!') } else { operand_before };
+                let counts_here = if c == b'=' {
+                    matches!(prev, b'=' | b'!')
+                } else {
+                    operand_before
+                };
                 if counts_here {
                     if let Some(last) = counts.last_mut() {
                         *last += 1;
@@ -227,42 +266,81 @@ mod tests {
     #[test]
     fn ordinary_code_passes() {
         assert!(check_source("fn f(a, b) {\n  return (a + b) * [1, 2, -3][0]\n}\nx = f(1, 2) - 4\n").is_ok());
-        let long_literal = format!("x = [{}]\n", (0..100_000).map(|i| format!("-{i}")).collect::<Vec<_>>().join(", "));
+        let long_literal = format!(
+            "x = [{}]\n",
+            (0..100_000).map(|i| format!("-{i}")).collect::<Vec<_>>().join(", ")
+        );
         assert!(check_source(&long_literal).is_ok());
     }
 
     #[test]
     fn long_function_bodies_and_logical_chains() {
         // 3000 statements with an operator each, in one block: not one expression
-        let body: String = (0..3000).map(|i| format!("  a = a + {i}
-")).collect();
-        assert!(check_source(&format!("fn f(a) {{
+        let body: String = (0..3000)
+            .map(|i| {
+                format!(
+                    "  a = a + {i}
+"
+                )
+            })
+            .collect();
+        assert!(check_source(&format!(
+            "fn f(a) {{
 {body}  return a
 }}
-")).is_ok());
+"
+        ))
+        .is_ok());
         // but one endless logical chain is refused, whatever the spelling
         for join in [" and ", " or ", " && ", " || ", " == ", " ?? "] {
-            let e = check_source(&format!("x = {}
-", vec!["a"; 3000].join(join))).unwrap_err().to_string();
+            let e = check_source(&format!(
+                "x = {}
+",
+                vec!["a"; 3000].join(join)
+            ))
+            .unwrap_err()
+            .to_string();
             assert!(e.contains("expression is too long"), "{join}: {e}");
         }
         // postfix chains count too
-        assert!(check_source(&format!("x = d{}
-", ".a".repeat(3000))).is_err());
-        assert!(check_source(&format!("x = d{}
-", "[0]".repeat(3000))).is_err());
-        assert!(check_source(&format!("x = d{}
-", ".a".repeat(100))).is_ok());
-        assert!(check_source("x = 1.5 + 2.25
+        assert!(check_source(&format!(
+            "x = d{}
+",
+            ".a".repeat(3000)
+        ))
+        .is_err());
+        assert!(check_source(&format!(
+            "x = d{}
+",
+            "[0]".repeat(3000)
+        ))
+        .is_err());
+        assert!(check_source(&format!(
+            "x = d{}
+",
+            ".a".repeat(100)
+        ))
+        .is_ok());
+        assert!(check_source(
+            "x = 1.5 + 2.25
 y = a.b(c)[0].d
-").is_ok());
+"
+        )
+        .is_ok());
         // across lines, a continuation does not restart the count
-        let chain: String = (0..3000).map(|_| "  a +
-").collect();
-        assert!(check_source(&format!("fn f(a) {{
+        let chain: String = (0..3000)
+            .map(|_| {
+                "  a +
+"
+            })
+            .collect();
+        assert!(check_source(&format!(
+            "fn f(a) {{
   x = {chain}  1
 }}
-")).is_err());
+"
+        ))
+        .is_err());
     }
 
     #[test]
@@ -277,17 +355,26 @@ y = a.b(c)[0].d
     fn prefix_word_runs_and_conditional_chains_are_refused() {
         // fuzz_smoke: `not not ... x` / `await await ...` recursed once per word with no bracket
         for w in ["not ", "await "] {
-            let e = check_source(&format!("x = {}1\n", w.repeat(5000))).unwrap_err().to_string();
+            let e = check_source(&format!("x = {}1\n", w.repeat(5000)))
+                .unwrap_err()
+                .to_string();
             assert!(e.contains("in a row"), "{w}: {e}");
             assert!(check_source(&format!("x = {}1\n", w.repeat(150))).is_ok(), "{w}");
             // separated by other tokens they are no run
-            assert!(check_source(&format!("x = {}1\n", format!("{w}a and ").repeat(400))).is_ok(), "{w}");
+            assert!(
+                check_source(&format!("x = {}1\n", format!("{w}a and ").repeat(400))).is_ok(),
+                "{w}"
+            );
         }
         assert!(check_source("nothing = not notable\nawaited = await f()\n").is_ok());
-        let e = check_source(&format!("x = {}1\n", "1 if c else ".repeat(3000))).unwrap_err().to_string();
+        let e = check_source(&format!("x = {}1\n", "1 if c else ".repeat(3000)))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("expression is too long"), "{e}");
         // a statement `if` / `else if` chain is not one expression
-        let chain: String = (0..3000).map(|i| format!("if a == {i} {{\n  x = 1\n}} else ")).collect();
+        let chain: String = (0..3000)
+            .map(|i| format!("if a == {i} {{\n  x = 1\n}} else "))
+            .collect();
         assert!(check_source(&format!("fn f(a) {{\n{chain}{{\n  x = 2\n}}\n}}\n")).is_ok());
     }
 
@@ -297,7 +384,10 @@ y = a.b(c)[0].d
         for _ in 0..MAX_EXPR_DEPTH {
             held.push(ExprDepth::enter(1).unwrap());
         }
-        assert!(ExprDepth::enter(7).unwrap_err().to_string().contains("Line 7: expression is nested too deeply"));
+        assert!(ExprDepth::enter(7)
+            .unwrap_err()
+            .to_string()
+            .contains("Line 7: expression is nested too deeply"));
         held.clear();
         assert!(ExprDepth::enter(1).is_ok());
     }
@@ -312,12 +402,20 @@ y = a.b(c)[0].d
 
     #[test]
     fn long_prefix_operator_chains_are_refused() {
-        let e = check_source(&format!("x = {}true
-", "!".repeat(5000))).unwrap_err().to_string();
+        let e = check_source(&format!(
+            "x = {}true
+",
+            "!".repeat(5000)
+        ))
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("in a row"), "{e}");
-        assert!(check_source("x = !!!true
+        assert!(check_source(
+            "x = !!!true
 y = a != b
-").is_ok());
+"
+        )
+        .is_ok());
     }
 
     #[test]

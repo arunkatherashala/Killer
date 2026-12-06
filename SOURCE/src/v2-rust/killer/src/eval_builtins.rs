@@ -83,14 +83,26 @@ fn literal(v: &Value, who: &str) -> Result<String, VmError> {
             }
             format!("{{{}}}", parts.join(", "))
         }
-        other => return err(format!("{}(): a variable of type {} cannot be passed in (use numbers, strings, lists and dicts)", who, other.type_name())),
+        other => {
+            return err(format!(
+                "{}(): a variable of type {} cannot be passed in (use numbers, strings, lists and dicts)",
+                who,
+                other.type_name()
+            ))
+        }
     })
 }
 
 fn run(who: &str, args: &[Value]) -> Result<Value, VmError> {
     let code = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        Some(other) => return err(format!("{}() expects the code as a string, got {}", who, other.type_name())),
+        Some(other) => {
+            return err(format!(
+                "{}() expects the code as a string, got {}",
+                who,
+                other.type_name()
+            ))
+        }
         None => return err(format!("{}() expects the code as a string", who)),
     };
     let mut prelude = String::new();
@@ -113,13 +125,22 @@ fn run(who: &str, args: &[Value]) -> Result<Value, VmError> {
         None | Some(Value::Null) => crate::memcap::resolve_mb(None),
         Some(Value::Dict(o)) => {
             if let Some(k) = o.keys().into_iter().find(|k| k != "max_memory_mb") {
-                return err(format!("{}(): unknown option \"{}\" (the only option is max_memory_mb)", who, k));
+                return err(format!(
+                    "{}(): unknown option \"{}\" (the only option is max_memory_mb)",
+                    who, k
+                ));
             }
             match o.get("max_memory_mb") {
                 None | Some(Value::Null) => crate::memcap::resolve_mb(None),
                 Some(Value::Integer(i)) => crate::memcap::resolve_mb(Some(i as f64)),
                 Some(Value::Number(n)) => crate::memcap::resolve_mb(Some(n)),
-                Some(other) => return err(format!("{}(): max_memory_mb must be a number, got {}", who, other.type_name())),
+                Some(other) => {
+                    return err(format!(
+                        "{}(): max_memory_mb must be a number, got {}",
+                        who,
+                        other.type_name()
+                    ))
+                }
             }
         }
         Some(other) => return err(format!("{}() options must be a dict, got {}", who, other.type_name())),
@@ -154,7 +175,11 @@ fn run(who: &str, args: &[Value]) -> Result<Value, VmError> {
         let mut vm = crate::vm::VirtualMachine::new();
         // a fresh VM defaults to the trusted capability set: hand it the caller's instead, so eval cannot escalate
         vm.set_capabilities(crate::security::current_capabilities());
-        vm.set_execution_budget(Some(crate::security::ExecutionBudget { max_instruction_steps: MAX_STEPS, max_wall_ms: wall_ms, max_heap_bytes: mem_mb * 1024 * 1024 }));
+        vm.set_execution_budget(Some(crate::security::ExecutionBudget {
+            max_instruction_steps: MAX_STEPS,
+            max_wall_ms: wall_ms,
+            max_heap_bytes: mem_mb * 1024 * 1024,
+        }));
         vm.run(&program).map_err(|e| shift(e, nested))?;
         let globals = vm.get_globals();
         if who == "eval" {
@@ -215,5 +240,8 @@ fn shift(e: VmError, injected_lines: usize) -> VmError {
     if injected_lines == 0 {
         return e;
     }
-    VmError::runtime_error(format!("{} (the first {} line(s) are the passed-in variables)", e, injected_lines))
+    VmError::runtime_error(format!(
+        "{} (the first {} line(s) are the passed-in variables)",
+        e, injected_lines
+    ))
 }

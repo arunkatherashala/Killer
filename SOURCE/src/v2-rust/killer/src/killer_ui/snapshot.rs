@@ -1,8 +1,8 @@
 //! Dependency-free **JSON** snapshots of headless UI state (web lane, HTTP panels, tests).
 //! No `serde` — keeps default `killer-native` lean.
 
-use super::runtime_headless::HeadlessFrame;
 use super::patch::UiEvent;
+use super::runtime_headless::HeadlessFrame;
 
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
@@ -38,9 +38,11 @@ fn ui_event_json(e: &UiEvent) -> String {
                 json_escape(id),
                 if *on { "true" } else { "false" }
             )
-        }        other => {
+        }
+        other => {
             format!(r#"{{"UiEvent":"{:?}"}}"#, other)
-        }    }
+        }
+    }
 }
 
 /// JSON object: `killer_ui_engine_version`, `cooked`, `events`, `events_pending`.

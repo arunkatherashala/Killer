@@ -31,9 +31,17 @@ use std::time::Duration;
 
 enum Sock {
     Listener(TcpListener),
-    Tcp { stream: Conn, buf: Vec<u8> },
+    Tcp {
+        stream: Conn,
+        buf: Vec<u8>,
+    },
     Udp(UdpSocket),
-    Ws { stream: Conn, buf: Vec<u8>, client: bool, closed: bool },
+    Ws {
+        stream: Conn,
+        buf: Vec<u8>,
+        client: bool,
+        closed: bool,
+    },
 }
 
 /// A byte stream: a plain TCP socket, or a TLS connection made through the system `openssl s_client` (which checks the
@@ -58,7 +66,11 @@ struct RustlsConn {
 #[cfg(feature = "tls-rustls")]
 impl Drop for RustlsConn {
     fn drop(&mut self) {
-        self.w.close(if self.server { Some(Duration::from_secs(2)) } else { None });
+        self.w.close(if self.server {
+            Some(Duration::from_secs(2))
+        } else {
+            None
+        });
     }
 }
 
@@ -126,7 +138,17 @@ impl Conn {
                 if e.is_empty() {
                     String::new()
                 } else {
-                    format!(" (TLS: {})", e.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("; "))
+                    format!(
+                        " (TLS: {})",
+                        e.lines()
+                            .rev()
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )
                 }
             }
         }
@@ -157,7 +179,9 @@ impl Read for Conn {
                     };
                     match got {
                         Ok(v) => t.pending = v,
-                        Err(RecvTimeoutError::Timeout) => return Err(std::io::Error::new(ErrorKind::TimedOut, "timed out")),
+                        Err(RecvTimeoutError::Timeout) => {
+                            return Err(std::io::Error::new(ErrorKind::TimedOut, "timed out"))
+                        }
                         Err(RecvTimeoutError::Disconnected) => return Ok(0),
                     }
                 }
@@ -178,7 +202,10 @@ impl Write for Conn {
             Conn::Tcp(s) => s.write(buf),
             Conn::Tls(t) => match t.stdin.as_mut() {
                 Some(w) => w.write(buf),
-                None => Err(std::io::Error::new(ErrorKind::BrokenPipe, "the TLS connection is closed")),
+                None => Err(std::io::Error::new(
+                    ErrorKind::BrokenPipe,
+                    "the TLS connection is closed",
+                )),
             },
             #[cfg(feature = "tls-rustls")]
             Conn::Rustls(t) => t.w.write(buf),
@@ -199,8 +226,15 @@ impl Write for Conn {
 /// used otherwise (by the `openssl` backend).
 fn tls_connect(addr: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmError> {
     let (host, port) = match addr.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && p.parse::<u16>().is_ok() => (h.trim_matches(|c| c == '[' || c == ']').to_string(), p.to_string()),
-        _ => return err(format!("{}(): the address must look like host:port, got '{}'", who, addr)),
+        Some((h, p)) if !h.is_empty() && p.parse::<u16>().is_ok() => {
+            (h.trim_matches(|c| c == '[' || c == ']').to_string(), p.to_string())
+        }
+        _ => {
+            return err(format!(
+                "{}(): the address must look like host:port, got '{}'",
+                who, addr
+            ))
+        }
     };
     if host.starts_with('-') || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return err(format!("{}(): bad host name", who));
@@ -215,7 +249,12 @@ fn tls_connect(addr: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmE
         let _ = port;
         let sock = connect(addr, 10_000, who)?;
         let (r, w) = crate::net_rustls::client(sock, &host, ca_file, who)?;
-        Ok(Conn::Rustls(Box::new(RustlsConn { r, w, addr: addr.to_string(), server: false })))
+        Ok(Conn::Rustls(Box::new(RustlsConn {
+            r,
+            w,
+            addr: addr.to_string(),
+            server: false,
+        })))
     }
     #[cfg(not(feature = "tls-rustls"))]
     tls_connect_openssl(addr, &host, &port, ca_file, who)
@@ -223,9 +262,15 @@ fn tls_connect(addr: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmE
 
 #[cfg(not(feature = "tls-rustls"))]
 fn tls_connect_openssl(addr: &str, host: &str, port: &str, ca_file: Option<&str>, who: &str) -> Result<Conn, VmError> {
-    let openssl = crate::tool_path::openssl().map_err(|e| VmError::runtime_error(format!("{}(): TLS needs the `openssl` command-line tool: {}", who, e)))?;
+    let openssl = crate::tool_path::openssl()
+        .map_err(|e| VmError::runtime_error(format!("{}(): TLS needs the `openssl` command-line tool: {}", who, e)))?;
     let mut cmd = Command::new(openssl);
-    cmd.arg("s_client").arg("-quiet").arg("-connect").arg(format!("{}:{}", host, port)).arg("-servername").arg(&host);
+    cmd.arg("s_client")
+        .arg("-quiet")
+        .arg("-connect")
+        .arg(format!("{}:{}", host, port))
+        .arg("-servername")
+        .arg(host);
     cmd.arg("-verify_return_error").arg("-verify_hostname").arg(host);
     if let Some(f) = ca_file {
         if !std::path::Path::new(f).is_file() {
@@ -236,7 +281,12 @@ fn tls_connect_openssl(addr: &str, host: &str, port: &str, ca_file: Option<&str>
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return err(format!("{}(): TLS cannot start the `openssl` command-line tool ({})", who, e)),
+        Err(e) => {
+            return err(format!(
+                "{}(): TLS cannot start the `openssl` command-line tool ({})",
+                who, e
+            ))
+        }
     };
     let out = child.stdout.take().unwrap();
     let errp = child.stderr.take().unwrap();
@@ -246,7 +296,14 @@ fn tls_connect_openssl(addr: &str, host: &str, port: &str, ca_file: Option<&str>
 
 /// Wrap a TLS child process (plain text read from its stdout on a helper thread, stderr collected) as a connection.
 #[cfg_attr(feature = "tls-rustls", allow(dead_code))]
-fn pipe_conn(child: Child, stdin: Option<ChildStdin>, mut out: impl Read + Send + 'static, mut errp: impl Read + Send + 'static, addr: String, graceful: bool) -> Conn {
+fn pipe_conn(
+    child: Child,
+    stdin: Option<ChildStdin>,
+    mut out: impl Read + Send + 'static,
+    mut errp: impl Read + Send + 'static,
+    addr: String,
+    graceful: bool,
+) -> Conn {
     let (tx, rx) = channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut b = [0u8; 8192];
@@ -271,7 +328,16 @@ fn pipe_conn(child: Child, stdin: Option<ChildStdin>, mut out: impl Read + Send 
             }
         }
     });
-    Conn::Tls(Box::new(TlsPipe { child, stdin, rx, pending: Vec::new(), timeout: None, errors, addr, graceful }))
+    Conn::Tls(Box::new(TlsPipe {
+        child,
+        stdin,
+        rx,
+        pending: Vec::new(),
+        timeout: None,
+        errors,
+        addr,
+        graceful,
+    }))
 }
 
 /// A connection accepted on listener `id`: plain, or (for a `tls_listen` listener) with TLS terminated by `openssl`.
@@ -283,7 +349,12 @@ fn wrap_accepted(id: u64, raw: TcpStream, who: &str) -> Result<Conn, VmError> {
             #[cfg(feature = "tls-rustls")]
             {
                 let (r, w) = crate::net_rustls::server(raw, &cert, &key, who)?;
-                Ok(Conn::Rustls(Box::new(RustlsConn { r, w, addr: peer, server: true })))
+                Ok(Conn::Rustls(Box::new(RustlsConn {
+                    r,
+                    w,
+                    addr: peer,
+                    server: true,
+                })))
             }
             #[cfg(not(feature = "tls-rustls"))]
             {
@@ -312,8 +383,27 @@ thread_local! {
 }
 
 const NAMES: &[&str] = &[
-    "tcp_listen", "tcp_accept", "tcp_connect", "sock_send", "sock_recv", "sock_recv_line", "sock_addr", "sock_peer",
-    "sock_close", "tcp_connect_tls", "tls_error", "tls_listen", "tls_accept", "udp_bind", "udp_send", "udp_recv", "ws_connect", "ws_accept", "ws_send", "ws_recv", "ws_close",
+    "tcp_listen",
+    "tcp_accept",
+    "tcp_connect",
+    "sock_send",
+    "sock_recv",
+    "sock_recv_line",
+    "sock_addr",
+    "sock_peer",
+    "sock_close",
+    "tcp_connect_tls",
+    "tls_error",
+    "tls_listen",
+    "tls_accept",
+    "udp_bind",
+    "udp_send",
+    "udp_recv",
+    "ws_connect",
+    "ws_accept",
+    "ws_send",
+    "ws_recv",
+    "ws_close",
 ];
 
 /// True when `name` is one of this module's builtins (the compiler needs the list too).
@@ -332,7 +422,12 @@ fn err<T>(msg: impl Into<String>) -> Result<T, VmError> {
 fn string<'a>(args: &'a [Value], i: usize, who: &str) -> Result<&'a str, VmError> {
     match args.get(i) {
         Some(Value::Str(s)) => Ok(s.as_str()),
-        Some(other) => err(format!("{}(): argument {} must be a string, got {}", who, i + 1, other.type_name())),
+        Some(other) => err(format!(
+            "{}(): argument {} must be a string, got {}",
+            who,
+            i + 1,
+            other.type_name()
+        )),
         None => err(format!("{}() is missing argument {}", who, i + 1)),
     }
 }
@@ -341,7 +436,12 @@ fn whole(args: &[Value], i: usize, who: &str, default: Option<u64>) -> Result<u6
     match args.get(i) {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => Ok(*n as u64),
         Some(Value::Integer(n)) if *n >= 0 => Ok(*n as u64),
-        Some(other) => err(format!("{}(): argument {} must be a whole number >= 0, got {}", who, i + 1, other.type_name())),
+        Some(other) => err(format!(
+            "{}(): argument {} must be a whole number >= 0, got {}",
+            who,
+            i + 1,
+            other.type_name()
+        )),
         None => default.ok_or_else(|| VmError::runtime_error(format!("{}() is missing argument {}", who, i + 1))),
     }
 }
@@ -386,7 +486,9 @@ fn with_sock<T>(id: u64, who: &str, f: impl FnOnce(&mut Sock) -> Result<T, VmErr
 
 fn resolve(addr: &str, who: &str) -> Result<SocketAddr, VmError> {
     match addr.to_socket_addrs() {
-        Ok(mut it) => it.next().ok_or_else(|| VmError::runtime_error(format!("{}(): cannot resolve \"{}\"", who, addr))),
+        Ok(mut it) => it
+            .next()
+            .ok_or_else(|| VmError::runtime_error(format!("{}(): cannot resolve \"{}\"", who, addr))),
         Err(e) => err(format!("{}(): bad address \"{}\": {}", who, addr, e)),
     }
 }
@@ -540,14 +642,20 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                 _ => err(format!("{}(): not a listener", name)),
             })?;
             Ok(match got {
-                Some(stream) => insert(Sock::Tcp { stream: wrap_accepted(id, stream, name)?, buf: Vec::new() }),
+                Some(stream) => insert(Sock::Tcp {
+                    stream: wrap_accepted(id, stream, name)?,
+                    buf: Vec::new(),
+                }),
                 None => Value::Null,
             })
         }
         "tcp_connect" => {
             let addr = string(args, 0, name)?;
             let ms = whole(args, 1, name, Some(10_000))?;
-            Ok(insert(Sock::Tcp { stream: Conn::Tcp(connect(addr, ms, name)?), buf: Vec::new() }))
+            Ok(insert(Sock::Tcp {
+                stream: Conn::Tcp(connect(addr, ms, name)?),
+                buf: Vec::new(),
+            }))
         }
         "tls_error" => {
             let id = handle(args, name)?;
@@ -559,7 +667,10 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
         "tcp_connect_tls" => {
             let addr = string(args, 0, name)?;
             let ca = opt_str(args, 1, "ca_file");
-            Ok(insert(Sock::Tcp { stream: tls_connect(addr, ca.as_deref(), name)?, buf: Vec::new() }))
+            Ok(insert(Sock::Tcp {
+                stream: tls_connect(addr, ca.as_deref(), name)?,
+                buf: Vec::new(),
+            }))
         }
         "sock_send" => {
             let id = handle(args, name)?;
@@ -616,7 +727,13 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let id = handle(args, name)?;
             let removed = SOCKS.with(|s| s.borrow_mut().remove(&id));
             TLS_CFG.with(|c| c.borrow_mut().remove(&id));
-            if let Some(Sock::Ws { mut stream, mut buf, client, closed: false }) = removed {
+            if let Some(Sock::Ws {
+                mut stream,
+                mut buf,
+                client,
+                closed: false,
+            }) = removed
+            {
                 let _ = stream.write_all(&frame(8, &[], client));
                 if stream.is_tls() {
                     // finish the closing handshake so the TLS child has sent the close frame before it is stopped
@@ -676,7 +793,12 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
                     let mut buf = Vec::new();
                     let allowed = opt_str(args, 2, "allowed_origins").unwrap_or_default();
                     server_handshake(&mut stream, &mut buf, &allowed)?;
-                    Ok(insert(Sock::Ws { stream, buf, client: false, closed: false }))
+                    Ok(insert(Sock::Ws {
+                        stream,
+                        buf,
+                        client: false,
+                        closed: false,
+                    }))
                 }
                 None => Ok(Value::Null),
             }
@@ -685,7 +807,9 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let id = handle(args, name)?;
             let data = string(args, 1, name)?;
             with_sock(id, name, |s| match s {
-                Sock::Ws { stream, client, closed, .. } => {
+                Sock::Ws {
+                    stream, client, closed, ..
+                } => {
                     if *closed {
                         return err("ws_send(): the connection is closed");
                     }
@@ -699,7 +823,12 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
             let id = handle(args, name)?;
             let ms = whole(args, 1, name, Some(0))?;
             with_sock(id, name, |s| match s {
-                Sock::Ws { stream, buf, client, closed } => ws_read(stream, buf, *client, closed, ms),
+                Sock::Ws {
+                    stream,
+                    buf,
+                    client,
+                    closed,
+                } => ws_read(stream, buf, *client, closed, ms),
                 _ => err("ws_recv(): not a WebSocket"),
             })
         }
@@ -728,11 +857,22 @@ fn ws_connect(url: &str, ca_file: Option<&str>) -> Result<Value, VmError> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    if hostport.is_empty() || hostport.chars().any(|c| c.is_whitespace() || c.is_control()) || path.chars().any(|c| c.is_control() || c == ' ') {
+    if hostport.is_empty()
+        || hostport.chars().any(|c| c.is_whitespace() || c.is_control())
+        || path.chars().any(|c| c.is_control() || c == ' ')
+    {
         return err("ws_connect(): bad url");
     }
-    let addr = if hostport.contains(':') { hostport.to_string() } else { format!("{}:{}", hostport, if tls { 443 } else { 80 }) };
-    let mut stream = if tls { tls_connect(&addr, ca_file, "ws_connect")? } else { Conn::Tcp(connect(&addr, 10_000, "ws_connect")?) };
+    let addr = if hostport.contains(':') {
+        hostport.to_string()
+    } else {
+        format!("{}:{}", hostport, if tls { 443 } else { 80 })
+    };
+    let mut stream = if tls {
+        tls_connect(&addr, ca_file, "ws_connect")?
+    } else {
+        Conn::Tcp(connect(&addr, 10_000, "ws_connect")?)
+    };
     let key = base64(&nonce16());
     let req = format!(
         "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
@@ -742,16 +882,26 @@ fn ws_connect(url: &str, ca_file: Option<&str>) -> Result<Value, VmError> {
     let head = read_head(&mut stream, &mut buf, "ws_connect")?;
     let first = head.lines().next().unwrap_or("");
     if !first.contains(" 101") {
-        return err(format!("ws_connect(): the server did not upgrade the connection ({})", first.trim()));
+        return err(format!(
+            "ws_connect(): the server did not upgrade the connection ({})",
+            first.trim()
+        ));
     }
     let want = accept_key(&key);
-    let got = head
-        .lines()
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("sec-websocket-accept")).map(|(_, v)| v.trim().to_string()));
+    let got = head.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(k, _)| k.trim().eq_ignore_ascii_case("sec-websocket-accept"))
+            .map(|(_, v)| v.trim().to_string())
+    });
     if got.as_deref() != Some(want.as_str()) {
         return err("ws_connect(): the server's Sec-WebSocket-Accept value is wrong");
     }
-    Ok(insert(Sock::Ws { stream, buf, client: true, closed: false }))
+    Ok(insert(Sock::Ws {
+        stream,
+        buf,
+        client: true,
+        closed: false,
+    }))
 }
 
 /// Validate a client WebSocket upgrade request; returns the Sec-WebSocket-Key.
@@ -780,12 +930,23 @@ fn check_handshake(head: &str, allowed: &str) -> Result<String, String> {
     }
     let key = match key {
         Some(k) if upgrade && conn_up => k,
-        _ => return Err("400 not a WebSocket request (needs Upgrade: websocket, Connection: Upgrade and Sec-WebSocket-Key)".to_string()),
+        _ => {
+            return Err(
+                "400 not a WebSocket request (needs Upgrade: websocket, Connection: Upgrade and Sec-WebSocket-Key)"
+                    .to_string(),
+            )
+        }
     };
     if let Some(o) = origin {
         let o_l = o.to_ascii_lowercase();
-        let authority = o_l.split_once("://").map(|(_, r)| r.trim_end_matches('/')).unwrap_or("");
-        let ok = allowed.split(',').map(|a| a.trim().to_ascii_lowercase()).any(|a| !a.is_empty() && (a == "*" || a.trim_end_matches('/') == o_l.trim_end_matches('/')))
+        let authority = o_l
+            .split_once("://")
+            .map(|(_, r)| r.trim_end_matches('/'))
+            .unwrap_or("");
+        let ok = allowed
+            .split(',')
+            .map(|a| a.trim().to_ascii_lowercase())
+            .any(|a| !a.is_empty() && (a == "*" || a.trim_end_matches('/') == o_l.trim_end_matches('/')))
             || (host.is_some() && host.as_deref() == Some(authority));
         if !ok {
             return Err(format!("403 cross-origin WebSocket handshake from '{}' rejected (pass {{\"allowed_origins\": \"https://site\"}} to ws_accept to allow it)", o));
@@ -801,7 +962,13 @@ fn server_handshake(stream: &mut Conn, buf: &mut Vec<u8>, allowed: &str) -> Resu
         Err(e) => {
             let (code, msg) = e.split_once(' ').unwrap_or(("400", "Bad Request"));
             let reason = if code == "403" { "Forbidden" } else { "Bad Request" };
-            let _ = stream.write_all(format!("HTTP/1.1 {} {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", code, reason).as_bytes());
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {} {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    code, reason
+                )
+                .as_bytes(),
+            );
             return err(format!("ws_accept(): {}", msg));
         }
     };
@@ -826,7 +993,13 @@ fn read_head(stream: &mut Conn, buf: &mut Vec<u8>, who: &str) -> Result<String, 
         }
         let mut chunk = [0u8; 2048];
         match stream.read(&mut chunk) {
-            Ok(0) => return err(format!("{}(): the connection closed during the handshake{}", who, stream.tls_hint())),
+            Ok(0) => {
+                return err(format!(
+                    "{}(): the connection closed during the handshake{}",
+                    who,
+                    stream.tls_hint()
+                ))
+            }
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(e) => return err(format!("{}(): {}", who, e)),
         }
@@ -862,7 +1035,12 @@ fn fill(stream: &mut Conn, buf: &mut Vec<u8>, need: usize, ms: u64) -> Result<bo
         io("ws_recv", stream.set_read_timeout(timeout(ms)))?;
         let mut chunk = [0u8; 4096];
         match stream.read(&mut chunk) {
-            Ok(0) => return err(format!("ws_recv(): the connection closed in the middle of a message{}", stream.tls_hint())),
+            Ok(0) => {
+                return err(format!(
+                    "ws_recv(): the connection closed in the middle of a message{}",
+                    stream.tls_hint()
+                ))
+            }
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(e) if is_timeout(&e) => return Ok(false),
             Err(e) => return err(format!("ws_recv(): {}", e)),
@@ -877,7 +1055,12 @@ pub enum WsParse {
     /// The buffer holds less than the next frame: at least this many bytes are needed in total.
     Need(usize),
     /// A whole frame (unmasked payload) that takes up the first `consumed` bytes of the buffer.
-    Frame { fin: bool, opcode: u8, payload: Vec<u8>, consumed: usize },
+    Frame {
+        fin: bool,
+        opcode: u8,
+        payload: Vec<u8>,
+        consumed: usize,
+    },
     /// A protocol violation: the close code to send (if any) and the error message.
     Fail(Option<u16>, &'static str),
 }
@@ -916,7 +1099,10 @@ pub fn ws_parse_frame(buf: &[u8], message_len: usize) -> WsParse {
         return WsParse::Fail(Some(1009), "ws_recv(): message larger than 64 MB");
     }
     if b0 & 0x08 != 0 && (len > 125 || b0 & 0x80 == 0) {
-        return WsParse::Fail(Some(1002), "ws_recv(): invalid control frame (payload over 125 bytes or fragmented)");
+        return WsParse::Fail(
+            Some(1002),
+            "ws_recv(): invalid control frame (payload over 125 bytes or fragmented)",
+        );
     }
     let total = head + if masked { 4 } else { 0 } + len;
     if buf.len() < total {
@@ -929,7 +1115,12 @@ pub fn ws_parse_frame(buf: &[u8], message_len: usize) -> WsParse {
             *b ^= key[i % 4];
         }
     }
-    WsParse::Frame { fin: b0 & 0x80 != 0, opcode: b0 & 0x0F, payload, consumed: total }
+    WsParse::Frame {
+        fin: b0 & 0x80 != 0,
+        opcode: b0 & 0x0F,
+        payload,
+        consumed: total,
+    }
 }
 
 /// Next text/binary message: `null` on timeout or once the peer has sent close. Pings are answered.
@@ -955,13 +1146,18 @@ fn ws_read(stream: &mut Conn, buf: &mut Vec<u8>, client: bool, closed: &mut bool
                 }
                 return err(msg);
             }
-            WsParse::Frame { fin, opcode, payload, consumed } => {
+            WsParse::Frame {
+                fin,
+                opcode,
+                payload,
+                consumed,
+            } => {
                 buf.drain(..consumed);
                 (fin, opcode, payload)
             }
         };
         match opcode {
-            0 | 1 | 2 => {
+            0..=2 => {
                 if opcode == 0 && !started {
                     *closed = true;
                     let _ = stream.write_all(&frame(8, &1002u16.to_be_bytes(), client));
@@ -1013,7 +1209,12 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
                 40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
                 _ => (b ^ c ^ d, 0xCA62C1D6u32),
             };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wi);
+            let t = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*wi);
             e = d;
             d = c;
             c = b.rotate_left(30);
@@ -1040,7 +1241,11 @@ fn base64(data: &[u8]) -> String {
         let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
         out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
@@ -1076,7 +1281,10 @@ mod tests {
             hex(sha1(b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")),
             "a49b2446a02c645bf419f995b67091253a04a259"
         );
-        assert_eq!(hex(sha1(&vec![b'a'; 1_000_000])), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+        assert_eq!(
+            hex(sha1(&vec![b'a'; 1_000_000])),
+            "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+        );
         // padding edges: 55, 56, 63, 64, 65 bytes (checked against Python hashlib)
         assert_eq!(hex(sha1(&[b'a'; 55])), "c1c8bbdc22796e28c0e15163d20899b65621d65a");
         assert_eq!(hex(sha1(&[b'a'; 56])), "c2db330f6083854c99d4b5bfb6e8f29f201be699");
@@ -1087,7 +1295,15 @@ mod tests {
 
     #[test]
     fn base64_rfc_4648_section_10() {
-        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(base64(plain.as_bytes()), enc);
         }
     }
@@ -1185,7 +1401,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         let t = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
+            let (s, _) = l.accept().unwrap();
             let mut buf = Vec::new();
             let mut closed = false;
             let mut s = Conn::Tcp(s);

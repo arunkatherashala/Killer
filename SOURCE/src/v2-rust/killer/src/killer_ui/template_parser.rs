@@ -6,8 +6,8 @@
 //!
 //! Competitive with JSX (React) and Angular templates.
 
+use super::patch::{ButtonVariant, InputType, SelectOption, Severity, Widget, WidgetId};
 use std::collections::HashMap;
-use super::patch::{Widget, WidgetId, ButtonVariant, InputType, Severity, SelectOption};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Template AST
@@ -88,7 +88,9 @@ impl<'a> TemplateParser<'a> {
         let mut nodes = Vec::new();
         while self.pos < self.input.len() {
             self.skip_whitespace();
-            if self.pos >= self.input.len() { break; }
+            if self.pos >= self.input.len() {
+                break;
+            }
 
             if self.remaining().starts_with("</") {
                 break; // Closing tag — parent handles this
@@ -118,7 +120,9 @@ impl<'a> TemplateParser<'a> {
 
         while self.pos < self.input.len() && self.peek() != Some('>') && self.peek() != Some('/') {
             self.skip_whitespace();
-            if self.peek() == Some('>') || self.peek() == Some('/') { break; }
+            if self.peek() == Some('>') || self.peek() == Some('/') {
+                break;
+            }
 
             let attr_name = self.parse_attr_name()?;
             self.skip_whitespace();
@@ -144,9 +148,9 @@ impl<'a> TemplateParser<'a> {
                 directives.push(Directive::Show(value));
             } else if attr_name.starts_with("k-model") {
                 directives.push(Directive::Model(value));
-            } else if attr_name.starts_with('@') {
+            } else if let Some(stripped) = attr_name.strip_prefix('@') {
                 events.push(EventBinding {
-                    event: attr_name[1..].to_string(),
+                    event: stripped.to_string(),
                     handler: value,
                 });
             } else {
@@ -159,11 +163,19 @@ impl<'a> TemplateParser<'a> {
         let self_closing = self.remaining().starts_with("/>");
         if self_closing {
             self.advance(2); // skip />
-            return Ok(TemplateNode::Element { tag, attrs, children: Vec::new(), directives, events });
+            return Ok(TemplateNode::Element {
+                tag,
+                attrs,
+                children: Vec::new(),
+                directives,
+                events,
+            });
         }
 
         // Skip >
-        if self.peek() == Some('>') { self.advance(1); }
+        if self.peek() == Some('>') {
+            self.advance(1);
+        }
 
         // Parse children
         let children = self.parse_nodes()?;
@@ -176,10 +188,18 @@ impl<'a> TemplateParser<'a> {
                 return Err(format!("mismatched tags: <{}> vs </{}>", tag, close_tag));
             }
             self.skip_whitespace();
-            if self.peek() == Some('>') { self.advance(1); }
+            if self.peek() == Some('>') {
+                self.advance(1);
+            }
         }
 
-        Ok(TemplateNode::Element { tag, attrs, children, directives, events })
+        Ok(TemplateNode::Element {
+            tag,
+            attrs,
+            children,
+            directives,
+            events,
+        })
     }
 
     fn parse_identifier(&mut self) -> Result<String, String> {
@@ -222,7 +242,9 @@ impl<'a> TemplateParser<'a> {
                 self.pos += 1;
             }
             let value = self.input[start..self.pos].to_string();
-            if self.peek() == Some('"') { self.advance(1); }
+            if self.peek() == Some('"') {
+                self.advance(1);
+            }
             Ok(value)
         } else if self.peek() == Some('\'') {
             self.advance(1);
@@ -231,14 +253,18 @@ impl<'a> TemplateParser<'a> {
                 self.pos += 1;
             }
             let value = self.input[start..self.pos].to_string();
-            if self.peek() == Some('\'') { self.advance(1); }
+            if self.peek() == Some('\'') {
+                self.advance(1);
+            }
             Ok(value)
         } else {
             // Unquoted value (until whitespace or > or /)
             let start = self.pos;
             while self.pos < self.input.len() {
                 let ch = self.input.as_bytes()[self.pos];
-                if ch.is_ascii_whitespace() || ch == b'>' || ch == b'/' { break; }
+                if ch.is_ascii_whitespace() || ch == b'>' || ch == b'/' {
+                    break;
+                }
                 self.pos += 1;
             }
             Ok(self.input[start..self.pos].to_string())
@@ -255,10 +281,14 @@ impl<'a> TemplateParser<'a> {
                 b'}' => depth -= 1,
                 _ => {}
             }
-            if depth > 0 { self.pos += 1; }
+            if depth > 0 {
+                self.pos += 1;
+            }
         }
         let expr = self.input[start..self.pos].trim().to_string();
-        if self.peek() == Some('}') { self.advance(1); }
+        if self.peek() == Some('}') {
+            self.advance(1);
+        }
         Ok(TemplateNode::Interpolation(expr))
     }
 
@@ -266,7 +296,9 @@ impl<'a> TemplateParser<'a> {
         let start = self.pos;
         while self.pos < self.input.len() {
             let ch = self.input.as_bytes()[self.pos];
-            if ch == b'<' || ch == b'{' { break; }
+            if ch == b'<' || ch == b'{' {
+                break;
+            }
             self.pos += 1;
         }
         Ok(TemplateNode::Text(self.input[start..self.pos].to_string()))
@@ -285,7 +317,10 @@ pub struct TemplateContext {
 
 impl TemplateContext {
     pub fn new() -> Self {
-        TemplateContext { vars: HashMap::new(), next_id: 0 }
+        TemplateContext {
+            vars: HashMap::new(),
+            next_id: 0,
+        }
     }
 
     pub fn with_vars(vars: HashMap<String, String>) -> Self {
@@ -303,7 +338,9 @@ impl TemplateContext {
 }
 
 impl Default for TemplateContext {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Compile parsed template nodes into Widget tree.
@@ -321,13 +358,25 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
     match node {
         TemplateNode::Text(t) => {
             let trimmed = t.trim();
-            if trimmed.is_empty() { return None; }
-            Some(Widget::Label { id: ctx.gen_id(), text: trimmed.to_string() })
+            if trimmed.is_empty() {
+                return None;
+            }
+            Some(Widget::Label {
+                id: ctx.gen_id(),
+                text: trimmed.to_string(),
+            })
         }
-        TemplateNode::Interpolation(expr) => {
-            Some(Widget::Label { id: ctx.gen_id(), text: ctx.resolve(expr) })
-        }
-        TemplateNode::Element { tag, attrs, children, directives, .. } => {
+        TemplateNode::Interpolation(expr) => Some(Widget::Label {
+            id: ctx.gen_id(),
+            text: ctx.resolve(expr),
+        }),
+        TemplateNode::Element {
+            tag,
+            attrs,
+            children,
+            directives,
+            ..
+        } => {
             // Check k-if directive
             for dir in directives {
                 if let Directive::If(cond) = dir {
@@ -344,12 +393,16 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
 
             match tag_lower.as_str() {
                 "label" | "span" | "text" | "p" | "h1" | "h2" | "h3" => {
-                    let text = attrs.get("text").cloned()
+                    let text = attrs
+                        .get("text")
+                        .cloned()
                         .unwrap_or_else(|| extract_text_children(children, ctx));
                     Some(Widget::Label { id, text })
                 }
                 "button" | "btn" => {
-                    let label = attrs.get("label").cloned()
+                    let label = attrs
+                        .get("label")
+                        .cloned()
                         .unwrap_or_else(|| extract_text_children(children, ctx));
                     let variant = match attrs.get("variant").map(|s| s.as_str()) {
                         Some("secondary") => ButtonVariant::Secondary,
@@ -359,7 +412,12 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                         _ => ButtonVariant::Primary,
                     };
                     let disabled = attrs.get("disabled").map(|v| v != "false").unwrap_or(false);
-                    Some(Widget::Button { id, label, variant, disabled })
+                    Some(Widget::Button {
+                        id,
+                        label,
+                        variant,
+                        disabled,
+                    })
                 }
                 "input" | "textinput" => {
                     let input_type = match attrs.get("type").map(|s| s.as_str()) {
@@ -380,7 +438,10 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                 "textarea" => Some(Widget::TextArea {
                     id,
                     label: attrs.get("label").cloned().unwrap_or_default(),
-                    value: attrs.get("value").cloned().unwrap_or_else(|| extract_text_children(children, ctx)),
+                    value: attrs
+                        .get("value")
+                        .cloned()
+                        .unwrap_or_else(|| extract_text_children(children, ctx)),
                     rows: attrs.get("rows").and_then(|v| v.parse().ok()).unwrap_or(3),
                 }),
                 "checkbox" => Some(Widget::Checkbox {
@@ -389,11 +450,19 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                     checked: attrs.get("checked").map(|v| v != "false").unwrap_or(false),
                 }),
                 "select" | "dropdown" => {
-                    let options: Vec<SelectOption> = child_widgets.iter().filter_map(|w| {
-                        if let Widget::Label { text, .. } = w {
-                            Some(SelectOption { label: text.clone(), value: text.clone() })
-                        } else { None }
-                    }).collect();
+                    let options: Vec<SelectOption> = child_widgets
+                        .iter()
+                        .filter_map(|w| {
+                            if let Widget::Label { text, .. } = w {
+                                Some(SelectOption {
+                                    label: text.clone(),
+                                    value: text.clone(),
+                                })
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
                     Some(Widget::Select {
                         id,
                         label: attrs.get("label").cloned().unwrap_or_default(),
@@ -442,7 +511,8 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                     elevated: attrs.get("elevated").map(|v| v != "false").unwrap_or(false),
                 }),
                 "table" => {
-                    let headers: Vec<String> = attrs.get("headers")
+                    let headers: Vec<String> = attrs
+                        .get("headers")
                         .map(|h| h.split(',').map(|s| s.trim().to_string()).collect())
                         .unwrap_or_default();
                     Some(Widget::Table {
@@ -453,9 +523,16 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                     })
                 }
                 "list" | "ul" | "ol" => {
-                    let items: Vec<String> = child_widgets.iter().filter_map(|w| {
-                        if let Widget::Label { text, .. } = w { Some(text.clone()) } else { None }
-                    }).collect();
+                    let items: Vec<String> = child_widgets
+                        .iter()
+                        .filter_map(|w| {
+                            if let Widget::Label { text, .. } = w {
+                                Some(text.clone())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
                     Some(Widget::List {
                         id,
                         items,
@@ -485,7 +562,10 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                 }),
                 "badge" | "chip" => Some(Widget::Badge {
                     id,
-                    text: attrs.get("text").cloned().unwrap_or_else(|| extract_text_children(children, ctx)),
+                    text: attrs
+                        .get("text")
+                        .cloned()
+                        .unwrap_or_else(|| extract_text_children(children, ctx)),
                     color: attrs.get("color").cloned().unwrap_or_else(|| "#666".into()),
                 }),
                 "progress" | "progressbar" => Some(Widget::ProgressBar {
@@ -502,14 +582,18 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                     id,
                     size: attrs.get("size").and_then(|v| v.parse().ok()).unwrap_or(16.0),
                 }),
-                "form" => Some(Widget::Form { id, children: child_widgets }),
+                "form" => Some(Widget::Form {
+                    id,
+                    children: child_widgets,
+                }),
                 "scrollview" | "scroll" => Some(Widget::ScrollView {
                     id,
                     children: child_widgets,
                     max_height: attrs.get("max-height").and_then(|v| v.parse().ok()).unwrap_or(400.0),
                 }),
                 "tabs" => {
-                    let labels: Vec<String> = attrs.get("labels")
+                    let labels: Vec<String> = attrs
+                        .get("labels")
                         .map(|l| l.split(',').map(|s| s.trim().to_string()).collect())
                         .unwrap_or_default();
                     Some(Widget::Tabs {
@@ -520,21 +604,32 @@ fn compile_node(node: &TemplateNode, ctx: &mut TemplateContext) -> Option<Widget
                     })
                 }
                 // Fallback: unknown tag → div-like Column
-                _ => Some(Widget::Column { id, children: child_widgets }),
+                _ => Some(Widget::Column {
+                    id,
+                    children: child_widgets,
+                }),
             }
         }
     }
 }
 
 fn extract_text_children(children: &[TemplateNode], ctx: &TemplateContext) -> String {
-    children.iter().filter_map(|c| match c {
-        TemplateNode::Text(t) => {
-            let trimmed = t.trim();
-            if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
-        }
-        TemplateNode::Interpolation(expr) => Some(ctx.resolve(expr)),
-        _ => None,
-    }).collect::<Vec<_>>().join("")
+    children
+        .iter()
+        .filter_map(|c| match c {
+            TemplateNode::Text(t) => {
+                let trimmed = t.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            TemplateNode::Interpolation(expr) => Some(ctx.resolve(expr)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -571,7 +666,9 @@ mod tests {
         if let TemplateNode::Element { tag, attrs, .. } = &nodes[0] {
             assert_eq!(tag, "Button");
             assert_eq!(attrs.get("label").unwrap(), "Click Me");
-        } else { panic!("expected element"); }
+        } else {
+            panic!("expected element");
+        }
     }
 
     #[test]
@@ -581,7 +678,9 @@ mod tests {
         if let TemplateNode::Element { tag, children, .. } = &nodes[0] {
             assert_eq!(tag, "Row");
             assert_eq!(children.len(), 2);
-        } else { panic!("expected element"); }
+        } else {
+            panic!("expected element");
+        }
     }
 
     #[test]
@@ -640,16 +739,25 @@ mod tests {
         if let Widget::Button { label, variant, .. } = &widgets[0] {
             assert_eq!(label, "Save");
             assert_eq!(*variant, ButtonVariant::Danger);
-        } else { panic!("expected Button widget"); }
+        } else {
+            panic!("expected Button widget");
+        }
     }
 
     #[test]
     fn compile_input() {
         let widgets = ksx(r#"<Input type="email" placeholder="you@example.com" />"#).unwrap();
-        if let Widget::TextInput { input_type, placeholder, .. } = &widgets[0] {
+        if let Widget::TextInput {
+            input_type,
+            placeholder,
+            ..
+        } = &widgets[0]
+        {
             assert_eq!(*input_type, InputType::Email);
             assert_eq!(placeholder, "you@example.com");
-        } else { panic!("expected TextInput widget"); }
+        } else {
+            panic!("expected TextInput widget");
+        }
     }
 
     #[test]
@@ -658,7 +766,9 @@ mod tests {
         if let Widget::Row { children, gap, .. } = &widgets[0] {
             assert_eq!(children.len(), 2);
             assert_eq!(*gap, 16.0);
-        } else { panic!("expected Row"); }
+        } else {
+            panic!("expected Row");
+        }
     }
 
     #[test]
@@ -680,13 +790,25 @@ mod tests {
                     <Badge text="Error" color="#f00" />
                 </Grid>
             </Card>
-        "##).unwrap();
+        "##)
+        .unwrap();
         assert_eq!(widgets.len(), 1);
-        if let Widget::Card { title, children, elevated, .. } = &widgets[0] {
+        if let Widget::Card {
+            title,
+            children,
+            elevated,
+            ..
+        } = &widgets[0]
+        {
             assert_eq!(title.as_deref(), Some("Dashboard"));
             assert!(*elevated);
             assert_eq!(children.len(), 1);
-            if let Widget::Grid { children: badges, columns, .. } = &children[0] {
+            if let Widget::Grid {
+                children: badges,
+                columns,
+                ..
+            } = &children[0]
+            {
                 assert_eq!(*columns, 3);
                 assert_eq!(badges.len(), 3);
             }
@@ -701,7 +823,8 @@ mod tests {
                 <Input type="email" label="Email" />
                 <Button label="Submit" />
             </Form>
-        "#).unwrap();
+        "#)
+        .unwrap();
         if let Widget::Form { children, .. } = &widgets[0] {
             assert_eq!(children.len(), 3);
         }
@@ -727,7 +850,10 @@ mod tests {
     #[test]
     fn compile_dialog() {
         let widgets = ksx(r#"<Dialog title="Confirm" open="true"><Label text="Sure?" /></Dialog>"#).unwrap();
-        if let Widget::Dialog { title, open, children, .. } = &widgets[0] {
+        if let Widget::Dialog {
+            title, open, children, ..
+        } = &widgets[0]
+        {
             assert_eq!(title, "Confirm");
             assert!(*open);
             assert_eq!(children.len(), 1);

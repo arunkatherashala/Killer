@@ -1,5 +1,5 @@
+use crate::source_location::{ErrorWithLocation, SourceLocation};
 use std::fmt::{Display, Formatter, Result as FmtResult};
-use crate::source_location::{SourceLocation, ErrorWithLocation};
 
 /// Comprehensive error type with location tracking, source context, and stack
 /// traces.
@@ -155,7 +155,9 @@ impl VmError {
     /// can show a source-context snippet with a caret.
     pub fn with_source_context(self, source: &str) -> Self {
         match self {
-            VmError::Rich { inner, stack_frames, .. } => VmError::Rich {
+            VmError::Rich {
+                inner, stack_frames, ..
+            } => VmError::Rich {
                 inner,
                 source_context: Some(source.to_string()),
                 stack_frames,
@@ -241,13 +243,13 @@ impl VmError {
 
     fn error_kind_label(&self) -> &'static str {
         match self.inner_error() {
-            VmError::ParseError { .. }       => "Parse error",
-            VmError::RuntimeError { .. }     => "Runtime error",
-            VmError::IoError { .. }          => "IO error",
-            VmError::SecurityError { .. }    => "Security error",
-            VmError::TypeError { .. }        => "Type error",
-            VmError::CompilationError(_)     => "Compilation error",
-            VmError::Rich { .. }             => unreachable!(),
+            VmError::ParseError { .. } => "Parse error",
+            VmError::RuntimeError { .. } => "Runtime error",
+            VmError::IoError { .. } => "IO error",
+            VmError::SecurityError { .. } => "Security error",
+            VmError::TypeError { .. } => "Type error",
+            VmError::CompilationError(_) => "Compilation error",
+            VmError::Rich { .. } => unreachable!(),
         }
     }
 
@@ -322,9 +324,9 @@ impl VmError {
     /// ```
     pub fn render_rich(&self, source: Option<&str>) -> String {
         let inner = self.inner_error();
-        let kind  = self.error_kind_label();
-        let msg   = self.error_message();
-        let loc   = self.error_location();
+        let kind = self.error_kind_label();
+        let msg = self.error_message();
+        let loc = self.error_location();
         let effective_source = source.or_else(|| self.source_context_str());
         let frames = self.stack_frames_list();
 
@@ -341,10 +343,7 @@ impl VmError {
             if loc.column == 0 {
                 out.push_str(&format!("  --> {}:{}\n", loc.file, loc.line));
             } else {
-                out.push_str(&format!(
-                    "  --> line {}, column {}\n",
-                    loc.line, loc.column,
-                ));
+                out.push_str(&format!("  --> line {}, column {}\n", loc.line, loc.column,));
             }
         }
 
@@ -353,14 +352,14 @@ impl VmError {
             if loc.line > 0 {
                 if let Some(source_line) = src.lines().nth(loc.line - 1) {
                     let lnum = loc.line.to_string();
-                    let pad  = " ".repeat(lnum.len());
+                    let pad = " ".repeat(lnum.len());
 
                     out.push_str(&format!("{pad} |\n"));
                     out.push_str(&format!("{lnum} | {source_line}\n"));
 
-                    let col       = loc.column.saturating_sub(1);
+                    let col = loc.column.saturating_sub(1);
                     let caret_pad = " ".repeat(col);
-                    let note      = brief_annotation(inner);
+                    let note = brief_annotation(inner);
 
                     out.push_str(&format!("{pad} | {caret_pad}^ {note}\n"));
                     out.push_str(&format!("{pad} |\n"));
@@ -507,11 +506,11 @@ fn brief_annotation(err: &VmError) -> &'static str {
                 "parse error here"
             }
         }
-        VmError::TypeError { .. }        => "type mismatch here",
-        VmError::SecurityError { .. }    => "not permitted here",
-        VmError::IoError { .. }          => "IO error here",
-        VmError::CompilationError(_)     => "compilation error here",
-        VmError::Rich { inner, .. }      => brief_annotation(inner),
+        VmError::TypeError { .. } => "type mismatch here",
+        VmError::SecurityError { .. } => "not permitted here",
+        VmError::IoError { .. } => "IO error here",
+        VmError::CompilationError(_) => "compilation error here",
+        VmError::Rich { inner, .. } => brief_annotation(inner),
     }
 }
 
@@ -523,21 +522,13 @@ fn auto_suggest(err: &VmError) -> Option<String> {
             if lower.contains("undefined variable") || lower.contains("not defined") {
                 let name = extract_identifier(message);
                 match name {
-                    Some(n) => Some(format!(
-                        "Did you mean to declare `{n}` with `let {n} = ...`?"
-                    )),
-                    None => Some(
-                        "Did you declare this variable? Use `let <name> = ...` first."
-                            .into(),
-                    ),
+                    Some(n) => Some(format!("Did you mean to declare `{n}` with `let {n} = ...`?")),
+                    None => Some("Did you declare this variable? Use `let <name> = ...` first.".into()),
                 }
             } else if lower.contains("type mismatch") || lower.contains("type error") {
                 Some("Check that both operands have compatible types.".into())
             } else if lower.contains("division by zero") || lower.contains("divide by zero") {
-                Some(
-                    "Guard against zero before dividing, e.g. `if divisor != 0 { ... }`."
-                        .into(),
-                )
+                Some("Guard against zero before dividing, e.g. `if divisor != 0 { ... }`.".into())
             } else if lower.contains("index") && lower.contains("bound") {
                 Some("Ensure the index is within `0..len`. Use `.len()` to check.".into())
             } else if lower.contains("stack overflow") {
@@ -549,30 +540,15 @@ fn auto_suggest(err: &VmError) -> Option<String> {
         VmError::ParseError { message, .. } => {
             let lower = message.to_lowercase();
             if lower.contains("expected '}'") || lower.contains("expected }") {
-                Some(
-                    "You may have an unclosed block. Check for matching `{` and `}`."
-                        .into(),
-                )
+                Some("You may have an unclosed block. Check for matching `{` and `}`.".into())
             } else if lower.contains("expected ')'") || lower.contains("expected )") {
-                Some(
-                    "You may have an unclosed parenthesis. Check for matching `(` and `)`."
-                        .into(),
-                )
+                Some("You may have an unclosed parenthesis. Check for matching `(` and `)`.".into())
             } else if lower.contains("expected ']'") || lower.contains("expected ]") {
-                Some(
-                    "You may have an unclosed bracket. Check for matching `[` and `]`."
-                        .into(),
-                )
+                Some("You may have an unclosed bracket. Check for matching `[` and `]`.".into())
             } else if lower.contains("expected ';'") || lower.contains("expected ;") {
-                Some(
-                    "Did you forget a semicolon at the end of the previous statement?"
-                        .into(),
-                )
+                Some("Did you forget a semicolon at the end of the previous statement?".into())
             } else if lower.contains("unexpected token") || lower.contains("unexpected") {
-                Some(
-                    "Check for missing semicolons or operators before this token."
-                        .into(),
-                )
+                Some("Check for missing semicolons or operators before this token.".into())
             } else {
                 None
             }
@@ -580,10 +556,9 @@ fn auto_suggest(err: &VmError) -> Option<String> {
         VmError::TypeError { expected, found, .. } => Some(format!(
             "Expected type `{expected}`, but found `{found}`. Consider an explicit conversion."
         )),
-        VmError::SecurityError { .. } => Some(
-            "This operation requires elevated permissions. Check your security policy."
-                .into(),
-        ),
+        VmError::SecurityError { .. } => {
+            Some("This operation requires elevated permissions. Check your security policy.".into())
+        }
         VmError::Rich { inner, .. } => auto_suggest(inner),
         _ => None,
     }
@@ -809,11 +784,10 @@ mod tests {
 
     #[test]
     fn rich_render_explicit_source_overrides_stored() {
-        let stored  = "stored line\n";
+        let stored = "stored line\n";
         let runtime = "actual line\n";
         let loc = SourceLocation::new("f.killer".to_string(), 1, 1);
-        let err = VmError::runtime_error_at("oops", loc)
-            .with_source_context(stored);
+        let err = VmError::runtime_error_at("oops", loc).with_source_context(stored);
 
         let rendered = err.render_rich(Some(runtime));
         assert!(rendered.contains("actual line"));
@@ -852,8 +826,7 @@ mod tests {
 
     #[test]
     fn with_source_context_is_builder() {
-        let err = VmError::parse_error_simple("unexpected token")
-            .with_source_context("let x = @\n");
+        let err = VmError::parse_error_simple("unexpected token").with_source_context("let x = @\n");
         assert!(matches!(err, VmError::Rich { .. }));
     }
 
@@ -874,8 +847,8 @@ mod tests {
 
     #[test]
     fn auto_suggest_type_error() {
-        let err = VmError::type_error("cannot add", "Number", "String", None)
-            .with_source_context("let x = 1 + \"hello\"\n");
+        let err =
+            VmError::type_error("cannot add", "Number", "String", None).with_source_context("let x = 1 + \"hello\"\n");
         let rendered = err.render_rich(None);
         assert!(rendered.contains("expected: `Number`"));
         assert!(rendered.contains("found: `String`"));
@@ -884,12 +857,8 @@ mod tests {
 
     #[test]
     fn explicit_suggestion_takes_priority_over_auto() {
-        let err = VmError::parse_error_with_suggestion(
-            "Expected '}'",
-            None,
-            "Close the block on line 3",
-        )
-        .with_source_context("");
+        let err = VmError::parse_error_with_suggestion("Expected '}'", None, "Close the block on line 3")
+            .with_source_context("");
 
         let rendered = err.render_rich(None);
         assert!(rendered.contains("Close the block on line 3"));

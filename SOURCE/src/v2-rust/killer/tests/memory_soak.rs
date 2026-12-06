@@ -13,9 +13,14 @@ fn run_capped(code: &str, mb: i64) -> Result<String, String> {
     let h = std::thread::Builder::new()
         .stack_size(512 * 1024 * 1024)
         .spawn(move || {
-            let opts = Value::Dict(SharedDict::new(HashMap::from([("max_memory_mb".to_string(), Value::Integer(mb))])));
+            let opts = Value::Dict(SharedDict::new(HashMap::from([(
+                "max_memory_mb".to_string(),
+                Value::Integer(mb),
+            )])));
             let args = vec![Value::Str(code.into()), Value::Null, opts];
-            BuiltinFunctions::call("exec", &args).map(|_| "ok".to_string()).map_err(|e| format!("{e}"))
+            BuiltinFunctions::call("exec", &args)
+                .map(|_| "ok".to_string())
+                .map_err(|e| format!("{e}"))
         })
         .unwrap();
     h.join().unwrap()
@@ -23,7 +28,8 @@ fn run_capped(code: &str, mb: i64) -> Result<String, String> {
 
 #[test]
 fn dict_cycles_are_collected() {
-    let code = "i = 0\nwhile i < 150000 {\n  a = {\"n\": i}\n  b = {\"a\": a}\n  a[\"b\"] = b\n  i = i + 1\n}\n\"done\"\n";
+    let code =
+        "i = 0\nwhile i < 150000 {\n  a = {\"n\": i}\n  b = {\"a\": a}\n  a[\"b\"] = b\n  i = i + 1\n}\n\"done\"\n";
     let r = run_capped(code, 32);
     assert!(r.is_ok(), "dict cycles leaked: {r:?}");
 }
@@ -109,7 +115,10 @@ fn spawned_threads_cannot_bypass_the_cap() {
     // 16 tasks x ~5 MB = ~80 MB held at once under a 32 MB cap: the threads must be stopped, not run uncounted.
     let code = format!("{TASK_FN}hs = []\ni = 0\nwhile i < 16 {{\n  push(hs, spawn hold(150000))\n  i = i + 1\n}}\ntotal = 0\nfor h in hs {{\n  total = total + await h\n}}\n");
     let r = run_capped(&code, 32);
-    assert!(matches!(&r, Err(m) if m.contains("memory limit exceeded")), "threads escaped the cap: {r:?}");
+    assert!(
+        matches!(&r, Err(m) if m.contains("memory limit exceeded")),
+        "threads escaped the cap: {r:?}"
+    );
 }
 
 #[test]
@@ -148,7 +157,10 @@ fn the_shared_counter_returns_to_its_baseline_after_threads_end() {
     let drift = memcap::live_bytes() - before;
     drop(keep);
     // a thread leaves a few hundred bytes of bookkeeping at most; 300 threads must stay well below 1 MB in total
-    assert!(drift.abs() < 512 * 1024, "the counted bytes drifted by {drift} over 300 threads");
+    assert!(
+        drift.abs() < 512 * 1024,
+        "the counted bytes drifted by {drift} over 300 threads"
+    );
 }
 
 #[test]
@@ -156,7 +168,10 @@ fn bytes_new_and_page_alloc_respect_the_cap() {
     // one-liners: no periodic check runs, so only a pre-check can refuse the allocation
     for code in ["len(bytes_new(300000000))", "len(page_alloc(70000))"] {
         let r = run_capped(code, 16);
-        assert!(matches!(&r, Err(m) if m.contains("memory limit exceeded (16 MB)")), "{code}: {r:?}");
+        assert!(
+            matches!(&r, Err(m) if m.contains("memory limit exceeded (16 MB)")),
+            "{code}: {r:?}"
+        );
     }
     // within the cap they still work
     assert!(run_capped("len(bytes_new(1000000)) + len(page_alloc(10))", 16).is_ok());
@@ -182,7 +197,7 @@ fn many_trivial_tasks_return_everything_they_counted_when_their_thread_ends() {
         .stack_size(512 * 1024 * 1024)
         .spawn(|| {
             let _cap = memcap::enter(256);
-            let mut counted_after = |rounds: usize| {
+            let counted_after = |rounds: usize| {
                 let program = killer_native::compiler::compile_killer_default(&trivial_tasks(rounds)).unwrap();
                 let mut vm = killer_native::vm::VirtualMachine::new();
                 vm.run(&program).unwrap();
@@ -199,7 +214,10 @@ fn many_trivial_tasks_return_everything_they_counted_when_their_thread_ends() {
     let drift = after - warm;
     eprintln!("1000 ended tasks: counter moved by {drift} bytes (after the warm-up: {warm})");
     // a few bytes per task at most (a stray allocation of the test's own); a leak of a closure or packet is 50+
-    assert!(drift.abs() < 8 * 1024, "1000 ended tasks left {drift} bytes counted (after warm-up: {warm})");
+    assert!(
+        drift.abs() < 8 * 1024,
+        "1000 ended tasks left {drift} bytes counted (after warm-up: {warm})"
+    );
 
     // and the same through `exec` under the smallest cap (1 MB) with 600 KB held: no false limit
     let r = run_capped(&format!("keep = \"x\" * 600000\n{}len(keep)\n", trivial_tasks(300)), 1);

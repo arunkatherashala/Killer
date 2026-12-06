@@ -4,7 +4,6 @@
 //! command buffer that can be replayed on WebGL, WebGPU, Vulkan, or Metal.
 //! Pure Rust state machine — no actual GPU API calls (those are backend-specific).
 
-
 use std::collections::HashMap;
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -159,27 +158,91 @@ pub struct GpuPipeline {
 /// A single GPU command.
 #[derive(Debug, Clone)]
 pub enum GpuCommand {
-    SetViewport { x: u32, y: u32, width: u32, height: u32 },
-    SetScissor { x: u32, y: u32, width: u32, height: u32 },
-    ClearColor { r: f32, g: f32, b: f32, a: f32 },
-    ClearDepth { value: f32 },
-    BindPipeline { pipeline: GpuHandle },
-    BindVertexBuffer { buffer: GpuHandle, slot: u32 },
-    BindIndexBuffer { buffer: GpuHandle, format: GpuFormat },
-    BindTexture { texture: GpuHandle, slot: u32 },
-    SetUniformMat4 { location: u32, value: [f32; 16] },
-    SetUniformVec3 { location: u32, value: [f32; 3] },
-    SetUniformVec4 { location: u32, value: [f32; 4] },
-    SetUniformFloat { location: u32, value: f32 },
-    SetUniformInt { location: u32, value: i32 },
-    Draw { vertex_count: u32, first_vertex: u32 },
-    DrawIndexed { index_count: u32, first_index: u32, base_vertex: i32 },
-    DrawInstanced { vertex_count: u32, instance_count: u32 },
-    DrawIndexedInstanced { index_count: u32, instance_count: u32 },
-    BeginRenderPass { color_target: GpuHandle, depth_target: Option<GpuHandle> },
+    SetViewport {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+    SetScissor {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+    ClearColor {
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    },
+    ClearDepth {
+        value: f32,
+    },
+    BindPipeline {
+        pipeline: GpuHandle,
+    },
+    BindVertexBuffer {
+        buffer: GpuHandle,
+        slot: u32,
+    },
+    BindIndexBuffer {
+        buffer: GpuHandle,
+        format: GpuFormat,
+    },
+    BindTexture {
+        texture: GpuHandle,
+        slot: u32,
+    },
+    SetUniformMat4 {
+        location: u32,
+        value: [f32; 16],
+    },
+    SetUniformVec3 {
+        location: u32,
+        value: [f32; 3],
+    },
+    SetUniformVec4 {
+        location: u32,
+        value: [f32; 4],
+    },
+    SetUniformFloat {
+        location: u32,
+        value: f32,
+    },
+    SetUniformInt {
+        location: u32,
+        value: i32,
+    },
+    Draw {
+        vertex_count: u32,
+        first_vertex: u32,
+    },
+    DrawIndexed {
+        index_count: u32,
+        first_index: u32,
+        base_vertex: i32,
+    },
+    DrawInstanced {
+        vertex_count: u32,
+        instance_count: u32,
+    },
+    DrawIndexedInstanced {
+        index_count: u32,
+        instance_count: u32,
+    },
+    BeginRenderPass {
+        color_target: GpuHandle,
+        depth_target: Option<GpuHandle>,
+    },
     EndRenderPass,
-    CopyBufferToTexture { buffer: GpuHandle, texture: GpuHandle },
-    GenerateMipmaps { texture: GpuHandle },
+    CopyBufferToTexture {
+        buffer: GpuHandle,
+        texture: GpuHandle,
+    },
+    GenerateMipmaps {
+        texture: GpuHandle,
+    },
 }
 
 /// Command buffer — records GPU commands for deferred execution.
@@ -191,10 +254,15 @@ pub struct GpuCommandBuffer {
 
 impl GpuCommandBuffer {
     pub fn new(label: &str) -> Self {
-        GpuCommandBuffer { commands: Vec::new(), label: label.into() }
+        GpuCommandBuffer {
+            commands: Vec::new(),
+            label: label.into(),
+        }
     }
 
-    pub fn push(&mut self, cmd: GpuCommand) { self.commands.push(cmd); }
+    pub fn push(&mut self, cmd: GpuCommand) {
+        self.commands.push(cmd);
+    }
 
     pub fn clear_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
         self.push(GpuCommand::ClearColor { r, g, b, a });
@@ -205,7 +273,12 @@ impl GpuCommandBuffer {
     }
 
     pub fn set_viewport(&mut self, x: u32, y: u32, w: u32, h: u32) {
-        self.push(GpuCommand::SetViewport { x, y, width: w, height: h });
+        self.push(GpuCommand::SetViewport {
+            x,
+            y,
+            width: w,
+            height: h,
+        });
     }
 
     pub fn bind_pipeline(&mut self, pipeline: GpuHandle) {
@@ -217,7 +290,10 @@ impl GpuCommandBuffer {
     }
 
     pub fn bind_index_buffer(&mut self, buffer: GpuHandle) {
-        self.push(GpuCommand::BindIndexBuffer { buffer, format: GpuFormat::Uint32 });
+        self.push(GpuCommand::BindIndexBuffer {
+            buffer,
+            format: GpuFormat::Uint32,
+        });
     }
 
     pub fn bind_texture(&mut self, texture: GpuHandle, slot: u32) {
@@ -225,18 +301,30 @@ impl GpuCommandBuffer {
     }
 
     pub fn draw(&mut self, vertex_count: u32) {
-        self.push(GpuCommand::Draw { vertex_count, first_vertex: 0 });
+        self.push(GpuCommand::Draw {
+            vertex_count,
+            first_vertex: 0,
+        });
     }
 
     pub fn draw_indexed(&mut self, index_count: u32) {
-        self.push(GpuCommand::DrawIndexed { index_count, first_index: 0, base_vertex: 0 });
+        self.push(GpuCommand::DrawIndexed {
+            index_count,
+            first_index: 0,
+            base_vertex: 0,
+        });
     }
 
     pub fn draw_instanced(&mut self, vertex_count: u32, instances: u32) {
-        self.push(GpuCommand::DrawInstanced { vertex_count, instance_count: instances });
+        self.push(GpuCommand::DrawInstanced {
+            vertex_count,
+            instance_count: instances,
+        });
     }
 
-    pub fn command_count(&self) -> usize { self.commands.len() }
+    pub fn command_count(&self) -> usize {
+        self.commands.len()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -282,43 +370,85 @@ impl GpuDevice {
 
     pub fn create_buffer(&mut self, size: usize, usage: BufferUsage) -> GpuHandle {
         let h = self.alloc_handle();
-        self.buffers.insert(h, GpuBuffer { handle: h, size_bytes: size, usage });
+        self.buffers.insert(
+            h,
+            GpuBuffer {
+                handle: h,
+                size_bytes: size,
+                usage,
+            },
+        );
         h
     }
 
     pub fn create_texture(&mut self, width: u32, height: u32, format: TextureFormat) -> GpuHandle {
         let h = self.alloc_handle();
         let mip_levels = (width.max(height) as f64).log2().floor() as u32 + 1;
-        self.textures.insert(h, GpuTexture { handle: h, width, height, format, mip_levels });
+        self.textures.insert(
+            h,
+            GpuTexture {
+                handle: h,
+                width,
+                height,
+                format,
+                mip_levels,
+            },
+        );
         h
     }
 
     pub fn create_shader(&mut self, name: &str, vertex_src: &str, fragment_src: &str) -> GpuHandle {
         let h = self.alloc_handle();
-        self.shaders.insert(h, GpuShader {
-            handle: h, vertex_source: vertex_src.into(), fragment_source: fragment_src.into(), name: name.into(),
-        });
+        self.shaders.insert(
+            h,
+            GpuShader {
+                handle: h,
+                vertex_source: vertex_src.into(),
+                fragment_source: fragment_src.into(),
+                name: name.into(),
+            },
+        );
         h
     }
 
     pub fn create_pipeline(&mut self, shader: GpuHandle, layout: Vec<VertexAttribute>, stride: usize) -> GpuHandle {
         let h = self.alloc_handle();
-        self.pipelines.insert(h, GpuPipeline {
-            handle: h, shader, vertex_layout: layout, stride,
-            blend: BlendMode::Opaque, cull: CullMode::Back,
-            depth_compare: DepthCompare::Less, depth_write: true,
-            primitive: GpuPrimitive::Triangles,
-        });
+        self.pipelines.insert(
+            h,
+            GpuPipeline {
+                handle: h,
+                shader,
+                vertex_layout: layout,
+                stride,
+                blend: BlendMode::Opaque,
+                cull: CullMode::Back,
+                depth_compare: DepthCompare::Less,
+                depth_write: true,
+                primitive: GpuPrimitive::Triangles,
+            },
+        );
         h
     }
 
-    pub fn destroy_buffer(&mut self, handle: GpuHandle) { self.buffers.remove(&handle); }
-    pub fn destroy_texture(&mut self, handle: GpuHandle) { self.textures.remove(&handle); }
+    pub fn destroy_buffer(&mut self, handle: GpuHandle) {
+        self.buffers.remove(&handle);
+    }
+    pub fn destroy_texture(&mut self, handle: GpuHandle) {
+        self.textures.remove(&handle);
+    }
 
-    pub fn buffer_count(&self) -> usize { self.buffers.len() }
-    pub fn texture_count(&self) -> usize { self.textures.len() }
-    pub fn shader_count(&self) -> usize { self.shaders.len() }
-    pub fn pipeline_count(&self) -> usize { self.pipelines.len() }
+    pub fn buffer_count(&self) -> usize {
+        self.buffers.len()
+    }
+    pub fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
+    pub fn shader_count(&self) -> usize {
+        self.shaders.len()
+    }
+    pub fn pipeline_count(&self) -> usize {
+        self.pipelines.len()
+    }
 
     /// Create a new command buffer.
     pub fn create_command_buffer(&self, label: &str) -> GpuCommandBuffer {
@@ -328,24 +458,30 @@ impl GpuDevice {
     /// Estimate total GPU memory usage.
     pub fn estimated_memory(&self) -> usize {
         let buf_mem: usize = self.buffers.values().map(|b| b.size_bytes).sum();
-        let tex_mem: usize = self.textures.values().map(|t| {
-            let bpp = match t.format {
-                TextureFormat::Rgba8 => 4,
-                TextureFormat::Rgba16Float => 8,
-                TextureFormat::Rgba32Float => 16,
-                TextureFormat::Depth24 => 3,
-                TextureFormat::Depth32Float => 4,
-                TextureFormat::Bc1 => 1, // compressed
-                TextureFormat::Bc3 => 1,
-            };
-            (t.width as usize) * (t.height as usize) * bpp
-        }).sum();
+        let tex_mem: usize = self
+            .textures
+            .values()
+            .map(|t| {
+                let bpp = match t.format {
+                    TextureFormat::Rgba8 => 4,
+                    TextureFormat::Rgba16Float => 8,
+                    TextureFormat::Rgba32Float => 16,
+                    TextureFormat::Depth24 => 3,
+                    TextureFormat::Depth32Float => 4,
+                    TextureFormat::Bc1 => 1, // compressed
+                    TextureFormat::Bc3 => 1,
+                };
+                (t.width as usize) * (t.height as usize) * bpp
+            })
+            .sum();
         buf_mem + tex_mem
     }
 }
 
 impl Default for GpuDevice {
-    fn default() -> Self { Self::new(GpuBackend::Software) }
+    fn default() -> Self {
+        Self::new(GpuBackend::Software)
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -385,8 +521,18 @@ mod tests {
         let mut dev = GpuDevice::default();
         let shader = dev.create_shader("basic", "void main(){}", "void main(){}");
         let layout = vec![
-            VertexAttribute { location: 0, format: GpuFormat::Float32x3, offset: 0, name: "position".into() },
-            VertexAttribute { location: 1, format: GpuFormat::Float32x3, offset: 12, name: "normal".into() },
+            VertexAttribute {
+                location: 0,
+                format: GpuFormat::Float32x3,
+                offset: 0,
+                name: "position".into(),
+            },
+            VertexAttribute {
+                location: 1,
+                format: GpuFormat::Float32x3,
+                offset: 12,
+                name: "normal".into(),
+            },
         ];
         let _pipe = dev.create_pipeline(shader, layout, 24);
         assert_eq!(dev.pipeline_count(), 1);
@@ -412,7 +558,13 @@ mod tests {
     fn instanced_draw() {
         let mut cmd = GpuCommandBuffer::new("instanced");
         cmd.draw_instanced(36, 100);
-        assert!(matches!(cmd.commands[0], GpuCommand::DrawInstanced { vertex_count: 36, instance_count: 100 }));
+        assert!(matches!(
+            cmd.commands[0],
+            GpuCommand::DrawInstanced {
+                vertex_count: 36,
+                instance_count: 100
+            }
+        ));
     }
 
     #[test]

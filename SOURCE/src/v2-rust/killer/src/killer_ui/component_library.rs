@@ -72,11 +72,21 @@ impl MaterialTheme {
 /// Material AppBar / Toolbar.
 pub fn app_bar(title: &str, actions: Vec<Widget>) -> Widget {
     let mut children = vec![
-        Widget::Label { id: "appbar_title".into(), text: title.into() },
-        Widget::Spacer { id: "appbar_spacer".into(), size: 1.0 },
+        Widget::Label {
+            id: "appbar_title".into(),
+            text: title.into(),
+        },
+        Widget::Spacer {
+            id: "appbar_spacer".into(),
+            size: 1.0,
+        },
     ];
     children.extend(actions);
-    Widget::Row { id: "appbar".into(), children, gap: 8.0 }
+    Widget::Row {
+        id: "appbar".into(),
+        children,
+        gap: 8.0,
+    }
 }
 
 /// AppBar with navigation drawer toggle.
@@ -84,8 +94,16 @@ pub fn app_bar_with_drawer(title: &str, on_menu: &str) -> Widget {
     Widget::Row {
         id: "appbar".into(),
         children: vec![
-            Widget::Button { id: on_menu.into(), label: "☰".into(), variant: ButtonVariant::Text, disabled: false },
-            Widget::Label { id: "appbar_title".into(), text: title.into() },
+            Widget::Button {
+                id: on_menu.into(),
+                label: "☰".into(),
+                variant: ButtonVariant::Text,
+                disabled: false,
+            },
+            Widget::Label {
+                id: "appbar_title".into(),
+                text: title.into(),
+            },
         ],
         gap: 8.0,
     }
@@ -97,14 +115,15 @@ pub fn app_bar_with_drawer(title: &str, on_menu: &str) -> Widget {
 
 /// Material navigation drawer.
 pub fn drawer(items: Vec<(&str, &str)>, active: Option<&str>) -> Widget {
-    let nav_items: Vec<NavItem> = items.iter().map(|(label, path)| {
-        NavItem {
+    let nav_items: Vec<NavItem> = items
+        .iter()
+        .map(|(label, path)| NavItem {
             id: format!("nav-{}", label.to_lowercase().replace(' ', "-")),
             label: label.to_string(),
             path: path.to_string(),
             icon: None,
-        }
-    }).collect();
+        })
+        .collect();
     Widget::NavSidebar {
         id: "drawer".into(),
         items: nav_items,
@@ -118,13 +137,21 @@ pub fn drawer(items: Vec<(&str, &str)>, active: Option<&str>) -> Widget {
 
 /// Material Chip (tag/filter).
 pub fn chip(label: &str, color: &str) -> Widget {
-    Widget::Badge { id: format!("chip_{}", label), text: label.into(), color: color.into() }
+    Widget::Badge {
+        id: format!("chip_{}", label),
+        text: label.into(),
+        color: color.into(),
+    }
 }
 
 /// Chip group.
 pub fn chip_group(chips: Vec<(&str, &str)>) -> Widget {
     let children = chips.into_iter().map(|(l, c)| chip(l, c)).collect();
-    Widget::Row { id: "chip_group".into(), children, gap: 4.0 }
+    Widget::Row {
+        id: "chip_group".into(),
+        children,
+        gap: 4.0,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -154,28 +181,47 @@ pub struct Step {
 
 /// Material Stepper (wizard).
 pub fn stepper(steps: Vec<Step>, active_step: usize) -> Widget {
-    let labels: Vec<String> = steps.iter().enumerate().map(|(i, s)| {
-        if i == active_step { format!("● {}", s.label) }
-        else if i < active_step { format!("✓ {}", s.label) }
-        else { format!("○ {}", s.label) }
-    }).collect();
+    let labels: Vec<String> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if i == active_step {
+                format!("● {}", s.label)
+            } else if i < active_step {
+                format!("✓ {}", s.label)
+            } else {
+                format!("○ {}", s.label)
+            }
+        })
+        .collect();
 
     let mut children: Vec<Widget> = vec![
         Widget::Row {
             id: "stepper_header".into(),
-            children: labels.iter().enumerate().map(|(i, l)| {
-                Widget::Label { id: format!("step_{}", i), text: l.clone() }
-            }).collect(),
+            children: labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| Widget::Label {
+                    id: format!("step_{}", i),
+                    text: l.clone(),
+                })
+                .collect(),
             gap: 16.0,
         },
-        Widget::Divider { id: "stepper_div".into(), vertical: false },
+        Widget::Divider {
+            id: "stepper_div".into(),
+            vertical: false,
+        },
     ];
 
     if active_step < steps.len() {
         children.extend(steps[active_step].content.clone());
     }
 
-    Widget::Column { id: "stepper".into(), children }
+    Widget::Column {
+        id: "stepper".into(),
+        children,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -192,13 +238,8 @@ pub struct DataGridColumn {
 }
 
 /// Build a full DataGrid with pagination.
-pub fn data_grid(
-    columns: &[DataGridColumn],
-    rows: &[Vec<String>],
-    page: usize,
-    page_size: usize,
-) -> Widget {
-    let total_pages = (rows.len() + page_size - 1) / page_size;
+pub fn data_grid(columns: &[DataGridColumn], rows: &[Vec<String>], page: usize, page_size: usize) -> Widget {
+    let total_pages = rows.len().div_ceil(page_size);
     let start = page * page_size;
     let end = (start + page_size).min(rows.len());
     let page_rows: Vec<Vec<String>> = rows[start..end].to_vec();
@@ -228,16 +269,28 @@ pub fn data_grid(
 
 /// Mobile bottom navigation bar.
 pub fn bottom_nav(items: Vec<(&str, &str)>, active: usize) -> Widget {
-    let children: Vec<Widget> = items.iter().enumerate().map(|(i, (label, icon))| {
-        let variant = if i == active { ButtonVariant::Primary } else { ButtonVariant::Text };
-        Widget::Button {
-            id: format!("bnav_{}", i),
-            label: format!("{} {}", icon, label),
-            variant,
-            disabled: false,
-        }
-    }).collect();
-    Widget::Row { id: "bottom_nav".into(), children, gap: 0.0 }
+    let children: Vec<Widget> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, icon))| {
+            let variant = if i == active {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Text
+            };
+            Widget::Button {
+                id: format!("bnav_{}", i),
+                label: format!("{} {}", icon, label),
+                variant,
+                disabled: false,
+            }
+        })
+        .collect();
+    Widget::Row {
+        id: "bottom_nav".into(),
+        children,
+        gap: 0.0,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -250,14 +303,18 @@ pub struct SnackbarQueue {
 }
 
 impl SnackbarQueue {
-    pub fn new() -> Self { SnackbarQueue { messages: Vec::new() } }
+    pub fn new() -> Self {
+        SnackbarQueue { messages: Vec::new() }
+    }
 
     pub fn push(&mut self, msg: &str, severity: Severity, duration_ms: u64) {
         self.messages.push((msg.into(), severity, duration_ms));
     }
 
     pub fn pop(&mut self) -> Option<Widget> {
-        if self.messages.is_empty() { return None; }
+        if self.messages.is_empty() {
+            return None;
+        }
         let (msg, severity, _dur) = self.messages.remove(0);
         Some(Widget::Snackbar {
             id: format!("snackbar_{}", self.messages.len()),
@@ -267,12 +324,18 @@ impl SnackbarQueue {
         })
     }
 
-    pub fn len(&self) -> usize { self.messages.len() }
-    pub fn is_empty(&self) -> bool { self.messages.is_empty() }
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
 }
 
 impl Default for SnackbarQueue {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -285,27 +348,31 @@ pub fn login_form(logo_text: &str) -> Widget {
         id: "login_card".into(),
         title: Some(logo_text.into()),
         elevated: true,
-        children: vec![
-            Widget::Form {
-                id: "login_form".into(),
-                children: vec![
-                    Widget::TextInput {
-                        id: "login_email".into(), label: "Email".into(),
-                        value: String::new(), placeholder: "Enter email".into(),
-                        input_type: InputType::Email,
-                    },
-                    Widget::TextInput {
-                        id: "login_password".into(), label: "Password".into(),
-                        value: String::new(), placeholder: "Enter password".into(),
-                        input_type: InputType::Password,
-                    },
-                    Widget::Button {
-                        id: "login_submit".into(), label: "Sign In".into(),
-                        variant: ButtonVariant::Primary, disabled: false,
-                    },
-                ],
-            },
-        ],
+        children: vec![Widget::Form {
+            id: "login_form".into(),
+            children: vec![
+                Widget::TextInput {
+                    id: "login_email".into(),
+                    label: "Email".into(),
+                    value: String::new(),
+                    placeholder: "Enter email".into(),
+                    input_type: InputType::Email,
+                },
+                Widget::TextInput {
+                    id: "login_password".into(),
+                    label: "Password".into(),
+                    value: String::new(),
+                    placeholder: "Enter password".into(),
+                    input_type: InputType::Password,
+                },
+                Widget::Button {
+                    id: "login_submit".into(),
+                    label: "Sign In".into(),
+                    variant: ButtonVariant::Primary,
+                    disabled: false,
+                },
+            ],
+        }],
     }
 }
 
@@ -323,7 +390,10 @@ pub fn dashboard_layout(title: &str, nav_items: Vec<(&str, &str)>, content: Vec<
                 id: "dashboard_body".into(),
                 children: vec![
                     drawer(nav_items, None),
-                    Widget::Column { id: "dashboard_content".into(), children: content },
+                    Widget::Column {
+                        id: "dashboard_content".into(),
+                        children: content,
+                    },
                 ],
                 gap: 0.0,
             },
@@ -338,17 +408,32 @@ pub fn dashboard_layout(title: &str, nav_items: Vec<(&str, &str)>, content: Vec<
 /// Empty state placeholder.
 pub fn empty_state(icon: &str, title: &str, description: &str, action: Option<(&str, &str)>) -> Widget {
     let mut children = vec![
-        Widget::Icon { id: "empty_icon".into(), name: icon.into(), size: 64.0 },
-        Widget::Label { id: "empty_title".into(), text: title.into() },
-        Widget::Label { id: "empty_desc".into(), text: description.into() },
+        Widget::Icon {
+            id: "empty_icon".into(),
+            name: icon.into(),
+            size: 64.0,
+        },
+        Widget::Label {
+            id: "empty_title".into(),
+            text: title.into(),
+        },
+        Widget::Label {
+            id: "empty_desc".into(),
+            text: description.into(),
+        },
     ];
     if let Some((label, id)) = action {
         children.push(Widget::Button {
-            id: id.into(), label: label.into(),
-            variant: ButtonVariant::Primary, disabled: false,
+            id: id.into(),
+            label: label.into(),
+            variant: ButtonVariant::Primary,
+            disabled: false,
         });
     }
-    Widget::Column { id: "empty_state".into(), children }
+    Widget::Column {
+        id: "empty_state".into(),
+        children,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -362,12 +447,25 @@ pub fn confirm_dialog(title: &str, message: &str, open: bool) -> Widget {
         title: title.into(),
         open,
         children: vec![
-            Widget::Label { id: "confirm_msg".into(), text: message.into() },
+            Widget::Label {
+                id: "confirm_msg".into(),
+                text: message.into(),
+            },
             Widget::Row {
                 id: "confirm_actions".into(),
                 children: vec![
-                    Widget::Button { id: "confirm_cancel".into(), label: "Cancel".into(), variant: ButtonVariant::Text, disabled: false },
-                    Widget::Button { id: "confirm_ok".into(), label: "OK".into(), variant: ButtonVariant::Primary, disabled: false },
+                    Widget::Button {
+                        id: "confirm_cancel".into(),
+                        label: "Cancel".into(),
+                        variant: ButtonVariant::Text,
+                        disabled: false,
+                    },
+                    Widget::Button {
+                        id: "confirm_ok".into(),
+                        label: "OK".into(),
+                        variant: ButtonVariant::Primary,
+                        disabled: false,
+                    },
                 ],
                 gap: 8.0,
             },
@@ -382,17 +480,32 @@ pub fn confirm_dialog(title: &str, message: &str, open: bool) -> Widget {
 /// Dashboard stat card (metric + trend).
 pub fn stat_card(title: &str, value: &str, trend: Option<&str>) -> Widget {
     let mut children = vec![
-        Widget::Label { id: format!("stat_{}_title", title), text: title.into() },
-        Widget::Label { id: format!("stat_{}_value", title), text: value.into() },
+        Widget::Label {
+            id: format!("stat_{}_title", title),
+            text: title.into(),
+        },
+        Widget::Label {
+            id: format!("stat_{}_value", title),
+            text: value.into(),
+        },
     ];
     if let Some(t) = trend {
         children.push(Widget::Badge {
             id: format!("stat_{}_trend", title),
             text: t.into(),
-            color: if t.starts_with('+') { "#4caf50".into() } else { "#f44336".into() },
+            color: if t.starts_with('+') {
+                "#4caf50".into()
+            } else {
+                "#f44336".into()
+            },
         });
     }
-    Widget::Card { id: format!("stat_{}", title), title: None, children, elevated: true }
+    Widget::Card {
+        id: format!("stat_{}", title),
+        title: None,
+        children,
+        elevated: true,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -408,7 +521,9 @@ mod tests {
         let bar = app_bar("My App", vec![]);
         if let Widget::Row { children, .. } = &bar {
             assert!(children.len() >= 2);
-        } else { panic!("Expected Row"); }
+        } else {
+            panic!("Expected Row");
+        }
     }
 
     #[test]
@@ -417,35 +532,62 @@ mod tests {
         if let Widget::NavSidebar { items, active, .. } = &d {
             assert_eq!(items.len(), 2);
             assert_eq!(active.as_deref(), Some("/"));
-        } else { panic!("Expected NavSidebar"); }
+        } else {
+            panic!("Expected NavSidebar");
+        }
     }
 
     #[test]
     fn create_stepper() {
         let steps = vec![
-            Step { label: "Step 1".into(), content: vec![Widget::Label { id: "s1".into(), text: "First".into() }], optional: false },
-            Step { label: "Step 2".into(), content: vec![Widget::Label { id: "s2".into(), text: "Second".into() }], optional: false },
+            Step {
+                label: "Step 1".into(),
+                content: vec![Widget::Label {
+                    id: "s1".into(),
+                    text: "First".into(),
+                }],
+                optional: false,
+            },
+            Step {
+                label: "Step 2".into(),
+                content: vec![Widget::Label {
+                    id: "s2".into(),
+                    text: "Second".into(),
+                }],
+                optional: false,
+            },
         ];
         let s = stepper(steps, 0);
         if let Widget::Column { children, .. } = &s {
             assert!(children.len() >= 3); // header + divider + content
-        } else { panic!("Expected Column"); }
+        } else {
+            panic!("Expected Column");
+        }
     }
 
     #[test]
     fn create_data_grid() {
         let cols = vec![
-            DataGridColumn { field: "name".into(), header: "Name".into(), sortable: true, width: None },
-            DataGridColumn { field: "age".into(), header: "Age".into(), sortable: false, width: None },
+            DataGridColumn {
+                field: "name".into(),
+                header: "Name".into(),
+                sortable: true,
+                width: None,
+            },
+            DataGridColumn {
+                field: "age".into(),
+                header: "Age".into(),
+                sortable: false,
+                width: None,
+            },
         ];
-        let rows = vec![
-            vec!["Alice".into(), "30".into()],
-            vec!["Bob".into(), "25".into()],
-        ];
+        let rows = vec![vec!["Alice".into(), "30".into()], vec!["Bob".into(), "25".into()]];
         let g = data_grid(&cols, &rows, 0, 10);
         if let Widget::Column { children, .. } = &g {
             assert_eq!(children.len(), 2); // table + pagination
-        } else { panic!("Expected Column"); }
+        } else {
+            panic!("Expected Column");
+        }
     }
 
     #[test]
@@ -468,25 +610,41 @@ mod tests {
         if let Widget::Card { title, children, .. } = &form {
             assert_eq!(title.as_deref(), Some("My App"));
             assert_eq!(children.len(), 1); // Form
-        } else { panic!("Expected Card"); }
+        } else {
+            panic!("Expected Card");
+        }
     }
 
     #[test]
     fn create_dashboard() {
-        let d = dashboard_layout("Admin", vec![("Home", "/")], vec![
-            Widget::Label { id: "content".into(), text: "Welcome".into() },
-        ]);
+        let d = dashboard_layout(
+            "Admin",
+            vec![("Home", "/")],
+            vec![Widget::Label {
+                id: "content".into(),
+                text: "Welcome".into(),
+            }],
+        );
         if let Widget::Column { children, .. } = &d {
             assert_eq!(children.len(), 2); // appbar + body
-        } else { panic!("Expected Column"); }
+        } else {
+            panic!("Expected Column");
+        }
     }
 
     #[test]
     fn create_empty_state() {
-        let e = empty_state("inbox", "No messages", "Check back later", Some(("Refresh", "refresh_btn")));
+        let e = empty_state(
+            "inbox",
+            "No messages",
+            "Check back later",
+            Some(("Refresh", "refresh_btn")),
+        );
         if let Widget::Column { children, .. } = &e {
             assert_eq!(children.len(), 4); // icon + title + desc + button
-        } else { panic!("Expected Column"); }
+        } else {
+            panic!("Expected Column");
+        }
     }
 
     #[test]
@@ -495,7 +653,9 @@ mod tests {
         if let Widget::Dialog { open, children, .. } = &d {
             assert!(*open);
             assert_eq!(children.len(), 2); // message + actions
-        } else { panic!("Expected Dialog"); }
+        } else {
+            panic!("Expected Dialog");
+        }
     }
 
     #[test]
@@ -503,7 +663,9 @@ mod tests {
         let c = stat_card("Revenue", "$42K", Some("+12%"));
         if let Widget::Card { children, .. } = &c {
             assert_eq!(children.len(), 3); // title + value + trend
-        } else { panic!("Expected Card"); }
+        } else {
+            panic!("Expected Card");
+        }
     }
 
     #[test]
@@ -518,7 +680,9 @@ mod tests {
         let cg = chip_group(vec![("Rust", "#dea584"), ("Go", "#00add8")]);
         if let Widget::Row { children, .. } = &cg {
             assert_eq!(children.len(), 2);
-        } else { panic!("Expected Row"); }
+        } else {
+            panic!("Expected Row");
+        }
     }
 
     #[test]
@@ -526,6 +690,8 @@ mod tests {
         let nav = bottom_nav(vec![("Home", "🏠"), ("Search", "🔍"), ("Profile", "👤")], 0);
         if let Widget::Row { children, .. } = &nav {
             assert_eq!(children.len(), 3);
-        } else { panic!("Expected Row"); }
+        } else {
+            panic!("Expected Row");
+        }
     }
 }

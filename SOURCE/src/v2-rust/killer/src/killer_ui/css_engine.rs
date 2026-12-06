@@ -18,7 +18,10 @@ pub struct CssProp {
 
 impl CssProp {
     pub fn new(prop: &str, val: &str) -> Self {
-        CssProp { property: prop.into(), value: val.into() }
+        CssProp {
+            property: prop.into(),
+            value: val.into(),
+        }
     }
 
     pub fn to_css(&self) -> String {
@@ -75,16 +78,26 @@ pub struct MediaQuery {
 
 impl MediaQuery {
     pub fn min_width(px: u32) -> Self {
-        MediaQuery { query: format!("(min-width: {px}px)"), rules: Vec::new() }
+        MediaQuery {
+            query: format!("(min-width: {px}px)"),
+            rules: Vec::new(),
+        }
     }
     pub fn max_width(px: u32) -> Self {
-        MediaQuery { query: format!("(max-width: {px}px)"), rules: Vec::new() }
+        MediaQuery {
+            query: format!("(max-width: {px}px)"),
+            rules: Vec::new(),
+        }
     }
     pub fn prefers_dark() -> Self {
-        MediaQuery { query: "(prefers-color-scheme: dark)".into(), rules: Vec::new() }
+        MediaQuery {
+            query: "(prefers-color-scheme: dark)".into(),
+            rules: Vec::new(),
+        }
     }
     pub fn with_rules(mut self, rules: Vec<CssProp>) -> Self {
-        self.rules = rules; self
+        self.rules = rules;
+        self
     }
 }
 
@@ -92,19 +105,29 @@ impl MediaQuery {
 #[derive(Debug, Clone)]
 pub struct CssKeyframes {
     pub name: String,
-    pub steps: Vec<(String, Vec<CssProp>)>,  // ("0%", props), ("100%", props)
+    pub steps: Vec<(String, Vec<CssProp>)>, // ("0%", props), ("100%", props)
 }
 
 impl CssKeyframes {
-    pub fn new(name: &str) -> Self { CssKeyframes { name: name.into(), steps: Vec::new() } }
+    pub fn new(name: &str) -> Self {
+        CssKeyframes {
+            name: name.into(),
+            steps: Vec::new(),
+        }
+    }
     pub fn step(mut self, pct: &str, props: Vec<CssProp>) -> Self {
-        self.steps.push((pct.into(), props)); self
+        self.steps.push((pct.into(), props));
+        self
     }
     pub fn to_css(&self) -> String {
-        let body: Vec<String> = self.steps.iter().map(|(pct, props)| {
-            let decls: Vec<String> = props.iter().map(|p| format!("    {}", p.to_css())).collect();
-            format!("  {} {{\n{}\n  }}", pct, decls.join("\n"))
-        }).collect();
+        let body: Vec<String> = self
+            .steps
+            .iter()
+            .map(|(pct, props)| {
+                let decls: Vec<String> = props.iter().map(|p| format!("    {}", p.to_css())).collect();
+                format!("  {} {{\n{}\n  }}", pct, decls.join("\n"))
+            })
+            .collect();
         format!("@keyframes {} {{\n{}\n}}", self.name, body.join("\n"))
     }
 }
@@ -135,15 +158,18 @@ impl StyledComponent {
     }
 
     pub fn prop(mut self, property: &str, value: &str) -> Self {
-        self.base_props.push(CssProp::new(property, value)); self
+        self.base_props.push(CssProp::new(property, value));
+        self
     }
 
     pub fn pseudo(mut self, selector: PseudoSelector, props: Vec<CssProp>) -> Self {
-        self.pseudo_rules.push((selector, props)); self
+        self.pseudo_rules.push((selector, props));
+        self
     }
 
     pub fn media(mut self, mq: MediaQuery) -> Self {
-        self.media_queries.push(mq); self
+        self.media_queries.push(mq);
+        self
     }
 }
 
@@ -211,7 +237,9 @@ impl CssEngine {
         // Global rules
         for (selector, props) in &self.global_rules {
             out.push_str(&format!("{selector} {{\n"));
-            for p in props { out.push_str(&format!("  {}\n", p.to_css())); }
+            for p in props {
+                out.push_str(&format!("  {}\n", p.to_css()));
+            }
             out.push_str("}\n\n");
         }
 
@@ -226,20 +254,26 @@ impl CssEngine {
             let cls = &comp.generated_class;
             // Base rules
             out.push_str(&format!(".{cls} {{\n"));
-            for p in &comp.base_props { out.push_str(&format!("  {}\n", p.to_css())); }
+            for p in &comp.base_props {
+                out.push_str(&format!("  {}\n", p.to_css()));
+            }
             out.push_str("}\n");
 
             // Pseudo rules
             for (pseudo, props) in &comp.pseudo_rules {
                 out.push_str(&format!(".{cls}{} {{\n", pseudo.to_css()));
-                for p in props { out.push_str(&format!("  {}\n", p.to_css())); }
+                for p in props {
+                    out.push_str(&format!("  {}\n", p.to_css()));
+                }
                 out.push_str("}\n");
             }
 
             // Media queries
             for mq in &comp.media_queries {
                 out.push_str(&format!("@media {} {{\n  .{cls} {{\n", mq.query));
-                for p in &mq.rules { out.push_str(&format!("    {}\n", p.to_css())); }
+                for p in &mq.rules {
+                    out.push_str(&format!("    {}\n", p.to_css()));
+                }
                 out.push_str("  }\n}\n");
             }
             out.push('\n');
@@ -253,19 +287,27 @@ impl CssEngine {
         for comp in &self.components {
             if visible_classes.contains(&comp.generated_class.as_str()) {
                 out.push_str(&format!(".{} {{\n", comp.generated_class));
-                for p in &comp.base_props { out.push_str(&format!("  {}\n", p.to_css())); }
+                for p in &comp.base_props {
+                    out.push_str(&format!("  {}\n", p.to_css()));
+                }
                 out.push_str("}\n");
             }
         }
         out
     }
 
-    pub fn component_count(&self) -> usize { self.components.len() }
-    pub fn keyframe_count(&self) -> usize { self.keyframes.len() }
+    pub fn component_count(&self) -> usize {
+        self.components.len()
+    }
+    pub fn keyframe_count(&self) -> usize {
+        self.keyframes.len()
+    }
 }
 
 impl Default for CssEngine {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -279,10 +321,12 @@ mod tests {
     #[test]
     fn styled_component_basic() {
         let mut engine = CssEngine::new();
-        let cls = engine.styled(StyledComponent::new("button")
-            .prop("background", "#007bff")
-            .prop("color", "white")
-            .prop("padding", "8px 16px"));
+        let cls = engine.styled(
+            StyledComponent::new("button")
+                .prop("background", "#007bff")
+                .prop("color", "white")
+                .prop("padding", "8px 16px"),
+        );
         assert_eq!(cls, "k-1");
         let css = engine.emit_css();
         assert!(css.contains(".k-1"));
@@ -292,10 +336,15 @@ mod tests {
     #[test]
     fn pseudo_classes() {
         let mut engine = CssEngine::new();
-        engine.styled(StyledComponent::new("button")
-            .prop("color", "blue")
-            .pseudo(PseudoSelector::Hover, vec![CssProp::new("color", "red")])
-            .pseudo(PseudoSelector::FocusVisible, vec![CssProp::new("outline", "2px solid blue")]));
+        engine.styled(
+            StyledComponent::new("button")
+                .prop("color", "blue")
+                .pseudo(PseudoSelector::Hover, vec![CssProp::new("color", "red")])
+                .pseudo(
+                    PseudoSelector::FocusVisible,
+                    vec![CssProp::new("outline", "2px solid blue")],
+                ),
+        );
         let css = engine.emit_css();
         assert!(css.contains(":hover"));
         assert!(css.contains(":focus-visible"));
@@ -304,9 +353,11 @@ mod tests {
     #[test]
     fn media_queries() {
         let mut engine = CssEngine::new();
-        engine.styled(StyledComponent::new("div")
-            .prop("font-size", "16px")
-            .media(MediaQuery::min_width(768).with_rules(vec![CssProp::new("font-size", "20px")])));
+        engine.styled(
+            StyledComponent::new("div")
+                .prop("font-size", "16px")
+                .media(MediaQuery::min_width(768).with_rules(vec![CssProp::new("font-size", "20px")])),
+        );
         let css = engine.emit_css();
         assert!(css.contains("@media (min-width: 768px)"));
         assert!(css.contains("font-size: 20px;"));
@@ -325,9 +376,11 @@ mod tests {
     #[test]
     fn keyframes() {
         let mut engine = CssEngine::new();
-        engine.add_keyframes(CssKeyframes::new("fadeIn")
-            .step("0%", vec![CssProp::new("opacity", "0")])
-            .step("100%", vec![CssProp::new("opacity", "1")]));
+        engine.add_keyframes(
+            CssKeyframes::new("fadeIn")
+                .step("0%", vec![CssProp::new("opacity", "0")])
+                .step("100%", vec![CssProp::new("opacity", "1")]),
+        );
         let css = engine.emit_css();
         assert!(css.contains("@keyframes fadeIn"));
         assert!(css.contains("opacity: 0;"));
@@ -336,7 +389,10 @@ mod tests {
     #[test]
     fn global_rules() {
         let mut engine = CssEngine::new();
-        engine.add_global("body", vec![CssProp::new("margin", "0"), CssProp::new("font-family", "sans-serif")]);
+        engine.add_global(
+            "body",
+            vec![CssProp::new("margin", "0"), CssProp::new("font-family", "sans-serif")],
+        );
         let css = engine.emit_css();
         assert!(css.contains("body {"));
         assert!(css.contains("margin: 0;"));
@@ -363,9 +419,11 @@ mod tests {
     #[test]
     fn dark_mode_media() {
         let mut engine = CssEngine::new();
-        engine.styled(StyledComponent::new("div")
-            .prop("background", "white")
-            .media(MediaQuery::prefers_dark().with_rules(vec![CssProp::new("background", "#1a1a1a")])));
+        engine.styled(
+            StyledComponent::new("div")
+                .prop("background", "white")
+                .media(MediaQuery::prefers_dark().with_rules(vec![CssProp::new("background", "#1a1a1a")])),
+        );
         let css = engine.emit_css();
         assert!(css.contains("prefers-color-scheme: dark"));
     }

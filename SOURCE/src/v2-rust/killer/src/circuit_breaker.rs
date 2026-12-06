@@ -70,7 +70,7 @@ impl Default for CircuitBreakerConfig {
             failure_threshold: 5,
             success_threshold: 2,
             initial_timeout: Duration::from_secs(30),
-            max_timeout: Duration::from_secs(300),  // 5 minutes max
+            max_timeout: Duration::from_secs(300), // 5 minutes max
             backoff_multiplier: 2.0,
             half_open_max_requests: 3,
         }
@@ -86,7 +86,7 @@ pub struct CircuitBreaker {
     last_failure_time: Arc<Mutex<Option<SystemTime>>>,
     half_open_requests: Arc<Mutex<u32>>,
     state_changes: Arc<Mutex<Vec<StateChange>>>,
-    consecutive_opens: Arc<Mutex<u32>>,  // Track reopenings for backoff calculation
+    consecutive_opens: Arc<Mutex<u32>>, // Track reopenings for backoff calculation
 }
 
 #[derive(Debug, Clone)]
@@ -120,7 +120,7 @@ impl CircuitBreaker {
         let multiplier = self.config.backoff_multiplier.powi(backoff_count as i32);
         let timeout_secs = base_secs * multiplier;
         let max_secs = self.config.max_timeout.as_secs_f64();
-        
+
         Duration::from_secs_f64(timeout_secs.min(max_secs))
     }
 
@@ -131,7 +131,7 @@ impl CircuitBreaker {
             if let Some(failure_time) = *last_failure {
                 if let Ok(opens) = self.consecutive_opens.lock() {
                     let timeout = self.calculate_timeout(*opens);
-                    
+
                     if let Ok(elapsed) = failure_time.elapsed() {
                         return elapsed >= timeout;
                     }
@@ -155,7 +155,7 @@ impl CircuitBreaker {
         let mut success_count = self.success_count.lock().unwrap_or_else(|e| e.into_inner());
         let mut half_open_requests = self.half_open_requests.lock().unwrap_or_else(|e| e.into_inner());
 
-        *failure_count = 0;  // Reset failure count on success
+        *failure_count = 0; // Reset failure count on success
 
         match *state {
             CircuitState::Closed => {
@@ -168,7 +168,9 @@ impl CircuitBreaker {
                     *success_count = 0;
                     *half_open_requests = 0;
                     // Reset exponential backoff counter on full recovery
-                    if let Ok(mut opens) = self.consecutive_opens.lock() { *opens = 0; }
+                    if let Ok(mut opens) = self.consecutive_opens.lock() {
+                        *opens = 0;
+                    }
 
                     let old_state = CircuitState::HalfOpen;
                     self.record_state_change(old_state, *state, "Recovery succeeded");
@@ -192,7 +194,9 @@ impl CircuitBreaker {
             CircuitState::Closed => {
                 if *failure_count >= self.config.failure_threshold {
                     *state = CircuitState::Open;
-                    if let Ok(mut opens) = self.consecutive_opens.lock() { *opens += 1; }
+                    if let Ok(mut opens) = self.consecutive_opens.lock() {
+                        *opens += 1;
+                    }
                     let old_state = CircuitState::Closed;
                     self.record_state_change(old_state, *state, "Failure threshold exceeded");
                 }
@@ -200,7 +204,9 @@ impl CircuitBreaker {
             CircuitState::HalfOpen => {
                 // Single failure returns to open; increment consecutive opens for longer backoff
                 *state = CircuitState::Open;
-                if let Ok(mut opens) = self.consecutive_opens.lock() { *opens += 1; }
+                if let Ok(mut opens) = self.consecutive_opens.lock() {
+                    *opens += 1;
+                }
                 let old_state = CircuitState::HalfOpen;
                 self.record_state_change(old_state, *state, "Failure in half-open state");
             }
@@ -219,8 +225,8 @@ impl CircuitBreaker {
 
         match *state {
             CircuitState::Closed => {
-                drop(state);  // Release lock before calling function
-                drop(last_failure_time);  // Also release — record_failure() re-acquires it
+                drop(state); // Release lock before calling function
+                drop(last_failure_time); // Also release — record_failure() re-acquires it
                 match f() {
                     Ok(result) => {
                         self.record_success();
@@ -241,7 +247,11 @@ impl CircuitBreaker {
                         *state = CircuitState::HalfOpen;
                         *last_failure_time = None;
                         let old_state = CircuitState::Open;
-                        self.record_state_change(old_state, CircuitState::HalfOpen, "Timeout elapsed, attempting recovery");
+                        self.record_state_change(
+                            old_state,
+                            CircuitState::HalfOpen,
+                            "Timeout elapsed, attempting recovery",
+                        );
                         drop(state);
                         drop(last_failure_time);
                         // Retry call in half-open state

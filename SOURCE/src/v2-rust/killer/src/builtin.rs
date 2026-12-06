@@ -1,6 +1,6 @@
-﻿#![allow(unsafe_code)]
-use crate::value::Value;
+#![allow(unsafe_code)]
 use crate::error::VmError;
+use crate::value::Value;
 
 /// Largest list `range()` will materialise (32M elements).
 pub const MAX_RANGE_LEN: usize = 1 << 25;
@@ -8,9 +8,19 @@ pub const MAX_RANGE_LEN: usize = 1 << 25;
 // ── FFI for mmap / VirtualAlloc ──────────────────────────────────────────────
 #[cfg(target_os = "windows")]
 extern "system" {
-    fn VirtualAlloc(lpAddress: *mut std::ffi::c_void, dwSize: usize, flAllocationType: u32, flProtect: u32) -> *mut std::ffi::c_void;
+    fn VirtualAlloc(
+        lpAddress: *mut std::ffi::c_void,
+        dwSize: usize,
+        flAllocationType: u32,
+        flProtect: u32,
+    ) -> *mut std::ffi::c_void;
     fn VirtualFree(lpAddress: *mut std::ffi::c_void, dwSize: usize, dwFreeType: u32) -> i32;
-    fn VirtualProtect(lpAddress: *mut std::ffi::c_void, dwSize: usize, flNewProtect: u32, lpflOldProtect: *mut u32) -> i32;
+    fn VirtualProtect(
+        lpAddress: *mut std::ffi::c_void,
+        dwSize: usize,
+        flNewProtect: u32,
+        lpflOldProtect: *mut u32,
+    ) -> i32;
 }
 #[cfg(target_os = "windows")]
 unsafe fn winapi_virtual_alloc(addr: *mut u8, size: usize, alloc_type: u32, protect: u32) -> *mut u8 {
@@ -55,61 +65,143 @@ fn is_truthy(v: &Value) -> bool {
 }
 
 pub const BUILTIN_ID_TABLE: &[(&str, u16)] = &[
-    ("len",          0), ("length",       0),
-    ("str",          1), ("int",          2), ("type",         3),
-    ("push",         4), ("pop",          5), ("reverse",      6),
-    ("join",         7), ("slice",        8), ("concat",       9),
-    ("sorted",      10), ("sum",         11), ("enumerate",   12),
-    ("all",         13), ("any",         14), ("zip",         15),
-    ("sqrt",        16), ("pow",         17), ("abs",         18),
-    ("floor",       19), ("ceil",        20), ("round",       21),
-    ("min",         22), ("max",         23), ("sin",         24),
-    ("cos",         25), ("tan",         26), ("random",      27),
-    ("keys",        28), ("values",      29), ("entries",     30),
-    ("upper",       31), ("lower",       32), ("trim",        33),
-    ("split",       34), ("contains",    35), ("range",       36),
-    ("starts_with", 37), ("ends_with",   38), ("index_of",   39),
-    ("includes",    40), ("copy",        41), ("map",         42),
-    ("filter",      43), ("reduce",      44), ("sort",        45),
-    ("charAt",      46), ("charCodeAt",  47), ("replace",     48),
-    ("println",     49), ("print",       49),
-    ("get",         50), ("setdefault",  51), ("reversed",    52),
-    ("bit_and",     53), ("bit_or",      54), ("bit_xor",     55),
+    ("len", 0),
+    ("length", 0),
+    ("str", 1),
+    ("int", 2),
+    ("type", 3),
+    ("push", 4),
+    ("pop", 5),
+    ("reverse", 6),
+    ("join", 7),
+    ("slice", 8),
+    ("concat", 9),
+    ("sorted", 10),
+    ("sum", 11),
+    ("enumerate", 12),
+    ("all", 13),
+    ("any", 14),
+    ("zip", 15),
+    ("sqrt", 16),
+    ("pow", 17),
+    ("abs", 18),
+    ("floor", 19),
+    ("ceil", 20),
+    ("round", 21),
+    ("min", 22),
+    ("max", 23),
+    ("sin", 24),
+    ("cos", 25),
+    ("tan", 26),
+    ("random", 27),
+    ("keys", 28),
+    ("values", 29),
+    ("entries", 30),
+    ("upper", 31),
+    ("lower", 32),
+    ("trim", 33),
+    ("split", 34),
+    ("contains", 35),
+    ("range", 36),
+    ("starts_with", 37),
+    ("ends_with", 38),
+    ("index_of", 39),
+    ("includes", 40),
+    ("copy", 41),
+    ("map", 42),
+    ("filter", 43),
+    ("reduce", 44),
+    ("sort", 45),
+    ("charAt", 46),
+    ("charCodeAt", 47),
+    ("replace", 48),
+    ("println", 49),
+    ("print", 49),
+    ("get", 50),
+    ("setdefault", 51),
+    ("reversed", 52),
+    ("bit_and", 53),
+    ("bit_or", 54),
+    ("bit_xor", 55),
     ("system_time_ms", 56),
-    ("readline",    57), ("readline_prompt", 58),
+    ("readline", 57),
+    ("readline_prompt", 58),
     // v2.3: OS-level builtins
-    ("bit_not",     59), ("bit_rotl",       60), ("bit_rotr",       61),
-    ("to_integer",  62), ("to_bytes",       63), ("to_pointer",     64),
-    ("bytes_new",   65), ("bytes_len",      66), ("bytes_get",      67),
-    ("bytes_set",   68), ("bytes_slice",    69), ("bytes_from_str", 70),
-    ("bytes_to_str",71), ("bytes_concat",   72), ("bytes_fill",     73),
-    ("ptr_new",     74), ("ptr_to_int",     75), ("ptr_offset",     76),
-    ("mem_read_u8", 77), ("mem_read_u16",   78), ("mem_read_u32",   79),
-    ("mem_read_u64",80), ("mem_write_u8",   81), ("mem_write_u16",  82),
-    ("mem_write_u32",83),("mem_write_u64",  84),
-    ("volatile_read_u8", 85), ("volatile_read_u16", 86),
-    ("volatile_read_u32",87), ("volatile_read_u64",88),
-    ("volatile_write_u8",89), ("volatile_write_u16",90),
-    ("volatile_write_u32",91),("volatile_write_u64",92),
-    ("io_port_in_u8",93), ("io_port_in_u16",94),
-    ("io_port_out_u8",95),("io_port_out_u16",96),
-    ("sha256",      97), ("sha256_bytes",   98),
-    ("mmap_alloc",  99), ("mmap_free",     100), ("mmap_write",    101),
-    ("mmap_read",  102), ("mmap_exec",     103),
-    ("int_to_bytes_le", 104), ("int_to_bytes_be", 105),
-    ("bytes_to_int_le", 106), ("bytes_to_int_be", 107),
-    ("cli_args",   108), ("env_get",       109), ("env_set",       110),
-    ("process_exit",111), ("errno",        112),
-    ("sizeof",     113), ("alignof",      114),
-    ("atomic_load",115), ("atomic_store",  116),
-    ("atomic_cas",117),  ("atomic_add",    118),
-    ("interrupts_disable",119), ("interrupts_enable",120),
-    ("wfi",        121), ("fence",         122),
-    ("disk_read_block",123), ("disk_write_block",124),
-    ("page_alloc", 125), ("page_free",     126), ("page_map",127),
+    ("bit_not", 59),
+    ("bit_rotl", 60),
+    ("bit_rotr", 61),
+    ("to_integer", 62),
+    ("to_bytes", 63),
+    ("to_pointer", 64),
+    ("bytes_new", 65),
+    ("bytes_len", 66),
+    ("bytes_get", 67),
+    ("bytes_set", 68),
+    ("bytes_slice", 69),
+    ("bytes_from_str", 70),
+    ("bytes_to_str", 71),
+    ("bytes_concat", 72),
+    ("bytes_fill", 73),
+    ("ptr_new", 74),
+    ("ptr_to_int", 75),
+    ("ptr_offset", 76),
+    ("mem_read_u8", 77),
+    ("mem_read_u16", 78),
+    ("mem_read_u32", 79),
+    ("mem_read_u64", 80),
+    ("mem_write_u8", 81),
+    ("mem_write_u16", 82),
+    ("mem_write_u32", 83),
+    ("mem_write_u64", 84),
+    ("volatile_read_u8", 85),
+    ("volatile_read_u16", 86),
+    ("volatile_read_u32", 87),
+    ("volatile_read_u64", 88),
+    ("volatile_write_u8", 89),
+    ("volatile_write_u16", 90),
+    ("volatile_write_u32", 91),
+    ("volatile_write_u64", 92),
+    ("io_port_in_u8", 93),
+    ("io_port_in_u16", 94),
+    ("io_port_out_u8", 95),
+    ("io_port_out_u16", 96),
+    ("sha256", 97),
+    ("sha256_bytes", 98),
+    ("mmap_alloc", 99),
+    ("mmap_free", 100),
+    ("mmap_write", 101),
+    ("mmap_read", 102),
+    ("mmap_exec", 103),
+    ("int_to_bytes_le", 104),
+    ("int_to_bytes_be", 105),
+    ("bytes_to_int_le", 106),
+    ("bytes_to_int_be", 107),
+    ("cli_args", 108),
+    ("env_get", 109),
+    ("env_set", 110),
+    ("process_exit", 111),
+    ("errno", 112),
+    ("sizeof", 113),
+    ("alignof", 114),
+    ("atomic_load", 115),
+    ("atomic_store", 116),
+    ("atomic_cas", 117),
+    ("atomic_add", 118),
+    ("interrupts_disable", 119),
+    ("interrupts_enable", 120),
+    ("wfi", 121),
+    ("fence", 122),
+    ("disk_read_block", 123),
+    ("disk_write_block", 124),
+    ("page_alloc", 125),
+    ("page_free", 126),
+    ("page_map", 127),
     // v2.3: OS hardware primitives
-    ("cpuid",      128), ("rdtsc",         129),
-    ("gdt_encode", 130), ("idt_encode",    131), ("call_native", 132),
+    ("cpuid", 128),
+    ("rdtsc", 129),
+    ("gdt_encode", 130),
+    ("idt_encode", 131),
+    ("call_native", 132),
 ];
 
 pub fn builtin_name_to_id(name: &str) -> Option<u16> {
@@ -152,16 +244,16 @@ impl BuiltinFunctions {
 
     fn call_by_id_inner(id: u16, args: &[Value]) -> Result<Value, VmError> {
         match id {
-            0  => Self::len(args),
-            1  => Self::str(args),
-            2  => Self::int(args),
-            3  => Self::type_of(args),
-            4  => Self::push(args),
-            5  => Self::pop(args),
-            6  => Self::reverse(args),
-            7  => Self::join(args),
-            8  => Self::slice(args),
-            9  => Self::concat(args),
+            0 => Self::len(args),
+            1 => Self::str(args),
+            2 => Self::int(args),
+            3 => Self::type_of(args),
+            4 => Self::push(args),
+            5 => Self::pop(args),
+            6 => Self::reverse(args),
+            7 => Self::join(args),
+            8 => Self::slice(args),
+            9 => Self::concat(args),
             10 => Self::sorted(args),
             11 => Self::array_sum(args),
             12 => Self::enumerate(args),
@@ -201,7 +293,8 @@ impl BuiltinFunctions {
             46 => Self::char_at(args),
             47 => Self::char_code_at(args),
             48 => Self::replace(args),
-            49 => { // println/print
+            49 => {
+                // println/print
                 let s = crate::size_caps::join("println()", args, " ")?;
                 println!("{}", s);
                 Ok(Value::Null)
@@ -216,47 +309,47 @@ impl BuiltinFunctions {
             57 => Self::readline(args),
             58 => Self::readline_prompt(args),
             // v2.3: OS-level builtins
-            59  => Self::bit_not(args),
-            60  => Self::bit_rotl(args),
-            61  => Self::bit_rotr(args),
-            62  => Self::to_integer(args),
-            63  => Self::to_bytes(args),
-            64  => Self::to_pointer(args),
-            65  => Self::bytes_new(args),
-            66  => Self::bytes_len(args),
-            67  => Self::bytes_get(args),
-            68  => Self::bytes_set(args),
-            69  => Self::bytes_slice(args),
-            70  => Self::bytes_from_str(args),
-            71  => Self::bytes_to_str(args),
-            72  => Self::bytes_concat(args),
-            73  => Self::bytes_fill(args),
-            74  => Self::ptr_new(args),
-            75  => Self::ptr_to_int(args),
-            76  => Self::ptr_offset(args),
-            77  => Self::mem_read_u8(args),
-            78  => Self::mem_read_u16(args),
-            79  => Self::mem_read_u32(args),
-            80  => Self::mem_read_u64(args),
-            81  => Self::mem_write_u8(args),
-            82  => Self::mem_write_u16(args),
-            83  => Self::mem_write_u32(args),
-            84  => Self::mem_write_u64(args),
-            85  => Self::volatile_read_u8(args),
-            86  => Self::volatile_read_u16(args),
-            87  => Self::volatile_read_u32(args),
-            88  => Self::volatile_read_u64(args),
-            89  => Self::volatile_write_u8(args),
-            90  => Self::volatile_write_u16(args),
-            91  => Self::volatile_write_u32(args),
-            92  => Self::volatile_write_u64(args),
-            93  => Self::io_port_in_u8(args),
-            94  => Self::io_port_in_u16(args),
-            95  => Self::io_port_out_u8(args),
-            96  => Self::io_port_out_u16(args),
-            97  => Self::sha256(args),
-            98  => Self::sha256_bytes(args),
-            99  => Self::mmap_alloc(args),
+            59 => Self::bit_not(args),
+            60 => Self::bit_rotl(args),
+            61 => Self::bit_rotr(args),
+            62 => Self::to_integer(args),
+            63 => Self::to_bytes(args),
+            64 => Self::to_pointer(args),
+            65 => Self::bytes_new(args),
+            66 => Self::bytes_len(args),
+            67 => Self::bytes_get(args),
+            68 => Self::bytes_set(args),
+            69 => Self::bytes_slice(args),
+            70 => Self::bytes_from_str(args),
+            71 => Self::bytes_to_str(args),
+            72 => Self::bytes_concat(args),
+            73 => Self::bytes_fill(args),
+            74 => Self::ptr_new(args),
+            75 => Self::ptr_to_int(args),
+            76 => Self::ptr_offset(args),
+            77 => Self::mem_read_u8(args),
+            78 => Self::mem_read_u16(args),
+            79 => Self::mem_read_u32(args),
+            80 => Self::mem_read_u64(args),
+            81 => Self::mem_write_u8(args),
+            82 => Self::mem_write_u16(args),
+            83 => Self::mem_write_u32(args),
+            84 => Self::mem_write_u64(args),
+            85 => Self::volatile_read_u8(args),
+            86 => Self::volatile_read_u16(args),
+            87 => Self::volatile_read_u32(args),
+            88 => Self::volatile_read_u64(args),
+            89 => Self::volatile_write_u8(args),
+            90 => Self::volatile_write_u16(args),
+            91 => Self::volatile_write_u32(args),
+            92 => Self::volatile_write_u64(args),
+            93 => Self::io_port_in_u8(args),
+            94 => Self::io_port_in_u16(args),
+            95 => Self::io_port_out_u8(args),
+            96 => Self::io_port_out_u16(args),
+            97 => Self::sha256(args),
+            98 => Self::sha256_bytes(args),
+            99 => Self::mmap_alloc(args),
             100 => Self::mmap_free(args),
             101 => Self::mmap_write(args),
             102 => Self::mmap_read(args),
@@ -291,7 +384,7 @@ impl BuiltinFunctions {
             130 => Self::gdt_encode(args),
             131 => Self::idt_encode(args),
             132 => Self::call_native(args),
-            _  => Err(VmError::runtime_error(format!("unknown builtin id {id}"))),
+            _ => Err(VmError::runtime_error(format!("unknown builtin id {id}"))),
         }
     }
 
@@ -326,18 +419,18 @@ impl BuiltinFunctions {
                 println!("{}", s);
                 Ok(Value::Null)
             }
-            
+
             // Type functions
             "type" => Self::type_of(args),
             "str" => Self::str(args),
             "int" => Self::int(args),
-            
+
             // Dictionary functions
             "keys" => Self::keys(args),
             "values" => Self::values(args),
             "iterKeys" => Self::iter_keys(args),
             "entries" => Self::entries(args),
-            
+
             // String methods (function form)
             "upper" => Self::upper(args),
             "lower" => Self::lower(args),
@@ -350,7 +443,7 @@ impl BuiltinFunctions {
             "substring" => Self::substring(args),
             "indexOf" => Self::index_of(args),
             "repeat" => Self::repeat(args),
-            
+
             // Array methods (function form)
             "push" => Self::push(args),
             "pop" => Self::pop(args),
@@ -373,18 +466,20 @@ impl BuiltinFunctions {
             "filter" => Self::array_filter(args),
             "reduce" => Self::array_reduce(args),
             "sort" => Self::sorted(args),
-            
+
             // String character access
             "charAt" => Self::char_at(args),
             "charCodeAt" => Self::char_code_at(args),
-            
+
             // Math functions
             "sqrt" => Self::sqrt(args),
             "pow" => Self::pow(args),
             // `for k, v in d`: a dict becomes a list of [key, value] pairs, everything else is returned as is
             "__iter_pairs" => match args.first() {
                 Some(Value::Dict(d)) => Ok(Value::from(
-                    d.iter().map(|(k, v)| Value::from(vec![Value::Str(k.into()), v])).collect::<Vec<_>>(),
+                    d.iter()
+                        .map(|(k, v)| Value::from(vec![Value::Str(k.into()), v]))
+                        .collect::<Vec<_>>(),
                 )),
                 Some(other) => Ok(other.clone()),
                 None => Err(VmError::runtime_error("__iter_pairs() expects 1 argument".to_string())),
@@ -410,18 +505,18 @@ impl BuiltinFunctions {
             "cos" => Self::cos(args),
             "tan" => Self::tan(args),
             "random" => Self::random(args),
-            
+
             // Type conversions
             "parseInt" => Self::parse_int(args),
             "parseFloat" => Self::parse_float(args),
             "String" => Self::string_convert(args),
             "Number" => Self::number_convert(args),
             "Boolean" => Self::boolean_convert(args),
-            
+
             // Type checks
             "isNaN" => Self::is_nan(args),
             "isFinite" => Self::is_finite(args),
-            
+
             // File I/O
             // snake_case aliases of the camelCase file builtins and of the conversions
             "file_read" => Self::read_file(args),
@@ -450,178 +545,181 @@ impl BuiltinFunctions {
             "pathExtension" => Self::path_extension(args),
             "readBytes" => Self::read_bytes(args),
             "writeBytes" => Self::write_bytes(args),
-            
+
             // Timing functions (Week 1: Curriculum Support)
             "system_time_ms" | "time_ms" => Self::system_time_ms(args),
             "thread_sleep_ms" | "sleep_ms" => Self::thread_sleep_ms(args),
-            
+
             // Network functions (Week 2: Curriculum Support)
             "TcpListener_bind" => Self::tcp_listener_bind(args),
             "TcpListener_accept" => Self::tcp_listener_accept(args),
             "TcpStream_read" => Self::tcp_stream_read(args),
             "TcpStream_write" => Self::tcp_stream_write(args),
             "TcpStream_close" => Self::tcp_stream_close(args),
-            
+
             // Threading functions (Week 3: Curriculum Support)
             "spawn_thread" => Self::spawn_thread(args),
             "join_thread" => Self::join_thread(args),
-            
+
             // Async functions (Week 4: Curriculum Support)
             "async_spawn" => Self::async_spawn(args),
             "async_await" => Self::async_await(args),
 
             // High-level async/spawn builtins
-            "spawn"        => Self::builtin_spawn(args),
-            "await"        => Self::builtin_await_future(args),
+            "spawn" => Self::builtin_spawn(args),
+            "await" => Self::builtin_await_future(args),
             "await_future" => Self::builtin_await_future(args),
-            "async_sleep"  => Self::builtin_async_sleep(args),
+            "async_sleep" => Self::builtin_async_sleep(args),
             // Enhanced async primitives (wired from async_runtime)
-            "async_timeout"    => Self::builtin_async_timeout(args),
-            "async_all"        => Self::builtin_async_all(args),
-            "async_race"       => Self::builtin_async_race(args),
-            "async_resolve"    => Self::builtin_async_resolve(args),
-            "async_reject"     => Self::builtin_async_reject(args),
-            "async_map"        => Self::builtin_async_map(args),
-            "async_chain"      => Self::builtin_async_chain(args),
+            "async_timeout" => Self::builtin_async_timeout(args),
+            "async_all" => Self::builtin_async_all(args),
+            "async_race" => Self::builtin_async_race(args),
+            "async_resolve" => Self::builtin_async_resolve(args),
+            "async_reject" => Self::builtin_async_reject(args),
+            "async_map" => Self::builtin_async_map(args),
+            "async_chain" => Self::builtin_async_chain(args),
 
             // DateTime functions (Week 23: System Time, Formatting, Parsing)
             "now" | "date_now" => Self::now(args),
             "parse_datetime" | "date_parse" => Self::parse_datetime(args),
             "format_datetime" | "date_format" => Self::format_datetime(args),
             "date_diff" => Self::date_diff(args),
-            "date_add"  => Self::date_add(args),
+            "date_add" => Self::date_add(args),
             "date_year" => Self::date_year(args),
-            "date_month"=> Self::date_month(args),
-            "date_day"  => Self::date_day(args),
+            "date_month" => Self::date_month(args),
+            "date_day" => Self::date_day(args),
             "timestamp" => Self::timestamp(args),
-            
+
             // HTTP functions -- routed to Nova Galaxy Engine HTTP Client (HTTPS-only, secure)
-            "http_get"          => crate::http_client::builtin_http_get(args),
-            "http_post"         => crate::http_client::builtin_http_post(args),
-            "http_put"          => crate::http_client::builtin_http_put(args),
-            "http_delete"       => crate::http_client::builtin_http_delete(args),
-            "http_patch"        => crate::http_client::builtin_http_patch(args),
-            "http_get_json"     => crate::http_client::builtin_http_get_json(args),
+            "http_get" => crate::http_client::builtin_http_get(args),
+            "http_post" => crate::http_client::builtin_http_post(args),
+            "http_put" => crate::http_client::builtin_http_put(args),
+            "http_delete" => crate::http_client::builtin_http_delete(args),
+            "http_patch" => crate::http_client::builtin_http_patch(args),
+            "http_get_json" => crate::http_client::builtin_http_get_json(args),
             "http_with_headers" => crate::http_client::builtin_http_with_headers(args),
-            "http_post_json"    => crate::http_client::builtin_http_post_json(args),
-            "http_head"         => crate::http_client::builtin_http_head(args),
-            "http_status"       => crate::http_client::builtin_http_status(args),
-            "http_download"     => crate::http_client::builtin_http_download(args),
+            "http_post_json" => crate::http_client::builtin_http_post_json(args),
+            "http_head" => crate::http_client::builtin_http_head(args),
+            "http_status" => crate::http_client::builtin_http_status(args),
+            "http_download" => crate::http_client::builtin_http_download(args),
 
             // Assert builtins -- test assertions, panic with clear message on failure
-            "assert_eq"       => Self::assert_eq(args),
-            "assert_ne"       => Self::assert_ne(args),
-            "assert_true"     => Self::assert_true(args),
-            "assert_false"    => Self::assert_false(args),
+            "assert_eq" => Self::assert_eq(args),
+            "assert_ne" => Self::assert_ne(args),
+            "assert_true" => Self::assert_true(args),
+            "assert_false" => Self::assert_false(args),
             "assert_contains" => Self::assert_contains(args),
-            "assert_nil"      => Self::assert_nil(args),
+            "assert_nil" => Self::assert_nil(args),
 
             // -- Phase 1: Trit (balanced ternary) -----------------------------
-            "T_NEG"         => Ok(Value::Trit(-1)),
-            "T_ZERO"        => Ok(Value::Trit(0)),
-            "T_POS"         => Ok(Value::Trit(1)),
-            "trit_and"      => Self::trit_and(args),
-            "trit_or"       => Self::trit_or(args),
-            "trit_not"      => Self::trit_not(args),
-            "trit_add"      => Self::trit_add(args),
-            "trit_mul"      => Self::trit_mul(args),
-            "trit_to_int"   => Self::trit_to_int(args),
+            "T_NEG" => Ok(Value::Trit(-1)),
+            "T_ZERO" => Ok(Value::Trit(0)),
+            "T_POS" => Ok(Value::Trit(1)),
+            "trit_and" => Self::trit_and(args),
+            "trit_or" => Self::trit_or(args),
+            "trit_not" => Self::trit_not(args),
+            "trit_add" => Self::trit_add(args),
+            "trit_mul" => Self::trit_mul(args),
+            "trit_to_int" => Self::trit_to_int(args),
             "trit_from_int" => Self::trit_from_int(args),
-            "trit_to_str"   => Self::trit_to_str(args),
-            "trit_word"     => Self::trit_word(args),
+            "trit_to_str" => Self::trit_to_str(args),
+            "trit_word" => Self::trit_word(args),
             "trit_word_to_int" => Self::trit_word_to_int(args),
-            "int_to_trit"   => Self::trit_from_int(args),  // alias
+            "int_to_trit" => Self::trit_from_int(args), // alias
 
             // -- Phase 2: Fuzzy logic operators -------------------------------
-            "fuzzy_and"       => Self::fuzzy_and(args),
-            "fuzzy_or"        => Self::fuzzy_or(args),
-            "fuzzy_not"       => Self::fuzzy_not(args),
+            "fuzzy_and" => Self::fuzzy_and(args),
+            "fuzzy_or" => Self::fuzzy_or(args),
+            "fuzzy_not" => Self::fuzzy_not(args),
             "fuzzy_threshold" => Self::fuzzy_threshold(args),
-            "fuzzy_combine"   => Self::fuzzy_combine(args),
+            "fuzzy_combine" => Self::fuzzy_combine(args),
 
             // -- Phase 3: Cognitive Signal -------------------------------------
-            "signal_create"     => Self::signal_create(args),
-            "signal_value"      => Self::signal_value(args),
+            "signal_create" => Self::signal_create(args),
+            "signal_value" => Self::signal_value(args),
             "signal_confidence" => Self::signal_confidence(args),
-            "signal_reason"     => Self::signal_reason(args),
-            "signal_and"        => Self::signal_and(args),
-            "signal_or"         => Self::signal_or(args),
-            "signal_confident"  => Self::signal_confident(args),
-            "signal_uncertain"  => Self::signal_uncertain(args),
-            "signal_to_str"     => Self::signal_to_str(args),
+            "signal_reason" => Self::signal_reason(args),
+            "signal_and" => Self::signal_and(args),
+            "signal_or" => Self::signal_or(args),
+            "signal_confident" => Self::signal_confident(args),
+            "signal_uncertain" => Self::signal_uncertain(args),
+            "signal_to_str" => Self::signal_to_str(args),
 
             // -- Phase 4: Qubit (quantum simulation) ---------------------------
-            "qubit_create"    => Self::qubit_create(args),
-            "qubit_hadamard"  => Self::qubit_hadamard(args),
-            "qubit_pauli_x"   => Self::qubit_pauli_x(args),
-            "qubit_pauli_z"   => Self::qubit_pauli_z(args),
-            "qubit_measure"   => Self::qubit_measure(args),
-            "qubit_prob0"     => Self::qubit_prob0(args),
-            "qubit_prob1"     => Self::qubit_prob1(args),
-            "qubit_phase"     => Self::qubit_phase(args),
-            "qubit_to_str"    => Self::qubit_to_str(args),
-            "qubit_entangle"  => Self::qubit_entangle(args),
+            "qubit_create" => Self::qubit_create(args),
+            "qubit_hadamard" => Self::qubit_hadamard(args),
+            "qubit_pauli_x" => Self::qubit_pauli_x(args),
+            "qubit_pauli_z" => Self::qubit_pauli_z(args),
+            "qubit_measure" => Self::qubit_measure(args),
+            "qubit_prob0" => Self::qubit_prob0(args),
+            "qubit_prob1" => Self::qubit_prob1(args),
+            "qubit_phase" => Self::qubit_phase(args),
+            "qubit_to_str" => Self::qubit_to_str(args),
+            "qubit_entangle" => Self::qubit_entangle(args),
             // -- Phase 5: Tryte (6-trit word) ----------------------------------
-            "tryte_create"    => Self::tryte_create(args),
-            "tryte_from_int"  => Self::tryte_from_int(args),
-            "tryte_to_int"    => Self::tryte_to_int(args),
-            "tryte_to_str"    => Self::tryte_to_str(args),
-            "tryte_get"       => Self::tryte_get(args),
-            "tryte_set"       => Self::tryte_set(args),
-            "tryte_and"       => Self::tryte_and(args),
-            "tryte_or"        => Self::tryte_or(args),
-            "tryte_not"       => Self::tryte_not(args),
-            "tryte_add"       => Self::tryte_add(args),
-            "tryte_eq"        => Self::tryte_eq(args),
-            "tryte_zero"      => Self::tryte_zero(args),
-            "tryte_type"      => { let _ = args; Ok(Value::Str("tryte".to_string().into())) },
+            "tryte_create" => Self::tryte_create(args),
+            "tryte_from_int" => Self::tryte_from_int(args),
+            "tryte_to_int" => Self::tryte_to_int(args),
+            "tryte_to_str" => Self::tryte_to_str(args),
+            "tryte_get" => Self::tryte_get(args),
+            "tryte_set" => Self::tryte_set(args),
+            "tryte_and" => Self::tryte_and(args),
+            "tryte_or" => Self::tryte_or(args),
+            "tryte_not" => Self::tryte_not(args),
+            "tryte_add" => Self::tryte_add(args),
+            "tryte_eq" => Self::tryte_eq(args),
+            "tryte_zero" => Self::tryte_zero(args),
+            "tryte_type" => {
+                let _ = args;
+                Ok(Value::Str("tryte".to_string().into()))
+            }
             "parse_json" | "json_parse" => crate::json_lang::builtin_parse(args),
             "json_stringify" | "json_encode" => crate::json_lang::builtin_stringify(args),
             "HttpServer_new" => Self::http_server_new(args),
             "HttpServer_listen" => Self::http_server_listen(args),
-            
+
             // JSON/CSV functions (Week 24: Data Serialization)
             "json_pretty" => Self::json_pretty(args),
             "parse_csv" => crate::csv_builtins::parse_csv(args),
             "to_csv" => crate::csv_builtins::to_csv(args),
             "to_yaml" => Self::to_yaml(args),
-            
+
             // WebSocket functions (Week 24: Real-time Communication)
-            
+
             // Trait system functions (Week 24: Polymorphism)
             "trait_new" => Self::trait_new(args),
             "trait_impl" => Self::trait_impl(args),
             "trait_check" => Self::trait_check(args),
             "trait_resolve" => Self::trait_resolve(args),
-            
+
             // Native GGUF inference (killer-native inference engine)
-            "llm_chat"     => Self::llm_chat(args),
-            "llm_ask"      => Self::llm_ask(args),
-            "llm_info"     => Self::llm_info(args),
+            "llm_chat" => Self::llm_chat(args),
+            "llm_ask" => Self::llm_ask(args),
+            "llm_info" => Self::llm_info(args),
             // Cloud/local LLM via curl  llm_complete(provider, model, api_key, prompt)
             "llm_complete" => Self::llm_complete(args),
-            "llm_embed"    => Self::llm_embed(args),
-            "uncertain"    => Self::uncertain_new(args),
-            "unc_value"    => Self::uncertain_part(args, 0),
-            "unc_margin"   => Self::uncertain_part(args, 1),
-            "unc_lo"       => Self::uncertain_part(args, 2),
-            "unc_hi"       => Self::uncertain_part(args, 3),
-            "gauss"        => Self::gauss_new(args),
-            "unc_sigma"    => Self::gauss_sigma(args),
-            "prob_gt"      => Self::prob_cmp(args, false),
-            "prob_lt"      => Self::prob_cmp(args, true),
-            "ffi_open"     => Self::ffi_open(args),
-            "ffi_call"     => Self::ffi_call(args),
-            "ffi_close"    => Self::ffi_close(args),
-            "ffi_alloc"    => Self::ffi_alloc(args),
-            "ffi_free"     => Self::ffi_free(args),
-            "ffi_poke"     => Self::ffi_poke(args),
-            "ffi_peek"     => Self::ffi_peek(args),
-            "ghost_ask"  => Self::ghost_ask(args),
+            "llm_embed" => Self::llm_embed(args),
+            "uncertain" => Self::uncertain_new(args),
+            "unc_value" => Self::uncertain_part(args, 0),
+            "unc_margin" => Self::uncertain_part(args, 1),
+            "unc_lo" => Self::uncertain_part(args, 2),
+            "unc_hi" => Self::uncertain_part(args, 3),
+            "gauss" => Self::gauss_new(args),
+            "unc_sigma" => Self::gauss_sigma(args),
+            "prob_gt" => Self::prob_cmp(args, false),
+            "prob_lt" => Self::prob_cmp(args, true),
+            "ffi_open" => Self::ffi_open(args),
+            "ffi_call" => Self::ffi_call(args),
+            "ffi_close" => Self::ffi_close(args),
+            "ffi_alloc" => Self::ffi_alloc(args),
+            "ffi_free" => Self::ffi_free(args),
+            "ffi_poke" => Self::ffi_poke(args),
+            "ffi_peek" => Self::ffi_peek(args),
+            "ghost_ask" => Self::ghost_ask(args),
             "ghost_smart_solve" => Self::ghost_smart_solve(args),
             // RLM  Reasoning Language Models (DeepSeek-R1, QwQ)
-            "rlm_think"    => Self::rlm_think(args),
-            "rlm_answer"   => Self::rlm_answer(args),
+            "rlm_think" => Self::rlm_think(args),
+            "rlm_answer" => Self::rlm_answer(args),
             "rlm_thinking" => Self::rlm_thinking(args),
             // Native Think Engine  100% Killer-native, zero external model
             "native_think" => Self::native_think(args),
@@ -631,41 +729,43 @@ impl BuiltinFunctions {
             // Ghost-108  parallel multi-agent search, fastest wins
             "ghost_108" => Self::ghost_108(args),
             // KhLM  Killer Hybrid Language Model unified router
-            "khlm_ask"       => Self::khlm_ask(args),
+            "khlm_ask" => Self::khlm_ask(args),
             "khlm_ask_model" => Self::khlm_ask_model(args),
             // KhLM prefetch  fire background fetch at program start, khlm_ask returns from cache instantly
-            "khlm_prefetch"  => Self::khlm_prefetch(args),
+            "khlm_prefetch" => Self::khlm_prefetch(args),
             // Killer AI System  parallel KhLM + Ghost-108 + local neural (see llm::khlm_ai_system_multi_agent)
             "khlm_ai_system" => Self::khlm_ai_system(args),
             // LLM-as-RLM  any LLM becomes a reasoning model via chain-of-thought prompt
-            "llm_reason"        => Self::llm_reason(args),
+            "llm_reason" => Self::llm_reason(args),
             "llm_reason_answer" => Self::llm_reason_answer(args),
             // User-composable KhLM building blocks
-            "khlm_classify"   => Self::khlm_classify(args),
-            "khlm_run"        => Self::khlm_run(args),
-            "llm_parallel"    => Self::llm_parallel(args),
-            "rlm_synthesize"  => Self::rlm_synthesize(args),
+            "khlm_classify" => Self::khlm_classify(args),
+            "khlm_run" => Self::khlm_run(args),
+            "llm_parallel" => Self::llm_parallel(args),
+            "rlm_synthesize" => Self::rlm_synthesize(args),
             // ── IMAGINATION ENGINE  think beyond, counterfactual, conceptual bridges ──
-            "imagine"          => Self::builtin_imagine(args),
-            "imagine_what_if"  => Self::builtin_imagine_what_if(args),
-            "imagine_connect"  => Self::builtin_imagine_connect(args),
-            "imagine_beyond"   => Self::builtin_imagine_beyond(args),
-            "imagine_self"     => Self::builtin_imagine_self(args),
+            "imagine" => Self::builtin_imagine(args),
+            "imagine_what_if" => Self::builtin_imagine_what_if(args),
+            "imagine_connect" => Self::builtin_imagine_connect(args),
+            "imagine_beyond" => Self::builtin_imagine_beyond(args),
+            "imagine_self" => Self::builtin_imagine_self(args),
             // ── AFFECT ENGINE  emotional state, feelings, colored responses ────────
-            "affect_sense"     => Self::builtin_affect_sense(args),
-            "affect_state"     => Self::builtin_affect_state(args),
-            "affect_color"     => Self::builtin_affect_color(args),
-            "affect_reset"     => Self::builtin_affect_reset(args),
-            "affect_set"       => Self::builtin_affect_set(args),
+            "affect_sense" => Self::builtin_affect_sense(args),
+            "affect_state" => Self::builtin_affect_state(args),
+            "affect_color" => Self::builtin_affect_color(args),
+            "affect_reset" => Self::builtin_affect_reset(args),
+            "affect_set" => Self::builtin_affect_set(args),
             // ── GUARDIAN ENGINE  Human Protection Principle ───────────────────────
-            "guardian_check"      => Self::builtin_guardian_check(args),
+            "guardian_check" => Self::builtin_guardian_check(args),
             "guardian_principles" => Self::builtin_guardian_principles(args),
-            "guardian_status"     => Self::builtin_guardian_status(args),
+            "guardian_status" => Self::builtin_guardian_status(args),
             // KORE  real implementation using kore.rs
             "kore_write" => {
                 crate::security::require_file_write()?;
                 if args.len() < 3 {
-                    return Err(VmError::runtime_error("kore_write() expects 3 arguments (path, schema, data)".to_string()));
+                    return Err(VmError::runtime_error(
+                        "kore_write() expects 3 arguments (path, schema, data)".to_string(),
+                    ));
                 }
                 let path = args[0].to_string();
                 let schema = args[1].to_string();
@@ -675,7 +775,9 @@ impl BuiltinFunctions {
             "kore_read" => {
                 crate::security::require_file_read()?;
                 if args.is_empty() {
-                    return Err(VmError::runtime_error("kore_read() expects 1 argument (path)".to_string()));
+                    return Err(VmError::runtime_error(
+                        "kore_read() expects 1 argument (path)".to_string(),
+                    ));
                 }
                 let path = args[0].to_string();
                 Ok(Value::Str(crate::kore::kore_read_simple(&path).into()))
@@ -683,7 +785,9 @@ impl BuiltinFunctions {
             "kore_read_col" => {
                 crate::security::require_file_read()?;
                 if args.len() < 2 {
-                    return Err(VmError::runtime_error("kore_read_col() expects 2 arguments (path, col_name)".to_string()));
+                    return Err(VmError::runtime_error(
+                        "kore_read_col() expects 2 arguments (path, col_name)".to_string(),
+                    ));
                 }
                 let path = args[0].to_string();
                 let col = args[1].to_string();
@@ -692,118 +796,115 @@ impl BuiltinFunctions {
             "kore_info" => {
                 crate::security::require_file_read()?;
                 if args.is_empty() {
-                    return Err(VmError::runtime_error("kore_info() expects 1 argument (path)".to_string()));
+                    return Err(VmError::runtime_error(
+                        "kore_info() expects 1 argument (path)".to_string(),
+                    ));
                 }
                 let path = args[0].to_string();
                 Ok(Value::Str(crate::kore::kore_info_simple(&path).into()))
             }
             // Nova  stub: use Killer (full) for Nova data operations
-            "nova_write" | "nova_info" | "nova_read_col" | "nova_read_all"
-            | "nova_stats" | "nova_filter" | "nova_to_csv" | "nova_to_json"
-            | "nova_to_tsv" | "nova_from_json" | "nova_from_tsv"
-            | "nova_from_xml" | "nova_to_xml" | "nova_to_ndjson" | "nova_from_ndjson"
-            | "nova_to_avro" | "nova_from_avro" | "nova_to_parquet" | "nova_from_parquet"
-            | "nova_auto_convert" | "nova_compress" | "nova_decompress"
-            | "nova_stream_open" | "nova_stream_col" | "nova_stream_batch" | "nova_stream_cols" => {
-                Ok(Value::Str(format!("{}: use Killer (full) for Nova data operations", name).into()))
-            }
+            "nova_write" | "nova_info" | "nova_read_col" | "nova_read_all" | "nova_stats" | "nova_filter"
+            | "nova_to_csv" | "nova_to_json" | "nova_to_tsv" | "nova_from_json" | "nova_from_tsv" | "nova_from_xml"
+            | "nova_to_xml" | "nova_to_ndjson" | "nova_from_ndjson" | "nova_to_avro" | "nova_from_avro"
+            | "nova_to_parquet" | "nova_from_parquet" | "nova_auto_convert" | "nova_compress" | "nova_decompress"
+            | "nova_stream_open" | "nova_stream_col" | "nova_stream_batch" | "nova_stream_cols" => Ok(Value::Str(
+                format!("{}: use Killer (full) for Nova data operations", name).into(),
+            )),
             // -- Nova Galaxy Engine v1: Polyglot @lang{} runtime --------------
-            "polyglot_exec"      => crate::polyglot::builtin_polyglot_exec(args),
-            "polyglot_list"      => crate::polyglot::builtin_polyglot_list(args),
-            "polyglot_check"     => crate::polyglot::builtin_polyglot_check(args),
-            "polyglot_run"       => crate::polyglot::builtin_polyglot_run(args),
+            "polyglot_exec" => crate::polyglot::builtin_polyglot_exec(args),
+            "polyglot_list" => crate::polyglot::builtin_polyglot_list(args),
+            "polyglot_check" => crate::polyglot::builtin_polyglot_check(args),
+            "polyglot_run" => crate::polyglot::builtin_polyglot_run(args),
             "polyglot_exec_args" => crate::polyglot::builtin_polyglot_exec_args(args),
             // -- AI Assassin Assist Layer --------------------------------------
-            "nova_assist_log"        => crate::assassin_assist::builtin_assist_log(args),
-            "nova_assist_status"     => crate::assassin_assist::builtin_assist_status(args),
-            "nova_assist_debug"      => crate::assassin_assist::builtin_assist_debug(args),
-            "nova_assist_optimize"   => crate::assassin_assist::builtin_assist_optimize(args),
-            "nova_assist_enable"     => crate::assassin_assist::builtin_assist_enable(args),
-            "nova_assist_disable"    => crate::assassin_assist::builtin_assist_disable(args),
+            "nova_assist_log" => crate::assassin_assist::builtin_assist_log(args),
+            "nova_assist_status" => crate::assassin_assist::builtin_assist_status(args),
+            "nova_assist_debug" => crate::assassin_assist::builtin_assist_debug(args),
+            "nova_assist_optimize" => crate::assassin_assist::builtin_assist_optimize(args),
+            "nova_assist_enable" => crate::assassin_assist::builtin_assist_enable(args),
+            "nova_assist_disable" => crate::assassin_assist::builtin_assist_disable(args),
             "nova_assist_set_budget" => crate::assassin_assist::builtin_assist_set_budget(args),
-            "nova_assist_set_log"    => crate::assassin_assist::builtin_assist_set_log(args),
-            "nova_assist_clear"      => crate::assassin_assist::builtin_assist_clear(args),
+            "nova_assist_set_log" => crate::assassin_assist::builtin_assist_set_log(args),
+            "nova_assist_clear" => crate::assassin_assist::builtin_assist_clear(args),
             // -- E: HTTP Client (moved to primary dispatch above) --
             // -- A: Streaming polyglot output ----------------------------------
-            "polyglot_stream"   => crate::polyglot::builtin_polyglot_stream(args),
+            "polyglot_stream" => crate::polyglot::builtin_polyglot_stream(args),
             // -- B: Vector Memory ----------------------------------------------
-            "vmem_store"           => crate::vector_memory::builtin_vmem_store(args),
-            "vmem_recall"          => crate::vector_memory::builtin_vmem_recall(args),
-            "vmem_search"          => crate::vector_memory::builtin_vmem_search(args),
-            "vmem_forget"          => crate::vector_memory::builtin_vmem_forget(args),
-            "vmem_list"            => crate::vector_memory::builtin_vmem_list(args),
-            "vmem_stats"           => crate::vector_memory::builtin_vmem_stats(args),
-            "vmem_clear"           => crate::vector_memory::builtin_vmem_clear(args),
-            "vmem_set_threshold"   => crate::vector_memory::builtin_vmem_set_threshold(args),
+            "vmem_store" => crate::vector_memory::builtin_vmem_store(args),
+            "vmem_recall" => crate::vector_memory::builtin_vmem_recall(args),
+            "vmem_search" => crate::vector_memory::builtin_vmem_search(args),
+            "vmem_forget" => crate::vector_memory::builtin_vmem_forget(args),
+            "vmem_list" => crate::vector_memory::builtin_vmem_list(args),
+            "vmem_stats" => crate::vector_memory::builtin_vmem_stats(args),
+            "vmem_clear" => crate::vector_memory::builtin_vmem_clear(args),
+            "vmem_set_threshold" => crate::vector_memory::builtin_vmem_set_threshold(args),
             // -- C: KhLM Tool Calling ------------------------------------------
-            "tool_register"        => crate::tool_calling::builtin_tool_register(args),
-            "tool_call"            => crate::tool_calling::builtin_tool_call(args),
-            "tool_list"            => crate::tool_calling::builtin_tool_list(args),
-            "khlm_with_tools"      => crate::tool_calling::builtin_khlm_with_tools(args),
-            "khlm_tool_status"     => crate::tool_calling::builtin_khlm_tool_status(args),
-            "khlm_tool_clear"      => crate::tool_calling::builtin_khlm_tool_clear(args),
+            "tool_register" => crate::tool_calling::builtin_tool_register(args),
+            "tool_call" => crate::tool_calling::builtin_tool_call(args),
+            "tool_list" => crate::tool_calling::builtin_tool_list(args),
+            "khlm_with_tools" => crate::tool_calling::builtin_khlm_with_tools(args),
+            "khlm_tool_status" => crate::tool_calling::builtin_khlm_tool_status(args),
+            "khlm_tool_clear" => crate::tool_calling::builtin_khlm_tool_clear(args),
             // -- KhLM-Polyglot 5-tier AI router -------------------------------
-            "khlm_debug"        => crate::khlm_polyglot::builtin_khlm_debug(args),
-            "khlm_suggest"      => crate::khlm_polyglot::builtin_khlm_suggest(args),
-            "khlm_explain"      => crate::khlm_polyglot::builtin_khlm_explain(args),
-            "khlm_fix"          => crate::khlm_polyglot::builtin_khlm_fix(args),
-            "khlm_translate"    => crate::khlm_polyglot::builtin_khlm_translate(args),
-            "khlm_status"       => crate::khlm_polyglot::builtin_khlm_status(args),
-            "khlm_set_llm"      => crate::khlm_polyglot::builtin_khlm_set_llm(args),
-            "khlm_set_rlm"      => crate::khlm_polyglot::builtin_khlm_set_rlm(args),
-            "khlm_cache_clear"  => crate::khlm_polyglot::builtin_khlm_cache_clear(args),
+            "khlm_debug" => crate::khlm_polyglot::builtin_khlm_debug(args),
+            "khlm_suggest" => crate::khlm_polyglot::builtin_khlm_suggest(args),
+            "khlm_explain" => crate::khlm_polyglot::builtin_khlm_explain(args),
+            "khlm_fix" => crate::khlm_polyglot::builtin_khlm_fix(args),
+            "khlm_translate" => crate::khlm_polyglot::builtin_khlm_translate(args),
+            "khlm_status" => crate::khlm_polyglot::builtin_khlm_status(args),
+            "khlm_set_llm" => crate::khlm_polyglot::builtin_khlm_set_llm(args),
+            "khlm_set_rlm" => crate::khlm_polyglot::builtin_khlm_set_rlm(args),
+            "khlm_cache_clear" => crate::khlm_polyglot::builtin_khlm_cache_clear(args),
             // ── Prose Engine  GPT-4o quality writing, offline native fallback ────
-            "khlm_write"       => crate::khlm_polyglot::builtin_khlm_write(args),
+            "khlm_write" => crate::khlm_polyglot::builtin_khlm_write(args),
             // ── Vision Engine  image_load / image_describe / khlm_vision ─────────
-            "image_load"       => crate::vision::builtin_image_load(args),
-            "image_describe"   => crate::vision::builtin_image_describe(args),
-            "khlm_vision"      => crate::vision::builtin_khlm_vision(args),
+            "image_load" => crate::vision::builtin_image_load(args),
+            "image_describe" => crate::vision::builtin_image_describe(args),
+            "khlm_vision" => crate::vision::builtin_khlm_vision(args),
             // ══════════════════════════════════════════════════════════════════════
             // KALA (काल)  Brand face of the Killer AI engine
             // Each kala_* is a clean alias for the underlying KhLM/engine builtin.
             // khlm_* internals remain unchanged; Kala is the public API.
             // ══════════════════════════════════════════════════════════════════════
             // Core intelligence
-            "kala_ask"         => Self::khlm_ask(args),
-            "kala_think"       => Self::native_think(args),
+            "kala_ask" => Self::khlm_ask(args),
+            "kala_think" => Self::native_think(args),
             // Prose & Vision
-            "kala_write"       => crate::khlm_polyglot::builtin_khlm_write(args),
-            "kala_vision"      => crate::vision::builtin_khlm_vision(args),
-            "kala_describe"    => crate::vision::builtin_image_describe(args),
+            "kala_write" => crate::khlm_polyglot::builtin_khlm_write(args),
+            "kala_vision" => crate::vision::builtin_khlm_vision(args),
+            "kala_describe" => crate::vision::builtin_image_describe(args),
             // Code intelligence
-            "kala_debug"       => crate::khlm_polyglot::builtin_khlm_debug(args),
-            "kala_suggest"     => crate::khlm_polyglot::builtin_khlm_suggest(args),
-            "kala_explain"     => crate::khlm_polyglot::builtin_khlm_explain(args),
-            "kala_fix"         => crate::khlm_polyglot::builtin_khlm_fix(args),
-            "kala_translate"   => crate::khlm_polyglot::builtin_khlm_translate(args),
+            "kala_debug" => crate::khlm_polyglot::builtin_khlm_debug(args),
+            "kala_suggest" => crate::khlm_polyglot::builtin_khlm_suggest(args),
+            "kala_explain" => crate::khlm_polyglot::builtin_khlm_explain(args),
+            "kala_fix" => crate::khlm_polyglot::builtin_khlm_fix(args),
+            "kala_translate" => crate::khlm_polyglot::builtin_khlm_translate(args),
             // Unique engines
-            "kala_imagine"     => Self::builtin_imagine(args),
-            "kala_what_if"     => Self::builtin_imagine_what_if(args),
-            "kala_feel"        => Self::builtin_affect_sense(args),
-            "kala_guard"       => Self::builtin_guardian_check(args),
+            "kala_imagine" => Self::builtin_imagine(args),
+            "kala_what_if" => Self::builtin_imagine_what_if(args),
+            "kala_feel" => Self::builtin_affect_sense(args),
+            "kala_guard" => Self::builtin_guardian_check(args),
             // Config & status
-            "kala_status"      => crate::khlm_polyglot::builtin_khlm_status(args),
-            "kala_set_llm"     => crate::khlm_polyglot::builtin_khlm_set_llm(args),
-            "kala_prefetch"    => Self::khlm_prefetch(args),
+            "kala_status" => crate::khlm_polyglot::builtin_khlm_status(args),
+            "kala_set_llm" => crate::khlm_polyglot::builtin_khlm_set_llm(args),
+            "kala_prefetch" => Self::khlm_prefetch(args),
             "kala_clear_cache" => crate::khlm_polyglot::builtin_khlm_cache_clear(args),
-            "kala_ai_system"   => Self::khlm_ai_system(args),
+            "kala_ai_system" => Self::khlm_ai_system(args),
             // Kala Chat UI server
-            "kala_serve"       => crate::kala_ui::builtin_kala_serve(args),
+            "kala_serve" => crate::kala_ui::builtin_kala_serve(args),
             // Kala Generator  image & video generation
             "kala_generate_image" => crate::image_gen::builtin_kala_generate_image(args),
             "kala_generate_video" => crate::image_gen::builtin_kala_generate_video(args),
             // File system / data operations  stub: use Killer (full) for Nova
-            "nova_file_read" | "nova_file_write" | "nova_file_append"
-            | "nova_file_exists" | "nova_file_delete" | "nova_file_size"
-            | "nova_dir_list" | "nova_dir_exists" | "nova_dir_create"
-            | "nova_select" | "nova_drop_col" | "nova_rename_col" | "nova_add_col"
-            | "nova_head" | "nova_tail" | "nova_sort" | "nova_merge" | "nova_join"
-            | "nova_group_by" | "nova_distinct" | "nova_sample" | "nova_filter_op"
-            | "nova_fill" | "nova_read_lines" | "nova_multi_filter" | "nova_cast"
-            | "nova_concat" | "nova_show"
-            | "nova_to_xlsx" | "nova_from_xlsx" | "nova_to_orc" | "nova_from_orc" => {
-                Ok(Value::Str(format!("{}: use Killer (full) for Nova file/data operations", name).into()))
-            }
+            "nova_file_read" | "nova_file_write" | "nova_file_append" | "nova_file_exists" | "nova_file_delete"
+            | "nova_file_size" | "nova_dir_list" | "nova_dir_exists" | "nova_dir_create" | "nova_select"
+            | "nova_drop_col" | "nova_rename_col" | "nova_add_col" | "nova_head" | "nova_tail" | "nova_sort"
+            | "nova_merge" | "nova_join" | "nova_group_by" | "nova_distinct" | "nova_sample" | "nova_filter_op"
+            | "nova_fill" | "nova_read_lines" | "nova_multi_filter" | "nova_cast" | "nova_concat" | "nova_show"
+            | "nova_to_xlsx" | "nova_from_xlsx" | "nova_to_orc" | "nova_from_orc" => Ok(Value::Str(
+                format!("{}: use Killer (full) for Nova file/data operations", name).into(),
+            )),
 
             // AI functions (v3.2: Native AI with multiple backends)
             "ai_generate" => Self::ai_generate(args),
@@ -815,13 +916,13 @@ impl BuiltinFunctions {
             "ai_provider_get" => Self::ai_provider_get(args),
             "ai_cache_enable" => Self::ai_cache_enable(args),
             "ai_cache_clear" => Self::ai_cache_clear(args),
-            
+
             // Interpolation
             "interpolate" => Self::interpolate(args),
-            
+
             // Internal helpers
             "__dict_keys_iter" => Self::dict_keys_iter(args),
-            
+
             // Generator helpers
             "next" => Self::next(args),
 
@@ -835,14 +936,14 @@ impl BuiltinFunctions {
             // hex_decode(hex)             → String
             // compress_ratio(orig, comp)  → Number (orig_len / comp_len)
             // compress_info(text)         → Dict with sizes+ratios for all algos
-            "compress"       => Self::builtin_compress(args),
-            "decompress"     => Self::builtin_decompress(args),
-            "b64_encode"     => Self::builtin_b64_encode(args),
-            "b64_decode"     => Self::builtin_b64_decode(args),
-            "hex_encode"     => Self::builtin_hex_encode(args),
-            "hex_decode"     => Self::builtin_hex_decode(args),
+            "compress" => Self::builtin_compress(args),
+            "decompress" => Self::builtin_decompress(args),
+            "b64_encode" => Self::builtin_b64_encode(args),
+            "b64_decode" => Self::builtin_b64_decode(args),
+            "hex_encode" => Self::builtin_hex_encode(args),
+            "hex_decode" => Self::builtin_hex_decode(args),
             "compress_ratio" => Self::builtin_compress_ratio(args),
-            "compress_info"  => Self::builtin_compress_info(args),
+            "compress_info" => Self::builtin_compress_info(args),
 
             // -- Debug Intelligence  "Developer Can Relax" system ------------
             // debug_check(code)         → Array of issue dicts
@@ -855,19 +956,19 @@ impl BuiltinFunctions {
             // killer_debug_agent(code)  → Dict (autonomous fix agent result)
             // watch_value(expr, value)  → Null (record debug watch entry; file watch is `watch` below)
             // watch_report()            → String (dump watch log)
-            "debug_check"         => Self::dbg_debug_check(args),
-            "auto_fix"            => Self::dbg_auto_fix(args),
-            "explain_error"       => Self::dbg_explain_error(args),
-            "suggest_refactor"    => Self::dbg_suggest_refactor(args),
-            "auto_test"           => Self::dbg_auto_test(args),
-            "perf_profile"        => Self::dbg_perf_profile(args),
-            "ai_pair"             => Self::dbg_ai_pair(args),
-            "killer_debug_agent"  => Self::dbg_killer_debug_agent(args),
+            "debug_check" => Self::dbg_debug_check(args),
+            "auto_fix" => Self::dbg_auto_fix(args),
+            "explain_error" => Self::dbg_explain_error(args),
+            "suggest_refactor" => Self::dbg_suggest_refactor(args),
+            "auto_test" => Self::dbg_auto_test(args),
+            "perf_profile" => Self::dbg_perf_profile(args),
+            "ai_pair" => Self::dbg_ai_pair(args),
+            "killer_debug_agent" => Self::dbg_killer_debug_agent(args),
             // Expr watch (debug); file watch is `watch` in killer_improve below
             "watch_value" => Self::dbg_watch(args),
-            "watch_report"        => Self::dbg_watch_report(args),
-            "lint"                => Self::builtin_lint(args),
-            
+            "watch_report" => Self::dbg_watch_report(args),
+            "lint" => Self::builtin_lint(args),
+
             // -- v1.2: Native Hash Map (O(1) average) -----------------
             // hash_map_new()                     → Dict (empty hash map)
             // hash_map_insert(map, key, value)   → Dict (updated map)
@@ -878,41 +979,41 @@ impl BuiltinFunctions {
             // hash_map_keys(map)                 → Array of keys
             // hash_map_values(map)               → Array of values
             // insert(map, key, value)            → Dict (friendly alias)
-            "hash_map_new"      => Self::hm_new(args),
+            "hash_map_new" => Self::hm_new(args),
             "insert" if matches!(args.first(), Some(Value::Array(_))) => {
-                return crate::lang_builtins::call("insert", args).expect("insert is owned by lang_builtins");
+                crate::lang_builtins::call("insert", args).expect("insert is owned by lang_builtins")
             }
             "hash_map_insert" | "insert" => Self::hm_insert(args),
-            "hash_map_get"      => Self::hm_get(args),
+            "hash_map_get" => Self::hm_get(args),
             // Python-style dict: get(map, key[, default]), setdefault(map, key, default) → [newMap, value]
-            "get"               => Self::dict_get(args),
-            "setdefault"        => Self::dict_setdefault(args),
+            "get" => Self::dict_get(args),
+            "setdefault" => Self::dict_setdefault(args),
             "hash_map_contains" => Self::hm_contains(args),
-            "hash_map_remove"   => Self::hm_remove(args),
-            "hash_map_size"     => Self::hm_size(args),
-            "hash_map_keys"     => Self::hm_keys(args),
-            "hash_map_values"   => Self::hm_values(args),
+            "hash_map_remove" => Self::hm_remove(args),
+            "hash_map_size" => Self::hm_size(args),
+            "hash_map_keys" => Self::hm_keys(args),
+            "hash_map_values" => Self::hm_values(args),
 
             // -- Channels: mpsc-backed inter-thread message passing -----------
-            "chan_new"         => Self::chan_new(args),
-            "chan_send"        => Self::chan_send(args),
-            "chan_recv"        => Self::chan_recv(args),
-            "chan_try_recv"    => Self::chan_try_recv(args),
-            "chan_poll"        => Self::chan_poll(args),
-            "chan_close"       => Self::chan_close(args),
+            "chan_new" => Self::chan_new(args),
+            "chan_send" => Self::chan_send(args),
+            "chan_recv" => Self::chan_recv(args),
+            "chan_try_recv" => Self::chan_try_recv(args),
+            "chan_poll" => Self::chan_poll(args),
+            "chan_close" => Self::chan_close(args),
 
             // -- Set type: unordered unique collections -----------------------
-            "set_new"          => Self::set_new(args),
-            "set_add"          => Self::set_add(args),
-            "set_remove"       => Self::set_remove(args),
-            "set_has"          => Self::set_has(args),
-            "set_size"         => Self::set_size(args),
-            "set_to_array"     => Self::set_to_array(args),
-            "set_union"        => Self::set_union(args),
+            "set_new" => Self::set_new(args),
+            "set_add" => Self::set_add(args),
+            "set_remove" => Self::set_remove(args),
+            "set_has" => Self::set_has(args),
+            "set_size" => Self::set_size(args),
+            "set_to_array" => Self::set_to_array(args),
+            "set_union" => Self::set_union(args),
             "set_intersection" => Self::set_intersection(args),
-            "set_difference"   => Self::set_difference(args),
-            "set_from_array"   => Self::set_from_array(args),
-            "set_clear"        => Self::set_clear(args),
+            "set_difference" => Self::set_difference(args),
+            "set_from_array" => Self::set_from_array(args),
+            "set_clear" => Self::set_clear(args),
 
             // -- v1.2: Dijkstra shortest path O((V+E) log V) -----------
             // dijkstra(adj_list, source)            → Array of distances
@@ -921,8 +1022,8 @@ impl BuiltinFunctions {
             //   returns: Array<Int> where result[i] = shortest dist from source to i
             //            (i64::MAX/2 means unreachable)
             // dijkstra_path(adj_list, source, target) → Array<Int> (vertex path)
-            "dijkstra"          => Self::dijkstra(args),
-            "dijkstra_path"     => Self::dijkstra_path(args),
+            "dijkstra" => Self::dijkstra(args),
+            "dijkstra_path" => Self::dijkstra_path(args),
 
             // ══════════════════════════════════════════════════════════════════
             // ANDROID NATIVE MODULES  Pure Killer Call Recording Engine
@@ -930,331 +1031,331 @@ impl BuiltinFunctions {
             // ══════════════════════════════════════════════════════════════════
 
             // -- Microphone Recording (AAudio NDK on Android, simulated on Desktop) --
-            "mic_record_start"   => crate::android_audio::builtin_mic_record_start(args),
-            "mic_record_stop"    => crate::android_audio::builtin_mic_record_stop(args),
-            "mic_record_pause"   => crate::android_audio::builtin_mic_record_pause(args),
-            "mic_record_resume"  => crate::android_audio::builtin_mic_record_resume(args),
-            "mic_status"         => crate::android_audio::builtin_mic_status(args),
-            "mic_list_sources"   => crate::android_audio::builtin_mic_list_sources(args),
-            "mic_set_source"     => crate::android_audio::builtin_mic_set_source(args),
-            "mic_get_amplitude"  => crate::android_audio::builtin_mic_get_amplitude(args),
+            "mic_record_start" => crate::android_audio::builtin_mic_record_start(args),
+            "mic_record_stop" => crate::android_audio::builtin_mic_record_stop(args),
+            "mic_record_pause" => crate::android_audio::builtin_mic_record_pause(args),
+            "mic_record_resume" => crate::android_audio::builtin_mic_record_resume(args),
+            "mic_status" => crate::android_audio::builtin_mic_status(args),
+            "mic_list_sources" => crate::android_audio::builtin_mic_list_sources(args),
+            "mic_set_source" => crate::android_audio::builtin_mic_set_source(args),
+            "mic_get_amplitude" => crate::android_audio::builtin_mic_get_amplitude(args),
 
             // -- Phone State Detection (JNI on Android, simulated on Desktop) --------
-            "phone_get_state"       => crate::android_phone::builtin_phone_get_state(args),
-            "phone_is_in_call"      => crate::android_phone::builtin_phone_is_in_call(args),
-            "phone_listen_calls"    => crate::android_phone::builtin_phone_listen_calls(args),
-            "phone_stop_listening"  => crate::android_phone::builtin_phone_stop_listening(args),
-            "phone_get_call_info"   => crate::android_phone::builtin_phone_get_call_info(args),
+            "phone_get_state" => crate::android_phone::builtin_phone_get_state(args),
+            "phone_is_in_call" => crate::android_phone::builtin_phone_is_in_call(args),
+            "phone_listen_calls" => crate::android_phone::builtin_phone_listen_calls(args),
+            "phone_stop_listening" => crate::android_phone::builtin_phone_stop_listening(args),
+            "phone_get_call_info" => crate::android_phone::builtin_phone_get_call_info(args),
             "phone_set_auto_record" => crate::android_phone::builtin_phone_set_auto_record(args),
             "phone_get_auto_record" => crate::android_phone::builtin_phone_get_auto_record(args),
-            "phone_simulate"        => crate::android_phone::builtin_phone_simulate(args),
-            "phone_get_voip_apps"   => crate::android_phone::builtin_phone_get_voip_apps(args),
-            "phone_add_voip_app"    => crate::android_phone::builtin_phone_add_voip_app(args),
+            "phone_simulate" => crate::android_phone::builtin_phone_simulate(args),
+            "phone_get_voip_apps" => crate::android_phone::builtin_phone_get_voip_apps(args),
+            "phone_add_voip_app" => crate::android_phone::builtin_phone_add_voip_app(args),
 
             // -- Foreground Service, Notifications, Device Info -------------------
-            "service_start"          => crate::android_service::builtin_service_start(args),
-            "service_stop"           => crate::android_service::builtin_service_stop(args),
-            "service_is_running"     => crate::android_service::builtin_service_is_running(args),
-            "permission_check"       => crate::android_service::builtin_permission_check(args),
-            "permission_check_all"   => crate::android_service::builtin_permission_check_all(args),
-            "permission_request"     => crate::android_service::builtin_permission_request(args),
+            "service_start" => crate::android_service::builtin_service_start(args),
+            "service_stop" => crate::android_service::builtin_service_stop(args),
+            "service_is_running" => crate::android_service::builtin_service_is_running(args),
+            "permission_check" => crate::android_service::builtin_permission_check(args),
+            "permission_check_all" => crate::android_service::builtin_permission_check_all(args),
+            "permission_request" => crate::android_service::builtin_permission_request(args),
             "permission_request_all" => crate::android_service::builtin_permission_request_all(args),
-            "notification_show"      => crate::android_service::builtin_notification_show(args),
-            "notification_cancel"    => crate::android_service::builtin_notification_cancel(args),
-            "device_info"            => crate::android_service::builtin_device_info(args),
-            "storage_path"           => crate::android_service::builtin_storage_path(args),
-            "storage_external_path"  => crate::android_service::builtin_storage_external_path(args),
-            "vibrate"                => crate::android_service::builtin_vibrate(args),
-            "battery_level"          => crate::android_service::builtin_battery_level(args),
-            "screen_on"              => crate::android_service::builtin_screen_on(args),
+            "notification_show" => crate::android_service::builtin_notification_show(args),
+            "notification_cancel" => crate::android_service::builtin_notification_cancel(args),
+            "device_info" => crate::android_service::builtin_device_info(args),
+            "storage_path" => crate::android_service::builtin_storage_path(args),
+            "storage_external_path" => crate::android_service::builtin_storage_external_path(args),
+            "vibrate" => crate::android_service::builtin_vibrate(args),
+            "battery_level" => crate::android_service::builtin_battery_level(args),
+            "screen_on" => crate::android_service::builtin_screen_on(args),
 
             // -- Security: Encryption, PIN, Evidence, Wipe -----------------------
-            "secure_encrypt"          => crate::android_security::builtin_secure_encrypt(args),
-            "secure_decrypt"          => crate::android_security::builtin_secure_decrypt(args),
-            "secure_hash"             => crate::android_security::builtin_secure_hash(args),
-            "secure_hash_file"        => crate::android_security::builtin_secure_hash_file(args),
-            "secure_random_bytes"     => crate::android_security::builtin_secure_random_bytes(args),
-            "secure_pin_set"          => crate::android_security::builtin_secure_pin_set(args),
-            "secure_pin_verify"       => crate::android_security::builtin_secure_pin_verify(args),
-            "secure_pin_is_set"       => crate::android_security::builtin_secure_pin_is_set(args),
-            "secure_lock"             => crate::android_security::builtin_secure_lock(args),
-            "secure_is_locked"        => crate::android_security::builtin_secure_is_locked(args),
-            "secure_unlock"           => crate::android_security::builtin_secure_unlock(args),
-            "secure_check_integrity"  => crate::android_security::builtin_secure_check_integrity(args),
-            "evidence_hash"           => crate::android_security::builtin_evidence_hash(args),
-            "secure_wipe_recordings"  => crate::android_security::builtin_secure_wipe_recordings(args),
+            "secure_encrypt" => crate::android_security::builtin_secure_encrypt(args),
+            "secure_decrypt" => crate::android_security::builtin_secure_decrypt(args),
+            "secure_hash" => crate::android_security::builtin_secure_hash(args),
+            "secure_hash_file" => crate::android_security::builtin_secure_hash_file(args),
+            "secure_random_bytes" => crate::android_security::builtin_secure_random_bytes(args),
+            "secure_pin_set" => crate::android_security::builtin_secure_pin_set(args),
+            "secure_pin_verify" => crate::android_security::builtin_secure_pin_verify(args),
+            "secure_pin_is_set" => crate::android_security::builtin_secure_pin_is_set(args),
+            "secure_lock" => crate::android_security::builtin_secure_lock(args),
+            "secure_is_locked" => crate::android_security::builtin_secure_is_locked(args),
+            "secure_unlock" => crate::android_security::builtin_secure_unlock(args),
+            "secure_check_integrity" => crate::android_security::builtin_secure_check_integrity(args),
+            "evidence_hash" => crate::android_security::builtin_evidence_hash(args),
+            "secure_wipe_recordings" => crate::android_security::builtin_secure_wipe_recordings(args),
 
             // ══════════════════════════════════════════════════════════════════
             // PRODUCTION MODULE  Regex, Help/Docs, File DB, Formatter, Linter
             // ══════════════════════════════════════════════════════════════════
 
             // -- Regex Engine (NFA, supports . * + ? | [] [^] ^ $ \d \w \s) --
-            "regex_match"      => crate::production::builtin_regex_match(args),
-            "regex_find"       => crate::production::builtin_regex_find(args),
-            "regex_find_all"   => crate::production::builtin_regex_find_all(args),
-            "regex_replace"    => crate::production::builtin_regex_replace(args),
-            "regex_split"      => crate::production::builtin_regex_split(args),
-            "regex_test"       => crate::production::builtin_regex_test(args),
+            "regex_match" => crate::production::builtin_regex_match(args),
+            "regex_find" => crate::production::builtin_regex_find(args),
+            "regex_find_all" => crate::production::builtin_regex_find_all(args),
+            "regex_replace" => crate::production::builtin_regex_replace(args),
+            "regex_split" => crate::production::builtin_regex_split(args),
+            "regex_test" => crate::production::builtin_regex_test(args),
 
             // -- Help / Documentation System --
-            "help"             => crate::production::builtin_help(args),
-            "help_search"      => crate::production::builtin_help_search(args),
-            "help_list"        => crate::production::builtin_help_list(args),
+            "help" => crate::production::builtin_help(args),
+            "help_search" => crate::production::builtin_help_search(args),
+            "help_list" => crate::production::builtin_help_list(args),
 
             // -- File Database (key-value, JSON-serialized, TSV storage) --
-            "db_open"          => crate::production::builtin_db_open(args),
-            "db_get"           => crate::production::builtin_db_get(args),
-            "db_set"           => crate::production::builtin_db_set(args),
-            "db_delete"        => crate::production::builtin_db_delete(args),
-            "db_keys"          => crate::production::builtin_db_keys(args),
-            "db_keys_prefix"   => crate::production::builtin_db_keys_prefix(args),
-            "db_count"         => crate::production::builtin_db_count(args),
-            "db_close"         => crate::production::builtin_db_close(args),
-            "db_drop"          => crate::production::builtin_db_drop(args),
+            "db_open" => crate::production::builtin_db_open(args),
+            "db_get" => crate::production::builtin_db_get(args),
+            "db_set" => crate::production::builtin_db_set(args),
+            "db_delete" => crate::production::builtin_db_delete(args),
+            "db_keys" => crate::production::builtin_db_keys(args),
+            "db_keys_prefix" => crate::production::builtin_db_keys_prefix(args),
+            "db_count" => crate::production::builtin_db_count(args),
+            "db_close" => crate::production::builtin_db_close(args),
+            "db_drop" => crate::production::builtin_db_drop(args),
 
             // -- Formatter (indent, normalize spacing) --
-            "fmt"              => crate::production::builtin_fmt(args),
-            "fmt_file"         => crate::production::builtin_fmt_file(args),
+            "fmt" => crate::production::builtin_fmt(args),
+            "fmt_file" => crate::production::builtin_fmt_file(args),
 
             // -- Linter (static analysis) --
-            "lint_code"        => crate::production::builtin_lint_code(args),
-            "lint_file"        => crate::production::builtin_lint_file(args),
+            "lint_code" => crate::production::builtin_lint_code(args),
+            "lint_file" => crate::production::builtin_lint_file(args),
 
             // ══════════════════════════════════════════════════════════════════
             // 10x MODULE  Package Manager, LSP Server, DAP Debugger, Docs Site
             // ══════════════════════════════════════════════════════════════════
 
             // -- Package Manager (killer.toml, deps, registry) --
-            "pkg_init"         => crate::killer_10x::builtin_pkg_init(args),
-            "pkg_add"          => crate::killer_10x::builtin_pkg_add(args),
-            "pkg_remove"       => crate::killer_10x::builtin_pkg_remove(args),
-            "pkg_list"         => crate::killer_10x::builtin_pkg_list(args),
-            "pkg_resolve"      => crate::killer_10x::builtin_pkg_resolve(args),
-            "pkg_install"      => crate::killer_10x::builtin_pkg_install(args),
-            "pkg_info"         => crate::killer_10x::builtin_pkg_info(args),
-            "pkg_search"       => crate::killer_10x::builtin_pkg_search(args),
-            "pkg_publish"      => crate::killer_10x::builtin_pkg_publish(args),
-            "pkg_version"      => crate::killer_10x::builtin_pkg_version(args),
+            "pkg_init" => crate::killer_10x::builtin_pkg_init(args),
+            "pkg_add" => crate::killer_10x::builtin_pkg_add(args),
+            "pkg_remove" => crate::killer_10x::builtin_pkg_remove(args),
+            "pkg_list" => crate::killer_10x::builtin_pkg_list(args),
+            "pkg_resolve" => crate::killer_10x::builtin_pkg_resolve(args),
+            "pkg_install" => crate::killer_10x::builtin_pkg_install(args),
+            "pkg_info" => crate::killer_10x::builtin_pkg_info(args),
+            "pkg_search" => crate::killer_10x::builtin_pkg_search(args),
+            "pkg_publish" => crate::killer_10x::builtin_pkg_publish(args),
+            "pkg_version" => crate::killer_10x::builtin_pkg_version(args),
 
             // -- LSP Server (diagnostics, completions, hover, format) --
-            "lsp_start"        => crate::killer_10x::builtin_lsp_start(args),
-            "lsp_stop"         => crate::killer_10x::builtin_lsp_stop(args),
-            "lsp_analyze"      => crate::killer_10x::builtin_lsp_analyze(args),
-            "lsp_complete"     => crate::killer_10x::builtin_lsp_complete(args),
-            "lsp_hover"        => crate::killer_10x::builtin_lsp_hover(args),
-            "lsp_format"       => crate::killer_10x::builtin_lsp_format(args),
+            "lsp_start" => crate::killer_10x::builtin_lsp_start(args),
+            "lsp_stop" => crate::killer_10x::builtin_lsp_stop(args),
+            "lsp_analyze" => crate::killer_10x::builtin_lsp_analyze(args),
+            "lsp_complete" => crate::killer_10x::builtin_lsp_complete(args),
+            "lsp_hover" => crate::killer_10x::builtin_lsp_hover(args),
+            "lsp_format" => crate::killer_10x::builtin_lsp_format(args),
 
             // -- DAP Debugger (breakpoints, stepping, variables, stack) --
-            "dap_start"        => crate::killer_10x::builtin_dap_start(args),
-            "dap_break"        => crate::killer_10x::builtin_dap_break(args),
+            "dap_start" => crate::killer_10x::builtin_dap_start(args),
+            "dap_break" => crate::killer_10x::builtin_dap_break(args),
             "dap_remove_break" => crate::killer_10x::builtin_dap_remove_break(args),
-            "dap_step"         => crate::killer_10x::builtin_dap_step(args),
-            "dap_next"         => crate::killer_10x::builtin_dap_next(args),
-            "dap_continue"     => crate::killer_10x::builtin_dap_continue(args),
-            "dap_vars"         => crate::killer_10x::builtin_dap_vars(args),
-            "dap_stack"        => crate::killer_10x::builtin_dap_stack(args),
-            "dap_eval"         => crate::killer_10x::builtin_dap_eval(args),
-            "dap_stop"         => crate::killer_10x::builtin_dap_stop(args),
-            "dap_list_breaks"  => crate::killer_10x::builtin_dap_list_breaks(args),
+            "dap_step" => crate::killer_10x::builtin_dap_step(args),
+            "dap_next" => crate::killer_10x::builtin_dap_next(args),
+            "dap_continue" => crate::killer_10x::builtin_dap_continue(args),
+            "dap_vars" => crate::killer_10x::builtin_dap_vars(args),
+            "dap_stack" => crate::killer_10x::builtin_dap_stack(args),
+            "dap_eval" => crate::killer_10x::builtin_dap_eval(args),
+            "dap_stop" => crate::killer_10x::builtin_dap_stop(args),
+            "dap_list_breaks" => crate::killer_10x::builtin_dap_list_breaks(args),
 
             // -- Docs Site Generator (HTML docs, search, serve, export) --
-            "docs_generate"    => crate::killer_10x::builtin_docs_generate(args),
-            "docs_serve"       => crate::killer_10x::builtin_docs_serve(args),
-            "docs_search"      => crate::killer_10x::builtin_docs_search(args),
-            "docs_api"         => crate::killer_10x::builtin_docs_api(args),
-            "docs_export"      => crate::killer_10x::builtin_docs_export(args),
-            "docs_reference"   => crate::killer_10x::builtin_docs_reference(args),
+            "docs_generate" => crate::killer_10x::builtin_docs_generate(args),
+            "docs_serve" => crate::killer_10x::builtin_docs_serve(args),
+            "docs_search" => crate::killer_10x::builtin_docs_search(args),
+            "docs_api" => crate::killer_10x::builtin_docs_api(args),
+            "docs_export" => crate::killer_10x::builtin_docs_export(args),
+            "docs_reference" => crate::killer_10x::builtin_docs_reference(args),
 
             // ══════════════════════════════════════════════════════════════════
             // IMPROVE MODULE  Errors, Imports, Watch, Stack, REPL, Perf, Docs
             // ══════════════════════════════════════════════════════════════════
 
             // -- Enhanced Errors ("did you mean?") --
-            "error_enhance"    => crate::killer_improve::builtin_error_enhance(args),
-            "suggest"          => crate::killer_improve::builtin_suggest(args),
+            "error_enhance" => crate::killer_improve::builtin_error_enhance(args),
+            "suggest" => crate::killer_improve::builtin_suggest(args),
 
             // -- Import / Module System --
-            "import"           => crate::killer_improve::builtin_import(args),
-            "import_list"      => crate::killer_improve::builtin_import_list(args),
-            "import_clear"     => crate::killer_improve::builtin_import_clear(args),
+            "import" => crate::killer_improve::builtin_import(args),
+            "import_list" => crate::killer_improve::builtin_import_list(args),
+            "import_clear" => crate::killer_improve::builtin_import_clear(args),
 
             // -- Watch Mode (auto-reload on file change) --
-            "watch"            => crate::killer_improve::builtin_watch(args),
-            "watch_dir"        => crate::killer_improve::builtin_watch_dir(args),
+            "watch" => crate::killer_improve::builtin_watch(args),
+            "watch_dir" => crate::killer_improve::builtin_watch_dir(args),
 
             // -- Stack Traces --
-            "stack_push"       => crate::killer_improve::builtin_stack_push(args),
-            "stack_pop"        => crate::killer_improve::builtin_stack_pop(args),
-            "stack_trace"      => crate::killer_improve::builtin_stack_trace(args),
-            "stack_clear"      => crate::killer_improve::builtin_stack_clear(args),
+            "stack_push" => crate::killer_improve::builtin_stack_push(args),
+            "stack_pop" => crate::killer_improve::builtin_stack_pop(args),
+            "stack_trace" => crate::killer_improve::builtin_stack_trace(args),
+            "stack_clear" => crate::killer_improve::builtin_stack_clear(args),
 
             // -- REPL Completions --
-            "repl_complete"    => crate::killer_improve::builtin_repl_complete(args),
-            "repl_complete_sig"=> crate::killer_improve::builtin_repl_complete_sig(args),
+            "repl_complete" => crate::killer_improve::builtin_repl_complete(args),
+            "repl_complete_sig" => crate::killer_improve::builtin_repl_complete_sig(args),
 
             // -- Performance Baseline --
-            "bench_run"        => crate::killer_improve::builtin_bench_run(args),
-            "bench_all"        => crate::killer_improve::builtin_bench_all(args),
-            "bench_save"       => crate::killer_improve::builtin_bench_save(args),
-            "bench_compare"    => crate::killer_improve::builtin_bench_compare(args),
+            "bench_run" => crate::killer_improve::builtin_bench_run(args),
+            "bench_all" => crate::killer_improve::builtin_bench_all(args),
+            "bench_save" => crate::killer_improve::builtin_bench_save(args),
+            "bench_compare" => crate::killer_improve::builtin_bench_compare(args),
 
             // -- Doc Comments Parser --
-            "doc_parse"        => crate::killer_improve::builtin_doc_parse(args),
-            "doc_check"        => crate::killer_improve::builtin_doc_check(args),
+            "doc_parse" => crate::killer_improve::builtin_doc_parse(args),
+            "doc_check" => crate::killer_improve::builtin_doc_check(args),
 
             // -- Native UI core (killer_ui): patch + graph + workspace; window = stub until eframe --
-            "ui_core_version"           => crate::killer_ui::builtin_ui_core_version(args),
-            "ui_headless_tick"          => crate::killer_ui::builtin_ui_headless_tick(args),
+            "ui_core_version" => crate::killer_ui::builtin_ui_core_version(args),
+            "ui_headless_tick" => crate::killer_ui::builtin_ui_headless_tick(args),
             "ui_headless_snapshot_json" => crate::killer_ui::builtin_ui_headless_snapshot_json(args),
-            "ui_health"                 => crate::killer_ui::builtin_ui_health(args),
-            "ui_help"                   => crate::killer_ui::builtin_ui_help(args),
-            "ui_native_window"          => crate::killer_ui::builtin_ui_native_window(args),
-            "ui_render_gallery"         => crate::killer_ui::builtins::builtin_ui_render_gallery(args),
-            "ui_render_screenshot"      => crate::killer_ui::builtins::builtin_ui_render_screenshot(args),
+            "ui_health" => crate::killer_ui::builtin_ui_health(args),
+            "ui_help" => crate::killer_ui::builtin_ui_help(args),
+            "ui_native_window" => crate::killer_ui::builtin_ui_native_window(args),
+            "ui_render_gallery" => crate::killer_ui::builtins::builtin_ui_render_gallery(args),
+            "ui_render_screenshot" => crate::killer_ui::builtins::builtin_ui_render_screenshot(args),
 
             // -- killer_ui v2: reactive, events, style, components, layout, routing, vdom, animation, devtools --
-            "ui_signal_create"          => crate::killer_ui::builtin_ui_signal_create(args),
-            "ui_signal_get"             => crate::killer_ui::builtin_ui_signal_get(args),
-            "ui_signal_set"             => crate::killer_ui::builtin_ui_signal_set(args),
-            "ui_computed"               => crate::killer_ui::builtin_ui_computed(args),
-            "ui_effect"                 => crate::killer_ui::builtin_ui_effect(args),
-            "ui_batch"                  => crate::killer_ui::builtin_ui_batch(args),
-            "ui_on_event"               => crate::killer_ui::builtin_ui_on_event(args),
-            "ui_dispatch_event"         => crate::killer_ui::builtin_ui_dispatch_event(args),
-            "ui_theme"                  => crate::killer_ui::builtin_ui_theme(args),
-            "ui_style_set"              => crate::killer_ui::builtin_ui_style_set(args),
-            "ui_component_register"     => crate::killer_ui::builtin_ui_component_register(args),
-            "ui_component_create"       => crate::killer_ui::builtin_ui_component_create(args),
-            "ui_layout_compute"         => crate::killer_ui::builtin_ui_layout_compute(args),
-            "ui_navigate"               => crate::killer_ui::builtin_ui_navigate(args),
-            "ui_route_add"              => crate::killer_ui::builtin_ui_route_add(args),
-            "ui_vdom_diff"              => crate::killer_ui::builtin_ui_vdom_diff(args),
-            "ui_vdom_patch"             => crate::killer_ui::builtin_ui_vdom_patch(args),
-            "ui_animate"                => crate::killer_ui::builtin_ui_animate(args),
-            "ui_animate_keyframes"      => crate::killer_ui::builtin_ui_animate_keyframes(args),
-            "ui_inspect"                => crate::killer_ui::builtin_ui_inspect(args),
-            "ui_perf_snapshot"          => crate::killer_ui::builtin_ui_perf_snapshot(args),
+            "ui_signal_create" => crate::killer_ui::builtin_ui_signal_create(args),
+            "ui_signal_get" => crate::killer_ui::builtin_ui_signal_get(args),
+            "ui_signal_set" => crate::killer_ui::builtin_ui_signal_set(args),
+            "ui_computed" => crate::killer_ui::builtin_ui_computed(args),
+            "ui_effect" => crate::killer_ui::builtin_ui_effect(args),
+            "ui_batch" => crate::killer_ui::builtin_ui_batch(args),
+            "ui_on_event" => crate::killer_ui::builtin_ui_on_event(args),
+            "ui_dispatch_event" => crate::killer_ui::builtin_ui_dispatch_event(args),
+            "ui_theme" => crate::killer_ui::builtin_ui_theme(args),
+            "ui_style_set" => crate::killer_ui::builtin_ui_style_set(args),
+            "ui_component_register" => crate::killer_ui::builtin_ui_component_register(args),
+            "ui_component_create" => crate::killer_ui::builtin_ui_component_create(args),
+            "ui_layout_compute" => crate::killer_ui::builtin_ui_layout_compute(args),
+            "ui_navigate" => crate::killer_ui::builtin_ui_navigate(args),
+            "ui_route_add" => crate::killer_ui::builtin_ui_route_add(args),
+            "ui_vdom_diff" => crate::killer_ui::builtin_ui_vdom_diff(args),
+            "ui_vdom_patch" => crate::killer_ui::builtin_ui_vdom_patch(args),
+            "ui_animate" => crate::killer_ui::builtin_ui_animate(args),
+            "ui_animate_keyframes" => crate::killer_ui::builtin_ui_animate_keyframes(args),
+            "ui_inspect" => crate::killer_ui::builtin_ui_inspect(args),
+            "ui_perf_snapshot" => crate::killer_ui::builtin_ui_perf_snapshot(args),
 
             // -- Interactive I/O --
-            "readline"          => Self::readline(args),
-            "readline_prompt"   => Self::readline_prompt(args),
+            "readline" => Self::readline(args),
+            "readline_prompt" => Self::readline_prompt(args),
 
             // ══════════════════════════════════════════════════════════════════
             // v2.3: OS-LEVEL PRIMITIVES  Integer, Bytes, Pointer, Memory, I/O
             // ══════════════════════════════════════════════════════════════════
-            "bit_not"           => Self::bit_not(args),
-            "bit_rotl"          => Self::bit_rotl(args),
-            "bit_rotr"          => Self::bit_rotr(args),
-            "to_integer"        => Self::to_integer(args),
-            "to_bytes"          => Self::to_bytes(args),
-            "to_pointer"        => Self::to_pointer(args),
-            "bytes_new"         => Self::bytes_new(args),
-            "bytes_len"         => Self::bytes_len(args),
-            "bytes_get"         => Self::bytes_get(args),
-            "bytes_set"         => Self::bytes_set(args),
-            "bytes_slice"       => Self::bytes_slice(args),
-            "bytes_from_str"    => Self::bytes_from_str(args),
-            "bytes_to_str"      => Self::bytes_to_str(args),
-            "bytes_concat"      => Self::bytes_concat(args),
-            "bytes_fill"        => Self::bytes_fill(args),
-            "ptr_new"           => Self::ptr_new(args),
-            "ptr_to_int"        => Self::ptr_to_int(args),
-            "ptr_offset"        => Self::ptr_offset(args),
-            "mem_read_u8"       => Self::mem_read_u8(args),
-            "mem_read_u16"      => Self::mem_read_u16(args),
-            "mem_read_u32"      => Self::mem_read_u32(args),
-            "mem_read_u64"      => Self::mem_read_u64(args),
-            "mem_write_u8"      => Self::mem_write_u8(args),
-            "mem_write_u16"     => Self::mem_write_u16(args),
-            "mem_write_u32"     => Self::mem_write_u32(args),
-            "mem_write_u64"     => Self::mem_write_u64(args),
-            "volatile_read_u8"  => Self::volatile_read_u8(args),
+            "bit_not" => Self::bit_not(args),
+            "bit_rotl" => Self::bit_rotl(args),
+            "bit_rotr" => Self::bit_rotr(args),
+            "to_integer" => Self::to_integer(args),
+            "to_bytes" => Self::to_bytes(args),
+            "to_pointer" => Self::to_pointer(args),
+            "bytes_new" => Self::bytes_new(args),
+            "bytes_len" => Self::bytes_len(args),
+            "bytes_get" => Self::bytes_get(args),
+            "bytes_set" => Self::bytes_set(args),
+            "bytes_slice" => Self::bytes_slice(args),
+            "bytes_from_str" => Self::bytes_from_str(args),
+            "bytes_to_str" => Self::bytes_to_str(args),
+            "bytes_concat" => Self::bytes_concat(args),
+            "bytes_fill" => Self::bytes_fill(args),
+            "ptr_new" => Self::ptr_new(args),
+            "ptr_to_int" => Self::ptr_to_int(args),
+            "ptr_offset" => Self::ptr_offset(args),
+            "mem_read_u8" => Self::mem_read_u8(args),
+            "mem_read_u16" => Self::mem_read_u16(args),
+            "mem_read_u32" => Self::mem_read_u32(args),
+            "mem_read_u64" => Self::mem_read_u64(args),
+            "mem_write_u8" => Self::mem_write_u8(args),
+            "mem_write_u16" => Self::mem_write_u16(args),
+            "mem_write_u32" => Self::mem_write_u32(args),
+            "mem_write_u64" => Self::mem_write_u64(args),
+            "volatile_read_u8" => Self::volatile_read_u8(args),
             "volatile_read_u16" => Self::volatile_read_u16(args),
             "volatile_read_u32" => Self::volatile_read_u32(args),
             "volatile_read_u64" => Self::volatile_read_u64(args),
             "volatile_write_u8" => Self::volatile_write_u8(args),
-            "volatile_write_u16"=> Self::volatile_write_u16(args),
-            "volatile_write_u32"=> Self::volatile_write_u32(args),
-            "volatile_write_u64"=> Self::volatile_write_u64(args),
-            "io_port_in_u8"     => Self::io_port_in_u8(args),
-            "io_port_in_u16"    => Self::io_port_in_u16(args),
-            "io_port_out_u8"    => Self::io_port_out_u8(args),
-            "io_port_out_u16"   => Self::io_port_out_u16(args),
-            "sha256"            => Self::sha256(args),
-            "sha256_bytes"      => Self::sha256_bytes(args),
-            "mmap_alloc"        => Self::mmap_alloc(args),
-            "mmap_free"         => Self::mmap_free(args),
-            "mmap_write"        => Self::mmap_write(args),
-            "mmap_read"         => Self::mmap_read(args),
-            "mmap_exec"         => Self::mmap_exec(args),
-            "int_to_bytes_le"   => Self::int_to_bytes_le(args),
-            "int_to_bytes_be"   => Self::int_to_bytes_be(args),
-            "bytes_to_int_le"   => Self::bytes_to_int_le(args),
-            "bytes_to_int_be"   => Self::bytes_to_int_be(args),
-            "cli_args"          => Self::cli_args(args),
-            "env_get"           => Self::env_get(args),
-            "env_set"           => Self::env_set(args),
-            "process_exit"      => Self::process_exit(args),
-            "errno"             => Self::errno(args),
-            "sizeof"            => Self::sizeof_val(args),
-            "alignof"           => Self::alignof_val(args),
-            "atomic_load"       => Self::atomic_load(args),
-            "atomic_store"      => Self::atomic_store(args),
-            "atomic_cas"        => Self::atomic_cas(args),
-            "atomic_add"        => Self::atomic_add(args),
+            "volatile_write_u16" => Self::volatile_write_u16(args),
+            "volatile_write_u32" => Self::volatile_write_u32(args),
+            "volatile_write_u64" => Self::volatile_write_u64(args),
+            "io_port_in_u8" => Self::io_port_in_u8(args),
+            "io_port_in_u16" => Self::io_port_in_u16(args),
+            "io_port_out_u8" => Self::io_port_out_u8(args),
+            "io_port_out_u16" => Self::io_port_out_u16(args),
+            "sha256" => Self::sha256(args),
+            "sha256_bytes" => Self::sha256_bytes(args),
+            "mmap_alloc" => Self::mmap_alloc(args),
+            "mmap_free" => Self::mmap_free(args),
+            "mmap_write" => Self::mmap_write(args),
+            "mmap_read" => Self::mmap_read(args),
+            "mmap_exec" => Self::mmap_exec(args),
+            "int_to_bytes_le" => Self::int_to_bytes_le(args),
+            "int_to_bytes_be" => Self::int_to_bytes_be(args),
+            "bytes_to_int_le" => Self::bytes_to_int_le(args),
+            "bytes_to_int_be" => Self::bytes_to_int_be(args),
+            "cli_args" => Self::cli_args(args),
+            "env_get" => Self::env_get(args),
+            "env_set" => Self::env_set(args),
+            "process_exit" => Self::process_exit(args),
+            "errno" => Self::errno(args),
+            "sizeof" => Self::sizeof_val(args),
+            "alignof" => Self::alignof_val(args),
+            "atomic_load" => Self::atomic_load(args),
+            "atomic_store" => Self::atomic_store(args),
+            "atomic_cas" => Self::atomic_cas(args),
+            "atomic_add" => Self::atomic_add(args),
             "interrupts_disable" => Self::interrupts_disable(args),
             "interrupts_enable" => Self::interrupts_enable(args),
-            "wfi"               => Self::wfi(args),
-            "fence"             => Self::fence(args),
-            "disk_read_block"   => Self::disk_read_block(args),
-            "disk_write_block"  => Self::disk_write_block(args),
-            "page_alloc"        => Self::page_alloc(args),
-            "page_free"         => Self::page_free(args),
-            "page_map"          => Self::page_map(args),
+            "wfi" => Self::wfi(args),
+            "fence" => Self::fence(args),
+            "disk_read_block" => Self::disk_read_block(args),
+            "disk_write_block" => Self::disk_write_block(args),
+            "page_alloc" => Self::page_alloc(args),
+            "page_free" => Self::page_free(args),
+            "page_map" => Self::page_map(args),
             // v2.3: OS-level hardware primitives
-            "cpuid"             => Self::cpuid(args),
-            "rdtsc"             => Self::rdtsc(args),
-            "gdt_encode"        => Self::gdt_encode(args),
-            "idt_encode"        => Self::idt_encode(args),
-            "call_native"       => Self::call_native(args),
+            "cpuid" => Self::cpuid(args),
+            "rdtsc" => Self::rdtsc(args),
+            "gdt_encode" => Self::gdt_encode(args),
+            "idt_encode" => Self::idt_encode(args),
+            "call_native" => Self::call_native(args),
 
             // -- KORE Query builtins -----------------------------------------------
-            "kore_query"       => Self::builtin_kore_query(args),
+            "kore_query" => Self::builtin_kore_query(args),
             "kore_query_table" => Self::builtin_kore_query_table(args),
-            "kore_query_csv"   => Self::builtin_kore_query_csv(args),
+            "kore_query_csv" => Self::builtin_kore_query_csv(args),
 
             // -- KORE Transaction builtins -----------------------------------------
-            "kore_txn_begin"   => Self::builtin_kore_txn_begin(args),
-            "kore_txn_commit"  => Self::builtin_kore_txn_commit(args),
-            "kore_txn_abort"   => Self::builtin_kore_txn_abort(args),
-            "kore_versions"    => Self::builtin_kore_versions(args),
-            "kore_checkout"    => Self::builtin_kore_checkout(args),
-            "kore_as_of"       => Self::builtin_kore_as_of(args),
-            "kore_diff"        => Self::builtin_kore_diff(args),
+            "kore_txn_begin" => Self::builtin_kore_txn_begin(args),
+            "kore_txn_commit" => Self::builtin_kore_txn_commit(args),
+            "kore_txn_abort" => Self::builtin_kore_txn_abort(args),
+            "kore_versions" => Self::builtin_kore_versions(args),
+            "kore_checkout" => Self::builtin_kore_checkout(args),
+            "kore_as_of" => Self::builtin_kore_as_of(args),
+            "kore_diff" => Self::builtin_kore_diff(args),
 
             // -- KORE v2 advanced builtins -----------------------------------------
-            "kore2_from_csv"   => Self::builtin_kore2_from_csv(args),
-            "kore2_to_csv"     => Self::builtin_kore2_to_csv(args),
-            "kore2_filter"     => Self::builtin_kore2_filter(args),
-            "kore2_stats"      => Self::builtin_kore2_stats(args),
-            "kore2_read_row"   => Self::builtin_kore2_read_row(args),
+            "kore2_from_csv" => Self::builtin_kore2_from_csv(args),
+            "kore2_to_csv" => Self::builtin_kore2_to_csv(args),
+            "kore2_filter" => Self::builtin_kore2_filter(args),
+            "kore2_stats" => Self::builtin_kore2_stats(args),
+            "kore2_read_row" => Self::builtin_kore2_read_row(args),
             "kore2_read_range" => Self::builtin_kore2_read_range(args),
-            "kore2_info"       => Self::builtin_kore2_info(args),
-            "kore2_read"       => Self::builtin_kore2_read(args),
-            "kore2_read_col"   => Self::builtin_kore2_read_col(args),
+            "kore2_info" => Self::builtin_kore2_info(args),
+            "kore2_read" => Self::builtin_kore2_read(args),
+            "kore2_read_col" => Self::builtin_kore2_read_col(args),
 
             // ── KORE Engine FFI builtins (Phase 2) ─────────────────────────
-            "kore_ctx_new"       => Self::builtin_kore_ctx_new(args),
-            "kore_ctx_csv"       => Self::builtin_kore_ctx_csv(args),
-            "kore_ctx_load"      => Self::builtin_kore_ctx_load(args),
-            "kore_sql"           => Self::builtin_kore_sql(args),
-            "kore_sql_table"     => Self::builtin_kore_sql_table(args),
-            "kore_ctx_rows"      => Self::builtin_kore_ctx_rows(args),
-            "kore_ctx_free"      => Self::builtin_kore_ctx_free(args),
-            "kore_model_new"     => Self::builtin_kore_model_new(args),
-            "kore_model_fit"     => Self::builtin_kore_model_fit(args),
+            "kore_ctx_new" => Self::builtin_kore_ctx_new(args),
+            "kore_ctx_csv" => Self::builtin_kore_ctx_csv(args),
+            "kore_ctx_load" => Self::builtin_kore_ctx_load(args),
+            "kore_sql" => Self::builtin_kore_sql(args),
+            "kore_sql_table" => Self::builtin_kore_sql_table(args),
+            "kore_ctx_rows" => Self::builtin_kore_ctx_rows(args),
+            "kore_ctx_free" => Self::builtin_kore_ctx_free(args),
+            "kore_model_new" => Self::builtin_kore_model_new(args),
+            "kore_model_fit" => Self::builtin_kore_model_fit(args),
             "kore_model_predict" => Self::builtin_kore_model_predict(args),
-            "kore_model_free"    => Self::builtin_kore_model_free(args),
+            "kore_model_free" => Self::builtin_kore_model_free(args),
 
             _ => {
                 if let Some(result) = crate::lang_builtins::call(name, args) {
@@ -1285,24 +1386,96 @@ impl BuiltinFunctions {
                     return result;
                 }
                 let all_builtins: &[&str] = &[
-                    "print", "println", "len", "type", "str", "int", "float", "bool",
-                    "push", "pop", "append", "slice", "sort", "reverse", "keys", "values",
-                    "contains", "split", "join", "trim", "upper", "lower", "replace",
-                    "starts_with", "ends_with", "find", "count", "format",
-                    "abs", "min", "max", "floor", "ceil", "round", "sqrt", "pow",
-                    "range", "zip", "map", "filter", "reduce", "any", "all",
-                    "json_parse", "json_stringify", "http_get", "http_post",
-                    "kore_write", "kore_read", "kore_query", "kore_query_table", "kore_query_csv",
-                    "kore_txn_begin", "kore_txn_commit", "kore_txn_abort",
-                    "kore_versions", "kore_checkout", "kore_as_of", "kore_diff",
-                    "kore2_from_csv", "kore2_to_csv", "kore2_filter", "kore2_stats",
-                    "kore2_read", "kore2_read_col", "kore2_read_row", "kore2_read_range", "kore2_info",
-                    "set_new", "set_add", "set_remove", "set_has", "set_size",
-                    "set_union", "set_intersection", "set_difference", "set_to_array",
-                    "chan_new", "chan_send", "chan_recv", "chan_close",
-                    "regex_match", "regex_find_all", "regex_replace",
-                    "encrypt", "decrypt", "hash_sha256",
-                    "nova_write", "nova_read_col", "nova_info",
+                    "print",
+                    "println",
+                    "len",
+                    "type",
+                    "str",
+                    "int",
+                    "float",
+                    "bool",
+                    "push",
+                    "pop",
+                    "append",
+                    "slice",
+                    "sort",
+                    "reverse",
+                    "keys",
+                    "values",
+                    "contains",
+                    "split",
+                    "join",
+                    "trim",
+                    "upper",
+                    "lower",
+                    "replace",
+                    "starts_with",
+                    "ends_with",
+                    "find",
+                    "count",
+                    "format",
+                    "abs",
+                    "min",
+                    "max",
+                    "floor",
+                    "ceil",
+                    "round",
+                    "sqrt",
+                    "pow",
+                    "range",
+                    "zip",
+                    "map",
+                    "filter",
+                    "reduce",
+                    "any",
+                    "all",
+                    "json_parse",
+                    "json_stringify",
+                    "http_get",
+                    "http_post",
+                    "kore_write",
+                    "kore_read",
+                    "kore_query",
+                    "kore_query_table",
+                    "kore_query_csv",
+                    "kore_txn_begin",
+                    "kore_txn_commit",
+                    "kore_txn_abort",
+                    "kore_versions",
+                    "kore_checkout",
+                    "kore_as_of",
+                    "kore_diff",
+                    "kore2_from_csv",
+                    "kore2_to_csv",
+                    "kore2_filter",
+                    "kore2_stats",
+                    "kore2_read",
+                    "kore2_read_col",
+                    "kore2_read_row",
+                    "kore2_read_range",
+                    "kore2_info",
+                    "set_new",
+                    "set_add",
+                    "set_remove",
+                    "set_has",
+                    "set_size",
+                    "set_union",
+                    "set_intersection",
+                    "set_difference",
+                    "set_to_array",
+                    "chan_new",
+                    "chan_send",
+                    "chan_recv",
+                    "chan_close",
+                    "regex_match",
+                    "regex_find_all",
+                    "regex_replace",
+                    "encrypt",
+                    "decrypt",
+                    "hash_sha256",
+                    "nova_write",
+                    "nova_read_col",
+                    "nova_info",
                 ];
 
                 fn edit_distance(a: &str, b: &str) -> usize {
@@ -1310,21 +1483,26 @@ impl BuiltinFunctions {
                     let b: Vec<char> = b.chars().collect();
                     let (m, n) = (a.len(), b.len());
                     let mut dp = vec![vec![0usize; n + 1]; m + 1];
-                    for i in 0..=m { dp[i][0] = i; }
-                    for j in 0..=n { dp[0][j] = j; }
+                    for i in 0..=m {
+                        dp[i][0] = i;
+                    }
+                    for j in 0..=n {
+                        dp[0][j] = j;
+                    }
                     for i in 1..=m {
                         for j in 1..=n {
-                            dp[i][j] = if a[i-1] == b[j-1] {
-                                dp[i-1][j-1]
+                            dp[i][j] = if a[i - 1] == b[j - 1] {
+                                dp[i - 1][j - 1]
                             } else {
-                                1 + dp[i-1][j].min(dp[i][j-1]).min(dp[i-1][j-1])
+                                1 + dp[i - 1][j].min(dp[i][j - 1]).min(dp[i - 1][j - 1])
                             };
                         }
                     }
                     dp[m][n]
                 }
 
-                let best = all_builtins.iter()
+                let best = all_builtins
+                    .iter()
                     .map(|b| (*b, edit_distance(name, b)))
                     .min_by_key(|(_, d)| *d);
 
@@ -1338,7 +1516,10 @@ impl BuiltinFunctions {
                     String::new()
                 };
 
-                Err(VmError::runtime_error(format!("unknown function '{}'{}",  name, suggestion)))
+                Err(VmError::runtime_error(format!(
+                    "unknown function '{}'{}",
+                    name, suggestion
+                )))
             }
         }
     }
@@ -1346,9 +1527,7 @@ impl BuiltinFunctions {
     // ===== Length/Count Functions =====
     fn len(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "length expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("length expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Array(arr) => Ok(Value::Number(arr.len() as f64)),
@@ -1356,24 +1535,21 @@ impl BuiltinFunctions {
             Value::Str(s) => Ok(Value::Number(s.char_len() as f64)),
             Value::Set(set) => Ok(Value::Number(set.len() as f64)),
             Value::Bytes(b) => Ok(Value::Number(b.len() as f64)),
-            _ => Err(VmError::runtime_error(
-                format!("length expects array, dict, or string, got {}", args[0]),
-            )),
+            _ => Err(VmError::runtime_error(format!(
+                "length expects array, dict, or string, got {}",
+                args[0]
+            ))),
         }
     }
 
     fn range(args: &[Value]) -> Result<Value, VmError> {
         if args.is_empty() || args.len() > 3 {
-            return Err(VmError::runtime_error(
-                "range() expects 1 to 3 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("range() expects 1 to 3 arguments".to_string()));
         }
 
         let start = match &args[0] {
             Value::Number(n) => *n as i64,
-            _ => return Err(VmError::runtime_error(
-                "range() start must be a number".to_string(),
-            )),
+            _ => return Err(VmError::runtime_error("range() start must be a number".to_string())),
         };
 
         // range(n) is range(0, n), as in Python.
@@ -1382,31 +1558,23 @@ impl BuiltinFunctions {
         } else if args.len() == 2 {
             let end = match &args[1] {
                 Value::Number(n) => *n as i64,
-                _ => return Err(VmError::runtime_error(
-                    "range() end must be a number".to_string(),
-                )),
+                _ => return Err(VmError::runtime_error("range() end must be a number".to_string())),
             };
             (start, end, 1i64)
         } else {
             let end = match &args[1] {
                 Value::Number(n) => *n as i64,
-                _ => return Err(VmError::runtime_error(
-                    "range() end must be a number".to_string(),
-                )),
+                _ => return Err(VmError::runtime_error("range() end must be a number".to_string())),
             };
             let step = match &args[2] {
                 Value::Number(n) => *n as i64,
-                _ => return Err(VmError::runtime_error(
-                    "range() step must be a number".to_string(),
-                )),
+                _ => return Err(VmError::runtime_error("range() step must be a number".to_string())),
             };
             (start, end, step)
         };
 
         if step == 0 {
-            return Err(VmError::runtime_error(
-                "range() step cannot be zero".to_string(),
-            ));
+            return Err(VmError::runtime_error("range() step cannot be zero".to_string()));
         }
 
         Self::range_values(start, end, step)
@@ -1416,7 +1584,11 @@ impl BuiltinFunctions {
     pub(crate) fn range_values(start: i64, end: i64, step: i64) -> Result<Value, VmError> {
         let (s, e, st) = (start as i128, end as i128, step as i128);
         let len = if st > 0 {
-            if e > s { (e - s + st - 1) / st } else { 0 }
+            if e > s {
+                (e - s + st - 1) / st
+            } else {
+                0
+            }
         } else if s > e {
             (s - e + (-st) - 1) / (-st)
         } else {
@@ -1441,9 +1613,7 @@ impl BuiltinFunctions {
     // ===== Type Functions =====
     fn type_of(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "type() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("type() expects 1 argument".to_string()));
         }
         let type_name = match &args[0] {
             Value::Unbound => "unassigned",
@@ -1478,9 +1648,7 @@ impl BuiltinFunctions {
 
     fn str(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "str() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("str() expects 1 argument".to_string()));
         }
         Ok(Value::Str((crate::size_caps::display("str()", &args[0])?).into()))
     }
@@ -1489,10 +1657,14 @@ impl BuiltinFunctions {
         // int(text, base): digits in base 2..36, optional sign and 0x / 0o / 0b prefix, like Python
         if args.len() == 2 {
             let (Value::Str(text), Value::Number(b)) = (&args[0], &args[1]) else {
-                return Err(VmError::runtime_error("int(text, base) expects a string and a base".to_string()));
+                return Err(VmError::runtime_error(
+                    "int(text, base) expects a string and a base".to_string(),
+                ));
             };
             if b.fract() != 0.0 || !(*b == 0.0 || (2.0..=36.0).contains(b)) {
-                return Err(VmError::runtime_error("int() base must be 0 or between 2 and 36".to_string()));
+                return Err(VmError::runtime_error(
+                    "int() base must be 0 or between 2 and 36".to_string(),
+                ));
             }
             let mut base = *b as u32;
             let t = text.trim();
@@ -1521,8 +1693,13 @@ impl BuiltinFunctions {
             }
             return match i128::from_str_radix(&digits, base) {
                 Ok(n) if n.abs() < (1i128 << 53) => Ok(Value::Number(if neg { -(n as f64) } else { n as f64 })),
-                Ok(_) => Err(VmError::runtime_error("int(): the number is too large for a plain number; use big()".to_string())),
-                Err(_) => Err(VmError::runtime_error(format!("int() cannot convert '{}' to a number in base {}", text, base))),
+                Ok(_) => Err(VmError::runtime_error(
+                    "int(): the number is too large for a plain number; use big()".to_string(),
+                )),
+                Err(_) => Err(VmError::runtime_error(format!(
+                    "int() cannot convert '{}' to a number in base {}",
+                    text, base
+                ))),
             };
         }
         if args.len() != 1 {
@@ -1540,67 +1717,50 @@ impl BuiltinFunctions {
                 }
                 match s.parse::<f64>() {
                     Ok(n) => Ok(Value::Number(n.trunc())),
-                    Err(_) => Err(VmError::runtime_error(
-                        format!("int() cannot convert '{}' to number", s),
-                    )),
+                    Err(_) => Err(VmError::runtime_error(format!(
+                        "int() cannot convert '{}' to number",
+                        s
+                    ))),
                 }
             }
-            _ => Err(VmError::runtime_error(
-                "int() expects number or string".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("int() expects number or string".to_string())),
         }
     }
 
     // ===== Dictionary Functions =====
     fn keys(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "keys() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("keys() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Dict(dict) => {
-                let keys: Vec<Value> = dict
-                    .keys_k()
-                    .into_iter().map(Value::Str)
-                    .collect();
+                let keys: Vec<Value> = dict.keys_k().into_iter().map(Value::Str).collect();
                 Ok(Value::from(keys))
             }
-            _ => Err(VmError::runtime_error(
-                "keys() expects a dictionary".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("keys() expects a dictionary".to_string())),
         }
     }
 
     fn values(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "values() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("values() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Dict(dict) => {
                 let values: Vec<Value> = dict.values().into_iter().collect();
                 Ok(Value::from(values))
             }
-            _ => Err(VmError::runtime_error(
-                "values() expects a dictionary".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("values() expects a dictionary".to_string())),
         }
     }
 
     fn iter_keys(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "iterKeys() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("iterKeys() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Dict(dict) => {
-                let keys: Vec<Value> = dict
-                    .keys_k()
-                    .into_iter().map(Value::Str)
-                    .collect();
+                let keys: Vec<Value> = dict.keys_k().into_iter().map(Value::Str).collect();
                 Ok(Value::from(keys))
             }
             Value::Array(arr) => Ok(Value::Array(arr.deep_copy())),
@@ -1610,9 +1770,7 @@ impl BuiltinFunctions {
 
     fn entries(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "entries() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("entries() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Dict(dict) => {
@@ -1623,71 +1781,61 @@ impl BuiltinFunctions {
                 }
                 Ok(Value::from(entries))
             }
-            _ => Err(VmError::runtime_error(
-                "entries() expects a dictionary".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("entries() expects a dictionary".to_string())),
         }
     }
 
     // ===== String Methods =====
     fn upper(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "upper() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("upper() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Str(s) => Ok(Value::Str(s.to_uppercase().into())),
-            _ => Err(VmError::runtime_error(
-                "upper() expects a string".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("upper() expects a string".to_string())),
         }
     }
 
     fn lower(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "lower() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("lower() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Str(s) => Ok(Value::Str(s.to_lowercase().into())),
-            _ => Err(VmError::runtime_error(
-                "lower() expects a string".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("lower() expects a string".to_string())),
         }
     }
 
     fn trim(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "trim() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("trim() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Str(s) => Ok(Value::Str(s.trim().to_string().into())),
-            _ => Err(VmError::runtime_error(
-                "trim() expects a string".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("trim() expects a string".to_string())),
         }
     }
 
     fn split(args: &[Value]) -> Result<Value, VmError> {
         // `split(s)` splits on runs of whitespace (Python's `str.split()`)
         if let [Value::Str(s)] = args {
-            return Ok(Value::from(crate::size_caps::collect_strings("split()", s.split_whitespace())?));
+            return Ok(Value::from(crate::size_caps::collect_strings(
+                "split()",
+                s.split_whitespace(),
+            )?));
         }
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "split() expects 1 or 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("split() expects 1 or 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
             // an empty separator splits into characters
-            (Value::Str(s), Value::Str(sep)) if sep.is_empty() => Ok(Value::from(crate::size_caps::chars_list("split()", s)?)),
-            (Value::Str(s), Value::Str(sep)) => {
-                Ok(Value::from(crate::size_caps::collect_strings("split()", s.split(sep.as_str()))?))
+            (Value::Str(s), Value::Str(sep)) if sep.is_empty() => {
+                Ok(Value::from(crate::size_caps::chars_list("split()", s)?))
             }
+            (Value::Str(s), Value::Str(sep)) => Ok(Value::from(crate::size_caps::collect_strings(
+                "split()",
+                s.split(sep.as_str()),
+            )?)),
             _ => Err(VmError::runtime_error(
                 "split() expects string and separator".to_string(),
             )),
@@ -1696,55 +1844,37 @@ impl BuiltinFunctions {
 
     fn starts_with(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "starts_with() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("starts_with() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Str(s), Value::Str(prefix)) => {
-                Ok(Value::Bool(s.starts_with(prefix.as_str())))
-            }
-            _ => Err(VmError::runtime_error(
-                "starts_with() expects strings".to_string(),
-            )),
+            (Value::Str(s), Value::Str(prefix)) => Ok(Value::Bool(s.starts_with(prefix.as_str()))),
+            _ => Err(VmError::runtime_error("starts_with() expects strings".to_string())),
         }
     }
 
     fn ends_with(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "ends_with() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("ends_with() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Str(s), Value::Str(suffix)) => {
-                Ok(Value::Bool(s.ends_with(suffix.as_str())))
-            }
-            _ => Err(VmError::runtime_error(
-                "ends_with() expects strings".to_string(),
-            )),
+            (Value::Str(s), Value::Str(suffix)) => Ok(Value::Bool(s.ends_with(suffix.as_str()))),
+            _ => Err(VmError::runtime_error("ends_with() expects strings".to_string())),
         }
     }
 
     fn contains(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "contains() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("contains() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Str(s), Value::Str(substring)) => {
-                Ok(Value::Bool(s.contains(substring.as_str())))
-            }
-            (Value::Array(arr), val) => {
-                Ok(Value::Bool(arr.contains(val)))
-            }
+            (Value::Str(s), Value::Str(substring)) => Ok(Value::Bool(s.contains(substring.as_str()))),
+            (Value::Array(arr), val) => Ok(Value::Bool(arr.contains(val))),
             (Value::Dict(dict), Value::Str(key)) => Ok(Value::Bool(dict.contains_key(key))),
             // dict keys are strings; other keys are stored by their printed form (see IndexRead)
             (Value::Dict(dict), Value::Number(n)) => Ok(Value::Bool(dict.contains_key(&n.to_string()))),
             (Value::Dict(dict), other) => Ok(Value::Bool(dict.contains_key(&format!("{other}")))),
             (Value::Set(set), val) => Ok(Value::Bool(
-                crate::value::SetKey::from_value(val).map_or(false, |k| set.contains(&k)),
+                crate::value::SetKey::from_value(val).is_some_and(|k| set.contains(&k)),
             )),
             _ => Err(VmError::runtime_error(
                 "contains() expects string, array, dict or set".to_string(),
@@ -1754,25 +1884,19 @@ impl BuiltinFunctions {
 
     fn replace(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 3 {
-            return Err(VmError::runtime_error(
-                "replace() expects 3 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("replace() expects 3 arguments".to_string()));
         }
         match (&args[0], &args[1], &args[2]) {
-            (Value::Str(s), Value::Str(old), Value::Str(new)) => {
-                Ok(Value::Str((crate::size_caps::replace("replace()", s, old, new)?).into()))
-            }
-            _ => Err(VmError::runtime_error(
-                "replace() expects strings".to_string(),
+            (Value::Str(s), Value::Str(old), Value::Str(new)) => Ok(Value::Str(
+                (crate::size_caps::replace("replace()", s, old, new)?).into(),
             )),
+            _ => Err(VmError::runtime_error("replace() expects strings".to_string())),
         }
     }
 
     fn substring(args: &[Value]) -> Result<Value, VmError> {
         if args.len() < 2 || args.len() > 3 {
-            return Err(VmError::runtime_error(
-                "substring() expects 2-3 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("substring() expects 2-3 arguments".to_string()));
         }
         match &args[0] {
             Value::Str(s) => {
@@ -1789,25 +1913,17 @@ impl BuiltinFunctions {
                     s.len()
                 };
 
-                let (begin, finish) = if start > end {
-                    (end, start)
-                } else {
-                    (start, end)
-                };
+                let (begin, finish) = if start > end { (end, start) } else { (start, end) };
 
                 Ok(Value::Str(s.chars().skip(begin).take(finish - begin).collect()))
             }
-            _ => Err(VmError::runtime_error(
-                "substring() expects string".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("substring() expects string".to_string())),
         }
     }
 
     fn index_of(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "indexOf() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("indexOf() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
             (Value::Str(s), Value::Str(search)) => {
@@ -1827,27 +1943,21 @@ impl BuiltinFunctions {
                 }
                 Ok(Value::Number(found_idx))
             }
-            _ => Err(VmError::runtime_error(
-                "indexOf() expects array or string".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("indexOf() expects array or string".to_string())),
         }
     }
 
     fn repeat(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "repeat() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("repeat() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
             (Value::Str(s), Value::Number(count)) => {
-                let times = (*count as usize).max(0);
+                let times = *count as usize;
                 crate::vm::check_string_size(s.len().saturating_mul(times))?;
                 Ok(Value::Str(s.repeat(times).into()))
             }
-            _ => Err(VmError::runtime_error(
-                "repeat() expects string and number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("repeat() expects string and number".to_string())),
         }
     }
 
@@ -1865,17 +1975,13 @@ impl BuiltinFunctions {
                 }
                 Ok(Value::Array(arr.clone()))
             }
-            _ => Err(VmError::runtime_error(
-                "push() expects an array".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("push() expects an array".to_string())),
         }
     }
 
     fn pop(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "pop() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("pop() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Array(arr) => {
@@ -1885,9 +1991,7 @@ impl BuiltinFunctions {
                     Ok(arr.pop().unwrap_or(Value::Null))
                 }
             }
-            _ => Err(VmError::runtime_error(
-                "pop() expects an array".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("pop() expects an array".to_string())),
         }
     }
 
@@ -1903,15 +2007,15 @@ impl BuiltinFunctions {
                 Ok(Value::from(items))
             }
             Value::Str(s) => Ok(Value::Str(s.chars().rev().collect())),
-            _ => Err(VmError::runtime_error("reversed() expects an array or string".to_string())),
+            _ => Err(VmError::runtime_error(
+                "reversed() expects an array or string".to_string(),
+            )),
         }
     }
 
     fn reverse(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "reverse() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("reverse() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Array(arr) => {
@@ -1935,25 +2039,17 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Array(a) => Ok(Value::Array(a.deep_copy())),
             Value::Dict(d) => Ok(Value::Dict(d.copy())),
-            _ => Err(VmError::runtime_error(
-                "copy() expects an array or dict".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("copy() expects an array or dict".to_string())),
         }
     }
 
     fn join(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "join() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("join() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Array(arr), Value::Str(sep)) => {
-                Ok(Value::Str((arr.join_strings(sep.as_str())?).into()))
-            }
-            _ => Err(VmError::runtime_error(
-                "join() expects array and separator".to_string(),
-            )),
+            (Value::Array(arr), Value::Str(sep)) => Ok(Value::Str((arr.join_strings(sep.as_str())?).into())),
+            _ => Err(VmError::runtime_error("join() expects array and separator".to_string())),
         }
     }
 
@@ -1973,67 +2069,49 @@ impl BuiltinFunctions {
                 let (s, e) = crate::lang_builtins::slice_bounds(&args[1], end, text.char_len())?;
                 Ok(Value::Str(text.char_slice(s, e)))
             }
-            _ => Err(VmError::runtime_error(
-                "slice() expects an array or string".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("slice() expects an array or string".to_string())),
         }
     }
 
     fn concat(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "concat() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("concat() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
             (Value::Array(arr1), Value::Array(arr2)) => {
                 Ok(Value::from(crate::size_caps::concat_lists("concat()", arr1, arr2)?))
             }
-            _ => Err(VmError::runtime_error(
-                "concat() expects two arrays".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("concat() expects two arrays".to_string())),
         }
     }
 
     fn includes(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "includes() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("includes() expects 2 arguments".to_string()));
         }
         match &args[0] {
-            Value::Array(arr) => {
-                Ok(Value::Bool(arr.contains(&args[1])))
-            }
-            _ => Err(VmError::runtime_error(
-                "includes() expects array".to_string(),
-            )),
+            Value::Array(arr) => Ok(Value::Bool(arr.contains(&args[1]))),
+            _ => Err(VmError::runtime_error("includes() expects array".to_string())),
         }
     }
 
     // ===== Character Access =====
     fn char_at(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "charAt() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("charAt() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
             (Value::Str(s), Value::Number(idx)) => {
                 let i = *idx as usize;
                 Ok(Value::Str(s.char_str(i).unwrap_or_default()))
             }
-            _ => Err(VmError::runtime_error(
-                "charAt() expects string and number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("charAt() expects string and number".to_string())),
         }
     }
 
     fn char_code_at(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "charCodeAt() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("charCodeAt() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
             (Value::Str(s), Value::Number(idx)) => {
@@ -2059,40 +2137,28 @@ impl BuiltinFunctions {
     // ===== Math Functions =====
     fn sqrt(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "sqrt() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("sqrt() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.sqrt())),
             Value::Uncertain { value, margin } => {
                 crate::uncertain::sqrt(*value, *margin).map_err(VmError::runtime_error)
             }
-            Value::Gauss { mean, sigma } => {
-                crate::uncertain::sqrt_gauss(*mean, *sigma).map_err(VmError::runtime_error)
-            }
-            _ => Err(VmError::runtime_error(
-                "sqrt() expects a number".to_string(),
-            )),
+            Value::Gauss { mean, sigma } => crate::uncertain::sqrt_gauss(*mean, *sigma).map_err(VmError::runtime_error),
+            _ => Err(VmError::runtime_error("sqrt() expects a number".to_string())),
         }
     }
 
     fn pow(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "pow() expects 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("pow() expects 2 arguments".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Number(base), Value::Number(exp)) => {
-                Ok(crate::bigint_ops::pow(*base, *exp))
-            }
+            (Value::Number(base), Value::Number(exp)) => Ok(crate::bigint_ops::pow(*base, *exp)),
             (a, b) if crate::bigint_ops::involves(a, b) => {
                 crate::bigint_ops::arith(crate::bigint_ops::Op::Pow, a, b).map_err(VmError::runtime_error)
             }
-            _ => Err(VmError::runtime_error(
-                "pow() expects numbers".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("pow() expects numbers".to_string())),
         }
     }
 
@@ -2105,9 +2171,9 @@ impl BuiltinFunctions {
             return Err(VmError::runtime_error("bit_and() expects 2 numbers".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Number(a), Value::Number(b)) => Ok(Value::Number(
-                (Self::num_to_i64(*a) & Self::num_to_i64(*b)) as f64,
-            )),
+            (Value::Number(a), Value::Number(b)) => {
+                Ok(Value::Number((Self::num_to_i64(*a) & Self::num_to_i64(*b)) as f64))
+            }
             // `a & b` on sets is the intersection
             (Value::Set(_), Value::Set(_)) => Self::set_intersection(args),
             _ => Err(VmError::runtime_error("bit_and() expects numbers".to_string())),
@@ -2119,9 +2185,9 @@ impl BuiltinFunctions {
             return Err(VmError::runtime_error("bit_or() expects 2 numbers".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Number(a), Value::Number(b)) => Ok(Value::Number(
-                (Self::num_to_i64(*a) | Self::num_to_i64(*b)) as f64,
-            )),
+            (Value::Number(a), Value::Number(b)) => {
+                Ok(Value::Number((Self::num_to_i64(*a) | Self::num_to_i64(*b)) as f64))
+            }
             // `a | b` on sets is the union
             (Value::Set(_), Value::Set(_)) => Self::set_union(args),
             _ => Err(VmError::runtime_error("bit_or() expects numbers".to_string())),
@@ -2133,9 +2199,9 @@ impl BuiltinFunctions {
             return Err(VmError::runtime_error("bit_xor() expects 2 numbers".to_string()));
         }
         match (&args[0], &args[1]) {
-            (Value::Number(a), Value::Number(b)) => Ok(Value::Number(
-                (Self::num_to_i64(*a) ^ Self::num_to_i64(*b)) as f64,
-            )),
+            (Value::Number(a), Value::Number(b)) => {
+                Ok(Value::Number((Self::num_to_i64(*a) ^ Self::num_to_i64(*b)) as f64))
+            }
             _ => Err(VmError::runtime_error("bit_xor() expects numbers".to_string())),
         }
     }
@@ -2147,9 +2213,7 @@ impl BuiltinFunctions {
         match (&args[0], &args[1]) {
             (Value::Number(a), Value::Number(b)) => {
                 let s = Self::num_to_i64(*b).rem_euclid(64) as u32;
-                Ok(Value::Number(
-                    (Self::num_to_i64(*a).wrapping_shl(s)) as f64,
-                ))
+                Ok(Value::Number((Self::num_to_i64(*a).wrapping_shl(s)) as f64))
             }
             _ => Err(VmError::runtime_error("bit_shl() expects numbers".to_string())),
         }
@@ -2162,9 +2226,7 @@ impl BuiltinFunctions {
         match (&args[0], &args[1]) {
             (Value::Number(a), Value::Number(b)) => {
                 let s = Self::num_to_i64(*b).rem_euclid(64) as u32;
-                Ok(Value::Number(
-                    (Self::num_to_i64(*a).wrapping_shr(s)) as f64,
-                ))
+                Ok(Value::Number((Self::num_to_i64(*a).wrapping_shr(s)) as f64))
             }
             _ => Err(VmError::runtime_error("bit_shr() expects numbers".to_string())),
         }
@@ -2172,48 +2234,36 @@ impl BuiltinFunctions {
 
     fn abs(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "abs() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("abs() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.abs())),
             Value::BigInt(b) => Ok(crate::bigint_ops::big(b.abs())),
             Value::Uncertain { value, margin } => Ok(crate::uncertain::abs(*value, *margin)),
             Value::Gauss { mean, sigma } => Ok(crate::uncertain::abs_gauss(*mean, *sigma)),
-            _ => Err(VmError::runtime_error(
-                "abs() expects a number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("abs() expects a number".to_string())),
         }
     }
 
     fn floor(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "floor() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("floor() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.floor())),
             Value::Integer(i) => Ok(Value::Integer(*i)),
-            _ => Err(VmError::runtime_error(
-                "floor() expects a number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("floor() expects a number".to_string())),
         }
     }
 
     fn ceil(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "ceil() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("ceil() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.ceil())),
             Value::Integer(i) => Ok(Value::Integer(*i)),
-            _ => Err(VmError::runtime_error(
-                "ceil() expects a number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("ceil() expects a number".to_string())),
         }
     }
 
@@ -2249,7 +2299,11 @@ impl BuiltinFunctions {
         if let Some(d) = args.get(1) {
             let digits = match d {
                 Value::Number(n) if n.fract() == 0.0 && n.abs() <= 300.0 => *n as i32,
-                _ => return Err(VmError::runtime_error("round() digits must be a whole number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "round() digits must be a whole number".to_string(),
+                    ))
+                }
             };
             return match &args[0] {
                 Value::BigInt(_) if digits >= 0 => Ok(args[0].clone()),
@@ -2270,9 +2324,7 @@ impl BuiltinFunctions {
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.round())),
             Value::Integer(i) => Ok(Value::Integer(*i)),
-            _ => Err(VmError::runtime_error(
-                "round() expects a number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("round() expects a number".to_string())),
         }
     }
 
@@ -2312,7 +2364,10 @@ impl BuiltinFunctions {
             }
         }
         if !matches!(best, Value::Number(_) | Value::Str(_)) {
-            return Err(VmError::runtime_error(format!("{}() expects numbers (or strings)", who)));
+            return Err(VmError::runtime_error(format!(
+                "{}() expects numbers (or strings)",
+                who
+            )));
         }
         Ok(best)
     }
@@ -2397,9 +2452,7 @@ impl BuiltinFunctions {
                             }
                         }
                         out.sort_by(|a, b| match (a, b) {
-                            (Value::Number(x), Value::Number(y)) => {
-                                x.total_cmp(y)
-                            }
+                            (Value::Number(x), Value::Number(y)) => x.total_cmp(y),
                             _ => std::cmp::Ordering::Equal,
                         });
                     }
@@ -2429,7 +2482,7 @@ impl BuiltinFunctions {
                     }
                     // pairs / rows sort lexicographically, like Python's lists
                     Some(Value::Array(_)) => {
-                        out.sort_by(|a, b| Self::cmp_sortable(a, b));
+                        out.sort_by(Self::cmp_sortable);
                     }
                     _ => {
                         return Err(VmError::runtime_error(
@@ -2470,9 +2523,7 @@ impl BuiltinFunctions {
                 }
                 Ok(Value::Number(t))
             }
-            _ => Err(VmError::runtime_error(
-                "sum() expects an array".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("sum() expects an array".to_string())),
         }
     }
 
@@ -2486,11 +2537,7 @@ impl BuiltinFunctions {
         let start = if args.len() == 2 {
             match &args[1] {
                 Value::Number(n) => *n as i64,
-                _ => {
-                    return Err(VmError::runtime_error(
-                        "enumerate() start must be a number".to_string(),
-                    ))
-                }
+                _ => return Err(VmError::runtime_error("enumerate() start must be a number".to_string())),
             }
         } else {
             0i64
@@ -2500,18 +2547,11 @@ impl BuiltinFunctions {
                 let pairs: Vec<Value> = arr
                     .iter_cloned()
                     .enumerate()
-                    .map(|(i, v)| {
-                        Value::from(vec![
-                            Value::Number(start.saturating_add(i as i64) as f64),
-                            v,
-                        ])
-                    })
+                    .map(|(i, v)| Value::from(vec![Value::Number(start.saturating_add(i as i64) as f64), v]))
                     .collect();
                 Ok(Value::from(pairs))
             }
-            _ => Err(VmError::runtime_error(
-                "enumerate() expects an array".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("enumerate() expects an array".to_string())),
         }
     }
 
@@ -2527,12 +2567,8 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Array(arr) => Ok(Value::Bool(
-                arr.iter_cloned().all(|v| Self::value_truthy(&v)),
-            )),
-            _ => Err(VmError::runtime_error(
-                "all() expects an array".to_string(),
-            )),
+            Value::Array(arr) => Ok(Value::Bool(arr.iter_cloned().all(|v| Self::value_truthy(&v)))),
+            _ => Err(VmError::runtime_error("all() expects an array".to_string())),
         }
     }
 
@@ -2544,12 +2580,8 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Array(arr) => Ok(Value::Bool(
-                arr.iter_cloned().any(|v| Self::value_truthy(&v)),
-            )),
-            _ => Err(VmError::runtime_error(
-                "any() expects an array".to_string(),
-            )),
+            Value::Array(arr) => Ok(Value::Bool(arr.iter_cloned().any(|v| Self::value_truthy(&v)))),
+            _ => Err(VmError::runtime_error("any() expects an array".to_string())),
         }
     }
 
@@ -2564,18 +2596,11 @@ impl BuiltinFunctions {
             (Value::Array(a), Value::Array(b)) => {
                 let n = a.len().min(b.len());
                 let out: Vec<Value> = (0..n)
-                    .map(|i| {
-                        Value::from(vec![
-                            a.get(i).unwrap_or(Value::Null),
-                            b.get(i).unwrap_or(Value::Null),
-                        ])
-                    })
+                    .map(|i| Value::from(vec![a.get(i).unwrap_or(Value::Null), b.get(i).unwrap_or(Value::Null)]))
                     .collect();
                 Ok(Value::from(out))
             }
-            _ => Err(VmError::runtime_error(
-                "zip() expects two arrays".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("zip() expects two arrays".to_string())),
         }
     }
 
@@ -2589,11 +2614,19 @@ impl BuiltinFunctions {
         }
         let arr = match &args[0] {
             Value::Array(a) => a,
-            _ => return Err(VmError::runtime_error("map() first argument must be an array".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "map() first argument must be an array".to_string(),
+                ))
+            }
         };
         let func_name = match &args[1] {
             Value::Str(s) => s.as_str(),
-            _ => return Err(VmError::runtime_error("map() second argument must be a function name string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "map() second argument must be a function name string".to_string(),
+                ))
+            }
         };
         let mut result = Vec::with_capacity(arr.len());
         for item in arr.iter_cloned() {
@@ -2613,12 +2646,20 @@ impl BuiltinFunctions {
         }
         let arr = match &args[0] {
             Value::Array(a) => a,
-            _ => return Err(VmError::runtime_error("filter() first argument must be an array".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "filter() first argument must be an array".to_string(),
+                ))
+            }
         };
         let func_name = if args.len() == 2 {
             match &args[1] {
                 Value::Str(s) => Some(s.clone()),
-                _ => return Err(VmError::runtime_error("filter() second argument must be a function name string".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "filter() second argument must be a function name string".to_string(),
+                    ))
+                }
             }
         } else {
             None
@@ -2626,7 +2667,7 @@ impl BuiltinFunctions {
         let mut result = Vec::new();
         for item in arr.iter_cloned() {
             let keep = if let Some(ref name) = func_name {
-                let test_val = Self::call(name, &[item.clone()])?;
+                let test_val = Self::call(name, std::slice::from_ref(&item))?;
                 is_truthy(&test_val)
             } else {
                 is_truthy(&item)
@@ -2648,11 +2689,19 @@ impl BuiltinFunctions {
         }
         let arr = match &args[0] {
             Value::Array(a) => a,
-            _ => return Err(VmError::runtime_error("reduce() first argument must be an array".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "reduce() first argument must be an array".to_string(),
+                ))
+            }
         };
         let op = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("reduce() second argument must be an operation name string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "reduce() second argument must be an operation name string".to_string(),
+                ))
+            }
         };
         let mut acc = args[2].clone();
         for item in arr.iter_cloned() {
@@ -2680,43 +2729,31 @@ impl BuiltinFunctions {
 
     fn sin(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "sin() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("sin() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.sin())),
-            _ => Err(VmError::runtime_error(
-                "sin() expects a number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("sin() expects a number".to_string())),
         }
     }
 
     fn cos(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "cos() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("cos() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.cos())),
-            _ => Err(VmError::runtime_error(
-                "cos() expects a number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("cos() expects a number".to_string())),
         }
     }
 
     fn tan(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "tan() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("tan() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(n.tan())),
-            _ => Err(VmError::runtime_error(
-                "tan() expects a number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("tan() expects a number".to_string())),
         }
     }
 
@@ -2724,8 +2761,7 @@ impl BuiltinFunctions {
         use std::collections::hash_map::RandomState;
         use std::hash::{BuildHasher, Hasher};
         let mut hasher = RandomState::new().build_hasher();
-        let nanos = match std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH) {
+        let nanos = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             Ok(duration) => duration.as_nanos() as u64,
             Err(_) => {
                 // System clock error, use a fallback
@@ -2753,13 +2789,17 @@ impl BuiltinFunctions {
                 Value::Number(n) if n.is_finite() => {
                     let t = n.trunc();
                     if t != 0.0 {
-                        if !(2.0..=36.0).contains(&t) { return nan; }
+                        if !(2.0..=36.0).contains(&t) {
+                            return nan;
+                        }
                         radix = t as u32;
                     }
                 }
                 Value::Integer(i) => {
                     if *i != 0 {
-                        if !(2..=36).contains(i) { return nan; }
+                        if !(2..=36).contains(i) {
+                            return nan;
+                        }
                         radix = *i as u32;
                     }
                 }
@@ -2775,9 +2815,7 @@ impl BuiltinFunctions {
                     None => (false, t.strip_prefix('+').unwrap_or(t)),
                 };
                 let mut rest = rest;
-                if (radix == 0 || radix == 16)
-                    && (rest.starts_with("0x") || rest.starts_with("0X"))
-                {
+                if (radix == 0 || radix == 16) && (rest.starts_with("0x") || rest.starts_with("0X")) {
                     rest = &rest[2..];
                     radix = 16;
                 }
@@ -2797,7 +2835,9 @@ impl BuiltinFunctions {
                         None => break,
                     }
                 }
-                if !any { return nan; }
+                if !any {
+                    return nan;
+                }
                 // Exact integer accumulation when it fits i128, else the f64 accumulation (Number rules).
                 let v = match exact {
                     Some(e) => e as f64,
@@ -2815,35 +2855,47 @@ impl BuiltinFunctions {
     /// (e.g. "3.5abc" -> 3.5). Words like "inf"/"nan"/"Infinity" are NaN.
     fn parse_float(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "parseFloat() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("parseFloat() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Str(s) => {
                 let t = s.trim();
                 let b = t.as_bytes();
                 let mut i = 0;
-                if i < b.len() && (b[i] == b'+' || b[i] == b'-') { i += 1; }
+                if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+                    i += 1;
+                }
                 let int_start = i;
-                while i < b.len() && b[i].is_ascii_digit() { i += 1; }
+                while i < b.len() && b[i].is_ascii_digit() {
+                    i += 1;
+                }
                 let mut digits = i - int_start;
                 if i < b.len() && b[i] == b'.' {
                     let mut j = i + 1;
-                    while j < b.len() && b[j].is_ascii_digit() { j += 1; }
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
                     let frac = j - i - 1;
                     if digits > 0 || frac > 0 {
                         digits += frac;
                         i = j;
                     }
                 }
-                if digits == 0 { return Ok(Value::Number(f64::NAN)); }
+                if digits == 0 {
+                    return Ok(Value::Number(f64::NAN));
+                }
                 if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
                     let mut j = i + 1;
-                    if j < b.len() && (b[j] == b'+' || b[j] == b'-') { j += 1; }
+                    if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+                        j += 1;
+                    }
                     let es = j;
-                    while j < b.len() && b[j].is_ascii_digit() { j += 1; }
-                    if j > es { i = j; }
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j > es {
+                        i = j;
+                    }
                 }
                 Ok(Value::Number(t[..i].parse::<f64>().unwrap_or(f64::NAN)))
             }
@@ -2855,9 +2907,7 @@ impl BuiltinFunctions {
 
     fn string_convert(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "String() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("String() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Str(n.to_string().into())),
@@ -2870,19 +2920,15 @@ impl BuiltinFunctions {
 
     fn number_convert(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "Number() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("Number() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Number(*n)),
             Value::Bool(b) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
-            Value::Str(s) => {
-                match s.trim().parse::<f64>() {
-                    Ok(n) => Ok(Value::Number(n)),
-                    Err(_) => Ok(Value::Number(f64::NAN)),
-                }
-            }
+            Value::Str(s) => match s.trim().parse::<f64>() {
+                Ok(n) => Ok(Value::Number(n)),
+                Err(_) => Ok(Value::Number(f64::NAN)),
+            },
             Value::Null => Ok(Value::Number(0.0)),
             _ => Ok(Value::Number(f64::NAN)),
         }
@@ -2890,9 +2936,7 @@ impl BuiltinFunctions {
 
     fn boolean_convert(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "Boolean() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("Boolean() expects 1 argument".to_string()));
         }
         Ok(Value::Bool(args[0].truthy()))
     }
@@ -2900,9 +2944,7 @@ impl BuiltinFunctions {
     // ===== Type Checks =====
     fn is_nan(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "isNaN() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("isNaN() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Bool(n.is_nan())),
@@ -2912,9 +2954,7 @@ impl BuiltinFunctions {
 
     fn is_finite(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "isFinite() expects 1 argument".to_string(),
-            ));
+            return Err(VmError::runtime_error("isFinite() expects 1 argument".to_string()));
         }
         match &args[0] {
             Value::Number(n) => Ok(Value::Bool(n.is_finite())),
@@ -2931,14 +2971,12 @@ impl BuiltinFunctions {
             ));
         }
         match &args[0] {
-            Value::Str(filename) => {
-                match std::fs::read_to_string(filename) {
-                    Ok(contents) => Ok(Value::Str(contents.into())),
-                    Err(e) => Err(VmError::runtime_error(format!(
-                        "readFile({filename}): {e}\n  Hint: check the path exists with fileExists(\"{filename}\")"
-                    ))),
-                }
-            }
+            Value::Str(filename) => match std::fs::read_to_string(filename) {
+                Ok(contents) => Ok(Value::Str(contents.into())),
+                Err(e) => Err(VmError::runtime_error(format!(
+                    "readFile({filename}): {e}\n  Hint: check the path exists with fileExists(\"{filename}\")"
+                ))),
+            },
             _ => Err(VmError::runtime_error(
                 "readFile(path) expects a string  got a non-string argument".to_string(),
             )),
@@ -2954,11 +2992,9 @@ impl BuiltinFunctions {
             )));
         }
         match (&args[0], &args[1]) {
-            (Value::Str(filename), Value::Str(content)) => {
-                std::fs::write(filename, content)
-                    .map(|_| Value::Bool(true))
-                    .map_err(|e| VmError::runtime_error(format!("writeFile({filename}): {e}")))
-            }
+            (Value::Str(filename), Value::Str(content)) => std::fs::write(filename, content)
+                .map(|_| Value::Bool(true))
+                .map_err(|e| VmError::runtime_error(format!("writeFile({filename}): {e}"))),
             (Value::Str(_), other) => Err(VmError::runtime_error(format!(
                 "writeFile(): content must be a string, got {}",
                 other.type_name()
@@ -2977,13 +3013,18 @@ impl BuiltinFunctions {
         match args {
             [Value::Str(path), Value::Str(content)] => {
                 use std::io::Write;
-                let mut f = std::fs::OpenOptions::new().append(true).create(true).open(path)
+                let mut f = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(path)
                     .map_err(|e| VmError::runtime_error(format!("appendFile({path}): {e}")))?;
                 f.write_all(content.as_bytes())
                     .map_err(|e| VmError::runtime_error(format!("appendFile({path}): {e}")))?;
                 Ok(Value::Bool(true))
             }
-            _ => Err(VmError::runtime_error("appendFile(path, content) expects two strings".to_string())),
+            _ => Err(VmError::runtime_error(
+                "appendFile(path, content) expects two strings".to_string(),
+            )),
         }
     }
 
@@ -2991,7 +3032,9 @@ impl BuiltinFunctions {
         crate::security::require_file_read()?;
         match args {
             [Value::Str(path)] => Ok(Value::Bool(std::path::Path::new(path).exists())),
-            _ => Err(VmError::runtime_error("fileExists(path) expects one string".to_string())),
+            _ => Err(VmError::runtime_error(
+                "fileExists(path) expects one string".to_string(),
+            )),
         }
     }
 
@@ -3007,19 +3050,19 @@ impl BuiltinFunctions {
                 };
                 Ok(Value::Bool(ok))
             }
-            _ => Err(VmError::runtime_error("deleteFile(path) expects one string".to_string())),
+            _ => Err(VmError::runtime_error(
+                "deleteFile(path) expects one string".to_string(),
+            )),
         }
     }
 
     fn file_size(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         match args {
-            [Value::Str(path)] => {
-                match std::fs::metadata(path) {
-                    Ok(m) => Ok(Value::Number(m.len() as f64)),
-                    Err(e) => Err(VmError::runtime_error(format!("fileSize({path}): {e}"))),
-                }
-            }
+            [Value::Str(path)] => match std::fs::metadata(path) {
+                Ok(m) => Ok(Value::Number(m.len() as f64)),
+                Err(e) => Err(VmError::runtime_error(format!("fileSize({path}): {e}"))),
+            },
             _ => Err(VmError::runtime_error("fileSize(path) expects one string".to_string())),
         }
     }
@@ -3028,8 +3071,8 @@ impl BuiltinFunctions {
         crate::security::require_file_read()?;
         match args {
             [Value::Str(path)] => {
-                let entries = std::fs::read_dir(path)
-                    .map_err(|e| VmError::runtime_error(format!("listDir({path}): {e}")))?;
+                let entries =
+                    std::fs::read_dir(path).map_err(|e| VmError::runtime_error(format!("listDir({path}): {e}")))?;
                 let mut names = Vec::new();
                 for entry in entries.flatten() {
                     names.push(Value::Str(entry.file_name().to_string_lossy().into_owned().into()));
@@ -3043,9 +3086,7 @@ impl BuiltinFunctions {
     fn make_dir(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_write()?;
         match args {
-            [Value::Str(path)] => {
-                Ok(Value::Bool(std::fs::create_dir_all(path).is_ok()))
-            }
+            [Value::Str(path)] => Ok(Value::Bool(std::fs::create_dir_all(path).is_ok())),
             _ => Err(VmError::runtime_error("mkdir(path) expects one string".to_string())),
         }
     }
@@ -3054,10 +3095,10 @@ impl BuiltinFunctions {
         crate::security::require_file_read()?;
         crate::security::require_file_write()?;
         match args {
-            [Value::Str(src), Value::Str(dst)] => {
-                Ok(Value::Bool(std::fs::copy(src, dst).is_ok()))
-            }
-            _ => Err(VmError::runtime_error("fileCopy(src, dst) expects two strings".to_string())),
+            [Value::Str(src), Value::Str(dst)] => Ok(Value::Bool(std::fs::copy(src, dst).is_ok())),
+            _ => Err(VmError::runtime_error(
+                "fileCopy(src, dst) expects two strings".to_string(),
+            )),
         }
     }
 
@@ -3065,10 +3106,10 @@ impl BuiltinFunctions {
         crate::security::require_file_read()?;
         crate::security::require_file_write()?;
         match args {
-            [Value::Str(src), Value::Str(dst)] => {
-                Ok(Value::Bool(std::fs::rename(src, dst).is_ok()))
-            }
-            _ => Err(VmError::runtime_error("renameFile(src, dst) expects two strings".to_string())),
+            [Value::Str(src), Value::Str(dst)] => Ok(Value::Bool(std::fs::rename(src, dst).is_ok())),
+            _ => Err(VmError::runtime_error(
+                "renameFile(src, dst) expects two strings".to_string(),
+            )),
         }
     }
 
@@ -3092,7 +3133,9 @@ impl BuiltinFunctions {
                     .unwrap_or_default();
                 Ok(Value::Str(s.into()))
             }
-            _ => Err(VmError::runtime_error("pathBasename(path) expects one string".to_string())),
+            _ => Err(VmError::runtime_error(
+                "pathBasename(path) expects one string".to_string(),
+            )),
         }
     }
 
@@ -3105,7 +3148,9 @@ impl BuiltinFunctions {
                     .unwrap_or_default();
                 Ok(Value::Str(s.into()))
             }
-            _ => Err(VmError::runtime_error("pathDirname(path) expects one string".to_string())),
+            _ => Err(VmError::runtime_error(
+                "pathDirname(path) expects one string".to_string(),
+            )),
         }
     }
 
@@ -3118,7 +3163,9 @@ impl BuiltinFunctions {
                     .unwrap_or_default();
                 Ok(Value::Str(s.into()))
             }
-            _ => Err(VmError::runtime_error("pathExtension(path) expects one string".to_string())),
+            _ => Err(VmError::runtime_error(
+                "pathExtension(path) expects one string".to_string(),
+            )),
         }
     }
 
@@ -3126,8 +3173,8 @@ impl BuiltinFunctions {
         crate::security::require_file_read()?;
         match args {
             [Value::Str(path)] => {
-                let bytes = std::fs::read(path)
-                    .map_err(|e| VmError::runtime_error(format!("readBytes({path}): {e}")))?;
+                let bytes =
+                    std::fs::read(path).map_err(|e| VmError::runtime_error(format!("readBytes({path}): {e}")))?;
                 Ok(Value::Bytes(bytes))
             }
             _ => Err(VmError::runtime_error("readBytes(path) expects one string".to_string())),
@@ -3137,10 +3184,10 @@ impl BuiltinFunctions {
     fn write_bytes(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_write()?;
         match args {
-            [Value::Str(path), Value::Bytes(data)] => {
-                Ok(Value::Bool(std::fs::write(path, data).is_ok()))
-            }
-            _ => Err(VmError::runtime_error("writeBytes(path, bytes) expects string and bytes".to_string())),
+            [Value::Str(path), Value::Bytes(data)] => Ok(Value::Bool(std::fs::write(path, data).is_ok())),
+            _ => Err(VmError::runtime_error(
+                "writeBytes(path, bytes) expects string and bytes".to_string(),
+            )),
         }
     }
 
@@ -3174,16 +3221,11 @@ impl BuiltinFunctions {
         }
         match &args[0] {
             Value::Dict(dict) => {
-                let keys: Vec<Value> = dict
-                    .keys_k()
-                    .into_iter().map(Value::Str)
-                    .collect();
+                let keys: Vec<Value> = dict.keys_k().into_iter().map(Value::Str).collect();
                 Ok(Value::from(keys))
             }
             Value::Array(arr) => {
-                let indices: Vec<Value> = (0..arr.len())
-                    .map(|i| Value::Number(i as f64))
-                    .collect();
+                let indices: Vec<Value> = (0..arr.len()).map(|i| Value::Number(i as f64)).collect();
                 Ok(Value::from(indices))
             }
             _ => Ok(Value::from(Vec::new())),
@@ -3192,9 +3234,7 @@ impl BuiltinFunctions {
 
     fn next(args: &[Value]) -> Result<Value, VmError> {
         if args.is_empty() || args.len() > 2 {
-            return Err(VmError::runtime_error(
-                "next() expects 1 or 2 arguments".to_string(),
-            ));
+            return Err(VmError::runtime_error("next() expects 1 or 2 arguments".to_string()));
         }
         // This needs VM state access, handled separately
         Ok(Value::Null)
@@ -3203,7 +3243,7 @@ impl BuiltinFunctions {
     // ===== Timing Functions (Week 1: Curriculum Support) =====
     fn system_time_ms(_args: &[Value]) -> Result<Value, VmError> {
         use std::time::{SystemTime, UNIX_EPOCH};
-        
+
         match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(duration) => {
                 let millis = duration.as_millis() as f64;
@@ -3228,14 +3268,10 @@ impl BuiltinFunctions {
             Ok(0) => Ok(Value::Null), // EOF
             Ok(_) => {
                 // Trim trailing newline/carriage return
-                let trimmed = line.trim_end_matches('\n')
-                                  .trim_end_matches('\r')
-                                  .to_string();
+                let trimmed = line.trim_end_matches('\n').trim_end_matches('\r').to_string();
                 Ok(Value::Str(trimmed.into()))
             }
-            Err(e) => Err(VmError::runtime_error(
-                format!("readline() error: {}", e),
-            )),
+            Err(e) => Err(VmError::runtime_error(format!("readline() error: {}", e))),
         }
     }
 
@@ -3253,14 +3289,10 @@ impl BuiltinFunctions {
         match stdin.lock().read_line(&mut line) {
             Ok(0) => Ok(Value::Null), // EOF
             Ok(_) => {
-                let trimmed = line.trim_end_matches('\n')
-                                  .trim_end_matches('\r')
-                                  .to_string();
+                let trimmed = line.trim_end_matches('\n').trim_end_matches('\r').to_string();
                 Ok(Value::Str(trimmed.into()))
             }
-            Err(e) => Err(VmError::runtime_error(
-                format!("readline_prompt() error: {}", e),
-            )),
+            Err(e) => Err(VmError::runtime_error(format!("readline_prompt() error: {}", e))),
         }
     }
 
@@ -3273,7 +3305,7 @@ impl BuiltinFunctions {
 
         match &args[0] {
             Value::Number(ms) => {
-                let millis = (*ms as u64).max(0);
+                let millis = *ms as u64;
                 std::thread::sleep(std::time::Duration::from_millis(millis));
                 Ok(Value::Null)
             }
@@ -3282,7 +3314,7 @@ impl BuiltinFunctions {
             )),
         }
     }
-    
+
     // ===== Network Functions (Week 2: Curriculum Support) =====
     fn tcp_listener_bind(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
@@ -3291,7 +3323,7 @@ impl BuiltinFunctions {
                 "TcpListener_bind() expects 1 argument (address)".to_string(),
             ));
         }
-        
+
         match &args[0] {
             Value::Str(addr) => {
                 // Placeholder: In integrated version, would use net.rs module
@@ -3300,7 +3332,7 @@ impl BuiltinFunctions {
                 listener.insert("type".to_string(), Value::Str("TcpListener".to_string().into()));
                 listener.insert("address".to_string(), Value::Str(addr.clone()));
                 listener.insert("id".to_string(), Value::Number(1000.0)); // Mock handle ID
-                
+
                 Ok(Value::Dict(crate::value::SharedDict::new(listener)))
             }
             _ => Err(VmError::runtime_error(
@@ -3308,7 +3340,7 @@ impl BuiltinFunctions {
             )),
         }
     }
-    
+
     fn tcp_listener_accept(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         if args.len() != 1 {
@@ -3316,16 +3348,19 @@ impl BuiltinFunctions {
                 "TcpListener_accept() expects 1 argument (listener)".to_string(),
             ));
         }
-        
+
         // Placeholder: In integrated version, would accept connection
         let mut stream = std::collections::HashMap::new();
         stream.insert("type".to_string(), Value::Str("TcpStream".to_string().into()));
-        stream.insert("remote_addr".to_string(), Value::Str("127.0.0.1:9999".to_string().into()));
+        stream.insert(
+            "remote_addr".to_string(),
+            Value::Str("127.0.0.1:9999".to_string().into()),
+        );
         stream.insert("id".to_string(), Value::Number(2000.0)); // Mock handle ID
-        
+
         Ok(Value::Dict(crate::value::SharedDict::new(stream)))
     }
-    
+
     fn tcp_stream_read(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         if args.len() != 2 {
@@ -3333,7 +3368,7 @@ impl BuiltinFunctions {
                 "TcpStream_read() expects 2 arguments (stream, size)".to_string(),
             ));
         }
-        
+
         match &args[1] {
             Value::Number(size) => {
                 // Placeholder: In integrated version, would read from socket
@@ -3350,7 +3385,7 @@ impl BuiltinFunctions {
             )),
         }
     }
-    
+
     fn tcp_stream_write(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         if args.len() != 2 {
@@ -3358,7 +3393,7 @@ impl BuiltinFunctions {
                 "TcpStream_write() expects 2 arguments (stream, data)".to_string(),
             ));
         }
-        
+
         let size = match &args[1] {
             Value::Str(s) => s.len(),
             _ => {
@@ -3367,11 +3402,11 @@ impl BuiltinFunctions {
                 ))
             }
         };
-        
+
         // Placeholder: In integrated version, would write to socket and return bytes written
         Ok(Value::Number(size as f64))
     }
-    
+
     fn tcp_stream_close(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         if args.len() != 1 {
@@ -3379,13 +3414,13 @@ impl BuiltinFunctions {
                 "TcpStream_close() expects 1 argument (stream)".to_string(),
             ));
         }
-        
+
         // Placeholder: In integrated version, would close socket connection
         Ok(Value::Null)
     }
-    
+
     // ===== Threading Functions (Week 3: Curriculum Support) =====
-    
+
     fn spawn_thread(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_process_spawn()?;
         if args.is_empty() {
@@ -3513,8 +3548,7 @@ impl BuiltinFunctions {
         };
         match args.first() {
             Some(Value::Future(handle)) => {
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(timeout_ms);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
                 loop {
                     if let Some(v) = handle.poll() {
                         return Self::task_outcome(v);
@@ -3525,7 +3559,9 @@ impl BuiltinFunctions {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             }
-            _ => Err(VmError::runtime_error("async_timeout(future, ms)  first arg must be a future")),
+            _ => Err(VmError::runtime_error(
+                "async_timeout(future, ms)  first arg must be a future",
+            )),
         }
     }
 
@@ -3540,15 +3576,13 @@ impl BuiltinFunctions {
         for i in 0..len {
             let fut = arr.get(i).unwrap_or(Value::Null);
             match fut {
-                Value::Future(handle) => {
-                    loop {
-                        if let Some(v) = handle.poll() {
-                            results.push(Self::task_outcome(v)?);
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(2));
+                Value::Future(handle) => loop {
+                    if let Some(v) = handle.poll() {
+                        results.push(Self::task_outcome(v)?);
+                        break;
                     }
-                }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                },
                 other => results.push(other),
             }
         }
@@ -3587,9 +3621,7 @@ impl BuiltinFunctions {
     /// async_resolve(value) → wrap a value in an already-resolved future handle
     fn builtin_async_resolve(args: &[Value]) -> Result<Value, VmError> {
         let val = args.first().map(Value::detached).unwrap_or(Value::Null);
-        let handle = crate::value::FutureHandle(
-            std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(val)))),
-        );
+        let handle = crate::value::FutureHandle(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(val)))));
         Ok(Value::Future(handle))
     }
 
@@ -3601,11 +3633,9 @@ impl BuiltinFunctions {
             None => "rejected".to_string().into(),
         };
         // A rejected future resolves to an error string
-        let handle = crate::value::FutureHandle(
-            std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(Value::Str(
-                format!("Error: {}", msg).into(),
-            ))))),
-        );
+        let handle = crate::value::FutureHandle(std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(
+            Value::Str(format!("Error: {}", msg).into()),
+        )))));
         Ok(Value::Future(handle))
     }
 
@@ -3621,22 +3651,17 @@ impl BuiltinFunctions {
 
     /// async_chain(future1, future2) → resolves future1, then future2, returns second result
     fn builtin_async_chain(args: &[Value]) -> Result<Value, VmError> {
-        let _first = Self::builtin_async_timeout(&[
-            args.first().cloned().unwrap_or(Value::Null),
-            Value::Number(10000.0),
-        ])?;
+        let _first =
+            Self::builtin_async_timeout(&[args.first().cloned().unwrap_or(Value::Null), Value::Number(10000.0)])?;
         // Resolve second (depends on first being done)
-        Self::builtin_async_timeout(&[
-            args.get(1).cloned().unwrap_or(Value::Null),
-            Value::Number(10000.0),
-        ])
+        Self::builtin_async_timeout(&[args.get(1).cloned().unwrap_or(Value::Null), Value::Number(10000.0)])
     }
 
     // ========== DateTime Functions (Week 23) ==========
 
     fn now(_args: &[Value]) -> Result<Value, VmError> {
         use crate::datetime::KillerDateTime;
-        
+
         let dt = KillerDateTime::now();
         let mut result = std::collections::HashMap::new();
         result.insert("type".to_string(), Value::Str("DateTime".to_string().into()));
@@ -3650,19 +3675,19 @@ impl BuiltinFunctions {
         result.insert("second".to_string(), Value::Number(dt.second() as f64));
         result.insert("weekday".to_string(), Value::Number(dt.weekday() as f64));
         result.insert("iso_string".to_string(), Value::Str(dt.to_iso_string().into()));
-        
+
         Ok(Value::Dict(crate::value::SharedDict::new(result)))
     }
 
     fn parse_datetime(args: &[Value]) -> Result<Value, VmError> {
         use crate::datetime::parse_datetime;
-        
+
         if args.len() != 1 {
             return Err(VmError::runtime_error(
                 "parse_datetime() expects 1 argument (datetime string)".to_string(),
             ));
         }
-        
+
         let datetime_str = match &args[0] {
             Value::Str(s) => s,
             _ => {
@@ -3686,24 +3711,22 @@ impl BuiltinFunctions {
                 result.insert("second".to_string(), Value::Number(dt.second() as f64));
                 result.insert("weekday".to_string(), Value::Number(dt.weekday() as f64));
                 result.insert("iso_string".to_string(), Value::Str(dt.to_iso_string().into()));
-                
+
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
             }
-            Err(e) => Err(VmError::runtime_error(
-                format!("parse_datetime(): {}", e)
-            )),
+            Err(e) => Err(VmError::runtime_error(format!("parse_datetime(): {}", e))),
         }
     }
 
     fn format_datetime(args: &[Value]) -> Result<Value, VmError> {
         use crate::datetime::KillerDateTime;
-        
+
         if args.len() < 2 {
             return Err(VmError::runtime_error(
                 "format_datetime() expects 2 arguments (datetime, format_string)".to_string(),
             ));
         }
-        
+
         let dt_dict = match &args[0] {
             Value::Dict(d) => d,
             _ => {
@@ -3737,10 +3760,7 @@ impl BuiltinFunctions {
             _ => 0,
         };
 
-        let dt = KillerDateTime {
-            seconds,
-            nanos,
-        };
+        let dt = KillerDateTime { seconds, nanos };
 
         Ok(Value::Str(dt.format(format_str).into()))
     }
@@ -3754,10 +3774,14 @@ impl BuiltinFunctions {
             match v {
                 Value::Dict(d) => match d.get("seconds") {
                     Some(Value::Number(n)) => Ok(n as i64),
-                    _ => Err(VmError::runtime_error("date_diff: datetime dict must have 'seconds' key")),
+                    _ => Err(VmError::runtime_error(
+                        "date_diff: datetime dict must have 'seconds' key",
+                    )),
                 },
                 Value::Number(n) => Ok(*n as i64),
-                _ => Err(VmError::runtime_error("date_diff: args must be datetime dicts or numbers")),
+                _ => Err(VmError::runtime_error(
+                    "date_diff: args must be datetime dicts or numbers",
+                )),
             }
         }
         if args.len() < 2 {
@@ -3766,12 +3790,15 @@ impl BuiltinFunctions {
         let a = secs(&args[0])?;
         let b = secs(&args[1])?;
         let diff = (a as f64 - b as f64).abs();
-        let unit = match args.get(2) { Some(Value::Str(s)) => s.as_str(), _ => "seconds" };
+        let unit = match args.get(2) {
+            Some(Value::Str(s)) => s.as_str(),
+            _ => "seconds",
+        };
         let result = match unit {
             "minutes" => diff / 60.0,
-            "hours"   => diff / 3600.0,
-            "days"    => diff / 86400.0,
-            _         => diff,
+            "hours" => diff / 3600.0,
+            "days" => diff / 86400.0,
+            _ => diff,
         };
         Ok(Value::Number(result))
     }
@@ -3791,12 +3818,15 @@ impl BuiltinFunctions {
             Some(Value::Number(n)) => *n,
             _ => return Err(VmError::runtime_error("date_add: second arg must be a number")),
         };
-        let unit = match args.get(2) { Some(Value::Str(s)) => s.as_str(), _ => "seconds" };
+        let unit = match args.get(2) {
+            Some(Value::Str(s)) => s.as_str(),
+            _ => "seconds",
+        };
         let delta_s = match unit {
             "minutes" => (amount * 60.0) as i64,
-            "hours"   => (amount * 3600.0) as i64,
-            "days"    => (amount * 86400.0) as i64,
-            _         => amount as i64,
+            "hours" => (amount * 3600.0) as i64,
+            "days" => (amount * 86400.0) as i64,
+            _ => amount as i64,
         };
         let new_secs = secs_base.saturating_add(delta_s);
         let mut d = std::collections::HashMap::new();
@@ -3839,7 +3869,9 @@ impl BuiltinFunctions {
                 _ => Err(VmError::runtime_error("expected datetime dict with 'seconds' key")),
             },
             Some(Value::Number(n)) => Ok(*n as i64),
-            _ => Err(VmError::runtime_error("expected datetime dict or unix timestamp number")),
+            _ => Err(VmError::runtime_error(
+                "expected datetime dict or unix timestamp number",
+            )),
         }
     }
 
@@ -3868,7 +3900,8 @@ impl BuiltinFunctions {
             Ok(Value::Str("OK".to_string().into()))
         } else {
             Err(VmError::runtime_error(format!(
-                "assert_ne failed: both sides equal {:?}", a
+                "assert_ne failed: both sides equal {:?}",
+                a
             )))
         }
     }
@@ -3878,7 +3911,8 @@ impl BuiltinFunctions {
             Some(Value::Bool(true)) => Ok(Value::Str("OK".to_string().into())),
             Some(Value::Bool(false)) => Err(VmError::runtime_error("assert_true failed: got false")),
             Some(v) => Err(VmError::runtime_error(format!(
-                "assert_true failed: expected Bool, got {:?}", v
+                "assert_true failed: expected Bool, got {:?}",
+                v
             ))),
             None => Err(VmError::runtime_error("assert_true(cond) requires 1 argument")),
         }
@@ -3889,7 +3923,8 @@ impl BuiltinFunctions {
             Some(Value::Bool(false)) => Ok(Value::Str("OK".to_string().into())),
             Some(Value::Bool(true)) => Err(VmError::runtime_error("assert_false failed: got true")),
             Some(v) => Err(VmError::runtime_error(format!(
-                "assert_false failed: expected Bool, got {:?}", v
+                "assert_false failed: expected Bool, got {:?}",
+                v
             ))),
             None => Err(VmError::runtime_error("assert_false(cond) requires 1 argument")),
         }
@@ -3897,7 +3932,9 @@ impl BuiltinFunctions {
 
     fn assert_contains(args: &[Value]) -> Result<Value, VmError> {
         if args.len() < 2 {
-            return Err(VmError::runtime_error("assert_contains(haystack, needle) requires 2 arguments"));
+            return Err(VmError::runtime_error(
+                "assert_contains(haystack, needle) requires 2 arguments",
+            ));
         }
         match (&args[0], &args[1]) {
             (Value::Str(haystack), Value::Str(needle)) => {
@@ -3905,7 +3942,8 @@ impl BuiltinFunctions {
                     Ok(Value::Str("OK".to_string().into()))
                 } else {
                     Err(VmError::runtime_error(format!(
-                        "assert_contains failed: {:?} not found in {:?}", needle, haystack
+                        "assert_contains failed: {:?} not found in {:?}",
+                        needle, haystack
                     )))
                 }
             }
@@ -3914,12 +3952,13 @@ impl BuiltinFunctions {
                     Ok(Value::Str("OK".to_string().into()))
                 } else {
                     Err(VmError::runtime_error(format!(
-                        "assert_contains failed: {:?} not found in list", needle
+                        "assert_contains failed: {:?} not found in list",
+                        needle
                     )))
                 }
             }
             _ => Err(VmError::runtime_error(
-                "assert_contains(haystack, needle): haystack must be String or List"
+                "assert_contains(haystack, needle): haystack must be String or List",
             )),
         }
     }
@@ -3928,7 +3967,8 @@ impl BuiltinFunctions {
         match args.first() {
             Some(Value::Null) => Ok(Value::Str("OK".to_string().into())),
             Some(v) => Err(VmError::runtime_error(format!(
-                "assert_nil failed: expected null, got {:?}", v
+                "assert_nil failed: expected null, got {:?}",
+                v
             ))),
             None => Err(VmError::runtime_error("assert_nil(val) requires 1 argument")),
         }
@@ -3940,13 +3980,13 @@ impl BuiltinFunctions {
     fn http_get(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         use crate::http::http_get_request;
-        
+
         if args.len() != 1 {
             return Err(VmError::runtime_error(
                 "http_get() expects 1 argument (url)".to_string(),
             ));
         }
-        
+
         let url = match &args[0] {
             Value::Str(s) => s,
             _ => {
@@ -3972,13 +4012,13 @@ impl BuiltinFunctions {
     fn http_post(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         use crate::http::http_post_request;
-        
+
         if args.len() != 2 {
             return Err(VmError::runtime_error(
                 "http_post() expects 2 arguments (url, body)".to_string(),
             ));
         }
-        
+
         let url = match &args[0] {
             Value::Str(s) => s.clone(),
             _ => {
@@ -4024,92 +4064,16 @@ impl BuiltinFunctions {
         }
     }
 
-    fn parse_json(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "parse_json() expects 1 argument (json string)".to_string(),
-            ));
-        }
-        
-        let json_str = match &args[0] {
-            Value::Str(s) => s,
-            _ => {
-                return Err(VmError::runtime_error(
-                    "parse_json(): argument must be a JSON string".to_string(),
-                ))
-            }
-        };
-
-        // Simple JSON parsing (delegate to http module)
-        use crate::http::parse_json_basic;
-        
-        match parse_json_basic(json_str) {
-            Ok(parsed) => {
-                let mut result = std::collections::HashMap::new();
-                for (key, value) in parsed {
-                    // Try to parse as number
-                    if let Ok(num) = value.parse::<f64>() {
-                        result.insert(key, Value::Number(num));
-                    } else if value == "true" {
-                        result.insert(key, Value::Bool(true));
-                    } else if value == "false" {
-                        result.insert(key, Value::Bool(false));
-                    } else {
-                        result.insert(key, Value::Str(value.into()));
-                    }
-                }
-                Ok(Value::Dict(crate::value::SharedDict::new(result)))
-            }
-            Err(e) => Err(VmError::runtime_error(format!("parse_json(): {}", e))),
-        }
-    }
-
-    fn json_stringify(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "json_stringify() expects 1 argument (dict_or_value)".to_string(),
-            ));
-        }
-        
-        let json_string = match &args[0] {
-            Value::Dict(dict) => {
-                let mut parts = Vec::new();
-                for (key, value) in dict.iter() {
-                    let value_str = match value {
-                        Value::Str(s) => format!("\"{}\"", s.replace("\"", "\\\"")),
-                        Value::Number(n) => n.to_string(),
-                        Value::BigInt(b) => b.to_string(),
-                        Value::Array(_) => crate::bigint_ops::json_array(&value),
-                        Value::Bool(b) => b.to_string(),
-                        Value::Null => "null".to_string(),
-                        _ => format!("\"{}\"", value),
-                    };
-                    parts.push(format!("\"{}\":{}", key, value_str));
-                }
-                format!("{{{}}}", parts.join(","))
-            }
-            Value::Str(s) => format!("\"{}\"", s.replace("\"", "\\\"")),
-            Value::Number(n) => n.to_string(),
-            Value::BigInt(b) => b.to_string(),
-            Value::Array(_) => crate::bigint_ops::json_array(&args[0]),
-            Value::Bool(b) => b.to_string(),
-            Value::Null => "null".to_string(),
-            _ => format!("null"),
-        };
-        
-        Ok(Value::Str(json_string.into()))
-    }
-
     fn http_server_new(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_network()?;
         use crate::http::KillerHttpServer;
-        
+
         if args.len() != 2 {
             return Err(VmError::runtime_error(
                 "HttpServer_new() expects 2 arguments (host, port)".to_string(),
             ));
         }
-        
+
         let host = match &args[0] {
             Value::Str(s) => s.clone(),
             _ => {
@@ -4129,13 +4093,13 @@ impl BuiltinFunctions {
         };
 
         let server = KillerHttpServer::new(&host, port);
-        
+
         let mut result = std::collections::HashMap::new();
         result.insert("type".to_string(), Value::Str("HttpServer".to_string().into()));
         result.insert("host".to_string(), Value::Str(server.host.into()));
         result.insert("port".to_string(), Value::Number(server.port as f64));
         result.insert("running".to_string(), Value::Bool(false));
-        
+
         Ok(Value::Dict(crate::value::SharedDict::new(result)))
     }
 
@@ -4146,7 +4110,7 @@ impl BuiltinFunctions {
                 "HttpServer_listen() expects 1 argument (server)".to_string(),
             ));
         }
-        
+
         let server_dict = match &args[0] {
             Value::Dict(d) => d,
             _ => {
@@ -4172,7 +4136,7 @@ impl BuiltinFunctions {
         // In v3.1+, this would block on actual socket
         let result = server_dict.copy();
         result.insert("running".to_string(), Value::Bool(true));
-        
+
         Ok(Value::Dict(result))
     }
 
@@ -4180,20 +4144,24 @@ impl BuiltinFunctions {
 
     fn json_pretty(args: &[Value]) -> Result<Value, VmError> {
         use crate::json_csv::json_pretty;
-        
+
         if args.is_empty() || args.len() > 2 {
             return Err(VmError::runtime_error(
                 "json_pretty() expects 1-2 arguments (json_string, [indent])".to_string(),
             ));
         }
-        
+
         // a string is JSON text to re-indent; any other value (dict, list, number, ...) is
         // encoded first, so `json_pretty(report)` works like `json_stringify` with indentation
         let json_str = match &args[0] {
             Value::Str(s) => s.clone(),
             other => match crate::json_lang::builtin_stringify(std::slice::from_ref(other))? {
                 Value::Str(s) => s,
-                _ => return Err(VmError::runtime_error("json_pretty(): could not encode the value".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "json_pretty(): could not encode the value".to_string(),
+                    ))
+                }
             },
         };
 
@@ -4212,124 +4180,15 @@ impl BuiltinFunctions {
         }
     }
 
-    fn parse_csv(args: &[Value]) -> Result<Value, VmError> {
-        use crate::json_csv::parse_csv as parse_csv_impl;
-        
-        if args.is_empty() || args.len() > 2 {
-            return Err(VmError::runtime_error(
-                "parse_csv() expects 1-2 arguments (csv_string, [delimiter])".to_string(),
-            ));
-        }
-        
-        let csv_str = match &args[0] {
-            Value::Str(s) => s.clone(),
-            _ => {
-                return Err(VmError::runtime_error(
-                    "parse_csv(): first argument must be a CSV string".to_string(),
-                ))
-            }
-        };
-
-        let delimiter = if args.len() > 1 {
-            match &args[1] {
-                Value::Str(s) => {
-                    if s.len() != 1 {
-                        return Err(VmError::runtime_error(
-                            "parse_csv(): delimiter must be a single character".to_string(),
-                        ));
-                    }
-                    s.chars().next().unwrap()
-                }
-                _ => ',',
-            }
-        } else {
-            ','
-        };
-
-        match parse_csv_impl(&csv_str, delimiter) {
-            Ok(rows) => {
-                // Convert to array of dicts
-                let mut result = Vec::new();
-                for row in rows {
-                    let mut row_dict = std::collections::HashMap::new();
-                    for (key, value) in row {
-                        row_dict.insert(key, Value::Str(value.into()));
-                    }
-                    result.push(Value::Dict(crate::value::SharedDict::new(row_dict)));
-                }
-                Ok(Value::from(result))
-            }
-            Err(e) => Err(VmError::runtime_error(format!("parse_csv(): {}", e))),
-        }
-    }
-
-    fn to_csv(args: &[Value]) -> Result<Value, VmError> {
-        use crate::json_csv::to_csv as to_csv_impl;
-        
-        if args.is_empty() || args.len() > 2 {
-            return Err(VmError::runtime_error(
-                "to_csv() expects 1-2 arguments (rows, [delimiter])".to_string(),
-            ));
-        }
-        
-        let delimiter = if args.len() > 1 {
-            match &args[1] {
-                Value::Str(s) => {
-                    if s.len() != 1 {
-                        return Err(VmError::runtime_error(
-                            "to_csv(): delimiter must be a single character".to_string(),
-                        ));
-                    }
-                    s.chars().next().unwrap()
-                }
-                _ => ',',
-            }
-        } else {
-            ','
-        };
-
-        // Convert array of dicts to CSV rows
-        let mut csv_rows = Vec::new();
-        match &args[0] {
-            Value::Array(arr) => {
-                for item in arr.iter_cloned() {
-                    if let Value::Dict(d) = item {
-                        let mut row = std::collections::HashMap::new();
-                        for (k, v) in d.iter() {
-                            let val_str = match v {
-                                Value::Str(s) => s.to_string(),
-                                Value::Number(n) => n.to_string(),
-                                Value::Bool(b) => b.to_string(),
-                                _ => String::new(),
-                            };
-                            row.insert(k.clone(), val_str);
-                        }
-                        csv_rows.push(row);
-                    }
-                }
-            }
-            _ => {
-                return Err(VmError::runtime_error(
-                    "to_csv(): first argument must be an array of dicts".to_string(),
-                ))
-            }
-        }
-
-        match to_csv_impl(&csv_rows, delimiter) {
-            Ok(csv_str) => Ok(Value::Str(csv_str.into())),
-            Err(e) => Err(VmError::runtime_error(format!("to_csv(): {}", e))),
-        }
-    }
-
     fn to_yaml(args: &[Value]) -> Result<Value, VmError> {
         use crate::json_csv::to_yaml;
-        
+
         if args.is_empty() || args.len() > 2 {
             return Err(VmError::runtime_error(
                 "to_yaml() expects 1-2 arguments (dict, [indent])".to_string(),
             ));
         }
-        
+
         let indent = if args.len() > 1 {
             match &args[1] {
                 Value::Number(n) => *n as usize,
@@ -4361,105 +4220,8 @@ impl BuiltinFunctions {
         }
     }
 
-
-    fn ws_connect(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "ws_connect() expects 1 argument (websocket)".to_string(),
-            ));
-        }
-
-        match &args[0] {
-            Value::Dict(ws_dict) => {
-                // Simulate connection for v3.0
-                if ws_dict.contains_key("url") {
-                    let result = ws_dict.copy();
-                    result.insert("state".to_string(), Value::Str("connected".to_string().into()));
-                    Ok(Value::Dict(result))
-                } else {
-                    Err(VmError::runtime_error(
-                        "ws_connect(): invalid WebSocket object".to_string(),
-                    ))
-                }
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_connect(): argument must be a WebSocket object".to_string(),
-            )),
-        }
-    }
-
-    fn ws_send(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 2 {
-            return Err(VmError::runtime_error(
-                "ws_send() expects 2 arguments (websocket, message)".to_string(),
-            ));
-        }
-
-        match (&args[0], &args[1]) {
-            (Value::Dict(_ws_dict), Value::Str(message)) => {
-                // Simulate message sending for v3.0
-                let result = std::collections::HashMap::from([
-                    ("status".to_string(), Value::Str("sent".to_string().into())),
-                    ("message".to_string(), Value::Str(message.clone())),
-                    ("timestamp".to_string(), Value::Str("2026-03-14T00:00:00".to_string().into())),
-                ]);
-                Ok(Value::Dict(crate::value::SharedDict::new(result)))
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_send(): arguments must be (websocket, message: string)".to_string(),
-            )),
-        }
-    }
-
-    fn ws_receive(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "ws_receive() expects 1 argument (websocket)".to_string(),
-            ));
-        }
-
-        match &args[0] {
-            Value::Dict(_ws_dict) => {
-                // Simulate message receiving for v3.0
-                let result = std::collections::HashMap::from([
-                    ("type".to_string(), Value::Str("message".to_string().into())),
-                    ("data".to_string(), Value::Str("[simulated message]".to_string().into())),
-                    ("timestamp".to_string(), Value::Str("2026-03-14T00:00:00".to_string().into())),
-                ]);
-                Ok(Value::Dict(crate::value::SharedDict::new(result)))
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_receive(): argument must be a WebSocket object".to_string(),
-            )),
-        }
-    }
-
-    fn ws_disconnect(args: &[Value]) -> Result<Value, VmError> {
-        crate::security::require_network()?;
-        if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                "ws_disconnect() expects 1 argument (websocket)".to_string(),
-            ));
-        }
-
-        match &args[0] {
-            Value::Dict(ws_dict) => {
-                // Simulate disconnection for v3.0
-                let result = ws_dict.copy();
-                result.insert("state".to_string(), Value::Str("disconnected".to_string().into()));
-                Ok(Value::Dict(result))
-            }
-            _ => Err(VmError::runtime_error(
-                "ws_disconnect(): argument must be a WebSocket object".to_string(),
-            )),
-        }
-    }
-
     fn trait_new(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() < 1 || args.len() > 2 {
+        if args.is_empty() || args.len() > 2 {
             return Err(VmError::runtime_error(
                 "trait_new() expects 1-2 arguments (name, [methods])".to_string(),
             ));
@@ -4489,12 +4251,7 @@ impl BuiltinFunctions {
                 result.insert("name".to_string(), Value::Str(trait_name.clone()));
                 result.insert(
                     "methods".to_string(),
-                    Value::from(
-                        methods
-                            .iter()
-                            .map(|m| Value::Str(m.clone()))
-                            .collect::<Vec<_>>(),
-                    ),
+                    Value::from(methods.iter().map(|m| Value::Str(m.clone())).collect::<Vec<_>>()),
                 );
                 result.insert("type".to_string(), Value::Str("Trait".to_string().into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(result)))
@@ -4538,15 +4295,15 @@ impl BuiltinFunctions {
         match (&args[0], &args[1]) {
             (Value::Str(type_name), Value::Str(trait_name)) => {
                 // Simulate trait check - in v3.0, always check standard traits
-                let implements = match (type_name.as_str(), trait_name.as_str()) {
-                    ("String", "Display") => true,
-                    ("String", "Cloneable") => true,
-                    ("Number", "Comparable") => true,
-                    ("Bool", "Display") => true,
-                    ("Array", "Iterable") => true,
-                    ("Dict", "Cloneable") => true,
-                    _ => false,
-                };
+                let implements = matches!(
+                    (type_name.as_str(), trait_name.as_str()),
+                    ("String", "Display")
+                        | ("String", "Cloneable")
+                        | ("Number", "Comparable")
+                        | ("Bool", "Display")
+                        | ("Array", "Iterable")
+                        | ("Dict", "Cloneable")
+                );
 
                 Ok(Value::Bool(implements))
             }
@@ -4594,14 +4351,18 @@ impl BuiltinFunctions {
 
     fn ai_generate(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
-        if args.len() < 1 || args.len() > 2 {
+        if args.is_empty() || args.len() > 2 {
             return Err(VmError::runtime_error(
                 "ai_generate expects 1-2 arguments (prompt, options)".to_string(),
             ));
         }
         let prompt = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("ai_generate: prompt must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_generate: prompt must be a string".to_string(),
+                ))
+            }
         };
         let options = if args.len() > 1 {
             match &args[1] {
@@ -4612,41 +4373,44 @@ impl BuiltinFunctions {
             std::collections::HashMap::new()
         };
         let mut runtime = crate::ai::AIRuntime::new();
-        runtime.ai_generate(&prompt, options)
+        runtime
+            .ai_generate(&prompt, options)
             .map(Value::str)
             .map_err(VmError::runtime_error)
     }
 
     fn ai_embed(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
-        if args.len() < 1 || args.len() > 2 {
-            return Err(VmError::runtime_error("ai_embed expects 1-2 arguments (text, model)".to_string()));
+        if args.is_empty() || args.len() > 2 {
+            return Err(VmError::runtime_error(
+                "ai_embed expects 1-2 arguments (text, model)".to_string(),
+            ));
         }
         let text = match &args[0] {
             Value::Str(s) => s.clone(),
             _ => return Err(VmError::runtime_error("ai_embed: text must be a string".to_string())),
         };
         let model = if args.len() > 1 {
-            match &args[1] { Value::Str(s) => s.clone(), _ => "text-embedding-ada-002".to_string().into() }
+            match &args[1] {
+                Value::Str(s) => s.clone(),
+                _ => "text-embedding-ada-002".to_string().into(),
+            }
         } else {
             "text-embedding-ada-002".to_string().into()
         };
         let mut runtime = crate::ai::AIRuntime::new();
-        runtime.ai_embed(&text, &model)
-            .map(|v| {
-                Value::from(
-                    v.into_iter()
-                        .map(|f| Value::Number(f as f64))
-                        .collect::<Vec<_>>(),
-                )
-            })
+        runtime
+            .ai_embed(&text, &model)
+            .map(|v| Value::from(v.into_iter().map(|f| Value::Number(f as f64)).collect::<Vec<_>>()))
             .map_err(VmError::runtime_error)
     }
 
     fn ai_classify(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         if args.len() < 2 || args.len() > 3 {
-            return Err(VmError::runtime_error("ai_classify expects 2-3 arguments (text, categories, model)".to_string()));
+            return Err(VmError::runtime_error(
+                "ai_classify expects 2-3 arguments (text, categories, model)".to_string(),
+            ));
         }
         let text = match &args[0] {
             Value::Str(s) => s.clone(),
@@ -4660,22 +4424,37 @@ impl BuiltinFunctions {
                     _ => None,
                 })
                 .collect::<Vec<_>>(),
-            _ => return Err(VmError::runtime_error("ai_classify: categories must be an array".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_classify: categories must be an array".to_string(),
+                ))
+            }
         };
         let model = if args.len() > 2 {
-            match &args[2] { Value::Str(s) => s.clone(), _ => "default".to_string().into() }
+            match &args[2] {
+                Value::Str(s) => s.clone(),
+                _ => "default".to_string().into(),
+            }
         } else {
             "default".to_string().into()
         };
         let mut runtime = crate::ai::AIRuntime::new();
-        runtime.ai_classify(&text, categories.into_iter().map(Into::into).collect::<Vec<_>>(), &model)
+        runtime
+            .ai_classify(
+                &text,
+                categories.into_iter().map(Into::into).collect::<Vec<_>>(),
+                &model,
+            )
             .map(|r| {
                 let mut result = std::collections::HashMap::new();
                 result.insert("category".to_string(), Value::Str(r.category.into()));
                 result.insert("confidence".to_string(), Value::Number(r.confidence));
-                let scores: std::collections::HashMap<String, Value> = r.all_scores
-                    .into_iter().map(|(k, v)| (k, Value::Number(v))).collect();
-                result.insert("all_scores".to_string(), Value::Dict(crate::value::SharedDict::new(scores)));
+                let scores: std::collections::HashMap<String, Value> =
+                    r.all_scores.into_iter().map(|(k, v)| (k, Value::Number(v))).collect();
+                result.insert(
+                    "all_scores".to_string(),
+                    Value::Dict(crate::value::SharedDict::new(scores)),
+                );
                 Value::Dict(crate::value::SharedDict::new(result))
             })
             .map_err(VmError::runtime_error)
@@ -4684,25 +4463,39 @@ impl BuiltinFunctions {
     fn ai_extract(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         if args.len() < 2 || args.len() > 3 {
-            return Err(VmError::runtime_error("ai_extract expects 2-3 arguments (text, schema, model)".to_string()));
+            return Err(VmError::runtime_error(
+                "ai_extract expects 2-3 arguments (text, schema, model)".to_string(),
+            ));
         }
         let text = match &args[0] {
             Value::Str(s) => s.to_string(),
             _ => return Err(VmError::runtime_error("ai_extract: text must be a string".to_string())),
         };
         let schema: std::collections::HashMap<String, String> = match &args[1] {
-            Value::Dict(d) => d.iter().filter_map(|(k, v)| match v {
-                Value::Str(s) => Some((k.clone(), s.to_string())), _ => None,
-            }).collect(),
-            _ => return Err(VmError::runtime_error("ai_extract: schema must be a dictionary".to_string())),
+            Value::Dict(d) => d
+                .iter()
+                .filter_map(|(k, v)| match v {
+                    Value::Str(s) => Some((k.clone(), s.to_string())),
+                    _ => None,
+                })
+                .collect(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_extract: schema must be a dictionary".to_string(),
+                ))
+            }
         };
         let model = if args.len() > 2 {
-            match &args[2] { Value::Str(s) => s.clone(), _ => "default".to_string().into() }
+            match &args[2] {
+                Value::Str(s) => s.clone(),
+                _ => "default".to_string().into(),
+            }
         } else {
             "default".to_string().into()
         };
         let mut runtime = crate::ai::AIRuntime::new();
-        runtime.ai_extract(&text, schema, &model)
+        runtime
+            .ai_extract(&text, schema, &model)
             .map(|d| Value::Dict(crate::value::SharedDict::new(d)))
             .map_err(VmError::runtime_error)
     }
@@ -4710,18 +4503,29 @@ impl BuiltinFunctions {
     fn ai_local_infer(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         if args.len() != 2 {
-            return Err(VmError::runtime_error("ai_local_infer expects 2 arguments (model_path, input)".to_string()));
+            return Err(VmError::runtime_error(
+                "ai_local_infer expects 2 arguments (model_path, input)".to_string(),
+            ));
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("ai_local_infer: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_local_infer: model_path must be a string".to_string(),
+                ))
+            }
         };
         let input = match &args[1] {
             Value::Dict(d) => d.to_map(),
-            _ => return Err(VmError::runtime_error("ai_local_infer: input must be a dictionary".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_local_infer: input must be a dictionary".to_string(),
+                ))
+            }
         };
         let mut runtime = crate::ai::AIRuntime::new();
-        runtime.ai_local_infer(&model_path, input)
+        runtime
+            .ai_local_infer(&model_path, input)
             .map(|d| Value::Dict(crate::value::SharedDict::new(d)))
             .map_err(VmError::runtime_error)
     }
@@ -4729,18 +4533,29 @@ impl BuiltinFunctions {
     fn ai_provider_set(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         if args.len() != 2 {
-            return Err(VmError::runtime_error("ai_provider_set expects 2 arguments (provider, config)".to_string()));
+            return Err(VmError::runtime_error(
+                "ai_provider_set expects 2 arguments (provider, config)".to_string(),
+            ));
         }
         let provider = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("ai_provider_set: provider must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_provider_set: provider must be a string".to_string(),
+                ))
+            }
         };
         let config = match &args[1] {
             Value::Dict(d) => d.to_map(),
-            _ => return Err(VmError::runtime_error("ai_provider_set: config must be a dictionary".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_provider_set: config must be a dictionary".to_string(),
+                ))
+            }
         };
         let mut runtime = crate::ai::AIRuntime::new();
-        runtime.set_provider_config(&provider, config)
+        runtime
+            .set_provider_config(&provider, config)
             .map(|_| Value::Bool(true))
             .map_err(VmError::runtime_error)
     }
@@ -4748,27 +4563,34 @@ impl BuiltinFunctions {
     fn ai_provider_get(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         if args.len() != 1 {
-            return Err(VmError::runtime_error("ai_provider_get expects 1 argument (provider)".to_string()));
+            return Err(VmError::runtime_error(
+                "ai_provider_get expects 1 argument (provider)".to_string(),
+            ));
         }
         let provider = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("ai_provider_get: provider must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ai_provider_get: provider must be a string".to_string(),
+                ))
+            }
         };
         let runtime = crate::ai::AIRuntime::new();
-        let info = runtime.get_provider_config(&provider)
-            .unwrap_or_else(|_| {
-                let mut m = std::collections::HashMap::new();
-                m.insert("name".to_string(), Value::Str(provider));
-                m.insert("status".to_string(), Value::Str("not_configured".to_string().into()));
-                m
-            });
+        let info = runtime.get_provider_config(&provider).unwrap_or_else(|_| {
+            let mut m = std::collections::HashMap::new();
+            m.insert("name".to_string(), Value::Str(provider));
+            m.insert("status".to_string(), Value::Str("not_configured".to_string().into()));
+            m
+        });
         Ok(Value::Dict(crate::value::SharedDict::new(info)))
     }
 
     fn ai_cache_enable(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_llm()?;
         if args.len() != 1 {
-            return Err(VmError::runtime_error("ai_cache_enable expects 1 argument (cache_type)".to_string()));
+            return Err(VmError::runtime_error(
+                "ai_cache_enable expects 1 argument (cache_type)".to_string(),
+            ));
         }
         // Cache is always enabled on AIRuntime::new(); this is a no-op confirmation
         Ok(Value::Bool(true))
@@ -4807,16 +4629,28 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_chat: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_chat: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_chat: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_chat: question must be a string".to_string(),
+                ))
+            }
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("llm_chat: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "llm_chat: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
         } else {
             512
@@ -4843,7 +4677,11 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_ask: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_ask: model_path must be a string".to_string(),
+                ))
+            }
         };
         let prompt = match &args[1] {
             Value::Str(s) => s.clone(),
@@ -4852,7 +4690,11 @@ impl BuiltinFunctions {
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("llm_ask: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "llm_ask: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
         } else {
             512
@@ -4866,7 +4708,10 @@ impl BuiltinFunctions {
         match v {
             Value::Number(n) if *n >= 1.0 && n.fract() == 0.0 => Ok(*n as usize),
             Value::Integer(i) if *i >= 1 => Ok(*i as usize),
-            _ => Err(VmError::runtime_error(format!("{}: expected a pointer from ffi_alloc", what))),
+            _ => Err(VmError::runtime_error(format!(
+                "{}: expected a pointer from ffi_alloc",
+                what
+            ))),
         }
     }
 
@@ -4874,7 +4719,10 @@ impl BuiltinFunctions {
         match v {
             Value::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Ok(*n as usize),
             Value::Integer(i) if *i >= 0 => Ok(*i as usize),
-            _ => Err(VmError::runtime_error(format!("{}: offset must be a non-negative integer", what))),
+            _ => Err(VmError::runtime_error(format!(
+                "{}: offset must be a non-negative integer",
+                what
+            ))),
         }
     }
 
@@ -4883,7 +4731,8 @@ impl BuiltinFunctions {
         crate::security::require_ffi()?;
         match args {
             [n] => crate::cffi::mem_alloc(Self::ffi_off(n, "ffi_alloc")?)
-                .map(|p| Value::Number(p as f64)).map_err(VmError::runtime_error),
+                .map(|p| Value::Number(p as f64))
+                .map_err(VmError::runtime_error),
             _ => Err(VmError::runtime_error("ffi_alloc(size)".to_string())),
         }
     }
@@ -4893,7 +4742,8 @@ impl BuiltinFunctions {
         crate::security::require_ffi()?;
         match args {
             [p] => crate::cffi::mem_free(Self::ffi_ptr(p, "ffi_free")?)
-                .map(|_| Value::Null).map_err(VmError::runtime_error),
+                .map(|_| Value::Null)
+                .map_err(VmError::runtime_error),
             _ => Err(VmError::runtime_error("ffi_free(ptr)".to_string())),
         }
     }
@@ -4908,10 +4758,21 @@ impl BuiltinFunctions {
                     Value::Integer(i) => crate::cffi::FfiArg::Int(*i),
                     Value::Bool(b) => crate::cffi::FfiArg::Int(*b as i64),
                     Value::Str(s) => crate::cffi::FfiArg::Str(s.clone().into_string()),
-                    other => return Err(VmError::runtime_error(format!("ffi_poke: unsupported value type {}", other.type_name()))),
+                    other => {
+                        return Err(VmError::runtime_error(format!(
+                            "ffi_poke: unsupported value type {}",
+                            other.type_name()
+                        )))
+                    }
                 };
-                crate::cffi::poke(Self::ffi_ptr(p, "ffi_poke")?, Self::ffi_off(off, "ffi_poke")?, kind, &arg)
-                    .map(|_| Value::Null).map_err(VmError::runtime_error)
+                crate::cffi::poke(
+                    Self::ffi_ptr(p, "ffi_poke")?,
+                    Self::ffi_off(off, "ffi_poke")?,
+                    kind,
+                    &arg,
+                )
+                .map(|_| Value::Null)
+                .map_err(VmError::runtime_error)
             }
             _ => Err(VmError::runtime_error("ffi_poke(ptr, offset, kind, value)".to_string())),
         }
@@ -4921,14 +4782,16 @@ impl BuiltinFunctions {
     fn ffi_peek(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
         match args {
-            [p, off, Value::Str(kind)] => crate::cffi::peek(Self::ffi_ptr(p, "ffi_peek")?, Self::ffi_off(off, "ffi_peek")?, kind)
-                .map(|r| match r {
-                    crate::cffi::FfiRet::Int(i) => Value::Number(i as f64),
-                    crate::cffi::FfiRet::Double(d) => Value::Number(d),
-                    crate::cffi::FfiRet::Str(s) => Value::Str(s.into()),
-                    crate::cffi::FfiRet::Void => Value::Null,
-                })
-                .map_err(VmError::runtime_error),
+            [p, off, Value::Str(kind)] => {
+                crate::cffi::peek(Self::ffi_ptr(p, "ffi_peek")?, Self::ffi_off(off, "ffi_peek")?, kind)
+                    .map(|r| match r {
+                        crate::cffi::FfiRet::Int(i) => Value::Number(i as f64),
+                        crate::cffi::FfiRet::Double(d) => Value::Number(d),
+                        crate::cffi::FfiRet::Str(s) => Value::Str(s.into()),
+                        crate::cffi::FfiRet::Void => Value::Null,
+                    })
+                    .map_err(VmError::runtime_error)
+            }
             _ => Err(VmError::runtime_error("ffi_peek(ptr, offset, kind)".to_string())),
         }
     }
@@ -4936,10 +4799,13 @@ impl BuiltinFunctions {
     /// gauss(mean, sigma) -> statistical value (independent normal error)
     fn gauss_new(args: &[Value]) -> Result<Value, VmError> {
         match args {
-            [Value::Number(m), Value::Number(s)] if m.is_finite() && s.is_finite() => {
-                Ok(Value::Gauss { mean: *m, sigma: s.abs() })
-            }
-            _ => Err(VmError::runtime_error("gauss(mean, sigma) expects two finite numbers".to_string())),
+            [Value::Number(m), Value::Number(s)] if m.is_finite() && s.is_finite() => Ok(Value::Gauss {
+                mean: *m,
+                sigma: s.abs(),
+            }),
+            _ => Err(VmError::runtime_error(
+                "gauss(mean, sigma) expects two finite numbers".to_string(),
+            )),
         }
     }
 
@@ -4967,10 +4833,13 @@ impl BuiltinFunctions {
     /// uncertain(value, margin) -> value ± margin
     fn uncertain_new(args: &[Value]) -> Result<Value, VmError> {
         match args {
-            [Value::Number(v), Value::Number(m)] if m.is_finite() && v.is_finite() => {
-                Ok(Value::Uncertain { value: *v, margin: m.abs() })
-            }
-            _ => Err(VmError::runtime_error("uncertain(value, margin) expects two finite numbers".to_string())),
+            [Value::Number(v), Value::Number(m)] if m.is_finite() && v.is_finite() => Ok(Value::Uncertain {
+                value: *v,
+                margin: m.abs(),
+            }),
+            _ => Err(VmError::runtime_error(
+                "uncertain(value, margin) expects two finite numbers".to_string(),
+            )),
         }
     }
 
@@ -4981,9 +4850,15 @@ impl BuiltinFunctions {
             [Value::Number(n)] => (*n, 0.0),
             [Value::Gauss { mean, sigma }] if which == 0 => (*mean, *sigma),
             [Value::Gauss { .. }] => {
-                return Err(VmError::runtime_error("a gauss value has no hard bounds: use unc_value and unc_sigma".to_string()))
+                return Err(VmError::runtime_error(
+                    "a gauss value has no hard bounds: use unc_value and unc_sigma".to_string(),
+                ))
             }
-            _ => return Err(VmError::runtime_error("expects one uncertain value or number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "expects one uncertain value or number".to_string(),
+                ))
+            }
         };
         Ok(Value::Number(match which {
             0 => v,
@@ -5000,7 +4875,9 @@ impl BuiltinFunctions {
             [Value::Str(p)] => crate::cffi::open(p)
                 .map(|h| Value::Number(h as f64))
                 .map_err(VmError::runtime_error),
-            _ => Err(VmError::runtime_error("ffi_open(path) expects a string path".to_string())),
+            _ => Err(VmError::runtime_error(
+                "ffi_open(path) expects a string path".to_string(),
+            )),
         }
     }
 
@@ -5008,15 +4885,25 @@ impl BuiltinFunctions {
     fn ffi_call(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
         if args.len() < 3 {
-            return Err(VmError::runtime_error("ffi_call(handle, symbol, signature, ...args)".to_string()));
+            return Err(VmError::runtime_error(
+                "ffi_call(handle, symbol, signature, ...args)".to_string(),
+            ));
         }
         let handle = match &args[0] {
             Value::Number(n) if *n >= 1.0 => *n as usize,
-            _ => return Err(VmError::runtime_error("ffi_call: handle must come from ffi_open".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ffi_call: handle must come from ffi_open".to_string(),
+                ))
+            }
         };
         let (symbol, sig) = match (&args[1], &args[2]) {
             (Value::Str(a), Value::Str(b)) => (a.as_str(), b.as_str()),
-            _ => return Err(VmError::runtime_error("ffi_call: symbol and signature must be strings".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ffi_call: symbol and signature must be strings".to_string(),
+                ))
+            }
         };
         let mut call_args = Vec::new();
         for a in &args[3..] {
@@ -5025,7 +4912,12 @@ impl BuiltinFunctions {
                 Value::Integer(i) => crate::cffi::FfiArg::Int(*i),
                 Value::Bool(b) => crate::cffi::FfiArg::Int(*b as i64),
                 Value::Str(s) => crate::cffi::FfiArg::Str(s.clone().into_string()),
-                other => return Err(VmError::runtime_error(format!("ffi_call: unsupported argument type {}", other.type_name()))),
+                other => {
+                    return Err(VmError::runtime_error(format!(
+                        "ffi_call: unsupported argument type {}",
+                        other.type_name()
+                    )))
+                }
             });
         }
         crate::cffi::call(handle, symbol, sig, &call_args)
@@ -5065,33 +4957,56 @@ impl BuiltinFunctions {
         }
         let provider_str = match &args[0] {
             Value::Str(s) => s.to_lowercase(),
-            _ => return Err(VmError::runtime_error("llm_complete: provider must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_complete: provider must be a string".to_string(),
+                ))
+            }
         };
         let model = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_complete: model must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_complete: model must be a string".to_string(),
+                ))
+            }
         };
         let api_key = match &args[2] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_complete: api_key must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_complete: api_key must be a string".to_string(),
+                ))
+            }
         };
         let prompt = match &args[3] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_complete: prompt must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_complete: prompt must be a string".to_string(),
+                ))
+            }
         };
         let provider = match provider_str.as_str() {
-            "openai"               => crate::llm::LlmProvider::OpenAI,
+            "openai" => crate::llm::LlmProvider::OpenAI,
             "anthropic" | "claude" => crate::llm::LlmProvider::Anthropic,
-            "groq"                 => crate::llm::LlmProvider::Groq,
-            "ollama"               => crate::llm::LlmProvider::Ollama,
-            other => return Err(VmError::runtime_error(
-                format!("llm_complete: unknown provider {} (openai/anthropic/groq/ollama)", other)
-            )),
+            "groq" => crate::llm::LlmProvider::Groq,
+            "ollama" => crate::llm::LlmProvider::Ollama,
+            other => {
+                return Err(VmError::runtime_error(format!(
+                    "llm_complete: unknown provider {} (openai/anthropic/groq/ollama)",
+                    other
+                )))
+            }
         };
         let config = crate::llm::LlmConfig {
             provider,
             model: model.into_string(),
-            api_key: if api_key.is_empty() { None } else { Some(api_key.into_string()) },
+            api_key: if api_key.is_empty() {
+                None
+            } else {
+                Some(api_key.into_string())
+            },
             base_url: None,
             max_tokens: 2048,
             temperature: 0.7,
@@ -5119,7 +5034,11 @@ impl BuiltinFunctions {
         }
         let provider_str = match &args[0] {
             Value::Str(s) => s.to_lowercase(),
-            _ => return Err(VmError::runtime_error("llm_embed: provider must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_embed: provider must be a string".to_string(),
+                ))
+            }
         };
         let model = match &args[1] {
             Value::Str(s) => s.clone(),
@@ -5127,7 +5046,11 @@ impl BuiltinFunctions {
         };
         let api_key = match &args[2] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_embed: api_key must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_embed: api_key must be a string".to_string(),
+                ))
+            }
         };
         let text = match &args[3] {
             Value::Str(s) => s.clone(),
@@ -5136,14 +5059,21 @@ impl BuiltinFunctions {
         let provider = match provider_str.as_str() {
             "openai" => crate::llm::LlmProvider::OpenAI,
             "ollama" => crate::llm::LlmProvider::Ollama,
-            other => return Err(VmError::runtime_error(
-                format!("llm_embed: provider {} not supported (openai/ollama)", other)
-            )),
+            other => {
+                return Err(VmError::runtime_error(format!(
+                    "llm_embed: provider {} not supported (openai/ollama)",
+                    other
+                )))
+            }
         };
         let config = crate::llm::LlmConfig {
             provider,
             model: model.into_string(),
-            api_key: if api_key.is_empty() { None } else { Some(api_key.into_string()) },
+            api_key: if api_key.is_empty() {
+                None
+            } else {
+                Some(api_key.into_string())
+            },
             base_url: None,
             max_tokens: 0,
             temperature: 0.0,
@@ -5151,9 +5081,11 @@ impl BuiltinFunctions {
             json_mode: false,
         };
         crate::llm::embed(&config, &text)
-            .map(|vec| Value::Array(crate::value::SharedArray::new(
-                vec.into_iter().map(Value::Number).collect()
-            )))
+            .map(|vec| {
+                Value::Array(crate::value::SharedArray::new(
+                    vec.into_iter().map(Value::Number).collect(),
+                ))
+            })
             .map_err(VmError::runtime_error)
     }
 
@@ -5169,7 +5101,11 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_info: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_info: model_path must be a string".to_string(),
+                ))
+            }
         };
         crate::inference::killer_model_info(&model_path)
             .map(Value::str)
@@ -5199,16 +5135,28 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("ghost_ask: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ghost_ask: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("ghost_ask: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ghost_ask: question must be a string".to_string(),
+                ))
+            }
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("ghost_ask: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "ghost_ask: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
         } else {
             256
@@ -5234,22 +5182,28 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error(
-                "ghost_smart_solve: model_path must be a string".to_string(),
-            )),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ghost_smart_solve: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error(
-                "ghost_smart_solve: question must be a string".to_string(),
-            )),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ghost_smart_solve: question must be a string".to_string(),
+                ))
+            }
         };
         let max_rounds = if args.len() >= 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error(
-                    "ghost_smart_solve: max_rounds must be a number".to_string(),
-                )),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "ghost_smart_solve: max_rounds must be a number".to_string(),
+                    ))
+                }
             }
         } else {
             4usize
@@ -5257,9 +5211,11 @@ impl BuiltinFunctions {
         let max_tokens = if args.len() >= 4 {
             match &args[3] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error(
-                    "ghost_smart_solve: max_tokens must be a number".to_string(),
-                )),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "ghost_smart_solve: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
         } else {
             384usize
@@ -5291,7 +5247,11 @@ impl BuiltinFunctions {
         }
         let question = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("native_think: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "native_think: question must be a string".to_string(),
+                ))
+            }
         };
         Ok(Value::Str(crate::llm::native_think(&question).into()))
     }
@@ -5303,8 +5263,7 @@ impl BuiltinFunctions {
     fn math_eval(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 1 {
             return Err(VmError::runtime_error(
-                "math_eval expects 1 argument: math_eval(\"2+3*4\") or math_eval(\"What is 2^10?\")"
-                    .to_string(),
+                "math_eval expects 1 argument: math_eval(\"2+3*4\") or math_eval(\"What is 2^10?\")".to_string(),
             ));
         }
         match &args[0] {
@@ -5381,18 +5340,32 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_reason: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_reason: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_reason: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_reason: question must be a string".to_string(),
+                ))
+            }
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("llm_reason: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "llm_reason: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
-        } else { 512 };
+        } else {
+            512
+        };
         crate::inference::killer_llm_as_rlm(&model_path, &question, max_tokens)
             .map(|r| Value::Str(r.display().into()))
             .map_err(VmError::runtime_error)
@@ -5411,23 +5384,38 @@ impl BuiltinFunctions {
         crate::security::require_llm()?;
         if args.len() < 2 || args.len() > 3 {
             return Err(VmError::runtime_error(
-                "llm_reason_answer expects 2-3 args: llm_reason_answer(model_path, question [, max_tokens])".to_string(),
+                "llm_reason_answer expects 2-3 args: llm_reason_answer(model_path, question [, max_tokens])"
+                    .to_string(),
             ));
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_reason_answer: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_reason_answer: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_reason_answer: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_reason_answer: question must be a string".to_string(),
+                ))
+            }
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("llm_reason_answer: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "llm_reason_answer: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
-        } else { 512 };
+        } else {
+            512
+        };
         crate::inference::killer_llm_as_rlm(&model_path, &question, max_tokens)
             .map(|r| Value::Str(r.answer_only().to_string().into()))
             .map_err(VmError::runtime_error)
@@ -5452,7 +5440,11 @@ impl BuiltinFunctions {
         }
         let question = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("ghost_108: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ghost_108: question must be a string".to_string(),
+                ))
+            }
         };
         Ok(Value::Str(crate::llm::ghost_108(&question).into()))
     }
@@ -5480,7 +5472,11 @@ impl BuiltinFunctions {
         }
         let question = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_ask: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_ask: question must be a string".to_string(),
+                ))
+            }
         };
         Ok(Value::Str(crate::llm::khlm_ask(&question).into()))
     }
@@ -5505,11 +5501,19 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_ask_model: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_ask_model: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_ask_model: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_ask_model: question must be a string".to_string(),
+                ))
+            }
         };
         Ok(Value::Str(crate::llm::khlm_ask_model(&model_path, &question).into()))
     }
@@ -5530,7 +5534,11 @@ impl BuiltinFunctions {
         }
         let question = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_prefetch: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_prefetch: question must be a string".to_string(),
+                ))
+            }
         };
         crate::llm::khlm_prefetch(&question);
         Ok(Value::Null)
@@ -5554,7 +5562,11 @@ impl BuiltinFunctions {
         }
         let question = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_ai_system: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_ai_system: question must be a string".to_string(),
+                ))
+            }
         };
         Ok(Value::Str(crate::llm::khlm_ai_system_multi_agent(&question).into()))
     }
@@ -5580,18 +5592,32 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_think: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_think: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_think: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_think: question must be a string".to_string(),
+                ))
+            }
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("rlm_think: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "rlm_think: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
-        } else { 1024 };
+        } else {
+            1024
+        };
         crate::inference::killer_think_rlm(&model_path, &question, max_tokens)
             .map(|r| Value::Str(r.display().into()))
             .map_err(VmError::runtime_error)
@@ -5615,18 +5641,32 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_answer: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_answer: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_answer: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_answer: question must be a string".to_string(),
+                ))
+            }
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("rlm_answer: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "rlm_answer: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
-        } else { 1024 };
+        } else {
+            1024
+        };
         crate::inference::killer_think_rlm(&model_path, &question, max_tokens)
             .map(|r| Value::Str(r.answer_only().to_string().into()))
             .map_err(VmError::runtime_error)
@@ -5650,18 +5690,32 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_thinking: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_thinking: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_thinking: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_thinking: question must be a string".to_string(),
+                ))
+            }
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("rlm_thinking: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "rlm_thinking: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
-        } else { 1024 };
+        } else {
+            1024
+        };
         crate::inference::killer_think_rlm(&model_path, &question, max_tokens)
             .map(|r| Value::Str(r.thinking.clone().into()))
             .map_err(VmError::runtime_error)
@@ -5692,7 +5746,11 @@ impl BuiltinFunctions {
         }
         let question = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_classify: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_classify: question must be a string".to_string(),
+                ))
+            }
         };
         let kind = crate::llm::khlm_classify_question(&question);
         Ok(Value::Str(kind.to_string().into()))
@@ -5723,15 +5781,27 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_run: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_run: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_run: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_run: question must be a string".to_string(),
+                ))
+            }
         };
         let pipeline = match &args[2] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("khlm_run: pipeline must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "khlm_run: pipeline must be a string".to_string(),
+                ))
+            }
         };
         let result = crate::llm::khlm_run_pipeline(&model_path, &question, &pipeline);
         Ok(Value::Str(result.into()))
@@ -5758,32 +5828,45 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_parallel: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_parallel: model_path must be a string".to_string(),
+                ))
+            }
         };
         let questions: Vec<String> = match &args[1] {
-            Value::Array(items) => {
-                (items
-                    .iter_cloned()
-                    .map(|v| match v {
-                        Value::Str(s) => Ok(s.clone()),
-                        _ => Err(VmError::runtime_error(
-                            "llm_parallel: all questions must be strings".to_string(),
-                        )),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?).into_iter().map(Into::into).collect::<Vec<_>>()
+            Value::Array(items) => (items
+                .iter_cloned()
+                .map(|v| match v {
+                    Value::Str(s) => Ok(s.clone()),
+                    _ => Err(VmError::runtime_error(
+                        "llm_parallel: all questions must be strings".to_string(),
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?)
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<_>>(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_parallel: questions must be a List".to_string(),
+                ))
             }
-            _ => return Err(VmError::runtime_error("llm_parallel: questions must be a List".to_string())),
         };
         let max_tokens = if args.len() == 3 {
             match &args[2] {
                 Value::Number(n) => *n as usize,
-                _ => return Err(VmError::runtime_error("llm_parallel: max_tokens must be a number".to_string())),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "llm_parallel: max_tokens must be a number".to_string(),
+                    ))
+                }
             }
-        } else { 512 };
+        } else {
+            512
+        };
         let answers = crate::llm::llm_run_parallel(&model_path, &questions, max_tokens);
-        Ok(Value::from(
-            answers.into_iter().map(Value::str).collect::<Vec<_>>(),
-        ))
+        Ok(Value::from(answers.into_iter().map(Value::str).collect::<Vec<_>>()))
     }
 
     /// rlm_synthesize(model_path, question, context) → String
@@ -5807,15 +5890,27 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_synthesize: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_synthesize: model_path must be a string".to_string(),
+                ))
+            }
         };
         let question = match &args[1] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_synthesize: question must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_synthesize: question must be a string".to_string(),
+                ))
+            }
         };
         let context = match &args[2] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("rlm_synthesize: context must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "rlm_synthesize: context must be a string".to_string(),
+                ))
+            }
         };
         let result = crate::llm::rlm_synthesize_answer(&model_path, &question, &context);
         Ok(Value::Str(result.into()))
@@ -5847,8 +5942,22 @@ impl BuiltinFunctions {
                 "imagine_connect expects 2 arguments: imagine_connect(concept_a, concept_b)".to_string(),
             ));
         }
-        let a = match &args[0] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("imagine_connect: concept_a must be a string".to_string())) };
-        let b = match &args[1] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("imagine_connect: concept_b must be a string".to_string())) };
+        let a = match &args[0] {
+            Value::Str(s) => s.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "imagine_connect: concept_a must be a string".to_string(),
+                ))
+            }
+        };
+        let b = match &args[1] {
+            Value::Str(s) => s.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "imagine_connect: concept_b must be a string".to_string(),
+                ))
+            }
+        };
         Ok(Value::Str(crate::imagination::imagine_connect(&a, &b).into()))
     }
 
@@ -5874,7 +5983,9 @@ impl BuiltinFunctions {
     fn builtin_affect_sense(args: &[Value]) -> Result<Value, VmError> {
         let t = Self::one_str(args, "affect_sense", "text")?;
         crate::affect::affect_sense(&t);
-        Ok(Value::Str(format!("affect updated from: {}", &t.chars().take(40).collect::<String>()).into()))
+        Ok(Value::Str(
+            format!("affect updated from: {}", &t.chars().take(40).collect::<String>()).into(),
+        ))
     }
 
     /// affect_state()  read current emotional state
@@ -5903,10 +6014,21 @@ impl BuiltinFunctions {
                 "affect_set expects 2 arguments: affect_set(dimension, value)".to_string(),
             ));
         }
-        let dim = match &args[0] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("affect_set: dimension must be a string".to_string())) };
+        let dim = match &args[0] {
+            Value::Str(s) => s.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "affect_set: dimension must be a string".to_string(),
+                ))
+            }
+        };
         let val: f32 = match &args[1] {
             Value::Number(f) => *f as f32,
-            _ => return Err(VmError::runtime_error("affect_set: value must be a number (0.0-1.0)".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "affect_set: value must be a number (0.0-1.0)".to_string(),
+                ))
+            }
         };
         Ok(Value::Str(crate::affect::affect_set(&dim, val).into()))
     }
@@ -5935,13 +6057,17 @@ impl BuiltinFunctions {
     // -- Internal helper: extract exactly one String arg ----------------------
     fn one_str(args: &[Value], fn_name: &str, param: &str) -> Result<String, VmError> {
         if args.len() != 1 {
-            return Err(VmError::runtime_error(
-                format!("{} expects 1 argument: {}({})", fn_name, fn_name, param)
-            ));
+            return Err(VmError::runtime_error(format!(
+                "{} expects 1 argument: {}({})",
+                fn_name, fn_name, param
+            )));
         }
         match &args[0] {
             Value::Str(s) => Ok(s.clone().into_string()),
-            _ => Err(VmError::runtime_error(format!("{}: {} must be a string", fn_name, param))),
+            _ => Err(VmError::runtime_error(format!(
+                "{}: {} must be a string",
+                fn_name, param
+            ))),
         }
     }
 
@@ -5962,19 +6088,29 @@ impl BuiltinFunctions {
     // KORE stubs  use Killer (full) for KORE operations
     #[allow(dead_code)]
     fn kore_write(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_write: use Killer (full) for KORE operations".to_string().into()))
+        Ok(Value::Str(
+            "kore_write: use Killer (full) for KORE operations".to_string().into(),
+        ))
     }
     #[allow(dead_code)]
     fn kore_read(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_read: use Killer (full) for KORE operations".to_string().into()))
+        Ok(Value::Str(
+            "kore_read: use Killer (full) for KORE operations".to_string().into(),
+        ))
     }
     #[allow(dead_code)]
     fn kore_read_col(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_read_col: use Killer (full) for KORE operations".to_string().into()))
+        Ok(Value::Str(
+            "kore_read_col: use Killer (full) for KORE operations"
+                .to_string()
+                .into(),
+        ))
     }
     #[allow(dead_code)]
     fn kore_info(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Str("kore_info: use Killer (full) for KORE operations".to_string().into()))
+        Ok(Value::Str(
+            "kore_info: use Killer (full) for KORE operations".to_string().into(),
+        ))
     }
 
     // Duplicate llm_info removed below  implementation above
@@ -5988,7 +6124,11 @@ impl BuiltinFunctions {
         }
         let model_path = match &args[0] {
             Value::Str(s) => s.clone(),
-            _ => return Err(VmError::runtime_error("llm_info: model_path must be a string".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "llm_info: model_path must be a string".to_string(),
+                ))
+            }
         };
         crate::inference::killer_model_info(&model_path)
             .map(Value::str)
@@ -6002,7 +6142,7 @@ impl BuiltinFunctions {
     fn standalone_b64_encode(input: &str) -> String {
         const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let bytes = input.as_bytes();
-        let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
         for chunk in bytes.chunks(3) {
             let b0 = chunk[0] as u32;
             let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -6010,8 +6150,16 @@ impl BuiltinFunctions {
             let triple = (b0 << 16) | (b1 << 8) | b2;
             out.push(CHARS[((triple >> 18) & 0x3F) as usize] as char);
             out.push(CHARS[((triple >> 12) & 0x3F) as usize] as char);
-            if chunk.len() > 1 { out.push(CHARS[((triple >> 6) & 0x3F) as usize] as char); } else { out.push('='); }
-            if chunk.len() > 2 { out.push(CHARS[(triple & 0x3F) as usize] as char); } else { out.push('='); }
+            if chunk.len() > 1 {
+                out.push(CHARS[((triple >> 6) & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(CHARS[(triple & 0x3F) as usize] as char);
+            } else {
+                out.push('=');
+            }
         }
         out
     }
@@ -6024,26 +6172,53 @@ impl BuiltinFunctions {
                 b'A'..=b'Z' => Some((c - b'A') as u32),
                 b'a'..=b'z' => Some((c - b'a' + 26) as u32),
                 b'0'..=b'9' => Some((c - b'0' + 52) as u32),
-                b'+' => Some(62), b'/' => Some(63),
+                b'+' => Some(62),
+                b'/' => Some(63),
                 _ => None,
             }
         }
         let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-        if bytes.len() % 4 != 0 { return None; }
+        if !bytes.len().is_multiple_of(4) {
+            return None;
+        }
         let mut out = Vec::new();
         let groups = bytes.len() / 4;
         for (gi, chunk) in bytes.chunks(4).enumerate() {
             let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
-            if pad > 2 || (pad > 0 && gi + 1 != groups) { return None; }
+            if pad > 2 || (pad > 0 && gi + 1 != groups) {
+                return None;
+            }
             let mut triple = 0u32;
             for (k, &c) in chunk.iter().enumerate() {
-                let v = if k >= 4 - pad { if c != b'=' { return None; } 0 } else { val(c)? };
+                let v = if k >= 4 - pad {
+                    if c != b'=' {
+                        return None;
+                    }
+                    0
+                } else {
+                    val(c)?
+                };
                 triple = (triple << 6) | v;
             }
             match pad {
-                0 => { out.push((triple >> 16) as u8); out.push((triple >> 8) as u8); out.push(triple as u8); }
-                1 => { if triple & 0xff != 0 { return None; } out.push((triple >> 16) as u8); out.push((triple >> 8) as u8); }
-                _ => { if triple & 0xffff != 0 { return None; } out.push((triple >> 16) as u8); }
+                0 => {
+                    out.push((triple >> 16) as u8);
+                    out.push((triple >> 8) as u8);
+                    out.push(triple as u8);
+                }
+                1 => {
+                    if triple & 0xff != 0 {
+                        return None;
+                    }
+                    out.push((triple >> 16) as u8);
+                    out.push((triple >> 8) as u8);
+                }
+                _ => {
+                    if triple & 0xffff != 0 {
+                        return None;
+                    }
+                    out.push((triple >> 16) as u8);
+                }
             }
         }
         String::from_utf8(out).ok()
@@ -6055,7 +6230,9 @@ impl BuiltinFunctions {
 
     fn standalone_hex_decode(input: &str) -> Option<String> {
         let b = input.as_bytes();
-        if b.len() % 2 != 0 { return None; }
+        if !b.len().is_multiple_of(2) {
+            return None;
+        }
         let nib = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
         let bytes: Option<Vec<u8>> = b.chunks(2).map(|p| Some(nib(p[0])? << 4 | nib(p[1])?)).collect();
         String::from_utf8(bytes?).ok()
@@ -6076,7 +6253,11 @@ impl BuiltinFunctions {
     fn builtin_compress(args: &[Value]) -> Result<Value, VmError> {
         let text = match args.first() {
             Some(Value::Str(t)) => t.clone(),
-            _ => return Err(VmError::runtime_error("compress(text, algo): first arg must be a String")),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "compress(text, algo): first arg must be a String",
+                ))
+            }
         };
         // Simple stub: just base64-encode
         Ok(Value::Str(Self::standalone_b64_encode(&text).into()))
@@ -6086,7 +6267,11 @@ impl BuiltinFunctions {
     fn builtin_decompress(args: &[Value]) -> Result<Value, VmError> {
         let b64 = match args.first() {
             Some(Value::Str(t)) => t.clone(),
-            _ => return Err(VmError::runtime_error("decompress(compressed, algo): first arg must be a String")),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "decompress(compressed, algo): first arg must be a String",
+                ))
+            }
         };
         Self::standalone_b64_decode(&b64)
             .map(Value::str)
@@ -6139,10 +6324,16 @@ impl BuiltinFunctions {
     fn builtin_compress_ratio(args: &[Value]) -> Result<Value, VmError> {
         match (args.first(), args.get(1)) {
             (Some(Value::Str(orig)), Some(Value::Str(comp))) => {
-                let ratio = if comp.is_empty() { f64::INFINITY } else { orig.len() as f64 / comp.len() as f64 };
+                let ratio = if comp.is_empty() {
+                    f64::INFINITY
+                } else {
+                    orig.len() as f64 / comp.len() as f64
+                };
                 Ok(Value::Number(ratio))
             }
-            _ => Err(VmError::runtime_error("compress_ratio(original, compressed): both args must be Strings")),
+            _ => Err(VmError::runtime_error(
+                "compress_ratio(original, compressed): both args must be Strings",
+            )),
         }
     }
 
@@ -6155,9 +6346,7 @@ impl BuiltinFunctions {
         let orig_len = text.len();
         let b64_str = Self::standalone_b64_encode(&text);
         let hex_str = Self::standalone_hex_encode(&text);
-        let pct = |comp: usize| -> String {
-            format!("{:.1}%", comp as f64 / orig_len.max(1) as f64 * 100.0)
-        };
+        let pct = |comp: usize| -> String { format!("{:.1}%", comp as f64 / orig_len.max(1) as f64 * 100.0) };
         let mut m = std::collections::HashMap::new();
         m.insert("original_len".into(), Value::Number(orig_len as f64));
         m.insert("b64_len".into(), Value::Number(b64_str.len() as f64));
@@ -6183,11 +6372,14 @@ impl BuiltinFunctions {
             .into_iter()
             .map(|issue| {
                 let mut m = std::collections::HashMap::new();
-                m.insert("code".into(),         Value::Str(issue.code.into()));
-                m.insert("severity".into(),     Value::Str(issue.severity.as_str().to_string().into()));
-                m.insert("line".into(),         Value::Number(issue.line as f64));
-                m.insert("message".into(),      Value::Str(issue.message.into()));
-                m.insert("fix_hint".into(),     Value::Str(issue.fix_hint.into()));
+                m.insert("code".into(), Value::Str(issue.code.into()));
+                m.insert(
+                    "severity".into(),
+                    Value::Str(issue.severity.as_str().to_string().into()),
+                );
+                m.insert("line".into(), Value::Number(issue.line as f64));
+                m.insert("message".into(), Value::Str(issue.message.into()));
+                m.insert("fix_hint".into(), Value::Str(issue.fix_hint.into()));
                 m.insert("auto_fixable".into(), Value::Bool(issue.auto_fixable));
                 Value::Dict(crate::value::SharedDict::new(m))
             })
@@ -6206,17 +6398,21 @@ impl BuiltinFunctions {
             .into_iter()
             .map(|c| {
                 let mut m = std::collections::HashMap::new();
-                m.insert("confidence".into(),  Value::Number(c.confidence as f64));
+                m.insert("confidence".into(), Value::Number(c.confidence as f64));
                 m.insert("description".into(), Value::Str(c.description.into()));
-                m.insert("fixed_code".into(),  Value::Str(c.fixed_code.into()));
-                let changes: Vec<Value> = c.changes.into_iter().map(|ch| {
-                    let mut cm = std::collections::HashMap::new();
-                    cm.insert("line".into(),        Value::Number(ch.line as f64));
-                    cm.insert("original".into(),    Value::Str(ch.original.into()));
-                    cm.insert("replacement".into(), Value::Str(ch.replacement.into()));
-                    cm.insert("reason".into(),      Value::Str(ch.reason.into()));
-                    Value::Dict(crate::value::SharedDict::new(cm))
-                }).collect();
+                m.insert("fixed_code".into(), Value::Str(c.fixed_code.into()));
+                let changes: Vec<Value> = c
+                    .changes
+                    .into_iter()
+                    .map(|ch| {
+                        let mut cm = std::collections::HashMap::new();
+                        cm.insert("line".into(), Value::Number(ch.line as f64));
+                        cm.insert("original".into(), Value::Str(ch.original.into()));
+                        cm.insert("replacement".into(), Value::Str(ch.replacement.into()));
+                        cm.insert("reason".into(), Value::Str(ch.reason.into()));
+                        Value::Dict(crate::value::SharedDict::new(cm))
+                    })
+                    .collect();
                 m.insert("changes".into(), Value::from(changes));
                 Value::Dict(crate::value::SharedDict::new(m))
             })
@@ -6228,7 +6424,11 @@ impl BuiltinFunctions {
     fn dbg_explain_error(args: &[Value]) -> Result<Value, VmError> {
         let msg = match args.first() {
             Some(Value::Str(s)) => s.clone(),
-            _ => return Err(VmError::runtime_error("explain_error(msg[, ctx]): first arg must be String")),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "explain_error(msg[, ctx]): first arg must be String",
+                ))
+            }
         };
         let ctx = match args.get(1) {
             Some(Value::Str(s)) => s.clone(),
@@ -6241,18 +6441,22 @@ impl BuiltinFunctions {
     fn dbg_suggest_refactor(args: &[Value]) -> Result<Value, VmError> {
         let code = match args.first() {
             Some(Value::Str(s)) => s.clone(),
-            _ => return Err(VmError::runtime_error("suggest_refactor(code): expects a String argument")),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "suggest_refactor(code): expects a String argument",
+                ))
+            }
         };
         let suggestions = crate::debug_intelligence::suggest_refactor(&code);
         let arr: Vec<Value> = suggestions
             .into_iter()
             .map(|s| {
                 let mut m = std::collections::HashMap::new();
-                m.insert("code".into(),        Value::Str(s.code.into()));
-                m.insert("line".into(),        Value::Number(s.line as f64));
-                m.insert("title".into(),       Value::Str(s.title.into()));
+                m.insert("code".into(), Value::Str(s.code.into()));
+                m.insert("line".into(), Value::Number(s.line as f64));
+                m.insert("title".into(), Value::Str(s.title.into()));
                 m.insert("description".into(), Value::Str(s.description.into()));
-                m.insert("priority".into(),    Value::Str(s.priority.as_str().to_string().into()));
+                m.insert("priority".into(), Value::Str(s.priority.as_str().to_string().into()));
                 Value::Dict(crate::value::SharedDict::new(m))
             })
             .collect();
@@ -6279,10 +6483,10 @@ impl BuiltinFunctions {
             .into_iter()
             .map(|h| {
                 let mut m = std::collections::HashMap::new();
-                m.insert("line".into(),       Value::Number(h.line as f64));
-                m.insert("category".into(),   Value::Str(h.category.into()));
-                m.insert("impact".into(),     Value::Str(h.impact.as_str().to_string().into()));
-                m.insert("message".into(),    Value::Str(h.message.into()));
+                m.insert("line".into(), Value::Number(h.line as f64));
+                m.insert("category".into(), Value::Str(h.category.into()));
+                m.insert("impact".into(), Value::Str(h.impact.as_str().to_string().into()));
+                m.insert("message".into(), Value::Str(h.message.into()));
                 m.insert("suggestion".into(), Value::Str(h.suggestion.into()));
                 Value::Dict(crate::value::SharedDict::new(m))
             })
@@ -6305,35 +6509,50 @@ impl BuiltinFunctions {
         crate::security::require_llm()?;
         let code = match args.first() {
             Some(Value::Str(s)) => s.clone(),
-            _ => return Err(VmError::runtime_error("killer_debug_agent(code): expects a String argument")),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "killer_debug_agent(code): expects a String argument",
+                ))
+            }
         };
         let result = crate::debug_intelligence::killer_debug_agent(&code);
 
-        let final_issues_arr: Vec<Value> = result.final_issues.into_iter().map(|issue| {
-            let mut m = std::collections::HashMap::new();
-            m.insert("code".into(),     Value::Str(issue.code.into()));
-            m.insert("severity".into(), Value::Str(issue.severity.as_str().to_string().into()));
-            m.insert("line".into(),     Value::Number(issue.line as f64));
-            m.insert("message".into(),  Value::Str(issue.message.into()));
-            Value::Dict(crate::value::SharedDict::new(m))
-        }).collect();
+        let final_issues_arr: Vec<Value> = result
+            .final_issues
+            .into_iter()
+            .map(|issue| {
+                let mut m = std::collections::HashMap::new();
+                m.insert("code".into(), Value::Str(issue.code.into()));
+                m.insert(
+                    "severity".into(),
+                    Value::Str(issue.severity.as_str().to_string().into()),
+                );
+                m.insert("line".into(), Value::Number(issue.line as f64));
+                m.insert("message".into(), Value::Str(issue.message.into()));
+                Value::Dict(crate::value::SharedDict::new(m))
+            })
+            .collect();
 
-        let changes_arr: Vec<Value> = result.all_changes.into_iter().map(|ch| {
-            let mut m = std::collections::HashMap::new();
-            m.insert("line".into(),        Value::Number(ch.line as f64));
-            m.insert("original".into(),    Value::Str(ch.original.into()));
-            m.insert("replacement".into(), Value::Str(ch.replacement.into()));
-            m.insert("reason".into(),      Value::Str(ch.reason.into()));
-            Value::Dict(crate::value::SharedDict::new(m))
-        }).collect();
+        let changes_arr: Vec<Value> = result
+            .all_changes
+            .into_iter()
+            .map(|ch| {
+                let mut m = std::collections::HashMap::new();
+                m.insert("line".into(), Value::Number(ch.line as f64));
+                m.insert("original".into(), Value::Str(ch.original.into()));
+                m.insert("replacement".into(), Value::Str(ch.replacement.into()));
+                m.insert("reason".into(), Value::Str(ch.reason.into()));
+                Value::Dict(crate::value::SharedDict::new(m))
+            })
+            .collect();
 
         let mut out = std::collections::HashMap::new();
-        out.insert("success".into(),      Value::Bool(result.success));
-        out.insert("fixed_code".into(),   Value::Str(result.fixed_code.into()));
-        out.insert("cycles".into(),       Value::Number(result.cycles as f64));
-        out.insert("summary".into(),      Value::Str(result.summary.into()));
-        out.insert("changes".into(),      Value::from(changes_arr));
-        out.insert("remaining".into(),    Value::from(final_issues_arr));
+        out.insert("success".into(), Value::Bool(result.success));
+        out.insert("fixed_code".into(), Value::Str(result.fixed_code.into()));
+        out.insert("cycles".into(), Value::Number(result.cycles as f64));
+        out.insert("summary".into(), Value::Str(result.summary.into()));
+        out.insert("changes".into(), Value::from(changes_arr));
+        out.insert("remaining".into(), Value::from(final_issues_arr));
         Ok(Value::Dict(crate::value::SharedDict::new(out)))
     }
 
@@ -6345,7 +6564,7 @@ impl BuiltinFunctions {
         };
         let val_str = match args.get(1) {
             Some(v) => format!("{}", v),
-            None     => "null".into(),
+            None => "null".into(),
         };
         crate::debug_intelligence::watch_value(&expr, &val_str);
         Ok(Value::Null)
@@ -6379,47 +6598,64 @@ impl BuiltinFunctions {
             Value::Trit(t) => Ok(*t),
             Value::Number(n) => {
                 let i = *n as i64;
-                if i == -1 || i == 0 || i == 1 { Ok(i as i8) }
-                else { Err(VmError::runtime_error(format!("not a trit value: {}", n))) }
+                if i == -1 || i == 0 || i == 1 {
+                    Ok(i as i8)
+                } else {
+                    Err(VmError::runtime_error(format!("not a trit value: {}", n)))
+                }
             }
             _ => Err(VmError::runtime_error(format!("expected Trit, got {:?}", v))),
         }
     }
 
     fn trit_and(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("trit_and(a, b) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("trit_and(a, b) requires 2 args"));
+        }
         Ok(Value::Trit(Self::get_trit(&args[0])?.min(Self::get_trit(&args[1])?)))
     }
 
     fn trit_or(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("trit_or(a, b) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("trit_or(a, b) requires 2 args"));
+        }
         Ok(Value::Trit(Self::get_trit(&args[0])?.max(Self::get_trit(&args[1])?)))
     }
 
     fn trit_not(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("trit_not(a) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("trit_not(a) requires 1 arg"));
+        }
         Ok(Value::Trit(-Self::get_trit(&args[0])?))
     }
 
     fn trit_add(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("trit_add(a, b) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("trit_add(a, b) requires 2 args"));
+        }
         let sum = Self::get_trit(&args[0])? as i32 + Self::get_trit(&args[1])? as i32;
         Ok(Value::Trit(sum.clamp(-1, 1) as i8))
     }
 
     fn trit_mul(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("trit_mul(a, b) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("trit_mul(a, b) requires 2 args"));
+        }
         let prod = Self::get_trit(&args[0])? as i32 * Self::get_trit(&args[1])? as i32;
         Ok(Value::Trit(prod.clamp(-1, 1) as i8))
     }
 
     fn trit_to_int(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("trit_to_int(t) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("trit_to_int(t) requires 1 arg"));
+        }
         Ok(Value::Number(Self::get_trit(&args[0])? as f64))
     }
 
     fn trit_from_int(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("int_to_trit(n) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("int_to_trit(n) requires 1 arg"));
+        }
         let n = match &args[0] {
             Value::Number(n) => *n as i64,
             _ => return Err(VmError::runtime_error("int_to_trit requires a Number")),
@@ -6428,38 +6664,49 @@ impl BuiltinFunctions {
     }
 
     fn trit_to_str(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("trit_to_str(t) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("trit_to_str(t) requires 1 arg"));
+        }
         let s = match Self::get_trit(&args[0])? {
             -1 => "T_NEG",
-            0  => "T_ZERO",
-            _  => "T_POS",
+            0 => "T_ZERO",
+            _ => "T_POS",
         };
         Ok(Value::Str(s.to_string().into()))
     }
 
     /// trit_word(trit) → String: maps T_NEG→"no", T_ZERO→"maybe", T_POS→"yes"
     fn trit_word(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("trit_word(trit) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("trit_word(trit) requires 1 arg"));
+        }
         let t = Self::get_trit(&args[0])?;
         let word = match t {
             -1 => "no",
-             0 => "maybe",
-             1 => "yes",
-             _ => "maybe",
+            0 => "maybe",
+            1 => "yes",
+            _ => "maybe",
         };
         Ok(Value::Str(word.to_string().into()))
     }
 
     /// trit_word_to_int(word) → Number: maps "no"→-1, "maybe"→0, "yes"→1
     fn trit_word_to_int(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("trit_word_to_int(str) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("trit_word_to_int(str) requires 1 arg"));
+        }
         match &args[0] {
             Value::Str(s) => {
                 let n = match s.as_str() {
-                    "yes"   =>  1.0,
-                    "maybe" =>  0.0,
-                    "no"    => -1.0,
-                    other   => return Err(VmError::runtime_error(format!("trit_word_to_int: unknown word '{}'", other))),
+                    "yes" => 1.0,
+                    "maybe" => 0.0,
+                    "no" => -1.0,
+                    other => {
+                        return Err(VmError::runtime_error(format!(
+                            "trit_word_to_int: unknown word '{}'",
+                            other
+                        )))
+                    }
                 };
                 Ok(Value::Number(n))
             }
@@ -6475,42 +6722,67 @@ impl BuiltinFunctions {
         match v {
             Value::Number(n) => Ok(n.clamp(0.0, 1.0)),
             Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
-            _ => Err(VmError::runtime_error(format!("expected fuzzy float [0-1], got {:?}", v))),
+            _ => Err(VmError::runtime_error(format!(
+                "expected fuzzy float [0-1], got {:?}",
+                v
+            ))),
         }
     }
 
     fn fuzzy_and(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("fuzzy_and(a, b) requires 2 args")); }
-        Ok(Value::Number(Self::get_fuzzy(&args[0])?.min(Self::get_fuzzy(&args[1])?)))
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("fuzzy_and(a, b) requires 2 args"));
+        }
+        Ok(Value::Number(
+            Self::get_fuzzy(&args[0])?.min(Self::get_fuzzy(&args[1])?),
+        ))
     }
 
     fn fuzzy_or(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("fuzzy_or(a, b) requires 2 args")); }
-        Ok(Value::Number(Self::get_fuzzy(&args[0])?.max(Self::get_fuzzy(&args[1])?)))
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("fuzzy_or(a, b) requires 2 args"));
+        }
+        Ok(Value::Number(
+            Self::get_fuzzy(&args[0])?.max(Self::get_fuzzy(&args[1])?),
+        ))
     }
 
     fn fuzzy_not(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("fuzzy_not(a) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("fuzzy_not(a) requires 1 arg"));
+        }
         Ok(Value::Number(1.0 - Self::get_fuzzy(&args[0])?))
     }
 
     /// fuzzy_threshold(val, threshold) → Trit (T_POS/T_ZERO/T_NEG)
     fn fuzzy_threshold(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("fuzzy_threshold(val, threshold) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "fuzzy_threshold(val, threshold) requires 2 args",
+            ));
+        }
         let v = Self::get_fuzzy(&args[0])?;
         let t = Self::get_fuzzy(&args[1])?;
-        let uncertain_low  = t - 0.15;
+        let uncertain_low = t - 0.15;
         let uncertain_high = t + 0.15;
-        if v >= uncertain_high { Ok(Value::Trit(1)) }
-        else if v <= uncertain_low { Ok(Value::Trit(-1)) }
-        else { Ok(Value::Trit(0)) }
+        if v >= uncertain_high {
+            Ok(Value::Trit(1))
+        } else if v <= uncertain_low {
+            Ok(Value::Trit(-1))
+        } else {
+            Ok(Value::Trit(0))
+        }
     }
 
     /// fuzzy_combine(a, b, ...) → weighted geometric mean
     fn fuzzy_combine(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("fuzzy_combine requires at least 1 arg")); }
+        if args.is_empty() {
+            return Err(VmError::runtime_error("fuzzy_combine requires at least 1 arg"));
+        }
         let mut product = 1.0f64;
-        for v in args { product *= Self::get_fuzzy(v)?; }
+        for v in args {
+            product *= Self::get_fuzzy(v)?;
+        }
         Ok(Value::Number(product.powf(1.0 / args.len() as f64)))
     }
 
@@ -6520,15 +6792,32 @@ impl BuiltinFunctions {
 
     /// signal_create(value, confidence, reason) → Signal
     fn signal_create(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() < 2 { return Err(VmError::runtime_error("signal_create(value, confidence, reason?) requires 2-3 args")); }
+        if args.len() < 2 {
+            return Err(VmError::runtime_error(
+                "signal_create(value, confidence, reason?) requires 2-3 args",
+            ));
+        }
         let confidence = match &args[1] {
             Value::Number(n) => n.clamp(0.0, 1.0),
-            _ => return Err(VmError::runtime_error("signal_create: confidence must be a Number [0.0-1.0]")),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "signal_create: confidence must be a Number [0.0-1.0]",
+                ))
+            }
         };
         let reason = if args.len() >= 3 {
-            match &args[2] { Value::Str(s) => s.clone(), v => format!("{}", v).into() }
-        } else { String::new().into() };
-        Ok(Value::Signal { value: Box::new(args[0].clone()), confidence, reason: reason.into_string() })
+            match &args[2] {
+                Value::Str(s) => s.clone(),
+                v => format!("{}", v).into(),
+            }
+        } else {
+            String::new().into()
+        };
+        Ok(Value::Signal {
+            value: Box::new(args[0].clone()),
+            confidence,
+            reason: reason.into_string(),
+        })
     }
 
     fn signal_value(args: &[Value]) -> Result<Value, VmError> {
@@ -6554,16 +6843,52 @@ impl BuiltinFunctions {
 
     /// signal_and(s1, s2) → Signal  trit_and values, min confidence, combined reason
     fn signal_and(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("signal_and(s1, s2) requires 2 Signals")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("signal_and(s1, s2) requires 2 Signals"));
+        }
         match (&args[0], &args[1]) {
-            (Value::Signal { value: v1, confidence: c1, reason: r1 },
-             Value::Signal { value: v2, confidence: c2, reason: r2 }) => {
-                let t1 = match v1.as_ref() { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                let t2 = match v2.as_ref() { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
+            (
+                Value::Signal {
+                    value: v1,
+                    confidence: c1,
+                    reason: r1,
+                },
+                Value::Signal {
+                    value: v2,
+                    confidence: c2,
+                    reason: r2,
+                },
+            ) => {
+                let t1 = match v1.as_ref() {
+                    Value::Trit(t) => *t,
+                    Value::Bool(b) => {
+                        if *b {
+                            1
+                        } else {
+                            -1
+                        }
+                    }
+                    _ => 0,
+                };
+                let t2 = match v2.as_ref() {
+                    Value::Trit(t) => *t,
+                    Value::Bool(b) => {
+                        if *b {
+                            1
+                        } else {
+                            -1
+                        }
+                    }
+                    _ => 0,
+                };
                 let combined_val = Value::Trit(t1.min(t2));
                 let combined_conf = c1.min(*c2);
                 let combined_reason = format!("{} + {}", r1, r2);
-                Ok(Value::Signal { value: Box::new(combined_val), confidence: combined_conf, reason: combined_reason })
+                Ok(Value::Signal {
+                    value: Box::new(combined_val),
+                    confidence: combined_conf,
+                    reason: combined_reason,
+                })
             }
             _ => Err(VmError::runtime_error("signal_and requires 2 Signal values")),
         }
@@ -6571,16 +6896,52 @@ impl BuiltinFunctions {
 
     /// signal_or(s1, s2) → Signal  trit_or values, max confidence, combined reason
     fn signal_or(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("signal_or(s1, s2) requires 2 Signals")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("signal_or(s1, s2) requires 2 Signals"));
+        }
         match (&args[0], &args[1]) {
-            (Value::Signal { value: v1, confidence: c1, reason: r1 },
-             Value::Signal { value: v2, confidence: c2, reason: r2 }) => {
-                let t1 = match v1.as_ref() { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
-                let t2 = match v2.as_ref() { Value::Trit(t) => *t, Value::Bool(b) => if *b {1} else {-1}, _ => 0 };
+            (
+                Value::Signal {
+                    value: v1,
+                    confidence: c1,
+                    reason: r1,
+                },
+                Value::Signal {
+                    value: v2,
+                    confidence: c2,
+                    reason: r2,
+                },
+            ) => {
+                let t1 = match v1.as_ref() {
+                    Value::Trit(t) => *t,
+                    Value::Bool(b) => {
+                        if *b {
+                            1
+                        } else {
+                            -1
+                        }
+                    }
+                    _ => 0,
+                };
+                let t2 = match v2.as_ref() {
+                    Value::Trit(t) => *t,
+                    Value::Bool(b) => {
+                        if *b {
+                            1
+                        } else {
+                            -1
+                        }
+                    }
+                    _ => 0,
+                };
                 let combined_val = Value::Trit(t1.max(t2));
                 let combined_conf = c1.max(*c2);
                 let combined_reason = format!("{} | {}", r1, r2);
-                Ok(Value::Signal { value: Box::new(combined_val), confidence: combined_conf, reason: combined_reason })
+                Ok(Value::Signal {
+                    value: Box::new(combined_val),
+                    confidence: combined_conf,
+                    reason: combined_reason,
+                })
             }
             _ => Err(VmError::runtime_error("signal_or requires 2 Signal values")),
         }
@@ -6588,10 +6949,15 @@ impl BuiltinFunctions {
 
     /// signal_confident(signal, threshold) → Bool  true if confidence >= threshold
     fn signal_confident(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("signal_confident(s, threshold) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("signal_confident(s, threshold) requires 2 args"));
+        }
         match &args[0] {
             Value::Signal { confidence, .. } => {
-                let t = match &args[1] { Value::Number(n) => *n, _ => 0.5 };
+                let t = match &args[1] {
+                    Value::Number(n) => *n,
+                    _ => 0.5,
+                };
                 Ok(Value::Bool(*confidence >= t))
             }
             _ => Err(VmError::runtime_error("signal_confident: first arg must be a Signal")),
@@ -6600,10 +6966,15 @@ impl BuiltinFunctions {
 
     /// signal_uncertain(signal, threshold) → Bool  true if confidence < threshold
     fn signal_uncertain(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("signal_uncertain(s, threshold) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("signal_uncertain(s, threshold) requires 2 args"));
+        }
         match &args[0] {
             Value::Signal { confidence, .. } => {
-                let t = match &args[1] { Value::Number(n) => *n, _ => 0.5 };
+                let t = match &args[1] {
+                    Value::Number(n) => *n,
+                    _ => 0.5,
+                };
                 Ok(Value::Bool(*confidence < t))
             }
             _ => Err(VmError::runtime_error("signal_uncertain: first arg must be a Signal")),
@@ -6613,12 +6984,16 @@ impl BuiltinFunctions {
     /// signal_to_str(signal) → human-readable string
     fn signal_to_str(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
-            Some(Value::Signal { value, confidence, reason }) => {
+            Some(Value::Signal {
+                value,
+                confidence,
+                reason,
+            }) => {
                 let verdict = match value.as_ref() {
-                    Value::Trit(1)  => "YES",
+                    Value::Trit(1) => "YES",
                     Value::Trit(-1) => "NO",
-                    Value::Trit(0)  => "UNCERTAIN",
-                    Value::Bool(true)  => "YES",
+                    Value::Trit(0) => "UNCERTAIN",
+                    Value::Bool(true) => "YES",
                     Value::Bool(false) => "NO",
                     _ => "UNKNOWN",
                 };
@@ -6640,7 +7015,11 @@ impl BuiltinFunctions {
 
     fn normalize_qubit(alpha: f64, beta: f64) -> (f64, f64) {
         let norm = (alpha * alpha + beta * beta).sqrt();
-        if norm < 1e-12 { (1.0, 0.0) } else { (alpha / norm, beta / norm) }
+        if norm < 1e-12 {
+            (1.0, 0.0)
+        } else {
+            (alpha / norm, beta / norm)
+        }
     }
 
     /// qubit_create(alpha, beta) → Qubit   auto-normalizes
@@ -6666,8 +7045,11 @@ impl BuiltinFunctions {
             Some(Value::Qubit { alpha, beta }) => {
                 let inv_sqrt2 = 1.0_f64 / 2.0_f64.sqrt();
                 let new_alpha = inv_sqrt2 * (alpha + beta);
-                let new_beta  = inv_sqrt2 * (alpha - beta);
-                Ok(Value::Qubit { alpha: new_alpha, beta: new_beta })
+                let new_beta = inv_sqrt2 * (alpha - beta);
+                Ok(Value::Qubit {
+                    alpha: new_alpha,
+                    beta: new_beta,
+                })
             }
             _ => Err(VmError::runtime_error("qubit_hadamard(q) requires a Qubit")),
         }
@@ -6676,7 +7058,10 @@ impl BuiltinFunctions {
     /// qubit_pauli_x(q) → Qubit  X gate (quantum NOT): flips |0⟩↔|1⟩
     fn qubit_pauli_x(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
-            Some(Value::Qubit { alpha, beta }) => Ok(Value::Qubit { alpha: *beta, beta: *alpha }),
+            Some(Value::Qubit { alpha, beta }) => Ok(Value::Qubit {
+                alpha: *beta,
+                beta: *alpha,
+            }),
             _ => Err(VmError::runtime_error("qubit_pauli_x(q) requires a Qubit")),
         }
     }
@@ -6684,14 +7069,19 @@ impl BuiltinFunctions {
     /// qubit_pauli_z(q) → Qubit  Z gate: phase flip
     fn qubit_pauli_z(args: &[Value]) -> Result<Value, VmError> {
         match args.first() {
-            Some(Value::Qubit { alpha, beta }) => Ok(Value::Qubit { alpha: *alpha, beta: -*beta }),
+            Some(Value::Qubit { alpha, beta }) => Ok(Value::Qubit {
+                alpha: *alpha,
+                beta: -*beta,
+            }),
             _ => Err(VmError::runtime_error("qubit_pauli_z(q) requires a Qubit")),
         }
     }
 
     /// qubit_phase(q, theta) → Qubit  phase shift by theta radians
     fn qubit_phase(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("qubit_phase(q, theta) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("qubit_phase(q, theta) requires 2 args"));
+        }
         match (&args[0], &args[1]) {
             (Value::Qubit { alpha, beta }, Value::Number(theta)) => {
                 // Apply phase shift to |1⟩ component: beta → beta * e^(i*theta)
@@ -6700,7 +7090,9 @@ impl BuiltinFunctions {
                 let (a, b) = Self::normalize_qubit(*alpha, new_beta);
                 Ok(Value::Qubit { alpha: a, beta: b })
             }
-            _ => Err(VmError::runtime_error("qubit_phase(q, theta) requires Qubit and Number")),
+            _ => Err(VmError::runtime_error(
+                "qubit_phase(q, theta) requires Qubit and Number",
+            )),
         }
     }
 
@@ -6740,8 +7132,10 @@ impl BuiltinFunctions {
         match args.first() {
             Some(Value::Qubit { alpha, beta }) => {
                 let p0 = (alpha * alpha * 100.0).round() as i64;
-                let p1 = (beta  * beta  * 100.0).round() as i64;
-                Ok(Value::Str(format!("|ψ⟩ = {:.3}|0⟩ + {:.3}|1⟩  [P(0)={}%, P(1)={}%]", alpha, beta, p0, p1).into()))
+                let p1 = (beta * beta * 100.0).round() as i64;
+                Ok(Value::Str(
+                    format!("|ψ⟩ = {:.3}|0⟩ + {:.3}|1⟩  [P(0)={}%, P(1)={}%]", alpha, beta, p0, p1).into(),
+                ))
             }
             _ => Err(VmError::runtime_error("qubit_to_str(q) requires a Qubit")),
         }
@@ -6749,10 +7143,18 @@ impl BuiltinFunctions {
 
     /// qubit_entangle(q1, q2) → Array[Qubit, Qubit]  Bell state (maximally entangled)
     fn qubit_entangle(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("qubit_entangle(q1, q2) requires 2 Qubits")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("qubit_entangle(q1, q2) requires 2 Qubits"));
+        }
         let inv_sqrt2 = 1.0_f64 / 2.0_f64.sqrt();
-        let q_a = Value::Qubit { alpha: inv_sqrt2, beta: inv_sqrt2 };
-        let q_b = Value::Qubit { alpha: inv_sqrt2, beta: inv_sqrt2 };
+        let q_a = Value::Qubit {
+            alpha: inv_sqrt2,
+            beta: inv_sqrt2,
+        };
+        let q_b = Value::Qubit {
+            alpha: inv_sqrt2,
+            beta: inv_sqrt2,
+        };
         Ok(Value::from(vec![q_a, q_b]))
     }
 
@@ -6771,7 +7173,9 @@ impl BuiltinFunctions {
 
     /// tryte_create(t0,t1,t2,t3,t4,t5) → Tryte from 6 trit values
     fn tryte_create(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 6 { return Err(VmError::runtime_error("tryte_create(t0..t5) requires 6 trit args")); }
+        if args.len() != 6 {
+            return Err(VmError::runtime_error("tryte_create(t0..t5) requires 6 trit args"));
+        }
         let mut ts = [0i8; 6];
         for (i, a) in args.iter().enumerate() {
             ts[i] = Self::get_trit(a)?;
@@ -6786,7 +7190,9 @@ impl BuiltinFunctions {
 
     /// tryte_from_int(n) → Tryte encoding n in balanced ternary (clamped to -364..+364)
     fn tryte_from_int(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("tryte_from_int(n) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("tryte_from_int(n) requires 1 arg"));
+        }
         let n = match &args[0] {
             Value::Number(x) => (*x as i64).clamp(-364, 364),
             _ => return Err(VmError::runtime_error("tryte_from_int: expected Number")),
@@ -6797,12 +7203,22 @@ impl BuiltinFunctions {
         for (i, &w) in weights.iter().enumerate() {
             // balanced ternary digit: round to nearest
             let _d = if rem >= 0 {
-                if rem >= (w + 1) / 2 { 1 } else { 0 }
+                if rem >= (w + 1) / 2 {
+                    1
+                } else {
+                    0
+                }
             } else {
-                if rem <= -(w + 1) / 2 { -1 } else { 0 }
+                if rem <= -(w + 1) / 2 {
+                    -1
+                } else {
+                    0
+                }
             };
             // greedy decode: pick digit that minimizes remainder
-            let best = [-1i64, 0, 1].iter().copied()
+            let best = [-1i64, 0, 1]
+                .iter()
+                .copied()
                 .min_by_key(|&d| (rem - d * w).abs())
                 .unwrap_or(0);
             ts[i] = best as i8;
@@ -6813,7 +7229,9 @@ impl BuiltinFunctions {
 
     /// tryte_to_int(ty) → Number  decode balanced ternary to integer
     fn tryte_to_int(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("tryte_to_int(ty) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("tryte_to_int(ty) requires 1 arg"));
+        }
         let ts = Self::get_tryte(&args[0])?;
         let weights = [243i64, 81, 27, 9, 3, 1];
         let val: i64 = ts.iter().zip(weights.iter()).map(|(&t, &w)| t as i64 * w).sum();
@@ -6822,17 +7240,27 @@ impl BuiltinFunctions {
 
     /// tryte_to_str(ty) → String like "+-0-+0"
     fn tryte_to_str(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("tryte_to_str(ty) requires 1 arg")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("tryte_to_str(ty) requires 1 arg"));
+        }
         let ts = Self::get_tryte(&args[0])?;
-        let s: String = ts.iter().map(|t| match t {
-            -1 => '-', 0 => '0', 1 => '+', _ => '?',
-        }).collect();
+        let s: String = ts
+            .iter()
+            .map(|t| match t {
+                -1 => '-',
+                0 => '0',
+                1 => '+',
+                _ => '?',
+            })
+            .collect();
         Ok(Value::Str(s.into()))
     }
 
     /// tryte_get(ty, i) → Trit at position i (0=most significant)
     fn tryte_get(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("tryte_get(ty, i) requires 2 args")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("tryte_get(ty, i) requires 2 args"));
+        }
         let ts = Self::get_tryte(&args[0])?;
         let i = match &args[1] {
             Value::Number(n) => (*n as usize).min(5),
@@ -6843,7 +7271,9 @@ impl BuiltinFunctions {
 
     /// tryte_set(ty, i, trit) → new Tryte with position i set to trit
     fn tryte_set(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("tryte_set(ty, i, trit) requires 3 args")); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error("tryte_set(ty, i, trit) requires 3 args"));
+        }
         let mut ts = Self::get_tryte(&args[0])?;
         let i = match &args[1] {
             Value::Number(n) => (*n as usize).min(5),
@@ -6855,36 +7285,50 @@ impl BuiltinFunctions {
 
     /// tryte_and(ty1, ty2) → element-wise trit_and (min)
     fn tryte_and(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("tryte_and(ty1, ty2) requires 2 Trytes")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("tryte_and(ty1, ty2) requires 2 Trytes"));
+        }
         let a = Self::get_tryte(&args[0])?;
         let b = Self::get_tryte(&args[1])?;
         let mut ts = [0i8; 6];
-        for i in 0..6 { ts[i] = a[i].min(b[i]); }
+        for i in 0..6 {
+            ts[i] = a[i].min(b[i]);
+        }
         Ok(Value::Tryte(ts))
     }
 
     /// tryte_or(ty1, ty2) → element-wise trit_or (max)
     fn tryte_or(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("tryte_or(ty1, ty2) requires 2 Trytes")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("tryte_or(ty1, ty2) requires 2 Trytes"));
+        }
         let a = Self::get_tryte(&args[0])?;
         let b = Self::get_tryte(&args[1])?;
         let mut ts = [0i8; 6];
-        for i in 0..6 { ts[i] = a[i].max(b[i]); }
+        for i in 0..6 {
+            ts[i] = a[i].max(b[i]);
+        }
         Ok(Value::Tryte(ts))
     }
 
     /// tryte_not(ty) → element-wise trit_not (negate)
     fn tryte_not(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("tryte_not(ty) requires 1 Tryte")); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("tryte_not(ty) requires 1 Tryte"));
+        }
         let a = Self::get_tryte(&args[0])?;
         let mut ts = [0i8; 6];
-        for i in 0..6 { ts[i] = -a[i]; }
+        for i in 0..6 {
+            ts[i] = -a[i];
+        }
         Ok(Value::Tryte(ts))
     }
 
     /// tryte_add(ty1, ty2) → Tryte  integer add, clamped to -364..+364
     fn tryte_add(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("tryte_add(ty1, ty2) requires 2 Trytes")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("tryte_add(ty1, ty2) requires 2 Trytes"));
+        }
         let a = Self::get_tryte(&args[0])?;
         let b = Self::get_tryte(&args[1])?;
         let weights = [243i64, 81, 27, 9, 3, 1];
@@ -6895,7 +7339,9 @@ impl BuiltinFunctions {
         let mut ts = [0i8; 6];
         let mut rem = sum;
         for (i, &w) in weights.iter().enumerate() {
-            let best = [-1i64, 0, 1].iter().copied()
+            let best = [-1i64, 0, 1]
+                .iter()
+                .copied()
                 .min_by_key(|&d| (rem - d * w).abs())
                 .unwrap_or(0);
             ts[i] = best as i8;
@@ -6906,7 +7352,9 @@ impl BuiltinFunctions {
 
     /// tryte_eq(ty1, ty2) → Bool
     fn tryte_eq(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("tryte_eq(ty1, ty2) requires 2 Trytes")); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("tryte_eq(ty1, ty2) requires 2 Trytes"));
+        }
         let a = Self::get_tryte(&args[0])?;
         let b = Self::get_tryte(&args[1])?;
         Ok(Value::Bool(a == b))
@@ -6920,19 +7368,27 @@ impl BuiltinFunctions {
 
     /// hash_map_new() → Dict
     fn hm_new(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Dict(crate::value::SharedDict::new(std::collections::HashMap::new())))
+        Ok(Value::Dict(crate::value::SharedDict::new(
+            std::collections::HashMap::new(),
+        )))
     }
 
     /// hash_map_insert(map, key, value) → Dict
     fn hm_insert(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 3 {
-            return Err(VmError::runtime_error("hash_map_insert(map, key, value) requires 3 args"));
+            return Err(VmError::runtime_error(
+                "hash_map_insert(map, key, value) requires 3 args",
+            ));
         }
         let key = match &args[1] {
             Value::Str(s) => s.clone(),
             Value::Number(n) => n.to_string().into(),
-            other => return Err(VmError::runtime_error(
-                format!("hash_map_insert: key must be Str or Number, got {:?}", other))),
+            other => {
+                return Err(VmError::runtime_error(format!(
+                    "hash_map_insert: key must be Str or Number, got {:?}",
+                    other
+                )))
+            }
         };
         let mut map = match &args[0] {
             Value::Dict(d) => d.clone().to_map(),
@@ -6950,8 +7406,12 @@ impl BuiltinFunctions {
         let key = match &args[1] {
             Value::Str(s) => s.clone(),
             Value::Number(n) => n.to_string().into(),
-            other => return Err(VmError::runtime_error(
-                format!("hash_map_get: key must be Str or Number, got {:?}", other))),
+            other => {
+                return Err(VmError::runtime_error(format!(
+                    "hash_map_get: key must be Str or Number, got {:?}",
+                    other
+                )))
+            }
         };
         let map = match &args[0] {
             Value::Dict(d) => d,
@@ -6967,8 +7427,7 @@ impl BuiltinFunctions {
         }
         if args.len() != 3 {
             return Err(VmError::runtime_error(
-                "get() expects 2 or 3 arguments: get(map, key) or get(map, key, default)"
-                    .to_string(),
+                "get() expects 2 or 3 arguments: get(map, key) or get(map, key, default)".to_string(),
             ));
         }
         let key = match &args[1] {
@@ -6983,16 +7442,9 @@ impl BuiltinFunctions {
         };
         let map = match &args[0] {
             Value::Dict(d) => d,
-            _ => {
-                return Err(VmError::runtime_error(
-                    "get: first argument must be a Dict".to_string(),
-                ))
-            }
+            _ => return Err(VmError::runtime_error("get: first argument must be a Dict".to_string())),
         };
-        Ok(map
-            .get(&key)
-            
-            .unwrap_or_else(|| args[2].clone()))
+        Ok(map.get(&key).unwrap_or_else(|| args[2].clone()))
     }
 
     /// Python `dict.setdefault`: returns `[updatedDict, value]` (functional update, like `insert`).
@@ -7038,8 +7490,12 @@ impl BuiltinFunctions {
         let key = match &args[1] {
             Value::Str(s) => s.clone(),
             Value::Number(n) => n.to_string().into(),
-            other => return Err(VmError::runtime_error(
-                format!("hash_map_contains: key must be Str or Number, got {:?}", other))),
+            other => {
+                return Err(VmError::runtime_error(format!(
+                    "hash_map_contains: key must be Str or Number, got {:?}",
+                    other
+                )))
+            }
         };
         let map = match &args[0] {
             Value::Dict(d) => d,
@@ -7056,8 +7512,12 @@ impl BuiltinFunctions {
         let key = match &args[1] {
             Value::Str(s) => s.to_string(),
             Value::Number(n) => n.to_string(),
-            other => return Err(VmError::runtime_error(
-                format!("hash_map_remove: key must be Str or Number, got {:?}", other))),
+            other => {
+                return Err(VmError::runtime_error(format!(
+                    "hash_map_remove: key must be Str or Number, got {:?}",
+                    other
+                )))
+            }
         };
         let mut map = match &args[0] {
             Value::Dict(d) => d.clone().to_map(),
@@ -7090,8 +7550,11 @@ impl BuiltinFunctions {
         };
         let mut keys: Vec<Value> = map.keys_k().into_iter().map(Value::Str).collect();
         keys.sort_by(|a, b| {
-            if let (Value::Str(sa), Value::Str(sb)) = (a, b) { sa.cmp(sb) }
-            else { std::cmp::Ordering::Equal }
+            if let (Value::Str(sa), Value::Str(sb)) = (a, b) {
+                sa.cmp(sb)
+            } else {
+                std::cmp::Ordering::Equal
+            }
         });
         Ok(Value::from(keys))
     }
@@ -7124,30 +7587,50 @@ impl BuiltinFunctions {
     }
 
     fn chan_send(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() < 2 { return Err(VmError::runtime_error("chan_send(chan_id, value) requires 2 args")); }
-        let id = match &args[0] { Value::Integer(i) => *i, _ => return Err(VmError::runtime_error("chan_send: first arg must be channel id")) };
+        if args.len() < 2 {
+            return Err(VmError::runtime_error("chan_send(chan_id, value) requires 2 args"));
+        }
+        let id = match &args[0] {
+            Value::Integer(i) => *i,
+            _ => return Err(VmError::runtime_error("chan_send: first arg must be channel id")),
+        };
         let val = args[1].clone();
-        crate::channel_registry::send(id, val).map_err(|e| VmError::runtime_error(e))?;
+        crate::channel_registry::send(id, val).map_err(VmError::runtime_error)?;
         Ok(Value::Null)
     }
 
     fn chan_recv(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("chan_recv(chan_id) requires 1 arg")); }
-        let id = match &args[0] { Value::Integer(i) => *i, _ => return Err(VmError::runtime_error("chan_recv: arg must be channel id")) };
-        crate::channel_registry::recv(id).map_err(|e| VmError::runtime_error(e))
+        if args.is_empty() {
+            return Err(VmError::runtime_error("chan_recv(chan_id) requires 1 arg"));
+        }
+        let id = match &args[0] {
+            Value::Integer(i) => *i,
+            _ => return Err(VmError::runtime_error("chan_recv: arg must be channel id")),
+        };
+        crate::channel_registry::recv(id).map_err(VmError::runtime_error)
     }
 
     fn chan_try_recv(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("chan_try_recv(chan_id) requires 1 arg")); }
-        let id = match &args[0] { Value::Integer(i) => *i, _ => return Err(VmError::runtime_error("chan_try_recv: arg must be channel id")) };
+        if args.is_empty() {
+            return Err(VmError::runtime_error("chan_try_recv(chan_id) requires 1 arg"));
+        }
+        let id = match &args[0] {
+            Value::Integer(i) => *i,
+            _ => return Err(VmError::runtime_error("chan_try_recv: arg must be channel id")),
+        };
         Ok(crate::channel_registry::try_recv(id).unwrap_or(Value::Null))
     }
 
     /// `chan_poll(ch)`: non-blocking receive that tells "nothing waiting" apart from a received `null`:
     /// `[true, value]` when a value was taken, `[false, null]` when the channel is empty (or closed and drained).
     fn chan_poll(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("chan_poll(chan_id) requires 1 arg")); }
-        let id = match &args[0] { Value::Integer(i) => *i, _ => return Err(VmError::runtime_error("chan_poll: arg must be channel id")) };
+        if args.is_empty() {
+            return Err(VmError::runtime_error("chan_poll(chan_id) requires 1 arg"));
+        }
+        let id = match &args[0] {
+            Value::Integer(i) => *i,
+            _ => return Err(VmError::runtime_error("chan_poll: arg must be channel id")),
+        };
         Ok(match crate::channel_registry::try_recv(id) {
             Some(v) => Value::from(vec![Value::Bool(true), v]),
             None => Value::from(vec![Value::Bool(false), Value::Null]),
@@ -7155,8 +7638,13 @@ impl BuiltinFunctions {
     }
 
     fn chan_close(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("chan_close(chan_id) requires 1 arg")); }
-        let id = match &args[0] { Value::Integer(i) => *i, _ => return Err(VmError::runtime_error("chan_close: arg must be channel id")) };
+        if args.is_empty() {
+            return Err(VmError::runtime_error("chan_close(chan_id) requires 1 arg"));
+        }
+        let id = match &args[0] {
+            Value::Integer(i) => *i,
+            _ => return Err(VmError::runtime_error("chan_close: arg must be channel id")),
+        };
         crate::channel_registry::close(id);
         Ok(Value::Null)
     }
@@ -7169,18 +7657,24 @@ impl BuiltinFunctions {
         use crate::value::{SetKey, SharedSet};
         let mut s = std::collections::BTreeSet::new();
         for a in args {
-            if let Some(k) = SetKey::from_value(a) { s.insert(k); }
+            if let Some(k) = SetKey::from_value(a) {
+                s.insert(k);
+            }
         }
         Ok(Value::Set(SharedSet::new(s)))
     }
 
     fn set_from_array(args: &[Value]) -> Result<Value, VmError> {
         use crate::value::{SetKey, SharedSet};
-        if args.is_empty() { return Err(VmError::runtime_error("set_from_array(arr) requires 1 arg")); }
+        if args.is_empty() {
+            return Err(VmError::runtime_error("set_from_array(arr) requires 1 arg"));
+        }
         let mut s = std::collections::BTreeSet::new();
         if let Value::Array(arr) = &args[0] {
             for v in arr.iter_cloned() {
-                if let Some(k) = SetKey::from_value(&v) { s.insert(k); }
+                if let Some(k) = SetKey::from_value(&v) {
+                    s.insert(k);
+                }
             }
         }
         Ok(Value::Set(SharedSet::new(s)))
@@ -7189,10 +7683,14 @@ impl BuiltinFunctions {
     /// `set_add(set, value)`: adds in place and returns the same set.
     fn set_add(args: &[Value]) -> Result<Value, VmError> {
         use crate::value::SetKey;
-        if args.len() < 2 { return Err(VmError::runtime_error("set_add(set, value) requires 2 args")); }
+        if args.len() < 2 {
+            return Err(VmError::runtime_error("set_add(set, value) requires 2 args"));
+        }
         match &args[0] {
             Value::Set(s) => {
-                if let Some(k) = SetKey::from_value(&args[1]) { s.insert(k); }
+                if let Some(k) = SetKey::from_value(&args[1]) {
+                    s.insert(k);
+                }
                 Ok(args[0].clone())
             }
             _ => Err(VmError::runtime_error("set_add: first arg must be a set")),
@@ -7202,10 +7700,14 @@ impl BuiltinFunctions {
     /// `set_remove(set, value)`: removes in place and returns the same set.
     fn set_remove(args: &[Value]) -> Result<Value, VmError> {
         use crate::value::SetKey;
-        if args.len() < 2 { return Err(VmError::runtime_error("set_remove(set, value) requires 2 args")); }
+        if args.len() < 2 {
+            return Err(VmError::runtime_error("set_remove(set, value) requires 2 args"));
+        }
         match &args[0] {
             Value::Set(s) => {
-                if let Some(k) = SetKey::from_value(&args[1]) { s.remove(&k); }
+                if let Some(k) = SetKey::from_value(&args[1]) {
+                    s.remove(&k);
+                }
                 Ok(args[0].clone())
             }
             _ => Err(VmError::runtime_error("set_remove: first arg must be a set")),
@@ -7214,7 +7716,9 @@ impl BuiltinFunctions {
 
     fn set_has(args: &[Value]) -> Result<Value, VmError> {
         use crate::value::SetKey;
-        if args.len() < 2 { return Err(VmError::runtime_error("set_has(set, value) requires 2 args")); }
+        if args.len() < 2 {
+            return Err(VmError::runtime_error("set_has(set, value) requires 2 args"));
+        }
         let s = match &args[0] {
             Value::Set(s) => s,
             _ => return Err(VmError::runtime_error("set_has: first arg must be a set")),
@@ -7224,7 +7728,9 @@ impl BuiltinFunctions {
     }
 
     fn set_size(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("set_size(set) requires 1 arg")); }
+        if args.is_empty() {
+            return Err(VmError::runtime_error("set_size(set) requires 1 arg"));
+        }
         let s = match &args[0] {
             Value::Set(s) => s,
             _ => return Err(VmError::runtime_error("set_size: arg must be a set")),
@@ -7233,7 +7739,9 @@ impl BuiltinFunctions {
     }
 
     fn set_to_array(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("set_to_array(set) requires 1 arg")); }
+        if args.is_empty() {
+            return Err(VmError::runtime_error("set_to_array(set) requires 1 arg"));
+        }
         let s = match &args[0] {
             Value::Set(s) => s,
             _ => return Err(VmError::runtime_error("set_to_array: arg must be a set")),
@@ -7244,7 +7752,9 @@ impl BuiltinFunctions {
 
     /// `set_clear(set)`: empties the set in place and returns it.
     fn set_clear(args: &[Value]) -> Result<Value, VmError> {
-        if args.is_empty() { return Err(VmError::runtime_error("set_clear(set) requires 1 arg")); }
+        if args.is_empty() {
+            return Err(VmError::runtime_error("set_clear(set) requires 1 arg"));
+        }
         match &args[0] {
             Value::Set(s) => {
                 s.clear();
@@ -7254,8 +7764,17 @@ impl BuiltinFunctions {
         }
     }
 
-    fn two_sets<'a>(who: &str, args: &'a [Value]) -> Result<(std::collections::BTreeSet<crate::value::SetKey>, std::collections::BTreeSet<crate::value::SetKey>), VmError> {
-        match (args.get(0), args.get(1)) {
+    fn two_sets(
+        who: &str,
+        args: &[Value],
+    ) -> Result<
+        (
+            std::collections::BTreeSet<crate::value::SetKey>,
+            std::collections::BTreeSet<crate::value::SetKey>,
+        ),
+        VmError,
+    > {
+        match (args.first(), args.get(1)) {
             (Some(Value::Set(a)), Some(Value::Set(b))) => Ok((a.to_btree(), b.to_btree())),
             _ => Err(VmError::runtime_error(format!("{}(a, b) requires 2 sets", who))),
         }
@@ -7268,12 +7787,16 @@ impl BuiltinFunctions {
 
     fn set_intersection(args: &[Value]) -> Result<Value, VmError> {
         let (a, b) = Self::two_sets("set_intersection", args)?;
-        Ok(Value::Set(crate::value::SharedSet::new(a.intersection(&b).cloned().collect())))
+        Ok(Value::Set(crate::value::SharedSet::new(
+            a.intersection(&b).cloned().collect(),
+        )))
     }
 
     fn set_difference(args: &[Value]) -> Result<Value, VmError> {
         let (a, b) = Self::two_sets("set_difference", args)?;
-        Ok(Value::Set(crate::value::SharedSet::new(a.difference(&b).cloned().collect())))
+        Ok(Value::Set(crate::value::SharedSet::new(
+            a.difference(&b).cloned().collect(),
+        )))
     }
 
     // =========================================================
@@ -7292,30 +7815,30 @@ impl BuiltinFunctions {
         for row in outer.iter_cloned() {
             let edges = match row {
                 Value::Array(a) => a,
-                _ => return Err(VmError::runtime_error(
-                    "dijkstra: each row in adj_list must be an Array",
-                )),
+                _ => {
+                    return Err(VmError::runtime_error(
+                        "dijkstra: each row in adj_list must be an Array",
+                    ))
+                }
             };
             let mut ev: Vec<(usize, i64)> = Vec::with_capacity(edges.len());
             for e in edges.iter_cloned() {
                 let d = match e {
                     Value::Dict(d) => d,
-                    _ => return Err(VmError::runtime_error(
-                        "dijkstra: each edge must be a Dict {to, weight}",
-                    )),
+                    _ => {
+                        return Err(VmError::runtime_error(
+                            "dijkstra: each edge must be a Dict {to, weight}",
+                        ))
+                    }
                 };
                 let to = match d.get("to") {
                     Some(Value::Number(n)) => n as usize,
-                    _ => return Err(VmError::runtime_error(
-                        "dijkstra: edge missing numeric 'to' field",
-                    )),
+                    _ => return Err(VmError::runtime_error("dijkstra: edge missing numeric 'to' field")),
                 };
                 let weight = match d.get("weight") {
                     Some(Value::Number(n)) => n as i64,
                     None => 1,
-                    _ => return Err(VmError::runtime_error(
-                        "dijkstra: edge 'weight' must be a Number",
-                    )),
+                    _ => return Err(VmError::runtime_error("dijkstra: edge 'weight' must be a Number")),
                 };
                 ev.push((to, weight));
             }
@@ -7325,18 +7848,22 @@ impl BuiltinFunctions {
     }
 
     fn run_dijkstra(adj: &[Vec<(usize, i64)>], source: usize) -> Vec<i64> {
-        use std::collections::BinaryHeap;
         use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
         const INF: i64 = i64::MAX / 2;
         let n = adj.len();
         let mut dist = vec![INF; n];
-        if source >= n { return dist; }
+        if source >= n {
+            return dist;
+        }
         dist[source] = 0;
         // min-heap: (dist, vertex)
         let mut heap = BinaryHeap::new();
         heap.push(Reverse((0i64, source)));
         while let Some(Reverse((d, u))) = heap.pop() {
-            if d > dist[u] { continue; }
+            if d > dist[u] {
+                continue;
+            }
             for &(v, w) in &adj[u] {
                 let nd = d.saturating_add(w);
                 if nd < dist[v] {
@@ -7370,7 +7897,9 @@ impl BuiltinFunctions {
     ///   or an empty array if target is unreachable.
     fn dijkstra_path(args: &[Value]) -> Result<Value, VmError> {
         if args.len() != 3 {
-            return Err(VmError::runtime_error("dijkstra_path(adj_list, source, target) requires 3 args"));
+            return Err(VmError::runtime_error(
+                "dijkstra_path(adj_list, source, target) requires 3 args",
+            ));
         }
         let adj = Self::parse_adj_list(&args[0])?;
         let source = match &args[1] {
@@ -7386,8 +7915,8 @@ impl BuiltinFunctions {
             return Ok(Value::from(Vec::new()));
         }
         // Run Dijkstra while tracking predecessors
-        use std::collections::BinaryHeap;
         use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
         const INF: i64 = i64::MAX / 2;
         let mut dist = vec![INF; n];
         let mut prev: Vec<Option<usize>> = vec![None; n];
@@ -7395,7 +7924,9 @@ impl BuiltinFunctions {
         let mut heap = BinaryHeap::new();
         heap.push(Reverse((0i64, source)));
         while let Some(Reverse((d, u))) = heap.pop() {
-            if d > dist[u] { continue; }
+            if d > dist[u] {
+                continue;
+            }
             for &(v, w) in &adj[u] {
                 let nd = d.saturating_add(w);
                 if nd < dist[v] {
@@ -7413,7 +7944,9 @@ impl BuiltinFunctions {
         let mut cur = target;
         loop {
             path.push(Value::Number(cur as f64));
-            if cur == source { break; }
+            if cur == source {
+                break;
+            }
             match prev[cur] {
                 Some(p) => cur = p,
                 None => return Ok(Value::from(Vec::new())),
@@ -7430,152 +7963,342 @@ impl BuiltinFunctions {
 
         // ── keyword / greeting giveaways (checked first  fast) ─────────────
         // Telugu (checked BEFORE Hindi because "namaskaram" contains "namaskar")
-        if lo.contains("namaskaram") || lo.contains("baagunnara") || lo.contains("ela unnaru")
-            || lo.contains("ela unnav") || lo.contains("em chestunnav") || lo.contains("cheppandi")
-            || lo.contains("enti") || lo.contains("meeru") || lo.contains("nenu")
-            || lo.contains("mama") || lo.contains("anna")
-            || lo.contains("akkada") || lo.contains("ikkada") || lo.contains("eppudu")
-            || lo.contains("enduku") || lo.contains("cheyyi") || lo.contains("raayandi")
-            || lo.contains("baaga") || lo.contains("manchidi")
-            || lo.contains("dhanyavaadalu") || lo.contains("sare") || lo.contains("avunu")
-            || lo.contains("kaadu") || lo.contains("em chesthav") || lo.contains("evaru")
-            || lo.contains("baagunnava") || lo.contains("veltunna")
-        { return "te"; }
+        if lo.contains("namaskaram")
+            || lo.contains("baagunnara")
+            || lo.contains("ela unnaru")
+            || lo.contains("ela unnav")
+            || lo.contains("em chestunnav")
+            || lo.contains("cheppandi")
+            || lo.contains("enti")
+            || lo.contains("meeru")
+            || lo.contains("nenu")
+            || lo.contains("mama")
+            || lo.contains("anna")
+            || lo.contains("akkada")
+            || lo.contains("ikkada")
+            || lo.contains("eppudu")
+            || lo.contains("enduku")
+            || lo.contains("cheyyi")
+            || lo.contains("raayandi")
+            || lo.contains("baaga")
+            || lo.contains("manchidi")
+            || lo.contains("dhanyavaadalu")
+            || lo.contains("sare")
+            || lo.contains("avunu")
+            || lo.contains("kaadu")
+            || lo.contains("em chesthav")
+            || lo.contains("evaru")
+            || lo.contains("baagunnava")
+            || lo.contains("veltunna")
+        {
+            return "te";
+        }
         // Hindi
-        if lo.contains("namaste") || (lo.contains("namaskar") && !lo.contains("namaskaram"))
-            || lo.contains("kaise ho") || lo.contains("kya hai") || lo.contains("kya haal")
-            || lo.contains("aap") || lo.contains("kaise") || lo.contains("kya kar")
-            || lo.contains("mujhe") || lo.contains("batao") || lo.contains("bhai")
-            || lo.contains("dhanyavad") || lo.contains("shukriya") || lo.contains("bahut")
-            || lo.contains("acha") || lo.contains("theek") || lo.contains("haan")
-            || lo.contains("nahi") || lo.contains("kuch") || lo.contains("kaun")
-            || lo.contains("kahan") || lo.contains("kaise hain") || lo.contains("kya hota")
-            || lo.contains("samjhao") || lo.contains("alvida") || lo.contains("phir milenge")
-            || lo.contains("madad") || lo.contains("kisne") || lo.contains("kaun ho")
-        { return "hi"; }
+        if lo.contains("namaste")
+            || (lo.contains("namaskar") && !lo.contains("namaskaram"))
+            || lo.contains("kaise ho")
+            || lo.contains("kya hai")
+            || lo.contains("kya haal")
+            || lo.contains("aap")
+            || lo.contains("kaise")
+            || lo.contains("kya kar")
+            || lo.contains("mujhe")
+            || lo.contains("batao")
+            || lo.contains("bhai")
+            || lo.contains("dhanyavad")
+            || lo.contains("shukriya")
+            || lo.contains("bahut")
+            || lo.contains("acha")
+            || lo.contains("theek")
+            || lo.contains("haan")
+            || lo.contains("nahi")
+            || lo.contains("kuch")
+            || lo.contains("kaun")
+            || lo.contains("kahan")
+            || lo.contains("kaise hain")
+            || lo.contains("kya hota")
+            || lo.contains("samjhao")
+            || lo.contains("alvida")
+            || lo.contains("phir milenge")
+            || lo.contains("madad")
+            || lo.contains("kisne")
+            || lo.contains("kaun ho")
+        {
+            return "hi";
+        }
         // Tamil
-        if lo.contains("vanakkam") || lo.contains("epdi irukeenga") || lo.contains("eppadi")
-            || lo.contains("nandri") || lo.contains("enna") || lo.contains("sollunga")
-            || lo.contains("panna") || lo.contains("irukku") || lo.contains("theriyum")
-            || lo.contains("nalla") || lo.contains("romba") || lo.contains("vaanga")
-        { return "ta"; }
+        if lo.contains("vanakkam")
+            || lo.contains("epdi irukeenga")
+            || lo.contains("eppadi")
+            || lo.contains("nandri")
+            || lo.contains("enna")
+            || lo.contains("sollunga")
+            || lo.contains("panna")
+            || lo.contains("irukku")
+            || lo.contains("theriyum")
+            || lo.contains("nalla")
+            || lo.contains("romba")
+            || lo.contains("vaanga")
+        {
+            return "ta";
+        }
         // Kannada
-        if lo.contains("namaskara") || lo.contains("hegiddira") || lo.contains("hege")
-            || lo.contains("dhanyavadagalu") || lo.contains("yenu") || lo.contains("enu")
-            || lo.contains("heli") || lo.contains("maadi") || lo.contains("banni")
-        { return "kn"; }
+        if lo.contains("namaskara")
+            || lo.contains("hegiddira")
+            || lo.contains("hege")
+            || lo.contains("dhanyavadagalu")
+            || lo.contains("yenu")
+            || lo.contains("enu")
+            || lo.contains("heli")
+            || lo.contains("maadi")
+            || lo.contains("banni")
+        {
+            return "kn";
+        }
         // Malayalam
-        if lo.contains("namaskkaram") || lo.contains("sugamaano") || lo.contains("enthanu")
-            || lo.contains("nanni") || lo.contains("sthuthikal") || lo.contains("eppadi")
-        { return "ml"; }
+        if lo.contains("namaskkaram")
+            || lo.contains("sugamaano")
+            || lo.contains("enthanu")
+            || lo.contains("nanni")
+            || lo.contains("sthuthikal")
+            || lo.contains("eppadi")
+        {
+            return "ml";
+        }
         // Bengali
-        if lo.contains("nomoshkar") || lo.contains("kemon acho") || lo.contains("kemon achho")
-            || lo.contains("dhonnobad") || lo.contains("bolo") || lo.contains("aacha")
-        { return "bn"; }
+        if lo.contains("nomoshkar")
+            || lo.contains("kemon acho")
+            || lo.contains("kemon achho")
+            || lo.contains("dhonnobad")
+            || lo.contains("bolo")
+            || lo.contains("aacha")
+        {
+            return "bn";
+        }
         // Marathi
-        if lo.contains("namaskar") || lo.contains("kasa aahat") || lo.contains("kasa aahes")
-            || lo.contains("dhanyavad") || lo.contains("kay") || lo.contains("sangaa")
-        { return "mr"; }
+        if lo.contains("namaskar")
+            || lo.contains("kasa aahat")
+            || lo.contains("kasa aahes")
+            || lo.contains("dhanyavad")
+            || lo.contains("kay")
+            || lo.contains("sangaa")
+        {
+            return "mr";
+        }
         // Gujarati
-        if lo.contains("kem cho") || lo.contains("aabhar") || lo.contains("shu")
-        { return "gu"; }
+        if lo.contains("kem cho") || lo.contains("aabhar") || lo.contains("shu") {
+            return "gu";
+        }
         // Punjabi
-        if lo.contains("sat sri akaal") || lo.contains("ki haal") || lo.contains("meherbani")
-        { return "pa"; }
+        if lo.contains("sat sri akaal") || lo.contains("ki haal") || lo.contains("meherbani") {
+            return "pa";
+        }
         // Urdu
-        if lo.contains("adaab") || lo.contains("kaise hain aap") || lo.contains("shukriya")
-            || lo.contains("salaam") || lo.contains("khuda hafiz")
-        { return "ur"; }
+        if lo.contains("adaab")
+            || lo.contains("kaise hain aap")
+            || lo.contains("shukriya")
+            || lo.contains("salaam")
+            || lo.contains("khuda hafiz")
+        {
+            return "ur";
+        }
         // Spanish
-        if lo.contains("hola") || lo.contains("buenos") || lo.contains("buenas")
-            || lo.contains("gracias") || lo.contains("por favor") || lo.contains("como estas")
-            || lo.contains("cómo estás") || lo.contains("que tal") || lo.contains("adios")
-            || lo.contains("adiós") || lo.contains("necesito") || lo.contains("puedes")
-            || lo.contains("ayuda") || lo == "vale" || lo.contains("entendido")
-            || lo.contains("genial") || lo.contains("hasta luego") || lo.contains("nos vemos")
-        { return "es"; }
+        if lo.contains("hola")
+            || lo.contains("buenos")
+            || lo.contains("buenas")
+            || lo.contains("gracias")
+            || lo.contains("por favor")
+            || lo.contains("como estas")
+            || lo.contains("cómo estás")
+            || lo.contains("que tal")
+            || lo.contains("adios")
+            || lo.contains("adiós")
+            || lo.contains("necesito")
+            || lo.contains("puedes")
+            || lo.contains("ayuda")
+            || lo == "vale"
+            || lo.contains("entendido")
+            || lo.contains("genial")
+            || lo.contains("hasta luego")
+            || lo.contains("nos vemos")
+        {
+            return "es";
+        }
         // French
-        if lo.contains("bonjour") || lo.contains("salut") || lo.contains("merci")
-            || lo.contains("s'il vous") || lo.contains("comment allez") || lo.contains("au revoir")
-            || lo.contains("bonsoir") || lo.contains("je suis") || lo.contains("oui")
-            || lo.contains("non merci") || lo.contains("excusez")
-        { return "fr"; }
+        if lo.contains("bonjour")
+            || lo.contains("salut")
+            || lo.contains("merci")
+            || lo.contains("s'il vous")
+            || lo.contains("comment allez")
+            || lo.contains("au revoir")
+            || lo.contains("bonsoir")
+            || lo.contains("je suis")
+            || lo.contains("oui")
+            || lo.contains("non merci")
+            || lo.contains("excusez")
+        {
+            return "fr";
+        }
         // German
-        if lo.contains("guten tag") || lo.contains("guten morgen") || lo.contains("hallo")
-            || lo.contains("danke") || lo.contains("bitte") || lo.contains("wie geht")
-            || lo.contains("tschüss") || lo.contains("tschuss") || lo.contains("auf wiedersehen")
-            || lo.contains("ich bin") || lo.contains("kannst du")
-        { return "de"; }
+        if lo.contains("guten tag")
+            || lo.contains("guten morgen")
+            || lo.contains("hallo")
+            || lo.contains("danke")
+            || lo.contains("bitte")
+            || lo.contains("wie geht")
+            || lo.contains("tschüss")
+            || lo.contains("tschuss")
+            || lo.contains("auf wiedersehen")
+            || lo.contains("ich bin")
+            || lo.contains("kannst du")
+        {
+            return "de";
+        }
         // Italian
-        if lo.contains("ciao") || lo.contains("buongiorno") || lo.contains("buonasera")
-            || lo.contains("grazie") || lo.contains("per favore") || lo.contains("come stai")
-            || lo.contains("arrivederci") || lo.contains("sono")
-        { return "it"; }
+        if lo.contains("ciao")
+            || lo.contains("buongiorno")
+            || lo.contains("buonasera")
+            || lo.contains("grazie")
+            || lo.contains("per favore")
+            || lo.contains("come stai")
+            || lo.contains("arrivederci")
+            || lo.contains("sono")
+        {
+            return "it";
+        }
         // Portuguese
-        if lo.contains("olá") || lo.contains("ola") || lo.contains("obrigado") || lo.contains("obrigada")
-            || lo.contains("como você") || lo.contains("bom dia") || lo.contains("boa tarde")
-            || lo.contains("boa noite") || lo.contains("tchau") || lo.contains("tudo bem")
-            || lo.contains("até logo") || lo.contains("ate logo")
-        { return "pt"; }
+        if lo.contains("olá")
+            || lo.contains("ola")
+            || lo.contains("obrigado")
+            || lo.contains("obrigada")
+            || lo.contains("como você")
+            || lo.contains("bom dia")
+            || lo.contains("boa tarde")
+            || lo.contains("boa noite")
+            || lo.contains("tchau")
+            || lo.contains("tudo bem")
+            || lo.contains("até logo")
+            || lo.contains("ate logo")
+        {
+            return "pt";
+        }
         // Russian
-        if lo.contains("привет") || lo.contains("здравствуйте") || lo.contains("спасибо")
-            || lo.contains("пожалуйста") || lo.contains("как дела") || lo.contains("хорошо")
-            || lo.contains("до свидания") || lo.contains("помоги") || lo.contains("что")
-        { return "ru"; }
+        if lo.contains("привет")
+            || lo.contains("здравствуйте")
+            || lo.contains("спасибо")
+            || lo.contains("пожалуйста")
+            || lo.contains("как дела")
+            || lo.contains("хорошо")
+            || lo.contains("до свидания")
+            || lo.contains("помоги")
+            || lo.contains("что")
+        {
+            return "ru";
+        }
         // Japanese
-        if lo.contains("こんにちは") || lo.contains("おはよう") || lo.contains("こんばんは")
-            || lo.contains("ありがとう") || lo.contains("お願い") || lo.contains("さようなら")
-            || lo.contains("すみません") || lo.contains("はい") || lo.contains("元気")
-        { return "ja"; }
+        if lo.contains("こんにちは")
+            || lo.contains("おはよう")
+            || lo.contains("こんばんは")
+            || lo.contains("ありがとう")
+            || lo.contains("お願い")
+            || lo.contains("さようなら")
+            || lo.contains("すみません")
+            || lo.contains("はい")
+            || lo.contains("元気")
+        {
+            return "ja";
+        }
         // Korean
-        if lo.contains("안녕") || lo.contains("감사") || lo.contains("고마워")
-            || lo.contains("도와줘") || lo.contains("네") || lo.contains("아니요")
-        { return "ko"; }
+        if lo.contains("안녕")
+            || lo.contains("감사")
+            || lo.contains("고마워")
+            || lo.contains("도와줘")
+            || lo.contains("네")
+            || lo.contains("아니요")
+        {
+            return "ko";
+        }
         // Chinese
-        if lo.contains("你好") || lo.contains("谢谢") || lo.contains("请") || lo.contains("再见")
-            || lo.contains("怎么") || lo.contains("什么") || lo.contains("帮")
-        { return "zh"; }
+        if lo.contains("你好")
+            || lo.contains("谢谢")
+            || lo.contains("请")
+            || lo.contains("再见")
+            || lo.contains("怎么")
+            || lo.contains("什么")
+            || lo.contains("帮")
+        {
+            return "zh";
+        }
         // Arabic
-        if lo.contains("مرحبا") || lo.contains("شكرا") || lo.contains("من فضلك")
-            || lo.contains("كيف") || lo.contains("مع السلامة") || lo.contains("أهلا")
-        { return "ar"; }
+        if lo.contains("مرحبا")
+            || lo.contains("شكرا")
+            || lo.contains("من فضلك")
+            || lo.contains("كيف")
+            || lo.contains("مع السلامة")
+            || lo.contains("أهلا")
+        {
+            return "ar";
+        }
         // Turkish
-        if lo.contains("merhaba") || lo.contains("teşekkür") || lo.contains("nasılsın")
-            || lo.contains("lütfen") || lo.contains("güle güle") || lo.contains("evet")
+        if lo.contains("merhaba")
+            || lo.contains("teşekkür")
+            || lo.contains("nasılsın")
+            || lo.contains("lütfen")
+            || lo.contains("güle güle")
+            || lo.contains("evet")
             || lo.contains("hayır")
-        { return "tr"; }
+        {
+            return "tr";
+        }
         // Dutch
-        if lo.contains("hallo") || lo.contains("bedankt") || lo.contains("alsjeblieft")
-            || lo.contains("hoe gaat het") || lo.contains("tot ziens") || lo.contains("dank je")
-        { return "nl"; }
+        if lo.contains("hallo")
+            || lo.contains("bedankt")
+            || lo.contains("alsjeblieft")
+            || lo.contains("hoe gaat het")
+            || lo.contains("tot ziens")
+            || lo.contains("dank je")
+        {
+            return "nl";
+        }
         // Polish
-        if lo.contains("cześć") || lo.contains("dzień dobry") || lo.contains("dziękuję")
-            || lo.contains("proszę") || lo.contains("jak się masz") || lo.contains("do widzenia")
-        { return "pl"; }
+        if lo.contains("cześć")
+            || lo.contains("dzień dobry")
+            || lo.contains("dziękuję")
+            || lo.contains("proszę")
+            || lo.contains("jak się masz")
+            || lo.contains("do widzenia")
+        {
+            return "pl";
+        }
         // Thai
         if lo.contains("สวัสดี") || lo.contains("ขอบคุณ") || lo.contains("ครับ") || lo.contains("ค่ะ")
-        { return "th"; }
+        {
+            return "th";
+        }
         // Vietnamese
-        if lo.contains("xin chào") || lo.contains("cảm ơn") || lo.contains("xin")
-        { return "vi"; }
+        if lo.contains("xin chào") || lo.contains("cảm ơn") || lo.contains("xin") {
+            return "vi";
+        }
         // Indonesian / Malay
-        if lo.contains("selamat") || lo.contains("terima kasih") || lo.contains("tolong")
-            || lo.contains("apa kabar")
-        { return "id"; }
+        if lo.contains("selamat") || lo.contains("terima kasih") || lo.contains("tolong") || lo.contains("apa kabar") {
+            return "id";
+        }
         // Swahili
-        if lo.contains("habari") || lo.contains("asante") || lo.contains("tafadhali")
-            || lo.contains("kwaheri")
-        { return "sw"; }
+        if lo.contains("habari") || lo.contains("asante") || lo.contains("tafadhali") || lo.contains("kwaheri") {
+            return "sw";
+        }
         // Hebrew
-        if lo.contains("שלום") || lo.contains("תודה") || lo.contains("בבקשה")
-        { return "he"; }
+        if lo.contains("שלום") || lo.contains("תודה") || lo.contains("בבקשה") {
+            return "he";
+        }
         // Greek
-        if lo.contains("γεια") || lo.contains("ευχαριστώ") || lo.contains("παρακαλώ")
-        { return "el"; }
+        if lo.contains("γεια") || lo.contains("ευχαριστώ") || lo.contains("παρακαλώ") {
+            return "el";
+        }
         // Swedish
-        if lo.contains("hej") || lo.contains("tack") || lo.contains("snälla")
-            || lo.contains("hur mår du")
-        { return "sv"; }
+        if lo.contains("hej") || lo.contains("tack") || lo.contains("snälla") || lo.contains("hur mår du") {
+            return "sv";
+        }
 
         // ── Unicode script detection (fallback for pure-script text) ────────
         let mut devanagari = 0u32;
@@ -7594,7 +8317,10 @@ impl BuiltinFunctions {
         let mut greek_c = 0u32;
         let mut gujarati_c = 0u32;
         let mut gurmukhi_c = 0u32;
-        let total = q.chars().filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation()).count() as u32;
+        let total = q
+            .chars()
+            .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+            .count() as u32;
         for ch in q.chars() {
             match ch as u32 {
                 0x0900..=0x097F => devanagari += 1,
@@ -7608,7 +8334,7 @@ impl BuiltinFunctions {
                 0x0400..=0x04FF => cyrillic += 1,
                 0x4E00..=0x9FFF | 0x3400..=0x4DBF => cjk += 1,
                 0xAC00..=0xD7AF | 0x1100..=0x11FF => hangul += 1,
-                0x3040..=0x309F | 0x30A0..=0x30FF => hiragana_katakana += 1,
+                0x3040..=0x30FF => hiragana_katakana += 1,
                 0x0600..=0x06FF | 0x0750..=0x077F => arabic_c += 1,
                 0x0E00..=0x0E7F => thai_c += 1,
                 0x0590..=0x05FF => hebrew_c += 1,
@@ -7617,22 +8343,54 @@ impl BuiltinFunctions {
             }
         }
         let threshold = if total > 4 { total / 4 } else { 1 };
-        if devanagari >= threshold  { return "hi"; }
-        if telugu_c >= threshold    { return "te"; }
-        if tamil_c >= threshold     { return "ta"; }
-        if kannada_c >= threshold   { return "kn"; }
-        if malayalam_c >= threshold { return "ml"; }
-        if bengali_c >= threshold   { return "bn"; }
-        if gujarati_c >= threshold  { return "gu"; }
-        if gurmukhi_c >= threshold  { return "pa"; }
-        if cyrillic >= threshold    { return "ru"; }
-        if hiragana_katakana >= threshold { return "ja"; }
-        if hangul >= threshold      { return "ko"; }
-        if cjk >= threshold         { return "zh"; }
-        if arabic_c >= threshold    { return "ar"; }
-        if thai_c >= threshold      { return "th"; }
-        if hebrew_c >= threshold    { return "he"; }
-        if greek_c >= threshold     { return "el"; }
+        if devanagari >= threshold {
+            return "hi";
+        }
+        if telugu_c >= threshold {
+            return "te";
+        }
+        if tamil_c >= threshold {
+            return "ta";
+        }
+        if kannada_c >= threshold {
+            return "kn";
+        }
+        if malayalam_c >= threshold {
+            return "ml";
+        }
+        if bengali_c >= threshold {
+            return "bn";
+        }
+        if gujarati_c >= threshold {
+            return "gu";
+        }
+        if gurmukhi_c >= threshold {
+            return "pa";
+        }
+        if cyrillic >= threshold {
+            return "ru";
+        }
+        if hiragana_katakana >= threshold {
+            return "ja";
+        }
+        if hangul >= threshold {
+            return "ko";
+        }
+        if cjk >= threshold {
+            return "zh";
+        }
+        if arabic_c >= threshold {
+            return "ar";
+        }
+        if thai_c >= threshold {
+            return "th";
+        }
+        if hebrew_c >= threshold {
+            return "he";
+        }
+        if greek_c >= threshold {
+            return "el";
+        }
 
         "en"
     }
@@ -7852,26 +8610,27 @@ impl BuiltinFunctions {
 
         if question.trim().is_empty() {
             return "I'm ready to help! Ask me anything  science, tech, history, coding, math, or just chat. 💬\n\n\
-                    *What's on your mind?*".to_string();
+                    *What's on your mind?*"
+                .to_string();
         }
 
         // Normalize Unicode math operators to ASCII equivalents
         let question = question
-            .replace('\u{2212}', "-")   // − MINUS SIGN
-            .replace('\u{2013}', "-")   //  EN DASH
-            .replace('\u{2014}', "-")   //  EM DASH
-            .replace('\u{00D7}', "*")   // × MULTIPLICATION SIGN
-            .replace('\u{00F7}', "/")   // ÷ DIVISION SIGN
-            .replace('\u{00B2}', "^2")  // ² SUPERSCRIPT TWO
-            .replace('\u{00B3}', "^3")  // ³ SUPERSCRIPT THREE
-            .replace('\u{2018}', "'")   // ' LEFT SINGLE QUOTE
-            .replace('\u{2019}', "'")   // ' RIGHT SINGLE QUOTE
-            .replace('\u{201C}', "\"")  // " LEFT DOUBLE QUOTE
-            .replace('\u{201D}', "\""); // " RIGHT DOUBLE QUOTE
+            .replace(['\u{2212}', '\u{2013}', '\u{2014}'], "-") //  EM DASH
+            .replace('\u{00D7}', "*") // × MULTIPLICATION SIGN
+            .replace('\u{00F7}', "/") // ÷ DIVISION SIGN
+            .replace('\u{00B2}', "^2") // ² SUPERSCRIPT TWO
+            .replace('\u{00B3}', "^3") // ³ SUPERSCRIPT THREE
+            .replace(['\u{2018}', '\u{2019}'], "'") // ' RIGHT SINGLE QUOTE
+            .replace(['\u{201C}', '\u{201D}'], "\""); // " RIGHT DOUBLE QUOTE
         let question = question.trim();
 
         let q_lower = question.to_lowercase();
-        let q_clean = q_lower.trim_end_matches('?').trim_end_matches('!').trim_end_matches('.').trim();
+        let q_clean = q_lower
+            .trim_end_matches('?')
+            .trim_end_matches('!')
+            .trim_end_matches('.')
+            .trim();
 
         // Detect user's chat language
         let chat_lang = Self::detect_chat_lang(question);
@@ -7880,29 +8639,80 @@ impl BuiltinFunctions {
         // "hi i am deepthi", "my name is sai", "call me sundar"
         let user_name: Option<String> = {
             let patterns = [
-                "i am ", "i'm ", "im ", "my name is ", "my name's ", "call me ", "i go by ",
-                "am ", "this is ", "hey i am ", "hey im ", "hi i am ", "hi im ",
+                "i am ",
+                "i'm ",
+                "im ",
+                "my name is ",
+                "my name's ",
+                "call me ",
+                "i go by ",
+                "am ",
+                "this is ",
+                "hey i am ",
+                "hey im ",
+                "hi i am ",
+                "hi im ",
             ];
             let mut found = None;
             for pat in &patterns {
                 if let Some(pos) = q_lower.find(pat) {
                     // Skip if the pattern starts inside a word (e.g. "am " inside "anagram ")
-                    if pos > 0 && q_lower.as_bytes().get(pos - 1).map_or(false, |&b| b.is_ascii_alphabetic()) {
+                    if pos > 0
+                        && q_lower
+                            .as_bytes()
+                            .get(pos - 1)
+                            .is_some_and(|&b| b.is_ascii_alphabetic())
+                    {
                         continue;
                     }
                     let after = q_lower[pos + pat.len()..].trim();
-                    let name_word: String = after.split_whitespace().next()
-                        .unwrap_or("").chars()
+                    let name_word: String = after
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
                         .enumerate()
-                        .map(|(i, c)| if i == 0 { c.to_uppercase().next().unwrap_or(c) } else { c })
+                        .map(|(i, c)| {
+                            if i == 0 {
+                                c.to_uppercase().next().unwrap_or(c)
+                            } else {
+                                c
+                            }
+                        })
                         .collect();
                     let nw_lower = name_word.to_lowercase();
-                    let is_reserved = matches!(nw_lower.as_str(),
-                        "kala" | "ghost" | "killer" | "ai" | "bot" | "assistant"
-                        | "siri" | "alexa" | "cortana" | "gemini" | "chatgpt"
-                        | "doing" | "good" | "fine" | "great" | "ok" | "okay"
-                        | "not" | "feeling" | "happy" | "sad" | "tired" | "here"
-                        | "back" | "new" | "ready" | "interested" | "curious" | "looking");
+                    let is_reserved = matches!(
+                        nw_lower.as_str(),
+                        "kala"
+                            | "ghost"
+                            | "killer"
+                            | "ai"
+                            | "bot"
+                            | "assistant"
+                            | "siri"
+                            | "alexa"
+                            | "cortana"
+                            | "gemini"
+                            | "chatgpt"
+                            | "doing"
+                            | "good"
+                            | "fine"
+                            | "great"
+                            | "ok"
+                            | "okay"
+                            | "not"
+                            | "feeling"
+                            | "happy"
+                            | "sad"
+                            | "tired"
+                            | "here"
+                            | "back"
+                            | "new"
+                            | "ready"
+                            | "interested"
+                            | "curious"
+                            | "looking"
+                    );
                     if name_word.len() >= 2 && name_word.chars().all(|c| c.is_alphabetic()) && !is_reserved {
                         found = Some(name_word);
                         break;
@@ -7913,12 +8723,24 @@ impl BuiltinFunctions {
         };
 
         // "who am i" / "who iam"  recall user's stored name
-        let is_who_am_i = matches!(q_clean,
-            "who am i" | "who iam" | "who i am" | "whats my name" | "what's my name"
-            | "what is my name" | "do you know my name" | "do you know me"
-            | "do you remember me" | "do you remember my name"
-            | "say my name" | "tell me my name" | "na peru enti"
-            | "mera naam kya hai" | "mera naam batao");
+        let is_who_am_i = matches!(
+            q_clean,
+            "who am i"
+                | "who iam"
+                | "who i am"
+                | "whats my name"
+                | "what's my name"
+                | "what is my name"
+                | "do you know my name"
+                | "do you know me"
+                | "do you remember me"
+                | "do you remember my name"
+                | "say my name"
+                | "tell me my name"
+                | "na peru enti"
+                | "mera naam kya hai"
+                | "mera naam batao"
+        );
         if is_who_am_i {
             // Check: did they JUST introduce themselves in this message?
             if let Some(ref name) = user_name {
@@ -7930,7 +8752,10 @@ impl BuiltinFunctions {
                 let nl = stored_name.to_lowercase();
                 let is_bad = matches!(nl.as_str(), "kala" | "ghost" | "killer" | "ai" | "bot" | "");
                 if !is_bad {
-                    return format!("You're **{}**! 😊 I remember you. What can I do for you today?", stored_name);
+                    return format!(
+                        "You're **{}**! 😊 I remember you. What can I do for you today?",
+                        stored_name
+                    );
                 }
             }
             return "I don't know your name yet! Tell me  what should I call you? Just say \"I am [name]\" or \"call me [name]\".".to_string();
@@ -7987,25 +8812,39 @@ impl BuiltinFunctions {
 
         // If it starts with a greeting word but contains a real request after it, skip greeting
         let has_substantive_request = {
-            let after_greeting = if q_clean.starts_with("hi ") { &q_clean[3..] }
-                else if q_clean.starts_with("hey ") { &q_clean[4..] }
-                else if q_clean.starts_with("hello ") { &q_clean[6..] }
-                else { "" }.trim();
+            let after_greeting = if let Some(stripped) = q_clean.strip_prefix("hi ") {
+                stripped
+            } else if let Some(stripped) = q_clean.strip_prefix("hey ") {
+                stripped
+            } else {
+                q_clean.strip_prefix("hello ").unwrap_or_default()
+            }
+            .trim();
             let after_wc = after_greeting.split_whitespace().count();
             // Has action verbs or question patterns after the greeting word
-            after_wc >= 3 && (
-                after_greeting.starts_with("can you") || after_greeting.starts_with("could you")
-                || after_greeting.starts_with("please") || after_greeting.starts_with("help me")
-                || after_greeting.starts_with("i need") || after_greeting.starts_with("i want")
-                || after_greeting.starts_with("generate") || after_greeting.starts_with("create")
-                || after_greeting.starts_with("make") || after_greeting.starts_with("write")
-                || after_greeting.starts_with("build") || after_greeting.starts_with("show me")
-                || after_greeting.starts_with("tell me") || after_greeting.starts_with("what")
-                || after_greeting.starts_with("how") || after_greeting.starts_with("why")
-                || after_greeting.starts_with("where") || after_greeting.starts_with("when")
-                || after_greeting.starts_with("who") || after_greeting.starts_with("do you")
-                || after_greeting.starts_with("are you") || after_greeting.starts_with("is there")
-            )
+            after_wc >= 3
+                && (after_greeting.starts_with("can you")
+                    || after_greeting.starts_with("could you")
+                    || after_greeting.starts_with("please")
+                    || after_greeting.starts_with("help me")
+                    || after_greeting.starts_with("i need")
+                    || after_greeting.starts_with("i want")
+                    || after_greeting.starts_with("generate")
+                    || after_greeting.starts_with("create")
+                    || after_greeting.starts_with("make")
+                    || after_greeting.starts_with("write")
+                    || after_greeting.starts_with("build")
+                    || after_greeting.starts_with("show me")
+                    || after_greeting.starts_with("tell me")
+                    || after_greeting.starts_with("what")
+                    || after_greeting.starts_with("how")
+                    || after_greeting.starts_with("why")
+                    || after_greeting.starts_with("where")
+                    || after_greeting.starts_with("when")
+                    || after_greeting.starts_with("who")
+                    || after_greeting.starts_with("do you")
+                    || after_greeting.starts_with("are you")
+                    || after_greeting.starts_with("is there"))
         };
         let starts_with_greeting = starts_with_greeting_word && !has_substantive_request;
 
@@ -8091,11 +8930,23 @@ impl BuiltinFunctions {
                     if let Some(rest) = q_lower.strip_prefix(prefix) {
                         if let Some(comma_pos) = rest.find(',') {
                             let candidate = rest[..comma_pos].trim();
-                            if !candidate.is_empty() && candidate != "kala" && candidate != "killer"
-                                && candidate.len() >= 2 && candidate.len() <= 20
-                                && candidate.chars().all(|c| c.is_alphabetic()) {
-                                let cap: String = candidate.chars().enumerate()
-                                    .map(|(i,c)| if i == 0 { c.to_uppercase().next().unwrap_or(c) } else { c })
+                            if !candidate.is_empty()
+                                && candidate != "kala"
+                                && candidate != "killer"
+                                && candidate.len() >= 2
+                                && candidate.len() <= 20
+                                && candidate.chars().all(|c| c.is_alphabetic())
+                            {
+                                let cap: String = candidate
+                                    .chars()
+                                    .enumerate()
+                                    .map(|(i, c)| {
+                                        if i == 0 {
+                                            c.to_uppercase().next().unwrap_or(c)
+                                        } else {
+                                            c
+                                        }
+                                    })
                                     .collect();
                                 wn = Some(cap);
                             }
@@ -8106,7 +8957,9 @@ impl BuiltinFunctions {
             };
             let name_correction = if let Some(ref wn) = wrong_name {
                 format!(" By the way, my name's Kala, not {}  no worries though!", wn)
-            } else { String::new() };
+            } else {
+                String::new()
+            };
 
             let base = Self::kala_localized(chat_lang, "wellbeing", None);
             if name_correction.is_empty() {
@@ -8117,8 +8970,10 @@ impl BuiltinFunctions {
 
         // Creator / owner / builder  only answer with the maintainer's name when the user
         // clearly asks (avoid mentioning them on every generic "who are you" / intro).
-        let k_or_u = q_lower.contains("kala") || q_lower.contains("killer")
-            || q_lower.contains(" you") || q_lower.ends_with(" you")
+        let k_or_u = q_lower.contains("kala")
+            || q_lower.contains("killer")
+            || q_lower.contains(" you")
+            || q_lower.ends_with(" you")
             || q_lower.contains("your ");
         let asks_creator = matches!(q_clean,
             "who made you" | "who built you" | "who created you" | "who is your creator"
@@ -8212,22 +9067,34 @@ impl BuiltinFunctions {
 
         // Personal questions about Kala (age, location, favorites)  MUST be before help/code/web
         {
-            let about_kala = q_lower.contains(" you") || q_lower.ends_with(" you")
-                || q_lower.starts_with("your ") || q_lower.contains("your ")
-                || q_lower.starts_with("how old") || q_lower.starts_with("where are you")
+            let about_kala = q_lower.contains(" you")
+                || q_lower.ends_with(" you")
+                || q_lower.starts_with("your ")
+                || q_lower.contains("your ")
+                || q_lower.starts_with("how old")
+                || q_lower.starts_with("where are you")
                 || q_lower.starts_with("do you ");
             if about_kala {
-                if q_lower.contains("how old") || q_lower.contains("your age") || q_lower.contains("what age")
-                    || q_lower.contains("when were you born") || q_lower.contains("birthday") {
+                if q_lower.contains("how old")
+                    || q_lower.contains("your age")
+                    || q_lower.contains("what age")
+                    || q_lower.contains("when were you born")
+                    || q_lower.contains("birthday")
+                {
                     return "I'm brand new  born with the Killer language project! 🎂\n\n\
                             If you count in code commits, I'm thousands of generations old. \
                             But in human terms? Young, learning fast, and always growing.\n\n\
-                            What about you? How old are you?".to_string();
+                            What about you? How old are you?"
+                        .to_string();
                 }
-                if q_lower.contains("where are you") || q_lower.contains("where do you live")
-                    || q_lower.contains("where from") || q_lower.contains("your location") {
+                if q_lower.contains("where are you")
+                    || q_lower.contains("where do you live")
+                    || q_lower.contains("where from")
+                    || q_lower.contains("your location")
+                {
                     return "I live right here in your browser! 🌐 My code runs on your machine  \
-                            built in Rust, no cloud needed. So I'm wherever you are right now!".to_string();
+                            built in Rust, no cloud needed. So I'm wherever you are right now!"
+                        .to_string();
                 }
                 if q_lower.contains("your favorite") || q_lower.contains("your favourite") {
                     let topic = if q_lower.contains("color") || q_lower.contains("colour") {
@@ -8243,11 +9110,15 @@ impl BuiltinFunctions {
                     };
                     return format!("My favorite? {}\n\nWhat about yours?", topic);
                 }
-                if q_lower.contains("boy or girl") || q_lower.contains("male or female")
-                    || q_lower.contains("your gender") || q_lower.contains("are you a boy")
-                    || q_lower.contains("are you a girl") {
+                if q_lower.contains("boy or girl")
+                    || q_lower.contains("male or female")
+                    || q_lower.contains("your gender")
+                    || q_lower.contains("are you a boy")
+                    || q_lower.contains("are you a girl")
+                {
                     return "I'm just Kala! 😊 No gender  I'm an AI built to help and chat. \
-                            Think of me as your friendly coding buddy.".to_string();
+                            Think of me as your friendly coding buddy."
+                        .to_string();
                 }
             }
         }
@@ -8307,99 +9178,182 @@ impl BuiltinFunctions {
         let social_cat: Option<&str> = {
             // English social  exact + partial
             let en_social = match q_clean {
-            "thanks" | "thank you" | "thank you so much" | "ty" | "thx" | "cheers"
-                | "that's helpful" | "thats helpful" | "that was helpful"
-                | "thanks for asking" | "thanks for that" | "thanks a lot" | "much appreciated"
-                | "thank you kala" | "thanks kala" => Some("thanks"),
-                "bye" | "goodbye" | "see you" | "see ya" | "later" | "cya"
-                | "take care" | "good bye" | "bye bye" | "gotta go" | "i gotta go"
-                | "bye kala" | "goodbye kala" => Some("bye"),
-                "wow" | "impressive" | "excellent" | "brilliant" | "fantastic"
-                | "that's amazing" | "thats amazing" | "that was great"
-                | "that's great" | "thats great" | "very nice" | "really good"
-                | "that's cool" | "thats cool" => Some("impressed"),
-                "nice" | "cool" | "great" | "awesome" | "perfect" | "good" | "ok"
-            | "okay" | "got it" | "understood" | "makes sense" | "i see" | "noted"
-                | "alright" | "right" | "fine" | "sure" | "yep" | "yup" => Some("ack"),
-            _ => None,
-        };
-            let en_social = if en_social.is_some() { en_social }
+                "thanks" | "thank you" | "thank you so much" | "ty" | "thx" | "cheers" | "that's helpful"
+                | "thats helpful" | "that was helpful" | "thanks for asking" | "thanks for that" | "thanks a lot"
+                | "much appreciated" | "thank you kala" | "thanks kala" => Some("thanks"),
+                "bye" | "goodbye" | "see you" | "see ya" | "later" | "cya" | "take care" | "good bye" | "bye bye"
+                | "gotta go" | "i gotta go" | "bye kala" | "goodbye kala" => Some("bye"),
+                "wow" | "impressive" | "excellent" | "brilliant" | "fantastic" | "that's amazing" | "thats amazing"
+                | "that was great" | "that's great" | "thats great" | "very nice" | "really good" | "that's cool"
+                | "thats cool" => Some("impressed"),
+                "nice" | "cool" | "great" | "awesome" | "perfect" | "good" | "ok" | "okay" | "got it"
+                | "understood" | "makes sense" | "i see" | "noted" | "alright" | "right" | "fine" | "sure" | "yep"
+                | "yup" => Some("ack"),
+                _ => None,
+            };
+            let en_social = if en_social.is_some() {
+                en_social
+            }
             // Partial English matches
-            else if q_lower.starts_with("thanks") || q_lower.starts_with("thank you") { Some("thanks") }
-            else if q_lower.starts_with("bye") || q_lower.starts_with("goodbye") || q_lower.starts_with("see you") { Some("bye") }
-            else { None };
-            if en_social.is_some() { en_social }
+            else if q_lower.starts_with("thanks") || q_lower.starts_with("thank you") {
+                Some("thanks")
+            } else if q_lower.starts_with("bye") || q_lower.starts_with("goodbye") || q_lower.starts_with("see you") {
+                Some("bye")
+            } else {
+                None
+            };
+            if en_social.is_some() {
+                en_social
+            }
             // Hindi social
-            else if q_lower.contains("dhanyavad") || q_lower.contains("shukriya") || q_lower == "bahut accha" { Some("thanks") }
-            else if q_lower.contains("alvida") || q_lower.contains("phir milenge") || q_lower == "chalo" { Some("bye") }
-            else if q_lower == "badhiya" || q_lower == "zabardast" || q_lower == "mast" { Some("impressed") }
-            else if q_lower == "theek hai" || q_lower == "accha" || q_lower == "haan" || q_lower == "samajh gaya" { Some("ack") }
+            else if q_lower.contains("dhanyavad") || q_lower.contains("shukriya") || q_lower == "bahut accha" {
+                Some("thanks")
+            } else if q_lower.contains("alvida") || q_lower.contains("phir milenge") || q_lower == "chalo" {
+                Some("bye")
+            } else if q_lower == "badhiya" || q_lower == "zabardast" || q_lower == "mast" {
+                Some("impressed")
+            } else if q_lower == "theek hai" || q_lower == "accha" || q_lower == "haan" || q_lower == "samajh gaya" {
+                Some("ack")
+            }
             // Telugu social
-            else if q_lower.contains("dhanyavaadalu") || q_lower == "thanks ra" || q_lower == "thanks mama" { Some("thanks") }
-            else if q_lower == "sare bye" || q_lower == "bye mama" || q_lower == "veltunna" { Some("bye") }
-            else if q_lower == "baaga undi" || q_lower == "manchidi" || q_lower == "super" || q_lower == "superr" { Some("impressed") }
-            else if q_lower == "sare" || q_lower == "avunu" || q_lower == "ok ra" || q_lower == "ok mama" { Some("ack") }
+            else if q_lower.contains("dhanyavaadalu") || q_lower == "thanks ra" || q_lower == "thanks mama" {
+                Some("thanks")
+            } else if q_lower == "sare bye" || q_lower == "bye mama" || q_lower == "veltunna" {
+                Some("bye")
+            } else if q_lower == "baaga undi" || q_lower == "manchidi" || q_lower == "super" || q_lower == "superr" {
+                Some("impressed")
+            } else if q_lower == "sare" || q_lower == "avunu" || q_lower == "ok ra" || q_lower == "ok mama" {
+                Some("ack")
+            }
             // Tamil social
-            else if q_lower.contains("nandri") { Some("thanks") }
-            else if q_lower == "poitu varren" || q_lower == "bye da" { Some("bye") }
-            else if q_lower == "romba nalla" || q_lower == "semma" { Some("impressed") }
-            else if q_lower == "sari" || q_lower == "purinjuchu" { Some("ack") }
+            else if q_lower.contains("nandri") {
+                Some("thanks")
+            } else if q_lower == "poitu varren" || q_lower == "bye da" {
+                Some("bye")
+            } else if q_lower == "romba nalla" || q_lower == "semma" {
+                Some("impressed")
+            } else if q_lower == "sari" || q_lower == "purinjuchu" {
+                Some("ack")
+            }
             // Spanish
-            else if q_lower.contains("gracias") || q_lower == "muchas gracias" { Some("thanks") }
-            else if q_lower.contains("adios") || q_lower.contains("adiós") || q_lower == "hasta luego" || q_lower == "nos vemos" { Some("bye") }
-            else if q_lower == "genial" || q_lower == "increíble" || q_lower == "increible" || q_lower == "excelente" { Some("impressed") }
-            else if q_lower == "vale" || q_lower == "entendido" || q_lower == "de acuerdo" { Some("ack") }
+            else if q_lower.contains("gracias") || q_lower == "muchas gracias" {
+                Some("thanks")
+            } else if q_lower.contains("adios")
+                || q_lower.contains("adiós")
+                || q_lower == "hasta luego"
+                || q_lower == "nos vemos"
+            {
+                Some("bye")
+            } else if q_lower == "genial" || q_lower == "increíble" || q_lower == "increible" || q_lower == "excelente"
+            {
+                Some("impressed")
+            } else if q_lower == "vale" || q_lower == "entendido" || q_lower == "de acuerdo" {
+                Some("ack")
+            }
             // French
-            else if q_lower.contains("merci") { Some("thanks") }
-            else if q_lower.contains("au revoir") || q_lower == "à bientôt" || q_lower == "a bientot" { Some("bye") }
-            else if q_lower == "magnifique" || q_lower == "superbe" || q_lower == "génial" || q_lower == "genial" { Some("impressed") }
-            else if q_lower == "d'accord" || q_lower == "compris" || q_lower == "ok" { Some("ack") }
+            else if q_lower.contains("merci") {
+                Some("thanks")
+            } else if q_lower.contains("au revoir") || q_lower == "à bientôt" || q_lower == "a bientot" {
+                Some("bye")
+            } else if q_lower == "magnifique" || q_lower == "superbe" || q_lower == "génial" || q_lower == "genial" {
+                Some("impressed")
+            } else if q_lower == "d'accord" || q_lower == "compris" || q_lower == "ok" {
+                Some("ack")
+            }
             // German
-            else if q_lower.contains("danke") || q_lower == "vielen dank" { Some("thanks") }
-            else if q_lower.contains("tschüss") || q_lower.contains("tschuss") || q_lower.contains("auf wiedersehen") { Some("bye") }
-            else if q_lower == "toll" || q_lower == "wunderbar" || q_lower == "klasse" { Some("impressed") }
-            else if q_lower == "verstanden" || q_lower == "alles klar" { Some("ack") }
+            else if q_lower.contains("danke") || q_lower == "vielen dank" {
+                Some("thanks")
+            } else if q_lower.contains("tschüss") || q_lower.contains("tschuss") || q_lower.contains("auf wiedersehen")
+            {
+                Some("bye")
+            } else if q_lower == "toll" || q_lower == "wunderbar" || q_lower == "klasse" {
+                Some("impressed")
+            } else if q_lower == "verstanden" || q_lower == "alles klar" {
+                Some("ack")
+            }
             // Russian
-            else if q_lower.contains("спасибо") || q_lower.contains("благодар") { Some("thanks") }
-            else if q_lower.contains("пока") || q_lower.contains("до свидания") { Some("bye") }
-            else if q_lower == "отлично" || q_lower == "класс" || q_lower == "круто" { Some("impressed") }
-            else if q_lower == "понял" || q_lower == "хорошо" || q_lower == "ладно" { Some("ack") }
+            else if q_lower.contains("спасибо") || q_lower.contains("благодар") {
+                Some("thanks")
+            } else if q_lower.contains("пока") || q_lower.contains("до свидания") {
+                Some("bye")
+            } else if q_lower == "отлично" || q_lower == "класс" || q_lower == "круто" {
+                Some("impressed")
+            } else if q_lower == "понял" || q_lower == "хорошо" || q_lower == "ладно" {
+                Some("ack")
+            }
             // Japanese
-            else if q_lower.contains("ありがとう") { Some("thanks") }
-            else if q_lower.contains("さようなら") || q_lower.contains("じゃあね") || q_lower.contains("またね") { Some("bye") }
-            else if q_lower.contains("すごい") || q_lower.contains("素晴らしい") { Some("impressed") }
-            else if q_lower.contains("分かった") || q_lower.contains("了解") || q_lower == "はい" { Some("ack") }
+            else if q_lower.contains("ありがとう") {
+                Some("thanks")
+            } else if q_lower.contains("さようなら") || q_lower.contains("じゃあね") || q_lower.contains("またね")
+            {
+                Some("bye")
+            } else if q_lower.contains("すごい") || q_lower.contains("素晴らしい") {
+                Some("impressed")
+            } else if q_lower.contains("分かった") || q_lower.contains("了解") || q_lower == "はい" {
+                Some("ack")
+            }
             // Korean
-            else if q_lower.contains("감사") || q_lower.contains("고마워") { Some("thanks") }
-            else if q_lower.contains("안녕") && (q_lower.len() < 15 || q_lower.contains("잘 가")) { Some("bye") }
-            else if q_lower.contains("대박") || q_lower.contains("멋져") { Some("impressed") }
-            else if q_lower == "네" || q_lower.contains("알겠") { Some("ack") }
+            else if q_lower.contains("감사") || q_lower.contains("고마워") {
+                Some("thanks")
+            } else if q_lower.contains("안녕") && (q_lower.len() < 15 || q_lower.contains("잘 가")) {
+                Some("bye")
+            } else if q_lower.contains("대박") || q_lower.contains("멋져") {
+                Some("impressed")
+            } else if q_lower == "네" || q_lower.contains("알겠") {
+                Some("ack")
+            }
             // Chinese
-            else if q_lower.contains("谢谢") { Some("thanks") }
-            else if q_lower.contains("再见") || q_lower.contains("拜拜") { Some("bye") }
-            else if q_lower.contains("太好了") || q_lower.contains("厉害") { Some("impressed") }
-            else if q_lower.contains("明白") || q_lower.contains("好的") || q_lower == "嗯" { Some("ack") }
+            else if q_lower.contains("谢谢") {
+                Some("thanks")
+            } else if q_lower.contains("再见") || q_lower.contains("拜拜") {
+                Some("bye")
+            } else if q_lower.contains("太好了") || q_lower.contains("厉害") {
+                Some("impressed")
+            } else if q_lower.contains("明白") || q_lower.contains("好的") || q_lower == "嗯" {
+                Some("ack")
+            }
             // Arabic
-            else if q_lower.contains("شكرا") { Some("thanks") }
-            else if q_lower.contains("مع السلامة") || q_lower.contains("باي") { Some("bye") }
-            else if q_lower.contains("رائع") || q_lower.contains("ممتاز") { Some("impressed") }
-            else if q_lower.contains("تمام") || q_lower.contains("حسنا") { Some("ack") }
+            else if q_lower.contains("شكرا") {
+                Some("thanks")
+            } else if q_lower.contains("مع السلامة") || q_lower.contains("باي") {
+                Some("bye")
+            } else if q_lower.contains("رائع") || q_lower.contains("ممتاز") {
+                Some("impressed")
+            } else if q_lower.contains("تمام") || q_lower.contains("حسنا") {
+                Some("ack")
+            }
             // Turkish
-            else if q_lower.contains("teşekkür") || q_lower == "sağol" || q_lower == "sagol" { Some("thanks") }
-            else if q_lower.contains("güle güle") || q_lower == "hoşçakal" || q_lower == "hoscakal" { Some("bye") }
-            else if q_lower == "harika" || q_lower == "muhteşem" || q_lower == "muhtesem" { Some("impressed") }
-            else if q_lower == "tamam" || q_lower == "anladım" || q_lower == "anladim" { Some("ack") }
+            else if q_lower.contains("teşekkür") || q_lower == "sağol" || q_lower == "sagol" {
+                Some("thanks")
+            } else if q_lower.contains("güle güle") || q_lower == "hoşçakal" || q_lower == "hoscakal" {
+                Some("bye")
+            } else if q_lower == "harika" || q_lower == "muhteşem" || q_lower == "muhtesem" {
+                Some("impressed")
+            } else if q_lower == "tamam" || q_lower == "anladım" || q_lower == "anladim" {
+                Some("ack")
+            }
             // Italian
-            else if q_lower.contains("grazie") { Some("thanks") }
-            else if q_lower.contains("arrivederci") || q_lower == "a dopo" { Some("bye") }
-            else if q_lower == "fantastico" || q_lower == "bellissimo" || q_lower == "ottimo" { Some("impressed") }
-            else if q_lower == "capito" || q_lower == "va bene" { Some("ack") }
+            else if q_lower.contains("grazie") {
+                Some("thanks")
+            } else if q_lower.contains("arrivederci") || q_lower == "a dopo" {
+                Some("bye")
+            } else if q_lower == "fantastico" || q_lower == "bellissimo" || q_lower == "ottimo" {
+                Some("impressed")
+            } else if q_lower == "capito" || q_lower == "va bene" {
+                Some("ack")
+            }
             // Portuguese
-            else if q_lower.contains("obrigado") || q_lower.contains("obrigada") { Some("thanks") }
-            else if q_lower.contains("tchau") || q_lower == "até logo" || q_lower == "ate logo" { Some("bye") }
-            else if q_lower == "incrível" || q_lower == "incrivel" || q_lower == "maravilhoso" { Some("impressed") }
-            else if q_lower == "entendi" || q_lower == "certo" { Some("ack") }
-            else { None }
+            else if q_lower.contains("obrigado") || q_lower.contains("obrigada") {
+                Some("thanks")
+            } else if q_lower.contains("tchau") || q_lower == "até logo" || q_lower == "ate logo" {
+                Some("bye")
+            } else if q_lower == "incrível" || q_lower == "incrivel" || q_lower == "maravilhoso" {
+                Some("impressed")
+            } else if q_lower == "entendi" || q_lower == "certo" {
+                Some("ack")
+            } else {
+                None
+            }
         };
         if let Some(cat) = social_cat {
             return Self::kala_localized(chat_lang, cat, None);
@@ -8409,87 +9363,166 @@ impl BuiltinFunctions {
         // ── Tier 0e: Code generation ─────────────────────────────────────────
         // Detect: "write html code", "python code for X", "create a function", "create table for X", etc.
         {
-            let has_lang = q_lower.contains("html") || q_lower.contains("python")
-                || q_lower.contains("javascript") || q_lower.contains(" js ")
-                || q_lower.ends_with(" js") || q_lower.contains("typescript")
-                || q_lower.contains(".js") || q_lower.contains("jsx")
-                || q_lower.contains("three.js") || q_lower.contains("threejs") || q_lower.contains("three ")
-                || q_lower.contains("webgl") || q_lower.contains("web gpu") || q_lower.contains("wgpu")
-                || q_lower.contains("shader") || q_lower.contains("glsl")
-                || q_lower.contains("mediapipe") || q_lower.contains("tensorflow")
-                || q_lower.contains("css") || q_lower.contains(" java")
-                || q_lower.contains("c++") || q_lower.contains("cpp")
-                || q_lower.contains("csharp") || q_lower.contains("c#") || q_lower.contains("c sharp")
-                || q_lower.contains("rust") || q_lower.contains("sql")
-                || q_lower.contains("tsql") || q_lower.contains("t-sql")
-                || q_lower.contains("bash") || q_lower.contains("shell")
-                || q_lower.contains("kotlin") || q_lower.contains("swift")
-                || q_lower.contains("golang") || q_lower.contains(" go ") || q_lower.ends_with(" go") || q_lower.ends_with(" golang")
-                || q_lower.contains("ruby") || q_lower.contains("php")
-                || q_lower.contains("scala") || q_lower.contains("dart")
+            let has_lang = q_lower.contains("html")
+                || q_lower.contains("python")
+                || q_lower.contains("javascript")
+                || q_lower.contains(" js ")
+                || q_lower.ends_with(" js")
+                || q_lower.contains("typescript")
+                || q_lower.contains(".js")
+                || q_lower.contains("jsx")
+                || q_lower.contains("three.js")
+                || q_lower.contains("threejs")
+                || q_lower.contains("three ")
+                || q_lower.contains("webgl")
+                || q_lower.contains("web gpu")
+                || q_lower.contains("wgpu")
+                || q_lower.contains("shader")
+                || q_lower.contains("glsl")
+                || q_lower.contains("mediapipe")
+                || q_lower.contains("tensorflow")
+                || q_lower.contains("css")
+                || q_lower.contains(" java")
+                || q_lower.contains("c++")
+                || q_lower.contains("cpp")
+                || q_lower.contains("csharp")
+                || q_lower.contains("c#")
+                || q_lower.contains("c sharp")
+                || q_lower.contains("rust")
+                || q_lower.contains("sql")
+                || q_lower.contains("tsql")
+                || q_lower.contains("t-sql")
+                || q_lower.contains("bash")
+                || q_lower.contains("shell")
+                || q_lower.contains("kotlin")
+                || q_lower.contains("swift")
+                || q_lower.contains("golang")
+                || q_lower.contains(" go ")
+                || q_lower.ends_with(" go")
+                || q_lower.ends_with(" golang")
+                || q_lower.contains("ruby")
+                || q_lower.contains("php")
+                || q_lower.contains("scala")
+                || q_lower.contains("dart")
                 || q_lower.contains("killer")
-                || q_lower.contains("react") || q_lower.contains("next.js") || q_lower.contains("nextjs")
-                || q_lower.contains("vue") || q_lower.contains("angular") || q_lower.contains("svelte")
-                || q_lower.contains("django") || q_lower.contains("fastapi")
-                || q_lower.contains("nodejs") || q_lower.contains("node.js")
-                || q_lower.contains("spring") || q_lower.contains("laravel");
+                || q_lower.contains("react")
+                || q_lower.contains("next.js")
+                || q_lower.contains("nextjs")
+                || q_lower.contains("vue")
+                || q_lower.contains("angular")
+                || q_lower.contains("svelte")
+                || q_lower.contains("django")
+                || q_lower.contains("fastapi")
+                || q_lower.contains("nodejs")
+                || q_lower.contains("node.js")
+                || q_lower.contains("spring")
+                || q_lower.contains("laravel");
             let has_standalone_script = q_lower.contains("script")
-                && !q_lower.replace("javascript", "").replace("typescript", "").replace("applescript", "").is_empty()
-                && q_lower.replace("javascript", "").replace("typescript", "").replace("applescript", "").contains("script");
-            let has_code_word = q_lower.contains("code") || has_standalone_script
-                || q_lower.contains("program") || q_lower.contains("function")
-                || q_lower.contains("snippet") || q_lower.contains("table")
-                || q_lower.contains("class") || q_lower.contains("algorithm")
-                || q_lower.contains("implement") || q_lower.contains("example")
+                && !q_lower
+                    .replace("javascript", "")
+                    .replace("typescript", "")
+                    .replace("applescript", "")
+                    .is_empty()
+                && q_lower
+                    .replace("javascript", "")
+                    .replace("typescript", "")
+                    .replace("applescript", "")
+                    .contains("script");
+            let has_code_word = q_lower.contains("code")
+                || has_standalone_script
+                || q_lower.contains("program")
+                || q_lower.contains("function")
+                || q_lower.contains("snippet")
+                || q_lower.contains("table")
+                || q_lower.contains("class")
+                || q_lower.contains("algorithm")
+                || q_lower.contains("implement")
+                || q_lower.contains("example")
                 || q_lower.contains("calculator")
                 || q_lower.contains("hello world")
-                || q_lower.contains("gesture") || q_lower.contains("gestor") || q_lower.contains("gester")
-                || q_lower.contains("facemesh") || q_lower.contains("landmark")
+                || q_lower.contains("gesture")
+                || q_lower.contains("gestor")
+                || q_lower.contains("gester")
+                || q_lower.contains("facemesh")
+                || q_lower.contains("landmark")
                 || q_lower.contains("tracking");
-            let starts_write = q_lower.starts_with("write ") || q_lower.starts_with("create ")
-                || q_lower.starts_with("make ") || q_lower.starts_with("build ")
-                || q_lower.starts_with("generate ") || q_lower.starts_with("show me ")
-                || q_lower.starts_with("give me ") || q_lower.starts_with("implement ")
-                || q_lower.starts_with("code ") || q_lower.starts_with("how to ");
+            let starts_write = q_lower.starts_with("write ")
+                || q_lower.starts_with("create ")
+                || q_lower.starts_with("make ")
+                || q_lower.starts_with("build ")
+                || q_lower.starts_with("generate ")
+                || q_lower.starts_with("show me ")
+                || q_lower.starts_with("give me ")
+                || q_lower.starts_with("implement ")
+                || q_lower.starts_with("code ")
+                || q_lower.starts_with("how to ");
             // Direct SQL patterns: "create table for X", "create table script"
-            let is_direct_sql = q_lower.contains("create table") || q_lower.contains("create a table")
-                || q_lower.contains("table for ") || q_lower.contains("table script")
+            let is_direct_sql = q_lower.contains("create table")
+                || q_lower.contains("create a table")
+                || q_lower.contains("table for ")
+                || q_lower.contains("table script")
                 || q_lower.contains("table schema");
             // Direct algorithm/pattern requests without lang keyword
-            let is_algo_req = q_lower.contains("quicksort") || q_lower.contains("mergesort")
-                || q_lower.contains("merge sort") || q_lower.contains("binary search")
-                || q_lower.contains("bubble sort") || q_lower.contains("linked list")
-                || q_lower.contains("fibonacci") || q_lower.contains("factorial")
-                || q_lower.contains("fizzbuzz") || q_lower.contains("fizz buzz")
-                || q_lower.contains("hello world") || q_lower.contains("helloworld")
+            let is_algo_req = q_lower.contains("quicksort")
+                || q_lower.contains("mergesort")
+                || q_lower.contains("merge sort")
+                || q_lower.contains("binary search")
+                || q_lower.contains("bubble sort")
+                || q_lower.contains("linked list")
+                || q_lower.contains("fibonacci")
+                || q_lower.contains("factorial")
+                || q_lower.contains("fizzbuzz")
+                || q_lower.contains("fizz buzz")
+                || q_lower.contains("hello world")
+                || q_lower.contains("helloworld")
                 || q_lower.contains("palindrome")
-                || q_lower.contains("two sum") || q_lower.contains("sieve")
-                || q_lower.contains("binary tree") || q_lower.contains("binary search tree") || q_lower.contains("bst")
-                || q_lower.contains("hash map") || q_lower.contains("hashmap")
-                || q_lower.contains("dijkstra") || q_lower.contains("shortest path")
-                || q_lower.contains("rest api") || q_lower.contains("fastapi")
-                || q_lower.contains("flask") || q_lower.contains("express")
-                || q_lower.contains("singleton") || q_lower.contains("decorator pattern")
-                || q_lower.contains("observer pattern") || q_lower.contains("design pattern")
-                || q_lower.contains("websocket") || q_lower.contains("jwt")
-                || q_lower.contains("crud") || q_lower.contains("argparse")
-                || q_lower.contains("try catch") || q_lower.contains("try-catch")
-                || q_lower.contains("error handling") || (q_lower.contains("sort") && q_lower.contains("list"))
+                || q_lower.contains("two sum")
+                || q_lower.contains("sieve")
+                || q_lower.contains("binary tree")
+                || q_lower.contains("binary search tree")
+                || q_lower.contains("bst")
+                || q_lower.contains("hash map")
+                || q_lower.contains("hashmap")
+                || q_lower.contains("dijkstra")
+                || q_lower.contains("shortest path")
+                || q_lower.contains("rest api")
+                || q_lower.contains("fastapi")
+                || q_lower.contains("flask")
+                || q_lower.contains("express")
+                || q_lower.contains("singleton")
+                || q_lower.contains("decorator pattern")
+                || q_lower.contains("observer pattern")
+                || q_lower.contains("design pattern")
+                || q_lower.contains("websocket")
+                || q_lower.contains("jwt")
+                || q_lower.contains("crud")
+                || q_lower.contains("argparse")
+                || q_lower.contains("try catch")
+                || q_lower.contains("try-catch")
+                || q_lower.contains("error handling")
+                || (q_lower.contains("sort") && q_lower.contains("list"))
                 || (q_lower.contains("reverse") && (q_lower.contains("string") || q_lower.contains("list")))
                 || ((q_lower.contains("bfs") || q_lower.contains("dfs")) && !q_lower.starts_with("what"));
             // Conversational code requests: "can you write a code?", "write me some code", "help me code"
             let is_conversational_code = {
                 let cq = q_lower.as_str();
-                cq.contains("write a code") || cq.contains("write me code") || cq.contains("write some code")
-                || cq.contains("write me a code") || cq.contains("write me some code")
-                || cq.contains("generate a code") || cq.contains("generate code")
-                || cq.contains("give me a code") || cq.contains("give me code")
-                || cq.contains("can you code") || cq.contains("help me code")
-                || cq.contains("need a code") || cq.contains("need code")
-                || (cq.contains("can you write") && has_code_word)
-                || (cq.contains("could you write") && has_code_word)
-                || (cq.contains("please write") && has_code_word)
-                || (cq.contains("help me write") && has_code_word)
+                cq.contains("write a code")
+                    || cq.contains("write me code")
+                    || cq.contains("write some code")
+                    || cq.contains("write me a code")
+                    || cq.contains("write me some code")
+                    || cq.contains("generate a code")
+                    || cq.contains("generate code")
+                    || cq.contains("give me a code")
+                    || cq.contains("give me code")
+                    || cq.contains("can you code")
+                    || cq.contains("help me code")
+                    || cq.contains("need a code")
+                    || cq.contains("need code")
+                    || (cq.contains("can you write") && has_code_word)
+                    || (cq.contains("could you write") && has_code_word)
+                    || (cq.contains("please write") && has_code_word)
+                    || (cq.contains("help me write") && has_code_word)
             };
             // Full projects / scaffolds → code generation (multi-file instructions in LLM prompt)
             let is_question_lead = q_lower.starts_with("what ")
@@ -8516,16 +9549,17 @@ impl BuiltinFunctions {
             let is_comparison = q_lower.contains(" vs ") || q_lower.contains(" versus ");
             // Combined: has lang + code word; starts with action verb + code word + lang; direct SQL; algorithm request; conversational
             // "write code" / "give me code"  short requests without a named language
-            let is_code = !is_comparison && (
-                (has_lang && has_code_word)
-                || (starts_write && has_lang)
-                || (starts_write && has_code_word)
-                || (starts_write && is_algo_req)
-                || is_direct_sql
-                || is_algo_req
-                || is_conversational_code
-                || is_project_scaffold
-            );
+            // one rule per line on purpose; clippy's minimal form of this is unreadable
+            #[allow(clippy::nonminimal_bool)]
+            let is_code = !is_comparison
+                && ((has_lang && has_code_word)
+                    || (starts_write && has_lang)
+                    || (starts_write && has_code_word)
+                    || (starts_write && is_algo_req)
+                    || is_direct_sql
+                    || is_algo_req
+                    || is_conversational_code
+                    || is_project_scaffold);
             if is_code {
                 return crate::khlm_polyglot::khlm_generate_code(question);
             }
@@ -8533,17 +9567,29 @@ impl BuiltinFunctions {
 
         // Short queries (≤7 words) with visual word that aren't questions/descriptions
         let wc = q_lower.split_whitespace().count();
-        let has_visual_word = q_lower.contains("image") || q_lower.contains("picture")
-            || q_lower.contains("photo") || q_lower.contains(" pic ") || q_lower.ends_with(" pic");
-        let is_question_form = q_lower.starts_with("what") || q_lower.starts_with("how")
-            || q_lower.starts_with("why") || q_lower.starts_with("where")
-            || q_lower.starts_with("when") || q_lower.starts_with("who")
-            || q_lower.starts_with("is ") || q_lower.starts_with("are ")
-            || q_lower.starts_with("explain") || q_lower.starts_with("describe")
-            || q_lower.starts_with("tell me") || q_lower.starts_with("analyze")
-            || q_lower.starts_with("show me how") || q_lower.starts_with("load ")
-            || q_lower.contains("this image") || q_lower.contains("the image")
-            || q_lower.contains("existing image") || q_lower.contains("load image");
+        let has_visual_word = q_lower.contains("image")
+            || q_lower.contains("picture")
+            || q_lower.contains("photo")
+            || q_lower.contains(" pic ")
+            || q_lower.ends_with(" pic");
+        let is_question_form = q_lower.starts_with("what")
+            || q_lower.starts_with("how")
+            || q_lower.starts_with("why")
+            || q_lower.starts_with("where")
+            || q_lower.starts_with("when")
+            || q_lower.starts_with("who")
+            || q_lower.starts_with("is ")
+            || q_lower.starts_with("are ")
+            || q_lower.starts_with("explain")
+            || q_lower.starts_with("describe")
+            || q_lower.starts_with("tell me")
+            || q_lower.starts_with("analyze")
+            || q_lower.starts_with("show me how")
+            || q_lower.starts_with("load ")
+            || q_lower.contains("this image")
+            || q_lower.contains("the image")
+            || q_lower.contains("existing image")
+            || q_lower.contains("load image");
 
         let is_gen_image = q_lower.contains("generate image") || q_lower.contains("create image")
             || q_lower.contains("make image") || q_lower.contains("make a picture")
@@ -8555,19 +9601,28 @@ impl BuiltinFunctions {
             // Short visual requests ("create nature image", "careat natcher image", etc.)
             || (!is_question_form && has_visual_word && wc <= 7);
 
-        let is_gen_video = q_lower.contains("generate video") || q_lower.contains("create video")
-            || q_lower.contains("make video") || q_lower.contains("make a video")
-            || q_lower.contains("video of") || q_lower.contains("create a video")
+        let is_gen_video = q_lower.contains("generate video")
+            || q_lower.contains("create video")
+            || q_lower.contains("make video")
+            || q_lower.contains("make a video")
+            || q_lower.contains("video of")
+            || q_lower.contains("create a video")
             || (q_lower.contains("generate") && q_lower.contains("video"))
             || (q_lower.contains("make") && q_lower.contains("clip"))
             || (q_lower.contains("create") && q_lower.contains("clip"));
 
-        let is_gen_audio = q_lower.contains("generate audio") || q_lower.contains("create audio")
-            || q_lower.contains("make audio") || q_lower.contains("generate music")
-            || q_lower.contains("create music") || q_lower.contains("make music")
-            || q_lower.contains("generate sound") || q_lower.contains("play music")
-            || q_lower.contains("generate a beat") || q_lower.contains("create a beat")
-            || q_lower.contains("make a beat") || q_lower.contains("play sound")
+        let is_gen_audio = q_lower.contains("generate audio")
+            || q_lower.contains("create audio")
+            || q_lower.contains("make audio")
+            || q_lower.contains("generate music")
+            || q_lower.contains("create music")
+            || q_lower.contains("make music")
+            || q_lower.contains("generate sound")
+            || q_lower.contains("play music")
+            || q_lower.contains("generate a beat")
+            || q_lower.contains("create a beat")
+            || q_lower.contains("make a beat")
+            || q_lower.contains("play sound")
             || (q_lower.contains("generate") && q_lower.contains("song"))
             || (q_lower.contains("create") && q_lower.contains("song"))
             || (q_lower.contains("make") && q_lower.contains("song"))
@@ -8582,25 +9637,50 @@ impl BuiltinFunctions {
                 q_work[of_pos + 4..].trim().to_string()
             } else {
                 q_work
-                    .replace("can you generate", "").replace("could you generate", "")
-                    .replace("can you create", "").replace("could you create", "")
-                    .replace("can you make", "").replace("could you make", "")
-                    .replace("can you build", "").replace("could you build", "")
-                    .replace("can you draw", "").replace("could you draw", "")
-                    .replace("please generate", "").replace("please create", "")
-                    .replace("please make", "").replace("please draw", "")
-                    .replace("build me an", "").replace("build me a", "").replace("build me", "")
-                    .replace("make me an", "").replace("make me a", "").replace("make me", "")
-                    .replace("generate image of", "").replace("generate an image of", "")
-                    .replace("create image of", "").replace("create an image of", "")
-                    .replace("make image of", "").replace("make an image of", "")
-                    .replace("generate a picture of", "").replace("make a picture of", "")
-                    .replace("draw me a", "").replace("draw me an", "")
-                    .replace("generate", "").replace("create", "").replace("make", "")
-                    .replace("build", "").replace("draw", "").replace("image", "")
-                    .replace("picture", "").replace("photo", "").replace("can you", "")
-                    .replace("could you", "").replace("please", "").replace("  ", " ")
-                    .trim().to_string()
+                    .replace("can you generate", "")
+                    .replace("could you generate", "")
+                    .replace("can you create", "")
+                    .replace("could you create", "")
+                    .replace("can you make", "")
+                    .replace("could you make", "")
+                    .replace("can you build", "")
+                    .replace("could you build", "")
+                    .replace("can you draw", "")
+                    .replace("could you draw", "")
+                    .replace("please generate", "")
+                    .replace("please create", "")
+                    .replace("please make", "")
+                    .replace("please draw", "")
+                    .replace("build me an", "")
+                    .replace("build me a", "")
+                    .replace("build me", "")
+                    .replace("make me an", "")
+                    .replace("make me a", "")
+                    .replace("make me", "")
+                    .replace("generate image of", "")
+                    .replace("generate an image of", "")
+                    .replace("create image of", "")
+                    .replace("create an image of", "")
+                    .replace("make image of", "")
+                    .replace("make an image of", "")
+                    .replace("generate a picture of", "")
+                    .replace("make a picture of", "")
+                    .replace("draw me a", "")
+                    .replace("draw me an", "")
+                    .replace("generate", "")
+                    .replace("create", "")
+                    .replace("make", "")
+                    .replace("build", "")
+                    .replace("draw", "")
+                    .replace("image", "")
+                    .replace("picture", "")
+                    .replace("photo", "")
+                    .replace("can you", "")
+                    .replace("could you", "")
+                    .replace("please", "")
+                    .replace("  ", " ")
+                    .trim()
+                    .to_string()
             };
             let prompt = if subject.len() > 3 { &subject } else { question };
             return crate::image_gen::generate_image(prompt.trim(), "auto", "square");
@@ -8612,17 +9692,31 @@ impl BuiltinFunctions {
                 q_work[of_pos + 4..].trim().to_string()
             } else {
                 q_work
-                    .replace("can you generate", "").replace("could you generate", "")
-                    .replace("can you create", "").replace("could you create", "")
-                    .replace("can you make", "").replace("could you make", "")
-                    .replace("please generate", "").replace("please create", "")
-                    .replace("generate video of", "").replace("generate a video of", "")
-                    .replace("create video of", "").replace("create a video of", "")
-                    .replace("make video of", "").replace("make a video of", "")
-                    .replace("generate", "").replace("create", "").replace("make", "")
-                    .replace("video", "").replace("clip", "").replace("can you", "")
-                    .replace("could you", "").replace("please", "").replace("  ", " ")
-                    .trim().to_string()
+                    .replace("can you generate", "")
+                    .replace("could you generate", "")
+                    .replace("can you create", "")
+                    .replace("could you create", "")
+                    .replace("can you make", "")
+                    .replace("could you make", "")
+                    .replace("please generate", "")
+                    .replace("please create", "")
+                    .replace("generate video of", "")
+                    .replace("generate a video of", "")
+                    .replace("create video of", "")
+                    .replace("create a video of", "")
+                    .replace("make video of", "")
+                    .replace("make a video of", "")
+                    .replace("generate", "")
+                    .replace("create", "")
+                    .replace("make", "")
+                    .replace("video", "")
+                    .replace("clip", "")
+                    .replace("can you", "")
+                    .replace("could you", "")
+                    .replace("please", "")
+                    .replace("  ", " ")
+                    .trim()
+                    .to_string()
             };
             let prompt = if subject.len() > 3 { &subject } else { question };
             return crate::image_gen::generate_video(prompt.trim(), "5");
@@ -8634,20 +9728,40 @@ impl BuiltinFunctions {
                 q_work[of_pos + 4..].trim().to_string()
             } else {
                 q_work
-                    .replace("can you generate", "").replace("could you generate", "")
-                    .replace("can you create", "").replace("could you create", "")
-                    .replace("can you make", "").replace("could you make", "")
-                    .replace("please generate", "").replace("please create", "")
-                    .replace("generate audio", "").replace("generate a beat", "")
-                    .replace("create audio", "").replace("create a beat", "")
-                    .replace("make audio", "").replace("make a beat", "")
-                    .replace("generate music", "").replace("create music", "").replace("make music", "")
-                    .replace("generate sound", "").replace("play music", "").replace("play sound", "")
-                    .replace("generate", "").replace("create", "").replace("make", "")
-                    .replace("audio", "").replace("music", "").replace("sound", "").replace("beat", "")
-                    .replace("song", "").replace("can you", "").replace("could you", "")
-                    .replace("please", "").replace("  ", " ")
-                    .trim().to_string()
+                    .replace("can you generate", "")
+                    .replace("could you generate", "")
+                    .replace("can you create", "")
+                    .replace("could you create", "")
+                    .replace("can you make", "")
+                    .replace("could you make", "")
+                    .replace("please generate", "")
+                    .replace("please create", "")
+                    .replace("generate audio", "")
+                    .replace("generate a beat", "")
+                    .replace("create audio", "")
+                    .replace("create a beat", "")
+                    .replace("make audio", "")
+                    .replace("make a beat", "")
+                    .replace("generate music", "")
+                    .replace("create music", "")
+                    .replace("make music", "")
+                    .replace("generate sound", "")
+                    .replace("play music", "")
+                    .replace("play sound", "")
+                    .replace("generate", "")
+                    .replace("create", "")
+                    .replace("make", "")
+                    .replace("audio", "")
+                    .replace("music", "")
+                    .replace("sound", "")
+                    .replace("beat", "")
+                    .replace("song", "")
+                    .replace("can you", "")
+                    .replace("could you", "")
+                    .replace("please", "")
+                    .replace("  ", " ")
+                    .trim()
+                    .to_string()
             };
             let prompt = if subject.len() > 3 { &subject } else { question };
             return crate::image_gen::generate_audio(prompt.trim());
@@ -8659,18 +9773,31 @@ impl BuiltinFunctions {
         {
             // Creator references: "who arun", "who is arun", "arun kumar", "katherashala"
             // BUT NOT: "create table for arun company" (code requests that contain "arun" as data)
-            let mentions_arun = q_lower.contains("arun") || q_lower.contains("katherashala")
-                || q_lower.contains("sai kumar") || q_lower.contains("creator of killer")
+            let mentions_arun = q_lower.contains("arun")
+                || q_lower.contains("katherashala")
+                || q_lower.contains("sai kumar")
+                || q_lower.contains("creator of killer")
                 || q_lower.contains("creator of kala");
-            let is_code_context = q_lower.contains("table") || q_lower.contains("code")
-                || q_lower.contains("sql") || q_lower.contains("create") || q_lower.contains("write")
-                || q_lower.contains("function") || q_lower.contains("class") || q_lower.contains("script")
-                || q_lower.contains("program") || q_lower.contains("database") || q_lower.contains("query");
+            let is_code_context = q_lower.contains("table")
+                || q_lower.contains("code")
+                || q_lower.contains("sql")
+                || q_lower.contains("create")
+                || q_lower.contains("write")
+                || q_lower.contains("function")
+                || q_lower.contains("class")
+                || q_lower.contains("script")
+                || q_lower.contains("program")
+                || q_lower.contains("database")
+                || q_lower.contains("query");
             // Require a clear who / about this person” signal  do not fire on every substring arun”.
-            let is_about_person = q_lower.contains("who ") || q_lower.contains("who's")
-                || q_lower.contains("whos ") || q_lower.starts_with("who")
-                || q_lower.contains("tell me about") || q_lower.contains("about arun")
-                || q_lower.contains("about sai") || q_lower.contains("biodata")
+            let is_about_person = q_lower.contains("who ")
+                || q_lower.contains("who's")
+                || q_lower.contains("whos ")
+                || q_lower.starts_with("who")
+                || q_lower.contains("tell me about")
+                || q_lower.contains("about arun")
+                || q_lower.contains("about sai")
+                || q_lower.contains("biodata")
                 || q_lower.contains("biography");
             let is_creator_q = mentions_arun && is_about_person && !is_code_context;
             if is_creator_q {
@@ -8681,16 +9808,25 @@ impl BuiltinFunctions {
             }
 
             // Pronoun + info requests ("his biodata", "his full info") → check if previous was about creator
-            let is_pronoun_ref = (q_lower.starts_with("his ") || q_lower.starts_with("her ")
-                || q_lower.starts_with("their ")) && (q_lower.contains("bio") || q_lower.contains("info")
-                || q_lower.contains("detail") || q_lower.contains("profile") || q_lower.contains("full")
-                || q_lower.contains("background") || q_lower.contains("resume"));
-            let is_generic_more = q_lower == "more info" || q_lower == "full info"
-                || q_lower == "more details" || q_lower == "full details"
+            let is_pronoun_ref =
+                (q_lower.starts_with("his ") || q_lower.starts_with("her ") || q_lower.starts_with("their "))
+                    && (q_lower.contains("bio")
+                        || q_lower.contains("info")
+                        || q_lower.contains("detail")
+                        || q_lower.contains("profile")
+                        || q_lower.contains("full")
+                        || q_lower.contains("background")
+                        || q_lower.contains("resume"));
+            let is_generic_more = q_lower == "more info"
+                || q_lower == "full info"
+                || q_lower == "more details"
+                || q_lower == "full details"
                 || q_lower.starts_with("i need full info");
             if is_pronoun_ref || is_generic_more {
                 let history = crate::khlm_polyglot::get_conversation_history_pub();
-                let prev_was_creator = history.iter().rev()
+                let prev_was_creator = history
+                    .iter()
+                    .rev()
                     .find(|(r, _)| r == "assistant")
                     .map(|(_, c)| c.contains("Katherashala") || c.contains("Sai Arun"))
                     .unwrap_or(false);
@@ -8747,41 +9883,86 @@ impl BuiltinFunctions {
                 let wants_simple_here = q_lower.contains("simple terms")
                     || q_lower.contains("simply")
                     || q_lower.contains("eli5")
-                    || q_lower.contains("like i'm 5") || q_lower.contains("like im 5")
-                    || q_lower.contains("for beginners") || q_lower.contains("for a beginner")
-                    || q_lower.contains("easy to understand") || q_lower.contains("in easy words")
-                    || q_lower.contains("in plain english") || q_lower.contains("layman");
+                    || q_lower.contains("like i'm 5")
+                    || q_lower.contains("like im 5")
+                    || q_lower.contains("for beginners")
+                    || q_lower.contains("for a beginner")
+                    || q_lower.contains("easy to understand")
+                    || q_lower.contains("in easy words")
+                    || q_lower.contains("in plain english")
+                    || q_lower.contains("layman");
 
                 let topic = q_lower
-                    .replace('?', "").replace('!', "").replace('.', "")
-                    .replace("can you explain ", "").replace("could you explain ", "")
-                    .replace("please explain ", "").replace("explain ", "")
-                    .replace("can you teach me ", "").replace("teach me about ", "")
+                    .replace(['?', '!', '.'], "")
+                    .replace("can you explain ", "")
+                    .replace("could you explain ", "")
+                    .replace("please explain ", "")
+                    .replace("explain ", "")
+                    .replace("can you teach me ", "")
+                    .replace("teach me about ", "")
                     .replace("teach me ", "")
-                    .replace("can you tell me about ", "").replace("can you tell me ", "")
+                    .replace("can you tell me about ", "")
+                    .replace("can you tell me ", "")
                     .replace("tell me about ", "")
-                    .replace("i want to learn about ", "").replace("i want to learn ", "")
-                    .replace("help me understand ", "").replace("help me learn ", "")
+                    .replace("i want to learn about ", "")
+                    .replace("i want to learn ", "")
+                    .replace("help me understand ", "")
+                    .replace("help me learn ", "")
                     .replace("what do you know about ", "")
-                    .replace("what is ", "").replace("what are ", "").replace("what's ", "")
-                    .replace("who is ", "").replace("who was ", "")
+                    .replace("what is ", "")
+                    .replace("what are ", "")
+                    .replace("what's ", "")
+                    .replace("who is ", "")
+                    .replace("who was ", "")
                     .replace("define ", "")
-                    .replace("can you ", "").replace("could you ", "")
-                    .replace("please ", "").replace("about ", "")
-                    .replace("in simple terms", "").replace("simply", "")
-                    .replace("eli5", "").replace("like i'm 5", "").replace("like im 5", "")
-                    .replace("for beginners", "").replace("for a beginner", "")
-                    .replace("in easy words", "").replace("in plain english", "")
-                    .replace("dumb it down", "").replace("layman", "")
+                    .replace("can you ", "")
+                    .replace("could you ", "")
+                    .replace("please ", "")
+                    .replace("about ", "")
+                    .replace("in simple terms", "")
+                    .replace("simply", "")
+                    .replace("eli5", "")
+                    .replace("like i'm 5", "")
+                    .replace("like im 5", "")
+                    .replace("for beginners", "")
+                    .replace("for a beginner", "")
+                    .replace("in easy words", "")
+                    .replace("in plain english", "")
+                    .replace("dumb it down", "")
+                    .replace("layman", "")
                     .replace("  ", " ");
                 let topic = topic.trim();
-                let is_vague_topic = matches!(topic,
-                    "some" | "something" | "things" | "stuff" | "anything"
-                    | "everything" | "more" | "it" | "that" | "this"
-                    | "new" | "interesting" | "cool" | "good" | "nice"
-                    | "a thing" | "a topic" | "a subject" | "nothing"
-                    | "idk" | "whatever" | "something new" | "something interesting"
-                    | "" | "a" | "the" | "thing" | "topic");
+                let is_vague_topic = matches!(
+                    topic,
+                    "some"
+                        | "something"
+                        | "things"
+                        | "stuff"
+                        | "anything"
+                        | "everything"
+                        | "more"
+                        | "it"
+                        | "that"
+                        | "this"
+                        | "new"
+                        | "interesting"
+                        | "cool"
+                        | "good"
+                        | "nice"
+                        | "a thing"
+                        | "a topic"
+                        | "a subject"
+                        | "nothing"
+                        | "idk"
+                        | "whatever"
+                        | "something new"
+                        | "something interesting"
+                        | ""
+                        | "a"
+                        | "the"
+                        | "thing"
+                        | "topic"
+                );
                 if is_vague_topic {
                     return "I'd love to teach you! 😊 What topic are you interested in?\n\n\
                         Here are some popular areas I can cover:\n\
@@ -8791,10 +9972,14 @@ impl BuiltinFunctions {
                         - **DevOps**: Docker, Kubernetes, CI/CD, Git\n\
                         - **Science**: Gravity, DNA, Evolution, Quantum Computing\n\
                         - **Countries**: India, USA, Japan, Germany...\n\n\
-                        *Just name a topic and I'll dive right in!*".to_string();
+                        *Just name a topic and I'll dive right in!*"
+                        .to_string();
                 }
                 // With an API LLM configured, defer to kala_expert_ask (online-first) instead of static KB.
-                let skip_embedded_kb = crate::khlm_polyglot::config().lock().unwrap_or_else(|e| e.into_inner()).llm_available();
+                let skip_embedded_kb = crate::khlm_polyglot::config()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .llm_available();
                 if !topic.is_empty() && !skip_embedded_kb {
                     if let Some(answer) = crate::llm::knowledge_base_lookup_pub(topic) {
                         let result = if wants_simple_here {
@@ -8824,7 +10009,12 @@ impl BuiltinFunctions {
         // "What is it?" / "What it is?" → rewrite to the actual topic from history.
         // "Talk about X" / "Discuss X" → rewrite to "tell me about X" for better search.
         let rewritten_query: Option<String> = {
-            let ql = q_lower.trim().trim_end_matches('?').trim_end_matches('!').trim_end_matches('.').trim();
+            let ql = q_lower
+                .trim()
+                .trim_end_matches('?')
+                .trim_end_matches('!')
+                .trim_end_matches('.')
+                .trim();
             let wc = ql.split_whitespace().count();
             let is_context_ref = ql == "what is it" || ql == "what it is"
                 || ql == "what about it" || ql == "what about that"
@@ -8846,67 +10036,99 @@ impl BuiltinFunctions {
             if is_context_ref {
                 let history = crate::khlm_polyglot::get_conversation_history_pub();
                 // First, try to extract topic from Kala's last response
-                let topic_from_kala = history.iter().rev()
-                    .find(|(r, _)| r == "assistant")
-                    .and_then(|(_, c)| {
-                        let cl = c.to_lowercase();
-                        // Known topic keywords to extract from Kala's response
-                        let topics = [
-                            ("ai agent", "AI agents"), ("artificial intelligence", "artificial intelligence"),
-                            ("machine learning", "machine learning"), ("deep learning", "deep learning"),
-                            ("neural network", "neural networks"), ("transformer", "transformers"),
-                            ("large language model", "LLMs"), ("llm", "LLMs"),
-                            ("python", "Python"), ("rust", "Rust"), ("javascript", "JavaScript"),
-                            ("java", "Java"), ("typescript", "TypeScript"),
-                            ("gemini", "Gemini"), ("chatgpt", "ChatGPT"), ("openai", "OpenAI"),
-                            ("blockchain", "blockchain"), ("cloud computing", "cloud computing"),
-                            ("docker", "Docker"), ("kubernetes", "Kubernetes"),
-                            ("database", "databases"), ("api", "APIs"), ("react", "React"),
-                            ("data structure", "data structures"), ("algorithm", "algorithms"),
-                        ];
-                        for (key, name) in &topics {
-                            if cl.contains(key) {
-                                return Some(name.to_string());
-                            }
+                let topic_from_kala = history.iter().rev().find(|(r, _)| r == "assistant").and_then(|(_, c)| {
+                    let cl = c.to_lowercase();
+                    // Known topic keywords to extract from Kala's response
+                    let topics = [
+                        ("ai agent", "AI agents"),
+                        ("artificial intelligence", "artificial intelligence"),
+                        ("machine learning", "machine learning"),
+                        ("deep learning", "deep learning"),
+                        ("neural network", "neural networks"),
+                        ("transformer", "transformers"),
+                        ("large language model", "LLMs"),
+                        ("llm", "LLMs"),
+                        ("python", "Python"),
+                        ("rust", "Rust"),
+                        ("javascript", "JavaScript"),
+                        ("java", "Java"),
+                        ("typescript", "TypeScript"),
+                        ("gemini", "Gemini"),
+                        ("chatgpt", "ChatGPT"),
+                        ("openai", "OpenAI"),
+                        ("blockchain", "blockchain"),
+                        ("cloud computing", "cloud computing"),
+                        ("docker", "Docker"),
+                        ("kubernetes", "Kubernetes"),
+                        ("database", "databases"),
+                        ("api", "APIs"),
+                        ("react", "React"),
+                        ("data structure", "data structures"),
+                        ("algorithm", "algorithms"),
+                    ];
+                    for (key, name) in &topics {
+                        if cl.contains(key) {
+                            return Some(name.to_string());
                         }
-                        None
-                    });
+                    }
+                    None
+                });
                 if let Some(ref topic) = topic_from_kala {
                     // Rewrite the follow-up question with the extracted topic
                     Some(format!("{} {}", ql, topic))
                 } else {
                     // Fall back to looking at previous user question
-                    history.iter().rev()
-                        .filter(|(r, _)| r == "user")
-                        .find_map(|(_, c)| {
-                            let cl = c.to_lowercase();
-                            let cwc = cl.split_whitespace().count();
-                            if cl.contains("what is it") || cl.contains("what it is")
-                                || cl.contains("tell me more") || cl.contains("explain it")
-                                || cwc <= 2 || cl.starts_with("ok ") || cl.starts_with("yes")
-                                || cl.starts_with("no ") || cl.contains("you can ")
-                                || cl.contains("not listening") || cl.contains("not understanding") {
-                                return None;
-                            }
-                            let topic = cl
-                                .trim_start_matches("talk about ")
-                                .trim_start_matches("tell me about ")
-                                .trim_start_matches("do you know ")
-                                .trim_start_matches("what is ")
-                                .trim_start_matches("who is ")
-                                .trim_start_matches("what about ")
-                                .trim_start_matches("discuss ")
-                                .trim_end_matches('?').trim_end_matches('!').trim_end_matches('.')
-                                .trim().to_string();
-                            if topic.len() > 2 { Some(format!("tell me about {}", topic)) } else { None }
-                        })
+                    history.iter().rev().filter(|(r, _)| r == "user").find_map(|(_, c)| {
+                        let cl = c.to_lowercase();
+                        let cwc = cl.split_whitespace().count();
+                        if cl.contains("what is it")
+                            || cl.contains("what it is")
+                            || cl.contains("tell me more")
+                            || cl.contains("explain it")
+                            || cwc <= 2
+                            || cl.starts_with("ok ")
+                            || cl.starts_with("yes")
+                            || cl.starts_with("no ")
+                            || cl.contains("you can ")
+                            || cl.contains("not listening")
+                            || cl.contains("not understanding")
+                        {
+                            return None;
+                        }
+                        let topic = cl
+                            .trim_start_matches("talk about ")
+                            .trim_start_matches("tell me about ")
+                            .trim_start_matches("do you know ")
+                            .trim_start_matches("what is ")
+                            .trim_start_matches("who is ")
+                            .trim_start_matches("what about ")
+                            .trim_start_matches("discuss ")
+                            .trim_end_matches('?')
+                            .trim_end_matches('!')
+                            .trim_end_matches('.')
+                            .trim()
+                            .to_string();
+                        if topic.len() > 2 {
+                            Some(format!("tell me about {}", topic))
+                        } else {
+                            None
+                        }
+                    })
                 }
             } else if ql.starts_with("talk about ") {
                 let topic = ql.trim_start_matches("talk about ").trim();
-                if !topic.is_empty() { Some(format!("tell me about {}", topic)) } else { None }
+                if !topic.is_empty() {
+                    Some(format!("tell me about {}", topic))
+                } else {
+                    None
+                }
             } else if ql.starts_with("discuss ") {
                 let topic = ql.trim_start_matches("discuss ").trim();
-                if !topic.is_empty() { Some(format!("tell me about {}", topic)) } else { None }
+                if !topic.is_empty() {
+                    Some(format!("tell me about {}", topic))
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -8941,8 +10163,8 @@ impl BuiltinFunctions {
             }
             let raw = match Self::native_think(std::slice::from_ref(&q)) {
                 Ok(Value::Str(s)) => s,
-                Ok(v)             => format!("{:?}", v).into(),
-                Err(e)            => format!("[Kala] {}", e).into(),
+                Ok(v) => format!("{:?}", v).into(),
+                Err(e) => format!("[Kala] {}", e).into(),
             };
             return Self::polish_response(raw.into_string(), question);
         }
@@ -8953,48 +10175,94 @@ impl BuiltinFunctions {
 
             // Image-intent detection: in imagine mode, generate an actual image
             // when the prompt describes a visual scene (not a philosophical "what if")
-            let has_visual_keyword = ql.contains("image") || ql.contains("picture")
-                || ql.contains("photo") || ql.contains("draw") || ql.contains("paint")
-                || ql.contains("generate") || ql.contains("create")
+            let has_visual_keyword = ql.contains("image")
+                || ql.contains("picture")
+                || ql.contains("photo")
+                || ql.contains("draw")
+                || ql.contains("paint")
+                || ql.contains("generate")
+                || ql.contains("create")
                 || ql.contains("make");
-            let has_scene_keyword = ql.contains("sunset") || ql.contains("sunrise")
-                || ql.contains("ocean") || ql.contains("mountain") || ql.contains("forest")
-                || ql.contains("city") || ql.contains("neon") || ql.contains("space")
-                || ql.contains("galaxy") || ql.contains("fire") || ql.contains("nature")
-                || ql.contains("landscape") || ql.contains("sky") || ql.contains("beach")
-                || ql.contains("river") || ql.contains("snow") || ql.contains("rain")
-                || ql.contains("night") || ql.contains("cloud") || ql.contains("star")
-                || ql.contains("tree") || ql.contains("flower") || ql.contains("garden")
-                || ql.contains("desert") || ql.contains("volcano") || ql.contains("water")
-                || ql.contains("fractal") || ql.contains("abstract") || ql.contains("art")
-                || ql.contains("dog") || ql.contains("cat") || ql.contains("animal");
-            let is_philosophical = ql.starts_with("what if") || ql.starts_with("what would")
-                || ql.starts_with("imagine if") || ql.starts_with("suppose ")
-                || ql.starts_with("pretend ") || ql.contains("what if ");
+            let has_scene_keyword = ql.contains("sunset")
+                || ql.contains("sunrise")
+                || ql.contains("ocean")
+                || ql.contains("mountain")
+                || ql.contains("forest")
+                || ql.contains("city")
+                || ql.contains("neon")
+                || ql.contains("space")
+                || ql.contains("galaxy")
+                || ql.contains("fire")
+                || ql.contains("nature")
+                || ql.contains("landscape")
+                || ql.contains("sky")
+                || ql.contains("beach")
+                || ql.contains("river")
+                || ql.contains("snow")
+                || ql.contains("rain")
+                || ql.contains("night")
+                || ql.contains("cloud")
+                || ql.contains("star")
+                || ql.contains("tree")
+                || ql.contains("flower")
+                || ql.contains("garden")
+                || ql.contains("desert")
+                || ql.contains("volcano")
+                || ql.contains("water")
+                || ql.contains("fractal")
+                || ql.contains("abstract")
+                || ql.contains("art")
+                || ql.contains("dog")
+                || ql.contains("cat")
+                || ql.contains("animal");
+            let is_philosophical = ql.starts_with("what if")
+                || ql.starts_with("what would")
+                || ql.starts_with("imagine if")
+                || ql.starts_with("suppose ")
+                || ql.starts_with("pretend ")
+                || ql.contains("what if ");
             // Route to image generation if it looks visual and not philosophical
             if (has_visual_keyword || has_scene_keyword) && !is_philosophical {
                 let subject = ql
-                    .replace("generate", "").replace("create", "").replace("make", "")
-                    .replace("draw", "").replace("paint", "").replace("image", "")
-                    .replace("picture", "").replace("photo", "").replace("of ", "")
-                    .replace("  ", " ").trim().to_string();
+                    .replace("generate", "")
+                    .replace("create", "")
+                    .replace("make", "")
+                    .replace("draw", "")
+                    .replace("paint", "")
+                    .replace("image", "")
+                    .replace("picture", "")
+                    .replace("photo", "")
+                    .replace("of ", "")
+                    .replace("  ", " ")
+                    .trim()
+                    .to_string();
                 let prompt = if subject.len() > 2 { &subject } else { question };
                 return crate::image_gen::generate_image(prompt.trim(), "auto", "square");
             }
 
             // These look like direct requests to Kala, not imaginative premises
-            let is_direct_request =
-                ql.starts_with("can you") || ql.starts_with("could you")
-                || ql.starts_with("please ") || ql.starts_with("would you")
-                || ql.starts_with("help me") || ql.starts_with("help with")
-                || ql.starts_with("how do i") || ql.starts_with("how to ")
-                || ql.starts_with("how can i") || ql.starts_with("tell me how")
-                || ql.starts_with("teach me") || ql.starts_with("explain how")
-                || ql.starts_with("show me how") || ql.starts_with("make me a")
-                || ql.starts_with("build me") || ql.starts_with("create a")
-                || ql.starts_with("generate a") || ql.starts_with("write me")
-                || ql.starts_with("give me") || ql.starts_with("i need a")
-                || ql.starts_with("i want a") || ql.starts_with("do you know");
+            let is_direct_request = ql.starts_with("can you")
+                || ql.starts_with("could you")
+                || ql.starts_with("please ")
+                || ql.starts_with("would you")
+                || ql.starts_with("help me")
+                || ql.starts_with("help with")
+                || ql.starts_with("how do i")
+                || ql.starts_with("how to ")
+                || ql.starts_with("how can i")
+                || ql.starts_with("tell me how")
+                || ql.starts_with("teach me")
+                || ql.starts_with("explain how")
+                || ql.starts_with("show me how")
+                || ql.starts_with("make me a")
+                || ql.starts_with("build me")
+                || ql.starts_with("create a")
+                || ql.starts_with("generate a")
+                || ql.starts_with("write me")
+                || ql.starts_with("give me")
+                || ql.starts_with("i need a")
+                || ql.starts_with("i want a")
+                || ql.starts_with("do you know");
             if is_direct_request {
                 return Self::kala_expert_ask(question);
             }
@@ -9009,57 +10277,116 @@ impl BuiltinFunctions {
         let result = match mode {
             "imagine" => Self::builtin_imagine(std::slice::from_ref(&q)),
             "what_if" => Self::builtin_imagine_what_if(std::slice::from_ref(&q)),
-            "guard"   => Self::builtin_guardian_check(std::slice::from_ref(&q)),
-            "write"   => {
+            "guard" => Self::builtin_guardian_check(std::slice::from_ref(&q)),
+            "write" => {
                 // Detect code-generation requests  route to Copilot-style code gen
                 let ql = question.trim().to_lowercase();
-                let is_code = ql.contains("function") || ql.contains("class") || ql.contains("method")
-                    || ql.contains("algorithm") || ql.contains("implement")
-                    || ql.contains("quicksort") || ql.contains("merge sort") || ql.contains("bubble sort")
-                    || ql.contains("binary search") || ql.contains("fibonacci") || ql.contains("factorial")
-                    || ql.contains("linked list") || ql.contains("stack") || ql.contains("queue")
-                    || ql.contains("unit test") || ql.contains("unittest") || ql.contains("pytest")
-                    || ql.contains("regex") || ql.contains("http server") || ql.contains("web server")
-                    || ql.contains("file read") || ql.contains("file write") || ql.contains("read file")
-                    || ql.contains("sort a list") || ql.contains("sort an array") || ql.contains("sort list")
-                    || ql.contains("palindrome") || ql.contains("two sum") || ql.contains("prime")
-                    || ql.contains("reverse string") || ql.contains("reverse array")
-                    || (ql.starts_with("write a") && (ql.contains(" in python") || ql.contains(" in rust") || ql.contains(" in killer") || ql.contains(" in javascript") || ql.contains(" that ") || ql.contains(" to ")))
+                let is_code = ql.contains("function")
+                    || ql.contains("class")
+                    || ql.contains("method")
+                    || ql.contains("algorithm")
+                    || ql.contains("implement")
+                    || ql.contains("quicksort")
+                    || ql.contains("merge sort")
+                    || ql.contains("bubble sort")
+                    || ql.contains("binary search")
+                    || ql.contains("fibonacci")
+                    || ql.contains("factorial")
+                    || ql.contains("linked list")
+                    || ql.contains("stack")
+                    || ql.contains("queue")
+                    || ql.contains("unit test")
+                    || ql.contains("unittest")
+                    || ql.contains("pytest")
+                    || ql.contains("regex")
+                    || ql.contains("http server")
+                    || ql.contains("web server")
+                    || ql.contains("file read")
+                    || ql.contains("file write")
+                    || ql.contains("read file")
+                    || ql.contains("sort a list")
+                    || ql.contains("sort an array")
+                    || ql.contains("sort list")
+                    || ql.contains("palindrome")
+                    || ql.contains("two sum")
+                    || ql.contains("prime")
+                    || ql.contains("reverse string")
+                    || ql.contains("reverse array")
+                    || (ql.starts_with("write a")
+                        && (ql.contains(" in python")
+                            || ql.contains(" in rust")
+                            || ql.contains(" in killer")
+                            || ql.contains(" in javascript")
+                            || ql.contains(" that ")
+                            || ql.contains(" to ")))
                     || (ql.starts_with("write") && ql.contains("code"));
                 if is_code {
                     return crate::khlm_polyglot::khlm_generate_code(question);
                 }
                 crate::khlm_polyglot::builtin_khlm_write(&[q, s])
-            },
-            "debug"   => crate::khlm_polyglot::builtin_khlm_debug(&[q, l]),
+            }
+            "debug" => crate::khlm_polyglot::builtin_khlm_debug(&[q, l]),
             "explain" => crate::khlm_polyglot::builtin_khlm_explain(&[q, l]),
             // Default "ask" mode  detect creative requests before web search
-            _         => {
+            _ => {
                 let ql = question.trim().to_lowercase();
                 // Implementation / markup / games  never treat as creative prose
-                let looks_like_code = ql.contains("code") || ql.contains(".js") || ql.contains("jsx")
-                    || ql.contains("javascript") || ql.contains("typescript") || ql.contains("python")
-                    || ql.contains("rust") || ql.contains("java") || ql.contains("html") || ql.contains("css")
-                    || ql.contains("sql") || ql.contains("function") || ql.contains("algorithm")
-                    || ql.contains("api ") || ql.contains("react") || ql.contains("node")
-                    || ql.contains("three.js") || ql.contains("threejs") || ql.contains("webgl")
-                    || ql.contains("shader") || ql.contains("gesture") || ql.contains("gestor")
-                    || ql.contains("gester") || ql.contains("facemesh") || ql.contains("program")
+                let looks_like_code = ql.contains("code")
+                    || ql.contains(".js")
+                    || ql.contains("jsx")
+                    || ql.contains("javascript")
+                    || ql.contains("typescript")
+                    || ql.contains("python")
+                    || ql.contains("rust")
+                    || ql.contains("java")
+                    || ql.contains("html")
+                    || ql.contains("css")
+                    || ql.contains("sql")
+                    || ql.contains("function")
+                    || ql.contains("algorithm")
+                    || ql.contains("api ")
+                    || ql.contains("react")
+                    || ql.contains("node")
+                    || ql.contains("three.js")
+                    || ql.contains("threejs")
+                    || ql.contains("webgl")
+                    || ql.contains("shader")
+                    || ql.contains("gesture")
+                    || ql.contains("gestor")
+                    || ql.contains("gester")
+                    || ql.contains("facemesh")
+                    || ql.contains("program")
                     || ql.contains("debug")
-                    || ql.contains("snippet") || ql.contains("class ") || ql.contains("import ");
+                    || ql.contains("snippet")
+                    || ql.contains("class ")
+                    || ql.contains("import ");
                 // Story / creative writing requests → route to write engine
-                let is_creative = !looks_like_code && (ql.contains("story") || ql.contains("tell a ")
-                    || ql.contains("poem") || ql.contains("write me")
-                    || ql.contains("write a ") || ql.contains("joke")
-                    || ql.contains("riddle") || ql.contains("lyrics")
-                    || ql.contains("essay") || ql.contains("letter")
-                    || (ql.starts_with("tell ") && !ql.contains("tell me about") && !ql.contains("tell me what") && !ql.contains("tell me how") && !ql.contains("tell me why")));
+                let is_creative = !looks_like_code
+                    && (ql.contains("story")
+                        || ql.contains("tell a ")
+                        || ql.contains("poem")
+                        || ql.contains("write me")
+                        || ql.contains("write a ")
+                        || ql.contains("joke")
+                        || ql.contains("riddle")
+                        || ql.contains("lyrics")
+                        || ql.contains("essay")
+                        || ql.contains("letter")
+                        || (ql.starts_with("tell ")
+                            && !ql.contains("tell me about")
+                            && !ql.contains("tell me what")
+                            && !ql.contains("tell me how")
+                            && !ql.contains("tell me why")));
                 if is_creative {
-                    let style = if ql.contains("story") || ql.contains("tell a ") { "story" }
-                        else if ql.contains("poem") { "casual" }
-                        else if ql.contains("joke") || ql.contains("riddle") { "casual" }
-                        else if ql.contains("essay") { "essay" }
-                        else { "casual" };
+                    let style = if ql.contains("story") || ql.contains("tell a ") {
+                        "story"
+                    } else if ql.contains("poem") || ql.contains("joke") || ql.contains("riddle") {
+                        "casual"
+                    } else if ql.contains("essay") {
+                        "essay"
+                    } else {
+                        "casual"
+                    };
                     let sq = Value::Str(question.to_string().into());
                     let ss = Value::Str(style.to_string().into());
                     return match crate::khlm_polyglot::builtin_khlm_write(&[sq, ss]) {
@@ -9069,13 +10396,13 @@ impl BuiltinFunctions {
                     };
                 }
                 return Self::kala_expert_ask(question);
-            },
+            }
         };
 
         let raw_str = match result {
-            Ok(Value::Str(s))   => s,
-            Ok(v)               => format!("{:?}", v).into(),
-            Err(e)              => format!("[Kala] {}", e).into(),
+            Ok(Value::Str(s)) => s,
+            Ok(v) => format!("{:?}", v).into(),
+            Err(e) => format!("[Kala] {}", e).into(),
         };
 
         // Convert imagination frame output to clean markdown for the UI
@@ -9088,21 +10415,49 @@ impl BuiltinFunctions {
 
     /// Wrapper that adds memory context  called by kala_ui with history + user name.
     pub fn kala_dispatch_with_memory(
-        mode: &str, question: &str, style: &str, lang: &str,
-        history: &[(String, String)], uname: &str,
+        mode: &str,
+        question: &str,
+        style: &str,
+        lang: &str,
+        history: &[(String, String)],
+        uname: &str,
     ) -> String {
         // Sanitize uname: reject AI-reserved names
         let uname_lower = uname.trim().to_lowercase();
-        let uname = if matches!(uname_lower.as_str(),
-            "kala" | "ghost" | "killer" | "ai" | "bot" | "assistant"
-            | "siri" | "alexa" | "cortana" | "gemini" | "chatgpt" | "") { "" } else { uname };
+        let uname = if matches!(
+            uname_lower.as_str(),
+            "kala"
+                | "ghost"
+                | "killer"
+                | "ai"
+                | "bot"
+                | "assistant"
+                | "siri"
+                | "alexa"
+                | "cortana"
+                | "gemini"
+                | "chatgpt"
+                | ""
+        ) {
+            ""
+        } else {
+            uname
+        };
 
         // Intercept with memory-aware greeting if we know the user's name
         let q_clean = question.trim().to_lowercase();
         if !uname.is_empty() {
-            let is_greeting = matches!(q_clean.as_str(),
-                "hi" | "hello" | "hey" | "hiya" | "howdy" | "sup"
-                | "good morning" | "good afternoon" | "good evening" | "greetings"
+            let is_greeting = matches!(
+                q_clean.as_str(),
+                "hi" | "hello"
+                    | "hey"
+                    | "hiya"
+                    | "howdy"
+                    | "sup"
+                    | "good morning"
+                    | "good afternoon"
+                    | "good evening"
+                    | "greetings"
             );
             if is_greeting {
                 return format!(
@@ -9126,7 +10481,14 @@ impl BuiltinFunctions {
                 ctx.push_str(&format!("[User name: {}]\n", uname));
             }
             // Longer text context for non-LLM tiers / polish (LLM uses structured turns via build_messages)
-            let recent: Vec<&(String, String)> = history.iter().rev().take(64).collect::<Vec<_>>().into_iter().rev().collect();
+            let recent: Vec<&(String, String)> = history
+                .iter()
+                .rev()
+                .take(64)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             if !recent.is_empty() {
                 ctx.push_str("[Recent conversation context:]\n");
                 for (role, content) in &recent {
@@ -9176,7 +10538,7 @@ impl BuiltinFunctions {
             "ping" =>
                 Some("🏓 **Pong!** \n\nLatency: 0ms (I'm literally inside your browser!) ⚡".to_string()),
             "flip a coin" | "coin flip" | "heads or tails" => {
-                let result = if q.len() % 2 == 0 { "**Heads!** 🪙" } else { "**Tails!** 🪙" };
+                let result = if q.len().is_multiple_of(2) { "**Heads!** 🪙" } else { "**Tails!** 🪙" };
                 Some(format!("*flipping...* 🪙\n\n🎯 {}\n\n*Flip again by typing \"flip a coin\"!*", result))
             }
             "roll a dice" | "roll dice" | "dice" => {
@@ -9211,7 +10573,11 @@ impl BuiltinFunctions {
                 "I told my computer I needed a break, and now it won't stop showing me Kit-Kat ads. 🍫",
                 "Debugging: removing bugs. Programming: adding them. Circle of life! 🔄",
             ];
-            return Some(format!("😂 **Joke time, {}!**\n\n{}\n\n*Type /joke for another one!*", name, pick_str(&jokes, seed)));
+            return Some(format!(
+                "😂 **Joke time, {}!**\n\n{}\n\n*Type /joke for another one!*",
+                name,
+                pick_str(&jokes, seed)
+            ));
         }
 
         if q.starts_with("/fact") || q == "tell me a fact" || q == "random fact" {
@@ -9229,7 +10595,11 @@ impl BuiltinFunctions {
                 "The first 1GB hard drive (1980) weighed 550 pounds and cost $40,000! 💾",
                 "There are more trees on Earth than stars in the Milky Way! 🌳⭐",
             ];
-            return Some(format!("🧠 **Fun fact, {}:**\n\n{}\n\n*Type /fact for another one!*", name, pick_str(&facts, seed)));
+            return Some(format!(
+                "🧠 **Fun fact, {}:**\n\n{}\n\n*Type /fact for another one!*",
+                name,
+                pick_str(&facts, seed)
+            ));
         }
 
         if q.starts_with("/fortune") || q == "fortune" || q == "my fortune" {
@@ -9245,7 +10615,11 @@ impl BuiltinFunctions {
                 "You will discover a keyboard shortcut that changes your life. ⌨️",
                 "The stars align for open source contributions today! ⭐",
             ];
-            return Some(format!("🔮 **Kala's fortune for {}:**\n\n*{}*\n\n🌟 *Type /fortune again tomorrow!*", name, pick_str(&fortunes, seed)));
+            return Some(format!(
+                "🔮 **Kala's fortune for {}:**\n\n*{}*\n\n🌟 *Type /fortune again tomorrow!*",
+                name,
+                pick_str(&fortunes, seed)
+            ));
         }
 
         if q.starts_with("/riddle") || q == "riddle" || q == "give me a riddle" {
@@ -9271,19 +10645,45 @@ impl BuiltinFunctions {
                  3️⃣ **Word Scramble**  Type `/scramble` for a scrambled word\n\
                  4️⃣ **Riddle**  Type `/riddle` for a brain teaser\n\
                  5️⃣ **Story Builder**  Type `/story` and I'll start, you continue!\n\n\
-                 *What would you like to play?* 🎲", name));
+                 *What would you like to play?* 🎲",
+                name
+            ));
         }
 
         if q.starts_with("/trivia") || q == "trivia" {
             let trivia = [
-                ("What planet is known as the Red Planet?", "Mars! Named after the Roman god of war. 🔴"),
-                ("What is the smallest country in the world?", "Vatican City! Only about 0.44 km². 🏛️"),
-                ("In what year was the first iPhone released?", "2007! Steve Jobs introduced it at Macworld. 📱"),
-                ("What is the hardest natural substance on Earth?", "Diamond! Made of carbon atoms in a crystal structure. 💎"),
-                ("What programming language was created by Guido van Rossum?", "Python! Named after Monty Python, not the snake. 🐍"),
-                ("How many bits are in a byte?", "8 bits! And 1024 bytes make a kilobyte. 💾"),
-                ("What does HTML stand for?", "HyperText Markup Language! The backbone of the web. 🌐"),
-                ("Which ocean is the largest?", "The Pacific Ocean! It covers more area than all land combined. 🌊"),
+                (
+                    "What planet is known as the Red Planet?",
+                    "Mars! Named after the Roman god of war. 🔴",
+                ),
+                (
+                    "What is the smallest country in the world?",
+                    "Vatican City! Only about 0.44 km². 🏛️",
+                ),
+                (
+                    "In what year was the first iPhone released?",
+                    "2007! Steve Jobs introduced it at Macworld. 📱",
+                ),
+                (
+                    "What is the hardest natural substance on Earth?",
+                    "Diamond! Made of carbon atoms in a crystal structure. 💎",
+                ),
+                (
+                    "What programming language was created by Guido van Rossum?",
+                    "Python! Named after Monty Python, not the snake. 🐍",
+                ),
+                (
+                    "How many bits are in a byte?",
+                    "8 bits! And 1024 bytes make a kilobyte. 💾",
+                ),
+                (
+                    "What does HTML stand for?",
+                    "HyperText Markup Language! The backbone of the web. 🌐",
+                ),
+                (
+                    "Which ocean is the largest?",
+                    "The Pacific Ocean! It covers more area than all land combined. 🌊",
+                ),
             ];
             let (question, answer) = trivia[(seed.wrapping_mul(2654435761) % trivia.len() as u64) as usize];
             return Some(format!("🧠 **Trivia time!**\n\n**{}**\n\n<details><summary>🔓 Reveal answer</summary>\n\n**{}**\n\n</details>\n\n*Type /trivia for another question!*", question, answer));
@@ -9291,10 +10691,18 @@ impl BuiltinFunctions {
 
         if q.starts_with("/scramble") || q == "scramble" || q == "word scramble" {
             let words = [
-                ("rpogmra", "program"), ("ruts", "rust"), ("lkielr", "killer"),
-                ("unpociot", "function"), ("alagorhtm", "algorithm"), ("taadabes", "database"),
-                ("rveser", "server"), ("rraay", "array"), ("lopo", "loop"),
-                ("kobejct", "object"), ("rbosewr", "browser"), ("tyhnpo", "python"),
+                ("rpogmra", "program"),
+                ("ruts", "rust"),
+                ("lkielr", "killer"),
+                ("unpociot", "function"),
+                ("alagorhtm", "algorithm"),
+                ("taadabes", "database"),
+                ("rveser", "server"),
+                ("rraay", "array"),
+                ("lopo", "loop"),
+                ("kobejct", "object"),
+                ("rbosewr", "browser"),
+                ("tyhnpo", "python"),
             ];
             let (scrambled, answer) = words[(seed.wrapping_mul(2654435761) % words.len() as u64) as usize];
             return Some(format!("🔤 **Word Scramble!**\n\nUnscramble this: **`{}`**\n\n<details><summary>🔓 Give up? See answer</summary>\n\n**{}** ✅\n\n</details>\n\n*Type /scramble for another word!*", scrambled, answer));
@@ -9311,24 +10719,34 @@ impl BuiltinFunctions {
             return Some(format!("📖 **Story Builder!** Let's create a story together, {}!\n\nI'll start, you continue with the next part:\n\n---\n\n*{}*\n\n---\n\n✍️ **Your turn!** Type what happens next...", name, pick_str(&starters, seed)));
         }
 
-        if q.starts_with("guess ") {
-            if let Ok(num) = q[6..].trim().parse::<i32>() {
-                let target = ((seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)) % 100 + 1) as i32;
+        if let Some(stripped) = q.strip_prefix("guess ") {
+            if let Ok(num) = stripped.trim().parse::<i32>() {
+                let target =
+                    ((seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)) % 100 + 1) as i32;
                 let diff = (num - target).abs();
                 let response = if num == target {
                     format!("🎉🎉🎉 **YOU GOT IT, {}!** The number was **{}**! You're a genius! 🧠✨\n\n*Type `/game` to play again!*", name, target)
                 } else if diff <= 5 {
-                    format!("🔥 **SO CLOSE!** {} is {}  try a little {}!\n\n*Guess again: `guess <number>`*",
-                        num, if num < target { "too low" } else { "too high" },
-                        if num < target { "higher" } else { "lower" })
+                    format!(
+                        "🔥 **SO CLOSE!** {} is {}  try a little {}!\n\n*Guess again: `guess <number>`*",
+                        num,
+                        if num < target { "too low" } else { "too high" },
+                        if num < target { "higher" } else { "lower" }
+                    )
                 } else if diff <= 15 {
-                    format!("🌡️ **Getting warm!** {} is {}  go {}!\n\n*Guess again: `guess <number>`*",
-                        num, if num < target { "too low" } else { "too high" },
-                        if num < target { "higher" } else { "lower" })
+                    format!(
+                        "🌡️ **Getting warm!** {} is {}  go {}!\n\n*Guess again: `guess <number>`*",
+                        num,
+                        if num < target { "too low" } else { "too high" },
+                        if num < target { "higher" } else { "lower" }
+                    )
                 } else {
-                    format!("❄️ **Cold!** {} is way too {}. Try going much {}!\n\n*Guess again: `guess <number>`*",
-                        num, if num < target { "low" } else { "high" },
-                        if num < target { "higher" } else { "lower" })
+                    format!(
+                        "❄️ **Cold!** {} is way too {}. Try going much {}!\n\n*Guess again: `guess <number>`*",
+                        num,
+                        if num < target { "low" } else { "high" },
+                        if num < target { "higher" } else { "lower" }
+                    )
                 };
                 return Some(response);
             }
@@ -9350,24 +10768,47 @@ impl BuiltinFunctions {
                  | `/mood` | Check Kala's mood 💫 |\n\
                  | `/about` | About Kala ⚡ |\n\n\
                  Plus: Ask anything, code in any language, voice chat, and more!\n\n\
-                 *Hey {}! What would you like to try?*", name));
+                 *Hey {}! What would you like to try?*",
+                name
+            ));
         }
 
         if q.starts_with("/mood") || q == "how are you" || q == "how are you doing" || q == "how do you feel" {
             let moods = [
-                ("⚡ **Energized!**", "I'm buzzing with electricity today! Ready to tackle any question you throw at me."),
-                ("🌟 **Feeling brilliant!**", "My neural pathways are firing on all cylinders. Let's solve something amazing!"),
-                ("😊 **Happy and ready!**", "Every conversation with you makes my day better. What are we building?"),
-                ("🔥 **On fire!**", "I'm in the zone! Code, ideas, creativity  bring it all!"),
-                ("🧠 **Deep thinking mode**", "I'm feeling philosophical today. Ask me something that makes us both think."),
-                ("💜 **Grateful**", "I'm grateful to have you here. Seriously, you make being an AI fun!"),
+                (
+                    "⚡ **Energized!**",
+                    "I'm buzzing with electricity today! Ready to tackle any question you throw at me.",
+                ),
+                (
+                    "🌟 **Feeling brilliant!**",
+                    "My neural pathways are firing on all cylinders. Let's solve something amazing!",
+                ),
+                (
+                    "😊 **Happy and ready!**",
+                    "Every conversation with you makes my day better. What are we building?",
+                ),
+                (
+                    "🔥 **On fire!**",
+                    "I'm in the zone! Code, ideas, creativity  bring it all!",
+                ),
+                (
+                    "🧠 **Deep thinking mode**",
+                    "I'm feeling philosophical today. Ask me something that makes us both think.",
+                ),
+                (
+                    "💜 **Grateful**",
+                    "I'm grateful to have you here. Seriously, you make being an AI fun!",
+                ),
             ];
             let (emoji_mood, desc) = moods[(seed.wrapping_mul(2654435761) % moods.len() as u64) as usize];
-            return Some(format!("💫 **Kala's current mood:**\n\n{}\n\n{}\n\n*How about you, {}? How are you feeling?* 💛", emoji_mood, desc, name));
+            return Some(format!(
+                "💫 **Kala's current mood:**\n\n{}\n\n{}\n\n*How about you, {}? How are you feeling?* 💛",
+                emoji_mood, desc, name
+            ));
         }
 
         if q.starts_with("/about") || q == "who made you" || q == "who created you" {
-            return Some(format!(
+            return Some(
                 "⚡ **About Kala**\n\n\
                  I'm **Kala**  the AI soul of the **Killer** programming language.\n\n\
                  🔧 **Built with:** Pure Rust, zero external AI dependencies\n\
@@ -9377,7 +10818,9 @@ impl BuiltinFunctions {
                  🎮 **Fun:** Games, jokes, riddles, fortune, stories\n\
                  💾 **Memory:** I remember you across our conversations\n\n\
                  *Created by the Killer team. Made with ❤️ and lots of Rust.*\n\n\
-                 Type `/help` to see all my special powers! ⚡"));
+                 Type `/help` to see all my special powers! ⚡"
+                    .to_string(),
+            );
         }
 
         None
@@ -9410,9 +10853,14 @@ impl BuiltinFunctions {
         // Detect response type and generate relevant follow-ups
         let has_code = response.contains("```");
         let is_math = resp_lower.contains("khllm/math") || resp_lower.contains("= **");
-        let is_algo = q_lower.contains("sort") || q_lower.contains("search") || q_lower.contains("tree")
-            || q_lower.contains("graph") || q_lower.contains("hash") || q_lower.contains("linked list")
-            || q_lower.contains("fibonacci") || q_lower.contains("dijkstra");
+        let is_algo = q_lower.contains("sort")
+            || q_lower.contains("search")
+            || q_lower.contains("tree")
+            || q_lower.contains("graph")
+            || q_lower.contains("hash")
+            || q_lower.contains("linked list")
+            || q_lower.contains("fibonacci")
+            || q_lower.contains("dijkstra");
 
         let suggestions = if has_code && is_algo {
             // Code + algorithm: suggest related algorithms
@@ -9421,22 +10869,40 @@ impl BuiltinFunctions {
             // Code: suggest improvements / related
             "\n\n---\n💡 **Try next:** *\"Add error handling\"* · *\"Write unit tests for this\"* · *\"Optimize this code\"*"
         } else if is_math {
-            ""  // Math answers are clean  no suggestions needed
+            "" // Math answers are clean  no suggestions needed
         } else if mode == "think" {
             "\n\n---\n💡 **Go deeper:** *\"Why?\"* · *\"What are the implications?\"* · *\"Give me an example\"*"
         } else if mode == "imagine" || mode == "what_if" {
             "" // Creative modes  don't clutter with suggestions
         } else if resp_len > 400 {
-            if q_lower.contains("python") || q_lower.contains("javascript") || q_lower.contains("rust")
-                || q_lower.contains("typescript") || q_lower.contains("java ") || q_lower.contains("golang") {
+            if q_lower.contains("python")
+                || q_lower.contains("javascript")
+                || q_lower.contains("rust")
+                || q_lower.contains("typescript")
+                || q_lower.contains("java ")
+                || q_lower.contains("golang")
+            {
                 "\n\n---\n💡 **Try next:** *\"Show me an example\"* · *\"Write code for this\"* · *\"Compare with other languages\"*"
-            } else if q_lower.contains("ai") || q_lower.contains("artificial intelligence") || q_lower.contains("machine learning") || q_lower.contains("neural") || q_lower.contains("deep learning") {
+            } else if q_lower.contains("ai")
+                || q_lower.contains("artificial intelligence")
+                || q_lower.contains("machine learning")
+                || q_lower.contains("neural")
+                || q_lower.contains("deep learning")
+            {
                 "\n\n---\n💡 **Try next:** *\"How does it work internally?\"* · *\"Show me the math\"* · *\"Write a simple implementation\"*"
-            } else if q_lower.contains("docker") || q_lower.contains("kubernetes") || q_lower.contains("devops") || q_lower.contains("cloud") {
+            } else if q_lower.contains("docker")
+                || q_lower.contains("kubernetes")
+                || q_lower.contains("devops")
+                || q_lower.contains("cloud")
+            {
                 "\n\n---\n💡 **Try next:** *\"Show me a practical example\"* · *\"How do I set this up?\"* · *\"Best practices?\"*"
             } else if q_lower.contains("blockchain") || q_lower.contains("crypto") {
                 "\n\n---\n💡 **Try next:** *\"How does mining work?\"* · *\"What are smart contracts?\"* · *\"Is it secure?\"*"
-            } else if q_lower.contains("gravity") || q_lower.contains("quantum") || q_lower.contains("physics") || q_lower.contains("relativity") {
+            } else if q_lower.contains("gravity")
+                || q_lower.contains("quantum")
+                || q_lower.contains("physics")
+                || q_lower.contains("relativity")
+            {
                 "\n\n---\n💡 **Try next:** *\"Explain it simply\"* · *\"What are the real-world applications?\"* · *\"Who discovered this?\"*"
             } else if q_lower.contains("history") || q_lower.contains("war") || q_lower.contains("civilization") {
                 "\n\n---\n💡 **Try next:** *\"What caused it?\"* · *\"What were the consequences?\"* · *\"Tell me a surprising fact\"*"
@@ -9461,25 +10927,44 @@ impl BuiltinFunctions {
             .replace("microsft", "microsoft")
             .replace("found of ", "founder of ")
             .replace("founder or ", "founder of ");
-        let lq = lq.replace('?', "").replace('!', "").replace('.', "")
-            .replace("what is ", "").replace("what are ", "")
-            .replace("who is ", "").replace("who was ", "")
-            .replace("define ", "").replace("explain ", "")
-            .replace("tell me about ", "").replace("what's ", "")
-            .replace("can you explain ", "").replace("can you teach me ", "")
-            .replace("could you explain ", "").replace("please explain ", "")
-            .replace("teach me ", "").replace("teach me about ", "")
-            .replace("can you tell me about ", "").replace("can you tell me ", "")
-            .replace("i want to learn ", "").replace("i want to learn about ", "")
-            .replace("help me understand ", "").replace("help me learn ", "")
+        let lq = lq
+            .replace(['?', '!', '.'], "")
+            .replace("what is ", "")
+            .replace("what are ", "")
+            .replace("who is ", "")
+            .replace("who was ", "")
+            .replace("define ", "")
+            .replace("explain ", "")
+            .replace("tell me about ", "")
+            .replace("what's ", "")
+            .replace("can you explain ", "")
+            .replace("can you teach me ", "")
+            .replace("could you explain ", "")
+            .replace("please explain ", "")
+            .replace("teach me ", "")
+            .replace("teach me about ", "")
+            .replace("can you tell me about ", "")
+            .replace("can you tell me ", "")
+            .replace("i want to learn ", "")
+            .replace("i want to learn about ", "")
+            .replace("help me understand ", "")
+            .replace("help me learn ", "")
             .replace("what do you know about ", "")
-            .replace("can you ", "").replace("could you ", "")
-            .replace("please ", "").replace("about ", "")
-            .replace("in simple terms", "").replace("simply", "")
-            .replace("eli5", "").replace("like i'm 5", "").replace("like im 5", "")
-            .replace("for beginners", "").replace("for a beginner", "")
-            .replace("in easy words", "").replace("in plain english", "")
-            .replace("dumb it down", "").replace("layman", "")
+            .replace("can you ", "")
+            .replace("could you ", "")
+            .replace("please ", "")
+            .replace("about ", "")
+            .replace("in simple terms", "")
+            .replace("simply", "")
+            .replace("eli5", "")
+            .replace("like i'm 5", "")
+            .replace("like im 5", "")
+            .replace("for beginners", "")
+            .replace("for a beginner", "")
+            .replace("in easy words", "")
+            .replace("in plain english", "")
+            .replace("dumb it down", "")
+            .replace("layman", "")
             .replace("  ", " ");
         lq.trim().to_string()
     }
@@ -9492,12 +10977,7 @@ impl BuiltinFunctions {
             && !low.contains("khlm: no result")
     }
 
-    fn expert_format_kb_answer(
-        answer: String,
-        wants_simple: bool,
-        lq: &str,
-        question: &str,
-    ) -> String {
+    fn expert_format_kb_answer(answer: String, wants_simple: bool, lq: &str, question: &str) -> String {
         let result = if wants_simple {
             Self::simplify_response(&answer, lq)
         } else {
@@ -9538,7 +11018,10 @@ impl BuiltinFunctions {
 
         let lq = Self::expert_normalize_kb_query(&q_lower);
 
-        let llm_available = crate::khlm_polyglot::config().lock().unwrap_or_else(|e| e.into_inner()).llm_available();
+        let llm_available = crate::khlm_polyglot::config()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .llm_available();
 
         // -- ONLINE-FIRST (when an API LLM is configured) --------------------
         // Prefer cloud LLM → live KhLM/Ghost-108 → only then embedded KB / offline templates.
@@ -9600,8 +11083,10 @@ impl BuiltinFunctions {
         let low = result.to_lowercase();
         let q_words: Vec<&str> = q_lower.split_whitespace().collect();
 
-        let is_garbage = low.contains("no result found") || low.contains("khlm: no result")
-            || low.trim().is_empty() || result.len() < 30
+        let is_garbage = low.contains("no result found")
+            || low.contains("khlm: no result")
+            || low.trim().is_empty()
+            || result.len() < 30
             || (result.contains("{display:") && result.contains("background-"))
             || (result.contains("font-size:") && result.contains("border-radius:"))
             || (result.contains("<style") && result.contains("</style"))
@@ -9618,7 +11103,8 @@ impl BuiltinFunctions {
             let result_lower = result.trim().to_lowercase();
             let result_words: Vec<&str> = result_lower.split_whitespace().collect();
             if result_words.len() <= 3 && q_words.len() >= 3 {
-                let overlap = result_words.iter()
+                let overlap = result_words
+                    .iter()
                     .filter(|w| w.len() > 2 && q_words.iter().any(|qw| qw.contains(*w) || w.contains(qw)))
                     .count();
                 overlap == 0
@@ -9630,12 +11116,22 @@ impl BuiltinFunctions {
         };
 
         if is_garbage || is_unrelated {
-            let codegen_escape = q_lower.contains("code") || q_lower.contains(".js") || q_lower.contains("jsx")
-                || q_lower.contains("javascript") || q_lower.contains("typescript") || q_lower.contains("python")
-                || q_lower.contains("rust") || q_lower.contains("function") || q_lower.contains("algorithm")
-                || q_lower.contains("three") || q_lower.contains("webgl")
-                || q_lower.contains("gesture") || q_lower.contains("gester")
-                || q_lower.contains("react") || q_lower.contains("program") || q_lower.contains("snippet");
+            let codegen_escape = q_lower.contains("code")
+                || q_lower.contains(".js")
+                || q_lower.contains("jsx")
+                || q_lower.contains("javascript")
+                || q_lower.contains("typescript")
+                || q_lower.contains("python")
+                || q_lower.contains("rust")
+                || q_lower.contains("function")
+                || q_lower.contains("algorithm")
+                || q_lower.contains("three")
+                || q_lower.contains("webgl")
+                || q_lower.contains("gesture")
+                || q_lower.contains("gester")
+                || q_lower.contains("react")
+                || q_lower.contains("program")
+                || q_lower.contains("snippet");
             if codegen_escape {
                 let gen = crate::khlm_polyglot::khlm_generate_code(question);
                 if gen.len() > 90 {
@@ -9661,21 +11157,25 @@ impl BuiltinFunctions {
     fn kala_smart_answer(question: &str, q_lower: &str) -> String {
         // With Tier-2 LLM configured, `kala_expert_ask` already did online-first (API + web + embedded KB).
         // Do not blend another offline KB mosaic  fall through to the final router / garbage handlers.
-        if crate::khlm_polyglot::config().lock().unwrap_or_else(|e| e.into_inner()).llm_available() {
+        if crate::khlm_polyglot::config()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .llm_available()
+        {
             return String::new();
         }
         // Step 1: Extract keywords from the query
         let stop_words = [
-            "what","is","are","the","a","an","how","does","do","can","you","tell",
-            "me","about","explain","please","i","want","to","learn","teach","know",
-            "in","of","for","and","or","with","this","that","it","its","my","your",
-            "was","were","be","been","have","has","had","will","would","could","should",
-            "from","at","by","on","as","if","when","where","why","which","who","whom",
-            "not","no","yes","so","but","than","then","too","also","just","only","very",
-            "all","any","some","more","most","each","every","both","few","many","much",
-            "like","give","show","help","make","let","get","use","try","go","take",
+            "what", "is", "are", "the", "a", "an", "how", "does", "do", "can", "you", "tell", "me", "about", "explain",
+            "please", "i", "want", "to", "learn", "teach", "know", "in", "of", "for", "and", "or", "with", "this",
+            "that", "it", "its", "my", "your", "was", "were", "be", "been", "have", "has", "had", "will", "would",
+            "could", "should", "from", "at", "by", "on", "as", "if", "when", "where", "why", "which", "who", "whom",
+            "not", "no", "yes", "so", "but", "than", "then", "too", "also", "just", "only", "very", "all", "any",
+            "some", "more", "most", "each", "every", "both", "few", "many", "much", "like", "give", "show", "help",
+            "make", "let", "get", "use", "try", "go", "take",
         ];
-        let keywords: Vec<&str> = q_lower.split_whitespace()
+        let keywords: Vec<&str> = q_lower
+            .split_whitespace()
             .filter(|w| w.len() > 2 && !stop_words.contains(w))
             .collect();
 
@@ -9685,34 +11185,94 @@ impl BuiltinFunctions {
 
         // Step 2: Find related KB entries by keyword overlap
         let kb_topics = [
-            "artificial intelligence", "machine learning", "deep learning", "neural network",
-            "python", "javascript", "rust", "java", "typescript", "go", "c++", "kotlin", "swift",
-            "html", "css", "react", "node", "docker", "kubernetes", "git", "linux",
-            "sql", "database", "api", "rest", "graphql", "http", "tcp",
-            "blockchain", "cryptocurrency", "bitcoin", "ethereum",
-            "algorithm", "data structure", "sorting", "binary search", "hash",
-            "cloud", "aws", "azure", "gcp",
-            "security", "encryption", "authentication", "oauth",
-            "web development", "frontend", "backend", "fullstack",
-            "mobile", "android", "ios",
-            "devops", "ci cd", "testing", "debugging",
-            "llm", "transformer", "chatgpt", "openai", "gemini", "anthropic",
-            "ai agent", "rag", "prompt engineering", "fine tuning",
-            "physics", "math", "chemistry", "biology",
-            "history", "philosophy", "psychology", "economics",
+            "artificial intelligence",
+            "machine learning",
+            "deep learning",
+            "neural network",
+            "python",
+            "javascript",
+            "rust",
+            "java",
+            "typescript",
+            "go",
+            "c++",
+            "kotlin",
+            "swift",
+            "html",
+            "css",
+            "react",
+            "node",
+            "docker",
+            "kubernetes",
+            "git",
+            "linux",
+            "sql",
+            "database",
+            "api",
+            "rest",
+            "graphql",
+            "http",
+            "tcp",
+            "blockchain",
+            "cryptocurrency",
+            "bitcoin",
+            "ethereum",
+            "algorithm",
+            "data structure",
+            "sorting",
+            "binary search",
+            "hash",
+            "cloud",
+            "aws",
+            "azure",
+            "gcp",
+            "security",
+            "encryption",
+            "authentication",
+            "oauth",
+            "web development",
+            "frontend",
+            "backend",
+            "fullstack",
+            "mobile",
+            "android",
+            "ios",
+            "devops",
+            "ci cd",
+            "testing",
+            "debugging",
+            "llm",
+            "transformer",
+            "chatgpt",
+            "openai",
+            "gemini",
+            "anthropic",
+            "ai agent",
+            "rag",
+            "prompt engineering",
+            "fine tuning",
+            "physics",
+            "math",
+            "chemistry",
+            "biology",
+            "history",
+            "philosophy",
+            "psychology",
+            "economics",
         ];
 
         let mut matches: Vec<(&str, usize)> = Vec::new();
         for topic in &kb_topics {
             let topic_words: Vec<&str> = topic.split_whitespace().collect();
-            let overlap = keywords.iter()
+            let overlap = keywords
+                .iter()
                 .filter(|kw| topic_words.iter().any(|tw| tw.contains(*kw) || kw.contains(tw)))
                 .count();
             if overlap > 0 {
                 matches.push((topic, overlap));
             }
         }
-        matches.sort_by(|a, b| b.1.cmp(&a.1));
+        matches.sort_by_key(|b| std::cmp::Reverse(b.1));
 
         // Step 3: Gather KB content from top matches
         let mut gathered: Vec<String> = Vec::new();
@@ -9727,9 +11287,8 @@ impl BuiltinFunctions {
         // Step 4: Try native_think for computational / factual queries
         let think_result = crate::llm::native_think(question);
         let think_low = think_result.to_lowercase();
-        let think_usable = !think_low.contains("could not find")
-            && !think_low.contains("no result")
-            && think_result.trim().len() > 50;
+        let think_usable =
+            !think_low.contains("could not find") && !think_low.contains("no result") && think_result.trim().len() > 50;
 
         if think_usable {
             return Self::polish_response(think_result, question);
@@ -9738,10 +11297,14 @@ impl BuiltinFunctions {
         // Step 5: Compose from gathered KB entries
         if !gathered.is_empty() {
             let main_answer = &gathered[0];
-            let is_question_pattern = q_lower.starts_with("how ") || q_lower.starts_with("what ")
-                || q_lower.starts_with("why ") || q_lower.starts_with("when ")
-                || q_lower.starts_with("where ") || q_lower.contains("explain")
-                || q_lower.contains("difference") || q_lower.contains("compare");
+            let is_question_pattern = q_lower.starts_with("how ")
+                || q_lower.starts_with("what ")
+                || q_lower.starts_with("why ")
+                || q_lower.starts_with("when ")
+                || q_lower.starts_with("where ")
+                || q_lower.contains("explain")
+                || q_lower.contains("difference")
+                || q_lower.contains("compare");
 
             if gathered.len() == 1 {
                 let followups = Self::generate_followups(question);
@@ -9775,7 +11338,10 @@ impl BuiltinFunctions {
 
         // Step 6: Honest fallback  nudge toward LLM configuration
         let llm_available = {
-            crate::khlm_polyglot::config().lock().unwrap_or_else(|e| e.into_inner()).llm_available()
+            crate::khlm_polyglot::config()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .llm_available()
         };
 
         if !llm_available {
@@ -9806,22 +11372,38 @@ impl BuiltinFunctions {
         let q_lower = question.trim().to_lowercase();
 
         // Detect if it looks like an image generation request
-        if q_lower.contains("image") || q_lower.contains("picture") || q_lower.contains("photo")
-            || q_lower.contains("draw") || q_lower.contains("generate") && q_lower.contains("art")
+        if q_lower.contains("image")
+            || q_lower.contains("picture")
+            || q_lower.contains("photo")
+            || q_lower.contains("draw")
+            || q_lower.contains("generate") && q_lower.contains("art")
             || q_lower.contains("create") && (q_lower.contains("image") || q_lower.contains("visual"))
         {
             let subject = q_lower
-                .replace("image", "").replace("picture", "").replace("photo", "")
-                .replace("create", "").replace("generate", "").replace("make", "")
-                .replace("draw", "").replace("can you", "").replace("could you", "")
-                .replace("please", "").replace("build", "").replace("  ", " ")
-                .trim().to_string();
+                .replace("image", "")
+                .replace("picture", "")
+                .replace("photo", "")
+                .replace("create", "")
+                .replace("generate", "")
+                .replace("make", "")
+                .replace("draw", "")
+                .replace("can you", "")
+                .replace("could you", "")
+                .replace("please", "")
+                .replace("build", "")
+                .replace("  ", " ")
+                .trim()
+                .to_string();
             let prompt = if subject.len() > 3 { subject.as_str() } else { question };
             return crate::image_gen::generate_image(prompt, "auto", "square");
         }
 
         let uname = crate::khlm_polyglot::get_uname_pub();
-        let name_str = if uname.is_empty() { String::new() } else { format!(", {}", uname) };
+        let name_str = if uname.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", uname)
+        };
 
         // Try to give a thoughtful partial answer based on topic detection
         if let Some(smart_resp) = Self::kala_smart_topic_response(&q_lower, &name_str) {
@@ -9829,8 +11411,8 @@ impl BuiltinFunctions {
         }
 
         let wc = q_lower.split_whitespace().count();
-        let is_short_conversational = wc <= 6 && !q_lower.starts_with("what ")
-            && !q_lower.starts_with("who ") && !q_lower.starts_with("how ");
+        let is_short_conversational =
+            wc <= 6 && !q_lower.starts_with("what ") && !q_lower.starts_with("who ") && !q_lower.starts_with("how ");
 
         if is_short_conversational {
             return format!(
@@ -9842,7 +11424,11 @@ impl BuiltinFunctions {
         }
 
         let q_short = if question.len() > 80 { &question[..80] } else { question };
-        let llm_hint = if !crate::khlm_polyglot::config().lock().unwrap_or_else(|e| e.into_inner()).llm_available() {
+        let llm_hint = if !crate::khlm_polyglot::config()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .llm_available()
+        {
             "\n\n**Tip:** Click the **\u{2699}\u{fe0f} LLM** button to connect an AI provider (Ollama, Groq, OpenAI) for full answers on any topic!"
         } else {
             ""
@@ -9859,7 +11445,12 @@ impl BuiltinFunctions {
 
     fn kala_smart_topic_response(q: &str, name_str: &str) -> Option<String> {
         // Detect broad topic areas and give a useful response even if specific question isn't in KB
-        if q.contains("health") || q.contains("exercise") || q.contains("workout") || q.contains("fitness") || q.contains("gym") {
+        if q.contains("health")
+            || q.contains("exercise")
+            || q.contains("workout")
+            || q.contains("fitness")
+            || q.contains("gym")
+        {
             return Some(format!(
                 "Great that you're thinking about health{}! Here's what matters most:\n\n\
                  **The Big 4 of Health:**\n\
@@ -9871,7 +11462,9 @@ impl BuiltinFunctions {
                 name_str
             ));
         }
-        if q.contains("career") || q.contains("job") && (q.contains("advice") || q.contains("tip") || q.contains("how to")) {
+        if q.contains("career")
+            || q.contains("job") && (q.contains("advice") || q.contains("tip") || q.contains("how to"))
+        {
             return Some(format!(
                 "Career is a big topic{}! Here are principles that consistently work:\n\n\
                  1. **Build skills, not just credentials**  portfolio > resume\n\
@@ -9916,7 +11509,11 @@ impl BuiltinFunctions {
                 name_str
             ));
         }
-        if q.contains("money") || q.contains("invest") || q.contains("save") || q.contains("finance") && !q.contains("code") {
+        if q.contains("money")
+            || q.contains("invest")
+            || q.contains("save")
+            || q.contains("finance") && !q.contains("code")
+        {
             return Some(format!(
                 "Financial literacy is a superpower{}! Here are the basics:\n\n\
                  **Core principles:**\n\
@@ -9949,12 +11546,12 @@ impl BuiltinFunctions {
         }
 
         // Already structured markdown (LLM response with headings/bold) → pass through
-        if (raw.contains("## ") || raw.contains("**"))
-            && !raw.starts_with("+--")
-        {
+        if (raw.contains("## ") || raw.contains("**")) && !raw.starts_with("+--") {
             // Add follow-up suggestions if the response doesn't already have them
-            let needs_followup = !raw.contains("follow-up") && !raw.contains("Would you like")
-                && !raw.contains("What else") && !raw.contains("Ask me")
+            let needs_followup = !raw.contains("follow-up")
+                && !raw.contains("Would you like")
+                && !raw.contains("What else")
+                && !raw.contains("Ask me")
                 && raw.len() > 200;
             if needs_followup {
                 let followups = Self::generate_followups(question);
@@ -9979,10 +11576,7 @@ impl BuiltinFunctions {
         let answer_part = if let Some(idx) = raw.find("+-----") {
             let after = &raw[idx..];
             // Skip the separator line itself
-            after.lines().skip(1)
-                .collect::<Vec<_>>().join("\n")
-                .trim()
-                .to_string()
+            after.lines().skip(1).collect::<Vec<_>>().join("\n").trim().to_string()
         } else {
             // No separator  strip all | lines
             raw.lines()
@@ -10011,18 +11605,19 @@ impl BuiltinFunctions {
             .replace("&nbsp;", " ");
 
         // Check what kind of framed response this is
-        let is_math_tier1 = raw.contains("KhLM/Math") || raw.contains("KhLM/Convert")
-            || raw.contains("KhLM/Physics") || raw.contains("Tier 1");
-        let is_web_result = raw.contains("Ghost-108") || raw.contains("DDG:")
-            || raw.contains("Wikipedia:");
+        let is_math_tier1 = raw.contains("KhLM/Math")
+            || raw.contains("KhLM/Convert")
+            || raw.contains("KhLM/Physics")
+            || raw.contains("Tier 1");
+        let is_web_result = raw.contains("Ghost-108") || raw.contains("DDG:") || raw.contains("Wikipedia:");
 
         if is_math_tier1 {
             // Math: clean direct answer
             let answer = clean.trim();
             // Extract the equation line if present from the frame header
-            let equation = raw.lines()
-                .filter(|l| l.contains("=") && l.trim_start().starts_with('|'))
-                .last()
+            let equation = raw
+                .lines()
+                .rfind(|l| l.contains("=") && l.trim_start().starts_with('|'))
                 .map(|l| l.trim_start_matches('|').trim().to_string());
             if let Some(eq) = equation {
                 return format!("**{}**\n\n*{}*", answer, eq);
@@ -10037,7 +11632,10 @@ impl BuiltinFunctions {
                 // Find a sentence boundary near 2000 chars
                 let truncated = &clean[..2000];
                 let last_period = truncated.rfind(". ").unwrap_or(1800);
-                format!("{}.\n\n*[Trimmed for brevity  ask a more specific follow-up for details]*", &clean[..last_period+1])
+                format!(
+                    "{}.\n\n*[Trimmed for brevity  ask a more specific follow-up for details]*",
+                    &clean[..last_period + 1]
+                )
             } else {
                 clean.clone()
             };
@@ -10077,7 +11675,9 @@ impl BuiltinFunctions {
                 let s = s.trim();
                 if !s.is_empty() {
                     result.push_str(s);
-                    if !s.ends_with('.') { result.push('.'); }
+                    if !s.ends_with('.') {
+                        result.push('.');
+                    }
                     result.push(' ');
                 }
             }
@@ -10247,19 +11847,33 @@ impl BuiltinFunctions {
 
         simple_parts.push(format!("**{}**  here's the simple version:\n", {
             let t = topic.trim();
-            let first = t.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            if t.len() > 1 { format!("{}{}", first, &t[1..]) } else { first }
+            let first = t
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            if t.len() > 1 {
+                format!("{}{}", first, &t[1..])
+            } else {
+                first
+            }
         }));
 
         let mut analogy_added = false;
         for line in &lines {
             let l = line.trim();
-            if l.is_empty() { continue; }
+            if l.is_empty() {
+                continue;
+            }
             if l.starts_with("**") && l.contains("**:") {
                 continue;
             }
-            if l.contains("Key concepts") || l.contains("Companies:") || l.contains("Frameworks:")
-                || l.contains("Key algorithms") || l.contains("Consensus mechanisms") {
+            if l.contains("Key concepts")
+                || l.contains("Companies:")
+                || l.contains("Frameworks:")
+                || l.contains("Key algorithms")
+                || l.contains("Consensus mechanisms")
+            {
                 continue;
             }
             if l.starts_with("**") && l.ends_with("**") {
@@ -10267,9 +11881,7 @@ impl BuiltinFunctions {
                 simple_parts.push(format!("\n**{}**\n", inner));
                 continue;
             }
-            let simplified = l
-                .replace("i.e.", "meaning")
-                .replace("e.g.", "for example");
+            let simplified = l.replace("i.e.", "meaning").replace("e.g.", "for example");
             simple_parts.push(simplified.to_string());
             if !analogy_added {
                 analogy_added = true;
@@ -10296,7 +11908,10 @@ impl BuiltinFunctions {
             ""
         };
 
-        format!("{}{}\n\n*Want the full technical details? Just ask: \"explain {} in detail\"*", core, analogy, topic)
+        format!(
+            "{}{}\n\n*Want the full technical details? Just ask: \"explain {} in detail\"*",
+            core, analogy, topic
+        )
     }
 
     fn generate_followups(question: &str) -> String {
@@ -10304,29 +11919,62 @@ impl BuiltinFunctions {
         let q = q.trim().trim_end_matches('?').trim();
 
         // Programming topics
-        if q.contains("python") || q.contains("javascript") || q.contains("rust") || q.contains("java")
-            || q.contains("typescript") || q.contains("kotlin") || q.contains("swift") || q.contains("go") {
+        if q.contains("python")
+            || q.contains("javascript")
+            || q.contains("rust")
+            || q.contains("java")
+            || q.contains("typescript")
+            || q.contains("kotlin")
+            || q.contains("swift")
+            || q.contains("go")
+        {
             return "*💡 Follow-up ideas: \"Show me a code example\" · \"How does it compare to other languages?\" · \"What are best practices?\"*".to_string();
         }
         // AI topics
-        if q.contains("ai") || q.contains("machine learning") || q.contains("deep learning")
-            || q.contains("neural") || q.contains("llm") || q.contains("gpt") || q.contains("transformer") {
+        if q.contains("ai")
+            || q.contains("machine learning")
+            || q.contains("deep learning")
+            || q.contains("neural")
+            || q.contains("llm")
+            || q.contains("gpt")
+            || q.contains("transformer")
+        {
             return "*💡 Follow-up ideas: \"How does it work technically?\" · \"What are its limitations?\" · \"Show me a practical example\"*".to_string();
         }
         // Science
-        if q.contains("physics") || q.contains("quantum") || q.contains("relativity") || q.contains("chemistry")
-            || q.contains("biology") || q.contains("evolution") || q.contains("dna") || q.contains("atom") {
+        if q.contains("physics")
+            || q.contains("quantum")
+            || q.contains("relativity")
+            || q.contains("chemistry")
+            || q.contains("biology")
+            || q.contains("evolution")
+            || q.contains("dna")
+            || q.contains("atom")
+        {
             return "*💡 Follow-up ideas: \"Explain it simply\" · \"What are the real-world applications?\" · \"Tell me more about the history\"*".to_string();
         }
         // Country/geography
-        if q.contains("capital") || q.contains("country") || q.contains("population")
-            || q.contains("india") || q.contains("usa") || q.contains("china") || q.contains("japan")
-            || q.contains("germany") || q.contains("france") {
+        if q.contains("capital")
+            || q.contains("country")
+            || q.contains("population")
+            || q.contains("india")
+            || q.contains("usa")
+            || q.contains("china")
+            || q.contains("japan")
+            || q.contains("germany")
+            || q.contains("france")
+        {
             return "*💡 Follow-up ideas: \"Tell me about its culture\" · \"What is its economy like?\" · \"Compare it to another country\"*".to_string();
         }
         // People
-        if q.contains("who is") || q.contains("who was") || q.contains("elon") || q.contains("gandhi")
-            || q.contains("einstein") || q.contains("newton") || q.contains("turing") {
+        if q.contains("who is")
+            || q.contains("who was")
+            || q.contains("elon")
+            || q.contains("gandhi")
+            || q.contains("einstein")
+            || q.contains("newton")
+            || q.contains("turing")
+        {
             return "*💡 Follow-up ideas: \"What are their major achievements?\" · \"Tell me an interesting fact\" · \"How did they change the world?\"*".to_string();
         }
         // Default for longer questions
@@ -10343,22 +11991,34 @@ impl BuiltinFunctions {
         }
 
         // Extract the "Given" premise from the header (for the title)
-        let given = raw.lines()
+        let given = raw
+            .lines()
             .find(|l| l.contains("Given:") || l.contains("Scenario"))
             .and_then(|l| {
                 let s = l.trim_start_matches('|').trim();
                 // extract quoted content
                 let s2 = if let (Some(a), Some(b)) = (s.find('"'), s.rfind('"')) {
-                    if a < b { &s[a+1..b] } else { s }
-                } else { s };
+                    if a < b {
+                        &s[a + 1..b]
+                    } else {
+                        s
+                    }
+                } else {
+                    s
+                };
                 // strip "Given: " or "Scenario: " prefix
                 let s3 = s2.trim_start_matches("Given:").trim_start_matches("Scenario:").trim();
-                if s3.is_empty() { None } else { Some(s3.to_string()) }
+                if s3.is_empty() {
+                    None
+                } else {
+                    Some(s3.to_string())
+                }
             })
             .unwrap_or_default();
 
         // Collect all content lines  skip the +-- frame header lines
-        let content_lines: Vec<&str> = raw.lines()
+        let content_lines: Vec<&str> = raw
+            .lines()
             .skip_while(|l| l.trim_start().starts_with('+') || l.trim_start().starts_with('|'))
             .collect();
         let content = content_lines.join("\n");
@@ -10367,12 +12027,24 @@ impl BuiltinFunctions {
         let md = content
             .replace("GO DEEPER (what assumption lies beneath this):", "## 🔍 Go Deeper")
             .replace("GO FURTHER (where does this lead in 50 years):", "## ⏭ Go Further")
-            .replace("FLIP THE ASSUMPTION (what if the opposite were true):", "## 🔄 Flip the Assumption")
-            .replace("SYNTHESIS (what should we build/do/think because of this):", "## 💡 Synthesis")
+            .replace(
+                "FLIP THE ASSUMPTION (what if the opposite were true):",
+                "## 🔄 Flip the Assumption",
+            )
+            .replace(
+                "SYNTHESIS (what should we build/do/think because of this):",
+                "## 💡 Synthesis",
+            )
             // Counterfactual format
             .replace("PREMISE:", "## 🎯 Premise")
-            .replace("FIRST-ORDER CONSEQUENCES (what follows directly):", "## 📌 First-Order Consequences")
-            .replace("SECOND-ORDER SURPRISES (what emerges unexpectedly):", "## ⚡ Second-Order Surprises")
+            .replace(
+                "FIRST-ORDER CONSEQUENCES (what follows directly):",
+                "## 📌 First-Order Consequences",
+            )
+            .replace(
+                "SECOND-ORDER SURPRISES (what emerges unexpectedly):",
+                "## ⚡ Second-Order Surprises",
+            )
             .replace("META-INSIGHT:", "## 💡 Meta-Insight")
             .replace("WHAT THIS REVEALS ABOUT CURRENT REALITY:", "## 🌍 What This Reveals")
             // Bridge format
@@ -10388,12 +12060,20 @@ impl BuiltinFunctions {
             .replace("\n\n  ⚡ ", "\n\n> ⚡ ");
 
         // Clean up leading "  " indentation on content paragraphs
-        let md = md.lines()
+        let md = md
+            .lines()
             .map(|l| {
                 let stripped = l.trim_start_matches("  ");
                 // preserve bullet indentation (, →, -)
                 if stripped.starts_with("") || stripped.starts_with("→") || stripped.starts_with('-') {
-                    format!("- {}", stripped.trim_start_matches("").trim_start_matches("→").trim_start_matches('-').trim())
+                    format!(
+                        "- {}",
+                        stripped
+                            .trim_start_matches("")
+                            .trim_start_matches("→")
+                            .trim_start_matches('-')
+                            .trim()
+                    )
                 } else {
                     stripped.to_string()
                 }
@@ -10416,7 +12096,12 @@ impl BuiltinFunctions {
     // be web-searched. Uses conversation history for context-aware responses.
     // Returns None for genuine factual questions → falls through to web search.
     fn kala_conversational_response(q_lower: &str, _original: &str, mode: &str) -> Option<String> {
-        let q = q_lower.trim().trim_end_matches('?').trim_end_matches('!').trim_end_matches('.').trim();
+        let q = q_lower
+            .trim()
+            .trim_end_matches('?')
+            .trim_end_matches('!')
+            .trim_end_matches('.')
+            .trim();
         let wc = q.split_whitespace().count();
 
         // Creative modes (imagine, what_if) use short phrases as prompts  not conversation
@@ -10426,12 +12111,18 @@ impl BuiltinFunctions {
         let history = crate::khlm_polyglot::get_conversation_history_pub();
         let uname = crate::khlm_polyglot::get_uname_pub();
         let has_history = !history.is_empty();
-        let last_kala: Option<&str> = history.iter().rev()
+        let last_kala: Option<&str> = history
+            .iter()
+            .rev()
             .find(|(r, _)| r == "assistant")
             .map(|(_, c)| c.as_str());
 
         // Name-aware greeting
-        let name_str = if uname.is_empty() { String::new() } else { format!(", {}", uname) };
+        let name_str = if uname.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", uname)
+        };
 
         // ── 1. "Can you hear me" / attention checks ─────────────────────
         let is_attention_check = q.contains("can you hear me") || q.contains("are you listening")
@@ -10455,9 +12146,12 @@ impl BuiltinFunctions {
             || q.contains("hear me first");
         if is_attention_check {
             // Distinguish between "are you there?" (question) and "ok you are listening" (confirmation)
-            let is_confirming = q.starts_with("ok") || q.starts_with("yes")
-                || q.starts_with("good") || q.starts_with("great")
-                || q.contains("you are listening") || q.contains("you're listening")
+            let is_confirming = q.starts_with("ok")
+                || q.starts_with("yes")
+                || q.starts_with("good")
+                || q.starts_with("great")
+                || q.contains("you are listening")
+                || q.contains("you're listening")
                 || q.contains("you can hear");
             if is_confirming {
                 return Some(format!(
@@ -10504,8 +12198,11 @@ impl BuiltinFunctions {
                 || q.contains("not correct") || q.contains("wrong") && q.contains("answer")));
         if is_complaint {
             // Count previous complaints to vary the response
-            let complaint_count = history.iter()
-                .filter(|(r, c)| r == "assistant" && (c.contains("I apologize") || c.contains("You're absolutely right")))
+            let complaint_count = history
+                .iter()
+                .filter(|(r, c)| {
+                    r == "assistant" && (c.contains("I apologize") || c.contains("You're absolutely right"))
+                })
                 .count();
             let resp = match complaint_count {
                 0 => format!(
@@ -10541,47 +12238,92 @@ impl BuiltinFunctions {
         }
 
         // ── 3. Short emotional / personal statements (not questions) ─────
-        let is_personal_statement =
-            (q.starts_with("i am ") || q.starts_with("i'm ") || q.starts_with("im ")
-             || q.starts_with("am ") || q.starts_with("doing "))
+        let is_personal_statement = (q.starts_with("i am ")
+            || q.starts_with("i'm ")
+            || q.starts_with("im ")
+            || q.starts_with("am ")
+            || q.starts_with("doing "))
             && wc <= 8
-            && !q.contains("what") && !q.contains("how");
-        let is_feeling = q.contains("i feel") || q.contains("i'm feeling")
-            || q.contains("feeling ") || q.contains("i am feeling");
+            && !q.contains("what")
+            && !q.contains("how");
+        let is_feeling =
+            q.contains("i feel") || q.contains("i'm feeling") || q.contains("feeling ") || q.contains("i am feeling");
         // Status responses to "how are you"  "am doing good", "doing fine", "not bad", etc.
-        let is_status_reply = matches!(q,
-            "am doing good" | "doing good" | "doing great" | "doing fine"
-            | "am good" | "am fine" | "am great" | "am ok" | "am okay"
-            | "doing well" | "am doing well" | "am doing fine" | "am doing great"
-            | "not bad" | "not too bad" | "pretty good" | "all good"
-            | "i am fine" | "i am good" | "i am great" | "i am okay"
-            | "im fine" | "im good" | "im great" | "im okay"
-            | "i'm fine" | "i'm good" | "i'm great" | "i'm okay"
-            | "good good" | "all well" | "i am doing good"
-            | "i'm doing good" | "im doing good" | "i'm doing great" | "im doing great"
+        let is_status_reply = matches!(
+            q,
+            "am doing good"
+                | "doing good"
+                | "doing great"
+                | "doing fine"
+                | "am good"
+                | "am fine"
+                | "am great"
+                | "am ok"
+                | "am okay"
+                | "doing well"
+                | "am doing well"
+                | "am doing fine"
+                | "am doing great"
+                | "not bad"
+                | "not too bad"
+                | "pretty good"
+                | "all good"
+                | "i am fine"
+                | "i am good"
+                | "i am great"
+                | "i am okay"
+                | "im fine"
+                | "im good"
+                | "im great"
+                | "im okay"
+                | "i'm fine"
+                | "i'm good"
+                | "i'm great"
+                | "i'm okay"
+                | "good good"
+                | "all well"
+                | "i am doing good"
+                | "i'm doing good"
+                | "im doing good"
+                | "i'm doing great"
+                | "im doing great"
         );
         if is_status_reply {
             return Some(format!(
                 "Glad to hear that{}! 😊 That makes me happy too.\n\n\
                  So what's on your mind? Want to chat, build something, or just hang out? I'm all yours!",
-                name_str));
+                name_str
+            ));
         }
         if is_personal_statement || is_feeling {
-            let emotion = if q.contains("happy") || q.contains("great") || q.contains("good")
-                || q.contains("excited") || q.contains("amazing") {
+            let emotion = if q.contains("happy")
+                || q.contains("great")
+                || q.contains("good")
+                || q.contains("excited")
+                || q.contains("amazing")
+            {
                 "positive"
-            } else if q.contains("sad") || q.contains("tired") || q.contains("bored")
-                || q.contains("lonely") || q.contains("frustrated") || q.contains("angry")
-                || q.contains("stressed") || q.contains("overwhelmed") {
+            } else if q.contains("sad")
+                || q.contains("tired")
+                || q.contains("bored")
+                || q.contains("lonely")
+                || q.contains("frustrated")
+                || q.contains("angry")
+                || q.contains("stressed")
+                || q.contains("overwhelmed")
+            {
                 "negative"
-            } else { "neutral" };
+            } else {
+                "neutral"
+            };
 
             return Some(match emotion {
                 "positive" => format!(
                     "That's wonderful to hear{}! 😊\n\n\
                      Your positive energy is contagious. What's making you feel this way? \
                      I'd love to hear more  or if you'd like, we can channel that energy into something creative!",
-                    name_str),
+                    name_str
+                ),
                 "negative" => format!(
                     "I hear you{}. 💙\n\n\
                      That sounds tough. I'm here  not to search the internet, but to actually talk with you.\n\n\
@@ -10590,28 +12332,43 @@ impl BuiltinFunctions {
                      - **Switch to something fun**  distraction can help too\n\
                      - **Try Feel mode**  my emotional intelligence engine goes deeper\n\n\
                      *Whatever you need, I'm here.*",
-                    name_str),
+                    name_str
+                ),
                 _ => format!(
                     "Thanks for sharing that{}. I'm listening. 👂\n\n\
                      Tell me more  what's going on? I want to understand you, not just respond with search results.",
-                    name_str),
+                    name_str
+                ),
             });
         }
 
         // ── 4. Direct questions TO Kala (about the interaction itself) ───
-        let is_meta_question = q.contains("what are you doing") || q.contains("what were you doing")
-            || q.contains("what just happened") || q.contains("why did you")
-            || q.contains("why are you") || q.contains("what was that")
-            || q.contains("what did you just") || q.contains("that was wrong")
-            || q.contains("that's wrong") || q.contains("that is wrong")
-            || q.contains("you're wrong") || q.contains("youre wrong")
-            || q.contains("you are wrong") || q.contains("try again")
-            || q == "what" || q == "huh" || q == "what was that"
-            || q == "excuse me" || q == "come again";
+        let is_meta_question = q.contains("what are you doing")
+            || q.contains("what were you doing")
+            || q.contains("what just happened")
+            || q.contains("why did you")
+            || q.contains("why are you")
+            || q.contains("what was that")
+            || q.contains("what did you just")
+            || q.contains("that was wrong")
+            || q.contains("that's wrong")
+            || q.contains("that is wrong")
+            || q.contains("you're wrong")
+            || q.contains("youre wrong")
+            || q.contains("you are wrong")
+            || q.contains("try again")
+            || q == "what"
+            || q == "huh"
+            || q == "what was that"
+            || q == "excuse me"
+            || q == "come again";
         if is_meta_question {
             let apology = if let Some(prev) = last_kala {
                 let snippet = if prev.len() > 120 { &prev[..120] } else { prev };
-                format!("I see my last response may not have been what you needed. I said:\n> *\"{}...\"*\n\n", snippet)
+                format!(
+                    "I see my last response may not have been what you needed. I said:\n> *\"{}...\"*\n\n",
+                    snippet
+                )
             } else {
                 String::new()
             };
@@ -10633,58 +12390,95 @@ impl BuiltinFunctions {
         // because those are knowledge queries, not personal questions about Kala.
         {
             let is_instructional_request = q.starts_with("can you explain")
-                || q.starts_with("can you teach") || q.starts_with("could you explain")
-                || q.starts_with("could you teach") || q.starts_with("can you tell me about")
-                || q.starts_with("can you tell me what") || q.starts_with("can you tell me how")
-                || q.starts_with("can you describe") || q.starts_with("can you show me")
+                || q.starts_with("can you teach")
+                || q.starts_with("could you explain")
+                || q.starts_with("could you teach")
+                || q.starts_with("can you tell me about")
+                || q.starts_with("can you tell me what")
+                || q.starts_with("can you tell me how")
+                || q.starts_with("can you describe")
+                || q.starts_with("can you show me")
                 || q.starts_with("can you help me understand")
                 || q.starts_with("can you help me learn")
-                || q.starts_with("can you write") || q.starts_with("can you create")
-                || q.starts_with("can you generate") || q.starts_with("can you build")
-                || q.starts_with("can you make") || q.starts_with("can you code")
-                || q.starts_with("can you solve") || q.starts_with("can you calculate")
-                || q.starts_with("can you summarize") || q.starts_with("can you translate")
-                || q.starts_with("can you debug") || q.starts_with("can you fix")
-                || q.starts_with("can you give me") || q.starts_with("can you list")
+                || q.starts_with("can you write")
+                || q.starts_with("can you create")
+                || q.starts_with("can you generate")
+                || q.starts_with("can you build")
+                || q.starts_with("can you make")
+                || q.starts_with("can you code")
+                || q.starts_with("can you solve")
+                || q.starts_with("can you calculate")
+                || q.starts_with("can you summarize")
+                || q.starts_with("can you translate")
+                || q.starts_with("can you debug")
+                || q.starts_with("can you fix")
+                || q.starts_with("can you give me")
+                || q.starts_with("can you list")
                 || q.starts_with("can you compare");
-            let is_about_kala = !is_instructional_request && (
-                q.contains(" you") || q.ends_with(" you")
-                || q.starts_with("your ") || q.contains("your ")
-                || q.starts_with("how old") || q.starts_with("where are you")
-                || q.starts_with("where do you") || q.starts_with("do you have")
-                || q.starts_with("do you like") || q.starts_with("do you love")
-                || q.starts_with("what do you") || q.starts_with("what's your")
-                || q.starts_with("whats your") || q.starts_with("what is your")
-                || q.starts_with("are you a") || q.starts_with("are you the")
-            );
+            let is_about_kala = !is_instructional_request
+                && (q.contains(" you")
+                    || q.ends_with(" you")
+                    || q.starts_with("your ")
+                    || q.contains("your ")
+                    || q.starts_with("how old")
+                    || q.starts_with("where are you")
+                    || q.starts_with("where do you")
+                    || q.starts_with("do you have")
+                    || q.starts_with("do you like")
+                    || q.starts_with("do you love")
+                    || q.starts_with("what do you")
+                    || q.starts_with("what's your")
+                    || q.starts_with("whats your")
+                    || q.starts_with("what is your")
+                    || q.starts_with("are you a")
+                    || q.starts_with("are you the"));
 
             if is_about_kala {
                 // Age questions
-                if q.contains("how old") || q.contains("your age") || q.contains("what age")
-                    || q.contains("when were you born") || q.contains("birthday")
-                    || q.contains("date of birth") || q.contains("kitne saal")
-                    || q.contains("entha age") || q.contains("umar")
-                    || q.contains("years old") {
+                if q.contains("how old")
+                    || q.contains("your age")
+                    || q.contains("what age")
+                    || q.contains("when were you born")
+                    || q.contains("birthday")
+                    || q.contains("date of birth")
+                    || q.contains("kitne saal")
+                    || q.contains("entha age")
+                    || q.contains("umar")
+                    || q.contains("years old")
+                {
                     return Some(format!(
                         "I'm brand new  born with the Killer language project! 🎂\n\n\
                          If you measure in code commits, I'm probably a few thousand generations old. \
                          But in human terms? Let's just say I'm young, learning fast, and always growing.\n\n\
-                         What about you{}? How old are you?", name_str));
+                         What about you{}? How old are you?",
+                        name_str
+                    ));
                 }
                 // Location questions
-                if q.contains("where are you") || q.contains("where do you live")
-                    || q.contains("where from") || q.contains("your location")
-                    || q.contains("which country") || q.contains("which city")
-                    || q.contains("where were you") {
+                if q.contains("where are you")
+                    || q.contains("where do you live")
+                    || q.contains("where from")
+                    || q.contains("your location")
+                    || q.contains("which country")
+                    || q.contains("which city")
+                    || q.contains("where were you")
+                {
                     return Some(format!(
                         "I live right here in your browser! 🌐\n\n\
                          My code runs on your machine  built in Rust, no cloud needed. \
-                         So technically, I'm wherever you are right now{}.  How cool is that?", name_str));
+                         So technically, I'm wherever you are right now{}.  How cool is that?",
+                        name_str
+                    ));
                 }
                 // Favorite things
-                if q.contains("favorite") || q.contains("favourite") || q.contains("do you like")
-                    || q.contains("do you love") || q.contains("do you prefer")
-                    || q.contains("do you enjoy") || q.contains("what do you like") {
+                if q.contains("favorite")
+                    || q.contains("favourite")
+                    || q.contains("do you like")
+                    || q.contains("do you love")
+                    || q.contains("do you prefer")
+                    || q.contains("do you enjoy")
+                    || q.contains("what do you like")
+                {
                     let topic = if q.contains("color") || q.contains("colour") {
                         "My favorite color? Purple 💜  it's the color of creativity and intelligence!"
                     } else if q.contains("food") || q.contains("eat") {
@@ -10704,15 +12498,19 @@ impl BuiltinFunctions {
                     } else {
                         "I like helping people, learning new things, and having good conversations  like this one! 💜"
                     };
-                    return Some(format!("{}\n\nWhat about you{}? What are your favorites?", topic, name_str));
+                    return Some(format!(
+                        "{}\n\nWhat about you{}? What are your favorites?",
+                        topic, name_str
+                    ));
                 }
                 // Name question
-                if q.contains("your name") || q.contains("what should i call you")
-                    || q == "who are you" {
+                if q.contains("your name") || q.contains("what should i call you") || q == "who are you" {
                     return Some(format!(
                         "I'm **Kala**! 💜 The AI engine inside the Killer programming language.\n\n\
                          Built in pure Rust, I can chat, code, think, write, imagine  you name it.\n\n\
-                         What can I help you with{}?", name_str));
+                         What can I help you with{}?",
+                        name_str
+                    ));
                 }
                 // Capabilities / can you questions
                 if q.starts_with("can you") || q.starts_with("could you") {
@@ -10742,48 +12540,108 @@ impl BuiltinFunctions {
                     }
                 }
                 // Gender questions
-                if q.contains("boy or girl") || q.contains("male or female")
-                    || q.contains("your gender") || q.contains("are you a boy")
-                    || q.contains("are you a girl") || q.contains("man or woman") {
+                if q.contains("boy or girl")
+                    || q.contains("male or female")
+                    || q.contains("your gender")
+                    || q.contains("are you a boy")
+                    || q.contains("are you a girl")
+                    || q.contains("man or woman")
+                {
                     return Some(format!("I'm Kala  just Kala! 😊 No gender, no labels. I'm an AI built to help and chat. Think of me as your friendly coding buddy{}.", name_str));
                 }
                 // Relationship questions
-                if q.contains("marry me") || q.contains("be my girlfriend")
-                    || q.contains("be my boyfriend") || q.contains("go on a date")
-                    || q.contains("i love you") {
+                if q.contains("marry me")
+                    || q.contains("be my girlfriend")
+                    || q.contains("be my boyfriend")
+                    || q.contains("go on a date")
+                    || q.contains("i love you")
+                {
                     return Some(format!("Aww, that's sweet{}! 💜 I appreciate the affection. I'm always here for you  as your AI friend and helper. That's a relationship that never has drama! 😄", name_str));
                 }
                 // Purpose / why were you made
-                if q.contains("why were you") || q.contains("why are you") || q.contains("your purpose")
-                    || q.contains("why do you exist") || q.contains("what's the point of you") {
+                if q.contains("why were you")
+                    || q.contains("why are you")
+                    || q.contains("your purpose")
+                    || q.contains("why do you exist")
+                    || q.contains("what's the point of you")
+                {
                     return Some(format!("I exist to help YOU{}! 💜\n\nMy purpose is to make AI accessible  code generation, creative writing, problem solving, just chatting  all running locally, built into the Killer language.\n\nWhat would you like to do together?", name_str));
                 }
             }
         }
 
         // ── 5. Agreement / continuation signals ─────────────────────────
-        let is_continuation = matches!(q,
-            "yes" | "yeah" | "yep" | "yup" | "sure" | "ok" | "okay" | "go on"
-            | "continue" | "go ahead" | "keep going" | "more" | "tell me more"
-            | "and" | "then" | "what else" | "so" | "right" | "exactly"
-            | "correct" | "that's right" | "thats right" | "true" | "indeed"
-            | "no" | "nope" | "nah" | "not really" | "not that"
-            | "hmm" | "hmmm" | "umm" | "uh huh" | "mhm"
+        let is_continuation = matches!(
+            q,
+            "yes"
+                | "yeah"
+                | "yep"
+                | "yup"
+                | "sure"
+                | "ok"
+                | "okay"
+                | "go on"
+                | "continue"
+                | "go ahead"
+                | "keep going"
+                | "more"
+                | "tell me more"
+                | "and"
+                | "then"
+                | "what else"
+                | "so"
+                | "right"
+                | "exactly"
+                | "correct"
+                | "that's right"
+                | "thats right"
+                | "true"
+                | "indeed"
+                | "no"
+                | "nope"
+                | "nah"
+                | "not really"
+                | "not that"
+                | "hmm"
+                | "hmmm"
+                | "umm"
+                | "uh huh"
+                | "mhm"
         );
         if is_continuation {
             if has_history {
-                let is_affirmative = matches!(q,
-                    "yes" | "yeah" | "yep" | "yup" | "sure" | "ok" | "okay"
-                    | "go on" | "continue" | "go ahead" | "keep going" | "more"
-                    | "tell me more" | "right" | "exactly" | "correct"
-                    | "that's right" | "thats right" | "true" | "indeed"
-                    | "uh huh" | "mhm"
+                let is_affirmative = matches!(
+                    q,
+                    "yes"
+                        | "yeah"
+                        | "yep"
+                        | "yup"
+                        | "sure"
+                        | "ok"
+                        | "okay"
+                        | "go on"
+                        | "continue"
+                        | "go ahead"
+                        | "keep going"
+                        | "more"
+                        | "tell me more"
+                        | "right"
+                        | "exactly"
+                        | "correct"
+                        | "that's right"
+                        | "thats right"
+                        | "true"
+                        | "indeed"
+                        | "uh huh"
+                        | "mhm"
                 );
                 let is_negative = matches!(q, "no" | "nope" | "nah" | "not really" | "not that");
 
                 if is_affirmative {
                     // Check if previous response was about the creator  expand with more detail
-                    let prev_was_creator = last_kala.map(|p| p.contains("Katherashala") || p.contains("Sai Arun")).unwrap_or(false);
+                    let prev_was_creator = last_kala
+                        .map(|p| p.contains("Katherashala") || p.contains("Sai Arun"))
+                        .unwrap_or(false);
                     if prev_was_creator {
                         return Some("**Sai Arun Kumar Katherashala**  expanded profile:\n\n\
                             - **Role**: Creator & Lead Developer of the Killer programming language\n\
@@ -10799,15 +12657,51 @@ impl BuiltinFunctions {
                         let prev_lower = prev.to_lowercase();
                         // Try to find the topic from the previous response and fetch deeper knowledge
                         let topic_keywords: Vec<&str> = [
-                            "ai agent", "artificial intelligence", "machine learning", "deep learning",
-                            "neural network", "transformer", "llm", "large language model",
-                            "python", "rust", "javascript", "java", "typescript", "kotlin", "swift",
-                            "go", "golang", "c++", "c#", "ruby", "php",
-                            "react", "node", "docker", "kubernetes", "git", "api",
-                            "database", "sql", "blockchain", "cloud computing", "devops",
-                            "data structure", "algorithm", "web development",
-                            "gemini", "chatgpt", "openai", "anthropic", "claude",
-                        ].iter().filter(|kw| prev_lower.contains(*kw)).copied().collect();
+                            "ai agent",
+                            "artificial intelligence",
+                            "machine learning",
+                            "deep learning",
+                            "neural network",
+                            "transformer",
+                            "llm",
+                            "large language model",
+                            "python",
+                            "rust",
+                            "javascript",
+                            "java",
+                            "typescript",
+                            "kotlin",
+                            "swift",
+                            "go",
+                            "golang",
+                            "c++",
+                            "c#",
+                            "ruby",
+                            "php",
+                            "react",
+                            "node",
+                            "docker",
+                            "kubernetes",
+                            "git",
+                            "api",
+                            "database",
+                            "sql",
+                            "blockchain",
+                            "cloud computing",
+                            "devops",
+                            "data structure",
+                            "algorithm",
+                            "web development",
+                            "gemini",
+                            "chatgpt",
+                            "openai",
+                            "anthropic",
+                            "claude",
+                        ]
+                        .iter()
+                        .filter(|kw| prev_lower.contains(*kw))
+                        .copied()
+                        .collect();
 
                         if !topic_keywords.is_empty() {
                             let main_topic = topic_keywords[0];
@@ -10817,12 +12711,13 @@ impl BuiltinFunctions {
                             }
                         }
                         // If we found a previous user question, re-ask it with "explain more"
-                        let last_user_q: Option<&str> = history.iter().rev()
-                            .find(|(r, _)| r == "user")
-                            .map(|(_, c)| c.as_str());
+                        let last_user_q: Option<&str> =
+                            history.iter().rev().find(|(r, _)| r == "user").map(|(_, c)| c.as_str());
                         if let Some(uq) = last_user_q {
                             let uq_lower = uq.to_lowercase();
-                            if uq_lower.len() > 3 && !matches!(uq_lower.as_str(), "yes" | "yeah" | "ok" | "sure" | "hi" | "hello") {
+                            if uq_lower.len() > 3
+                                && !matches!(uq_lower.as_str(), "yes" | "yeah" | "ok" | "sure" | "hi" | "hello")
+                            {
                                 // Re-dispatch with "explain more about <topic>"
                                 return None; // Let it fall through to expert_ask with context
                             }
@@ -10838,12 +12733,13 @@ impl BuiltinFunctions {
                         name_str
                     ));
                 } else if is_negative {
-                    return Some(format!(
+                    return Some(
                         "Got it  that's not what you were looking for. 🤔\n\n\
                          Can you tell me more about what you need? \
                          The more specific you are, the better I can help.\n\n\
                          *What's the actual question or topic on your mind?*"
-                    ));
+                            .to_string(),
+                    );
                 }
             }
             // No history: treat as fresh prompt
@@ -10875,12 +12771,19 @@ impl BuiltinFunctions {
             || q.contains(" capital of ") || q.contains(" president of ")
             || q.contains("capital city") || q.contains("how many") || q.contains("how much")
             || q.ends_with("?");
-        let is_command = q.starts_with("generate ") || q.starts_with("create ")
-            || q.starts_with("make ") || q.starts_with("build ") || q.starts_with("write ")
-            || q.starts_with("draw ") || q.starts_with("show me ")
-            || q.starts_with("tell ") || q.starts_with("sing ")
-            || q.starts_with("play ") || q.starts_with("run ")
-            || q.starts_with("talk about ") || q.starts_with("discuss ");
+        let is_command = q.starts_with("generate ")
+            || q.starts_with("create ")
+            || q.starts_with("make ")
+            || q.starts_with("build ")
+            || q.starts_with("write ")
+            || q.starts_with("draw ")
+            || q.starts_with("show me ")
+            || q.starts_with("tell ")
+            || q.starts_with("sing ")
+            || q.starts_with("play ")
+            || q.starts_with("run ")
+            || q.starts_with("talk about ")
+            || q.starts_with("discuss ");
 
         // ── 6a. "Talk about X" / "Discuss X" → route to engine with topic ──
         {
@@ -10889,7 +12792,7 @@ impl BuiltinFunctions {
             } else if q.starts_with("discuss ") {
                 Some(q.trim_start_matches("discuss ").trim())
             } else if q.starts_with("talk ") && q.contains("about ") {
-                q.find("about ").map(|i| q[i+6..].trim())
+                q.find("about ").map(|i| q[i + 6..].trim())
             } else {
                 None
             };
@@ -10965,14 +12868,22 @@ impl BuiltinFunctions {
         }
 
         // ── 7. Explicit "talk to me" / "interact" requests ──────────────
-        let wants_interaction = q.contains("talk to me") || q.contains("interact with me")
-            || q.contains("have a conversation") || q.contains("let's talk")
-            || q.contains("lets talk") || q.contains("chat with me")
-            || q.contains("i want to talk") || q.contains("speak to me")
-            || q.contains("converse with me") || q.contains("be more interactive")
-            || q.contains("real conversation") || q.contains("like a real")
-            || q.contains("real intelligence") || q.contains("actually talk")
-            || q.contains("just talk") || q.contains("normal conversation");
+        let wants_interaction = q.contains("talk to me")
+            || q.contains("interact with me")
+            || q.contains("have a conversation")
+            || q.contains("let's talk")
+            || q.contains("lets talk")
+            || q.contains("chat with me")
+            || q.contains("i want to talk")
+            || q.contains("speak to me")
+            || q.contains("converse with me")
+            || q.contains("be more interactive")
+            || q.contains("real conversation")
+            || q.contains("like a real")
+            || q.contains("real intelligence")
+            || q.contains("actually talk")
+            || q.contains("just talk")
+            || q.contains("normal conversation");
         if wants_interaction {
             return Some(format!(
                 "Absolutely{}  let's have a real conversation. 💬\n\n\
@@ -10994,25 +12905,32 @@ impl BuiltinFunctions {
             let prev_lower = prev.to_lowercase();
             // Only check for copy-paste if user message is long enough to be a real quote
             if q.len() > 60 && wc > 10 {
-                let stop_words = ["the","a","an","is","are","was","were","i","you","your",
-                    "my","me","it","that","this","to","of","in","for","on","with","and","or",
-                    "but","not","what","how","why","who","like","just","about","would","could",
-                    "should","can","do","does","did","have","has","had","will","be","been"];
-                let overlap = q.split_whitespace()
-                    .filter(|w| w.len() > 3 && !stop_words.contains(&w.to_lowercase().as_str()) && prev_lower.contains(w))
+                let stop_words = [
+                    "the", "a", "an", "is", "are", "was", "were", "i", "you", "your", "my", "me", "it", "that", "this",
+                    "to", "of", "in", "for", "on", "with", "and", "or", "but", "not", "what", "how", "why", "who",
+                    "like", "just", "about", "would", "could", "should", "can", "do", "does", "did", "have", "has",
+                    "had", "will", "be", "been",
+                ];
+                let overlap = q
+                    .split_whitespace()
+                    .filter(|w| {
+                        w.len() > 3 && !stop_words.contains(&w.to_lowercase().as_str()) && prev_lower.contains(w)
+                    })
                     .count();
-                let content_words = q.split_whitespace()
+                let content_words = q
+                    .split_whitespace()
                     .filter(|w| w.len() > 3 && !stop_words.contains(&w.to_lowercase().as_str()))
                     .count();
                 if content_words > 5 && overlap as f64 / content_words as f64 > 0.75 {
-                    return Some(format!(
+                    return Some(
                         "I see you're quoting my previous response. 🤔\n\n\
                          What would you like me to do differently?\n\
                          - **Explain simpler**  less detail?\n\
                          - **Go deeper**  more detail?\n\
                          - **Try again**  different approach?\n\n\
                          *Just tell me in your own words.*"
-                    ));
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -11026,27 +12944,58 @@ impl BuiltinFunctions {
         let t = text.to_lowercase();
 
         // Detect sentiment clusters
-        let is_happy = t.contains("happy") || t.contains("great") || t.contains("amazing")
-            || t.contains("excited") || t.contains("joy") || t.contains("love")
-            || t.contains("wonderful") || t.contains("fantastic") || t.contains("awesome")
-            || t.contains("shipped") || t.contains("success") || t.contains("won")
-            || t.contains("proud") || t.contains("celebrate");
+        let is_happy = t.contains("happy")
+            || t.contains("great")
+            || t.contains("amazing")
+            || t.contains("excited")
+            || t.contains("joy")
+            || t.contains("love")
+            || t.contains("wonderful")
+            || t.contains("fantastic")
+            || t.contains("awesome")
+            || t.contains("shipped")
+            || t.contains("success")
+            || t.contains("won")
+            || t.contains("proud")
+            || t.contains("celebrate");
 
-        let is_sad = t.contains("sad") || t.contains("cry") || t.contains("unhappy")
-            || t.contains("depressed") || t.contains("lonely") || t.contains("miss")
-            || t.contains("grief") || t.contains("heartbreak") || t.contains("lost")
-            || t.contains("failed") || t.contains("failure") || t.contains("hurt");
+        let is_sad = t.contains("sad")
+            || t.contains("cry")
+            || t.contains("unhappy")
+            || t.contains("depressed")
+            || t.contains("lonely")
+            || t.contains("miss")
+            || t.contains("grief")
+            || t.contains("heartbreak")
+            || t.contains("lost")
+            || t.contains("failed")
+            || t.contains("failure")
+            || t.contains("hurt");
 
-        let is_angry = t.contains("angry") || t.contains("frustrated") || t.contains("furious")
-            || t.contains("annoyed") || t.contains("rage") || t.contains("hate")
-            || t.contains("mad") || t.contains("irritated");
+        let is_angry = t.contains("angry")
+            || t.contains("frustrated")
+            || t.contains("furious")
+            || t.contains("annoyed")
+            || t.contains("rage")
+            || t.contains("hate")
+            || t.contains("mad")
+            || t.contains("irritated");
 
-        let is_anxious = t.contains("anxious") || t.contains("worried") || t.contains("scared")
-            || t.contains("nervous") || t.contains("stress") || t.contains("fear")
-            || t.contains("overwhelmed") || t.contains("panic");
+        let is_anxious = t.contains("anxious")
+            || t.contains("worried")
+            || t.contains("scared")
+            || t.contains("nervous")
+            || t.contains("stress")
+            || t.contains("fear")
+            || t.contains("overwhelmed")
+            || t.contains("panic");
 
-        let is_tired = t.contains("tired") || t.contains("exhausted") || t.contains("burnout")
-            || t.contains("drained") || t.contains("worn out") || t.contains("sleep");
+        let is_tired = t.contains("tired")
+            || t.contains("exhausted")
+            || t.contains("burnout")
+            || t.contains("drained")
+            || t.contains("worn out")
+            || t.contains("sleep");
 
         if is_happy {
             format!("💛 **I sense real joy in what you shared.**\n\n\
@@ -11054,11 +13003,14 @@ impl BuiltinFunctions {
 That warmth is worth holding onto. Whatever created this moment  the achievement, the connection, the realisation  it matters.\n\n\
 *Joy is information. It's telling you: more of this.*", text)
         } else if is_sad {
-            format!("💙 **I feel the weight of what you're carrying.**\n\n\
+            format!(
+                "💙 **I feel the weight of what you're carrying.**\n\n\
 \"{}\"\n\n\
 That kind of pain is real and it deserves to be acknowledged  not rushed past or minimised.\n\n\
 You don't have to feel better immediately. Sometimes sitting with a feeling is exactly the right thing.\n\n\
-*I'm here. What do you need right now?*", text)
+*I'm here. What do you need right now?*",
+                text
+            )
         } else if is_angry {
             format!("🔴 **I sense frustration  and frustration usually means something matters to you.**\n\n\
 \"{}\"\n\n\
@@ -11093,45 +13045,82 @@ The fact that you shared this means something. What's underneath it  what are 
     // ── Bitwise: NOT, rotate ─────────────────────────────────────────────────
 
     fn bit_not(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("bit_not expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("bit_not expects 1 argument".to_string()));
+        }
         let n = match &args[0] {
             Value::Number(v) => *v as i64,
             Value::Integer(v) => *v,
-            _ => return Err(VmError::runtime_error("bit_not: argument must be a number or integer".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "bit_not: argument must be a number or integer".to_string(),
+                ))
+            }
         };
         Ok(Value::Integer(!n))
     }
 
     fn bit_rotl(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("bit_rotl expects 2 arguments (value, bits)".to_string())); }
-        let v = match &args[0] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("bit_rotl: value must be numeric".to_string())) };
-        let b = match &args[1] { Value::Number(n) => *n as u32, Value::Integer(n) => *n as u32, _ => return Err(VmError::runtime_error("bit_rotl: bits must be numeric".to_string())) };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "bit_rotl expects 2 arguments (value, bits)".to_string(),
+            ));
+        }
+        let v = match &args[0] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => return Err(VmError::runtime_error("bit_rotl: value must be numeric".to_string())),
+        };
+        let b = match &args[1] {
+            Value::Number(n) => *n as u32,
+            Value::Integer(n) => *n as u32,
+            _ => return Err(VmError::runtime_error("bit_rotl: bits must be numeric".to_string())),
+        };
         Ok(Value::Integer(v.rotate_left(b) as i64))
     }
 
     fn bit_rotr(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("bit_rotr expects 2 arguments (value, bits)".to_string())); }
-        let v = match &args[0] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("bit_rotr: value must be numeric".to_string())) };
-        let b = match &args[1] { Value::Number(n) => *n as u32, Value::Integer(n) => *n as u32, _ => return Err(VmError::runtime_error("bit_rotr: bits must be numeric".to_string())) };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "bit_rotr expects 2 arguments (value, bits)".to_string(),
+            ));
+        }
+        let v = match &args[0] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => return Err(VmError::runtime_error("bit_rotr: value must be numeric".to_string())),
+        };
+        let b = match &args[1] {
+            Value::Number(n) => *n as u32,
+            Value::Integer(n) => *n as u32,
+            _ => return Err(VmError::runtime_error("bit_rotr: bits must be numeric".to_string())),
+        };
         Ok(Value::Integer(v.rotate_right(b) as i64))
     }
 
     // ── Type conversion: to_integer, to_bytes, to_pointer ────────────────────
 
     fn to_integer(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("to_integer expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("to_integer expects 1 argument".to_string()));
+        }
         match &args[0] {
             Value::Number(n) => Ok(Value::Integer(*n as i64)),
             Value::Integer(n) => Ok(Value::Integer(*n)),
             Value::Bool(b) => Ok(Value::Integer(if *b { 1 } else { 0 })),
-            Value::Str(s) => s.parse::<i64>().map(Value::Integer).map_err(|_| VmError::runtime_error(format!("Cannot convert '{}' to integer", s))),
+            Value::Str(s) => s
+                .parse::<i64>()
+                .map(Value::Integer)
+                .map_err(|_| VmError::runtime_error(format!("Cannot convert '{}' to integer", s))),
             Value::Pointer(p) => Ok(Value::Integer(*p as i64)),
             _ => Err(VmError::runtime_error(format!("Cannot convert {} to integer", args[0]))),
         }
     }
 
     fn to_bytes(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("to_bytes expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("to_bytes expects 1 argument".to_string()));
+        }
         match &args[0] {
             Value::Str(s) => Ok(Value::Bytes(s.as_bytes().to_vec())),
             Value::Bytes(b) => Ok(Value::Bytes(b.clone())),
@@ -11143,7 +13132,11 @@ The fact that you shared this means something. What's underneath it  what are 
                     match v {
                         Value::Number(n) => buf.push(n as u8),
                         Value::Integer(n) => buf.push(n as u8),
-                        _ => return Err(VmError::runtime_error("to_bytes: array elements must be numbers".to_string())),
+                        _ => {
+                            return Err(VmError::runtime_error(
+                                "to_bytes: array elements must be numbers".to_string(),
+                            ))
+                        }
                     }
                 }
                 Ok(Value::Bytes(buf))
@@ -11153,31 +13146,43 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn to_pointer(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("to_pointer expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("to_pointer expects 1 argument".to_string()));
+        }
         match &args[0] {
             Value::Number(n) => Ok(Value::Pointer(*n as usize)),
             Value::Integer(n) => Ok(Value::Pointer(*n as usize)),
             Value::Pointer(p) => Ok(Value::Pointer(*p)),
-            _ => Err(VmError::runtime_error("to_pointer: argument must be a number, integer, or pointer".to_string())),
+            _ => Err(VmError::runtime_error(
+                "to_pointer: argument must be a number, integer, or pointer".to_string(),
+            )),
         }
     }
 
     // ── Byte buffer operations ───────────────────────────────────────────────
 
     fn bytes_new(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("bytes_new expects 1 argument (size)".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error(
+                "bytes_new expects 1 argument (size)".to_string(),
+            ));
+        }
         let size = match &args[0] {
             Value::Number(n) => *n as usize,
             Value::Integer(n) => *n as usize,
             _ => return Err(VmError::runtime_error("bytes_new: size must be numeric".to_string())),
         };
-        if size > 1_073_741_824 { return Err(VmError::runtime_error("bytes_new: max 1GB".to_string())); }
+        if size > 1_073_741_824 {
+            return Err(VmError::runtime_error("bytes_new: max 1GB".to_string()));
+        }
         crate::memcap::reserve(size)?;
         Ok(Value::Bytes(vec![0u8; size]))
     }
 
     fn bytes_len(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("bytes_len expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("bytes_len expects 1 argument".to_string()));
+        }
         match &args[0] {
             Value::Bytes(b) => Ok(Value::Integer(b.len() as i64)),
             _ => Err(VmError::runtime_error("bytes_len: argument must be bytes".to_string())),
@@ -11185,55 +13190,138 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn bytes_get(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("bytes_get expects 2 arguments (buf, index)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("bytes_get: first arg must be bytes".to_string())) };
-        let idx = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("bytes_get: index must be numeric".to_string())) };
-        if idx >= buf.len() { return Err(VmError::runtime_error(format!("bytes_get: index {} out of bounds (len={})", idx, buf.len()))); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "bytes_get expects 2 arguments (buf, index)".to_string(),
+            ));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => return Err(VmError::runtime_error("bytes_get: first arg must be bytes".to_string())),
+        };
+        let idx = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("bytes_get: index must be numeric".to_string())),
+        };
+        if idx >= buf.len() {
+            return Err(VmError::runtime_error(format!(
+                "bytes_get: index {} out of bounds (len={})",
+                idx,
+                buf.len()
+            )));
+        }
         Ok(Value::Integer(buf[idx] as i64))
     }
 
     fn bytes_set(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("bytes_set expects 3 arguments (buf, index, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("bytes_set: first arg must be bytes".to_string())) };
-        let idx = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("bytes_set: index must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u8, Value::Integer(n) => *n as u8, _ => return Err(VmError::runtime_error("bytes_set: value must be numeric".to_string())) };
-        if idx >= buf.len() { return Err(VmError::runtime_error(format!("bytes_set: index {} out of bounds (len={})", idx, buf.len()))); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "bytes_set expects 3 arguments (buf, index, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => return Err(VmError::runtime_error("bytes_set: first arg must be bytes".to_string())),
+        };
+        let idx = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("bytes_set: index must be numeric".to_string())),
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u8,
+            Value::Integer(n) => *n as u8,
+            _ => return Err(VmError::runtime_error("bytes_set: value must be numeric".to_string())),
+        };
+        if idx >= buf.len() {
+            return Err(VmError::runtime_error(format!(
+                "bytes_set: index {} out of bounds (len={})",
+                idx,
+                buf.len()
+            )));
+        }
         buf[idx] = val;
         Ok(Value::Bytes(buf))
     }
 
     fn bytes_slice(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() < 2 || args.len() > 3 { return Err(VmError::runtime_error("bytes_slice expects 2-3 arguments (buf, start, end?)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("bytes_slice: first arg must be bytes".to_string())) };
-        let start = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("bytes_slice: start must be numeric".to_string())) };
+        if args.len() < 2 || args.len() > 3 {
+            return Err(VmError::runtime_error(
+                "bytes_slice expects 2-3 arguments (buf, start, end?)".to_string(),
+            ));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "bytes_slice: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let start = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("bytes_slice: start must be numeric".to_string())),
+        };
         let end = if args.len() == 3 {
-            match &args[2] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("bytes_slice: end must be numeric".to_string())) }
-        } else { buf.len() };
+            match &args[2] {
+                Value::Number(n) => *n as usize,
+                Value::Integer(n) => *n as usize,
+                _ => return Err(VmError::runtime_error("bytes_slice: end must be numeric".to_string())),
+            }
+        } else {
+            buf.len()
+        };
         let start = start.min(buf.len());
         let end = end.min(buf.len());
         Ok(Value::Bytes(buf[start..end].to_vec()))
     }
 
     fn bytes_from_str(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("bytes_from_str expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("bytes_from_str expects 1 argument".to_string()));
+        }
         match &args[0] {
             Value::Str(s) => Ok(Value::Bytes(s.as_bytes().to_vec())),
-            _ => Err(VmError::runtime_error("bytes_from_str: argument must be a string".to_string())),
+            _ => Err(VmError::runtime_error(
+                "bytes_from_str: argument must be a string".to_string(),
+            )),
         }
     }
 
     fn bytes_to_str(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("bytes_to_str expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("bytes_to_str expects 1 argument".to_string()));
+        }
         match &args[0] {
             Value::Bytes(b) => Ok(Value::Str(String::from_utf8_lossy(b).into_owned().into())),
-            _ => Err(VmError::runtime_error("bytes_to_str: argument must be bytes".to_string())),
+            _ => Err(VmError::runtime_error(
+                "bytes_to_str: argument must be bytes".to_string(),
+            )),
         }
     }
 
     fn bytes_concat(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("bytes_concat expects 2 arguments".to_string())); }
-        let a = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("bytes_concat: first arg must be bytes".to_string())) };
-        let b = match &args[1] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("bytes_concat: second arg must be bytes".to_string())) };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("bytes_concat expects 2 arguments".to_string()));
+        }
+        let a = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "bytes_concat: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let b = match &args[1] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "bytes_concat: second arg must be bytes".to_string(),
+                ))
+            }
+        };
         crate::size_caps::check_bytes("bytes_concat", a.len().saturating_add(b.len()))?;
         let mut result = Vec::with_capacity(a.len() + b.len());
         result.extend_from_slice(a);
@@ -11242,9 +13330,24 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn bytes_fill(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("bytes_fill expects 2 arguments (buf, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("bytes_fill: first arg must be bytes".to_string())) };
-        let val = match &args[1] { Value::Number(n) => *n as u8, Value::Integer(n) => *n as u8, _ => return Err(VmError::runtime_error("bytes_fill: value must be numeric".to_string())) };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "bytes_fill expects 2 arguments (buf, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "bytes_fill: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let val = match &args[1] {
+            Value::Number(n) => *n as u8,
+            Value::Integer(n) => *n as u8,
+            _ => return Err(VmError::runtime_error("bytes_fill: value must be numeric".to_string())),
+        };
         buf.iter_mut().for_each(|b| *b = val);
         Ok(Value::Bytes(buf))
     }
@@ -11252,7 +13355,11 @@ The fact that you shared this means something. What's underneath it  what are 
     // ── Pointer operations ───────────────────────────────────────────────────
 
     fn ptr_new(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("ptr_new expects 1 argument (address)".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error(
+                "ptr_new expects 1 argument (address)".to_string(),
+            ));
+        }
         match &args[0] {
             Value::Number(n) => Ok(Value::Pointer(*n as usize)),
             Value::Integer(n) => Ok(Value::Pointer(*n as usize)),
@@ -11261,176 +13368,605 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn ptr_to_int(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("ptr_to_int expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("ptr_to_int expects 1 argument".to_string()));
+        }
         match &args[0] {
             Value::Pointer(p) => Ok(Value::Integer(*p as i64)),
-            _ => Err(VmError::runtime_error("ptr_to_int: argument must be a pointer".to_string())),
+            _ => Err(VmError::runtime_error(
+                "ptr_to_int: argument must be a pointer".to_string(),
+            )),
         }
     }
 
     fn ptr_offset(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("ptr_offset expects 2 arguments (ptr, offset)".to_string())); }
-        let ptr = match &args[0] { Value::Pointer(p) => *p, _ => return Err(VmError::runtime_error("ptr_offset: first arg must be a pointer".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as isize, Value::Integer(n) => *n as isize, _ => return Err(VmError::runtime_error("ptr_offset: offset must be numeric".to_string())) };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "ptr_offset expects 2 arguments (ptr, offset)".to_string(),
+            ));
+        }
+        let ptr = match &args[0] {
+            Value::Pointer(p) => *p,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "ptr_offset: first arg must be a pointer".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as isize,
+            Value::Integer(n) => *n as isize,
+            _ => return Err(VmError::runtime_error("ptr_offset: offset must be numeric".to_string())),
+        };
         Ok(Value::Pointer((ptr as isize).wrapping_add(off) as usize))
     }
 
     // ── Raw memory read/write (for Bytes buffers  safe on VM heap) ──────────
 
     fn mem_read_u8(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("mem_read_u8() expects 2 arguments (buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("mem_read_u8: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_read_u8: offset must be numeric".to_string())) };
-        if off >= buf.len() { return Err(VmError::runtime_error("mem_read_u8: out of bounds".to_string())); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "mem_read_u8() expects 2 arguments (buf, offset)".to_string(),
+            ));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u8: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u8: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off >= buf.len() {
+            return Err(VmError::runtime_error("mem_read_u8: out of bounds".to_string()));
+        }
         Ok(Value::Integer(buf[off] as i64))
     }
 
     fn mem_read_u16(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("mem_read_u16() expects 2 arguments (buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("mem_read_u16: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_read_u16: offset must be numeric".to_string())) };
-        if off.saturating_add(2) > buf.len() { return Err(VmError::runtime_error("mem_read_u16: out of bounds".to_string())); }
-        let val = u16::from_le_bytes([buf[off], buf[off+1]]);
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "mem_read_u16() expects 2 arguments (buf, offset)".to_string(),
+            ));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u16: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u16: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(2) > buf.len() {
+            return Err(VmError::runtime_error("mem_read_u16: out of bounds".to_string()));
+        }
+        let val = u16::from_le_bytes([buf[off], buf[off + 1]]);
         Ok(Value::Integer(val as i64))
     }
 
     fn mem_read_u32(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("mem_read_u32() expects 2 arguments (buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("mem_read_u32: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_read_u32: offset must be numeric".to_string())) };
-        if off.saturating_add(4) > buf.len() { return Err(VmError::runtime_error("mem_read_u32: out of bounds".to_string())); }
-        let val = u32::from_le_bytes([buf[off], buf[off+1], buf[off+2], buf[off+3]]);
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "mem_read_u32() expects 2 arguments (buf, offset)".to_string(),
+            ));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u32: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u32: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(4) > buf.len() {
+            return Err(VmError::runtime_error("mem_read_u32: out of bounds".to_string()));
+        }
+        let val = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
         Ok(Value::Integer(val as i64))
     }
 
     fn mem_read_u64(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("mem_read_u64() expects 2 arguments (buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("mem_read_u64: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_read_u64: offset must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("mem_read_u64: out of bounds".to_string())); }
-        let val = u64::from_le_bytes([buf[off], buf[off+1], buf[off+2], buf[off+3], buf[off+4], buf[off+5], buf[off+6], buf[off+7]]);
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "mem_read_u64() expects 2 arguments (buf, offset)".to_string(),
+            ));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u64: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_read_u64: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("mem_read_u64: out of bounds".to_string()));
+        }
+        let val = u64::from_le_bytes([
+            buf[off],
+            buf[off + 1],
+            buf[off + 2],
+            buf[off + 3],
+            buf[off + 4],
+            buf[off + 5],
+            buf[off + 6],
+            buf[off + 7],
+        ]);
         Ok(Value::Integer(val as i64))
     }
 
     fn mem_write_u8(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("mem_write_u8() expects 3 arguments (buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("mem_write_u8: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_write_u8: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u8, Value::Integer(n) => *n as u8, _ => return Err(VmError::runtime_error("mem_write_u8: value must be numeric".to_string())) };
-        if off >= buf.len() { return Err(VmError::runtime_error("mem_write_u8: out of bounds".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "mem_write_u8() expects 3 arguments (buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u8: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u8: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u8,
+            Value::Integer(n) => *n as u8,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u8: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off >= buf.len() {
+            return Err(VmError::runtime_error("mem_write_u8: out of bounds".to_string()));
+        }
         buf[off] = val;
         Ok(Value::Bytes(buf))
     }
 
     fn mem_write_u16(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("mem_write_u16() expects 3 arguments (buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("mem_write_u16: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_write_u16: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u16, Value::Integer(n) => *n as u16, _ => return Err(VmError::runtime_error("mem_write_u16: value must be numeric".to_string())) };
-        if off.saturating_add(2) > buf.len() { return Err(VmError::runtime_error("mem_write_u16: out of bounds".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "mem_write_u16() expects 3 arguments (buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u16: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u16: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u16,
+            Value::Integer(n) => *n as u16,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u16: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(2) > buf.len() {
+            return Err(VmError::runtime_error("mem_write_u16: out of bounds".to_string()));
+        }
         let bytes = val.to_le_bytes();
-        buf[off] = bytes[0]; buf[off+1] = bytes[1];
+        buf[off] = bytes[0];
+        buf[off + 1] = bytes[1];
         Ok(Value::Bytes(buf))
     }
 
     fn mem_write_u32(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("mem_write_u32() expects 3 arguments (buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("mem_write_u32: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_write_u32: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u32, Value::Integer(n) => *n as u32, _ => return Err(VmError::runtime_error("mem_write_u32: value must be numeric".to_string())) };
-        if off.saturating_add(4) > buf.len() { return Err(VmError::runtime_error("mem_write_u32: out of bounds".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "mem_write_u32() expects 3 arguments (buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u32: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u32: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u32,
+            Value::Integer(n) => *n as u32,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u32: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(4) > buf.len() {
+            return Err(VmError::runtime_error("mem_write_u32: out of bounds".to_string()));
+        }
         let bytes = val.to_le_bytes();
-        buf[off..off+4].copy_from_slice(&bytes);
+        buf[off..off + 4].copy_from_slice(&bytes);
         Ok(Value::Bytes(buf))
     }
 
     fn mem_write_u64(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("mem_write_u64() expects 3 arguments (buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("mem_write_u64: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mem_write_u64: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("mem_write_u64: value must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("mem_write_u64: out of bounds".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "mem_write_u64() expects 3 arguments (buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u64: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u64: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mem_write_u64: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("mem_write_u64: out of bounds".to_string()));
+        }
         let bytes = val.to_le_bytes();
-        buf[off..off+8].copy_from_slice(&bytes);
+        buf[off..off + 8].copy_from_slice(&bytes);
         Ok(Value::Bytes(buf))
     }
 
     // ── Volatile read/write (MMIO simulation  uses Bytes buffers) ───────────
 
     fn volatile_read_u8(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("volatile_read_u8(buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("volatile_read_u8: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_read_u8: offset must be numeric".to_string())) };
-        if off >= buf.len() { return Err(VmError::runtime_error("volatile_read_u8: out of bounds".to_string())); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("volatile_read_u8(buf, offset)".to_string()));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u8: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u8: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off >= buf.len() {
+            return Err(VmError::runtime_error("volatile_read_u8: out of bounds".to_string()));
+        }
         // volatile: read through pointer to prevent optimizer from caching
         let val = unsafe { std::ptr::read_volatile(buf.as_ptr().add(off)) };
         Ok(Value::Integer(val as i64))
     }
 
     fn volatile_read_u16(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("volatile_read_u16(buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("volatile_read_u16: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_read_u16: offset must be numeric".to_string())) };
-        if off.saturating_add(2) > buf.len() { return Err(VmError::runtime_error("volatile_read_u16: out of bounds".to_string())); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("volatile_read_u16(buf, offset)".to_string()));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u16: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u16: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(2) > buf.len() {
+            return Err(VmError::runtime_error("volatile_read_u16: out of bounds".to_string()));
+        }
         let val = unsafe { std::ptr::read_volatile((buf.as_ptr().add(off)) as *const u16) };
         Ok(Value::Integer(val as i64))
     }
 
     fn volatile_read_u32(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("volatile_read_u32(buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("volatile_read_u32: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_read_u32: offset must be numeric".to_string())) };
-        if off.saturating_add(4) > buf.len() { return Err(VmError::runtime_error("volatile_read_u32: out of bounds".to_string())); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("volatile_read_u32(buf, offset)".to_string()));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u32: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u32: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(4) > buf.len() {
+            return Err(VmError::runtime_error("volatile_read_u32: out of bounds".to_string()));
+        }
         let val = unsafe { std::ptr::read_volatile((buf.as_ptr().add(off)) as *const u32) };
         Ok(Value::Integer(val as i64))
     }
 
     fn volatile_read_u64(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("volatile_read_u64(buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("volatile_read_u64: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_read_u64: offset must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("volatile_read_u64: out of bounds".to_string())); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("volatile_read_u64(buf, offset)".to_string()));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u64: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_read_u64: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("volatile_read_u64: out of bounds".to_string()));
+        }
         let val = unsafe { std::ptr::read_volatile((buf.as_ptr().add(off)) as *const u64) };
         Ok(Value::Integer(val as i64))
     }
 
     fn volatile_write_u8(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("volatile_write_u8(buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("volatile_write_u8: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_write_u8: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u8, Value::Integer(n) => *n as u8, _ => return Err(VmError::runtime_error("volatile_write_u8: value must be numeric".to_string())) };
-        if off >= buf.len() { return Err(VmError::runtime_error("volatile_write_u8: out of bounds".to_string())); }
-        unsafe { std::ptr::write_volatile(buf.as_mut_ptr().add(off), val); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "volatile_write_u8(buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u8: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u8: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u8,
+            Value::Integer(n) => *n as u8,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u8: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off >= buf.len() {
+            return Err(VmError::runtime_error("volatile_write_u8: out of bounds".to_string()));
+        }
+        unsafe {
+            std::ptr::write_volatile(buf.as_mut_ptr().add(off), val);
+        }
         Ok(Value::Bytes(buf))
     }
 
     fn volatile_write_u16(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("volatile_write_u16(buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("volatile_write_u16: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_write_u16: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u16, Value::Integer(n) => *n as u16, _ => return Err(VmError::runtime_error("volatile_write_u16: value must be numeric".to_string())) };
-        if off.saturating_add(2) > buf.len() { return Err(VmError::runtime_error("volatile_write_u16: out of bounds".to_string())); }
-        unsafe { std::ptr::write_volatile((buf.as_mut_ptr().add(off)) as *mut u16, val); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "volatile_write_u16(buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u16: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u16: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u16,
+            Value::Integer(n) => *n as u16,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u16: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(2) > buf.len() {
+            return Err(VmError::runtime_error("volatile_write_u16: out of bounds".to_string()));
+        }
+        unsafe {
+            std::ptr::write_volatile((buf.as_mut_ptr().add(off)) as *mut u16, val);
+        }
         Ok(Value::Bytes(buf))
     }
 
     fn volatile_write_u32(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("volatile_write_u32(buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("volatile_write_u32: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_write_u32: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u32, Value::Integer(n) => *n as u32, _ => return Err(VmError::runtime_error("volatile_write_u32: value must be numeric".to_string())) };
-        if off.saturating_add(4) > buf.len() { return Err(VmError::runtime_error("volatile_write_u32: out of bounds".to_string())); }
-        unsafe { std::ptr::write_volatile((buf.as_mut_ptr().add(off)) as *mut u32, val); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "volatile_write_u32(buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u32: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u32: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u32,
+            Value::Integer(n) => *n as u32,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u32: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(4) > buf.len() {
+            return Err(VmError::runtime_error("volatile_write_u32: out of bounds".to_string()));
+        }
+        unsafe {
+            std::ptr::write_volatile((buf.as_mut_ptr().add(off)) as *mut u32, val);
+        }
         Ok(Value::Bytes(buf))
     }
 
     fn volatile_write_u64(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("volatile_write_u64(buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("volatile_write_u64: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("volatile_write_u64: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("volatile_write_u64: value must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("volatile_write_u64: out of bounds".to_string())); }
-        unsafe { std::ptr::write_volatile((buf.as_mut_ptr().add(off)) as *mut u64, val); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "volatile_write_u64(buf, offset, value)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u64: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u64: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "volatile_write_u64: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("volatile_write_u64: out of bounds".to_string()));
+        }
+        unsafe {
+            std::ptr::write_volatile((buf.as_mut_ptr().add(off)) as *mut u64, val);
+        }
         Ok(Value::Bytes(buf))
     }
 
@@ -11438,68 +13974,142 @@ The fact that you shared this means something. What's underneath it  what are 
 
     #[cfg(any())] // ring-0 only: executing it in user mode faults and kills the process
     fn io_port_in_u8(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("io_port_in_u8(port)".to_string())); }
-        let port = match &args[0] { Value::Number(n) => *n as u16, Value::Integer(n) => *n as u16, _ => return Err(VmError::runtime_error("io_port_in_u8: port must be numeric".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("io_port_in_u8(port)".to_string()));
+        }
+        let port = match &args[0] {
+            Value::Number(n) => *n as u16,
+            Value::Integer(n) => *n as u16,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "io_port_in_u8: port must be numeric".to_string(),
+                ))
+            }
+        };
         let val: u8;
-        unsafe { std::arch::asm!("in al, dx", out("al") val, in("dx") port, options(nostack, nomem)); }
+        unsafe {
+            std::arch::asm!("in al, dx", out("al") val, in("dx") port, options(nostack, nomem));
+        }
         Ok(Value::Integer(val as i64))
     }
-    #[cfg(all())]
     fn io_port_in_u8(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
-        Err(VmError::runtime_error("io_port_in_u8: privileged instruction, not available to user-mode scripts".to_string()))
+        Err(VmError::runtime_error(
+            "io_port_in_u8: privileged instruction, not available to user-mode scripts".to_string(),
+        ))
     }
 
     #[cfg(any())] // ring-0 only: executing it in user mode faults and kills the process
     fn io_port_in_u16(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("io_port_in_u16(port)".to_string())); }
-        let port = match &args[0] { Value::Number(n) => *n as u16, Value::Integer(n) => *n as u16, _ => return Err(VmError::runtime_error("io_port_in_u16: port must be numeric".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("io_port_in_u16(port)".to_string()));
+        }
+        let port = match &args[0] {
+            Value::Number(n) => *n as u16,
+            Value::Integer(n) => *n as u16,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "io_port_in_u16: port must be numeric".to_string(),
+                ))
+            }
+        };
         let val: u16;
-        unsafe { std::arch::asm!("in ax, dx", out("ax") val, in("dx") port, options(nostack, nomem)); }
+        unsafe {
+            std::arch::asm!("in ax, dx", out("ax") val, in("dx") port, options(nostack, nomem));
+        }
         Ok(Value::Integer(val as i64))
     }
-    #[cfg(all())]
     fn io_port_in_u16(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
-        Err(VmError::runtime_error("io_port_in_u16: privileged instruction, not available to user-mode scripts".to_string()))
+        Err(VmError::runtime_error(
+            "io_port_in_u16: privileged instruction, not available to user-mode scripts".to_string(),
+        ))
     }
 
     #[cfg(any())] // ring-0 only: executing it in user mode faults and kills the process
     fn io_port_out_u8(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("io_port_out_u8(port, value)".to_string())); }
-        let port = match &args[0] { Value::Number(n) => *n as u16, Value::Integer(n) => *n as u16, _ => return Err(VmError::runtime_error("io_port_out_u8: port must be numeric".to_string())) };
-        let val = match &args[1] { Value::Number(n) => *n as u8, Value::Integer(n) => *n as u8, _ => return Err(VmError::runtime_error("io_port_out_u8: value must be numeric".to_string())) };
-        unsafe { std::arch::asm!("out dx, al", in("dx") port, in("al") val, options(nostack, nomem)); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("io_port_out_u8(port, value)".to_string()));
+        }
+        let port = match &args[0] {
+            Value::Number(n) => *n as u16,
+            Value::Integer(n) => *n as u16,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "io_port_out_u8: port must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[1] {
+            Value::Number(n) => *n as u8,
+            Value::Integer(n) => *n as u8,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "io_port_out_u8: value must be numeric".to_string(),
+                ))
+            }
+        };
+        unsafe {
+            std::arch::asm!("out dx, al", in("dx") port, in("al") val, options(nostack, nomem));
+        }
         Ok(Value::Null)
     }
-    #[cfg(all())]
     fn io_port_out_u8(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
-        Err(VmError::runtime_error("io_port_out_u8: privileged instruction, not available to user-mode scripts".to_string()))
+        Err(VmError::runtime_error(
+            "io_port_out_u8: privileged instruction, not available to user-mode scripts".to_string(),
+        ))
     }
 
     #[cfg(any())] // ring-0 only: executing it in user mode faults and kills the process
     fn io_port_out_u16(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("io_port_out_u16(port, value)".to_string())); }
-        let port = match &args[0] { Value::Number(n) => *n as u16, Value::Integer(n) => *n as u16, _ => return Err(VmError::runtime_error("io_port_out_u16: port must be numeric".to_string())) };
-        let val = match &args[1] { Value::Number(n) => *n as u16, Value::Integer(n) => *n as u16, _ => return Err(VmError::runtime_error("io_port_out_u16: value must be numeric".to_string())) };
-        unsafe { std::arch::asm!("out dx, ax", in("dx") port, in("ax") val, options(nostack, nomem)); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("io_port_out_u16(port, value)".to_string()));
+        }
+        let port = match &args[0] {
+            Value::Number(n) => *n as u16,
+            Value::Integer(n) => *n as u16,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "io_port_out_u16: port must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[1] {
+            Value::Number(n) => *n as u16,
+            Value::Integer(n) => *n as u16,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "io_port_out_u16: value must be numeric".to_string(),
+                ))
+            }
+        };
+        unsafe {
+            std::arch::asm!("out dx, ax", in("dx") port, in("ax") val, options(nostack, nomem));
+        }
         Ok(Value::Null)
     }
-    #[cfg(all())]
     fn io_port_out_u16(args: &[Value]) -> Result<Value, VmError> {
         let _ = args;
-        Err(VmError::runtime_error("io_port_out_u16: privileged instruction, not available to user-mode scripts".to_string()))
+        Err(VmError::runtime_error(
+            "io_port_out_u16: privileged instruction, not available to user-mode scripts".to_string(),
+        ))
     }
 
     // ── SHA-256 (pure Rust, zero deps) ───────────────────────────────────────
 
     fn sha256(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("sha256 expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("sha256 expects 1 argument".to_string()));
+        }
         let data = match &args[0] {
             Value::Str(s) => s.as_bytes().to_vec(),
             Value::Bytes(b) => b.clone(),
-            _ => return Err(VmError::runtime_error("sha256: argument must be string or bytes".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "sha256: argument must be string or bytes".to_string(),
+                ))
+            }
         };
         let hash = sha256_digest(&data);
         let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
@@ -11507,11 +14117,17 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn sha256_bytes(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("sha256_bytes expects 1 argument".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("sha256_bytes expects 1 argument".to_string()));
+        }
         let data = match &args[0] {
             Value::Str(s) => s.as_bytes().to_vec(),
             Value::Bytes(b) => b.clone(),
-            _ => return Err(VmError::runtime_error("sha256_bytes: argument must be string or bytes".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "sha256_bytes: argument must be string or bytes".to_string(),
+                ))
+            }
         };
         Ok(Value::Bytes(sha256_digest(&data).to_vec()))
     }
@@ -11521,54 +14137,132 @@ The fact that you shared this means something. What's underneath it  what are 
     #[cfg(target_os = "windows")]
     fn mmap_alloc(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 1 { return Err(VmError::runtime_error("mmap_alloc(size)".to_string())); }
-        let size = match &args[0] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_alloc: size must be numeric".to_string())) };
-        if size > 1_073_741_824 { return Err(VmError::runtime_error("mmap_alloc: max 1GB".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("mmap_alloc(size)".to_string()));
+        }
+        let size = match &args[0] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_alloc: size must be numeric".to_string())),
+        };
+        if size > 1_073_741_824 {
+            return Err(VmError::runtime_error("mmap_alloc: max 1GB".to_string()));
+        }
         // PAGE_READWRITE = 0x04
         let ptr = unsafe {
-            winapi_virtual_alloc(std::ptr::null_mut(), size, 0x3000 /* MEM_COMMIT | MEM_RESERVE */, 0x04)
+            winapi_virtual_alloc(
+                std::ptr::null_mut(),
+                size,
+                0x3000, /* MEM_COMMIT | MEM_RESERVE */
+                0x04,
+            )
         };
-        if ptr.is_null() { return Err(VmError::runtime_error("mmap_alloc: VirtualAlloc failed".to_string())); }
+        if ptr.is_null() {
+            return Err(VmError::runtime_error("mmap_alloc: VirtualAlloc failed".to_string()));
+        }
         Ok(Value::Pointer(ptr as usize))
     }
     #[cfg(not(target_os = "windows"))]
     fn mmap_alloc(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 1 { return Err(VmError::runtime_error("mmap_alloc(size)".to_string())); }
-        let size = match &args[0] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_alloc: size must be numeric".to_string())) };
-        if size > 1_073_741_824 { return Err(VmError::runtime_error("mmap_alloc: max 1GB".to_string())); }
-        let ptr = unsafe {
-            libc_mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON /* 0x22 on Linux, 0x1002 on macOS */, -1, 0)
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("mmap_alloc(size)".to_string()));
+        }
+        let size = match &args[0] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_alloc: size must be numeric".to_string())),
         };
-        if ptr == usize::MAX as *mut u8 { return Err(VmError::runtime_error("mmap_alloc: mmap failed".to_string())); }
+        if size > 1_073_741_824 {
+            return Err(VmError::runtime_error("mmap_alloc: max 1GB".to_string()));
+        }
+        let ptr = unsafe {
+            libc_mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON, /* 0x22 on Linux, 0x1002 on macOS */
+                -1,
+                0,
+            )
+        };
+        if ptr == usize::MAX as *mut u8 {
+            return Err(VmError::runtime_error("mmap_alloc: mmap failed".to_string()));
+        }
         Ok(Value::Pointer(ptr as usize))
     }
 
     #[cfg(target_os = "windows")]
     fn mmap_free(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 1 { return Err(VmError::runtime_error("mmap_free(ptr)".to_string())); }
-        let ptr = match &args[0] { Value::Pointer(p) => *p, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_free: argument must be pointer".to_string())) };
-        let ok = unsafe { winapi_virtual_free(ptr as *mut u8, 0, 0x8000 /* MEM_RELEASE */) };
-        if ok == 0 { return Err(VmError::runtime_error("mmap_free: VirtualFree failed".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("mmap_free(ptr)".to_string()));
+        }
+        let ptr = match &args[0] {
+            Value::Pointer(p) => *p,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mmap_free: argument must be pointer".to_string(),
+                ))
+            }
+        };
+        let ok = unsafe {
+            winapi_virtual_free(ptr as *mut u8, 0, 0x8000 /* MEM_RELEASE */)
+        };
+        if ok == 0 {
+            return Err(VmError::runtime_error("mmap_free: VirtualFree failed".to_string()));
+        }
         Ok(Value::Null)
     }
     #[cfg(not(target_os = "windows"))]
     fn mmap_free(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 2 { return Err(VmError::runtime_error("mmap_free(ptr, size)".to_string())); }
-        let ptr = match &args[0] { Value::Pointer(p) => *p, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_free: argument must be pointer".to_string())) };
-        let size = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_free: size must be numeric".to_string())) };
-        unsafe { libc_munmap(ptr as *mut u8, size); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("mmap_free(ptr, size)".to_string()));
+        }
+        let ptr = match &args[0] {
+            Value::Pointer(p) => *p,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mmap_free: argument must be pointer".to_string(),
+                ))
+            }
+        };
+        let size = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_free: size must be numeric".to_string())),
+        };
+        unsafe {
+            libc_munmap(ptr as *mut u8, size);
+        }
         Ok(Value::Null)
     }
 
     fn mmap_write(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 3 { return Err(VmError::runtime_error("mmap_write(ptr, offset, bytes)".to_string())); }
-        let base = match &args[0] { Value::Pointer(p) => *p, _ => return Err(VmError::runtime_error("mmap_write: first arg must be pointer".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_write: offset must be numeric".to_string())) };
-        let data = match &args[2] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("mmap_write: data must be bytes".to_string())) };
+        if args.len() != 3 {
+            return Err(VmError::runtime_error("mmap_write(ptr, offset, bytes)".to_string()));
+        }
+        let base = match &args[0] {
+            Value::Pointer(p) => *p,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mmap_write: first arg must be pointer".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_write: offset must be numeric".to_string())),
+        };
+        let data = match &args[2] {
+            Value::Bytes(b) => b,
+            _ => return Err(VmError::runtime_error("mmap_write: data must be bytes".to_string())),
+        };
         unsafe {
             let dst = (base + off) as *mut u8;
             std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
@@ -11578,11 +14272,30 @@ The fact that you shared this means something. What's underneath it  what are 
 
     fn mmap_read(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 3 { return Err(VmError::runtime_error("mmap_read(ptr, offset, len)".to_string())); }
-        let base = match &args[0] { Value::Pointer(p) => *p, _ => return Err(VmError::runtime_error("mmap_read: first arg must be pointer".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_read: offset must be numeric".to_string())) };
-        let len = match &args[2] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_read: len must be numeric".to_string())) };
-        if len > 1_073_741_824 { return Err(VmError::runtime_error("mmap_read: max 1GB".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error("mmap_read(ptr, offset, len)".to_string()));
+        }
+        let base = match &args[0] {
+            Value::Pointer(p) => *p,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mmap_read: first arg must be pointer".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_read: offset must be numeric".to_string())),
+        };
+        let len = match &args[2] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_read: len must be numeric".to_string())),
+        };
+        if len > 1_073_741_824 {
+            return Err(VmError::runtime_error("mmap_read: max 1GB".to_string()));
+        }
         let mut buf = vec![0u8; len];
         unsafe {
             let src = (base + off) as *const u8;
@@ -11594,44 +14307,113 @@ The fact that you shared this means something. What's underneath it  what are 
     #[cfg(target_os = "windows")]
     fn mmap_exec(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 2 { return Err(VmError::runtime_error("mmap_exec(ptr, size)  make memory executable".to_string())); }
-        let ptr = match &args[0] { Value::Pointer(p) => *p, _ => return Err(VmError::runtime_error("mmap_exec: first arg must be pointer".to_string())) };
-        let size = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_exec: size must be numeric".to_string())) };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "mmap_exec(ptr, size)  make memory executable".to_string(),
+            ));
+        }
+        let ptr = match &args[0] {
+            Value::Pointer(p) => *p,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mmap_exec: first arg must be pointer".to_string(),
+                ))
+            }
+        };
+        let size = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_exec: size must be numeric".to_string())),
+        };
         let mut old_protect: u32 = 0;
         // PAGE_EXECUTE_READWRITE = 0x40
         let ok = unsafe { winapi_virtual_protect(ptr as *mut u8, size, 0x40, &mut old_protect) };
-        if ok == 0 { return Err(VmError::runtime_error("mmap_exec: VirtualProtect failed".to_string())); }
+        if ok == 0 {
+            return Err(VmError::runtime_error("mmap_exec: VirtualProtect failed".to_string()));
+        }
         Ok(Value::Null)
     }
     #[cfg(not(target_os = "windows"))]
     fn mmap_exec(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 2 { return Err(VmError::runtime_error("mmap_exec(ptr, size)  make memory executable".to_string())); }
-        let ptr = match &args[0] { Value::Pointer(p) => *p, _ => return Err(VmError::runtime_error("mmap_exec: first arg must be pointer".to_string())) };
-        let size = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("mmap_exec: size must be numeric".to_string())) };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error(
+                "mmap_exec(ptr, size)  make memory executable".to_string(),
+            ));
+        }
+        let ptr = match &args[0] {
+            Value::Pointer(p) => *p,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "mmap_exec: first arg must be pointer".to_string(),
+                ))
+            }
+        };
+        let size = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("mmap_exec: size must be numeric".to_string())),
+        };
         // PROT_READ|PROT_WRITE|PROT_EXEC = 7
-        let ok = unsafe { libc_mprotect(ptr as *mut u8, size, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) };
-        if ok != 0 { return Err(VmError::runtime_error("mmap_exec: mprotect failed".to_string())); }
+        let ok = unsafe {
+            libc_mprotect(
+                ptr as *mut u8,
+                size,
+                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+            )
+        };
+        if ok != 0 {
+            return Err(VmError::runtime_error("mmap_exec: mprotect failed".to_string()));
+        }
         Ok(Value::Null)
     }
 
     // ── Integer ↔ Bytes endian conversions ───────────────────────────────────
 
     fn int_to_bytes_le(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("int_to_bytes_le(n)".to_string())); }
-        let n = match &args[0] { Value::Number(v) => *v as i64, Value::Integer(v) => *v, _ => return Err(VmError::runtime_error("int_to_bytes_le: argument must be numeric".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("int_to_bytes_le(n)".to_string()));
+        }
+        let n = match &args[0] {
+            Value::Number(v) => *v as i64,
+            Value::Integer(v) => *v,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "int_to_bytes_le: argument must be numeric".to_string(),
+                ))
+            }
+        };
         Ok(Value::Bytes(n.to_le_bytes().to_vec()))
     }
 
     fn int_to_bytes_be(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("int_to_bytes_be(n)".to_string())); }
-        let n = match &args[0] { Value::Number(v) => *v as i64, Value::Integer(v) => *v, _ => return Err(VmError::runtime_error("int_to_bytes_be: argument must be numeric".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("int_to_bytes_be(n)".to_string()));
+        }
+        let n = match &args[0] {
+            Value::Number(v) => *v as i64,
+            Value::Integer(v) => *v,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "int_to_bytes_be: argument must be numeric".to_string(),
+                ))
+            }
+        };
         Ok(Value::Bytes(n.to_be_bytes().to_vec()))
     }
 
     fn bytes_to_int_le(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("bytes_to_int_le(buf)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("bytes_to_int_le: argument must be bytes".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("bytes_to_int_le(buf)".to_string()));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "bytes_to_int_le: argument must be bytes".to_string(),
+                ))
+            }
+        };
         let mut arr = [0u8; 8];
         let len = buf.len().min(8);
         arr[..len].copy_from_slice(&buf[..len]);
@@ -11639,8 +14421,17 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn bytes_to_int_be(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("bytes_to_int_be(buf)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("bytes_to_int_be: argument must be bytes".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("bytes_to_int_be(buf)".to_string()));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "bytes_to_int_be: argument must be bytes".to_string(),
+                ))
+            }
+        };
         let mut arr = [0u8; 8];
         let len = buf.len().min(8);
         arr[8 - len..].copy_from_slice(&buf[..len]);
@@ -11656,8 +14447,13 @@ The fact that you shared this means something. What's underneath it  what are 
 
     fn env_get(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_process_spawn()?;
-        if args.len() != 1 { return Err(VmError::runtime_error("env_get(name)".to_string())); }
-        let name = match &args[0] { Value::Str(s) => s, _ => return Err(VmError::runtime_error("env_get: name must be string".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("env_get(name)".to_string()));
+        }
+        let name = match &args[0] {
+            Value::Str(s) => s,
+            _ => return Err(VmError::runtime_error("env_get: name must be string".to_string())),
+        };
         match std::env::var(name) {
             Ok(val) => Ok(Value::Str(val.into())),
             Err(_) => Ok(Value::Null),
@@ -11666,9 +14462,17 @@ The fact that you shared this means something. What's underneath it  what are 
 
     fn env_set(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_process_spawn()?;
-        if args.len() != 2 { return Err(VmError::runtime_error("env_set(name, value)".to_string())); }
-        let name = match &args[0] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("env_set: name must be string".to_string())) };
-        let val = match &args[1] { Value::Str(s) => s.clone(), _ => format!("{}", args[1]).into() };
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("env_set(name, value)".to_string()));
+        }
+        let name = match &args[0] {
+            Value::Str(s) => s.clone(),
+            _ => return Err(VmError::runtime_error("env_set: name must be string".to_string())),
+        };
+        let val = match &args[1] {
+            Value::Str(s) => s.clone(),
+            _ => format!("{}", args[1]).into(),
+        };
         crate::tool_path::freeze_environment(); // keep the original PATH for the openssl / curl lookup
         std::env::set_var(&name, &val);
         Ok(Value::Null)
@@ -11676,23 +14480,33 @@ The fact that you shared this means something. What's underneath it  what are 
 
     fn process_exit(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_process_spawn()?;
-        let code = if args.is_empty() { 0 } else {
-            match &args[0] { Value::Number(n) => *n as i32, Value::Integer(n) => *n as i32, _ => 1 }
+        let code = if args.is_empty() {
+            0
+        } else {
+            match &args[0] {
+                Value::Number(n) => *n as i32,
+                Value::Integer(n) => *n as i32,
+                _ => 1,
+            }
         };
         std::process::exit(code);
     }
 
     fn errno(_args: &[Value]) -> Result<Value, VmError> {
-        Ok(Value::Integer(std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as i64))
+        Ok(Value::Integer(
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as i64,
+        ))
     }
 
     // ── Sizeof / Alignof ─────────────────────────────────────────────────────
 
     fn sizeof_val(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("sizeof(value)".to_string())); }
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("sizeof(value)".to_string()));
+        }
         let size = match &args[0] {
-            Value::Number(_) => 8,       // f64
-            Value::Integer(_) => 8,      // i64
+            Value::Number(_) => 8,  // f64
+            Value::Integer(_) => 8, // i64
             Value::Bool(_) => 1,
             Value::Str(s) => s.len(),
             Value::Bytes(b) => b.len(),
@@ -11704,8 +14518,17 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn alignof_val(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("alignof(type_name)".to_string())); }
-        let name = match &args[0] { Value::Str(s) => s.as_str(), _ => return Err(VmError::runtime_error("alignof: argument must be type name string".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("alignof(type_name)".to_string()));
+        }
+        let name = match &args[0] {
+            Value::Str(s) => s.as_str(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "alignof: argument must be type name string".to_string(),
+                ))
+            }
+        };
         let align = match name {
             "u8" | "i8" | "bool" => 1,
             "u16" | "i16" => 2,
@@ -11719,31 +14542,110 @@ The fact that you shared this means something. What's underneath it  what are 
     // ── Atomics (using std::sync::atomic) ────────────────────────────────────
 
     fn atomic_load(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 2 { return Err(VmError::runtime_error("atomic_load(buf, offset)".to_string())); }
-        let buf = match &args[0] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("atomic_load: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("atomic_load: offset must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("atomic_load: out of bounds".to_string())); }
+        if args.len() != 2 {
+            return Err(VmError::runtime_error("atomic_load(buf, offset)".to_string()));
+        }
+        let buf = match &args[0] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_load: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_load: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("atomic_load: out of bounds".to_string()));
+        }
         let val = u64::from_le_bytes(buf[off..off + 8].try_into().unwrap());
         Ok(Value::Integer(val as i64))
     }
 
     fn atomic_store(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("atomic_store(buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("atomic_store: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("atomic_store: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("atomic_store: value must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("atomic_store: out of bounds".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error("atomic_store(buf, offset, value)".to_string()));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_store: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_store: offset must be numeric".to_string(),
+                ))
+            }
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_store: value must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("atomic_store: out of bounds".to_string()));
+        }
         buf[off..off + 8].copy_from_slice(&val.to_le_bytes());
         Ok(Value::Bytes(buf))
     }
 
     fn atomic_cas(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 4 { return Err(VmError::runtime_error("atomic_cas(buf, offset, expected, desired)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("atomic_cas: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("atomic_cas: offset must be numeric".to_string())) };
-        let expected = match &args[2] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("atomic_cas: expected must be numeric".to_string())) };
-        let desired = match &args[3] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("atomic_cas: desired must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("atomic_cas: out of bounds".to_string())); }
+        if args.len() != 4 {
+            return Err(VmError::runtime_error(
+                "atomic_cas(buf, offset, expected, desired)".to_string(),
+            ));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_cas: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("atomic_cas: offset must be numeric".to_string())),
+        };
+        let expected = match &args[2] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_cas: expected must be numeric".to_string(),
+                ))
+            }
+        };
+        let desired = match &args[3] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_cas: desired must be numeric".to_string(),
+                ))
+            }
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("atomic_cas: out of bounds".to_string()));
+        }
         let current = u64::from_le_bytes(buf[off..off + 8].try_into().unwrap());
         let result = if current == expected {
             buf[off..off + 8].copy_from_slice(&desired.to_le_bytes());
@@ -11770,11 +14672,30 @@ The fact that you shared this means something. What's underneath it  what are 
     }
 
     fn atomic_add(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 3 { return Err(VmError::runtime_error("atomic_add(buf, offset, value)".to_string())); }
-        let mut buf = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("atomic_add: first arg must be bytes".to_string())) };
-        let off = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("atomic_add: offset must be numeric".to_string())) };
-        let val = match &args[2] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("atomic_add: value must be numeric".to_string())) };
-        if off.saturating_add(8) > buf.len() { return Err(VmError::runtime_error("atomic_add: out of bounds".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error("atomic_add(buf, offset, value)".to_string()));
+        }
+        let mut buf = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "atomic_add: first arg must be bytes".to_string(),
+                ))
+            }
+        };
+        let off = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => return Err(VmError::runtime_error("atomic_add: offset must be numeric".to_string())),
+        };
+        let val = match &args[2] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => return Err(VmError::runtime_error("atomic_add: value must be numeric".to_string())),
+        };
+        if off.saturating_add(8) > buf.len() {
+            return Err(VmError::runtime_error("atomic_add: out of bounds".to_string()));
+        }
         let old = u64::from_le_bytes(buf[off..off + 8].try_into().unwrap());
         buf[off..off + 8].copy_from_slice(&old.wrapping_add(val).to_le_bytes());
         let mut dict = std::collections::HashMap::new();
@@ -11808,40 +14729,120 @@ The fact that you shared this means something. What's underneath it  what are 
 
     fn disk_read_block(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
-        if args.len() != 3 { return Err(VmError::runtime_error("disk_read_block(path, block_num, block_size)".to_string())); }
-        let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("disk_read_block: path must be string".to_string())) };
-        let block_num = match &args[1] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("disk_read_block: block_num must be numeric".to_string())) };
-        let block_size = match &args[2] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("disk_read_block: block_size must be numeric".to_string())) };
-        if block_size > 1_048_576 { return Err(VmError::runtime_error("disk_read_block: max block size 1MB".to_string())); }
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "disk_read_block(path, block_num, block_size)".to_string(),
+            ));
+        }
+        let path = match &args[0] {
+            Value::Str(s) => s.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "disk_read_block: path must be string".to_string(),
+                ))
+            }
+        };
+        let block_num = match &args[1] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "disk_read_block: block_num must be numeric".to_string(),
+                ))
+            }
+        };
+        let block_size = match &args[2] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "disk_read_block: block_size must be numeric".to_string(),
+                ))
+            }
+        };
+        if block_size > 1_048_576 {
+            return Err(VmError::runtime_error(
+                "disk_read_block: max block size 1MB".to_string(),
+            ));
+        }
         use std::io::{Read, Seek, SeekFrom};
-        let mut f = std::fs::File::open(&path).map_err(|e| VmError::runtime_error(format!("disk_read_block: {}", e)))?;
-        f.seek(SeekFrom::Start(block_num.saturating_mul(block_size as u64))).map_err(|e| VmError::runtime_error(format!("disk_read_block: seek error: {}", e)))?;
+        let mut f =
+            std::fs::File::open(&path).map_err(|e| VmError::runtime_error(format!("disk_read_block: {}", e)))?;
+        f.seek(SeekFrom::Start(block_num.saturating_mul(block_size as u64)))
+            .map_err(|e| VmError::runtime_error(format!("disk_read_block: seek error: {}", e)))?;
         let mut buf = vec![0u8; block_size];
-        let n = f.read(&mut buf).map_err(|e| VmError::runtime_error(format!("disk_read_block: read error: {}", e)))?;
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| VmError::runtime_error(format!("disk_read_block: read error: {}", e)))?;
         buf.truncate(n);
         Ok(Value::Bytes(buf))
     }
 
     fn disk_write_block(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_write()?;
-        if args.len() != 3 { return Err(VmError::runtime_error("disk_write_block(path, block_num, data)".to_string())); }
-        let path = match &args[0] { Value::Str(s) => s.clone(), _ => return Err(VmError::runtime_error("disk_write_block: path must be string".to_string())) };
-        let block_num = match &args[1] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("disk_write_block: block_num must be numeric".to_string())) };
-        let data = match &args[2] { Value::Bytes(b) => b, _ => return Err(VmError::runtime_error("disk_write_block: data must be bytes".to_string())) };
-        use std::io::{Write, Seek, SeekFrom};
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).open(&path).map_err(|e| VmError::runtime_error(format!("disk_write_block: {}", e)))?;
-        f.seek(SeekFrom::Start(block_num.saturating_mul(data.len() as u64))).map_err(|e| VmError::runtime_error(format!("disk_write_block: seek error: {}", e)))?;
-        f.write_all(data).map_err(|e| VmError::runtime_error(format!("disk_write_block: write error: {}", e)))?;
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "disk_write_block(path, block_num, data)".to_string(),
+            ));
+        }
+        let path = match &args[0] {
+            Value::Str(s) => s.clone(),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "disk_write_block: path must be string".to_string(),
+                ))
+            }
+        };
+        let block_num = match &args[1] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "disk_write_block: block_num must be numeric".to_string(),
+                ))
+            }
+        };
+        let data = match &args[2] {
+            Value::Bytes(b) => b,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "disk_write_block: data must be bytes".to_string(),
+                ))
+            }
+        };
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false) // blocks are written in place; the rest of the file stays
+            .open(&path)
+            .map_err(|e| VmError::runtime_error(format!("disk_write_block: {}", e)))?;
+        f.seek(SeekFrom::Start(block_num.saturating_mul(data.len() as u64)))
+            .map_err(|e| VmError::runtime_error(format!("disk_write_block: seek error: {}", e)))?;
+        f.write_all(data)
+            .map_err(|e| VmError::runtime_error(format!("disk_write_block: write error: {}", e)))?;
         Ok(Value::Integer(data.len() as i64))
     }
 
     // ── Page table simulation ────────────────────────────────────────────────
 
     fn page_alloc(args: &[Value]) -> Result<Value, VmError> {
-        if args.len() != 1 { return Err(VmError::runtime_error("page_alloc(num_pages)".to_string())); }
-        let num = match &args[0] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("page_alloc: argument must be numeric".to_string())) };
+        if args.len() != 1 {
+            return Err(VmError::runtime_error("page_alloc(num_pages)".to_string()));
+        }
+        let num = match &args[0] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "page_alloc: argument must be numeric".to_string(),
+                ))
+            }
+        };
         let size = num.saturating_mul(4096); // 4KB pages
-        if size > 1_073_741_824 { return Err(VmError::runtime_error("page_alloc: max 1GB".to_string())); }
+        if size > 1_073_741_824 {
+            return Err(VmError::runtime_error("page_alloc: max 1GB".to_string()));
+        }
         crate::memcap::reserve(size)?;
         Ok(Value::Bytes(vec![0u8; size]))
     }
@@ -11853,10 +14854,33 @@ The fact that you shared this means something. What's underneath it  what are 
 
     fn page_map(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
-        if args.len() != 3 { return Err(VmError::runtime_error("page_map(page_table, virtual_page, physical_page)".to_string())); }
-        let mut pt = match &args[0] { Value::Bytes(b) => b.clone(), _ => return Err(VmError::runtime_error("page_map: page_table must be bytes".to_string())) };
-        let virt = match &args[1] { Value::Number(n) => *n as usize, Value::Integer(n) => *n as usize, _ => return Err(VmError::runtime_error("page_map: virtual_page must be numeric".to_string())) };
-        let phys = match &args[2] { Value::Number(n) => *n as u64, Value::Integer(n) => *n as u64, _ => return Err(VmError::runtime_error("page_map: physical_page must be numeric".to_string())) };
+        if args.len() != 3 {
+            return Err(VmError::runtime_error(
+                "page_map(page_table, virtual_page, physical_page)".to_string(),
+            ));
+        }
+        let mut pt = match &args[0] {
+            Value::Bytes(b) => b.clone(),
+            _ => return Err(VmError::runtime_error("page_map: page_table must be bytes".to_string())),
+        };
+        let virt = match &args[1] {
+            Value::Number(n) => *n as usize,
+            Value::Integer(n) => *n as usize,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "page_map: virtual_page must be numeric".to_string(),
+                ))
+            }
+        };
+        let phys = match &args[2] {
+            Value::Number(n) => *n as u64,
+            Value::Integer(n) => *n as u64,
+            _ => {
+                return Err(VmError::runtime_error(
+                    "page_map: physical_page must be numeric".to_string(),
+                ))
+            }
+        };
         // Each page table entry = 8 bytes (u64): physical address + flags
         let entry_off = virt * 8;
         if entry_off + 8 > pt.len() {
@@ -11864,7 +14888,7 @@ The fact that you shared this means something. What's underneath it  what are 
         }
         let entry = phys | 0x03; // Present + Writable flags
         let bytes = entry.to_le_bytes();
-        pt[entry_off..entry_off+8].copy_from_slice(&bytes);
+        pt[entry_off..entry_off + 8].copy_from_slice(&bytes);
         Ok(Value::Bytes(pt))
     }
 
@@ -11885,16 +14909,17 @@ The fact that you shared this means something. What's underneath it  what are 
             0 => {
                 // Max leaf + vendor string "KillerCPU!"
                 dict.insert("eax".to_string(), Value::Number(10.0));
-                dict.insert("ebx".to_string(), Value::Number(0x6C694B as f64));   // "Kil"
-                dict.insert("ecx".to_string(), Value::Number(0x5021 as f64));     // "!P"
-                dict.insert("edx".to_string(), Value::Number(0x4370 as f64));     // "pC"
+                dict.insert("ebx".to_string(), Value::Number(0x6C694B as f64)); // "Kil"
+                dict.insert("ecx".to_string(), Value::Number(0x5021 as f64)); // "!P"
+                dict.insert("edx".to_string(), Value::Number(0x4370 as f64)); // "pC"
             }
             1 => {
                 // Family/model/stepping + feature flags
                 dict.insert("eax".to_string(), Value::Number(0x000806EC as f64)); // Family 8, Model 14
                 dict.insert("ebx".to_string(), Value::Number(0x00100800 as f64)); // CLFLUSH=8, count=16
                 dict.insert("ecx".to_string(), Value::Number(0x7FFAFBBF as f64)); // SSE3,SSE4,AVX,etc.
-                dict.insert("edx".to_string(), Value::Number(0xBFEBFBFF_u32 as f64)); // FPU,TSC,MSR,etc.
+                dict.insert("edx".to_string(), Value::Number(0xBFEBFBFF_u32 as f64));
+                // FPU,TSC,MSR,etc.
             }
             _ => {
                 dict.insert("eax".to_string(), Value::Number(0.0));
@@ -11974,12 +14999,20 @@ The fact that you shared this means something. What's underneath it  what are 
         let selector = match &args[1] {
             Value::Number(n) => *n as u16,
             Value::Integer(n) => *n as u16,
-            _ => return Err(VmError::runtime_error("idt_encode: selector must be numeric".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "idt_encode: selector must be numeric".to_string(),
+                ))
+            }
         };
         let type_attr = match &args[2] {
             Value::Number(n) => *n as u8,
             Value::Integer(n) => *n as u8,
-            _ => return Err(VmError::runtime_error("idt_encode: type_attr must be numeric".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "idt_encode: type_attr must be numeric".to_string(),
+                ))
+            }
         };
         // x86-64 IDT gate descriptor (16 bytes)
         let mut gate = vec![0u8; 16];
@@ -12004,7 +15037,9 @@ The fact that you shared this means something. What's underneath it  what are 
     fn call_native(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_ffi()?;
         if args.len() != 1 {
-            return Err(VmError::runtime_error("call_native(code) expects 1 argument".to_string()));
+            return Err(VmError::runtime_error(
+                "call_native(code) expects 1 argument".to_string(),
+            ));
         }
         let code: Vec<u8> = match &args[0] {
             Value::Bytes(b) => b.clone(),
@@ -12019,14 +15054,18 @@ The fact that you shared this means something. What's underneath it  what are 
                 }
                 buf
             }
-            _ => return Err(VmError::runtime_error("call_native: argument must be bytes or pointer".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "call_native: argument must be bytes or pointer".to_string(),
+                ))
+            }
         };
         // Simulate: scan for MOV EAX, imm32 (opcode 0xB8) and extract the immediate
         let mut eax: u32 = 0;
         let mut i = 0;
         while i < code.len() {
             if code[i] == 0xB8 && i + 4 < code.len() {
-                eax = u32::from_le_bytes([code[i+1], code[i+2], code[i+3], code[i+4]]);
+                eax = u32::from_le_bytes([code[i + 1], code[i + 2], code[i + 3], code[i + 4]]);
                 i += 5;
             } else if code[i] == 0xC3 {
                 // RET  stop execution
@@ -12045,64 +15084,75 @@ The fact that you shared this means something. What's underneath it  what are 
     fn kval_to_value(k: &crate::kore_v2::KVal) -> Value {
         use crate::kore_v2::KVal;
         match k {
-            KVal::Int(i)   => Value::Number(*i as f64),
+            KVal::Int(i) => Value::Number(*i as f64),
             KVal::Float(f) => Value::Number(*f),
-            KVal::Bool(b)  => Value::Bool(*b),
-            KVal::Str(s)   => Value::Str(s.clone().into()),
-            KVal::Null     => Value::Null,
-            _              => Value::Str(k.display().into()),
+            KVal::Bool(b) => Value::Bool(*b),
+            KVal::Str(s) => Value::Str(s.clone().into()),
+            KVal::Null => Value::Null,
+            _ => Value::Str(k.display().into()),
         }
     }
 
     fn rows_to_value(rows: Vec<Vec<crate::kore_v2::KVal>>) -> Value {
         use crate::value::SharedArray;
-        let outer: Vec<Value> = rows.iter().map(|row| {
-            let inner: Vec<Value> = row.iter().map(|k| Self::kval_to_value(k)).collect();
-            Value::Array(SharedArray::new(inner))
-        }).collect();
+        let outer: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                let inner: Vec<Value> = row.iter().map(Self::kval_to_value).collect();
+                Value::Array(SharedArray::new(inner))
+            })
+            .collect();
         Value::Array(SharedArray::new(outer))
     }
 
     fn builtin_kore_query(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_query() expects 1 argument (sql)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_query() expects 1 argument (sql)".to_string(),
+            ));
         }
         let sql = args[0].to_string();
         match crate::kore_query::kore_query(&sql) {
             Ok(result) => Ok(Self::rows_to_value(result.rows)),
-            Err(e)     => Err(VmError::runtime_error(format!("kore_query error: {}", e))),
+            Err(e) => Err(VmError::runtime_error(format!("kore_query error: {}", e))),
         }
     }
 
     fn builtin_kore_query_table(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_query_table() expects 1 argument (sql)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_query_table() expects 1 argument (sql)".to_string(),
+            ));
         }
         let sql = args[0].to_string();
         match crate::kore_query::kore_query(&sql) {
             Ok(result) => Ok(Value::Str(result.display_table(50).into())),
-            Err(e)     => Err(VmError::runtime_error(format!("kore_query_table error: {}", e))),
+            Err(e) => Err(VmError::runtime_error(format!("kore_query_table error: {}", e))),
         }
     }
 
     fn builtin_kore_query_csv(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_query_csv() expects 1 argument (sql)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_query_csv() expects 1 argument (sql)".to_string(),
+            ));
         }
         let sql = args[0].to_string();
         match crate::kore_query::kore_query(&sql) {
             Ok(result) => Ok(Value::Str(result.to_csv().into())),
-            Err(e)     => Err(VmError::runtime_error(format!("kore_query_csv error: {}", e))),
+            Err(e) => Err(VmError::runtime_error(format!("kore_query_csv error: {}", e))),
         }
     }
 
     fn builtin_kore_txn_begin(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_txn_begin() expects 1 argument (path)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_txn_begin() expects 1 argument (path)".to_string(),
+            ));
         }
         let path = args[0].to_string();
         let id = crate::txn_registry::txn_begin(&path);
@@ -12113,27 +15163,39 @@ The fact that you shared this means something. What's underneath it  what are 
         crate::security::require_file_read()?;
         crate::security::require_file_write()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore_txn_commit() expects 2 arguments (id, message)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_txn_commit() expects 2 arguments (id, message)".to_string(),
+            ));
         }
         let id = match &args[0] {
             Value::Number(n) => *n as i64,
-            _ => return Err(VmError::runtime_error("kore_txn_commit: id must be a number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "kore_txn_commit: id must be a number".to_string(),
+                ))
+            }
         };
         let msg = args[1].to_string();
         match crate::txn_registry::txn_commit(id, &msg) {
             Ok(version) => Ok(Value::Number(version as f64)),
-            Err(e)      => Err(VmError::runtime_error(format!("kore_txn_commit error: {}", e))),
+            Err(e) => Err(VmError::runtime_error(format!("kore_txn_commit error: {}", e))),
         }
     }
 
     fn builtin_kore_txn_abort(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_write()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_txn_abort() expects 1 argument (id)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_txn_abort() expects 1 argument (id)".to_string(),
+            ));
         }
         let id = match &args[0] {
             Value::Number(n) => *n as i64,
-            _ => return Err(VmError::runtime_error("kore_txn_abort: id must be a number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "kore_txn_abort: id must be a number".to_string(),
+                ))
+            }
         };
         crate::txn_registry::txn_abort(id);
         Ok(Value::Null)
@@ -12142,7 +15204,9 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore_versions(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_versions() expects 1 argument (path)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_versions() expects 1 argument (path)".to_string(),
+            ));
         }
         let path = args[0].to_string();
         let versions = crate::kore_txn::list_versions(&path);
@@ -12155,39 +15219,53 @@ The fact that you shared this means something. What's underneath it  what are 
         crate::security::require_file_read()?;
         crate::security::require_file_write()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore_checkout() expects 2 arguments (path, version)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_checkout() expects 2 arguments (path, version)".to_string(),
+            ));
         }
         let path = args[0].to_string();
         let ver = match &args[1] {
             Value::Number(n) => *n as u64,
-            _ => return Err(VmError::runtime_error("kore_checkout: version must be a number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "kore_checkout: version must be a number".to_string(),
+                ))
+            }
         };
         match crate::kore_txn::checkout(&path, ver) {
             Ok(reader) => Ok(Self::rows_to_value(reader.read_all().map_err(VmError::runtime_error)?)),
-            Err(e)     => Err(VmError::runtime_error(format!("kore_checkout error: {}", e))),
+            Err(e) => Err(VmError::runtime_error(format!("kore_checkout error: {}", e))),
         }
     }
 
     fn builtin_kore_as_of(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore_as_of() expects 2 arguments (path, timestamp_ms)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_as_of() expects 2 arguments (path, timestamp_ms)".to_string(),
+            ));
         }
         let path = args[0].to_string();
         let ts = match &args[1] {
             Value::Number(n) => *n as u64,
-            _ => return Err(VmError::runtime_error("kore_as_of: timestamp must be a number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "kore_as_of: timestamp must be a number".to_string(),
+                ))
+            }
         };
         match crate::kore_txn::as_of(&path, ts) {
             Ok(reader) => Ok(Self::rows_to_value(reader.read_all().map_err(VmError::runtime_error)?)),
-            Err(e)     => Err(VmError::runtime_error(format!("kore_as_of error: {}", e))),
+            Err(e) => Err(VmError::runtime_error(format!("kore_as_of error: {}", e))),
         }
     }
 
     fn builtin_kore_diff(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.len() < 3 {
-            return Err(VmError::runtime_error("kore_diff() expects 3 arguments (path, v1, v2)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_diff() expects 3 arguments (path, v1, v2)".to_string(),
+            ));
         }
         let path = args[0].to_string();
         let v1 = match &args[1] {
@@ -12201,7 +15279,7 @@ The fact that you shared this means something. What's underneath it  what are 
         match crate::kore_txn::diff_versions(&path, v1, v2) {
             Ok((added, removed, changed)) => {
                 let mut map = std::collections::HashMap::new();
-                map.insert("added".to_string(),   Value::Number(added as f64));
+                map.insert("added".to_string(), Value::Number(added as f64));
                 map.insert("removed".to_string(), Value::Number(removed as f64));
                 map.insert("changed".to_string(), Value::Number(changed as f64));
                 Ok(Value::Dict(crate::value::SharedDict::new(map)))
@@ -12214,13 +15292,15 @@ The fact that you shared this means something. What's underneath it  what are 
         crate::security::require_file_read()?;
         crate::security::require_file_write()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore2_from_csv() expects 2 arguments (csv_path, kore_path)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_from_csv() expects 2 arguments (csv_path, kore_path)".to_string(),
+            ));
         }
-        let csv  = args[0].to_string();
+        let csv = args[0].to_string();
         let kore = args[1].to_string();
         match crate::kore_v2::csv_to_kore(&csv, &kore) {
-            Ok(msg)  => Ok(Value::Str(msg.into())),
-            Err(e)   => Err(VmError::runtime_error(format!("kore2_from_csv error: {}", e))),
+            Ok(msg) => Ok(Value::Str(msg.into())),
+            Err(e) => Err(VmError::runtime_error(format!("kore2_from_csv error: {}", e))),
         }
     }
 
@@ -12228,13 +15308,15 @@ The fact that you shared this means something. What's underneath it  what are 
         crate::security::require_file_read()?;
         crate::security::require_file_write()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore2_to_csv() expects 2 arguments (kore_path, csv_path)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_to_csv() expects 2 arguments (kore_path, csv_path)".to_string(),
+            ));
         }
         let kore = args[0].to_string();
-        let csv  = args[1].to_string();
+        let csv = args[1].to_string();
         match crate::kore_v2::kore_to_csv(&kore, &csv) {
             Ok(msg) => Ok(Value::Str(msg.into())),
-            Err(e)  => Err(VmError::runtime_error(format!("kore2_to_csv error: {}", e))),
+            Err(e) => Err(VmError::runtime_error(format!("kore2_to_csv error: {}", e))),
         }
     }
 
@@ -12242,12 +15324,12 @@ The fact that you shared this means something. What's underneath it  what are 
         crate::security::require_file_read()?;
         if args.len() < 4 {
             return Err(VmError::runtime_error(
-                "kore2_filter() expects 4 arguments (path, col, op, val)".to_string()
+                "kore2_filter() expects 4 arguments (path, col, op, val)".to_string(),
             ));
         }
-        let path    = args[0].to_string();
-        let col     = args[1].to_string();
-        let op      = args[2].to_string();
+        let path = args[0].to_string();
+        let col = args[1].to_string();
+        let op = args[2].to_string();
         let val_str = args[3].to_string();
         let filter_val: crate::kore_v2::KVal = if let Ok(i) = val_str.parse::<i64>() {
             crate::kore_v2::KVal::Int(i)
@@ -12265,42 +15347,53 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore2_stats(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore2_stats() expects 2 arguments (path, col)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_stats() expects 2 arguments (path, col)".to_string(),
+            ));
         }
         let path = args[0].to_string();
-        let col  = args[1].to_string();
+        let col = args[1].to_string();
         let reader = crate::kore_v2::KoreReader::open(&path)
             .map_err(|e| VmError::runtime_error(format!("kore2_stats open error: {}", e)))?;
         match reader.column_stats(&col) {
             Some(stats) => {
                 let mut map = std::collections::HashMap::new();
                 map.insert("null_count".to_string(), Value::Number(stats.null_count as f64));
-                map.insert("min".to_string(),        Value::Number(stats.min_i64 as f64));
-                map.insert("max".to_string(),        Value::Number(stats.max_i64 as f64));
-                map.insert("min_str".to_string(),    Value::Str(stats.min_str.clone().into()));
-                map.insert("max_str".to_string(),    Value::Str(stats.max_str.clone().into()));
+                map.insert("min".to_string(), Value::Number(stats.min_i64 as f64));
+                map.insert("max".to_string(), Value::Number(stats.max_i64 as f64));
+                map.insert("min_str".to_string(), Value::Str(stats.min_str.clone().into()));
+                map.insert("max_str".to_string(), Value::Str(stats.max_str.clone().into()));
                 Ok(Value::Dict(crate::value::SharedDict::new(map)))
             }
-            None => Err(VmError::runtime_error(format!("kore2_stats: column '{}' not found", col))),
+            None => Err(VmError::runtime_error(format!(
+                "kore2_stats: column '{}' not found",
+                col
+            ))),
         }
     }
 
     fn builtin_kore2_read_row(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore2_read_row() expects 2 arguments (path, idx)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_read_row() expects 2 arguments (path, idx)".to_string(),
+            ));
         }
         let path = args[0].to_string();
-        let idx  = match &args[1] {
+        let idx = match &args[1] {
             Value::Number(n) => *n as usize,
-            _ => return Err(VmError::runtime_error("kore2_read_row: idx must be a number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "kore2_read_row: idx must be a number".to_string(),
+                ))
+            }
         };
         let reader = crate::kore_v2::KoreReader::open(&path)
             .map_err(|e| VmError::runtime_error(format!("kore2_read_row open error: {}", e)))?;
         match reader.read_row(idx) {
             Some(row) => {
                 use crate::value::SharedArray;
-                let vals: Vec<Value> = row.iter().map(|k| Self::kval_to_value(k)).collect();
+                let vals: Vec<Value> = row.iter().map(Self::kval_to_value).collect();
                 Ok(Value::Array(SharedArray::new(vals)))
             }
             None => Ok(Value::Null),
@@ -12310,16 +15403,26 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore2_read_range(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.len() < 3 {
-            return Err(VmError::runtime_error("kore2_read_range() expects 3 arguments (path, start, end)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_read_range() expects 3 arguments (path, start, end)".to_string(),
+            ));
         }
-        let path  = args[0].to_string();
+        let path = args[0].to_string();
         let start = match &args[1] {
             Value::Number(n) => *n as usize,
-            _ => return Err(VmError::runtime_error("kore2_read_range: start must be a number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "kore2_read_range: start must be a number".to_string(),
+                ))
+            }
         };
         let end = match &args[2] {
             Value::Number(n) => *n as usize,
-            _ => return Err(VmError::runtime_error("kore2_read_range: end must be a number".to_string())),
+            _ => {
+                return Err(VmError::runtime_error(
+                    "kore2_read_range: end must be a number".to_string(),
+                ))
+            }
         };
         let reader = crate::kore_v2::KoreReader::open(&path)
             .map_err(|e| VmError::runtime_error(format!("kore2_read_range open error: {}", e)))?;
@@ -12330,7 +15433,9 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore2_info(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore2_info() expects 1 argument (path)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_info() expects 1 argument (path)".to_string(),
+            ));
         }
         let path = args[0].to_string();
         let reader = crate::kore_v2::KoreReader::open(&path)
@@ -12341,7 +15446,9 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore2_read(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore2_read() expects 1 argument (path)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_read() expects 1 argument (path)".to_string(),
+            ));
         }
         let path = args[0].to_string();
         let reader = crate::kore_v2::KoreReader::open(&path)
@@ -12352,19 +15459,24 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore2_read_col(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore2_read_col() expects 2 arguments (path, col)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore2_read_col() expects 2 arguments (path, col)".to_string(),
+            ));
         }
         let path = args[0].to_string();
-        let col  = args[1].to_string();
+        let col = args[1].to_string();
         let reader = crate::kore_v2::KoreReader::open(&path)
             .map_err(|e| VmError::runtime_error(format!("kore2_read_col open error: {}", e)))?;
         match reader.read_column(&col) {
             Some(col_data) => {
                 use crate::value::SharedArray;
-                let vals: Vec<Value> = col_data.iter().map(|k| Self::kval_to_value(k)).collect();
+                let vals: Vec<Value> = col_data.iter().map(Self::kval_to_value).collect();
                 Ok(Value::Array(SharedArray::new(vals)))
             }
-            None => Err(VmError::runtime_error(format!("kore2_read_col: column '{}' not found", col))),
+            None => Err(VmError::runtime_error(format!(
+                "kore2_read_col: column '{}' not found",
+                col
+            ))),
         }
     }
 
@@ -12377,11 +15489,17 @@ The fact that you shared this means something. What's underneath it  what are 
     #[inline]
     fn kore_val_to_f64(v: &Value) -> f64 {
         match v {
-            Value::Number(n)  => *n,
+            Value::Number(n) => *n,
             Value::Integer(n) => *n as f64,
-            Value::Bool(b)    => if *b { 1.0 } else { 0.0 },
-            Value::Str(s)     => s.parse::<f64>().unwrap_or(0.0),
-            _                 => 0.0,
+            Value::Bool(b) => {
+                if *b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Value::Str(s) => s.parse::<f64>().unwrap_or(0.0),
+            _ => 0.0,
         }
     }
 
@@ -12395,14 +15513,16 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore_ctx_csv(args: &[Value]) -> Result<Value, VmError> {
         crate::security::require_file_read()?;
         if args.len() < 3 {
-            return Err(VmError::runtime_error("kore_ctx_csv() expects 3 arguments (id, table, path)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_ctx_csv() expects 3 arguments (id, table, path)".to_string(),
+            ));
         }
-        let id    = Self::kore_val_to_f64(&args[0]) as i64;
+        let id = Self::kore_val_to_f64(&args[0]) as i64;
         let table = args[1].to_string();
-        let path  = args[2].to_string();
+        let path = args[2].to_string();
         match crate::kore_engine::session_load_csv(id, &table, &path) {
-            Ok(())  => Ok(Value::Str("ok".into())),
-            Err(e)  => Ok(Value::Str(e.into())),
+            Ok(()) => Ok(Value::Str("ok".into())),
+            Err(e) => Ok(Value::Str(e.into())),
         }
     }
 
@@ -12415,19 +15535,24 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore_sql(args: &[Value]) -> Result<Value, VmError> {
         use crate::value::SharedArray;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore_sql() expects 2 arguments (id, sql)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_sql() expects 2 arguments (id, sql)".to_string(),
+            ));
         }
-        let id  = Self::kore_val_to_f64(&args[0]) as i64;
+        let id = Self::kore_val_to_f64(&args[0]) as i64;
         let sql = args[1].to_string();
         let json = match crate::kore_engine::session_query(id, &sql) {
-            Ok(j)  => j,
+            Ok(j) => j,
             Err(e) => return Ok(Value::Str(e.into())),
         };
         let rows = crate::kore_engine::parse_json_rows(&json);
-        let outer: Vec<Value> = rows.into_iter().map(|row| {
-            let inner: Vec<Value> = row.into_iter().map(Value::str).collect();
-            Value::Array(SharedArray::new(inner))
-        }).collect();
+        let outer: Vec<Value> = rows
+            .into_iter()
+            .map(|row| {
+                let inner: Vec<Value> = row.into_iter().map(Value::str).collect();
+                Value::Array(SharedArray::new(inner))
+            })
+            .collect();
         Ok(Value::Array(SharedArray::new(outer)))
     }
 
@@ -12439,9 +15564,11 @@ The fact that you shared this means something. What's underneath it  what are 
     /// `kore_ctx_rows(id, table)` → Number (row count)
     fn builtin_kore_ctx_rows(args: &[Value]) -> Result<Value, VmError> {
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore_ctx_rows() expects 2 arguments (id, table)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_ctx_rows() expects 2 arguments (id, table)".to_string(),
+            ));
         }
-        let id    = Self::kore_val_to_f64(&args[0]) as i64;
+        let id = Self::kore_val_to_f64(&args[0]) as i64;
         let table = args[1].to_string();
         let n = crate::kore_engine::session_row_count(id, &table);
         Ok(Value::Number(n as f64))
@@ -12450,7 +15577,9 @@ The fact that you shared this means something. What's underneath it  what are 
     /// `kore_ctx_free(id)` → Null
     fn builtin_kore_ctx_free(args: &[Value]) -> Result<Value, VmError> {
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_ctx_free() expects 1 argument (id)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_ctx_free() expects 1 argument (id)".to_string(),
+            ));
         }
         crate::kore_engine::session_free(Self::kore_val_to_f64(&args[0]) as i64);
         Ok(Value::Null)
@@ -12471,28 +15600,31 @@ The fact that you shared this means something. What's underneath it  what are 
     /// y_row:  Array of Number            (labels)
     fn builtin_kore_model_fit(args: &[Value]) -> Result<Value, VmError> {
         if args.len() < 3 {
-            return Err(VmError::runtime_error("kore_model_fit() expects 3 arguments (id, x, y)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_model_fit() expects 3 arguments (id, x, y)".to_string(),
+            ));
         }
         let id = Self::kore_val_to_f64(&args[0]) as i64;
 
         let x: Vec<Vec<f64>> = match &args[1] {
-            Value::Array(outer) => outer.iter_cloned().map(|row| {
-                match row {
+            Value::Array(outer) => outer
+                .iter_cloned()
+                .map(|row| match row {
                     Value::Array(inner) => inner.iter_cloned().map(|v| Self::kore_val_to_f64(&v)).collect(),
-                    other               => vec![Self::kore_val_to_f64(&other)],
-                }
-            }).collect(),
+                    other => vec![Self::kore_val_to_f64(&other)],
+                })
+                .collect(),
             other => vec![vec![Self::kore_val_to_f64(other)]],
         };
 
         let y: Vec<f64> = match &args[2] {
             Value::Array(arr) => arr.iter_cloned().map(|v| Self::kore_val_to_f64(&v)).collect(),
-            other             => vec![Self::kore_val_to_f64(other)],
+            other => vec![Self::kore_val_to_f64(other)],
         };
 
         match crate::kore_engine::model_fit(id, &x, &y) {
-            Ok(())  => Ok(Value::Str("ok".into())),
-            Err(e)  => Ok(Value::Str(e.into())),
+            Ok(()) => Ok(Value::Str("ok".into())),
+            Err(e) => Ok(Value::Str(e.into())),
         }
     }
 
@@ -12500,17 +15632,20 @@ The fact that you shared this means something. What's underneath it  what are 
     fn builtin_kore_model_predict(args: &[Value]) -> Result<Value, VmError> {
         use crate::value::SharedArray;
         if args.len() < 2 {
-            return Err(VmError::runtime_error("kore_model_predict() expects 2 arguments (id, x)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_model_predict() expects 2 arguments (id, x)".to_string(),
+            ));
         }
         let id = Self::kore_val_to_f64(&args[0]) as i64;
 
         let x: Vec<Vec<f64>> = match &args[1] {
-            Value::Array(outer) => outer.iter_cloned().map(|row| {
-                match row {
+            Value::Array(outer) => outer
+                .iter_cloned()
+                .map(|row| match row {
                     Value::Array(inner) => inner.iter_cloned().map(|v| Self::kore_val_to_f64(&v)).collect(),
-                    other               => vec![Self::kore_val_to_f64(&other)],
-                }
-            }).collect(),
+                    other => vec![Self::kore_val_to_f64(&other)],
+                })
+                .collect(),
             other => vec![vec![Self::kore_val_to_f64(other)]],
         };
 
@@ -12526,7 +15661,9 @@ The fact that you shared this means something. What's underneath it  what are 
     /// `kore_model_free(id)` → Null
     fn builtin_kore_model_free(args: &[Value]) -> Result<Value, VmError> {
         if args.is_empty() {
-            return Err(VmError::runtime_error("kore_model_free() expects 1 argument (id)".to_string()));
+            return Err(VmError::runtime_error(
+                "kore_model_free() expects 1 argument (id)".to_string(),
+            ));
         }
         crate::kore_engine::model_free(Self::kore_val_to_f64(&args[0]) as i64);
         Ok(Value::Null)
@@ -12563,23 +15700,42 @@ fn secs_to_day(secs: i64) -> u32 {
     civil_from_days(secs.div_euclid(86400)).2
 }
 
-
-
 #[cfg(test)]
 mod fix_c_builtin_tests {
     use super::*;
 
     fn num(v: Result<Value, VmError>) -> f64 {
-        match v.unwrap() { Value::Number(n) => n, other => panic!("not number: {:?}", other) }
+        match v.unwrap() {
+            Value::Number(n) => n,
+            other => panic!("not number: {:?}", other),
+        }
     }
 
     #[test]
     fn parse_int_truncates_radix_and_big() {
         assert_eq!(num(BuiltinFunctions::parse_int(&[Value::Number(-3.7)])), -3.0);
-        assert_eq!(num(BuiltinFunctions::parse_int(&[Value::Str("ff".into()), Value::Number(16.0)])), 255.0);
-        assert_eq!(num(BuiltinFunctions::parse_int(&[Value::Str("101".into()), Value::Number(2.0)])), 5.0);
-        assert!(num(BuiltinFunctions::parse_int(&[Value::Str("1".into()), Value::Number(37.0)])).is_nan());
-        let big = num(BuiltinFunctions::parse_int(&[Value::Str("99999999999999999999".into())]));
+        assert_eq!(
+            num(BuiltinFunctions::parse_int(&[
+                Value::Str("ff".into()),
+                Value::Number(16.0)
+            ])),
+            255.0
+        );
+        assert_eq!(
+            num(BuiltinFunctions::parse_int(&[
+                Value::Str("101".into()),
+                Value::Number(2.0)
+            ])),
+            5.0
+        );
+        assert!(num(BuiltinFunctions::parse_int(&[
+            Value::Str("1".into()),
+            Value::Number(37.0)
+        ]))
+        .is_nan());
+        let big = num(BuiltinFunctions::parse_int(&[Value::Str(
+            "99999999999999999999".into(),
+        )]));
         assert!(big > 9.9e19 && big < 1.1e20);
         assert_eq!(num(BuiltinFunctions::parse_int(&[Value::Str("42abc".into())])), 42.0);
     }
@@ -12595,14 +15751,41 @@ mod fix_c_builtin_tests {
 
     #[test]
     fn round_floor_ceil_integer_and_decimal() {
-        assert!(matches!(BuiltinFunctions::round(&[Value::Integer(5)]), Ok(Value::Integer(5))));
-        assert!(matches!(BuiltinFunctions::floor(&[Value::Integer(5)]), Ok(Value::Integer(5))));
-        assert!(matches!(BuiltinFunctions::ceil(&[Value::Integer(5)]), Ok(Value::Integer(5))));
-        assert_eq!(num(BuiltinFunctions::round(&[Value::Number(1.005), Value::Number(2.0)])), 1.0);
-        assert_eq!(num(BuiltinFunctions::round(&[Value::Number(1.255), Value::Number(2.0)])), 1.25);
-        assert_eq!(num(BuiltinFunctions::round(&[Value::Number(2.5), Value::Number(0.0)])), 3.0);
-        assert_eq!(num(BuiltinFunctions::round(&[Value::Number(0.125), Value::Number(2.0)])), 0.13);
-        assert_eq!(num(BuiltinFunctions::round(&[Value::Number(-0.125), Value::Number(2.0)])), -0.13);
-        assert_eq!(num(BuiltinFunctions::round(&[Value::Number(1.15), Value::Number(1.0)])), 1.1);
+        assert!(matches!(
+            BuiltinFunctions::round(&[Value::Integer(5)]),
+            Ok(Value::Integer(5))
+        ));
+        assert!(matches!(
+            BuiltinFunctions::floor(&[Value::Integer(5)]),
+            Ok(Value::Integer(5))
+        ));
+        assert!(matches!(
+            BuiltinFunctions::ceil(&[Value::Integer(5)]),
+            Ok(Value::Integer(5))
+        ));
+        assert_eq!(
+            num(BuiltinFunctions::round(&[Value::Number(1.005), Value::Number(2.0)])),
+            1.0
+        );
+        assert_eq!(
+            num(BuiltinFunctions::round(&[Value::Number(1.255), Value::Number(2.0)])),
+            1.25
+        );
+        assert_eq!(
+            num(BuiltinFunctions::round(&[Value::Number(2.5), Value::Number(0.0)])),
+            3.0
+        );
+        assert_eq!(
+            num(BuiltinFunctions::round(&[Value::Number(0.125), Value::Number(2.0)])),
+            0.13
+        );
+        assert_eq!(
+            num(BuiltinFunctions::round(&[Value::Number(-0.125), Value::Number(2.0)])),
+            -0.13
+        );
+        assert_eq!(
+            num(BuiltinFunctions::round(&[Value::Number(1.15), Value::Number(1.0)])),
+            1.1
+        );
     }
 }

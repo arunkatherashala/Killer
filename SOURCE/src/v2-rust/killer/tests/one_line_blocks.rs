@@ -7,8 +7,16 @@ fn run(name: &str, source: &str) -> (bool, String) {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, source).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
     (out.status.success(), text.trim().to_string())
 }
@@ -41,7 +49,10 @@ println(e["b"])
 "#;
     let (ok, out) = run("compound", src);
     assert!(ok, "{out}");
-    assert_eq!(out.lines().collect::<Vec<_>>(), ["6", "3", "22", "5", "0", "2", "4", "2"]);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["6", "3", "22", "5", "0", "2", "4", "2"]
+    );
 }
 
 #[test]

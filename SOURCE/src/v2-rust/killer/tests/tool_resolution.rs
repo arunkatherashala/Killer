@@ -9,11 +9,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn exe_name(tool: &str) -> String {
-    if cfg!(windows) { format!("{}.exe", tool) } else { tool.to_string() }
+    if cfg!(windows) {
+        format!("{}.exe", tool)
+    } else {
+        tool.to_string()
+    }
 }
 
 fn scratch() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("killer_toolres_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let d = std::env::temp_dir().join(format!(
+        "killer_toolres_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d.canonicalize().unwrap()
 }
@@ -29,7 +37,11 @@ fn join(parts: &[&Path]) -> OsString {
 }
 
 fn sep() -> &'static str {
-    if cfg!(windows) { ";" } else { ":" }
+    if cfg!(windows) {
+        ";"
+    } else {
+        ":"
+    }
 }
 
 #[test]
@@ -89,7 +101,14 @@ fn a_relative_entry_before_a_good_absolute_one_is_skipped_not_fatal() {
 fn override_must_be_absolute_and_exist() {
     let d = scratch();
     let f = plant(&d, "openssl");
-    let ok = resolve_in("openssl", "KILLER_OPENSSL", Some(f.to_str().unwrap()), Some(&OsString::new()), None).unwrap();
+    let ok = resolve_in(
+        "openssl",
+        "KILLER_OPENSSL",
+        Some(f.to_str().unwrap()),
+        Some(&OsString::new()),
+        None,
+    )
+    .unwrap();
     assert_eq!(ok, f);
     let rel = resolve_in("openssl", "KILLER_OPENSSL", Some("openssl"), None, None).unwrap_err();
     assert!(rel.contains("KILLER_OPENSSL") && rel.contains("absolute"), "{rel}");
@@ -103,7 +122,10 @@ fn override_must_be_absolute_and_exist() {
 #[test]
 fn missing_tool_gives_a_clear_error() {
     let e = resolve_in("openssl", "KILLER_OPENSSL", None, Some(&OsString::new()), None).unwrap_err();
-    assert!(e.contains("openssl") && e.contains("KILLER_OPENSSL") && e.contains("PATH"), "{e}");
+    assert!(
+        e.contains("openssl") && e.contains("KILLER_OPENSSL") && e.contains("PATH"),
+        "{e}"
+    );
     let e = resolve_in("curl", "KILLER_CURL", None, None, None).unwrap_err();
     assert!(e.contains("curl") && e.contains("KILLER_CURL"), "{e}");
 }
@@ -114,12 +136,20 @@ fn run_script(src: &str, cwd: &Path, envs: &[(&str, &str)]) -> (bool, String) {
     let file = cwd.join("t.killer");
     std::fs::write(&file, src).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_killer"));
-    c.arg("run").arg(&file).current_dir(cwd).env_remove("KILLER_OPENSSL").env_remove("KILLER_CURL");
+    c.arg("run")
+        .arg(&file)
+        .current_dir(cwd)
+        .env_remove("KILLER_OPENSSL")
+        .env_remove("KILLER_CURL");
     for (k, v) in envs {
         c.env(k, v);
     }
     let out = c.output().unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     (out.status.success(), text)
 }
 
@@ -134,7 +164,10 @@ fn tls_client_does_not_run_a_planted_openssl_from_cwd_or_a_relative_path() {
     let path = format!(".{0}bin{0}./bin", sep());
     let (ok, text) = run_script("tcp_connect_tls(\"127.0.0.1:9\")\n", &cwd, &[("PATH", &path)]);
     assert!(!ok, "{text}");
-    assert!(text.contains("openssl") && text.contains("not found in any absolute PATH directory"), "{text}");
+    assert!(
+        text.contains("openssl") && text.contains("not found in any absolute PATH directory"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -144,7 +177,10 @@ fn http_client_does_not_run_a_planted_curl_and_override_must_be_absolute() {
     let path = format!(".{}", sep());
     let src = "http_request({\"url\": \"https://93.184.216.34/\"})\n";
     let (ok, text) = run_script(src, &cwd, &[("PATH", &path)]);
-    assert!(!ok && text.contains("curl") && text.contains("not found in any absolute PATH directory"), "{text}");
+    assert!(
+        !ok && text.contains("curl") && text.contains("not found in any absolute PATH directory"),
+        "{text}"
+    );
     let (ok, text) = run_script(src, &cwd, &[("PATH", &path), ("KILLER_CURL", "curl")]);
     assert!(!ok && text.contains("KILLER_CURL must be an absolute path"), "{text}");
 }
@@ -162,7 +198,10 @@ fn script_that_changes_path_with_env_set_cannot_redirect_the_tool() {
     let src = format!("env_set(\"PATH\", \"{}\")\ntcp_connect_tls(\"127.0.0.1:9\")\n", evil_s);
     let (ok, text) = run_script(&src, &cwd, &[("PATH", "")]);
     assert!(!ok, "{text}");
-    assert!(text.contains("not found in any absolute PATH directory"), "the PATH edit must not be honoured: {text}");
+    assert!(
+        text.contains("not found in any absolute PATH directory"),
+        "the PATH edit must not be honoured: {text}"
+    );
 }
 
 // the rustls backend (`--features tls-rustls`) runs no openssl tool for TLS sockets
@@ -195,10 +234,19 @@ fn the_network_capability_still_gates_tls_and_http() {
     use killer_native::security::{CapabilityScopeGuard, CapabilitySet};
     use killer_native::value::Value;
     let _g = CapabilityScopeGuard::install(CapabilitySet::restricted());
-    let d = Value::Dict(killer_native::value::SharedDict::new(std::collections::HashMap::from([("url".to_string(), Value::Str("https://93.184.216.34/".into()))])));
+    let d = Value::Dict(killer_native::value::SharedDict::new(std::collections::HashMap::from(
+        [("url".to_string(), Value::Str("https://93.184.216.34/".into()))],
+    )));
     for (name, args) in [
         ("tcp_connect_tls", vec![Value::Str("127.0.0.1:9".into())]),
-        ("tls_listen", vec![Value::Str("127.0.0.1:0".into()), Value::Str("c".into()), Value::Str("k".into())]),
+        (
+            "tls_listen",
+            vec![
+                Value::Str("127.0.0.1:0".into()),
+                Value::Str("c".into()),
+                Value::Str("k".into()),
+            ],
+        ),
         ("http_request", vec![d]),
     ] {
         let m = match BuiltinFunctions::call(name, &args) {

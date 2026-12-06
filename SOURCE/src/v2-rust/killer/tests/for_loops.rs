@@ -4,9 +4,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_for_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_for_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
     String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n")
 }

@@ -115,12 +115,12 @@ pub struct Lexer {
 impl Lexer {
     fn new(source: &str) -> Self {
         let mut input: Vec<char> = source.chars().collect();
-        
+
         // Skip UTF-8 BOM if present
-        if input.len() >= 1 && input[0] == '\u{FEFF}' {
+        if !input.is_empty() && input[0] == '\u{FEFF}' {
             input.remove(0);
         }
-        
+
         Lexer {
             input,
             position: 0,
@@ -289,9 +289,7 @@ impl Lexer {
 
     fn read_identifier(&mut self) -> String {
         let mut result = String::new();
-        while !self.is_at_end()
-            && (self.current_char().is_alphanumeric() || self.current_char() == '_')
-        {
+        while !self.is_at_end() && (self.current_char().is_alphanumeric() || self.current_char() == '_') {
             result.push(self.current_char());
             self.advance();
         }
@@ -331,14 +329,14 @@ impl Lexer {
             "false" => TokenKind::False,
             "null" => TokenKind::Null,
             "print" => TokenKind::Print,
-            "quality"  => TokenKind::Quality,
-            "async"   => TokenKind::Async,
-            "await"   => TokenKind::Await,
-            "spawn"   => TokenKind::Spawn,
-            "import"  => TokenKind::Import,
-            "live"    => TokenKind::Live,
+            "quality" => TokenKind::Quality,
+            "async" => TokenKind::Async,
+            "await" => TokenKind::Await,
+            "spawn" => TokenKind::Spawn,
+            "import" => TokenKind::Import,
+            "live" => TokenKind::Live,
             "believe" => TokenKind::Believe,
-            "kala"    => TokenKind::Kala,
+            "kala" => TokenKind::Kala,
             _ => TokenKind::Identifier(word.to_string()),
         }
     }
@@ -695,7 +693,7 @@ impl Lexer {
             }
             ch if ch.is_alphabetic() || ch == '_' => {
                 let word = self.read_identifier();
-                
+
                 // Check for K-string (k"...")
                 if word == "k" && !self.is_at_end() && self.current_char() == '"' {
                     let s = self.read_kstring()?;
@@ -711,7 +709,10 @@ impl Lexer {
             '\u{00B1}' => {
                 // ± uncertainty operator for `believe x = 72 ± 3`
                 self.advance();
-                Ok(Token { col: 0, kind: TokenKind::PlusMinus })
+                Ok(Token {
+                    col: 0,
+                    kind: TokenKind::PlusMinus,
+                })
             }
             ch => Err(format!("unexpected character: '{}'", ch)),
         }
@@ -778,7 +779,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, String> {
         if matches!(token.kind, TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent) {
             at_line_start = true;
         } else {
-            tokens.push(Token { kind: token.kind, col: current_line_col });
+            tokens.push(Token {
+                kind: token.kind,
+                col: current_line_col,
+            });
         }
 
         if is_eof {

@@ -73,7 +73,10 @@ fn ensure_content_type(h: &mut Vec<(String, String)>, ct: &str) {
 /// http_get(url [, headers] [, secs]) → String
 pub fn builtin_http_get(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
-    let url = match url_arg(args, "http_get requires a URL string. Usage: http_get(\"https://...\")") { Ok(u) => u, Err(v) => return Ok(v) };
+    let url = match url_arg(args, "http_get requires a URL string. Usage: http_get(\"https://...\")") {
+        Ok(u) => u,
+        Err(v) => return Ok(v),
+    };
     let (h, t) = extras(args, 1, 30.0);
     Ok(match exec(&spec("GET", &url, h, None, t)) {
         Ok(r) => Value::Str(body_text(&r).into()),
@@ -84,7 +87,10 @@ pub fn builtin_http_get(args: &[Value]) -> Result<Value, VmError> {
 /// http_post(url, body [, content_type] [, headers] [, secs]) → String
 pub fn builtin_http_post(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
-    let url = match url_arg(args, "http_post(url, body) requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
+    let url = match url_arg(args, "http_post(url, body) requires a URL string") {
+        Ok(u) => u,
+        Err(v) => return Ok(v),
+    };
     let body = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
         _ => String::new().into(),
@@ -104,11 +110,22 @@ pub fn builtin_http_post(args: &[Value]) -> Result<Value, VmError> {
 /// http_post_json(url, json_string_or_value [, headers] [, secs]) → String
 pub fn builtin_http_post_json(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
-    let url = match url_arg(args, "http_post_json(url, json) requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
+    let url = match url_arg(args, "http_post_json(url, json) requires a URL string") {
+        Ok(u) => u,
+        Err(v) => return Ok(v),
+    };
     let json = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        Some(v @ (Value::Dict(_) | Value::Array(_))) => (crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error)?).into(),
-        _ => return Ok(Value::Str("Error: http_post_json(url, json) requires a JSON body string".to_string().into())),
+        Some(v @ (Value::Dict(_) | Value::Array(_))) => {
+            (crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error)?).into()
+        }
+        _ => {
+            return Ok(Value::Str(
+                "Error: http_post_json(url, json) requires a JSON body string"
+                    .to_string()
+                    .into(),
+            ))
+        }
     };
     let (mut h, t) = extras(args, 2, 30.0);
     ensure_content_type(&mut h, "application/json");
@@ -121,7 +138,10 @@ pub fn builtin_http_post_json(args: &[Value]) -> Result<Value, VmError> {
 /// http_head(url [, headers] [, secs]) → String  (returns response headers)
 pub fn builtin_http_head(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
-    let url = match url_arg(args, "http_head requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
+    let url = match url_arg(args, "http_head requires a URL string") {
+        Ok(u) => u,
+        Err(v) => return Ok(v),
+    };
     let (h, t) = extras(args, 1, 10.0);
     let mut s = spec("HEAD", &url, h, None, t);
     s.head = true;
@@ -134,7 +154,10 @@ pub fn builtin_http_head(args: &[Value]) -> Result<Value, VmError> {
 /// http_status(url [, headers] [, secs]) → Number  (e.g. 200, 404, 500)
 pub fn builtin_http_status(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
-    let url = match url_arg(args, "http_status requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
+    let url = match url_arg(args, "http_status requires a URL string") {
+        Ok(u) => u,
+        Err(v) => return Ok(v),
+    };
     let (h, t) = extras(args, 1, 10.0);
     Ok(match exec(&spec("GET", &url, h, None, t)) {
         Ok(r) => Value::Number(r.status as f64),
@@ -156,28 +179,81 @@ fn dest_components(p: &str) -> Vec<String> {
             _ => out.push(c),
         }
     }
-    if out.first().map_or(false, |c| c.len() == 2 && c.ends_with(':')) {
+    if out.first().is_some_and(|c| c.len() == 2 && c.ends_with(':')) {
         out.remove(0);
     }
     out
 }
 
 fn home_dir_components() -> Option<Vec<String>> {
-    std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok().map(|h| dest_components(&h))
+    std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .ok()
+        .map(|h| dest_components(&h))
 }
 
 /// Pure policy check on a normalized destination (components as from `dest_components`).
 fn dest_components_denied(c: &[String], home: Option<&[String]>) -> Option<&'static str> {
     const SYSTEM_TOP: &[&str] = &[
-        "etc", "bin", "sbin", "usr", "lib", "lib32", "lib64", "boot", "sys", "proc", "dev", "root", "system", "library", "windows", "winnt",
-        "program files", "program files (x86)", "programdata", "efi",
+        "etc",
+        "bin",
+        "sbin",
+        "usr",
+        "lib",
+        "lib32",
+        "lib64",
+        "boot",
+        "sys",
+        "proc",
+        "dev",
+        "root",
+        "system",
+        "library",
+        "windows",
+        "winnt",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "efi",
     ];
     const RC_FILES: &[&str] = &[
-        ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".cshrc", ".tcshrc",
-        ".kshrc", ".inputrc", "authorized_keys", "known_hosts", ".netrc", ".npmrc", ".pypirc", "microsoft.powershell_profile.ps1",
-        "profile.ps1", "microsoft.vscode_profile.ps1", "config.fish", ".gitconfig", "crontab",
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".profile",
+        ".zshrc",
+        ".zshenv",
+        ".zprofile",
+        ".zlogin",
+        ".cshrc",
+        ".tcshrc",
+        ".kshrc",
+        ".inputrc",
+        "authorized_keys",
+        "known_hosts",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        "microsoft.powershell_profile.ps1",
+        "profile.ps1",
+        "microsoft.vscode_profile.ps1",
+        "config.fish",
+        ".gitconfig",
+        "crontab",
     ];
-    const SENSITIVE_DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker", "startup", "autostart", "cron.d", "cron.daily", "sudoers.d"];
+    const SENSITIVE_DIRS: &[&str] = &[
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        ".docker",
+        "startup",
+        "autostart",
+        "cron.d",
+        "cron.daily",
+        "sudoers.d",
+    ];
     if let Some(t) = c.first() {
         if SYSTEM_TOP.contains(&t.as_str()) {
             return Some("system directory");
@@ -193,7 +269,11 @@ fn dest_components_denied(c: &[String], home: Option<&[String]>) -> Option<&'sta
     if c.len() >= 2 && c[0] == "private" && c[1] == "etc" {
         return Some("system directory");
     }
-    if c.len() >= 3 && c[0] == "private" && c[1] == "var" && matches!(c[2].as_str(), "spool" | "run" | "lib" | "root" | "db" | "at" | "log") {
+    if c.len() >= 3
+        && c[0] == "private"
+        && c[1] == "var"
+        && matches!(c[2].as_str(), "spool" | "run" | "lib" | "root" | "db" | "at" | "log")
+    {
         return Some("system directory");
     }
     // the final component is the file; every earlier one is a directory
@@ -201,7 +281,11 @@ fn dest_components_denied(c: &[String], home: Option<&[String]>) -> Option<&'sta
         if dirs.iter().any(|d| SENSITIVE_DIRS.contains(&d.as_str())) {
             return Some("startup or credential folder");
         }
-        if RC_FILES.contains(&file.as_str()) || file.starts_with("id_rsa") || file.starts_with("id_ecdsa") || file.starts_with("id_ed25519") {
+        if RC_FILES.contains(&file.as_str())
+            || file.starts_with("id_rsa")
+            || file.starts_with("id_ecdsa")
+            || file.starts_with("id_ed25519")
+        {
             return Some("shell startup or credential file");
         }
         if let Some(h) = home {
@@ -230,10 +314,16 @@ fn download_dest_check(path: &str) -> Result<(), &'static str> {
     // a drive-letter path (C:/x, c:\x) is absolute for this check on every OS, so Linux/macOS do not glue it to the cwd
     let eb = expanded.as_bytes();
     let drive = eb.len() >= 3 && eb[0].is_ascii_alphabetic() && eb[1] == b':' && (eb[2] == b'/' || eb[2] == 92);
-    let lexical = if drive || std::path::Path::new(&expanded).is_absolute() || expanded.starts_with('/') || expanded.starts_with('\\') {
+    let lexical = if drive
+        || std::path::Path::new(&expanded).is_absolute()
+        || expanded.starts_with('/')
+        || expanded.starts_with('\\')
+    {
         dest_components(&expanded)
     } else {
-        let cwd = std::env::current_dir().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+        let cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_default();
         dest_components(&format!("{}/{}", cwd, expanded))
     };
     if let Some(w) = dest_components_denied(&lexical, home.as_deref()) {
@@ -241,7 +331,11 @@ fn download_dest_check(path: &str) -> Result<(), &'static str> {
     }
     // 2. check again after resolving symlinks in the deepest existing ancestor
     let abs = std::path::PathBuf::from(&expanded);
-    let abs = if abs.is_absolute() { abs } else { std::env::current_dir().map(|d| d.join(&abs)).unwrap_or(abs) };
+    let abs = if abs.is_absolute() {
+        abs
+    } else {
+        std::env::current_dir().map(|d| d.join(&abs)).unwrap_or(abs)
+    };
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut cur = abs.as_path();
     loop {
@@ -270,10 +364,19 @@ fn download_dest_check(path: &str) -> Result<(), &'static str> {
 pub fn builtin_http_download(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
     crate::security::require_file_write()?;
-    let url = match url_arg(args, "http_download(url, path) requires a URL string") { Ok(u) => u, Err(v) => return Ok(v) };
+    let url = match url_arg(args, "http_download(url, path) requires a URL string") {
+        Ok(u) => u,
+        Err(v) => return Ok(v),
+    };
     let path = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: http_download(url, path) requires a destination path".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: http_download(url, path) requires a destination path"
+                    .to_string()
+                    .into(),
+            ))
+        }
     };
     if let Err(why) = download_dest_check(&path) {
         return Ok(err_str(format!("Download destination blocked: {} ({})", path, why)));
@@ -293,10 +396,18 @@ fn with_body(who: &str, method: &str, args: &[Value]) -> Result<Value, VmError> 
     crate::security::require_network()?;
     let (url, body) = match args {
         [Value::Str(u), Value::Str(b), ..] => (u.clone(), b.clone()),
-        [Value::Str(u), v @ (Value::Dict(_) | Value::Array(_)), ..] => {
-            (u.clone(), crate::json_lang::stringify(v, 0).map_err(VmError::runtime_error)?.into())
+        [Value::Str(u), v @ (Value::Dict(_) | Value::Array(_)), ..] => (
+            u.clone(),
+            crate::json_lang::stringify(v, 0)
+                .map_err(VmError::runtime_error)?
+                .into(),
+        ),
+        _ => {
+            return Err(VmError::runtime_error(format!(
+                "{}(url, body) expects a string url and body",
+                who
+            )))
         }
-        _ => return Err(VmError::runtime_error(format!("{}(url, body) expects a string url and body", who))),
     };
     let (mut h, t) = extras(args, 2, 30.0);
     ensure_content_type(&mut h, "application/json");
@@ -307,17 +418,25 @@ fn with_body(who: &str, method: &str, args: &[Value]) -> Result<Value, VmError> 
 }
 
 /// http_put(url, body [, headers] [, secs]) → String
-pub fn builtin_http_put(args: &[Value]) -> Result<Value, VmError> { with_body("http_put", "PUT", args) }
+pub fn builtin_http_put(args: &[Value]) -> Result<Value, VmError> {
+    with_body("http_put", "PUT", args)
+}
 
 /// http_patch(url, body [, headers] [, secs]) → String
-pub fn builtin_http_patch(args: &[Value]) -> Result<Value, VmError> { with_body("http_patch", "PATCH", args) }
+pub fn builtin_http_patch(args: &[Value]) -> Result<Value, VmError> {
+    with_body("http_patch", "PATCH", args)
+}
 
 /// http_delete(url [, headers] [, secs]) → String
 pub fn builtin_http_delete(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
     let url = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Err(VmError::runtime_error("http_delete(url) expects a URL string".to_string())),
+        _ => {
+            return Err(VmError::runtime_error(
+                "http_delete(url) expects a URL string".to_string(),
+            ))
+        }
     };
     let (h, t) = extras(args, 1, 30.0);
     Ok(match exec(&spec("DELETE", &url, h, None, t)) {
@@ -331,7 +450,11 @@ pub fn builtin_http_get_json(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
     let url = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Err(VmError::runtime_error("http_get_json(url) expects a URL string".to_string())),
+        _ => {
+            return Err(VmError::runtime_error(
+                "http_get_json(url) expects a URL string".to_string(),
+            ))
+        }
     };
     let (h, t) = extras(args, 1, 30.0);
     match exec(&spec("GET", &url, h, None, t)) {
@@ -343,7 +466,9 @@ pub fn builtin_http_get_json(args: &[Value]) -> Result<Value, VmError> {
 /// http_with_headers(url, headers_dict [, secs]) → String  (GET with custom headers)
 pub fn builtin_http_with_headers(args: &[Value]) -> Result<Value, VmError> {
     if !matches!(args.first(), Some(Value::Str(_))) {
-        return Err(VmError::runtime_error("http_with_headers(url, dict) expects a URL".to_string()));
+        return Err(VmError::runtime_error(
+            "http_with_headers(url, dict) expects a URL".to_string(),
+        ));
     }
     builtin_http_get(args)
 }
@@ -357,7 +482,13 @@ fn parse_json_to_value(s: &str) -> Value {
     } else if s.starts_with('[') {
         parse_json_array(s)
     } else if s.starts_with('"') && s.ends_with('"') {
-        Value::Str(s[1..s.len()-1].replace("\\\"", "\"").replace("\\n", "\n").replace("\\t", "\t").into())
+        Value::Str(
+            s[1..s.len() - 1]
+                .replace("\\\"", "\"")
+                .replace("\\n", "\n")
+                .replace("\\t", "\t")
+                .into(),
+        )
     } else if s == "true" {
         Value::Bool(true)
     } else if s == "false" {
@@ -374,11 +505,13 @@ fn parse_json_to_value(s: &str) -> Value {
 fn parse_json_object(s: &str) -> Value {
     let inner = s.trim().trim_start_matches('{').trim_end_matches('}').trim();
     let mut dict = std::collections::HashMap::new();
-    if inner.is_empty() { return Value::Dict(crate::value::SharedDict::new(dict)); }
+    if inner.is_empty() {
+        return Value::Dict(crate::value::SharedDict::new(dict));
+    }
     for pair in split_json_items(inner) {
         if let Some(colon) = pair.find(':') {
             let key_raw = pair[..colon].trim().trim_matches('"');
-            let val_raw = pair[colon+1..].trim();
+            let val_raw = pair[colon + 1..].trim();
             dict.insert(key_raw.to_string(), parse_json_to_value(val_raw));
         }
     }
@@ -387,8 +520,11 @@ fn parse_json_object(s: &str) -> Value {
 
 fn parse_json_array(s: &str) -> Value {
     let inner = s.trim().trim_start_matches('[').trim_end_matches(']').trim();
-    if inner.is_empty() { return Value::Array(crate::value::SharedArray::new(vec![])); }
-    let items: Vec<Value> = split_json_items(inner).into_iter()
+    if inner.is_empty() {
+        return Value::Array(crate::value::SharedArray::new(vec![]));
+    }
+    let items: Vec<Value> = split_json_items(inner)
+        .into_iter()
         .map(|item| parse_json_to_value(item.trim()))
         .collect();
     Value::Array(crate::value::SharedArray::new(items))
@@ -403,8 +539,12 @@ fn split_json_items(s: &str) -> Vec<&str> {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'"' if !in_str => { in_str = true; }
-            b'"' if in_str && (i == 0 || bytes[i-1] != b'\\') => { in_str = false; }
+            b'"' if !in_str => {
+                in_str = true;
+            }
+            b'"' if in_str && (i == 0 || bytes[i - 1] != b'\\') => {
+                in_str = false;
+            }
             b'{' | b'[' if !in_str => depth += 1,
             b'}' | b']' if !in_str => depth -= 1,
             b',' if !in_str && depth == 0 => {
@@ -415,10 +555,11 @@ fn split_json_items(s: &str) -> Vec<&str> {
         }
         i += 1;
     }
-    if start < s.len() { items.push(&s[start..]); }
+    if start < s.len() {
+        items.push(&s[start..]);
+    }
     items
 }
-
 
 #[cfg(test)]
 mod download_dest_tests {

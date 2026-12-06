@@ -13,7 +13,12 @@ fn read(rel: &str) -> String {
 
 #[test]
 fn every_json_file_parses() {
-    for rel in ["package.json", "language-configuration.json", "syntaxes/killer.tmLanguage.json", "snippets/killer.json"] {
+    for rel in [
+        "package.json",
+        "language-configuration.json",
+        "syntaxes/killer.tmLanguage.json",
+        "snippets/killer.json",
+    ] {
         let text = read(rel);
         if let Err(e) = json_lang::parse(&text) {
             panic!("{rel} is not valid JSON: {e}");
@@ -37,7 +42,12 @@ fn package_json_wires_language_grammar_snippets_and_entry() {
     ] {
         assert!(pkg.contains(needle), "package.json lacks {needle}");
     }
-    for rel in ["syntaxes/killer.tmLanguage.json", "snippets/killer.json", "language-configuration.json", "client/extension.js"] {
+    for rel in [
+        "syntaxes/killer.tmLanguage.json",
+        "snippets/killer.json",
+        "language-configuration.json",
+        "client/extension.js",
+    ] {
         assert!(root().join(rel).exists(), "{rel} missing");
     }
 }
@@ -64,8 +74,16 @@ fn grammar_scopes_cover_comments_strings_keywords_numbers() {
     ] {
         assert!(g.contains(&format!("\"{scope}\"")), "grammar lacks scope {scope}");
     }
-    for kw in ["fn", "class", "if", "else", "while", "for", "return", "import", "try", "catch", "match", "async", "await"] {
-        assert!(g.contains(&format!("|{kw}|")) || g.contains(&format!("({kw}|")) || g.contains(&format!("|{kw})")) || g.contains(&format!("({kw})")),"grammar lacks keyword {kw}");
+    for kw in [
+        "fn", "class", "if", "else", "while", "for", "return", "import", "try", "catch", "match", "async", "await",
+    ] {
+        assert!(
+            g.contains(&format!("|{kw}|"))
+                || g.contains(&format!("({kw}|"))
+                || g.contains(&format!("|{kw})"))
+                || g.contains(&format!("({kw})")),
+            "grammar lacks keyword {kw}"
+        );
     }
     // the comment markers themselves
     assert!(g.contains("\"match\": \"#.*$\""));
@@ -76,7 +94,10 @@ fn grammar_scopes_cover_comments_strings_keywords_numbers() {
 #[test]
 fn extension_launches_the_language_server_and_snippets_have_prefixes() {
     let js = read("client/extension.js");
-    assert!(js.contains("killer_lsp") && js.contains("spawn") && js.contains("Content-Length"), "extension must spawn the server and frame LSP");
+    assert!(
+        js.contains("killer_lsp") && js.contains("spawn") && js.contains("Content-Length"),
+        "extension must spawn the server and frame LSP"
+    );
     let snippets = read("snippets/killer.json");
     assert!(snippets.contains("\"prefix\"") && snippets.contains("\"body\""));
     let cfg = read("language-configuration.json");
@@ -121,7 +142,10 @@ fn u32_at(b: &[u8], i: usize) -> usize {
 /// Minimal zip reader: (name, bytes) in central-directory order. The packager stores entries
 /// uncompressed, so only method 0 is accepted.
 fn read_zip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let eocd = (0..=bytes.len() - 22).rev().find(|&i| u32_at(bytes, i) == 0x0605_4b50).expect("end of central directory");
+    let eocd = (0..=bytes.len() - 22)
+        .rev()
+        .find(|&i| u32_at(bytes, i) == 0x0605_4b50)
+        .expect("end of central directory");
     let count = u16_at(bytes, eocd + 10);
     let mut at = u32_at(bytes, eocd + 16);
     let mut out = Vec::new();
@@ -163,10 +187,19 @@ fn packager_builds_a_valid_deterministic_vsix() {
     let (a, b) = (dir.join("a.vsix"), dir.join("b.vsix"));
     for p in [&a, &b] {
         let o = packager(&["--out".as_ref(), p.as_os_str()]);
-        assert!(o.status.success(), "package_vsix.py failed: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "package_vsix.py failed: {}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
     let bytes = std::fs::read(&a).unwrap();
-    assert_eq!(bytes, std::fs::read(&b).unwrap(), "two builds of the same sources differ");
+    assert_eq!(
+        bytes,
+        std::fs::read(&b).unwrap(),
+        "two builds of the same sources differ"
+    );
     let entries = read_zip(&bytes);
     let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names[0], "[Content_Types].xml");
@@ -184,24 +217,51 @@ fn packager_builds_a_valid_deterministic_vsix() {
     }
     for n in &names[2..] {
         assert!(n.starts_with("extension/"), "stray entry {n}");
-        assert!(!n.contains("/test/") && !n.ends_with(".py") && !n.contains("dist/"), "dev-only file shipped: {n}");
+        assert!(
+            !n.contains("/test/") && !n.ends_with(".py") && !n.contains("dist/"),
+            "dev-only file shipped: {n}"
+        );
     }
     // every shipped file is byte-identical to its source (LICENSE comes from the crate root)
     for (n, data) in &entries[2..] {
         let rel = n.strip_prefix("extension/").unwrap();
-        let src = if rel == "LICENSE.txt" { Path::new(env!("CARGO_MANIFEST_DIR")).join("LICENSE") } else { root().join(rel) };
-        assert_eq!(&std::fs::read(&src).unwrap(), data, "{n} differs from {}", src.display());
+        let src = if rel == "LICENSE.txt" {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("LICENSE")
+        } else {
+            root().join(rel)
+        };
+        assert_eq!(
+            &std::fs::read(&src).unwrap(),
+            data,
+            "{n} differs from {}",
+            src.display()
+        );
     }
     let ct = String::from_utf8(entries[0].1.clone()).unwrap();
     for ext in [".json", ".js", ".md", ".txt", ".vsixmanifest"] {
-        assert!(ct.contains(&format!("Extension=\"{ext}\"")), "[Content_Types].xml lacks {ext}");
+        assert!(
+            ct.contains(&format!("Extension=\"{ext}\"")),
+            "[Content_Types].xml lacks {ext}"
+        );
     }
     let manifest = String::from_utf8(entries[1].1.clone()).unwrap();
     let pkg = read("package.json");
-    let (name, version, publisher) = (json_str(&pkg, "name"), json_str(&pkg, "version"), json_str(&pkg, "publisher"));
+    let (name, version, publisher) = (
+        json_str(&pkg, "name"),
+        json_str(&pkg, "version"),
+        json_str(&pkg, "publisher"),
+    );
     assert!(manifest.contains("PackageManifest Version=\"2.0.0\""));
-    assert!(manifest.contains(&format!("Id=\"{name}\" Version=\"{version}\" Publisher=\"{publisher}\"")), "{manifest}");
-    assert!(manifest.contains(&format!("Microsoft.VisualStudio.Code.Engine\" Value=\"{}\"", json_str(&pkg, "vscode"))));
+    assert!(
+        manifest.contains(&format!(
+            "Id=\"{name}\" Version=\"{version}\" Publisher=\"{publisher}\""
+        )),
+        "{manifest}"
+    );
+    assert!(manifest.contains(&format!(
+        "Microsoft.VisualStudio.Code.Engine\" Value=\"{}\"",
+        json_str(&pkg, "vscode")
+    )));
     assert!(manifest.contains("InstallationTarget Id=\"Microsoft.VisualStudio.Code\""));
     assert!(manifest.contains("Type=\"Microsoft.VisualStudio.Code.Manifest\" Path=\"extension/package.json\""));
     // given a directory, the file is named like vsce names it: <name>-<version>.vsix
@@ -214,15 +274,31 @@ fn packager_builds_a_valid_deterministic_vsix() {
 #[test]
 fn package_json_has_the_fields_vscode_requires() {
     let pkg = read("package.json");
-    for key in ["\"name\"", "\"publisher\"", "\"version\"", "\"engines\"", "\"vscode\"", "\"main\"", "\"activationEvents\"", "\"contributes\""] {
+    for key in [
+        "\"name\"",
+        "\"publisher\"",
+        "\"version\"",
+        "\"engines\"",
+        "\"vscode\"",
+        "\"main\"",
+        "\"activationEvents\"",
+        "\"contributes\"",
+    ] {
         assert!(pkg.contains(key), "package.json lacks {key}");
     }
-    assert!(!pkg.contains("\"dependencies\""), "the extension must not need npm packages");
+    assert!(
+        !pkg.contains("\"dependencies\""),
+        "the extension must not need npm packages"
+    );
     // the server defaults to `killer lsp`
     assert!(pkg.contains("\"default\": \"killer\"") && pkg.contains("\"default\": [\"lsp\"]"));
     if python().is_some() {
         let o = packager(&["--check".as_ref()]);
-        assert!(o.status.success(), "package_vsix.py --check: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "package_vsix.py --check: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
 }
 
@@ -239,7 +315,10 @@ fn javascript_requires_only_node_builtins_and_vscode() {
             assert!(q == '"' || q == '\'', "{rel}: dynamic require(...)");
             let end = rest[1..].find(q).unwrap();
             let module = &rest[1..1 + end];
-            assert!(ALLOWED.contains(&module), "{rel}: require(\"{module}\") is neither a Node built-in nor vscode");
+            assert!(
+                ALLOWED.contains(&module),
+                "{rel}: require(\"{module}\") is neither a Node built-in nor vscode"
+            );
             found += 1;
         }
         assert!(found > 0, "{rel}: no require() found");

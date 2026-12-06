@@ -14,7 +14,7 @@
 //! are copied into flat buffers on entry and copied back after a successful native run.
 
 use crate::bytecode::Instruction;
-use crate::value::{SharedArray, Value};
+use crate::value::Value;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(target_arch = "x86_64")]
@@ -245,9 +245,14 @@ impl FnJit {
     #[cfg(target_arch = "x86_64")]
     fn compile(&mut self, instrs: &[Instruction], arities: &HashMap<usize, usize>, root: Key) -> bool {
         let state_ptr = self.state.as_ptr() as usize;
-        let Some((code, thunk_off, writes, names)) = compile_group(instrs, arities, root, state_ptr, self.param_slots) else { return false };
+        let Some((code, thunk_off, writes, names)) = compile_group(instrs, arities, root, state_ptr, self.param_slots)
+        else {
+            return false;
+        };
         let size = (code.len() + 4095) & !4095;
-        let Some(mut page) = ExecPage::alloc(size) else { return false };
+        let Some(mut page) = ExecPage::alloc(size) else {
+            return false;
+        };
         unsafe { page.write(&code) };
         let base = page.base() as usize;
         self.compiled.insert(root, (base + thunk_off, writes, names));
@@ -264,15 +269,19 @@ impl Default for FnJit {
 
 fn arg_index(name: &str, arity: usize) -> Option<usize> {
     let i: usize = name.strip_prefix("arg")?.parse().ok()?;
-    if i < arity && i < MAX_ARGS { Some(i) } else { None }
+    if i < arity && i < MAX_ARGS {
+        Some(i)
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct State {
     stack: Vec<Ty>,
-    slots: Vec<Option<Ty>>,    // numbered slot -> type when definitely assigned
-    named: Vec<Option<Ty>>,    // named local -> type when definitely assigned
-    scopes: Vec<Vec<usize>>,   // named locals introduced in each open scope
+    slots: Vec<Option<Ty>>,  // numbered slot -> type when definitely assigned
+    named: Vec<Option<Ty>>,  // named local -> type when definitely assigned
+    scopes: Vec<Vec<usize>>, // named locals introduced in each open scope
 }
 
 struct Analysis {
@@ -300,7 +309,15 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
     let mut writes = false;
     let mut names: Vec<String> = Vec::new();
     let mut plain_stores: Vec<String> = Vec::new();
-    at.insert(entry, State { stack: Vec::new(), slots: Vec::new(), named: Vec::new(), scopes: Vec::new() });
+    at.insert(
+        entry,
+        State {
+            stack: Vec::new(),
+            slots: Vec::new(),
+            named: Vec::new(),
+            scopes: Vec::new(),
+        },
+    );
 
     // Join `st` into the state recorded at `ip`: stacks must match; a slot stays "assigned" only
     // if it is assigned on every incoming path. Weakening re-queues `ip` so downstream is rechecked.
@@ -363,7 +380,11 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
         }
     }
     fn slot_ty(st: &State, s: usize) -> Option<Ty> {
-        if s < MAX_SLOTS { st.slots.get(s).copied().flatten() } else { None }
+        if s < MAX_SLOTS {
+            st.slots.get(s).copied().flatten()
+        } else {
+            None
+        }
     }
     fn top2_num(st: &State) -> bool {
         let l = st.stack.len();
@@ -372,7 +393,11 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
     let arg_ty = |i: usize| if mask & (1 << i) != 0 { Ty::Arr } else { Ty::Num };
     // type of slot `s`: with parameters in slots, the first `arity` slots are the arguments
     let sty = |st: &State, s: usize| -> Option<Ty> {
-        if ps && s < arity { Some(arg_ty(s)) } else { slot_ty(st, s) }
+        if ps && s < arity {
+            Some(arg_ty(s))
+        } else {
+            slot_ty(st, s)
+        }
     };
 
     while let Some(ip0) = work.pop() {
@@ -395,7 +420,7 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
                     }
                 }
                 Instruction::Store(name) | Instruction::StoreLocal(name) => {
-                    if name.strip_prefix("arg").map_or(false, |r| r.parse::<usize>().is_ok()) {
+                    if name.strip_prefix("arg").is_some_and(|r| r.parse::<usize>().is_ok()) {
                         return None;
                     }
                     let ty = st.stack.pop()?;
@@ -447,8 +472,10 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
                         return None;
                     }
                 }
-                Instruction::LtSlotConst(s, _) | Instruction::GtSlotConst(s, _)
-                | Instruction::GeSlotConst(s, _) | Instruction::LeSlotConst(s, _)
+                Instruction::LtSlotConst(s, _)
+                | Instruction::GtSlotConst(s, _)
+                | Instruction::GeSlotConst(s, _)
+                | Instruction::LeSlotConst(s, _)
                 | Instruction::EqSlotConst(s, _) => {
                     if sty(&st, *s as usize) != Some(Ty::Num) {
                         return None;
@@ -461,8 +488,12 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
                     }
                     st.stack.pop();
                 }
-                Instruction::Lt | Instruction::Le | Instruction::Gt | Instruction::Ge
-                | Instruction::Eq | Instruction::Ne => {
+                Instruction::Lt
+                | Instruction::Le
+                | Instruction::Gt
+                | Instruction::Ge
+                | Instruction::Eq
+                | Instruction::Ne => {
                     if !top2_num(&st) {
                         return None;
                     }
@@ -561,12 +592,18 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
                         _ => return None,
                     }
                 }
-                Instruction::ForNext { iter, idx, var, body, exit } => {
+                Instruction::ForNext {
+                    iter,
+                    idx,
+                    var,
+                    body,
+                    exit,
+                } => {
                     let (is, xs) = (*iter as usize, *idx as usize);
                     if !matches!(slot_ty(&st, is), Some(Ty::Arr | Ty::Rng)) || slot_ty(&st, xs) != Some(Ty::Num) {
                         return None;
                     }
-                    if var.strip_prefix("arg").map_or(false, |r| r.parse::<usize>().is_ok()) {
+                    if var.strip_prefix("arg").is_some_and(|r| r.parse::<usize>().is_ok()) {
                         return None;
                     }
                     // exit path: unchanged state; body path: loop variable assigned a number
@@ -675,7 +712,14 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
             at.insert(ip, st.clone());
         }
     }
-    Some(Analysis { at, callees, nslots, writes, names, plain_stores })
+    Some(Analysis {
+        at,
+        callees,
+        nslots,
+        writes,
+        names,
+        plain_stores,
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -798,7 +842,11 @@ fn compile_group(
         let arg_disp = |i: usize| -> [u8; 4] { (16 + 8 * (arity as i32 - 1 - i as i32)).to_le_bytes() };
         // where slot `s` lives: the pushed argument (parameters in slots) or a local
         let sdisp = |s: u16| -> [u8; 4] {
-            if ps && (s as usize) < arity { arg_disp(s as usize) } else { slot_disp(s) }
+            if ps && (s as usize) < arity {
+                arg_disp(s as usize)
+            } else {
+                slot_disp(s)
+            }
         };
         let nslots = an.nslots;
         let names = &an.names;
@@ -860,16 +908,27 @@ fn compile_group(
                     asm.b(&[0x48, 0xB8]);
                     asm.b(&c.to_bits().to_le_bytes());
                     asm.b(&[0x66, 0x48, 0x0F, 0x6E, 0xC8]); // movq xmm1,rax
-                    let op = if matches!(&instrs[ip], Instruction::AddSlotConst(..)) { 0x58 } else { 0x5C };
+                    let op = if matches!(&instrs[ip], Instruction::AddSlotConst(..)) {
+                        0x58
+                    } else {
+                        0x5C
+                    };
                     asm.b(&[0xF2, 0x0F, op, 0xC1]);
                     emit_big_check(&mut asm, &mut bail_fixups);
                     asm.b(&[0xF2, 0x0F, 0x11, 0x85]); // movsd [slot],xmm0
                     asm.b(&slot_disp(*s));
                 }
-                Instruction::LtSlotConst(s, c) | Instruction::LeSlotConst(s, c)
-                | Instruction::GtSlotConst(s, c) | Instruction::GeSlotConst(s, c) => {
+                Instruction::LtSlotConst(s, c)
+                | Instruction::LeSlotConst(s, c)
+                | Instruction::GtSlotConst(s, c)
+                | Instruction::GeSlotConst(s, c) => {
                     let slot_first = matches!(&instrs[ip], Instruction::LtSlotConst(..) | Instruction::LeSlotConst(..));
-                    let pred: u8 = if matches!(&instrs[ip], Instruction::LtSlotConst(..) | Instruction::GtSlotConst(..)) { 1 } else { 2 };
+                    let pred: u8 = if matches!(&instrs[ip], Instruction::LtSlotConst(..) | Instruction::GtSlotConst(..))
+                    {
+                        1
+                    } else {
+                        2
+                    };
                     asm.b(&[0x48, 0xB8]);
                     asm.b(&c.to_bits().to_le_bytes());
                     if slot_first {
@@ -936,7 +995,7 @@ fn compile_group(
                     asm.b(&[0xD9, 0xF8, 0xDF, 0xE0, 0xF6, 0xC4, 0x04, 0x75, 0xF7]); // fprem loop
                     asm.b(&[0xDD, 0xD9]); // fstp st(1)
                     asm.b(&[0xDD, 0x5C, 0x24, 0x08]); // fstp qword [rsp+8]   (truncated remainder r)
-                    // floor modulo: r = r + 0.0 (-0 -> +0); if r != 0 and sign(r) != sign(b): r += b
+                                                      // floor modulo: r = r + 0.0 (-0 -> +0); if r != 0 and sign(r) != sign(b): r += b
                     asm.b(&[0xF2, 0x0F, 0x10, 0x44, 0x24, 0x08]); // movsd xmm0,[rsp+8]
                     asm.b(&[0xF2, 0x0F, 0x10, 0x0C, 0x24]); // movsd xmm1,[rsp]  (b)
                     asm.b(&[0x66, 0x0F, 0x57, 0xD2]); // xorpd xmm2,xmm2
@@ -976,7 +1035,13 @@ fn compile_group(
                 Instruction::Or => asm.b(&[0x58, 0x48, 0x09, 0x04, 0x24]),  // pop rax; or [rsp],rax
                 Instruction::Not => asm.b(&[0x48, 0x83, 0x34, 0x24, 0xFF]), // xor qword [rsp],-1
                 Instruction::Pop => asm.b(&[0x48, 0x83, 0xC4, 0x08]),
-                Instruction::ForNext { iter, idx, var, body, exit } => {
+                Instruction::ForNext {
+                    iter,
+                    idx,
+                    var,
+                    body,
+                    exit,
+                } => {
                     let st = types.get(&ip)?;
                     let is_rng = st.slots.get(*iter as usize).copied().flatten()? == Ty::Rng;
                     asm.b(&[0xF2, 0x0F, 0x10, 0x85]); // movsd xmm0,[idx]
@@ -1144,8 +1209,15 @@ fn compile_group(
                 }
                 Instruction::AndShort(t) | Instruction::OrShort(t) => {
                     asm.b(&[0x48, 0x83, 0x3C, 0x24, 0x00]); // cmp qword [rsp],0
-                    // `&&` skips the rest when the lhs is false (jz); `||` when it is true (jnz)
-                    asm.b(&[0x0F, if matches!(&instrs[ip], Instruction::AndShort(_)) { 0x84 } else { 0x85 }]);
+                                                            // `&&` skips the rest when the lhs is false (jz); `||` when it is true (jnz)
+                    asm.b(&[
+                        0x0F,
+                        if matches!(&instrs[ip], Instruction::AndShort(_)) {
+                            0x84
+                        } else {
+                            0x85
+                        },
+                    ]);
                     jump_fixups.push((asm.rel32_placeholder(), *t));
                 }
                 Instruction::Ret => {
@@ -1218,6 +1290,7 @@ fn compile_group(
 mod tests {
     use super::*;
     use crate::compiler::compile_killer_default;
+    use crate::value::SharedArray;
 
     fn nums(v: &[f64]) -> Vec<Value> {
         v.iter().map(|x| Value::Number(*x)).collect()
@@ -1229,7 +1302,11 @@ mod tests {
 
     fn arr_vals(a: &Value) -> Vec<f64> {
         match a {
-            Value::Array(s) => s.to_vec().iter().map(|v| if let Value::Number(n) = v { *n } else { f64::NAN }).collect(),
+            Value::Array(s) => s
+                .to_vec()
+                .iter()
+                .map(|v| if let Value::Number(n) = v { *n } else { f64::NAN })
+                .collect(),
             _ => vec![],
         }
     }
@@ -1240,7 +1317,13 @@ mod tests {
         let mut j = FnJit::new();
         j.set_param_slots(p.param_slots);
         for _ in 0..CALL_THRESHOLD {
-            let w: Vec<Value> = warm.iter().map(|v| match v { Value::Array(a) => Value::Array(SharedArray::new(a.to_vec())), o => o.clone() }).collect();
+            let w: Vec<Value> = warm
+                .iter()
+                .map(|v| match v {
+                    Value::Array(a) => Value::Array(SharedArray::new(a.to_vec())),
+                    o => o.clone(),
+                })
+                .collect();
             j.try_call(&p.instructions, &p.function_arities, target, &w, &|_| false);
         }
         j.try_call(&p.instructions, &p.function_arities, target, args, &|_| false)
@@ -1250,7 +1333,8 @@ mod tests {
         run_native(src, target, &nums(args), &nums(args))
     }
 
-    const FIB: &str = "fn fib(n) {\n  if n <= 1 {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\nprintln(fib(1))\n";
+    const FIB: &str =
+        "fn fib(n) {\n  if n <= 1 {\n    return n\n  }\n  return fib(n - 1) + fib(n - 2)\n}\nprintln(fib(1))\n";
 
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -1297,10 +1381,32 @@ mod tests {
     #[test]
     fn mod_matches_floor_modulo() {
         let src = "fn m(a, b) {\n  return a % b\n}\nprintln(m(7, 3))\n";
-        for (a, b) in [(7.0, 3.0), (-7.0, 3.0), (7.0, -3.0), (5.5, 2.0), (1e18, 7.0), (0.3, 0.1), (3.0, f64::INFINITY), (-0.0, 5.0), (-5.5, 2.0), (-7.0, -3.0), (-6.0, 3.0), (6.0, -3.0), (-3.0, f64::INFINITY), (3.0, f64::NEG_INFINITY)] {
+        for (a, b) in [
+            (7.0, 3.0),
+            (-7.0, 3.0),
+            (7.0, -3.0),
+            (5.5, 2.0),
+            (1e18, 7.0),
+            (0.3, 0.1),
+            (3.0, f64::INFINITY),
+            (-0.0, 5.0),
+            (-5.5, 2.0),
+            (-7.0, -3.0),
+            (-6.0, 3.0),
+            (6.0, -3.0),
+            (-3.0, f64::INFINITY),
+            (3.0, f64::NEG_INFINITY),
+        ] {
             let got = run_nums(src, 1, &[a, b]).unwrap();
             let want = crate::bigint_ops::floor_mod(a, b);
-            assert!(got == want || (got.is_nan() && want.is_nan()), "{} % {} = {} want {}", a, b, got, want);
+            assert!(
+                got == want || (got.is_nan() && want.is_nan()),
+                "{} % {} = {} want {}",
+                a,
+                b,
+                got,
+                want
+            );
         }
         assert!(run_nums(src, 1, &[f64::INFINITY, 3.0]).unwrap().is_nan());
         assert_eq!(run_nums(src, 1, &[1.0, 0.0]), None);
@@ -1321,7 +1427,7 @@ mod tests {
     fn array_sort_writes_back() {
         let warm = arr(&[3.0, 1.0, 2.0]);
         let data = arr(&[5.0, -2.0, 9.0, 1.0, 1.0, 0.5, 7.0]);
-        let r = run_native(BSORT, 1, &[warm], &[data.clone()]);
+        let r = run_native(BSORT, 1, &[warm], std::slice::from_ref(&data));
         assert_eq!(r, Some(7.0));
         assert_eq!(arr_vals(&data), vec![-2.0, 0.5, 1.0, 1.0, 5.0, 7.0, 9.0]);
         let empty = arr(&[]);
@@ -1347,13 +1453,21 @@ mod tests {
         let ok = [arr(&[1.0, 2.0, 3.0]), Value::Number(2.0)];
         assert_eq!(run_native(src, 1, &warm, &ok), Some(3.0));
         for bad in [3.0, -1.0, 0.5, f64::NAN, 1e300] {
-            assert_eq!(run_native(src, 1, &warm, &[arr(&[1.0, 2.0, 3.0]), Value::Number(bad)]), None, "index {}", bad);
+            assert_eq!(
+                run_native(src, 1, &warm, &[arr(&[1.0, 2.0, 3.0]), Value::Number(bad)]),
+                None,
+                "index {}",
+                bad
+            );
         }
         let mixed = Value::Array(SharedArray::new(vec![Value::Number(1.0), Value::Str("x".into())]));
         assert_eq!(run_native(src, 1, &warm, &[mixed, Value::Number(0.0)]), None);
         let a = arr(&[1.0, 2.0]);
         let src2 = "fn h(a, b) {\n  return a[0] + b[0]\n}\nprintln(1)\n";
-        assert_eq!(run_native(src2, 1, &[a.clone(), arr(&[9.0])], &[a.clone(), a.clone()]), None);
+        assert_eq!(
+            run_native(src2, 1, &[a.clone(), arr(&[9.0])], &[a.clone(), a.clone()]),
+            None
+        );
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1389,7 +1503,10 @@ println(1)
         let p = compile_killer_default(src).unwrap();
         let mut j = FnJit::new();
         j.set_param_slots(p.param_slots);
-        assert_eq!(j.try_call(&p.instructions, &p.function_arities, 1, &nums(&[100.0]), &|_| false), Some(4950.0));
+        assert_eq!(
+            j.try_call(&p.instructions, &p.function_arities, 1, &nums(&[100.0]), &|_| false),
+            Some(4950.0)
+        );
         assert_eq!(j.native_calls, 1);
     }
 
@@ -1397,7 +1514,10 @@ println(1)
     #[test]
     fn for_loops_over_arrays_and_ranges() {
         let sum_arr = "fn s(a) {\n  t = 0\n  for x in a {\n    t = t + x\n  }\n  return t\n}\nprintln(1)\n";
-        assert_eq!(run_native(sum_arr, 1, &[arr(&[1.0])], &[arr(&[1.5, 2.5, 3.0])]), Some(7.0));
+        assert_eq!(
+            run_native(sum_arr, 1, &[arr(&[1.0])], &[arr(&[1.5, 2.5, 3.0])]),
+            Some(7.0)
+        );
         assert_eq!(run_native(sum_arr, 1, &[arr(&[1.0])], &[arr(&[])]), Some(0.0));
 
         let sum_rng = "fn r(n) {\n  t = 0\n  for i in range(n) {\n    t = t + i\n  }\n  return t\n}\nprintln(1)\n";
@@ -1419,16 +1539,46 @@ println(1)
     fn nested_for_loops_with_array_writes() {
         let src = "fn fill(a) {\n  n = len(a)\n  for i in range(n) {\n    for j in range(i) {\n      a[i] = a[i] + j\n    }\n  }\n  return n\n}\nprintln(1)\n";
         let data = arr(&[1.0, 1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(run_native(src, 1, &[arr(&[1.0, 1.0])], &[data.clone()]), Some(5.0));
+        assert_eq!(
+            run_native(src, 1, &[arr(&[1.0, 1.0])], std::slice::from_ref(&data)),
+            Some(5.0)
+        );
         assert_eq!(arr_vals(&data), vec![1.0, 1.0, 2.0, 4.0, 7.0]);
     }
 
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn math_builtins_match_interpreter_semantics() {
-        fn interp_min(a: f64, b: f64) -> f64 { let mut m = f64::INFINITY; for n in [a, b] { if n < m { m = n; } } m }
-        fn interp_max(a: f64, b: f64) -> f64 { let mut m = f64::NEG_INFINITY; for n in [a, b] { if n > m { m = n; } } m }
-        let vals = [0.0, -0.0, 1.5, -2.5, 3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, -7.25];
+        fn interp_min(a: f64, b: f64) -> f64 {
+            let mut m = f64::INFINITY;
+            for n in [a, b] {
+                if n < m {
+                    m = n;
+                }
+            }
+            m
+        }
+        fn interp_max(a: f64, b: f64) -> f64 {
+            let mut m = f64::NEG_INFINITY;
+            for n in [a, b] {
+                if n > m {
+                    m = n;
+                }
+            }
+            m
+        }
+        let vals = [
+            0.0,
+            -0.0,
+            1.5,
+            -2.5,
+            3.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1e300,
+            -7.25,
+        ];
         let mn = "fn f(a, b) {\n  return min(a, b)\n}\nprintln(1)\n";
         let mx = "fn f(a, b) {\n  return max(a, b)\n}\nprintln(1)\n";
         let same = |got: f64, want: f64| got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan());
@@ -1441,10 +1591,22 @@ println(1)
             }
         }
         for (src, f) in [
-            ("fn f(a) {\n  return sqrt(a)\n}\nprintln(1)\n", f64::sqrt as fn(f64) -> f64),
-            ("fn f(a) {\n  return abs(a)\n}\nprintln(1)\n", f64::abs as fn(f64) -> f64),
-            ("fn f(a) {\n  return floor(a)\n}\nprintln(1)\n", f64::floor as fn(f64) -> f64),
-            ("fn f(a) {\n  return ceil(a)\n}\nprintln(1)\n", f64::ceil as fn(f64) -> f64),
+            (
+                "fn f(a) {\n  return sqrt(a)\n}\nprintln(1)\n",
+                f64::sqrt as fn(f64) -> f64,
+            ),
+            (
+                "fn f(a) {\n  return abs(a)\n}\nprintln(1)\n",
+                f64::abs as fn(f64) -> f64,
+            ),
+            (
+                "fn f(a) {\n  return floor(a)\n}\nprintln(1)\n",
+                f64::floor as fn(f64) -> f64,
+            ),
+            (
+                "fn f(a) {\n  return ceil(a)\n}\nprintln(1)\n",
+                f64::ceil as fn(f64) -> f64,
+            ),
         ] {
             for a in vals {
                 let g = run_nums(src, 1, &[a]).unwrap();
@@ -1469,7 +1631,10 @@ println(1)
         let mut j = FnJit::new();
         j.set_param_slots(p.param_slots);
         // `for` binds its variable with StoreLocal, so a global `i` does not matter
-        assert_eq!(j.try_call(&p.instructions, &p.function_arities, 1, &nums(&[5.0]), &|n| n == "i"), Some(10.0));
+        assert_eq!(
+            j.try_call(&p.instructions, &p.function_arities, 1, &nums(&[5.0]), &|n| n == "i"),
+            Some(10.0)
+        );
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1510,7 +1675,10 @@ println(1)
         let mut j = FnJit::new();
         j.set_param_slots(p.param_slots);
         for _ in 0..(CALL_THRESHOLD + 2) {
-            assert_eq!(j.try_call(&p.instructions, &p.function_arities, 1, &nums(&[1.0]), &|_| false), None);
+            assert_eq!(
+                j.try_call(&p.instructions, &p.function_arities, 1, &nums(&[1.0]), &|_| false),
+                None
+            );
         }
     }
 }

@@ -48,10 +48,26 @@ struct Args {
     bools: Vec<String>,
 }
 
-const VALUE_FLAGS: &[&str] = &["--registry", "--token", "--path", "--git", "--rev", "--name", "--dir", "-C", "--tag", "--branch", "--dep-registry"];
+const VALUE_FLAGS: &[&str] = &[
+    "--registry",
+    "--token",
+    "--path",
+    "--git",
+    "--rev",
+    "--name",
+    "--dir",
+    "-C",
+    "--tag",
+    "--branch",
+    "--dep-registry",
+];
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { pos: Vec::new(), flags: HashMap::new(), bools: Vec::new() };
+    let mut a = Args {
+        pos: Vec::new(),
+        flags: HashMap::new(),
+        bools: Vec::new(),
+    };
     let mut i = 0;
     while i < args.len() {
         let s = &args[i];
@@ -144,13 +160,30 @@ fn scaffold(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
         Ok(())
     };
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-    mk(MANIFEST, &format!("[package]\nname = {}\nversion = \"0.1.0\"\ndescription = \"\"\nentry = \"{}\"\n\n[dependencies]\n", pkg_toml::quote(name), entry))?;
+    mk(
+        MANIFEST,
+        &format!(
+            "[package]\nname = {}\nversion = \"0.1.0\"\ndescription = \"\"\nentry = \"{}\"\n\n[dependencies]\n",
+            pkg_toml::quote(name),
+            entry
+        ),
+    )?;
     if lib {
-        mk(entry, &format!("fn {id}_hello() {{\n  return \"hello from {name}\"\n}}\n", id = ident(name), name = name))?;
+        mk(
+            entry,
+            &format!(
+                "fn {id}_hello() {{\n  return \"hello from {name}\"\n}}\n",
+                id = ident(name),
+                name = name
+            ),
+        )?;
     } else {
         mk(entry, &format!("println(\"Hello from {}\")\n", name))?;
     }
-    mk("tests/basic.killer", "test \"arithmetic works\" {\n  assert_eq(1 + 1, 2)\n}\n")?;
+    mk(
+        "tests/basic.killer",
+        "test \"arithmetic works\" {\n  assert_eq(1 + 1, 2)\n}\n",
+    )?;
     let gi = dir.join(".gitignore");
     let existing = std::fs::read_to_string(&gi).unwrap_or_default();
     if !existing.lines().any(|l| l.trim() == ".killer/") {
@@ -167,14 +200,22 @@ fn scaffold(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
 fn cmd_new(a: &Args, cwd: &Path) -> Result<(), String> {
     let name = a.pos.first().ok_or("usage: killer_pkg new <name> [--lib]")?;
     if !valid_name(name) {
-        return Err(format!("invalid package name '{}' (letters, digits, '_' and '-', starting with a letter)", name));
+        return Err(format!(
+            "invalid package name '{}' (letters, digits, '_' and '-', starting with a letter)",
+            name
+        ));
     }
     let dir = cwd.join(name);
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
     scaffold(&dir, name, a.has("--lib"))?;
-    println!("Created {} `{}` in {}", if a.has("--lib") { "library" } else { "application" }, name, dir.display());
+    println!(
+        "Created {} `{}` in {}",
+        if a.has("--lib") { "library" } else { "application" },
+        name,
+        dir.display()
+    );
     Ok(())
 }
 
@@ -190,8 +231,17 @@ fn cmd_init(a: &Args, dir: &Path) -> Result<(), String> {
             .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
             .unwrap_or_else(|| "app".to_string()),
     };
-    let mut name: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
-    if !name.chars().next().map_or(false, |c| c.is_ascii_alphabetic()) {
+    let mut name: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
         name = format!("p{}", name);
     }
     scaffold(dir, &name, a.has("--lib"))?;
@@ -218,7 +268,10 @@ fn open_registry(url: &str, project: &Path) -> Result<Registry, String> {
 // ---------------------------------------------------------------- add / remove
 
 fn cmd_add(a: &Args, dir: &Path) -> Result<(), String> {
-    let arg = a.pos.first().ok_or("usage: killer_pkg add <name>[@requirement] [--path DIR | --git URL | --dep-registry URL] [--dev]")?;
+    let arg = a
+        .pos
+        .first()
+        .ok_or("usage: killer_pkg add <name>[@requirement] [--path DIR | --git URL | --dep-registry URL] [--dev]")?;
     let (name, req_text) = match arg.split_once('@') {
         Some((n, r)) => (n.to_string(), Some(r.to_string())),
         None => (arg.clone(), None),
@@ -227,11 +280,22 @@ fn cmd_add(a: &Args, dir: &Path) -> Result<(), String> {
         return Err(format!("invalid package name '{}'", name));
     }
     let manifest = Manifest::load(dir)?;
-    let section = if a.has("--dev") { "dev-dependencies" } else { "dependencies" };
+    let section = if a.has("--dev") {
+        "dev-dependencies"
+    } else {
+        "dependencies"
+    };
     let source = if let Some(p) = a.flag("--path") {
         DepSource::Path(p.replace('\\', "/"))
     } else if let Some(g) = a.flag("--git") {
-        DepSource::Git { url: g.to_string(), reference: a.flag("--rev").or(a.flag("--tag")).or(a.flag("--branch")).map(|s| s.to_string()) }
+        DepSource::Git {
+            url: g.to_string(),
+            reference: a
+                .flag("--rev")
+                .or(a.flag("--tag"))
+                .or(a.flag("--branch"))
+                .map(|s| s.to_string()),
+        }
     } else {
         DepSource::Registry(a.flag("--dep-registry").map(|s| s.to_string()))
     };
@@ -239,25 +303,41 @@ fn cmd_add(a: &Args, dir: &Path) -> Result<(), String> {
         (Some(r), _) => VersionReq::parse(r)?,
         (None, DepSource::Registry(own)) => {
             // newest published version, as a caret requirement
-            let url = own.clone().or_else(|| registry_url(a, Some(&manifest))).ok_or("no registry configured: pass --registry, set KILLER_REGISTRY or add [registry] url to killer.toml")?;
+            let url = own.clone().or_else(|| registry_url(a, Some(&manifest))).ok_or(
+                "no registry configured: pass --registry, set KILLER_REGISTRY or add [registry] url to killer.toml",
+            )?;
             let reg = open_registry(&url, dir)?;
-            let latest = reg.versions(&name)?.into_iter().max().ok_or_else(|| format!("package `{}` was not found in registry {}", name, reg.url()))?;
+            let latest = reg
+                .versions(&name)?
+                .into_iter()
+                .max()
+                .ok_or_else(|| format!("package `{}` was not found in registry {}", name, reg.url()))?;
             VersionReq::parse(&format!("^{}", latest))?
         }
         (None, _) => VersionReq::any(),
     };
-    let spec = DepSpec { name: name.clone(), req, source };
+    let spec = DepSpec {
+        name: name.clone(),
+        req,
+        source,
+    };
     let text = std::fs::read_to_string(dir.join(MANIFEST)).map_err(|e| e.to_string())?;
     let new_text = pkg_toml::set_in_section(&text, section, &name, &spec.to_toml_value());
     Manifest::parse(&new_text).map_err(|e| format!("refusing to write an invalid manifest: {}", e))?;
     std::fs::write(dir.join(MANIFEST), new_text).map_err(|e| e.to_string())?;
-    println!("Added {} {} to [{}]. Run `killer_pkg install` to fetch it.", name, spec.to_toml_value(), section);
+    println!(
+        "Added {} {} to [{}]. Run `killer_pkg install` to fetch it.",
+        name,
+        spec.to_toml_value(),
+        section
+    );
     Ok(())
 }
 
 fn cmd_remove(a: &Args, dir: &Path) -> Result<(), String> {
     let name = a.pos.first().ok_or("usage: killer_pkg remove <name>")?;
-    let mut text = std::fs::read_to_string(dir.join(MANIFEST)).map_err(|e| format!("cannot read {}: {}", dir.join(MANIFEST).display(), e))?;
+    let mut text = std::fs::read_to_string(dir.join(MANIFEST))
+        .map_err(|e| format!("cannot read {}: {}", dir.join(MANIFEST).display(), e))?;
     let mut any = false;
     for section in ["dependencies", "dev-dependencies"] {
         let (t, removed) = pkg_toml::remove_from_section(&text, section, name);
@@ -320,7 +400,11 @@ impl Index {
 /// contain whitespace or control characters.
 fn validate_git_value(v: &str, what: &str) -> Result<(), String> {
     if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(format!("refusing unsafe {} '{}': must not be empty, start with '-' or contain whitespace/control characters", what, v.escape_debug()));
+        return Err(format!(
+            "refusing unsafe {} '{}': must not be empty, start with '-' or contain whitespace/control characters",
+            what,
+            v.escape_debug()
+        ));
     }
     Ok(())
 }
@@ -332,7 +416,11 @@ fn run_git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     }
     let out = c.args(args).output().map_err(|e| format!("cannot run git: {}", e))?;
     if !out.status.success() {
-        return Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
@@ -346,20 +434,40 @@ impl PackageIndex for Index {
                 if versions.is_empty() {
                     return Err(format!("package `{}` was not found in registry {}", name, reg.url()));
                 }
-                Ok(versions.into_iter().map(|version| Candidate { version, source: Source::Registry(reg.url()) }).collect())
+                Ok(versions
+                    .into_iter()
+                    .map(|version| Candidate {
+                        version,
+                        source: Source::Registry(reg.url()),
+                    })
+                    .collect())
             }
             DepSource::Path(p) => {
                 let dir = pkg_files::normalize(&from_dir.join(p));
                 let m = Manifest::load(&dir).map_err(|e| format!("path dependency `{}` ({}): {}", name, p, e))?;
                 if m.name != name {
-                    return Err(format!("{} contains package `{}` but it is required as `{}`", dir.display(), m.name, name));
+                    return Err(format!(
+                        "{} contains package `{}` but it is required as `{}`",
+                        dir.display(),
+                        m.name,
+                        name
+                    ));
                 }
-                Ok(vec![Candidate { version: m.version, source: Source::Path(dir) }])
+                Ok(vec![Candidate {
+                    version: m.version,
+                    source: Source::Path(dir),
+                }])
             }
             DepSource::Git { url, reference } => {
                 let (dir, commit) = self.checkout(name, url, reference.as_deref())?;
                 let m = Manifest::load(&dir).map_err(|e| format!("git dependency `{}` ({}): {}", name, url, e))?;
-                Ok(vec![Candidate { version: m.version, source: Source::Git { url: url.clone(), commit } }])
+                Ok(vec![Candidate {
+                    version: m.version,
+                    source: Source::Git {
+                        url: url.clone(),
+                        commit,
+                    },
+                }])
             }
         }
     }
@@ -392,13 +500,13 @@ pub fn packages_dir(project: &Path) -> PathBuf {
 
 fn cmd_install(a: &Args, dir: &Path, update: bool, only: Option<&str>) -> Result<Lockfile, String> {
     let manifest = Manifest::load(dir)?;
-    let require_pins = a.has("--require-pins") || std::env::var("KILLER_REQUIRE_PINS").map_or(false, |v| v == "1");
+    let require_pins = a.has("--require-pins") || std::env::var("KILLER_REQUIRE_PINS").is_ok_and(|v| v == "1");
     let old = Lockfile::load(dir)?;
     let mut prefer: HashMap<String, Version> = HashMap::new();
     let mut locked_git = HashMap::new();
     if let Some(l) = &old {
         for p in &l.packages {
-            if update && only.map_or(true, |o| o == p.name) {
+            if update && only.is_none_or(|o| o == p.name) {
                 continue; // let this one float
             }
             if let Ok(v) = Version::parse(&p.version) {
@@ -412,11 +520,23 @@ fn cmd_install(a: &Args, dir: &Path, update: bool, only: Option<&str>) -> Result
         }
     }
     if let Some(o) = only {
-        if !manifest.dependencies.iter().chain(&manifest.dev_dependencies).any(|d| d.name == o) && old.as_ref().and_then(|l| l.get(o)).is_none() {
+        if !manifest
+            .dependencies
+            .iter()
+            .chain(&manifest.dev_dependencies)
+            .any(|d| d.name == o)
+            && old.as_ref().and_then(|l| l.get(o)).is_none()
+        {
             return Err(format!("`{}` is not a dependency of this package", o));
         }
     }
-    let mut index = Index { project: dir.to_path_buf(), default_registry: registry_url(a, Some(&manifest)), locked_git, registries: HashMap::new(), git_dirs: HashMap::new() };
+    let mut index = Index {
+        project: dir.to_path_buf(),
+        default_registry: registry_url(a, Some(&manifest)),
+        locked_git,
+        registries: HashMap::new(),
+        git_dirs: HashMap::new(),
+    };
     let resolved = pkg_resolve::resolve(&manifest, dir, true, &mut index, &prefer)?;
 
     let pkgs_dir = packages_dir(dir);
@@ -425,16 +545,23 @@ fn cmd_install(a: &Args, dir: &Path, update: bool, only: Option<&str>) -> Result
     let mut keep = Vec::new();
     for r in &resolved {
         let source_text = pkg_resolve::source_to_lock(&r.source, dir);
-        let prior = old.as_ref().and_then(|l| l.get(&r.name)).filter(|p| p.version == r.version.to_string() && p.source == source_text);
+        let prior = old
+            .as_ref()
+            .and_then(|l| l.get(&r.name))
+            .filter(|p| p.version == r.version.to_string() && p.source == source_text);
         let sha = match &r.source {
             Source::Registry(url) => {
                 let reg = open_registry(url, dir)?;
                 let rel = reg.fetch(&r.name, &r.version)?;
                 let files = pkg_files::unpack(&rel.pack)?;
-                pkg_registry::verify_manifest_matches_archive(&rel.manifest, &files).map_err(|e| format!("{} {}: {}", r.name, r.version, e))?;
+                pkg_registry::verify_manifest_matches_archive(&rel.manifest, &files)
+                    .map_err(|e| format!("{} {}: {}", r.name, r.version, e))?;
                 let actual = pkg_files::content_hash(&files);
                 if actual != rel.sha256 {
-                    return Err(format!("checksum mismatch for {} {}: the registry says {} but the downloaded archive hashes to {}", r.name, r.version, rel.sha256, actual));
+                    return Err(format!(
+                        "checksum mismatch for {} {}: the registry says {} but the downloaded archive hashes to {}",
+                        r.name, r.version, rel.sha256, actual
+                    ));
                 }
                 if let Some(p) = prior {
                     if p.sha256 != actual {
@@ -465,7 +592,10 @@ fn cmd_install(a: &Args, dir: &Path, update: bool, only: Option<&str>) -> Result
                 let actual = pkg_files::content_hash(&files);
                 if let Some(p) = prior {
                     if p.sha256 != actual {
-                        return Err(format!("checksum mismatch for {} {}: killer.lock records {} but the checkout hashes to {}", r.name, r.version, p.sha256, actual));
+                        return Err(format!(
+                            "checksum mismatch for {} {}: killer.lock records {} but the checkout hashes to {}",
+                            r.name, r.version, p.sha256, actual
+                        ));
                     }
                 }
                 pkg_files::write_files(&pkgs_dir.join(&r.name), &files)?;
@@ -474,7 +604,13 @@ fn cmd_install(a: &Args, dir: &Path, update: bool, only: Option<&str>) -> Result
             }
             Source::Path(p) => pkg_files::hash_dir(p)?,
         };
-        locked.push(LockedPackage { name: r.name.clone(), version: r.version.to_string(), source: source_text, sha256: sha, dependencies: r.deps.clone() });
+        locked.push(LockedPackage {
+            name: r.name.clone(),
+            version: r.version.to_string(),
+            source: source_text,
+            sha256: sha,
+            dependencies: r.deps.clone(),
+        });
     }
     // drop installed packages that are no longer needed
     if let Ok(rd) = std::fs::read_dir(&pkgs_dir) {
@@ -489,7 +625,12 @@ fn cmd_install(a: &Args, dir: &Path, update: bool, only: Option<&str>) -> Result
     lock.save(dir)?;
     println!("Installed {} package(s); wrote {}", lock.packages.len(), LOCKFILE);
     for p in &lock.packages {
-        println!("  {} {}  sha256 {}", p.name, p.version, &p.sha256[..12.min(p.sha256.len())]);
+        println!(
+            "  {} {}  sha256 {}",
+            p.name,
+            p.version,
+            &p.sha256[..12.min(p.sha256.len())]
+        );
     }
     Ok(lock)
 }
@@ -500,7 +641,10 @@ fn cmd_list(dir: &Path) -> Result<(), String> {
     let m = Manifest::load(dir)?;
     let lock = Lockfile::load(dir)?;
     println!("{} {}", m.name, m.version);
-    for (label, deps) in [("dependencies", &m.dependencies), ("dev-dependencies", &m.dev_dependencies)] {
+    for (label, deps) in [
+        ("dependencies", &m.dependencies),
+        ("dev-dependencies", &m.dev_dependencies),
+    ] {
         if deps.is_empty() {
             continue;
         }
@@ -514,8 +658,17 @@ fn cmd_list(dir: &Path) -> Result<(), String> {
         }
     }
     if let Some(l) = &lock {
-        let direct: Vec<&str> = m.dependencies.iter().chain(&m.dev_dependencies).map(|d| d.name.as_str()).collect();
-        let trans: Vec<&LockedPackage> = l.packages.iter().filter(|p| !direct.contains(&p.name.as_str())).collect();
+        let direct: Vec<&str> = m
+            .dependencies
+            .iter()
+            .chain(&m.dev_dependencies)
+            .map(|d| d.name.as_str())
+            .collect();
+        let trans: Vec<&LockedPackage> = l
+            .packages
+            .iter()
+            .filter(|p| !direct.contains(&p.name.as_str()))
+            .collect();
         if !trans.is_empty() {
             println!("[transitive]");
             for p in trans {
@@ -529,24 +682,40 @@ fn cmd_list(dir: &Path) -> Result<(), String> {
 fn cmd_publish(a: &Args, dir: &Path) -> Result<(), String> {
     let m = Manifest::load(dir)?;
     if m.dependencies.iter().any(|d| matches!(d.source, DepSource::Path(_))) {
-        return Err("a published package cannot have path dependencies; replace them with registry versions first".to_string());
+        return Err(
+            "a published package cannot have path dependencies; replace them with registry versions first".to_string(),
+        );
     }
     if m.entry_file(dir).is_none() {
-        return Err(format!("no entry file found for `{}` (set `entry` in [package])", m.name));
+        return Err(format!(
+            "no entry file found for `{}` (set `entry` in [package])",
+            m.name
+        ));
     }
     let files = pkg_files::read_files(dir)?;
     let hash = pkg_files::content_hash(&files);
     let pack = pkg_files::pack(&files);
     if a.has("--dry-run") {
-        println!("Would publish {} {} ({} files, {} bytes) sha256 {}", m.name, m.version, files.len(), pack.len(), hash);
+        println!(
+            "Would publish {} {} ({} files, {} bytes) sha256 {}",
+            m.name,
+            m.version,
+            files.len(),
+            pack.len(),
+            hash
+        );
         for (p, _) in &files {
             println!("  {}", p);
         }
         return Ok(());
     }
-    let url = registry_url(a, Some(&m)).ok_or("no registry configured: pass --registry, set KILLER_REGISTRY or add [registry] url to killer.toml")?;
+    let url = registry_url(a, Some(&m))
+        .ok_or("no registry configured: pass --registry, set KILLER_REGISTRY or add [registry] url to killer.toml")?;
     let reg = open_registry(&url, dir)?;
-    let token = a.flag("--token").map(|s| s.to_string()).or_else(|| std::env::var("KILLER_REGISTRY_TOKEN").ok());
+    let token = a
+        .flag("--token")
+        .map(|s| s.to_string())
+        .or_else(|| std::env::var("KILLER_REGISTRY_TOKEN").ok());
     reg.publish(&m.name, &m.version, &pack, token.as_deref())?;
     println!("Published {} {} to {} (sha256 {})", m.name, m.version, reg.url(), hash);
     Ok(())
@@ -556,10 +725,16 @@ fn cmd_publish(a: &Args, dir: &Path) -> Result<(), String> {
 /// as the install that produced the lockfile: review that release first.
 fn cmd_pin(dir: &Path) -> Result<(), String> {
     let lock = Lockfile::load(dir)?.ok_or_else(|| format!("no {} found; run `killer install` first", LOCKFILE))?;
-    let mut text = std::fs::read_to_string(dir.join(MANIFEST)).map_err(|e| format!("cannot read {}: {}", dir.join(MANIFEST).display(), e))?;
+    let mut text = std::fs::read_to_string(dir.join(MANIFEST))
+        .map_err(|e| format!("cannot read {}: {}", dir.join(MANIFEST).display(), e))?;
     let mut n = 0;
     for p in lock.packages.iter().filter(|p| p.source.starts_with("registry+")) {
-        text = pkg_toml::set_in_section(&text, "checksums", &format!("{}@{}", p.name, p.version), &pkg_toml::quote(&p.sha256));
+        text = pkg_toml::set_in_section(
+            &text,
+            "checksums",
+            &format!("{}@{}", p.name, p.version),
+            &pkg_toml::quote(&p.sha256),
+        );
         n += 1;
     }
     Manifest::parse(&text).map_err(|e| format!("refusing to write an invalid manifest: {}", e))?;
@@ -574,11 +749,17 @@ fn cmd_check(dir: &Path) -> Result<(), String> {
     let mut problems: Vec<String> = Vec::new();
     for d in m.dependencies.iter().chain(&m.dev_dependencies) {
         match lock.get(&d.name) {
-            None => problems.push(format!("{} is in killer.toml but not in {}; run `killer_pkg install`", d.name, LOCKFILE)),
+            None => problems.push(format!(
+                "{} is in killer.toml but not in {}; run `killer_pkg install`",
+                d.name, LOCKFILE
+            )),
             Some(p) => {
                 if let (DepSource::Registry(_), Ok(v)) = (&d.source, Version::parse(&p.version)) {
                     if !d.req.matches(&v) {
-                        problems.push(format!("{} is locked at {} which does not satisfy {}; run `killer_pkg install`", d.name, p.version, d.req));
+                        problems.push(format!(
+                            "{} is locked at {} which does not satisfy {}; run `killer_pkg install`",
+                            d.name, p.version, d.req
+                        ));
                     }
                 }
             }
@@ -587,7 +768,10 @@ fn cmd_check(dir: &Path) -> Result<(), String> {
     for p in &lock.packages {
         if let Some(pin) = m.pinned(&p.name, &p.version) {
             if pin != p.sha256 {
-                problems.push(format!("{} {}: killer.toml [checksums] pins {} but killer.lock has {}", p.name, p.version, pin, p.sha256));
+                problems.push(format!(
+                    "{} {}: killer.toml [checksums] pins {} but killer.lock has {}",
+                    p.name, p.version, pin, p.sha256
+                ));
             }
         }
         let loc = pkg_resolve::source_from_lock(&p.source, dir);
@@ -600,12 +784,24 @@ fn cmd_check(dir: &Path) -> Result<(), String> {
             }
         };
         if !target.is_dir() {
-            problems.push(format!("{} {} is not installed at {}; run `killer_pkg install`", p.name, p.version, target.display()));
+            problems.push(format!(
+                "{} {} is not installed at {}; run `killer_pkg install`",
+                p.name,
+                p.version,
+                target.display()
+            ));
             continue;
         }
         match pkg_files::hash_dir(&target) {
             Ok(h) if h == p.sha256 => {}
-            Ok(h) => problems.push(format!("{} {}: checksum mismatch in {}: killer.lock has {} but the files hash to {}", p.name, p.version, target.display(), p.sha256, h)),
+            Ok(h) => problems.push(format!(
+                "{} {}: checksum mismatch in {}: killer.lock has {} but the files hash to {}",
+                p.name,
+                p.version,
+                target.display(),
+                p.sha256,
+                h
+            )),
             Err(e) => problems.push(format!("{} {}: {}", p.name, p.version, e)),
         }
     }
@@ -626,7 +822,15 @@ mod tests {
 
     #[test]
     fn args_parse_flags_and_positionals() {
-        let a = parse_args(&["libA@^1".to_string(), "--registry".to_string(), "x".to_string(), "--dev".to_string(), "-C".to_string(), "d".to_string()]).unwrap();
+        let a = parse_args(&[
+            "libA@^1".to_string(),
+            "--registry".to_string(),
+            "x".to_string(),
+            "--dev".to_string(),
+            "-C".to_string(),
+            "d".to_string(),
+        ])
+        .unwrap();
         assert_eq!(a.pos, vec!["libA@^1".to_string()]);
         assert_eq!(a.flag("--registry"), Some("x"));
         assert_eq!(a.flag("--dir"), Some("d"));
@@ -639,16 +843,27 @@ mod tests {
         assert!(validate_git_value("--upload-pack=touch /tmp/x", "git url").is_err());
         assert!(validate_git_value("-c", "git ref").is_err());
         assert!(validate_git_value("main branch", "git ref").is_err());
-        assert!(validate_git_value("a
-b", "git ref").is_err());
+        assert!(validate_git_value(
+            "a
+b", "git ref"
+        )
+        .is_err());
         assert!(validate_git_value("https://example.com/r.git", "git url").is_ok());
         assert!(validate_git_value("v1.2.3", "git ref").is_ok());
         let proj = std::env::temp_dir().join(format!("killer_gitinj_{}", std::process::id()));
         std::fs::create_dir_all(&proj).unwrap();
-        let mut idx = Index { project: proj.clone(), default_registry: None, locked_git: HashMap::new(), registries: HashMap::new(), git_dirs: HashMap::new() };
+        let mut idx = Index {
+            project: proj.clone(),
+            default_registry: None,
+            locked_git: HashMap::new(),
+            registries: HashMap::new(),
+            git_dirs: HashMap::new(),
+        };
         let e = idx.checkout("dep", "--upload-pack=touch /tmp/pwn", None).unwrap_err();
         assert!(e.contains("unsafe"), "{}", e);
-        let e = idx.checkout("dep", "https://example.com/r.git", Some("--output=x")).unwrap_err();
+        let e = idx
+            .checkout("dep", "https://example.com/r.git", Some("--output=x"))
+            .unwrap_err();
         assert!(e.contains("unsafe"), "{}", e);
         let _ = std::fs::remove_dir_all(&proj);
     }

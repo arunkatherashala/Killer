@@ -1,5 +1,5 @@
-/// Parser and Type System Unit Tests
-/// Tests for lexer indentation, token generation, and type checking
+//! Parser and Type System Unit Tests
+//! Tests for lexer indentation, token generation, and type checking
 
 #[cfg(test)]
 mod parser_tests {

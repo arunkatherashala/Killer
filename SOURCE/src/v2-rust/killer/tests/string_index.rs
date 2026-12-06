@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let dir: PathBuf = std::env::temp_dir().join(format!("killer_str_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "killer_str_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.killer");
     std::fs::write(&path, src).unwrap();
@@ -35,10 +39,14 @@ fn run(src: &str) -> String {
     }
     let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(&dir);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-        .replace("\r\n", "\n")
-        .trim()
-        .to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
@@ -156,4 +164,3 @@ println(len(a), a[2999], a[3000], a[-3000], a[-3001])
 3000 q null q null"#;
     assert_eq!(run(src), expected);
 }
-

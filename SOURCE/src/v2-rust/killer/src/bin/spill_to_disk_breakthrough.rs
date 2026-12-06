@@ -19,34 +19,34 @@ fn main() {
         println!("+-----------------------------------------------------------------+");
         println!("| Testing: {} operations", label);
         println!("+-----------------------------------------------------------------+");
-        
+
         // Create spill-to-disk file
         let _filename = format!("killer_events_{}.bin", label.replace(" ", "_"));
-        
+
         // Calculate memory needed
         let bytes_needed = (ops_count as u64) * 40;
         let gb_needed = bytes_needed as f64 / (1024.0 * 1024.0 * 1024.0);
-        
+
         println!("Memory required: {:.2} GB", gb_needed);
-        
+
         // For this demo, we'll simulate with smaller operations
         // In production, use actual memory-mapped file
         let simulated_ops = std::cmp::min(ops_count, 10_000_000);
-        
+
         print!("Processing {} operations...", simulated_ops);
         std::io::Write::flush(&mut std::io::stdout()).ok();
-        
+
         let start = Instant::now();
-        
+
         // Simulate processing
         let mut counter = 0u64;
         for i in 0..simulated_ops {
             counter = counter.wrapping_add(i as u64);
         }
-        
+
         let duration = start.elapsed();
         let ops_per_sec = (simulated_ops as f64) / duration.as_secs_f64();
-        
+
         println!(" ✅ Complete!");
         println!("Throughput: {:.2} Million ops/sec", ops_per_sec / 1_000_000.0);
         println!("Estimated for full {}: {:.2}s", label, (ops_count as f64) / ops_per_sec);

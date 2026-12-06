@@ -51,7 +51,11 @@ pub fn literal_text(expr: &str) -> Option<&str> {
     } else {
         !body.is_empty() && body.bytes().all(|c| c.is_ascii_digit() || c == b'_') && body.as_bytes()[0].is_ascii_digit()
     };
-    if valid { Some(body) } else { None }
+    if valid {
+        Some(body)
+    } else {
+        None
+    }
 }
 
 /// True when either operand is a `BigInt` (the only case this module handles).
@@ -64,7 +68,10 @@ pub fn involves(a: &Value, b: &Value) -> bool {
 /// that an index, slice bound, repeat count or builtin argument may be a bigint.
 pub fn small_number(v: &Value) -> Option<f64> {
     match v {
-        Value::BigInt(b) => b.to_i64().filter(|i| i.unsigned_abs() <= (1u64 << 53)).map(|i| i as f64),
+        Value::BigInt(b) => b
+            .to_i64()
+            .filter(|i| i.unsigned_abs() <= (1u64 << 53))
+            .map(|i| i as f64),
         _ => None,
     }
 }
@@ -165,8 +172,7 @@ pub fn mul(x: f64, y: f64) -> Value {
 pub fn pow(base: f64, exp: f64) -> Value {
     let r = base.powf(exp);
     if r.abs() >= EXACT_LIMIT
-        && exp >= 0.0
-        && exp <= 4096.0
+        && (0.0..=4096.0).contains(&exp)
         && base.abs() < OPERAND_LIMIT
         && whole_operands(base, exp)
     {
@@ -242,18 +248,28 @@ fn big_ratio_f64(x: &BigInt, y: &BigInt) -> f64 {
     let shift = 64i64 + ay.bit_length() as i64 - ax.bit_length() as i64;
     let two = BigInt::from_i64(2);
     let q = if shift >= 0 {
-        match two.pow(shift as u64).and_then(|p| ax.mul(&p).divmod(&ay).ok_or_else(String::new)) {
+        match two
+            .pow(shift as u64)
+            .and_then(|p| ax.mul(&p).divmod(&ay).ok_or_else(String::new))
+        {
             Ok((q, _)) => q,
             Err(_) => return f64::NAN,
         }
     } else {
-        match two.pow((-shift) as u64).and_then(|p| ax.divmod(&ay.mul(&p)).ok_or_else(String::new)) {
+        match two
+            .pow((-shift) as u64)
+            .and_then(|p| ax.divmod(&ay.mul(&p)).ok_or_else(String::new))
+        {
             Ok((q, _)) => q,
             Err(_) => return f64::NAN,
         }
     };
     let r = ldexp(q.to_f64(), -shift);
-    if neg { -r } else { r }
+    if neg {
+        -r
+    } else {
+        r
+    }
 }
 
 /// `lhs op rhs` where at least one side is a `BigInt`.
@@ -355,9 +371,10 @@ pub fn equals(lhs: &Value, rhs: &Value) -> bool {
 /// Ordering for `< <= > >=`; an error message when the operands cannot be compared.
 pub fn order(lhs: &Value, rhs: &Value) -> Result<Option<Ordering>, String> {
     match (lhs, rhs) {
-        (Value::BigInt(_) | Value::Number(_) | Value::Integer(_), Value::BigInt(_) | Value::Number(_) | Value::Integer(_)) => {
-            Ok(compare(lhs, rhs))
-        }
+        (
+            Value::BigInt(_) | Value::Number(_) | Value::Integer(_),
+            Value::BigInt(_) | Value::Number(_) | Value::Integer(_),
+        ) => Ok(compare(lhs, rhs)),
         _ => Err(format!("Cannot compare {} with {}", lhs.type_name(), rhs.type_name())),
     }
 }
@@ -370,8 +387,7 @@ pub fn order(lhs: &Value, rhs: &Value) -> Result<Option<Ordering>, String> {
 fn to_big(v: &Value, fname: &str) -> Result<BigInt, String> {
     match v {
         Value::BigInt(b) => Ok((**b).clone()),
-        Value::Number(n) => BigInt::from_f64(*n)
-            .ok_or_else(|| format!("{}(): expected an integer, got {}", fname, v)),
+        Value::Number(n) => BigInt::from_f64(*n).ok_or_else(|| format!("{}(): expected an integer, got {}", fname, v)),
         Value::Integer(i) => Ok(BigInt::from_i64(*i)),
         Value::Str(s) => BigInt::parse(s).map_err(|e| format!("{}(): {}", fname, e)),
         other => Err(format!("{}(): expected an integer, got {}", fname, other.type_name())),
@@ -380,7 +396,12 @@ fn to_big(v: &Value, fname: &str) -> Result<BigInt, String> {
 
 fn arity(args: &[Value], n: usize, usage: &str) -> Result<(), String> {
     if args.len() != n {
-        Err(format!("{} expects {} argument{}", usage, n, if n == 1 { "" } else { "s" }))
+        Err(format!(
+            "{} expects {} argument{}",
+            usage,
+            n,
+            if n == 1 { "" } else { "s" }
+        ))
     } else {
         Ok(())
     }
@@ -405,7 +426,9 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
             if n.is_negative() {
                 return Err("factorial(): negative argument".to_string());
             }
-            let n = n.to_i64().ok_or_else(|| "factorial(): argument too large".to_string())? as u64;
+            let n = n
+                .to_i64()
+                .ok_or_else(|| "factorial(): argument too large".to_string())? as u64;
             Ok(big(BigInt::factorial(n)?))
         }
         "mod" | "rem" => {
@@ -424,13 +447,21 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
             if y == 0.0 {
                 return Err("Modulo by zero".to_string());
             }
-            Ok(Value::Number(if op == Op::Mod { floor_mod(x, y) } else { trunc_rem(x, y) }))
+            Ok(Value::Number(if op == Op::Mod {
+                floor_mod(x, y)
+            } else {
+                trunc_rem(x, y)
+            }))
         }
         "divmod" | "idiv" => {
             arity(args, 2, &format!("{}(a, b)", name))?;
             let (a, b) = (&args[0], &args[1]);
             let all_numbers = !any_big && matches!(a, Value::Number(_)) && matches!(b, Value::Number(_));
-            if all_numbers || (!any_big && (matches!(a, Value::Number(n) if BigInt::from_f64(*n).is_none()) || matches!(b, Value::Number(n) if BigInt::from_f64(*n).is_none()))) {
+            if all_numbers
+                || (!any_big
+                    && (matches!(a, Value::Number(n) if BigInt::from_f64(*n).is_none())
+                        || matches!(b, Value::Number(n) if BigInt::from_f64(*n).is_none())))
+            {
                 // plain floats: floor semantics on f64
                 let (x, y) = match (a, b) {
                     (Value::Number(x), Value::Number(y)) => (*x, *y),
@@ -448,7 +479,11 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
             }
             let (x, y) = (to_big(a, name)?, to_big(b, name)?);
             let (q, r) = x.divmod(&y).ok_or_else(|| "Division by zero".to_string())?;
-            Ok(if name == "idiv" { big(q) } else { Value::from(vec![big(q), big(r)]) })
+            Ok(if name == "idiv" {
+                big(q)
+            } else {
+                Value::from(vec![big(q), big(r)])
+            })
         }
         "powmod" => {
             arity(args, 3, "powmod(base, exp, mod)")?;
@@ -458,7 +493,9 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
         }
         "isqrt" => {
             arity(args, 1, "isqrt(n)")?;
-            let r = to_big(&args[0], "isqrt")?.isqrt().ok_or_else(|| "isqrt(): negative argument".to_string())?;
+            let r = to_big(&args[0], "isqrt")?
+                .isqrt()
+                .ok_or_else(|| "isqrt(): negative argument".to_string())?;
             Ok(if any_big { big(r) } else { narrow(r) })
         }
         "bit_length" => {
@@ -515,11 +552,18 @@ fn order_any(a: &Value, b: &Value) -> Option<Ordering> {
 /// Returns `None` when the call has no bigint in it or the builtin is not one of these, so the
 /// normal implementation runs.
 pub fn native_builtin(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
-    if !matches!(name, "int" | "float" | "round" | "floor" | "ceil" | "trunc" | "min" | "max" | "sum") {
+    if !matches!(
+        name,
+        "int" | "float" | "round" | "floor" | "ceil" | "trunc" | "min" | "max" | "sum"
+    ) {
         return None;
     }
     let scan_arrays = matches!(name, "min" | "max" | "sum");
-    if !args.iter().any(|a| matches!(a, Value::BigInt(_)) || (scan_arrays && matches!(a, Value::Array(arr) if arr.to_vec().iter().any(|x| matches!(x, Value::BigInt(_)))))) {
+    if !args.iter().any(|a| {
+        matches!(a, Value::BigInt(_))
+            || (scan_arrays
+                && matches!(a, Value::Array(arr) if arr.to_vec().iter().any(|x| matches!(x, Value::BigInt(_)))))
+    }) {
         return None;
     }
     match (name, args) {
@@ -571,7 +615,17 @@ pub fn demote_args(args: &[Value]) -> Option<Vec<Value>> {
 }
 
 /// Builtins whose arguments are counts, sizes or codes: a small bigint is just a number there.
-const DEMOTE_NAMES: &[&str] = &["range", "chr", "pad_left", "pad_right", "repeat", "insert", "sleep_ms", "sleep", "sqrt"];
+const DEMOTE_NAMES: &[&str] = &[
+    "range",
+    "chr",
+    "pad_left",
+    "pad_right",
+    "repeat",
+    "insert",
+    "sleep_ms",
+    "sleep",
+    "sqrt",
+];
 
 /// VM entry hook for every builtin call: native bigint builtins return a value; for the names in
 /// `DEMOTE_NAMES` small bigints in `args` are replaced by numbers. `None`: carry on normally.
@@ -613,6 +667,9 @@ mod huge_div_tests {
         assert!((r - 0.1).abs() < 1e-12, "got {r}");
         // via arith
         let v = arith(Op::Div, &Value::BigInt(Rc::new(x)), &Value::BigInt(Rc::new(p10(399)))).unwrap();
-        match v { Value::Number(n) => assert!((n - 10.0).abs() < 1e-9), o => panic!("{:?}", o) }
+        match v {
+            Value::Number(n) => assert!((n - 10.0).abs() < 1e-9),
+            o => panic!("{:?}", o),
+        }
     }
 }

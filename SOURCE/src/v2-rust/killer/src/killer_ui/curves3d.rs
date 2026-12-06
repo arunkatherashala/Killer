@@ -3,8 +3,8 @@
 //! Curve evaluation, arc-length parameterization, and extrusion
 //! of 2D profiles along 3D curves.
 
+use super::geometry3d::{BufferGeometry, Triangle, Vertex};
 use super::scene3d::Vec3;
-use super::geometry3d::{BufferGeometry, Vertex, Triangle};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Curve Trait
@@ -49,17 +49,29 @@ pub struct CatmullRomCurve {
 
 impl CatmullRomCurve {
     pub fn new(points: Vec<Vec3>) -> Self {
-        CatmullRomCurve { points, tension: 0.5, closed: false }
+        CatmullRomCurve {
+            points,
+            tension: 0.5,
+            closed: false,
+        }
     }
 
-    pub fn closed(mut self) -> Self { self.closed = true; self }
-    pub fn with_tension(mut self, t: f64) -> Self { self.tension = t; self }
+    pub fn closed(mut self) -> Self {
+        self.closed = true;
+        self
+    }
+    pub fn with_tension(mut self, t: f64) -> Self {
+        self.tension = t;
+        self
+    }
 }
 
 impl Curve for CatmullRomCurve {
     fn point_at(&self, t: f64) -> Vec3 {
         let n = self.points.len();
-        if n < 2 { return if n == 1 { self.points[0] } else { Vec3::ZERO }; }
+        if n < 2 {
+            return if n == 1 { self.points[0] } else { Vec3::ZERO };
+        }
         let total = if self.closed { n } else { n - 1 };
         let scaled = t * total as f64;
         let i = (scaled.floor() as usize).min(total - 1);
@@ -90,8 +102,7 @@ fn catmull_rom_interp(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f64, tension: f
     let interp = |a: f64, b: f64, c: f64, d: f64| -> f64 {
         let m1 = s * (c - a);
         let m2 = s * (d - b);
-        (2.0 * t3 - 3.0 * t2 + 1.0) * b + (t3 - 2.0 * t2 + t) * m1
-            + (-2.0 * t3 + 3.0 * t2) * c + (t3 - t2) * m2
+        (2.0 * t3 - 3.0 * t2 + 1.0) * b + (t3 - 2.0 * t2 + t) * m1 + (-2.0 * t3 + 3.0 * t2) * c + (t3 - t2) * m2
     };
     Vec3::new(
         interp(p0.x, p1.x, p2.x, p3.x),
@@ -107,7 +118,10 @@ fn catmull_rom_interp(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f64, tension: f
 /// Cubic Bezier curve with 4 control points.
 #[derive(Debug, Clone)]
 pub struct CubicBezier {
-    pub p0: Vec3, pub p1: Vec3, pub p2: Vec3, pub p3: Vec3,
+    pub p0: Vec3,
+    pub p1: Vec3,
+    pub p2: Vec3,
+    pub p3: Vec3,
 }
 
 impl CubicBezier {
@@ -138,7 +152,9 @@ impl Curve for CubicBezier {
 /// Quadratic Bezier curve with 3 control points.
 #[derive(Debug, Clone)]
 pub struct QuadraticBezier {
-    pub p0: Vec3, pub p1: Vec3, pub p2: Vec3,
+    pub p0: Vec3,
+    pub p1: Vec3,
+    pub p2: Vec3,
 }
 
 impl Curve for QuadraticBezier {
@@ -159,7 +175,8 @@ impl Curve for QuadraticBezier {
 /// Simple line segment between two points.
 #[derive(Debug, Clone)]
 pub struct LineCurve {
-    pub start: Vec3, pub end: Vec3,
+    pub start: Vec3,
+    pub end: Vec3,
 }
 
 impl Curve for LineCurve {
@@ -187,7 +204,11 @@ pub fn extrude_along_curve(curve: &dyn Curve, radius: f64, segments: usize, radi
         let tangent = curve.tangent_at(t);
 
         // Build local frame (Frenet frame)
-        let up = if tangent.y.abs() < 0.99 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let up = if tangent.y.abs() < 0.99 {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
         let normal = tangent.cross(&up).normalize();
         let binormal = tangent.cross(&normal).normalize();
 
@@ -196,7 +217,11 @@ pub fn extrude_along_curve(curve: &dyn Curve, radius: f64, segments: usize, radi
             let (cos_a, sin_a) = (angle.cos(), angle.sin());
             let n = normal.scale(cos_a).add(&binormal.scale(sin_a));
             let p = pos.add(&n.scale(radius));
-            vertices.push(Vertex { position: p, normal: n, uv: [t, j as f64 / radial as f64] });
+            vertices.push(Vertex {
+                position: p,
+                normal: n,
+                uv: [t, j as f64 / radial as f64],
+            });
         }
     }
 
@@ -212,7 +237,12 @@ pub fn extrude_along_curve(curve: &dyn Curve, radius: f64, segments: usize, radi
         }
     }
 
-    let mut geo = BufferGeometry { vertices, indices, bounding_box: None, bounding_sphere: None };
+    let mut geo = BufferGeometry {
+        vertices,
+        indices,
+        bounding_box: None,
+        bounding_sphere: None,
+    };
     geo.compute_bounds();
     geo
 }
@@ -228,8 +258,10 @@ mod tests {
     #[test]
     fn catmull_rom_basic() {
         let curve = CatmullRomCurve::new(vec![
-            Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0),
-            Vec3::new(2.0, 0.0, 0.0), Vec3::new(3.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(3.0, 1.0, 0.0),
         ]);
         let start = curve.point_at(0.0);
         let end = curve.point_at(1.0);
@@ -240,9 +272,12 @@ mod tests {
     #[test]
     fn catmull_rom_closed() {
         let curve = CatmullRomCurve::new(vec![
-            Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0),
-            Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 0.0),
-        ]).closed();
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ])
+        .closed();
         let p0 = curve.point_at(0.0);
         let p1 = curve.point_at(1.0);
         assert!((p0.x - p1.x).abs() < 0.01);
@@ -251,8 +286,10 @@ mod tests {
     #[test]
     fn cubic_bezier() {
         let curve = CubicBezier::new(
-            Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0),
-            Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
         );
         let mid = curve.point_at(0.5);
         assert!((mid.x - 0.5).abs() < 0.1);
@@ -262,7 +299,9 @@ mod tests {
     #[test]
     fn quadratic_bezier() {
         let curve = QuadraticBezier {
-            p0: Vec3::ZERO, p1: Vec3::new(0.5, 1.0, 0.0), p2: Vec3::new(1.0, 0.0, 0.0),
+            p0: Vec3::ZERO,
+            p1: Vec3::new(0.5, 1.0, 0.0),
+            p2: Vec3::new(1.0, 0.0, 0.0),
         };
         let mid = curve.point_at(0.5);
         assert!((mid.x - 0.5).abs() < 0.01);
@@ -271,30 +310,42 @@ mod tests {
 
     #[test]
     fn line_curve() {
-        let curve = LineCurve { start: Vec3::ZERO, end: Vec3::new(10.0, 0.0, 0.0) };
+        let curve = LineCurve {
+            start: Vec3::ZERO,
+            end: Vec3::new(10.0, 0.0, 0.0),
+        };
         assert!((curve.point_at(0.5).x - 5.0).abs() < 0.01);
         assert!((curve.arc_length(100) - 10.0).abs() < 0.1);
     }
 
     #[test]
     fn curve_sample() {
-        let curve = LineCurve { start: Vec3::ZERO, end: Vec3::new(1.0, 0.0, 0.0) };
+        let curve = LineCurve {
+            start: Vec3::ZERO,
+            end: Vec3::new(1.0, 0.0, 0.0),
+        };
         let pts = curve.sample(10);
         assert_eq!(pts.len(), 11);
     }
 
     #[test]
     fn curve_tangent() {
-        let curve = LineCurve { start: Vec3::ZERO, end: Vec3::new(1.0, 0.0, 0.0) };
+        let curve = LineCurve {
+            start: Vec3::ZERO,
+            end: Vec3::new(1.0, 0.0, 0.0),
+        };
         let t = curve.tangent_at(0.5);
         assert!((t.x - 1.0).abs() < 0.01);
     }
 
     #[test]
     fn tube_extrude() {
-        let curve = LineCurve { start: Vec3::ZERO, end: Vec3::new(0.0, 5.0, 0.0) };
+        let curve = LineCurve {
+            start: Vec3::ZERO,
+            end: Vec3::new(0.0, 5.0, 0.0),
+        };
         let geo = extrude_along_curve(&curve, 0.5, 8, 6);
-        assert!(geo.vertices.len() > 0);
-        assert!(geo.indices.len() > 0);
+        assert!(!geo.vertices.is_empty());
+        assert!(!geo.indices.is_empty());
     }
 }

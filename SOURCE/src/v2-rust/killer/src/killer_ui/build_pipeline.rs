@@ -36,7 +36,9 @@ pub struct ModuleGraph {
 
 impl ModuleGraph {
     pub fn new() -> Self {
-        ModuleGraph { modules: HashMap::new() }
+        ModuleGraph {
+            modules: HashMap::new(),
+        }
     }
 
     pub fn add_module(&mut self, module: ModuleNode) {
@@ -47,7 +49,9 @@ impl ModuleGraph {
         self.modules.get(path)
     }
 
-    pub fn module_count(&self) -> usize { self.modules.len() }
+    pub fn module_count(&self) -> usize {
+        self.modules.len()
+    }
 
     pub fn total_size(&self) -> usize {
         self.modules.values().map(|m| m.size_bytes).sum()
@@ -59,7 +63,9 @@ impl ModuleGraph {
 }
 
 impl Default for ModuleGraph {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -89,7 +95,9 @@ pub fn tree_shake(graph: &ModuleGraph) -> TreeShakeResult {
     let mut worklist = entries.clone();
 
     while let Some(path) = worklist.pop() {
-        if used_modules.contains(&path) { continue; }
+        if used_modules.contains(&path) {
+            continue;
+        }
         used_modules.insert(path.clone());
 
         if let Some(module) = graph.get(&path) {
@@ -107,17 +115,25 @@ pub fn tree_shake(graph: &ModuleGraph) -> TreeShakeResult {
         }
     }
 
-    let dead_modules: Vec<String> = graph.modules.keys()
+    let dead_modules: Vec<String> = graph
+        .modules
+        .keys()
         .filter(|p| !used_modules.contains(*p))
         .cloned()
         .collect();
 
-    let savings_bytes: usize = dead_modules.iter()
+    let savings_bytes: usize = dead_modules
+        .iter()
         .filter_map(|p| graph.get(p))
         .map(|m| m.size_bytes)
         .sum();
 
-    TreeShakeResult { used_modules, used_symbols, dead_modules, savings_bytes }
+    TreeShakeResult {
+        used_modules,
+        used_symbols,
+        dead_modules,
+        savings_bytes,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -159,7 +175,8 @@ pub fn code_split(graph: &ModuleGraph) -> SplitResult {
         }
     }
 
-    let vendor_size: usize = vendor_modules.iter()
+    let vendor_size: usize = vendor_modules
+        .iter()
         .filter_map(|p| graph.get(p))
         .map(|m| m.size_bytes)
         .sum();
@@ -175,13 +192,19 @@ pub fn code_split(graph: &ModuleGraph) -> SplitResult {
     }
 
     let total_size = entry_chunks.iter().map(|c| c.size_bytes).sum();
-    SplitResult { chunks: entry_chunks, total_size }
+    SplitResult {
+        chunks: entry_chunks,
+        total_size,
+    }
 }
 
 fn simple_hash(input: &str, size: usize) -> String {
     // Simple content-based hash for cache busting
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in input.bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+    for b in input.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
     h ^= size as u64;
     format!("{:08x}", h as u32)
 }
@@ -206,10 +229,8 @@ pub fn minify(code: &str) -> String {
         let next = chars.get(i + 1).copied().unwrap_or('\0');
 
         // Handle string literals
-        if !in_line_comment && !in_block_comment {
-            if (ch == '"' || ch == '\'') && last_ch != '\\' {
-                in_string = !in_string;
-            }
+        if !in_line_comment && !in_block_comment && (ch == '"' || ch == '\'') && last_ch != '\\' {
+            in_string = !in_string;
         }
 
         if in_string {
@@ -227,7 +248,9 @@ pub fn minify(code: &str) -> String {
             continue;
         }
         if in_line_comment {
-            if ch == '\n' { in_line_comment = false; }
+            if ch == '\n' {
+                in_line_comment = false;
+            }
             i += 1;
             continue;
         }
@@ -284,22 +307,31 @@ pub struct ChunkAnalysis {
 }
 
 pub fn analyze_bundles(split: &SplitResult) -> BundleAnalysis {
-    let chunks: Vec<ChunkAnalysis> = split.chunks.iter().map(|c| {
-        ChunkAnalysis {
+    let chunks: Vec<ChunkAnalysis> = split
+        .chunks
+        .iter()
+        .map(|c| ChunkAnalysis {
             name: c.name.clone(),
             raw_size: c.size_bytes,
             module_count: c.modules.len(),
-        }
-    }).collect();
+        })
+        .collect();
 
     let total_raw = split.total_size;
     // Estimate ~30% savings from minification
     let total_minified = (total_raw as f64 * 0.70) as usize;
     let savings_pct = if total_raw > 0 {
         ((total_raw - total_minified) as f64 / total_raw as f64) * 100.0
-    } else { 0.0 };
+    } else {
+        0.0
+    };
 
-    BundleAnalysis { chunks, total_raw, total_minified, savings_pct }
+    BundleAnalysis {
+        chunks,
+        total_raw,
+        total_minified,
+        savings_pct,
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -349,7 +381,9 @@ pub fn build(graph: &ModuleGraph, config: &BuildConfig) -> BuildResult {
     let shake_savings = if config.tree_shake {
         let result = tree_shake(graph);
         result.savings_bytes
-    } else { 0 };
+    } else {
+        0
+    };
 
     let split = if config.code_split {
         code_split(graph)
@@ -399,8 +433,14 @@ mod tests {
             path: "app.killer".into(),
             exports: vec!["App".into()],
             imports: vec![
-                ImportRef { from: "router.killer".into(), symbols: vec!["Router".into()] },
-                ImportRef { from: "utils.killer".into(), symbols: vec!["format".into()] },
+                ImportRef {
+                    from: "router.killer".into(),
+                    symbols: vec!["Router".into()],
+                },
+                ImportRef {
+                    from: "utils.killer".into(),
+                    symbols: vec!["format".into()],
+                },
             ],
             size_bytes: 5000,
             is_entry: true,
@@ -499,7 +539,7 @@ mod tests {
         let g = sample_graph();
         let config = BuildConfig::default();
         let result = build(&g, &config);
-        assert!(result.chunks.len() >= 1);
+        assert!(!result.chunks.is_empty());
         assert!(result.tree_shake_savings > 0);
         assert!(result.total_output < result.total_raw);
     }

@@ -46,7 +46,7 @@ impl std::fmt::Display for AuditAction {
 #[derive(Debug, Clone)]
 pub enum AuditResult {
     Success,
-    Failure(String),  // Failure reason
+    Failure(String), // Failure reason
 }
 
 impl std::fmt::Display for AuditResult {
@@ -67,7 +67,7 @@ pub struct AuditTrail {
     pub action: AuditAction,
     pub entity_type: String,
     pub entity_id: String,
-    pub changes: HashMap<String, (String, String)>,  // field: (before, after)
+    pub changes: HashMap<String, (String, String)>, // field: (before, after)
     pub ip_address: String,
     pub result: AuditResult,
     pub context: HashMap<String, String>,
@@ -150,7 +150,10 @@ impl AuditTrail {
             if i > 0 {
                 changes_json.push(',');
             }
-            changes_json.push_str(&format!(r#""{}": {{"before":"{}","after":"{}"}}"#, field, before, after));
+            changes_json.push_str(&format!(
+                r#""{}": {{"before":"{}","after":"{}"}}"#,
+                field, before, after
+            ));
         }
         changes_json.push('}');
 
@@ -238,13 +241,7 @@ impl AuditStorage for InMemoryAuditStorage {
     fn query_by_user(&self, user_id: &str) -> Result<Vec<AuditTrail>, String> {
         self.trails
             .lock()
-            .map(|trails| {
-                trails
-                    .iter()
-                    .filter(|t| t.user_id == user_id)
-                    .cloned()
-                    .collect()
-            })
+            .map(|trails| trails.iter().filter(|t| t.user_id == user_id).cloned().collect())
             .map_err(|_| "Failed to acquire lock".to_string())
     }
 
@@ -316,7 +313,13 @@ impl AuditLogger {
         amount: String,
         ip_address: String,
     ) -> Result<(), String> {
-        let mut trail = AuditTrail::new(user_id, AuditAction::Transfer, "Account".to_string(), from_account, ip_address);
+        let mut trail = AuditTrail::new(
+            user_id,
+            AuditAction::Transfer,
+            "Account".to_string(),
+            from_account,
+            ip_address,
+        );
 
         trail = trail
             .with_change("to_account".to_string(), "".to_string(), to_account)
@@ -338,9 +341,7 @@ impl AuditLogger {
     }
 
     pub fn export_csv(&self, trails: &[AuditTrail]) -> String {
-        let mut csv = String::from(
-            "ID,Timestamp,UserID,Action,EntityType,EntityID,Changes,IPAddress,Result\n",
-        );
+        let mut csv = String::from("ID,Timestamp,UserID,Action,EntityType,EntityID,Changes,IPAddress,Result\n");
 
         for trail in trails {
             csv.push_str(&trail.to_csv_line());
@@ -424,7 +425,7 @@ mod tests {
 
         logger
             .log_action(
-                "user-2".to_string(),  
+                "user-2".to_string(),
                 AuditAction::Login,
                 "Session".to_string(),
                 "sess-2".to_string(),

@@ -38,29 +38,41 @@ pub struct GridPlacement {
 
 impl GridPlacement {
     pub fn auto() -> Self {
-        GridPlacement { col_start: 0, col_span: 1, row_start: 0, row_span: 1 }
+        GridPlacement {
+            col_start: 0,
+            col_span: 1,
+            row_start: 0,
+            row_span: 1,
+        }
     }
 
     pub fn at(col: usize, row: usize) -> Self {
-        GridPlacement { col_start: col, col_span: 1, row_start: row, row_span: 1 }
+        GridPlacement {
+            col_start: col,
+            col_span: 1,
+            row_start: row,
+            row_span: 1,
+        }
     }
 
     pub fn span(col: usize, row: usize, col_span: usize, row_span: usize) -> Self {
-        GridPlacement { col_start: col, col_span, row_start: row, row_span }
+        GridPlacement {
+            col_start: col,
+            col_span,
+            row_start: row,
+            row_span,
+        }
     }
 }
 
 /// Alignment within a grid cell.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum GridAlign {
     Start,
     Center,
     End,
+    #[default]
     Stretch,
-}
-
-impl Default for GridAlign {
-    fn default() -> Self { GridAlign::Stretch }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -91,29 +103,36 @@ impl GridDefinition {
 
     /// Set columns: e.g., `cols(vec![Fr(1.0), Fr(1.0), Fr(1.0)])` for 3 equal columns.
     pub fn cols(mut self, tracks: Vec<TrackSize>) -> Self {
-        self.columns = tracks; self
+        self.columns = tracks;
+        self
     }
 
     /// Shorthand: N equal fractional columns.
     pub fn equal_cols(mut self, n: usize) -> Self {
-        self.columns = vec![TrackSize::Fr(1.0); n]; self
+        self.columns = vec![TrackSize::Fr(1.0); n];
+        self
     }
 
     /// Set rows.
     pub fn rows(mut self, tracks: Vec<TrackSize>) -> Self {
-        self.rows = tracks; self
+        self.rows = tracks;
+        self
     }
 
     pub fn gap(mut self, col: f64, row: f64) -> Self {
-        self.col_gap = col; self.row_gap = row; self
+        self.col_gap = col;
+        self.row_gap = row;
+        self
     }
 
     pub fn justify(mut self, align: GridAlign) -> Self {
-        self.justify_items = align; self
+        self.justify_items = align;
+        self
     }
 
     pub fn align(mut self, align: GridAlign) -> Self {
-        self.align_items = align; self
+        self.align_items = align;
+        self
     }
 
     /// Parse CSS-like column definition: "1fr 200px auto 2fr"
@@ -128,28 +147,34 @@ impl GridDefinition {
         self
     }
 
-    pub fn col_count(&self) -> usize { self.columns.len() }
+    pub fn col_count(&self) -> usize {
+        self.columns.len()
+    }
 }
 
 impl Default for GridDefinition {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn parse_track_list(spec: &str) -> Vec<TrackSize> {
-    spec.split_whitespace().map(|token| {
-        if token.ends_with("fr") {
-            let n: f64 = token.trim_end_matches("fr").parse().unwrap_or(1.0);
-            TrackSize::Fr(n)
-        } else if token.ends_with("px") {
-            let n: f64 = token.trim_end_matches("px").parse().unwrap_or(0.0);
-            TrackSize::Px(n)
-        } else if token == "auto" {
-            TrackSize::Auto
-        } else {
-            // Try as plain number → Px
-            token.parse::<f64>().map(TrackSize::Px).unwrap_or(TrackSize::Auto)
-        }
-    }).collect()
+    spec.split_whitespace()
+        .map(|token| {
+            if token.ends_with("fr") {
+                let n: f64 = token.trim_end_matches("fr").parse().unwrap_or(1.0);
+                TrackSize::Fr(n)
+            } else if token.ends_with("px") {
+                let n: f64 = token.trim_end_matches("px").parse().unwrap_or(0.0);
+                TrackSize::Px(n)
+            } else if token == "auto" {
+                TrackSize::Auto
+            } else {
+                // Try as plain number → Px
+                token.parse::<f64>().map(TrackSize::Px).unwrap_or(TrackSize::Auto)
+            }
+        })
+        .collect()
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -192,13 +217,14 @@ pub fn compute_grid(
     // Determine number of rows needed
     let num_items = items.len();
     let explicit_rows = def.rows.len();
-    let max_explicit_row = items.iter()
+    let max_explicit_row = items
+        .iter()
         .filter(|it| it.placement.row_start > 0)
         .map(|it| it.placement.row_start - 1 + it.placement.row_span)
         .max()
         .unwrap_or(0);
     let auto_rows = if num_items > 0 {
-        ((num_items + num_cols - 1) / num_cols).max(explicit_rows).max(max_explicit_row)
+        num_items.div_ceil(num_cols).max(explicit_rows).max(max_explicit_row)
     } else {
         explicit_rows.max(1)
     };
@@ -209,9 +235,9 @@ pub fn compute_grid(
 
     // Resolve row heights
     let total_row_gap = def.row_gap * (auto_rows.saturating_sub(1)) as f64;
-    let row_defs: Vec<TrackSize> = (0..auto_rows).map(|i| {
-        def.rows.get(i).cloned().unwrap_or(TrackSize::Fr(1.0))
-    }).collect();
+    let row_defs: Vec<TrackSize> = (0..auto_rows)
+        .map(|i| def.rows.get(i).cloned().unwrap_or(TrackSize::Fr(1.0)))
+        .collect();
     let row_heights = resolve_tracks(&row_defs, container_height - total_row_gap);
 
     // Compute column and row offsets
@@ -233,7 +259,9 @@ pub fn compute_grid(
             (c, r)
         };
 
-        if col >= col_widths.len() || row >= row_heights.len() { continue; }
+        if col >= col_widths.len() || row >= row_heights.len() {
+            continue;
+        }
 
         // Handle spans
         let col_span = item.placement.col_span.min(num_cols - col);
@@ -241,24 +269,32 @@ pub fn compute_grid(
 
         let x = col_offsets[col];
         let y = row_offsets[row];
-        let width: f64 = (0..col_span).map(|i| {
-            col_widths.get(col + i).unwrap_or(&0.0)
-        }).sum::<f64>() + def.col_gap * (col_span.saturating_sub(1)) as f64;
-        let height: f64 = (0..row_span).map(|i| {
-            row_heights.get(row + i).unwrap_or(&0.0)
-        }).sum::<f64>() + def.row_gap * (row_span.saturating_sub(1)) as f64;
+        let width: f64 = (0..col_span)
+            .map(|i| col_widths.get(col + i).unwrap_or(&0.0))
+            .sum::<f64>()
+            + def.col_gap * (col_span.saturating_sub(1)) as f64;
+        let height: f64 = (0..row_span)
+            .map(|i| row_heights.get(row + i).unwrap_or(&0.0))
+            .sum::<f64>()
+            + def.row_gap * (row_span.saturating_sub(1)) as f64;
 
         result.push(ComputedGridItem {
             id: item.id.clone(),
-            x, y, width, height,
-            col, row,
+            x,
+            y,
+            width,
+            height,
+            col,
+            row,
         });
     }
     result
 }
 
 fn resolve_tracks(tracks: &[TrackSize], available: f64) -> Vec<f64> {
-    if tracks.is_empty() { return vec![available]; }
+    if tracks.is_empty() {
+        return vec![available];
+    }
 
     let mut sizes = vec![0.0f64; tracks.len()];
     let mut remaining = available;
@@ -267,10 +303,20 @@ fn resolve_tracks(tracks: &[TrackSize], available: f64) -> Vec<f64> {
     // First pass: fixed + auto sizes
     for (i, track) in tracks.iter().enumerate() {
         match track {
-            TrackSize::Px(px) => { sizes[i] = *px; remaining -= px; }
-            TrackSize::Auto => { sizes[i] = 0.0; /* Will get share of remaining */ }
-            TrackSize::Fr(fr) => { total_fr += fr; }
-            TrackSize::MinMax(min, _max) => { sizes[i] = *min; remaining -= min; }
+            TrackSize::Px(px) => {
+                sizes[i] = *px;
+                remaining -= px;
+            }
+            TrackSize::Auto => {
+                sizes[i] = 0.0; /* Will get share of remaining */
+            }
+            TrackSize::Fr(fr) => {
+                total_fr += fr;
+            }
+            TrackSize::MinMax(min, _max) => {
+                sizes[i] = *min;
+                remaining -= min;
+            }
         }
     }
 
@@ -286,7 +332,9 @@ fn resolve_tracks(tracks: &[TrackSize], available: f64) -> Vec<f64> {
                     TrackSize::Fr(fr) => {
                         sizes[i] = (fr / total_fr) * fr_remaining.max(0.0);
                     }
-                    TrackSize::Auto => { sizes[i] = 50.0; }
+                    TrackSize::Auto => {
+                        sizes[i] = 50.0;
+                    }
                     _ => {}
                 }
             }
@@ -316,7 +364,9 @@ fn compute_offsets(sizes: &[f64], gap: f64) -> Vec<f64> {
     for (i, size) in sizes.iter().enumerate() {
         offsets.push(pos);
         pos += size;
-        if i < sizes.len() - 1 { pos += gap; }
+        if i < sizes.len() - 1 {
+            pos += gap;
+        }
     }
     offsets
 }
@@ -332,12 +382,14 @@ mod tests {
     #[test]
     fn equal_columns() {
         let def = GridDefinition::new().equal_cols(3).gap(10.0, 10.0);
-        let items: Vec<GridItem> = (0..6).map(|i| GridItem {
-            id: format!("item-{}", i),
-            placement: GridPlacement::auto(),
-            min_width: 0.0,
-            min_height: 0.0,
-        }).collect();
+        let items: Vec<GridItem> = (0..6)
+            .map(|i| GridItem {
+                id: format!("item-{}", i),
+                placement: GridPlacement::auto(),
+                min_width: 0.0,
+                min_height: 0.0,
+            })
+            .collect();
         let result = compute_grid(&def, &items, 340.0, 200.0);
         assert_eq!(result.len(), 6);
         // 340 - 20 (2 gaps) = 320 / 3 ≈ 106.67 per col
@@ -348,14 +400,15 @@ mod tests {
 
     #[test]
     fn fixed_and_fr_columns() {
-        let def = GridDefinition::new()
-            .parse_columns("200px 1fr 1fr")
-            .gap(0.0, 0.0);
-        let items: Vec<GridItem> = (0..3).map(|i| GridItem {
-            id: format!("{}", i),
-            placement: GridPlacement::auto(),
-            min_width: 0.0, min_height: 0.0,
-        }).collect();
+        let def = GridDefinition::new().parse_columns("200px 1fr 1fr").gap(0.0, 0.0);
+        let items: Vec<GridItem> = (0..3)
+            .map(|i| GridItem {
+                id: format!("{}", i),
+                placement: GridPlacement::auto(),
+                min_width: 0.0,
+                min_height: 0.0,
+            })
+            .collect();
         let result = compute_grid(&def, &items, 600.0, 100.0);
         assert_eq!(result[0].width, 200.0);
         assert!((result[1].width - 200.0).abs() < 1.0); // (600-200)/2
@@ -369,12 +422,14 @@ mod tests {
             GridItem {
                 id: "a".into(),
                 placement: GridPlacement::at(1, 1),
-                min_width: 0.0, min_height: 0.0,
+                min_width: 0.0,
+                min_height: 0.0,
             },
             GridItem {
                 id: "b".into(),
                 placement: GridPlacement::at(3, 2),
-                min_width: 0.0, min_height: 0.0,
+                min_width: 0.0,
+                min_height: 0.0,
             },
         ];
         let result = compute_grid(&def, &items, 300.0, 200.0);
@@ -387,13 +442,12 @@ mod tests {
     #[test]
     fn column_span() {
         let def = GridDefinition::new().equal_cols(3).gap(10.0, 10.0);
-        let items = vec![
-            GridItem {
-                id: "wide".into(),
-                placement: GridPlacement::span(1, 1, 2, 1),
-                min_width: 0.0, min_height: 0.0,
-            },
-        ];
+        let items = vec![GridItem {
+            id: "wide".into(),
+            placement: GridPlacement::span(1, 1, 2, 1),
+            min_width: 0.0,
+            min_height: 0.0,
+        }];
         // 300 - 20 = 280 / 3 ≈ 93.33 per col, span 2 = 93.33*2 + 10 gap = 196.67
         let result = compute_grid(&def, &items, 300.0, 100.0);
         assert!((result[0].width - 196.67).abs() < 1.0);
@@ -412,11 +466,14 @@ mod tests {
     #[test]
     fn gap_applied() {
         let def = GridDefinition::new().equal_cols(2).gap(20.0, 20.0);
-        let items: Vec<GridItem> = (0..4).map(|i| GridItem {
-            id: format!("{}", i),
-            placement: GridPlacement::auto(),
-            min_width: 0.0, min_height: 0.0,
-        }).collect();
+        let items: Vec<GridItem> = (0..4)
+            .map(|i| GridItem {
+                id: format!("{}", i),
+                placement: GridPlacement::auto(),
+                min_width: 0.0,
+                min_height: 0.0,
+            })
+            .collect();
         let result = compute_grid(&def, &items, 220.0, 220.0);
         // 220 - 20 = 200 / 2 = 100 per col
         assert_eq!(result[0].x, 0.0);
@@ -426,11 +483,14 @@ mod tests {
     #[test]
     fn single_column() {
         let def = GridDefinition::new().equal_cols(1);
-        let items: Vec<GridItem> = (0..3).map(|i| GridItem {
-            id: format!("{}", i),
-            placement: GridPlacement::auto(),
-            min_width: 0.0, min_height: 0.0,
-        }).collect();
+        let items: Vec<GridItem> = (0..3)
+            .map(|i| GridItem {
+                id: format!("{}", i),
+                placement: GridPlacement::auto(),
+                min_width: 0.0,
+                min_height: 0.0,
+            })
+            .collect();
         let result = compute_grid(&def, &items, 400.0, 300.0);
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].col, 0);
@@ -449,7 +509,8 @@ mod tests {
         let items = vec![GridItem {
             id: "a".into(),
             placement: GridPlacement::auto(),
-            min_width: 0.0, min_height: 0.0,
+            min_width: 0.0,
+            min_height: 0.0,
         }];
         let result = compute_grid(&def, &items, 400.0, 100.0);
         // 400 / 2 = 200 each

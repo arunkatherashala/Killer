@@ -10,11 +10,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_mod_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_mod_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 struct Case {
@@ -33,14 +48,23 @@ fn cases() -> Vec<Case> {
         .filter(|l| !l.starts_with('L'))
         .map(|l| {
             let p: Vec<&str> = l.split(' ').collect();
-            Case { kind: p[0].chars().next().unwrap(), a: p[1].into(), b: p[2].into(), modulo: p[3].into(), rem: p[4].into() }
+            Case {
+                kind: p[0].chars().next().unwrap(),
+                a: p[1].into(),
+                b: p[2].into(),
+                modulo: p[3].into(),
+                rem: p[4].into(),
+            }
         })
         .collect()
 }
 
 fn loop_expected(name: &str) -> String {
     let text = std::fs::read_to_string(DATA).unwrap();
-    text.lines().find_map(|l| l.strip_prefix(&format!("L {} ", name))).unwrap().to_string()
+    text.lines()
+        .find_map(|l| l.strip_prefix(&format!("L {} ", name)))
+        .unwrap()
+        .to_string()
 }
 
 /// A Killer literal for the case operand: negative numbers are parenthesised, bigints get an `n`.
@@ -57,10 +81,18 @@ fn lit(kind: char, s: &str) -> String {
             let v: f64 = s.parse().unwrap();
             let t = format!("{}", v); // plain decimal, round-trips, never an exponent
             let t = if t.contains('.') { t } else { format!("{}.0", t) };
-            if v < 0.0 { format!("({})", t) } else { t }
+            if v < 0.0 {
+                format!("({})", t)
+            } else {
+                t
+            }
         }
         _ => {
-            if s.starts_with('-') { format!("({})", s) } else { s.to_string() }
+            if s.starts_with('-') {
+                format!("({})", s)
+            } else {
+                s.to_string()
+            }
         }
     }
 }
@@ -69,7 +101,9 @@ fn same(kind: char, got: &str, want: &str, ctx: &str) {
     if kind == 'B' {
         assert_eq!(got, want, "{}", ctx);
     } else {
-        let g: f64 = got.parse().unwrap_or_else(|_| panic!("{}: unparsable output {:?}", ctx, got));
+        let g: f64 = got
+            .parse()
+            .unwrap_or_else(|_| panic!("{}: unparsable output {:?}", ctx, got));
         let w: f64 = want.parse().unwrap();
         assert!(g == w, "{}: got {} want {}", ctx, got, want);
     }
@@ -77,7 +111,13 @@ fn same(kind: char, got: &str, want: &str, ctx: &str) {
 
 fn check_lines(out: &str, cs: &[&Case], pick: impl Fn(&Case) -> &String, what: &str) {
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), cs.len(), "{}: wrong line count, output starts {:?}", what, &out[..out.len().min(300)]);
+    assert_eq!(
+        lines.len(),
+        cs.len(),
+        "{}: wrong line count, output starts {:?}",
+        what,
+        &out[..out.len().min(300)]
+    );
     for (c, got) in cs.iter().zip(lines) {
         same(c.kind, got, pick(c), &format!("{}: {} % {}", what, c.a, c.b));
     }
@@ -89,9 +129,15 @@ fn numeric(cs: &[Case]) -> Vec<&Case> {
 
 fn pair_list(nums: &[&Case]) -> String {
     // one line: a multi-line top-level list literal is not supported by the statement parser
-    let items: Vec<String> = nums.iter().map(|c| format!("[{}, {}]", lit(c.kind, &c.a), lit(c.kind, &c.b))).collect();
-    format!("cases = [{}]
-", items.join(", "))
+    let items: Vec<String> = nums
+        .iter()
+        .map(|c| format!("[{}, {}]", lit(c.kind, &c.a), lit(c.kind, &c.b)))
+        .collect();
+    format!(
+        "cases = [{}]
+",
+        items.join(", ")
+    )
 }
 
 #[test]
@@ -133,7 +179,11 @@ fn compound_assignment_matches_python() {
     let nums = numeric(&cs);
     let mut src = String::new();
     for c in &nums {
-        src.push_str(&format!("x = {}\nx %= {}\nprintln(x)\n", lit(c.kind, &c.a), lit(c.kind, &c.b)));
+        src.push_str(&format!(
+            "x = {}\nx %= {}\nprintln(x)\n",
+            lit(c.kind, &c.a),
+            lit(c.kind, &c.b)
+        ));
     }
     check_lines(&run(&src), &nums, |c| &c.modulo, "%=");
 }
@@ -153,13 +203,19 @@ fn native_function_jit_matches_python() {
 #[test]
 fn builtins_mod_and_rem_match_python() {
     let cs = cases();
-    let picks: [(&str, fn(&Case) -> &String); 2] = [("mod", |c| &c.modulo), ("rem", |c| &c.rem)];
+    type Pick = (&'static str, fn(&Case) -> &String);
+    let picks: [Pick; 2] = [("mod", |c| &c.modulo), ("rem", |c| &c.rem)];
     for (name, pick) in picks {
         for kinds in [&['I', 'F'][..], &['B'][..]] {
             let sel: Vec<&Case> = cs.iter().filter(|c| kinds.contains(&c.kind)).collect();
             let mut src = String::new();
             for c in &sel {
-                src.push_str(&format!("println({}({}, {}))\n", name, lit(c.kind, &c.a), lit(c.kind, &c.b)));
+                src.push_str(&format!(
+                    "println({}({}, {}))\n",
+                    name,
+                    lit(c.kind, &c.a),
+                    lit(c.kind, &c.b)
+                ));
             }
             check_lines(&run(&src), &sel, pick, name);
         }
@@ -204,7 +260,10 @@ fn documented_examples() {
 #[test]
 fn zero_results_print_as_plain_zero() {
     // floor modulo of an exact multiple is +0, never -0
-    assert_eq!(run("println(-6 % 3)\nprintln(6 % -3)\nprintln(-6.0 % 3.0)\nprintln(rem(-6, 3))\n"), "0\n0\n0\n0");
+    assert_eq!(
+        run("println(-6 % 3)\nprintln(6 % -3)\nprintln(-6.0 % 3.0)\nprintln(rem(-6, 3))\n"),
+        "0\n0\n0\n0"
+    );
 }
 
 #[test]
@@ -212,12 +271,16 @@ fn division_by_zero_still_errors_for_all_three() {
     let src = "try { println(5 % 0) } catch e { println(e) }\ntry { println(rem(5, 0)) } catch e { println(e) }\n\
                try { println(mod(5, 0)) } catch e { println(e) }\ntry { println(rem(5n, 0n)) } catch e { println(e) }\n\
                try { println(5n % 0n) } catch e { println(e) }\n";
-    assert_eq!(run(src), "Modulo by zero\nModulo by zero\nModulo by zero\nModulo by zero\nModulo by zero");
+    assert_eq!(
+        run(src),
+        "Modulo by zero\nModulo by zero\nModulo by zero\nModulo by zero\nModulo by zero"
+    );
 }
 
 #[test]
 fn infinities_and_nan_follow_python() {
-    let src = "inf = 1e999\nprintln(5 % inf)\nprintln(-5 % inf)\nprintln(5 % -inf)\nprintln(-5 % -inf)\nprintln(inf % 3)\n\
+    let src =
+        "inf = 1e999\nprintln(5 % inf)\nprintln(-5 % inf)\nprintln(5 % -inf)\nprintln(-5 % -inf)\nprintln(inf % 3)\n\
                println(rem(5, inf))\nprintln(rem(-5, inf))\nprintln(rem(inf, 3))\nprintln(mod(-5, inf))\n";
     assert_eq!(run(src), "5\ninf\n-inf\n-5\nNaN\n5\n-5\nNaN\ninf");
 }
@@ -230,5 +293,8 @@ fn script_defined_mod_and_rem_win_over_the_builtins() {
 
 #[test]
 fn builtins_accept_mixed_bigint_and_number_arguments() {
-    assert_eq!(run("println(rem(-7n, 3))\nprintln(mod(-7, 3n))\nprintln(rem(7n, -3n))\nprintln(type(mod(-7n, 3n)))\n"), "-1\n2\n1\nbigint");
+    assert_eq!(
+        run("println(rem(-7n, 3))\nprintln(mod(-7, 3n))\nprintln(rem(7n, -3n))\nprintln(type(mod(-7n, 3n)))\n"),
+        "-1\n2\n1\nbigint"
+    );
 }

@@ -183,7 +183,15 @@ pub fn signing_key(alg: PkAlg, v: &Value, who: &str) -> Result<SignKey, String> 
         Value::Str(s) => {
             let label = pem_label(s).ok_or_else(|| not_a_key(alg, who, "private key"))?;
             let pem = s.trim();
-            let bad = |form: &str| format!("{}(): {}: the {} PEM is not a valid {} private key", who, alg.name(), form, f.short());
+            let bad = |form: &str| {
+                format!(
+                    "{}(): {}: the {} PEM is not a valid {} private key",
+                    who,
+                    alg.name(),
+                    form,
+                    f.short()
+                )
+            };
             match (f, label) {
                 (_, "PUBLIC KEY") | (_, "RSA PUBLIC KEY") => Err(format!(
                     "{}(): {} signing needs the private key, but a public key (BEGIN {}) was given",
@@ -196,15 +204,31 @@ pub fn signing_key(alg: PkAlg, v: &Value, who: &str) -> Result<SignKey, String> 
                     who,
                     alg.name()
                 )),
-                (Family::Rsa, "PRIVATE KEY") => rsa_private(alg, rsa::PrivateKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?, who),
-                (Family::Rsa, "RSA PRIVATE KEY") => rsa_private(alg, rsa::PrivateKey::from_pkcs1_pem(pem).map_err(|_| bad("PKCS#1"))?, who),
-                (Family::P256, "PRIVATE KEY") => Ok(SignKey::P256(p256::ecdsa::SigningKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?)),
-                (Family::P256, "EC PRIVATE KEY") => Ok(SignKey::P256(p256::ecdsa::SigningKey::from(p256::SecretKey::from_sec1_pem(pem).map_err(|_| bad("SEC1"))?))),
-                (Family::P384, "PRIVATE KEY") => Ok(SignKey::P384(p384::ecdsa::SigningKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?)),
-                (Family::P384, "EC PRIVATE KEY") => Ok(SignKey::P384(p384::ecdsa::SigningKey::from(p384::SecretKey::from_sec1_pem(pem).map_err(|_| bad("SEC1"))?))),
-                (Family::Ed25519, "PRIVATE KEY") => {
-                    Ok(SignKey::Ed25519(Box::new(ed25519_dalek::SigningKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?)))
-                }
+                (Family::Rsa, "PRIVATE KEY") => rsa_private(
+                    alg,
+                    rsa::PrivateKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?,
+                    who,
+                ),
+                (Family::Rsa, "RSA PRIVATE KEY") => rsa_private(
+                    alg,
+                    rsa::PrivateKey::from_pkcs1_pem(pem).map_err(|_| bad("PKCS#1"))?,
+                    who,
+                ),
+                (Family::P256, "PRIVATE KEY") => Ok(SignKey::P256(
+                    p256::ecdsa::SigningKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?,
+                )),
+                (Family::P256, "EC PRIVATE KEY") => Ok(SignKey::P256(p256::ecdsa::SigningKey::from(
+                    p256::SecretKey::from_sec1_pem(pem).map_err(|_| bad("SEC1"))?,
+                ))),
+                (Family::P384, "PRIVATE KEY") => Ok(SignKey::P384(
+                    p384::ecdsa::SigningKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?,
+                )),
+                (Family::P384, "EC PRIVATE KEY") => Ok(SignKey::P384(p384::ecdsa::SigningKey::from(
+                    p384::SecretKey::from_sec1_pem(pem).map_err(|_| bad("SEC1"))?,
+                ))),
+                (Family::Ed25519, "PRIVATE KEY") => Ok(SignKey::Ed25519(Box::new(
+                    ed25519_dalek::SigningKey::from_pkcs8_pem(pem).map_err(|_| bad("PKCS#8"))?,
+                ))),
                 _ => Err(format!(
                     "{}(): {}: the PEM ({}) is not {} private key",
                     who,
@@ -227,9 +251,21 @@ pub fn verifying_key(alg: PkAlg, v: &Value, who: &str) -> Result<VerifyKey, Stri
             let label = pem_label(s).ok_or_else(|| not_a_key(alg, who, "public key"))?;
             let pem = s.trim();
             let forms = if f == Family::Rsa { "SPKI or PKCS#1" } else { "SPKI" };
-            let bad = || format!("{}(): {}: the PEM is not a valid {} public key ({})", who, alg.name(), f.short(), forms);
+            let bad = || {
+                format!(
+                    "{}(): {}: the PEM is not a valid {} public key ({})",
+                    who,
+                    alg.name(),
+                    f.short(),
+                    forms
+                )
+            };
             if label.ends_with("PRIVATE KEY") {
-                return Err(format!("{}(): {} verification takes the public key (BEGIN PUBLIC KEY), not a private key", who, alg.name()));
+                return Err(format!(
+                    "{}(): {} verification takes the public key (BEGIN PUBLIC KEY), not a private key",
+                    who,
+                    alg.name()
+                ));
             }
             if label == "CERTIFICATE" {
                 return Err(format!(
@@ -239,13 +275,21 @@ pub fn verifying_key(alg: PkAlg, v: &Value, who: &str) -> Result<VerifyKey, Stri
                 ));
             }
             match (f, label) {
-                (Family::Rsa, "PUBLIC KEY") => rsa_public(alg, rsa::PublicKey::from_public_key_pem(pem).map_err(|_| bad())?, who),
-                (Family::Rsa, "RSA PUBLIC KEY") => rsa_public(alg, rsa::PublicKey::from_pkcs1_pem(pem).map_err(|_| bad())?, who),
-                (Family::P256, "PUBLIC KEY") => Ok(VerifyKey::P256(p256::ecdsa::VerifyingKey::from_public_key_pem(pem).map_err(|_| bad())?)),
-                (Family::P384, "PUBLIC KEY") => Ok(VerifyKey::P384(p384::ecdsa::VerifyingKey::from_public_key_pem(pem).map_err(|_| bad())?)),
-                (Family::Ed25519, "PUBLIC KEY") => {
-                    Ok(VerifyKey::Ed25519(Box::new(ed25519_dalek::VerifyingKey::from_public_key_pem(pem).map_err(|_| bad())?)))
+                (Family::Rsa, "PUBLIC KEY") => {
+                    rsa_public(alg, rsa::PublicKey::from_public_key_pem(pem).map_err(|_| bad())?, who)
                 }
+                (Family::Rsa, "RSA PUBLIC KEY") => {
+                    rsa_public(alg, rsa::PublicKey::from_pkcs1_pem(pem).map_err(|_| bad())?, who)
+                }
+                (Family::P256, "PUBLIC KEY") => Ok(VerifyKey::P256(
+                    p256::ecdsa::VerifyingKey::from_public_key_pem(pem).map_err(|_| bad())?,
+                )),
+                (Family::P384, "PUBLIC KEY") => Ok(VerifyKey::P384(
+                    p384::ecdsa::VerifyingKey::from_public_key_pem(pem).map_err(|_| bad())?,
+                )),
+                (Family::Ed25519, "PUBLIC KEY") => Ok(VerifyKey::Ed25519(Box::new(
+                    ed25519_dalek::VerifyingKey::from_public_key_pem(pem).map_err(|_| bad())?,
+                ))),
                 _ => Err(bad()),
             }
         }
@@ -310,26 +354,47 @@ fn jwk_common(alg: PkAlg, d: &SharedDict, who: &str) -> Result<(), String> {
     if f != Family::Rsa {
         let crv = jwk_text(d, "crv");
         if crv.as_deref() != Some(f.short()) {
-            let extra = if crv.as_deref() == Some("Ed448") { " (Ed448 is not supported)" } else { "" };
-            return Err(format!("{}(): {} key dict: crv must be \"{}\"{}", who, name, f.short(), extra));
+            let extra = if crv.as_deref() == Some("Ed448") {
+                " (Ed448 is not supported)"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "{}(): {} key dict: crv must be \"{}\"{}",
+                who,
+                name,
+                f.short(),
+                extra
+            ));
         }
     }
     match d.get("alg") {
         None | Some(Value::Null) => {}
         Some(Value::Str(a)) if a.as_str() == name => {}
-        Some(_) => return Err(format!("{}(): {} key dict: alg, when given, must be \"{}\"", who, name, name)),
+        Some(_) => {
+            return Err(format!(
+                "{}(): {} key dict: alg, when given, must be \"{}\"",
+                who, name, name
+            ))
+        }
     }
     match d.get("use") {
         None | Some(Value::Null) => {}
         Some(Value::Str(u)) if u.as_str() == "sig" => {}
-        Some(_) => return Err(format!("{}(): {} key dict: use, when given, must be \"sig\"", who, name)),
+        Some(_) => {
+            return Err(format!(
+                "{}(): {} key dict: use, when given, must be \"sig\"",
+                who, name
+            ))
+        }
     }
     Ok(())
 }
 
 /// A base64url member of the JWK.
 fn jwk_bytes(alg: PkAlg, d: &SharedDict, k: &str, who: &str) -> Result<Vec<u8>, String> {
-    let s = jwk_text(d, k).ok_or_else(|| format!("{}(): {} key dict: {} must be a base64url string", who, alg.name(), k))?;
+    let s = jwk_text(d, k)
+        .ok_or_else(|| format!("{}(): {} key dict: {} must be a base64url string", who, alg.name(), k))?;
     b64url_decode(&s).map_err(|e| format!("{}(): {} key dict: {}: {}", who, alg.name(), k, e))
 }
 
@@ -338,7 +403,14 @@ fn jwk_fixed(alg: PkAlg, d: &SharedDict, k: &str, who: &str) -> Result<Vec<u8>, 
     let raw = jwk_bytes(alg, d, k, who)?;
     let want = alg.family().field_len();
     if raw.len() != want {
-        return Err(format!("{}(): {} key dict: {} must be {} bytes (got {})", who, alg.name(), k, want, raw.len()));
+        return Err(format!(
+            "{}(): {} key dict: {} must be {} bytes (got {})",
+            who,
+            alg.name(),
+            k,
+            want,
+            raw.len()
+        ));
     }
     Ok(raw)
 }
@@ -351,7 +423,8 @@ fn jwk_uint(alg: PkAlg, d: &SharedDict, k: &str, bits: u32, who: &str) -> Result
     if trimmed.is_empty() {
         return Err(format!("{}(): {} key dict: {} must not be zero", who, alg.name(), k));
     }
-    rsa::BoxedUint::from_be_slice(trimmed, bits).map_err(|_| format!("{}(): {} key dict: {} is longer than the modulus", who, alg.name(), k))
+    rsa::BoxedUint::from_be_slice(trimmed, bits)
+        .map_err(|_| format!("{}(): {} key dict: {} is longer than the modulus", who, alg.name(), k))
 }
 
 /// n and e of an RSA JWK, and the modulus size in bits (rounded up to whole bytes).
@@ -371,7 +444,8 @@ fn jwk_public(alg: PkAlg, d: &SharedDict, who: &str) -> Result<VerifyKey, String
     match alg.family() {
         Family::Rsa => {
             let (n, e, _) = jwk_rsa_public(alg, d, who)?;
-            let k = rsa::PublicKey::new(n, e).map_err(|_| format!("{}(): {} key dict: n, e is not a valid RSA public key", who, name))?;
+            let k = rsa::PublicKey::new(n, e)
+                .map_err(|_| format!("{}(): {} key dict: n, e is not a valid RSA public key", who, name))?;
             rsa_public(alg, k, who)
         }
         Family::P256 => {
@@ -402,20 +476,32 @@ fn ed_public(alg: PkAlg, d: &SharedDict, who: &str) -> Result<ed25519_dalek::Ver
     let x = jwk_fixed(alg, d, "x", who)?;
     let mut raw = [0u8; 32];
     raw.copy_from_slice(&x);
-    ed25519_dalek::VerifyingKey::from_bytes(&raw).map_err(|_| format!("{}(): {} key dict: x is not a valid Ed25519 public key", who, alg.name()))
+    ed25519_dalek::VerifyingKey::from_bytes(&raw).map_err(|_| {
+        format!(
+            "{}(): {} key dict: x is not a valid Ed25519 public key",
+            who,
+            alg.name()
+        )
+    })
 }
 
 fn jwk_private(alg: PkAlg, d: &SharedDict, who: &str) -> Result<SignKey, String> {
     jwk_common(alg, d, who)?;
     let name = alg.name();
     if !jwk_has(d, "d") {
-        return Err(format!("{}(): {} signing needs the private key: the JWK has no d", who, name));
+        return Err(format!(
+            "{}(): {} signing needs the private key: the JWK has no d",
+            who, name
+        ));
     }
     let mismatch = || format!("{}(): {} key dict: d does not match the public key", who, name);
     match alg.family() {
         Family::Rsa => {
             if jwk_has(d, "oth") {
-                return Err(format!("{}(): {} key dict: multi-prime RSA keys (oth) are not supported", who, name));
+                return Err(format!(
+                    "{}(): {} key dict: multi-prime RSA keys (oth) are not supported",
+                    who, name
+                ));
             }
             let (n, e, bits) = jwk_rsa_public(alg, d, who)?;
             let priv_d = jwk_uint(alg, d, "d", bits, who)?;
@@ -424,8 +510,12 @@ fn jwk_private(alg: PkAlg, d: &SharedDict, who: &str) -> Result<SignKey, String>
                 (false, false) => Vec::new(),
                 _ => return Err(format!("{}(): {} key dict: give both p and q, or neither", who, name)),
             };
-            let k = rsa::PrivateKey::from_components(n, e, priv_d, primes)
-                .map_err(|_| format!("{}(): {} key dict: n, e, d (p, q) is not a valid RSA private key", who, name))?;
+            let k = rsa::PrivateKey::from_components(n, e, priv_d, primes).map_err(|_| {
+                format!(
+                    "{}(): {} key dict: n, e, d (p, q) is not a valid RSA private key",
+                    who, name
+                )
+            })?;
             rsa_private(alg, k, who)
         }
         Family::P256 => {
@@ -434,7 +524,8 @@ fn jwk_private(alg: PkAlg, d: &SharedDict, who: &str) -> Result<SignKey, String>
                 _ => return Err(mismatch()),
             };
             let raw = jwk_fixed(alg, d, "d", who)?;
-            let k = p256::ecdsa::SigningKey::from_slice(&raw).map_err(|_| format!("{}(): {} key dict: d is not a valid P-256 private key", who, name))?;
+            let k = p256::ecdsa::SigningKey::from_slice(&raw)
+                .map_err(|_| format!("{}(): {} key dict: d is not a valid P-256 private key", who, name))?;
             if k.verifying_key() != &public {
                 return Err(format!("{}(): {} key dict: d does not match x, y", who, name));
             }
@@ -446,7 +537,8 @@ fn jwk_private(alg: PkAlg, d: &SharedDict, who: &str) -> Result<SignKey, String>
                 _ => return Err(mismatch()),
             };
             let raw = jwk_fixed(alg, d, "d", who)?;
-            let k = p384::ecdsa::SigningKey::from_slice(&raw).map_err(|_| format!("{}(): {} key dict: d is not a valid P-384 private key", who, name))?;
+            let k = p384::ecdsa::SigningKey::from_slice(&raw)
+                .map_err(|_| format!("{}(): {} key dict: d is not a valid P-384 private key", who, name))?;
             if k.verifying_key() != &public {
                 return Err(format!("{}(): {} key dict: d does not match x, y", who, name));
             }
@@ -517,12 +609,24 @@ impl SignKey {
                 let mut rng = OsRng;
                 let k = (**k).clone();
                 let sig = match alg {
-                    PkAlg::Rs256 => rsa::pkcs1v15::SigningKey::<Sha256>::new(k).try_sign_with_rng(&mut rng, data).map(|s| s.to_vec()),
-                    PkAlg::Rs384 => rsa::pkcs1v15::SigningKey::<Sha384>::new(k).try_sign_with_rng(&mut rng, data).map(|s| s.to_vec()),
-                    PkAlg::Rs512 => rsa::pkcs1v15::SigningKey::<Sha512>::new(k).try_sign_with_rng(&mut rng, data).map(|s| s.to_vec()),
-                    PkAlg::Ps256 => rsa::pss::SigningKey::<Sha256>::new(k).try_sign_with_rng(&mut rng, data).map(|s| s.to_vec()),
-                    PkAlg::Ps384 => rsa::pss::SigningKey::<Sha384>::new(k).try_sign_with_rng(&mut rng, data).map(|s| s.to_vec()),
-                    PkAlg::Ps512 => rsa::pss::SigningKey::<Sha512>::new(k).try_sign_with_rng(&mut rng, data).map(|s| s.to_vec()),
+                    PkAlg::Rs256 => rsa::pkcs1v15::SigningKey::<Sha256>::new(k)
+                        .try_sign_with_rng(&mut rng, data)
+                        .map(|s| s.to_vec()),
+                    PkAlg::Rs384 => rsa::pkcs1v15::SigningKey::<Sha384>::new(k)
+                        .try_sign_with_rng(&mut rng, data)
+                        .map(|s| s.to_vec()),
+                    PkAlg::Rs512 => rsa::pkcs1v15::SigningKey::<Sha512>::new(k)
+                        .try_sign_with_rng(&mut rng, data)
+                        .map(|s| s.to_vec()),
+                    PkAlg::Ps256 => rsa::pss::SigningKey::<Sha256>::new(k)
+                        .try_sign_with_rng(&mut rng, data)
+                        .map(|s| s.to_vec()),
+                    PkAlg::Ps384 => rsa::pss::SigningKey::<Sha384>::new(k)
+                        .try_sign_with_rng(&mut rng, data)
+                        .map(|s| s.to_vec()),
+                    PkAlg::Ps512 => rsa::pss::SigningKey::<Sha512>::new(k)
+                        .try_sign_with_rng(&mut rng, data)
+                        .map(|s| s.to_vec()),
                     _ => return Err(fail(alg.name())),
                 };
                 sig.map_err(|_| fail(alg.name()))
@@ -549,7 +653,13 @@ fn bad_sig() -> String {
 
 fn check_len(alg: &str, sig: &[u8], want: usize, form: &str) -> Result<(), String> {
     if sig.len() != want {
-        return Err(format!("jwt_verify(): invalid signature ({} needs {} bytes{}, got {})", alg, want, form, sig.len()));
+        return Err(format!(
+            "jwt_verify(): invalid signature ({} needs {} bytes{}, got {})",
+            alg,
+            want,
+            form,
+            sig.len()
+        ));
     }
     Ok(())
 }

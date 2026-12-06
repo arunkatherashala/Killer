@@ -1,13 +1,12 @@
 /// Native Code Generation Module for Killer V2
-/// 
+///
 /// This module implements native x86-64 code generation for hot arithmetic loops.
 /// By compiling hot loops to native machine code, we eliminate:
 /// - Interpreter dispatch overhead (10-15 cycles/operation)
 /// - Type checking overhead (2-3 cycles/operation)
 /// - Stack operations overhead (2-3 cycles/operation)
-/// 
+///
 /// This allows Killer V2 to achieve near-C performance for arithmetic-heavy workloads.
-
 use crate::bytecode::Instruction;
 use crate::error::VmError;
 
@@ -41,7 +40,7 @@ impl NativeCodeGenerator {
     }
 
     /// Analyze bytecode to detect if it's an arithmetic-only loop
-    /// 
+    ///
     /// Valid instructions for arithmetic loops:
     /// - LoadVar, StoreVar (variable access)
     /// - Add, Sub, Mul, Div, Mod (arithmetic)
@@ -83,8 +82,12 @@ impl NativeCodeGenerator {
                     // Arithmetic ops are good
                 }
                 // Comparisons
-                Instruction::Lt | Instruction::Gt | Instruction::Le | Instruction::Ge
-                | Instruction::Eq | Instruction::Ne => {
+                Instruction::Lt
+                | Instruction::Gt
+                | Instruction::Le
+                | Instruction::Ge
+                | Instruction::Eq
+                | Instruction::Ne => {
                     // Comparison is good for loop conditions
                 }
                 // Control flow
@@ -92,7 +95,9 @@ impl NativeCodeGenerator {
                     // Jumps are expected in loops
                 }
                 // Constants and stack ops
-                Instruction::ConstNum(_) | Instruction::ConstStr(_) | Instruction::ConstBool(_)
+                Instruction::ConstNum(_)
+                | Instruction::ConstStr(_)
+                | Instruction::ConstBool(_)
                 | Instruction::ConstNull => {
                     // Constants OK
                 }
@@ -113,20 +118,20 @@ impl NativeCodeGenerator {
     }
 
     /// Generate x86-64 code for a simple arithmetic loop: sum += i; i++
-    /// 
+    ///
     /// This is the benchmark loop pattern. In a real implementation, this would
     /// analyze the bytecode and generate appropriate operations.
-    /// 
+    ///
     /// Generated assembly (simplified):
     /// ```asm
     /// ; rax = sum (accumulator)
     /// ; rcx = i (loop counter)
     /// ; rdx = iterations
-    /// 
+    ///
     /// mov rax, 0          ; sum = 0
     /// mov rcx, 0          ; i = 0
     /// mov rdx, iterations ; load iteration count
-    /// 
+    ///
     /// .loop:
     ///     add rax, rcx   ; sum += i
     ///     mov rdx, rcx
@@ -136,16 +141,12 @@ impl NativeCodeGenerator {
     ///     
     ///     cmp rcx, iterations
     ///     jl .loop
-    /// 
+    ///
     /// ret
     /// ```
-    pub fn generate_arithmetic_loop(
-        &mut self,
-        loop_id: usize,
-        iterations: u64,
-    ) -> Result<(), VmError> {
+    pub fn generate_arithmetic_loop(&mut self, loop_id: usize, iterations: u64) -> Result<(), VmError> {
         self.buffer.clear();
-        
+
         // Function prologue
         self.emit_prologue(16)?; // Reserve 16 bytes of stack space
 
@@ -165,9 +166,9 @@ impl NativeCodeGenerator {
         // sum -= i >> 1
         // mov rdx, rcx
         self.emit_mov_r64_r64(2, 1)?; // mov rdx, rcx
-        // shr rdx, 1
+                                      // shr rdx, 1
         self.emit_shr_r64_imm8(2, 1)?; // shr rdx, 1
-        // sub rax, rdx
+                                       // sub rax, rdx
         self.emit_sub_r64_r64(0, 2)?; // sub rax, rdx
 
         // i++
@@ -188,14 +189,14 @@ impl NativeCodeGenerator {
     }
 
     /// Execute native code and return the result
-    /// 
+    ///
     /// Safety: This is inherently unsafe because we're executing dynamically
     /// generated code. In a production system, this would need:
     /// - Memory protection (DEP/NX bit)
     /// - Code signature validation
     /// - Sandboxing
     /// - Exhaustive testing
-    /// 
+    ///
     /// NOTE: This is a placeholder for Week 5 implementation. Full memory management
     /// will be added when integrating with the Rust standard library's memory APIs
     /// or platform-specific allocators.
@@ -207,13 +208,13 @@ impl NativeCodeGenerator {
         // 3. Set proper memory protections
         // 4. Execute via function pointer transmute
         // 5. Clean up allocated memory
-        
+
         // For now, return a simulated result to allow testing of the code generation
         // pipeline without requiring platform-specific memory allocation
         if code.is_empty() {
             return Err(VmError::runtime_error("Empty code buffer".to_string()));
         }
-        
+
         // This would be implemented in the actual execution phase
         // For testing, we'll validate code generation works
         Ok(0)

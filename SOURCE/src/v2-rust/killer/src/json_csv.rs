@@ -63,11 +63,7 @@ pub fn json_pretty(json_str: &str, indent: usize) -> Result<String, String> {
                 result.push_str(&indent_str.repeat(current_indent));
             }
             '}' | ']' => {
-                current_indent = if current_indent > 0 {
-                    current_indent - 1
-                } else {
-                    0
-                };
+                current_indent = if current_indent > 0 { current_indent - 1 } else { 0 };
                 result.push('\n');
                 result.push_str(&indent_str.repeat(current_indent));
                 result.push(ch);
@@ -104,9 +100,7 @@ pub struct CsvRow {
 
 impl CsvRow {
     pub fn new() -> Self {
-        CsvRow {
-            fields: Vec::new(),
-        }
+        CsvRow { fields: Vec::new() }
     }
 
     pub fn add_field(&mut self, field: &str) {
@@ -204,10 +198,7 @@ fn parse_csv_line(line: &str, delimiter: char) -> Result<Vec<String>, String> {
 }
 
 /// Convert list of dicts to CSV string
-pub fn to_csv(
-    rows: &[HashMap<String, String>],
-    delimiter: char,
-) -> Result<String, String> {
+pub fn to_csv(rows: &[HashMap<String, String>], delimiter: char) -> Result<String, String> {
     if rows.is_empty() {
         return Ok(String::new());
     }
@@ -217,7 +208,7 @@ pub fn to_csv(
     headers.sort(); // For consistent ordering
 
     let mut csv = String::new();
-    
+
     // Write header line
     csv.push_str(&headers.join(&delimiter.to_string()));
     csv.push('\n');
@@ -249,7 +240,7 @@ pub fn to_yaml(dict: &HashMap<String, String>, indent: usize) -> String {
         result.push_str(&indent_str);
         result.push_str(key);
         result.push_str(": ");
-        
+
         // Quote strings with special characters
         if value.contains('\n') || value.contains(':') {
             result.push('|');
@@ -272,24 +263,24 @@ pub fn to_yaml(dict: &HashMap<String, String>, indent: usize) -> String {
 /// Convert YAML-like string to dict (simple parser)
 pub fn parse_yaml(yaml_str: &str) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
-    
+
     for line in yaml_str.lines() {
         let trimmed = line.trim();
-        
+
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        
+
         if let Some(colon_pos) = trimmed.find(':') {
             let key = trimmed[..colon_pos].trim().to_string();
             let value = trimmed[colon_pos + 1..].trim().to_string();
-            
+
             if !key.is_empty() {
                 result.insert(key, value);
             }
         }
     }
-    
+
     Ok(result)
 }
 
@@ -336,20 +327,17 @@ pub fn is_valid_json(json_str: &str) -> bool {
 /// Example: "user.name" or "data.items.0"
 pub fn json_get_path(json_dict: &HashMap<String, String>, path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split('.').collect();
-    
+
     if parts.is_empty() {
         return None;
     }
-    
+
     // For now, simple implementation - just get first level
     json_dict.get(parts[0]).cloned()
 }
 
 /// Merge two dicts
-pub fn merge_dicts(
-    dict1: &HashMap<String, String>,
-    dict2: &HashMap<String, String>,
-) -> HashMap<String, String> {
+pub fn merge_dicts(dict1: &HashMap<String, String>, dict2: &HashMap<String, String>) -> HashMap<String, String> {
     let mut result = dict1.clone();
     for (key, value) in dict2 {
         result.insert(key.clone(), value.clone());
@@ -358,22 +346,15 @@ pub fn merge_dicts(
 }
 
 /// Filter CSV rows by condition (simple implementation)
-pub fn filter_csv_rows(
-    rows: &[HashMap<String, String>],
-    field: &str,
-    value: &str,
-) -> Vec<HashMap<String, String>> {
+pub fn filter_csv_rows(rows: &[HashMap<String, String>], field: &str, value: &str) -> Vec<HashMap<String, String>> {
     rows.iter()
-        .filter(|row| row.get(field).map_or(false, |v| v.contains(value)))
+        .filter(|row| row.get(field).is_some_and(|v| v.contains(value)))
         .cloned()
         .collect()
 }
 
 /// Sort CSV rows by field
-pub fn sort_csv_rows(
-    rows: &mut [HashMap<String, String>],
-    field: &str,
-) {
+pub fn sort_csv_rows(rows: &mut [HashMap<String, String>], field: &str) {
     rows.sort_by(|a, b| {
         let a_val = a.get(field).cloned().unwrap_or_default();
         let b_val = b.get(field).cloned().unwrap_or_default();

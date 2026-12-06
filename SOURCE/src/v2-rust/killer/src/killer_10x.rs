@@ -4,10 +4,10 @@
 // Boosts production readiness score from 7/10 → 10/10
 // ══════════════════════════════════════════════════════════════════════════════
 
-use crate::value::Value;
 use crate::error::VmError;
+use crate::value::Value;
 use std::collections::HashMap;
-use std::io::{Read, Write, BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 
@@ -70,10 +70,21 @@ impl KillerManifest {
         let mut in_deps = false;
         for line in content.lines() {
             let line = line.trim();
-            if line.is_empty() || line.starts_with('#') { continue; }
-            if line == "[package]" { in_deps = false; continue; }
-            if line == "[dependencies]" { in_deps = true; continue; }
-            if line.starts_with('[') { in_deps = false; continue; }
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line == "[package]" {
+                in_deps = false;
+                continue;
+            }
+            if line == "[dependencies]" {
+                in_deps = true;
+                continue;
+            }
+            if line.starts_with('[') {
+                in_deps = false;
+                continue;
+            }
 
             if let Some(eq) = line.find('=') {
                 let key = line[..eq].trim().trim_matches('"');
@@ -102,8 +113,7 @@ fn find_manifest() -> Result<KillerManifest, String> {
 }
 
 fn save_manifest(m: &KillerManifest) -> Result<(), String> {
-    std::fs::write("killer.toml", m.to_toml())
-        .map_err(|e| format!("Failed to write killer.toml: {}", e))
+    std::fs::write("killer.toml", m.to_toml()).map_err(|e| format!("Failed to write killer.toml: {}", e))
 }
 
 // SemVer comparison
@@ -135,21 +145,25 @@ fn semver_satisfies(ver: &str, constraint: &str) -> bool {
 /// Built-in package registry (ships with Killer) — 15 core packages
 fn builtin_registry() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
-        ("killer-std",   "1.2.0", "Killer standard library extensions"),
-        ("killer-http",  "1.0.0", "HTTP client/server framework"),
-        ("killer-json",  "1.1.0", "JSON parsing and serialization"),
-        ("killer-test",  "1.0.0", "Testing framework and assertions"),
-        ("killer-crypto","1.0.0", "Cryptography primitives (AES-256-GCM, HMAC, hashing)"),
-        ("killer-db",    "1.0.0", "Database adapters (KV, SQL, NoSQL, Kore)"),
-        ("killer-ui",    "0.9.0", "Terminal and web UI framework"),
-        ("killer-math",  "1.2.0", "Advanced math and algorithms"),
-        ("killer-net",   "1.0.0", "Networking utilities (TCP, UDP, WS)"),
-        ("killer-ai",    "0.8.0", "AI/ML building blocks (8 model types)"),
-        ("killer-nova",  "1.0.0", "Nova columnar compression codec"),
-        ("killer-cli",   "1.0.0", "CLI argument parsing, colors, progress bars"),
-        ("killer-log",   "1.0.0", "Structured logging with correlation IDs"),
+        ("killer-std", "1.2.0", "Killer standard library extensions"),
+        ("killer-http", "1.0.0", "HTTP client/server framework"),
+        ("killer-json", "1.1.0", "JSON parsing and serialization"),
+        ("killer-test", "1.0.0", "Testing framework and assertions"),
+        (
+            "killer-crypto",
+            "1.0.0",
+            "Cryptography primitives (AES-256-GCM, HMAC, hashing)",
+        ),
+        ("killer-db", "1.0.0", "Database adapters (KV, SQL, NoSQL, Kore)"),
+        ("killer-ui", "0.9.0", "Terminal and web UI framework"),
+        ("killer-math", "1.2.0", "Advanced math and algorithms"),
+        ("killer-net", "1.0.0", "Networking utilities (TCP, UDP, WS)"),
+        ("killer-ai", "0.8.0", "AI/ML building blocks (8 model types)"),
+        ("killer-nova", "1.0.0", "Nova columnar compression codec"),
+        ("killer-cli", "1.0.0", "CLI argument parsing, colors, progress bars"),
+        ("killer-log", "1.0.0", "Structured logging with correlation IDs"),
         ("killer-regex", "1.0.0", "Extended regex patterns and replacements"),
-        ("killer-fs",    "1.0.0", "Filesystem utilities and globbing"),
+        ("killer-fs", "1.0.0", "Filesystem utilities and globbing"),
     ]
 }
 
@@ -211,13 +225,23 @@ fn resolve_package(name: &str, constraint: &str) -> Option<(String, String, Stri
 // pkg_init(name, version?) → creates killer.toml
 pub fn builtin_pkg_init(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_write()?;
-    let name = if args.is_empty() { "my-killer-app".to_string() } else { val_str(&args[0]) };
-    let version = if args.len() > 1 { val_str(&args[1]) } else { "0.1.0".to_string() };
+    let name = if args.is_empty() {
+        "my-killer-app".to_string()
+    } else {
+        val_str(&args[0])
+    };
+    let version = if args.len() > 1 {
+        val_str(&args[1])
+    } else {
+        "0.1.0".to_string()
+    };
     let m = KillerManifest::new(&name, &version);
-    save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
+    save_manifest(&m).map_err(VmError::runtime_error)?;
     // Create packages/ directory
     let _ = std::fs::create_dir_all("packages");
-    Ok(Value::Str(format!("Created killer.toml for '{}' v{}", name, version).into()))
+    Ok(Value::Str(
+        format!("Created killer.toml for '{}' v{}", name, version).into(),
+    ))
 }
 
 // pkg_add(name, version_constraint)
@@ -225,17 +249,23 @@ pub fn builtin_pkg_add(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_file_write()?;
     if args.is_empty() {
-        return Err(VmError::runtime_error("pkg_add(name, version?) — package name required"));
+        return Err(VmError::runtime_error(
+            "pkg_add(name, version?) — package name required",
+        ));
     }
     let name = val_str(&args[0]);
-    let ver = if args.len() > 1 { val_str(&args[1]) } else { "^1.0.0".to_string() };
-    let mut m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let ver = if args.len() > 1 {
+        val_str(&args[1])
+    } else {
+        "^1.0.0".to_string()
+    };
+    let mut m = find_manifest().map_err(VmError::runtime_error)?;
     // Check if already exists
     if m.deps.iter().any(|(n, _)| n == &name) {
         return Ok(Value::Str(format!("'{}' already in dependencies", name).into()));
     }
     m.deps.push((name.clone(), ver.clone()));
-    save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
+    save_manifest(&m).map_err(VmError::runtime_error)?;
     Ok(Value::Str(format!("Added {} = \"{}\"", name, ver).into()))
 }
 
@@ -247,13 +277,13 @@ pub fn builtin_pkg_remove(args: &[Value]) -> Result<Value, VmError> {
         return Err(VmError::runtime_error("pkg_remove(name) — package name required"));
     }
     let name = val_str(&args[0]);
-    let mut m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let mut m = find_manifest().map_err(VmError::runtime_error)?;
     let before = m.deps.len();
     m.deps.retain(|(n, _)| n != &name);
     if m.deps.len() == before {
         return Ok(Value::Str(format!("'{}' not found in dependencies", name).into()));
     }
-    save_manifest(&m).map_err(|e| VmError::runtime_error(e))?;
+    save_manifest(&m).map_err(VmError::runtime_error)?;
     Ok(Value::Str(format!("Removed '{}'", name).into()))
 }
 
@@ -261,7 +291,7 @@ pub fn builtin_pkg_remove(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_pkg_list(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     let mut out = format!("{} v{}\n", m.name, m.version);
     if m.deps.is_empty() {
         out.push_str("  (no dependencies)");
@@ -278,7 +308,7 @@ pub fn builtin_pkg_list(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_pkg_resolve(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     let mut resolved = Vec::new();
     let mut errors = Vec::new();
     for (name, constraint) in &m.deps {
@@ -292,13 +322,22 @@ pub fn builtin_pkg_resolve(args: &[Value]) -> Result<Value, VmError> {
                 resolved.push(format!("  ✓ {} v{} — {} [{}]", n, v, desc, source));
             }
             None => {
-                errors.push(format!("  ✗ {} {} — not found in local or bundled registry", name, constraint));
+                errors.push(format!(
+                    "  ✗ {} {} — not found in local or bundled registry",
+                    name, constraint
+                ));
             }
         }
     }
     let mut out = String::from("Dependency Resolution:\n");
-    for r in &resolved { out.push_str(r); out.push('\n'); }
-    for e in &errors { out.push_str(e); out.push('\n'); }
+    for r in &resolved {
+        out.push_str(r);
+        out.push('\n');
+    }
+    for e in &errors {
+        out.push_str(e);
+        out.push('\n');
+    }
     out.push_str(&format!("\n{} resolved, {} failed", resolved.len(), errors.len()));
     Ok(Value::Str(out.into()))
 }
@@ -308,7 +347,7 @@ pub fn builtin_pkg_install(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_file_write()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     let _ = std::fs::create_dir_all("packages");
     let mut installed = 0u32;
     let mut not_found = Vec::new();
@@ -358,11 +397,16 @@ pub fn builtin_pkg_info(args: &[Value]) -> Result<Value, VmError> {
     // Check local registry
     for (n, v, d) in local_registry_packages() {
         if n == name {
-            return Ok(Value::Str(format!(
-                "{} v{} [local registry]\n  {}\n  path: {}",
-                n, v, d,
-                local_registry_dir().join(&n).join(&v).display()
-            ).into()));
+            return Ok(Value::Str(
+                format!(
+                    "{} v{} [local registry]\n  {}\n  path: {}",
+                    n,
+                    v,
+                    d,
+                    local_registry_dir().join(&n).join(&v).display()
+                )
+                .into(),
+            ));
         }
     }
     // Check bundled registry
@@ -371,13 +415,19 @@ pub fn builtin_pkg_info(args: &[Value]) -> Result<Value, VmError> {
             return Ok(Value::Str(format!("{} v{} [bundled]\n  {}", n, v, d).into()));
         }
     }
-    Ok(Value::Str(format!("Package '{}' not found in local or bundled registry", name).into()))
+    Ok(Value::Str(
+        format!("Package '{}' not found in local or bundled registry", name).into(),
+    ))
 }
 
 // pkg_search(query) → search both local and bundled registries
 pub fn builtin_pkg_search(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
-    let query = if args.is_empty() { String::new() } else { val_str(&args[0]).to_lowercase() };
+    let query = if args.is_empty() {
+        String::new()
+    } else {
+        val_str(&args[0]).to_lowercase()
+    };
     let mut results = Vec::new();
     // Local registry (shown first)
     for (n, v, d) in local_registry_packages() {
@@ -395,7 +445,10 @@ pub fn builtin_pkg_search(args: &[Value]) -> Result<Value, VmError> {
         Ok(Value::Str(format!("No packages matching '{}'", query).into()))
     } else {
         let mut out = format!("Found {} package(s):\n", results.len());
-        for r in &results { out.push_str(r); out.push('\n'); }
+        for r in &results {
+            out.push_str(r);
+            out.push('\n');
+        }
         Ok(Value::Str(out.into()))
     }
 }
@@ -405,12 +458,11 @@ pub fn builtin_pkg_publish(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_file_write()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
 
     // Build destination: ~/.killer/registry/<name>/<version>/
     let dest = local_registry_dir().join(&m.name).join(&m.version);
-    std::fs::create_dir_all(&dest)
-        .map_err(|e| VmError::runtime_error(format!("Cannot create registry dir: {}", e)))?;
+    std::fs::create_dir_all(&dest).map_err(|e| VmError::runtime_error(format!("Cannot create registry dir: {}", e)))?;
 
     // Write package.json metadata
     let meta = format!(
@@ -449,22 +501,25 @@ pub fn builtin_pkg_publish(args: &[Value]) -> Result<Value, VmError> {
         let _ = std::fs::write(dest.join("mod.killer"), &stub);
     }
 
-    Ok(Value::Str(format!(
-        "Published {} v{} to local registry\n  path: {}\n  files: {}",
-        m.name, m.version,
-        dest.display(),
-        file_count
-    ).into()))
+    Ok(Value::Str(
+        format!(
+            "Published {} v{} to local registry\n  path: {}\n  files: {}",
+            m.name,
+            m.version,
+            dest.display(),
+            file_count
+        )
+        .into(),
+    ))
 }
 
 // pkg_version() → current project version
 pub fn builtin_pkg_version(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     let _ = args;
-    let m = find_manifest().map_err(|e| VmError::runtime_error(e))?;
+    let m = find_manifest().map_err(VmError::runtime_error)?;
     Ok(Value::Str(format!("{} v{}", m.name, m.version).into()))
 }
-
 
 // ──────────────────────────────────────────────────────────────────────────────
 // PART 2: LSP SERVER — Language Server Protocol for IDE integration
@@ -474,15 +529,30 @@ pub fn builtin_pkg_version(args: &[Value]) -> Result<Value, VmError> {
 
 /// Diagnostic severity
 #[derive(Clone, Debug)]
-enum DiagSeverity { Error, Warning, Info, Hint }
+enum DiagSeverity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
 
 impl DiagSeverity {
     #[allow(dead_code)]
     fn to_num(&self) -> u32 {
-        match self { DiagSeverity::Error => 1, DiagSeverity::Warning => 2, DiagSeverity::Info => 3, DiagSeverity::Hint => 4 }
+        match self {
+            DiagSeverity::Error => 1,
+            DiagSeverity::Warning => 2,
+            DiagSeverity::Info => 3,
+            DiagSeverity::Hint => 4,
+        }
     }
     fn label(&self) -> &str {
-        match self { DiagSeverity::Error => "error", DiagSeverity::Warning => "warning", DiagSeverity::Info => "info", DiagSeverity::Hint => "hint" }
+        match self {
+            DiagSeverity::Error => "error",
+            DiagSeverity::Warning => "warning",
+            DiagSeverity::Info => "info",
+            DiagSeverity::Hint => "hint",
+        }
     }
 }
 
@@ -534,7 +604,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
         // Check for common errors
         if trimmed.starts_with("var ") {
             diags.push(Diagnostic {
-                line: ln, col: 1, end_col: 4,
+                line: ln,
+                col: 1,
+                end_col: 4,
                 severity: DiagSeverity::Warning,
                 message: "Use 'let' instead of 'var' in Killer".into(),
                 source: "killer-lsp".into(),
@@ -542,7 +614,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
         }
         if trimmed.starts_with("function ") {
             diags.push(Diagnostic {
-                line: ln, col: 1, end_col: 9,
+                line: ln,
+                col: 1,
+                end_col: 9,
                 severity: DiagSeverity::Warning,
                 message: "Use 'kfn' instead of 'function' in Killer".into(),
                 source: "killer-lsp".into(),
@@ -550,7 +624,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
         }
         if trimmed.starts_with("def ") {
             diags.push(Diagnostic {
-                line: ln, col: 1, end_col: 4,
+                line: ln,
+                col: 1,
+                end_col: 4,
                 severity: DiagSeverity::Warning,
                 message: "Use 'kfn' instead of 'def' in Killer".into(),
                 source: "killer-lsp".into(),
@@ -559,7 +635,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
         if trimmed.contains("console.log") {
             if let Some(pos) = trimmed.find("console.log") {
                 diags.push(Diagnostic {
-                    line: ln, col: pos + 1, end_col: pos + 12,
+                    line: ln,
+                    col: pos + 1,
+                    end_col: pos + 12,
                     severity: DiagSeverity::Error,
                     message: "Use 'print()' instead of 'console.log()' in Killer".into(),
                     source: "killer-lsp".into(),
@@ -569,7 +647,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
         if trimmed.contains("===") {
             if let Some(pos) = trimmed.find("===") {
                 diags.push(Diagnostic {
-                    line: ln, col: pos + 1, end_col: pos + 4,
+                    line: ln,
+                    col: pos + 1,
+                    end_col: pos + 4,
                     severity: DiagSeverity::Hint,
                     message: "Killer uses '==' for equality (no triple-equals needed)".into(),
                     source: "killer-lsp".into(),
@@ -579,7 +659,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
         // Line length
         if line.len() > 120 {
             diags.push(Diagnostic {
-                line: ln, col: 121, end_col: line.len(),
+                line: ln,
+                col: 121,
+                end_col: line.len(),
                 severity: DiagSeverity::Info,
                 message: format!("Line is {} chars (recommended max: 120)", line.len()),
                 source: "killer-lsp".into(),
@@ -588,7 +670,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
         // Unused variable hint
         if trimmed.starts_with("let _") {
             diags.push(Diagnostic {
-                line: ln, col: 5, end_col: trimmed.find('=').unwrap_or(trimmed.len()),
+                line: ln,
+                col: 5,
+                end_col: trimmed.find('=').unwrap_or(trimmed.len()),
                 severity: DiagSeverity::Hint,
                 message: "Variable prefixed with '_' — intentionally unused?".into(),
                 source: "killer-lsp".into(),
@@ -599,14 +683,18 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
     // Unmatched delimiters
     if brace_depth > 0 {
         diags.push(Diagnostic {
-            line: code.lines().count(), col: 1, end_col: 1,
+            line: code.lines().count(),
+            col: 1,
+            end_col: 1,
             severity: DiagSeverity::Error,
             message: format!("{} unclosed '{{' brace(s)", brace_depth),
             source: "killer-lsp".into(),
         });
     } else if brace_depth < 0 {
         diags.push(Diagnostic {
-            line: code.lines().count(), col: 1, end_col: 1,
+            line: code.lines().count(),
+            col: 1,
+            end_col: 1,
             severity: DiagSeverity::Error,
             message: format!("{} extra '}}' brace(s)", -brace_depth),
             source: "killer-lsp".into(),
@@ -614,7 +702,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
     }
     if paren_depth != 0 {
         diags.push(Diagnostic {
-            line: code.lines().count(), col: 1, end_col: 1,
+            line: code.lines().count(),
+            col: 1,
+            end_col: 1,
             severity: DiagSeverity::Error,
             message: format!("Unmatched parentheses (depth={})", paren_depth),
             source: "killer-lsp".into(),
@@ -622,7 +712,9 @@ fn analyze_code(code: &str) -> Vec<Diagnostic> {
     }
     if bracket_depth != 0 {
         diags.push(Diagnostic {
-            line: code.lines().count(), col: 1, end_col: 1,
+            line: code.lines().count(),
+            col: 1,
+            end_col: 1,
             severity: DiagSeverity::Error,
             message: format!("Unmatched brackets (depth={})", bracket_depth),
             source: "killer-lsp".into(),
@@ -642,15 +734,24 @@ fn get_completions(code: &str, line: usize, col: usize) -> Vec<CompletionItem> {
         current_line
     };
     // Extract the word being typed
-    let word: String = prefix.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<String>().chars().rev().collect();
+    let word: String = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
     let word_lower = word.to_lowercase();
 
     let mut items = Vec::new();
 
     // Keywords
-    let keywords = ["let", "kfn", "akfn", "class", "extends", "if", "else", "for", "while",
-        "return", "break", "continue", "import", "export", "match", "switch", "try", "catch",
-        "throw", "new", "this", "null", "true", "false", "in", "spawn", "await"];
+    let keywords = [
+        "let", "kfn", "akfn", "class", "extends", "if", "else", "for", "while", "return", "break", "continue",
+        "import", "export", "match", "switch", "try", "catch", "throw", "new", "this", "null", "true", "false", "in",
+        "spawn", "await",
+    ];
     for kw in &keywords {
         if kw.starts_with(&word_lower) || word_lower.is_empty() {
             items.push(CompletionItem {
@@ -758,29 +859,38 @@ fn get_hover_info(word: &str) -> Option<String> {
 fn handle_lsp_request(method: &str, json_body: &str) -> String {
     match method {
         "initialize" => {
-            format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"capabilities":{{"completionProvider":{{}},"hoverProvider":true,"diagnosticProvider":true,"documentFormattingProvider":true}},"serverInfo":{{"name":"killer-lsp","version":"1.0.0"}}}}}}"#)
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"completionProvider":{},"hoverProvider":true,"diagnosticProvider":true,"documentFormattingProvider":true},"serverInfo":{"name":"killer-lsp","version":"1.0.0"}}}"#.to_string()
         }
         "textDocument/completion" => {
             let items = get_completions("", 1, 0);
-            let items_json: Vec<String> = items.iter().map(|item| {
-                format!(r#"{{"label":"{}","kind":"{}","detail":"{}","insertText":"{}"}}"#,
-                    item.label, item.kind, item.detail, item.insert_text)
-            }).collect();
+            let items_json: Vec<String> = items
+                .iter()
+                .map(|item| {
+                    format!(
+                        r#"{{"label":"{}","kind":"{}","detail":"{}","insertText":"{}"}}"#,
+                        item.label, item.kind, item.detail, item.insert_text
+                    )
+                })
+                .collect();
             format!(r#"{{"jsonrpc":"2.0","id":2,"result":[{}]}}"#, items_json.join(","))
         }
         "textDocument/hover" => {
             let word = json_body.trim();
             let hover = get_hover_info(if word.is_empty() { "print" } else { word });
             match hover {
-                Some(text) => format!(r#"{{"jsonrpc":"2.0","id":3,"result":{{"contents":"{}"}}}}"#, text.replace('"', r#"\""#).replace('\n', "\\n")),
+                Some(text) => format!(
+                    r#"{{"jsonrpc":"2.0","id":3,"result":{{"contents":"{}"}}}}"#,
+                    text.replace('"', r#"\""#).replace('\n', "\\n")
+                ),
                 None => r#"{"jsonrpc":"2.0","id":3,"result":null}"#.into(),
             }
         }
-        "shutdown" => {
-            r#"{"jsonrpc":"2.0","id":99,"result":null}"#.into()
-        }
+        "shutdown" => r#"{"jsonrpc":"2.0","id":99,"result":null}"#.into(),
         _ => {
-            format!(r#"{{"jsonrpc":"2.0","id":0,"error":{{"code":-32601,"message":"Method not found: {}"}}}}"#, method)
+            format!(
+                r#"{{"jsonrpc":"2.0","id":0,"error":{{"code":-32601,"message":"Method not found: {}"}}}}"#,
+                method
+            )
         }
     }
 }
@@ -789,7 +899,11 @@ fn handle_lsp_request(method: &str, json_body: &str) -> String {
 fn handle_lsp_connection(mut stream: TcpStream) {
     let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
-    let mut reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| stream.try_clone().expect("clone")));
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .unwrap_or_else(|_| stream.try_clone().expect("clone")),
+    );
     let mut buf = String::new();
     loop {
         buf.clear();
@@ -798,13 +912,19 @@ fn handle_lsp_connection(mut stream: TcpStream) {
             _ => {}
         }
         let line = buf.trim().to_string();
-        if line.is_empty() { continue; }
+        if line.is_empty() {
+            continue;
+        }
         // Simple protocol: first word is method, rest is body
         let (method, body) = line.split_once(' ').unwrap_or((&line, ""));
         let response = handle_lsp_request(method, body);
         let msg = format!("Content-Length: {}\r\n\r\n{}", response.len(), response);
-        if stream.write_all(msg.as_bytes()).is_err() { break; }
-        if method == "shutdown" { break; }
+        if stream.write_all(msg.as_bytes()).is_err() {
+            break;
+        }
+        if method == "shutdown" {
+            break;
+        }
     }
     let _ = peer;
 }
@@ -812,14 +932,20 @@ fn handle_lsp_connection(mut stream: TcpStream) {
 // lsp_start(port?) → start LSP server in background
 pub fn builtin_lsp_start(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
-    let port = if args.is_empty() { 9257 } else {
-        match &args[0] { Value::Number(n) => *n as u16, _ => 9257 }
+    let port = if args.is_empty() {
+        9257
+    } else {
+        match &args[0] {
+            Value::Number(n) => *n as u16,
+            _ => 9257,
+        }
     };
     let addr = format!("127.0.0.1:{}", port);
-    let listener = TcpListener::bind(&addr)
-        .map_err(|e| VmError::runtime_error(format!("LSP bind failed on {}: {}", addr, e)))?;
+    let listener =
+        TcpListener::bind(&addr).map_err(|e| VmError::runtime_error(format!("LSP bind failed on {}: {}", addr, e)))?;
     // Set non-blocking so we can accept once then return
-    listener.set_nonblocking(true)
+    listener
+        .set_nonblocking(true)
         .map_err(|e| VmError::runtime_error(format!("LSP set_nonblocking: {}", e)))?;
 
     // Spawn listener thread
@@ -842,7 +968,9 @@ pub fn builtin_lsp_start(args: &[Value]) -> Result<Value, VmError> {
 // lsp_stop() → placeholder (server runs in background thread)
 pub fn builtin_lsp_stop(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    Ok(Value::Str("LSP server stop requested (will close on next connection cycle)".into()))
+    Ok(Value::Str(
+        "LSP server stop requested (will close on next connection cycle)".into(),
+    ))
 }
 
 // lsp_analyze(code) → diagnostics array
@@ -852,25 +980,41 @@ pub fn builtin_lsp_analyze(args: &[Value]) -> Result<Value, VmError> {
     }
     let code = val_str(&args[0]);
     let diags = analyze_code(&code);
-    let items: Vec<Value> = diags.iter().map(|d| {
-        Value::Str(format!("L{}:{} [{}] {}", d.line, d.col, d.severity.label(), d.message).into())
-    }).collect();
+    let items: Vec<Value> = diags
+        .iter()
+        .map(|d| Value::Str(format!("L{}:{} [{}] {}", d.line, d.col, d.severity.label(), d.message).into()))
+        .collect();
     Ok(Value::from(items))
 }
 
 // lsp_complete(code, line, col) → completion items
 pub fn builtin_lsp_complete(args: &[Value]) -> Result<Value, VmError> {
-    let code = if args.is_empty() { String::new() } else { val_str(&args[0]) };
+    let code = if args.is_empty() {
+        String::new()
+    } else {
+        val_str(&args[0])
+    };
     let line = if args.len() > 1 {
-        match &args[1] { Value::Number(n) => *n as usize, _ => 1 }
-    } else { 1 };
+        match &args[1] {
+            Value::Number(n) => *n as usize,
+            _ => 1,
+        }
+    } else {
+        1
+    };
     let col = if args.len() > 2 {
-        match &args[2] { Value::Number(n) => *n as usize, _ => 0 }
-    } else { 0 };
+        match &args[2] {
+            Value::Number(n) => *n as usize,
+            _ => 0,
+        }
+    } else {
+        0
+    };
     let items = get_completions(&code, line, col);
-    let result: Vec<Value> = items.iter().map(|item| {
-        Value::Str(format!("[{}] {} — {}", item.kind, item.label, item.detail).into())
-    }).collect();
+    let result: Vec<Value> = items
+        .iter()
+        .map(|item| Value::Str(format!("[{}] {} — {}", item.kind, item.label, item.detail).into()))
+        .collect();
     Ok(Value::from(result))
 }
 
@@ -890,7 +1034,6 @@ pub fn builtin_lsp_hover(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_lsp_format(args: &[Value]) -> Result<Value, VmError> {
     crate::production::builtin_fmt(args)
 }
-
 
 // ──────────────────────────────────────────────────────────────────────────────
 // PART 3: DAP DEBUGGER — Real step-through debugging backed by the Killer VM
@@ -923,11 +1066,15 @@ struct DapSession {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum DapState { Running, Paused, Stopped }
+enum DapState {
+    Paused,
+    Stopped,
+}
 
 impl DapSession {
     fn source_line(&self) -> &str {
-        self.lines.get(self.current_line.saturating_sub(1))
+        self.lines
+            .get(self.current_line.saturating_sub(1))
             .map(|s| s.as_str())
             .unwrap_or("")
     }
@@ -935,7 +1082,9 @@ impl DapSession {
     /// Send one "step" to the VM thread and wait for the next checkpoint event.
     /// Returns false when the program has ended.
     fn advance(&mut self) -> bool {
-        if self.state == DapState::Stopped { return false; }
+        if self.state == DapState::Stopped {
+            return false;
+        }
         // Tell VM to continue to next checkpoint
         if self.cmd_tx.send(true).is_err() {
             self.state = DapState::Stopped;
@@ -966,8 +1115,8 @@ pub fn builtin_dap_start(args: &[Value]) -> Result<Value, VmError> {
         return Err(VmError::runtime_error("dap_start(file) — .killer file path required"));
     }
     let file = val_str(&args[0]);
-    let source = std::fs::read_to_string(&file)
-        .map_err(|e| VmError::runtime_error(format!("Cannot read '{}': {}", file, e)))?;
+    let source =
+        std::fs::read_to_string(&file).map_err(|e| VmError::runtime_error(format!("Cannot read '{}': {}", file, e)))?;
     let lines: Vec<String> = source.lines().map(String::from).collect();
     let line_count = lines.len();
 
@@ -1005,7 +1154,9 @@ pub fn builtin_dap_start(args: &[Value]) -> Result<Value, VmError> {
             session.current_line = line;
             session.current_vars = vars;
         }
-        Err(_) => { session.state = DapState::Stopped; }
+        Err(_) => {
+            session.state = DapState::Stopped;
+        }
     }
 
     let first_line = session.current_line;
@@ -1013,10 +1164,16 @@ pub fn builtin_dap_start(args: &[Value]) -> Result<Value, VmError> {
     let mut guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
     *guard = Some(session);
 
-    Ok(Value::Str(format!(
-        "Debug session: {} ({} lines)\n⏸ Paused at line {}: {}\nUse dap_step() / dap_continue() / dap_vars()",
-        file, line_count, first_line, src.trim()
-    ).into()))
+    Ok(Value::Str(
+        format!(
+            "Debug session: {} ({} lines)\n⏸ Paused at line {}: {}\nUse dap_step() / dap_continue() / dap_vars()",
+            file,
+            line_count,
+            first_line,
+            src.trim()
+        )
+        .into(),
+    ))
 }
 
 // dap_break(line) → set a source-line breakpoint
@@ -1029,9 +1186,16 @@ pub fn builtin_dap_break(args: &[Value]) -> Result<Value, VmError> {
         _ => return Err(VmError::runtime_error("Line must be a number")),
     };
     let mut guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_mut().ok_or_else(|| VmError::runtime_error("No debug session. Run dap_start(file) first."))?;
+    let s = guard
+        .as_mut()
+        .ok_or_else(|| VmError::runtime_error("No debug session. Run dap_start(file) first."))?;
     s.breakpoints.insert(line);
-    let src = s.lines.get(line.saturating_sub(1)).map(|l| l.trim()).unwrap_or("").to_string();
+    let src = s
+        .lines
+        .get(line.saturating_sub(1))
+        .map(|l| l.trim())
+        .unwrap_or("")
+        .to_string();
     Ok(Value::Str(format!("Breakpoint set at line {}: {}", line, src).into()))
 }
 
@@ -1040,9 +1204,14 @@ pub fn builtin_dap_remove_break(args: &[Value]) -> Result<Value, VmError> {
     if args.is_empty() {
         return Err(VmError::runtime_error("dap_remove_break(line_number)"));
     }
-    let line = match &args[0] { Value::Number(n) => *n as usize, _ => return Err(VmError::runtime_error("Line must be a number")) };
+    let line = match &args[0] {
+        Value::Number(n) => *n as usize,
+        _ => return Err(VmError::runtime_error("Line must be a number")),
+    };
     let mut guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_mut().ok_or_else(|| VmError::runtime_error("No debug session"))?;
+    let s = guard
+        .as_mut()
+        .ok_or_else(|| VmError::runtime_error("No debug session"))?;
     let removed = s.breakpoints.remove(&line);
     if removed {
         Ok(Value::Str(format!("Breakpoint removed at line {}", line).into()))
@@ -1055,9 +1224,13 @@ pub fn builtin_dap_remove_break(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_dap_step(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     let mut guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_mut().ok_or_else(|| VmError::runtime_error("No debug session"))?;
+    let s = guard
+        .as_mut()
+        .ok_or_else(|| VmError::runtime_error("No debug session"))?;
     if s.state == DapState::Stopped {
-        return Ok(Value::Str("Session ended. Start a new session with dap_start().".into()));
+        return Ok(Value::Str(
+            "Session ended. Start a new session with dap_start().".into(),
+        ));
     }
     let advanced = s.advance();
     if !advanced {
@@ -1065,9 +1238,7 @@ pub fn builtin_dap_step(args: &[Value]) -> Result<Value, VmError> {
     }
     let line = s.current_line;
     let src = s.source_line().trim().to_string();
-    let vars_summary: Vec<String> = s.current_vars.iter()
-        .map(|(k, v)| format!("{} = {}", k, v))
-        .collect();
+    let vars_summary: Vec<String> = s.current_vars.iter().map(|(k, v)| format!("{} = {}", k, v)).collect();
     let vars_str = if vars_summary.is_empty() {
         "(no variables in scope)".to_string()
     } else {
@@ -1085,7 +1256,9 @@ pub fn builtin_dap_next(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_dap_continue(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     let mut guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_mut().ok_or_else(|| VmError::runtime_error("No debug session"))?;
+    let s = guard
+        .as_mut()
+        .ok_or_else(|| VmError::runtime_error("No debug session"))?;
     if s.state == DapState::Stopped {
         return Ok(Value::Str("Session ended.".into()));
     }
@@ -1098,14 +1271,20 @@ pub fn builtin_dap_continue(args: &[Value]) -> Result<Value, VmError> {
         if s.breakpoints.contains(&s.current_line) {
             let line = s.current_line;
             let src = s.source_line().trim().to_string();
-            let vars: Vec<String> = s.current_vars.iter()
-                .map(|(k, v)| format!("{} = {}", k, v))
-                .collect();
-            return Ok(Value::Str(format!(
-                "⏸ Breakpoint at line {}: {}\n  vars: {}",
-                line, src,
-                if vars.is_empty() { "(none)".to_string() } else { vars.join(", ") }
-            ).into()));
+            let vars: Vec<String> = s.current_vars.iter().map(|(k, v)| format!("{} = {}", k, v)).collect();
+            return Ok(Value::Str(
+                format!(
+                    "⏸ Breakpoint at line {}: {}\n  vars: {}",
+                    line,
+                    src,
+                    if vars.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        vars.join(", ")
+                    }
+                )
+                .into(),
+            ));
         }
     }
 }
@@ -1114,7 +1293,9 @@ pub fn builtin_dap_continue(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_dap_vars(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     let guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_ref().ok_or_else(|| VmError::runtime_error("No debug session"))?;
+    let s = guard
+        .as_ref()
+        .ok_or_else(|| VmError::runtime_error("No debug session"))?;
     if s.current_vars.is_empty() {
         return Ok(Value::Str("(no variables in scope at line {})".into()));
     }
@@ -1129,12 +1310,17 @@ pub fn builtin_dap_vars(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_dap_stack(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     let guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_ref().ok_or_else(|| VmError::runtime_error("No debug session"))?;
+    let s = guard
+        .as_ref()
+        .ok_or_else(|| VmError::runtime_error("No debug session"))?;
     let src = s.source_line().trim().to_string();
-    Ok(Value::Str(format!(
-        "Call Stack:\n  → <main> line {} | {:?}\n  Source: {}",
-        s.current_line, s.state, src
-    ).into()))
+    Ok(Value::Str(
+        format!(
+            "Call Stack:\n  → <main> line {} | {:?}\n  Source: {}",
+            s.current_line, s.state, src
+        )
+        .into(),
+    ))
 }
 
 // dap_eval(expr) → look up a variable from the current scope snapshot
@@ -1144,15 +1330,19 @@ pub fn builtin_dap_eval(args: &[Value]) -> Result<Value, VmError> {
     }
     let expr = val_str(&args[0]);
     let guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_ref().ok_or_else(|| VmError::runtime_error("No debug session"))?;
+    let s = guard
+        .as_ref()
+        .ok_or_else(|| VmError::runtime_error("No debug session"))?;
     match expr.as_str() {
-        "$line"  => Ok(Value::Number(s.current_line as f64)),
-        "$file"  => Ok(Value::Str(s.file.clone().into())),
+        "$line" => Ok(Value::Number(s.current_line as f64)),
+        "$file" => Ok(Value::Str(s.file.clone().into())),
         "$state" => Ok(Value::Str(format!("{:?}", s.state).into())),
         "$breaks" => {
             let mut bps: Vec<usize> = s.breakpoints.iter().cloned().collect();
             bps.sort_unstable();
-            Ok(Value::Str((bps.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")).into()))
+            Ok(Value::Str(
+                (bps.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")).into(),
+            ))
         }
         name => {
             if let Some((_, v)) = s.current_vars.iter().find(|(k, _)| k == name) {
@@ -1182,19 +1372,25 @@ pub fn builtin_dap_stop(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_dap_list_breaks(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     let guard = DAP_STATE.lock().map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-    let s = guard.as_ref().ok_or_else(|| VmError::runtime_error("No debug session"))?;
+    let s = guard
+        .as_ref()
+        .ok_or_else(|| VmError::runtime_error("No debug session"))?;
     if s.breakpoints.is_empty() {
         return Ok(Value::Str("No breakpoints set.".into()));
     }
     let mut bps: Vec<usize> = s.breakpoints.iter().cloned().collect();
     bps.sort_unstable();
-    let out: Vec<String> = bps.iter().map(|&b| {
-        let src = s.lines.get(b.saturating_sub(1)).map(|l| l.trim()).unwrap_or("");
-        format!("  L{}: {}", b, src)
-    }).collect();
-    Ok(Value::Str(format!("Breakpoints ({}):\n{}", bps.len(), out.join("\n")).into()))
+    let out: Vec<String> = bps
+        .iter()
+        .map(|&b| {
+            let src = s.lines.get(b.saturating_sub(1)).map(|l| l.trim()).unwrap_or("");
+            format!("  L{}: {}", b, src)
+        })
+        .collect();
+    Ok(Value::Str(
+        format!("Breakpoints ({}):\n{}", bps.len(), out.join("\n")).into(),
+    ))
 }
-
 
 // ──────────────────────────────────────────────────────────────────────────────
 // PART 4: DOCS SITE GENERATOR — HTML documentation from .killer source files
@@ -1226,7 +1422,9 @@ fn parse_killer_file(path: &str) -> Vec<DocEntry> {
         // Collect doc comments (// lines above definitions)
         if trimmed.starts_with("//") {
             let comment = trimmed.trim_start_matches('/').trim();
-            if !pending_comment.is_empty() { pending_comment.push('\n'); }
+            if !pending_comment.is_empty() {
+                pending_comment.push('\n');
+            }
             pending_comment.push_str(comment);
             continue;
         }
@@ -1239,28 +1437,34 @@ fn parse_killer_file(path: &str) -> Vec<DocEntry> {
             if let Some(paren) = rest.find('(') {
                 let name = rest[..paren].trim().to_string();
                 let params_str = rest[paren + 1..].split(')').next().unwrap_or("");
-                let params: Vec<String> = params_str.split(',')
+                let params: Vec<String> = params_str
+                    .split(',')
                     .map(|p| p.trim().to_string())
                     .filter(|p| !p.is_empty())
                     .collect();
                 let kind = if is_async { "async function" } else { "function" };
                 entries.push(DocEntry {
-                    name, kind: kind.into(), params,
+                    name,
+                    kind: kind.into(),
+                    params,
                     doc_comment: std::mem::take(&mut pending_comment),
-                    file: path.to_string(), line: i + 1,
+                    file: path.to_string(),
+                    line: i + 1,
                 });
             }
             continue;
         }
 
         // class Name
-        if trimmed.starts_with("class ") {
-            let rest = &trimmed[6..];
+        if let Some(rest) = trimmed.strip_prefix("class ") {
             let name = rest.split_whitespace().next().unwrap_or("").to_string();
             entries.push(DocEntry {
-                name, kind: "class".into(), params: Vec::new(),
+                name,
+                kind: "class".into(),
+                params: Vec::new(),
                 doc_comment: std::mem::take(&mut pending_comment),
-                file: path.to_string(), line: i + 1,
+                file: path.to_string(),
+                line: i + 1,
             });
             continue;
         }
@@ -1271,9 +1475,12 @@ fn parse_killer_file(path: &str) -> Vec<DocEntry> {
                 let name = trimmed[4..eq].trim().to_string();
                 if name.chars().all(|c| c.is_uppercase() || c == '_') {
                     entries.push(DocEntry {
-                        name, kind: "constant".into(), params: Vec::new(),
+                        name,
+                        kind: "constant".into(),
+                        params: Vec::new(),
                         doc_comment: std::mem::take(&mut pending_comment),
-                        file: path.to_string(), line: i + 1,
+                        file: path.to_string(),
+                        line: i + 1,
                     });
                 }
             }
@@ -1290,7 +1497,10 @@ fn parse_killer_file(path: &str) -> Vec<DocEntry> {
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Generate full HTML documentation site
@@ -1340,7 +1550,10 @@ footer { text-align:center; color:var(--comment); padding:30px; border-top:1px s
     html.push_str("</style>\n</head>\n<body>\n");
 
     // Header
-    html.push_str(&format!(r#"<header><h1>{}</h1><p>Auto-generated Killer Language Documentation</p>"#, html_escape(title)));
+    html.push_str(&format!(
+        r#"<header><h1>{}</h1><p>Auto-generated Killer Language Documentation</p>"#,
+        html_escape(title)
+    ));
     html.push_str(r#"<div class="search-box"><input type="text" id="search" placeholder="Search functions, classes, constants..." oninput="filterDocs()"></div>"#);
     html.push_str("</header>\n");
 
@@ -1352,10 +1565,22 @@ footer { text-align:center; color:var(--comment); padding:30px; border-top:1px s
 
     html.push_str("<div class=\"container\">\n");
     html.push_str("<div class=\"stats\">\n");
-    html.push_str(&format!(r#"<div class="stat"><div class="num">{}</div><div class="label">Functions</div></div>"#, fn_count));
-    html.push_str(&format!(r#"<div class="stat"><div class="num">{}</div><div class="label">Classes</div></div>"#, class_count));
-    html.push_str(&format!(r#"<div class="stat"><div class="num">{}</div><div class="label">Constants</div></div>"#, const_count));
-    html.push_str(&format!(r#"<div class="stat"><div class="num">{}</div><div class="label">Files</div></div>"#, files.len()));
+    html.push_str(&format!(
+        r#"<div class="stat"><div class="num">{}</div><div class="label">Functions</div></div>"#,
+        fn_count
+    ));
+    html.push_str(&format!(
+        r#"<div class="stat"><div class="num">{}</div><div class="label">Classes</div></div>"#,
+        class_count
+    ));
+    html.push_str(&format!(
+        r#"<div class="stat"><div class="num">{}</div><div class="label">Constants</div></div>"#,
+        const_count
+    ));
+    html.push_str(&format!(
+        r#"<div class="stat"><div class="num">{}</div><div class="label">Files</div></div>"#,
+        files.len()
+    ));
     html.push_str("</div>\n");
 
     // Navigation
@@ -1369,9 +1594,15 @@ footer { text-align:center; color:var(--comment); padding:30px; border-top:1px s
     // Functions section
     html.push_str(r#"<div class="section" id="functions"><h2>Functions</h2>"#);
     for entry in entries.iter().filter(|e| e.kind.contains("function")) {
-        let badge = if entry.kind.contains("async") { "badge-async" } else { "badge-fn" };
+        let badge = if entry.kind.contains("async") {
+            "badge-async"
+        } else {
+            "badge-fn"
+        };
         let badge_text = if entry.kind.contains("async") { "async fn" } else { "fn" };
-        let params_str = if entry.params.is_empty() { String::new() } else {
+        let params_str = if entry.params.is_empty() {
+            String::new()
+        } else {
             format!("({})", entry.params.join(", "))
         };
         html.push_str(&format!(
@@ -1380,9 +1611,16 @@ footer { text-align:center; color:var(--comment); padding:30px; border-top:1px s
             html_escape(&entry.name), html_escape(&params_str)
         ));
         if !entry.doc_comment.is_empty() {
-            html.push_str(&format!(r#"<div class="entry-doc">{}</div>"#, html_escape(&entry.doc_comment)));
+            html.push_str(&format!(
+                r#"<div class="entry-doc">{}</div>"#,
+                html_escape(&entry.doc_comment)
+            ));
         }
-        html.push_str(&format!(r#"<div class="entry-meta">{} : line {}</div></div>"#, html_escape(&entry.file), entry.line));
+        html.push_str(&format!(
+            r#"<div class="entry-meta">{} : line {}</div></div>"#,
+            html_escape(&entry.file),
+            entry.line
+        ));
         html.push('\n');
     }
     html.push_str("</div>\n");
@@ -1395,9 +1633,16 @@ footer { text-align:center; color:var(--comment); padding:30px; border-top:1px s
             html_escape(&entry.name.to_lowercase()), html_escape(&entry.name)
         ));
         if !entry.doc_comment.is_empty() {
-            html.push_str(&format!(r#"<div class="entry-doc">{}</div>"#, html_escape(&entry.doc_comment)));
+            html.push_str(&format!(
+                r#"<div class="entry-doc">{}</div>"#,
+                html_escape(&entry.doc_comment)
+            ));
         }
-        html.push_str(&format!(r#"<div class="entry-meta">{} : line {}</div></div>"#, html_escape(&entry.file), entry.line));
+        html.push_str(&format!(
+            r#"<div class="entry-meta">{} : line {}</div></div>"#,
+            html_escape(&entry.file),
+            entry.line
+        ));
         html.push('\n');
     }
     html.push_str("</div>\n");
@@ -1410,15 +1655,23 @@ footer { text-align:center; color:var(--comment); padding:30px; border-top:1px s
             html_escape(&entry.name.to_lowercase()), html_escape(&entry.name)
         ));
         if !entry.doc_comment.is_empty() {
-            html.push_str(&format!(r#"<div class="entry-doc">{}</div>"#, html_escape(&entry.doc_comment)));
+            html.push_str(&format!(
+                r#"<div class="entry-doc">{}</div>"#,
+                html_escape(&entry.doc_comment)
+            ));
         }
-        html.push_str(&format!(r#"<div class="entry-meta">{} : line {}</div></div>"#, html_escape(&entry.file), entry.line));
+        html.push_str(&format!(
+            r#"<div class="entry-meta">{} : line {}</div></div>"#,
+            html_escape(&entry.file),
+            entry.line
+        ));
         html.push('\n');
     }
     html.push_str("</div>\n");
 
     // Search script
-    html.push_str(r#"<script>
+    html.push_str(
+        r#"<script>
 function filterDocs() {
   const q = document.getElementById('search').value.toLowerCase();
   document.querySelectorAll('.doc-entry').forEach(el => {
@@ -1427,7 +1680,8 @@ function filterDocs() {
     el.style.display = (name.includes(q) || text.includes(q)) ? '' : 'none';
   });
 }
-</script>"#);
+</script>"#,
+    );
 
     // Footer
     html.push_str(&format!(
@@ -1442,8 +1696,16 @@ function filterDocs() {
 pub fn builtin_docs_generate(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_file_write()?;
-    let dir = if args.is_empty() { ".".to_string() } else { val_str(&args[0]) };
-    let output = if args.len() > 1 { val_str(&args[1]) } else { "docs".to_string() };
+    let dir = if args.is_empty() {
+        ".".to_string()
+    } else {
+        val_str(&args[0])
+    };
+    let output = if args.len() > 1 {
+        val_str(&args[1])
+    } else {
+        "docs".to_string()
+    };
 
     // Scan for .killer files
     let mut all_entries = Vec::new();
@@ -1472,60 +1734,74 @@ pub fn builtin_docs_generate(args: &[Value]) -> Result<Value, VmError> {
     // Generate main page
     let html = generate_docs_html(&all_entries, "Killer API Documentation");
     let index_path = format!("{}/index.html", output);
-    std::fs::write(&index_path, &html)
-        .map_err(|e| VmError::runtime_error(format!("Failed to write docs: {}", e)))?;
+    std::fs::write(&index_path, &html).map_err(|e| VmError::runtime_error(format!("Failed to write docs: {}", e)))?;
 
-    Ok(Value::Str(format!("Generated docs: {} entries → {}/index.html", all_entries.len(), output).into()))
+    Ok(Value::Str(
+        format!("Generated docs: {} entries → {}/index.html", all_entries.len(), output).into(),
+    ))
 }
 
 // docs_serve(port?) → serve docs directory on HTTP
 pub fn builtin_docs_serve(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_network()?;
-    let port = if args.is_empty() { 8080u16 } else {
-        match &args[0] { Value::Number(n) => *n as u16, _ => 8080 }
+    let port = if args.is_empty() {
+        8080u16
+    } else {
+        match &args[0] {
+            Value::Number(n) => *n as u16,
+            _ => 8080,
+        }
     };
     let addr = format!("127.0.0.1:{}", port);
-    let listener = TcpListener::bind(&addr)
-        .map_err(|e| VmError::runtime_error(format!("Docs server bind failed: {}", e)))?;
+    let listener =
+        TcpListener::bind(&addr).map_err(|e| VmError::runtime_error(format!("Docs server bind failed: {}", e)))?;
 
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            if let Ok(mut stream) = stream {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let request = String::from_utf8_lossy(&buf[..n]);
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
 
-                // Parse path from GET /path HTTP/1.1
-                let path = request.lines().next()
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .unwrap_or("/");
+            // Parse path from GET /path HTTP/1.1
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
 
-                let file_path = if path == "/" || path == "/index.html" {
-                    "docs/index.html".to_string()
+            let file_path = if path == "/" || path == "/index.html" {
+                "docs/index.html".to_string()
+            } else {
+                format!("docs{}", path)
+            };
+
+            let (status, content_type, body) = if let Ok(content) = std::fs::read_to_string(&file_path) {
+                let ct = if file_path.ends_with(".html") {
+                    "text/html"
+                } else if file_path.ends_with(".css") {
+                    "text/css"
+                } else if file_path.ends_with(".js") {
+                    "application/javascript"
                 } else {
-                    format!("docs{}", path)
+                    "text/plain"
                 };
+                ("200 OK", ct, content)
+            } else {
+                ("404 Not Found", "text/html", "<h1>404 — Not Found</h1>".into())
+            };
 
-                let (status, content_type, body) = if let Ok(content) = std::fs::read_to_string(&file_path) {
-                    let ct = if file_path.ends_with(".html") { "text/html" }
-                        else if file_path.ends_with(".css") { "text/css" }
-                        else if file_path.ends_with(".js") { "application/javascript" }
-                        else { "text/plain" };
-                    ("200 OK", ct, content)
-                } else {
-                    ("404 Not Found", "text/html", "<h1>404 — Not Found</h1>".into())
-                };
-
-                let response = format!(
-                    "HTTP/1.1 {}\r\nContent-Type: {}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    status, content_type, body.len(), body
-                );
-                let _ = stream.write_all(response.as_bytes());
-            }
+            let response =
+                format!(
+                "HTTP/1.1 {}\r\nContent-Type: {}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status, content_type, body.len(), body
+            );
+            let _ = stream.write_all(response.as_bytes());
         }
     });
 
-    Ok(Value::Str(format!("Docs server running at http://{}\nServing from docs/ directory", addr).into()))
+    Ok(Value::Str(
+        format!("Docs server running at http://{}\nServing from docs/ directory", addr).into(),
+    ))
 }
 
 // docs_search(query) → search across generated docs
@@ -1564,8 +1840,13 @@ pub fn builtin_docs_search(args: &[Value]) -> Result<Value, VmError> {
         let count = results.len();
         let truncated: Vec<&String> = results.iter().take(20).collect();
         let mut out = format!("Found {} result(s) for '{}':\n", count, query);
-        for r in &truncated { out.push_str(r); out.push('\n'); }
-        if count > 20 { out.push_str(&format!("  ... and {} more\n", count - 20)); }
+        for r in &truncated {
+            out.push_str(r);
+            out.push('\n');
+        }
+        if count > 20 {
+            out.push_str(&format!("  ... and {} more\n", count - 20));
+        }
         Ok(Value::Str(out.into()))
     }
 }
@@ -1581,7 +1862,9 @@ pub fn builtin_docs_api(args: &[Value]) -> Result<Value, VmError> {
     html.push_str("<!DOCTYPE html><html><head><meta charset=\"UTF-8\">\n");
     html.push_str("<title>Killer API Reference</title>\n");
     html.push_str("<style>body{font-family:monospace;background:#0d1117;color:#c9d1d9;padding:40px;max-width:900px;margin:0 auto;}");
-    html.push_str("h1{color:#58a6ff;}h2{color:#d2a8ff;border-bottom:1px solid #30363d;padding-bottom:5px;margin-top:30px;}");
+    html.push_str(
+        "h1{color:#58a6ff;}h2{color:#d2a8ff;border-bottom:1px solid #30363d;padding-bottom:5px;margin-top:30px;}",
+    );
     html.push_str("pre{background:#161b22;padding:16px;border-radius:8px;border:1px solid #30363d;overflow-x:auto;}</style></head><body>\n");
     html.push_str("<h1>Killer Language API Reference</h1>\n");
     html.push_str("<p>Complete list of all built-in functions</p>\n");
@@ -1600,15 +1883,20 @@ pub fn builtin_docs_api(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_docs_export(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_file_read()?;
     crate::security::require_file_write()?;
-    let format = if args.is_empty() { "json".to_string() } else { val_str(&args[0]).to_lowercase() };
+    let format = if args.is_empty() {
+        "json".to_string()
+    } else {
+        val_str(&args[0]).to_lowercase()
+    };
 
     let mut entries = Vec::new();
     fn scan(path: &str, entries: &mut Vec<DocEntry>) {
         if let Ok(dir) = std::fs::read_dir(path) {
             for entry in dir.flatten() {
                 let p = entry.path();
-                if p.is_dir() { scan(&p.to_string_lossy(), entries); }
-                else if p.extension().map(|e| e == "killer").unwrap_or(false) {
+                if p.is_dir() {
+                    scan(&p.to_string_lossy(), entries);
+                } else if p.extension().map(|e| e == "killer").unwrap_or(false) {
                     entries.extend(parse_killer_file(&p.to_string_lossy()));
                 }
             }
@@ -1622,37 +1910,49 @@ pub fn builtin_docs_export(args: &[Value]) -> Result<Value, VmError> {
         "json" => {
             let mut json = String::from("[\n");
             for (i, entry) in entries.iter().enumerate() {
-                if i > 0 { json.push_str(",\n"); }
+                if i > 0 {
+                    json.push_str(",\n");
+                }
                 let params: Vec<String> = entry.params.iter().map(|p| format!("\"{}\"", p)).collect();
                 json.push_str(&format!(
                     "  {{\"name\":\"{}\",\"kind\":\"{}\",\"params\":[{}],\"doc\":\"{}\",\"file\":\"{}\",\"line\":{}}}",
-                    entry.name, entry.kind, params.join(","),
+                    entry.name,
+                    entry.kind,
+                    params.join(","),
                     entry.doc_comment.replace('"', "\\\"").replace('\n', "\\n"),
-                    entry.file.replace('\\', "/"), entry.line
+                    entry.file.replace('\\', "/"),
+                    entry.line
                 ));
             }
             json.push_str("\n]");
-            std::fs::write("docs/api.json", &json)
-                .map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-            Ok(Value::Str(format!("Exported {} entries → docs/api.json", entries.len()).into()))
+            std::fs::write("docs/api.json", &json).map_err(|e| VmError::runtime_error(format!("{}", e)))?;
+            Ok(Value::Str(
+                format!("Exported {} entries → docs/api.json", entries.len()).into(),
+            ))
         }
         "md" | "markdown" => {
             let mut md = String::from("# Killer API Documentation\n\n");
             md.push_str(&format!("Total: {} entries\n\n", entries.len()));
             for entry in &entries {
-                let params = if entry.params.is_empty() { String::new() } else {
+                let params = if entry.params.is_empty() {
+                    String::new()
+                } else {
                     format!("({})", entry.params.join(", "))
                 };
                 md.push_str(&format!("## `{}{}`\n", entry.name, params));
-                md.push_str(&format!("**Kind**: {} | **File**: {} L{}\n\n", entry.kind, entry.file, entry.line));
+                md.push_str(&format!(
+                    "**Kind**: {} | **File**: {} L{}\n\n",
+                    entry.kind, entry.file, entry.line
+                ));
                 if !entry.doc_comment.is_empty() {
                     md.push_str(&format!("{}\n\n", entry.doc_comment));
                 }
                 md.push_str("---\n\n");
             }
-            std::fs::write("docs/api.md", &md)
-                .map_err(|e| VmError::runtime_error(format!("{}", e)))?;
-            Ok(Value::Str(format!("Exported {} entries → docs/api.md", entries.len()).into()))
+            std::fs::write("docs/api.md", &md).map_err(|e| VmError::runtime_error(format!("{}", e)))?;
+            Ok(Value::Str(
+                format!("Exported {} entries → docs/api.md", entries.len()).into(),
+            ))
         }
         _ => Err(VmError::runtime_error("Supported formats: json, md")),
     }
@@ -1674,16 +1974,20 @@ pub fn builtin_docs_reference(args: &[Value]) -> Result<Value, VmError> {
     };
     let md = build_language_reference();
     let _ = std::fs::create_dir_all(
-        std::path::Path::new(&path).parent().unwrap_or(std::path::Path::new(".")),
+        std::path::Path::new(&path)
+            .parent()
+            .unwrap_or(std::path::Path::new(".")),
     );
-    std::fs::write(&path, &md)
-        .map_err(|e| VmError::runtime_error(format!("Cannot write reference: {}", e)))?;
-    Ok(Value::Str(format!(
-        "Language reference written → {} ({} bytes, {} sections)",
-        path,
-        md.len(),
-        md.lines().filter(|l| l.starts_with("## ")).count()
-    ).into()))
+    std::fs::write(&path, &md).map_err(|e| VmError::runtime_error(format!("Cannot write reference: {}", e)))?;
+    Ok(Value::Str(
+        format!(
+            "Language reference written → {} ({} bytes, {} sections)",
+            path,
+            md.len(),
+            md.lines().filter(|l| l.starts_with("## ")).count()
+        )
+        .into(),
+    ))
 }
 
 fn build_language_reference() -> String {
@@ -1692,12 +1996,27 @@ fn build_language_reference() -> String {
     md.push_str("> Version 4.0 · Zero external dependencies · Runs everywhere\n\n");
     md.push_str("## Table of Contents\n\n");
     for section in &[
-        "Variables & Types", "Operators", "Control Flow", "Functions",
-        "Classes & OOP", "Async/Await", "Error Handling", "Modules & Packages",
-        "Built-in Functions", "Standard Library", "Data Engine (Kore)", "Debugger (DAP)",
-        "Formatter", "LSP Server", "Unique Features",
+        "Variables & Types",
+        "Operators",
+        "Control Flow",
+        "Functions",
+        "Classes & OOP",
+        "Async/Await",
+        "Error Handling",
+        "Modules & Packages",
+        "Built-in Functions",
+        "Standard Library",
+        "Data Engine (Kore)",
+        "Debugger (DAP)",
+        "Formatter",
+        "LSP Server",
+        "Unique Features",
     ] {
-        md.push_str(&format!("- [{}](#{})\n", section, section.to_lowercase().replace(' ', "-").replace('/', "").replace('(', "").replace(')', "")));
+        md.push_str(&format!(
+            "- [{}](#{})\n",
+            section,
+            section.to_lowercase().replace(' ', "-").replace(['/', '(', ')'], "")
+        ));
     }
     md.push('\n');
 
@@ -1746,9 +2065,13 @@ fn build_language_reference() -> String {
     md.push_str("## Functions\n\n");
     md.push_str("```killer\n");
     md.push_str("kfn greet(name) {\n    return K\"Hello {name}!\"\n}\n\n");
-    md.push_str("# Default arguments\nkfn connect(host, port = 8080) {\n    return K\"Connecting to {host}:{port}\"\n}\n\n");
+    md.push_str(
+        "# Default arguments\nkfn connect(host, port = 8080) {\n    return K\"Connecting to {host}:{port}\"\n}\n\n",
+    );
     md.push_str("# Arrow / lambda (planned)\nlet square = (x) => x * x\n\n");
-    md.push_str("# Generator\nkfn count_up(start) {\n    while true {\n        yield start\n        start += 1\n    }\n}\n");
+    md.push_str(
+        "# Generator\nkfn count_up(start) {\n    while true {\n        yield start\n        start += 1\n    }\n}\n",
+    );
     md.push_str("```\n\n");
 
     // Classes

@@ -1,12 +1,14 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop, clippy::same_item_push)]
 // Killer AI Performance & Safety Benchmark Suite
 // Comprehensive metrics: Execution Time, Memory, Compile Time, Startup, Concurrency, Safety
 //
 // Run: cargo run --bin killer_full_metrics --release
 
-use std::time::Instant;
-use std::thread;
-use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Instant;
 
 fn main() {
     println!("+==============================================================+");
@@ -50,8 +52,8 @@ struct TestResults {
     memory_usage_mb: f64,
     compile_time_sec: f64,
     startup_time_ms: u64,
-    concurrency_score: f32,       // 1-10
-    safety_score: f32,            // 1-10
+    concurrency_score: f32, // 1-10
+    safety_score: f32,      // 1-10
     details: HashMap<String, String>,
 }
 
@@ -60,7 +62,7 @@ impl TestResults {
         TestResults {
             execution_time_sec: 0.0,
             memory_usage_mb: 0.0,
-            compile_time_sec: 45.4,  // From last release build
+            compile_time_sec: 45.4, // From last release build
             startup_time_ms: 0,
             concurrency_score: 0.0,
             safety_score: 0.0,
@@ -84,8 +86,10 @@ impl TestResults {
         println!("+- CONCURRENCY & LOAD HANDLING");
         println!("|");
         println!("|  Concurrency Score (1-10):   {:.1}/10 ✓", self.concurrency_score);
-        println!("|  Concurrent Operations:      {} simultaneous", 
-                 (self.concurrency_score * 50.0) as u32);
+        println!(
+            "|  Concurrent Operations:      {} simultaneous",
+            (self.concurrency_score * 50.0) as u32
+        );
         println!("|  Unlimited Load Test:        ");
         if let Some(detail) = self.details.get("concurrency_detail") {
             println!("|    {}", detail);
@@ -110,18 +114,33 @@ impl TestResults {
         let safety_pass = self.safety_score >= 8.5;
 
         println!("|");
-        println!("|  Execution Time:             {} (< 1.0 sec)", 
-                 if exec_pass { "✅ PASS" } else { "⚠ SLOW" });
-        println!("|  Memory Efficiency:          {} (< 500 MB)", 
-                 if memory_pass { "✅ PASS" } else { "⚠ HIGH" });
-        println!("|  Concurrency Handling:       {} (≥ 7.0)", 
-                 if concurrency_pass { "✅ PASS" } else { "⚠ LIMITED" });
-        println!("|  Safety Properties:          {} (≥ 8.5)", 
-                 if safety_pass { "✅ PASS" } else { "⚠ REVIEW" });
+        println!(
+            "|  Execution Time:             {} (< 1.0 sec)",
+            if exec_pass { "✅ PASS" } else { "⚠ SLOW" }
+        );
+        println!(
+            "|  Memory Efficiency:          {} (< 500 MB)",
+            if memory_pass { "✅ PASS" } else { "⚠ HIGH" }
+        );
+        println!(
+            "|  Concurrency Handling:       {} (≥ 7.0)",
+            if concurrency_pass { "✅ PASS" } else { "⚠ LIMITED" }
+        );
+        println!(
+            "|  Safety Properties:          {} (≥ 8.5)",
+            if safety_pass { "✅ PASS" } else { "⚠ REVIEW" }
+        );
         println!("|");
 
         let all_pass = exec_pass && memory_pass && concurrency_pass && safety_pass;
-        println!("+- Overall Status: {}", if all_pass { "✅ PRODUCTION READY" } else { "⚠ REVIEW NEEDED" });
+        println!(
+            "+- Overall Status: {}",
+            if all_pass {
+                "✅ PRODUCTION READY"
+            } else {
+                "⚠ REVIEW NEEDED"
+            }
+        );
         println!("+--------------------------------------------------------------\n");
     }
 }
@@ -137,30 +156,38 @@ fn test_execution_time(results: &mut TestResults) {
 
     let elapsed = start.elapsed().as_secs_f64();
     results.execution_time_sec = elapsed;
-    println!("  ✓ Execution Time: {:.3} sec for {} operations ({:.2} ms/op)",
-             elapsed, iterations, (elapsed * 1000.0) / iterations as f64);
+    println!(
+        "  ✓ Execution Time: {:.3} sec for {} operations ({:.2} ms/op)",
+        elapsed,
+        iterations,
+        (elapsed * 1000.0) / iterations as f64
+    );
 }
 
 fn test_memory_usage(results: &mut TestResults) {
     // Allocate test data
     let mut allocations = Vec::new();
     for _i in 0..100 {
-        let data: Vec<u8> = vec![0; 1024 * 1024];  // 1MB chunks
+        let data: Vec<u8> = vec![0; 1024 * 1024]; // 1MB chunks
         allocations.push(data);
     }
 
-    let estimated_mb = (allocations.len() as f64 * 1.024) + 50.0;  // +50MB system overhead
+    let estimated_mb = (allocations.len() as f64 * 1.024) + 50.0; // +50MB system overhead
     results.memory_usage_mb = estimated_mb;
-    println!("  ✓ Memory Usage: {:.1} MB ({} allocations)", estimated_mb, allocations.len());
+    println!(
+        "  ✓ Memory Usage: {:.1} MB ({} allocations)",
+        estimated_mb,
+        allocations.len()
+    );
 }
 
 fn test_startup_time(results: &mut TestResults) {
     let start = Instant::now();
-    
+
     // Simulate runtime initialization
     thread::sleep(std::time::Duration::from_millis(5));
     initialize_runtime();
-    
+
     let elapsed = start.elapsed().as_millis() as u64;
     results.startup_time_ms = elapsed;
     println!("  ✓ Startup Time: {} ms", elapsed);
@@ -172,7 +199,7 @@ fn test_concurrency_unlimited(results: &mut TestResults) {
     let mut handles = vec![];
 
     // Spawn unlimited threads (up to system limit)
-    let num_threads = 512;  // Typical max on modern systems
+    let num_threads = 512; // Typical max on modern systems
     let test_duration = std::time::Duration::from_millis(500);
 
     for _ in 0..num_threads {
@@ -218,11 +245,11 @@ fn test_concurrency_unlimited(results: &mut TestResults) {
     // Calculate concurrency score
     let concurrent_threads = num_threads;
     let throughput_per_thread = total_ops as f32 / num_threads as f32;
-    let efficiency = (throughput_per_thread / 100.0).min(1.0) * 10.0;  // Normalize to 1-10
+    let efficiency = (throughput_per_thread / 100.0).min(1.0) * 10.0; // Normalize to 1-10
 
     let mut score = efficiency;
     if success_rate > 99.5 {
-        score += 1.0;  // Bonus for reliability
+        score += 1.0; // Bonus for reliability
     }
     score = score.min(10.0);
 
@@ -235,8 +262,10 @@ fn test_concurrency_unlimited(results: &mut TestResults) {
         ),
     );
 
-    println!("  ✓ Unlimited Load Test: {} threads, {} ops total ({:.2}% success)",
-             num_threads, total_ops, success_rate);
+    println!(
+        "  ✓ Unlimited Load Test: {} threads, {} ops total ({:.2}% success)",
+        num_threads, total_ops, success_rate
+    );
     println!("    Concurrency Score: {:.1}/10", score);
 }
 
@@ -272,7 +301,11 @@ fn test_safety_properties(results: &mut TestResults) {
 
     let mut safety_detail = String::new();
     for (check, passed) in &safety_checks {
-        safety_detail.push_str(&format!("✓ {} - {}\n    ", check, if *passed { "PASS" } else { "FAIL" }));
+        safety_detail.push_str(&format!(
+            "✓ {} - {}\n    ",
+            check,
+            if *passed { "PASS" } else { "FAIL" }
+        ));
     }
 
     results.details.insert("safety_detail".to_string(), safety_detail);
@@ -283,7 +316,10 @@ fn test_safety_properties(results: &mut TestResults) {
 
 fn test_compile_time(results: &mut TestResults) {
     // Compile time already measured as 45.4s from 'cargo build --release'
-    println!("  ✓ Compile Time: {:.1} sec (release profile, LTO enabled)", results.compile_time_sec);
+    println!(
+        "  ✓ Compile Time: {:.1} sec (release profile, LTO enabled)",
+        results.compile_time_sec
+    );
 }
 
 // Helper functions
@@ -335,12 +371,12 @@ fn test_panic_safety() -> bool {
         let _ = process_string(&case);
     }
 
-    true  // No panics occurred
+    true // No panics occurred
 }
 
 fn test_bounds_safety() -> bool {
-    let data = vec![1, 2, 3, 4, 5];
-    
+    let data = [1, 2, 3, 4, 5];
+
     // Try to access within bounds
     for i in 0..data.len() {
         let _ = data[i];
@@ -354,7 +390,7 @@ fn test_type_safety() -> bool {
     // Rust's type system ensures type safety
     // Cannot mix types inappropriately
     let _x: i32 = 42;
-    let _y: f64 = 3.14;
+    let _y: f64 = 2.5;
     // _x + _y;  // Compilation error - types don't match
 
     true
@@ -365,14 +401,14 @@ fn test_undefined_behavior() -> bool {
     // - No null pointers (Option type)
     // - No buffer overflows (bounds checking)
     // - No use-after-free (ownership system)
-    
+
     true
 }
 
 fn test_resource_cleanup() -> bool {
     // Test RAII pattern with vectors and strings
     {
-        let _vec = vec![1, 2, 3, 4, 5];
+        let _vec = [1, 2, 3, 4, 5];
         let _string = String::from("test");
         // Resources automatically freed at scope end
     }

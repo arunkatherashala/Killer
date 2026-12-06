@@ -79,7 +79,9 @@ pub fn dir_names(root: &Path) -> Vec<String> {
 
 pub fn dir_release(root: &Path, name: &str, version: &Version) -> Result<Release, String> {
     let d = release_dir(root, name, version)?;
-    let rd = |f: &str| std::fs::read(d.join(f)).map_err(|_| format!("package `{} {}` is not in the registry", name, version));
+    let rd = |f: &str| {
+        std::fs::read(d.join(f)).map_err(|_| format!("package `{} {}` is not in the registry", name, version))
+    };
     Ok(Release {
         manifest: String::from_utf8_lossy(&rd("killer.toml")?).to_string(),
         pack: rd("package.pack")?,
@@ -90,18 +92,30 @@ pub fn dir_release(root: &Path, name: &str, version: &Version) -> Result<Release
 /// Validate an archive and store it as a new immutable release. Returns the content hash.
 pub fn store_release(root: &Path, name: &str, version: &Version, pack: &[u8]) -> Result<String, String> {
     let files = pkg_files::unpack(pack)?;
-    let manifest_bytes = files.iter().find(|(p, _)| p == "killer.toml").map(|(_, b)| b.clone()).ok_or("the package has no killer.toml")?;
+    let manifest_bytes = files
+        .iter()
+        .find(|(p, _)| p == "killer.toml")
+        .map(|(_, b)| b.clone())
+        .ok_or("the package has no killer.toml")?;
     let manifest = Manifest::parse(&String::from_utf8_lossy(&manifest_bytes))?;
     if manifest.name != name || manifest.version != *version {
-        return Err(format!("killer.toml says {} {} but {} {} is being published", manifest.name, manifest.version, name, version));
+        return Err(format!(
+            "killer.toml says {} {} but {} {} is being published",
+            manifest.name, manifest.version, name, version
+        ));
     }
     let d = release_dir(root, name, version)?;
     if d.join("package.pack").exists() {
-        return Err(format!("{} {} is already published (releases are immutable; bump the version)", name, version));
+        return Err(format!(
+            "{} {} is already published (releases are immutable; bump the version)",
+            name, version
+        ));
     }
     let hash = pkg_files::content_hash(&files);
     std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {}", d.display(), e))?;
-    let put = |f: &str, b: &[u8]| std::fs::write(d.join(f), b).map_err(|e| format!("cannot write {}: {}", d.join(f).display(), e));
+    let put = |f: &str, b: &[u8]| {
+        std::fs::write(d.join(f), b).map_err(|e| format!("cannot write {}: {}", d.join(f).display(), e))
+    };
     put("killer.toml", &manifest_bytes)?;
     put("package.pack", pack)?;
     put("sha256", hash.as_bytes())?;
@@ -122,18 +136,31 @@ pub fn open(url: &str) -> Result<Registry, String> {
     if let Some(rest) = u.strip_prefix("http://") {
         let hostport = rest.trim_end_matches('/');
         let (host, port) = match hostport.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), p.parse::<u16>().map_err(|_| format!("bad registry port in '{}'", u))?),
+            Some((h, p)) => (
+                h.to_string(),
+                p.parse::<u16>().map_err(|_| format!("bad registry port in '{}'", u))?,
+            ),
             None => (hostport.to_string(), 80),
         };
         check_http_allowed(&host)?;
-        return Ok(Registry::Http { host, port, url: format!("http://{}", hostport) });
+        return Ok(Registry::Http {
+            host,
+            port,
+            url: format!("http://{}", hostport),
+        });
     }
     if u.starts_with("https://") {
-        return Err("https registries are not supported (no TLS without external crates); use http://localhost or file://".to_string());
+        return Err(
+            "https registries are not supported (no TLS without external crates); use http://localhost or file://"
+                .to_string(),
+        );
     }
     let path = if let Some(rest) = u.strip_prefix("file://") {
         // file:///C:/x -> C:/x on Windows; file:///srv/x -> /srv/x
-        let r = rest.strip_prefix('/').filter(|r| r.as_bytes().get(1) == Some(&b':')).unwrap_or(rest);
+        let r = rest
+            .strip_prefix('/')
+            .filter(|r| r.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(rest);
         r.to_string()
     } else {
         u.to_string()
@@ -149,20 +176,31 @@ fn check_http_allowed(host: &str) -> Result<(), String> {
     if h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1" {
         return Ok(());
     }
-    let optin = std::env::var("KILLER_ALLOW_INSECURE_REGISTRY").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+    let optin = std::env::var("KILLER_ALLOW_INSECURE_REGISTRY")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     if !optin {
         return Err(format!("refusing plain-http registry '{}': the checksum would come from the same unauthenticated server. Use file:// or a loopback registry, or set KILLER_ALLOW_INSECURE_REGISTRY=1 to accept the risk", host));
     }
-    eprintln!("warning: using plain-http registry '{}' (KILLER_ALLOW_INSECURE_REGISTRY=1); downloads are NOT authenticated", host);
+    eprintln!(
+        "warning: using plain-http registry '{}' (KILLER_ALLOW_INSECURE_REGISTRY=1); downloads are NOT authenticated",
+        host
+    );
     Ok(())
 }
 
 /// The manifest the registry served for resolution must be the `killer.toml` inside the archive.
 pub fn verify_manifest_matches_archive(manifest: &str, files: &[(String, Vec<u8>)]) -> Result<(), String> {
-    let inner = files.iter().find(|(n, _)| n == "killer.toml").ok_or("archive has no killer.toml")?;
+    let inner = files
+        .iter()
+        .find(|(n, _)| n == "killer.toml")
+        .ok_or("archive has no killer.toml")?;
     let norm = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").trim().to_string();
     if norm(&inner.1) != norm(manifest.as_bytes()) {
-        return Err("the manifest served by the registry differs from the killer.toml inside the downloaded archive".to_string());
+        return Err(
+            "the manifest served by the registry differs from the killer.toml inside the downloaded archive"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -171,7 +209,10 @@ impl Registry {
     /// Canonical text used in killer.lock.
     pub fn url(&self) -> String {
         match self {
-            Registry::Dir(p) => format!("file:///{}", p.to_string_lossy().replace('\\', "/").trim_start_matches('/')),
+            Registry::Dir(p) => format!(
+                "file:///{}",
+                p.to_string_lossy().replace('\\', "/").trim_start_matches('/')
+            ),
             Registry::Http { url, .. } => url.clone(),
         }
     }
@@ -184,7 +225,10 @@ impl Registry {
                     return Err(format!("invalid package name '{}'", name));
                 }
                 match self.get(&format!("/api/package/{}/versions", name))? {
-                    (200, _, body) => Ok(String::from_utf8_lossy(&body).lines().filter_map(|l| Version::parse(l.trim()).ok()).collect()),
+                    (200, _, body) => Ok(String::from_utf8_lossy(&body)
+                        .lines()
+                        .filter_map(|l| Version::parse(l.trim()).ok())
+                        .collect()),
                     (404, _, _) => Ok(Vec::new()),
                     (s, _, b) => Err(format!("registry error {}: {}", s, String::from_utf8_lossy(&b).trim())),
                 }
@@ -209,14 +253,22 @@ impl Registry {
             Registry::Http { .. } => {
                 let (status, headers, body) = self.get(&format!("/download/{}/{}", name, v))?;
                 if status != 200 {
-                    return Err(format!("registry error {}: {}", status, String::from_utf8_lossy(&body).trim()));
+                    return Err(format!(
+                        "registry error {}: {}",
+                        status,
+                        String::from_utf8_lossy(&body).trim()
+                    ));
                 }
                 let sha = headers
                     .lines()
                     .find_map(|l| l.strip_prefix("x-killer-sha256:").map(|v| v.trim().to_string()))
                     .ok_or("registry did not send a checksum")?;
                 let manifest = self.manifest(name, v)?;
-                Ok(Release { manifest, pack: body, sha256: sha })
+                Ok(Release {
+                    manifest,
+                    pack: body,
+                    sha256: sha,
+                })
             }
         }
     }
@@ -224,16 +276,29 @@ impl Registry {
     pub fn publish(&self, name: &str, v: &Version, pack: &[u8], token: Option<&str>) -> Result<String, String> {
         match self {
             Registry::Dir(root) => {
-                std::fs::create_dir_all(root).map_err(|e| format!("cannot create registry {}: {}", root.display(), e))?;
+                std::fs::create_dir_all(root)
+                    .map_err(|e| format!("cannot create registry {}: {}", root.display(), e))?;
                 store_release(root, name, v, pack)
             }
             Registry::Http { host, port, .. } => {
-                let token = token.ok_or("publishing to an HTTP registry needs a token (--token or KILLER_REGISTRY_TOKEN)")?;
-                let (s, _, b) = http_request(host, *port, "POST", &format!("/api/publish/{}/{}", name, v), &[("Authorization", format!("Bearer {}", token))], pack)?;
+                let token =
+                    token.ok_or("publishing to an HTTP registry needs a token (--token or KILLER_REGISTRY_TOKEN)")?;
+                let (s, _, b) = http_request(
+                    host,
+                    *port,
+                    "POST",
+                    &format!("/api/publish/{}/{}", name, v),
+                    &[("Authorization", format!("Bearer {}", token))],
+                    pack,
+                )?;
                 if s == 201 || s == 200 {
                     Ok(String::from_utf8_lossy(&b).trim().to_string())
                 } else {
-                    Err(format!("publish rejected ({}): {}", s, String::from_utf8_lossy(&b).trim()))
+                    Err(format!(
+                        "publish rejected ({}): {}",
+                        s,
+                        String::from_utf8_lossy(&b).trim()
+                    ))
                 }
             }
         }
@@ -270,16 +335,31 @@ fn extract_names(json: &str) -> Vec<String> {
 }
 
 /// Minimal HTTP/1.1 client. Returns (status, lower-cased header block, body).
-pub fn http_request(host: &str, port: u16, method: &str, path: &str, headers: &[(&str, String)], body: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+pub fn http_request(
+    host: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, String)],
+    body: &[u8],
+) -> Result<(u16, String, Vec<u8>), String> {
     let addr = format!("{}:{}", host, port);
     let mut s = TcpStream::connect(&addr).map_err(|e| format!("cannot reach registry {}: {}", addr, e))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut req = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n", method, path, host, body.len());
+    let mut req = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        method,
+        path,
+        host,
+        body.len()
+    );
     for (k, v) in headers {
         req.push_str(&format!("{}: {}\r\n", k, v));
     }
     req.push_str("\r\n");
-    s.write_all(req.as_bytes()).and_then(|_| s.write_all(body)).map_err(|e| format!("registry write failed: {}", e))?;
+    s.write_all(req.as_bytes())
+        .and_then(|_| s.write_all(body))
+        .map_err(|e| format!("registry write failed: {}", e))?;
     let mut raw = Vec::new();
     // cap the response (a hostile server could stream forever) and bound the total time
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
@@ -297,10 +377,23 @@ pub fn http_request(host: &str, port: u16, method: &str, path: &str, headers: &[
             return Err("registry response timed out".to_string());
         }
     }
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("malformed registry response")?;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("malformed registry response")?;
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
-    let status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse::<u16>().ok()).ok_or("malformed registry status line")?;
-    let headers_lc = head.lines().skip(1).map(|l| l.to_lowercase()).collect::<Vec<_>>().join("\n");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .ok_or("malformed registry status line")?;
+    let headers_lc = head
+        .lines()
+        .skip(1)
+        .map(|l| l.to_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok((status, headers_lc, raw[split + 4..].to_vec()))
 }
 
@@ -314,11 +407,19 @@ pub struct Response {
 }
 
 fn text(status: u16, s: impl Into<String>) -> Response {
-    Response { status, content_type: "text/plain; charset=utf-8", body: s.into().into_bytes(), extra: vec![] }
+    Response {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        body: s.into().into_bytes(),
+        extra: vec![],
+    }
 }
 
 fn json_str(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+    )
 }
 
 /// Constant-time-ish token comparison.
@@ -342,15 +443,30 @@ pub fn handle(root: &Path, tokens: &[String], method: &str, path: &str, auth: Op
                 .filter_map(|n| {
                     let v = dir_versions(root, &n).ok()?;
                     let latest = v.last()?.to_string();
-                    Some(format!("{{\"name\":{},\"latest\":{},\"versions\":{}}}", json_str(&n), json_str(&latest), v.len()))
+                    Some(format!(
+                        "{{\"name\":{},\"latest\":{},\"versions\":{}}}",
+                        json_str(&n),
+                        json_str(&latest),
+                        v.len()
+                    ))
                 })
                 .collect();
-            Response { status: 200, content_type: "application/json", body: format!("[{}]", items.join(",")).into_bytes(), extra: vec![] }
+            Response {
+                status: 200,
+                content_type: "application/json",
+                body: format!("[{}]", items.join(",")).into_bytes(),
+                extra: vec![],
+            }
         }
         ("GET", ["api", "package", name]) => match dir_versions(root, name) {
             Ok(v) if !v.is_empty() => {
                 let vs: Vec<String> = v.iter().map(|x| json_str(&x.to_string())).collect();
-                Response { status: 200, content_type: "application/json", body: format!("{{\"name\":{},\"versions\":[{}]}}", json_str(name), vs.join(",")).into_bytes(), extra: vec![] }
+                Response {
+                    status: 200,
+                    content_type: "application/json",
+                    body: format!("{{\"name\":{},\"versions\":[{}]}}", json_str(name), vs.join(",")).into_bytes(),
+                    extra: vec![],
+                }
             }
             Ok(_) => text(404, format!("no such package: {}\n", name)),
             Err(e) => text(400, e),
@@ -361,27 +477,53 @@ pub fn handle(root: &Path, tokens: &[String], method: &str, path: &str, auth: Op
             Err(e) => text(400, e),
         },
         ("GET", ["api", "package", name, ver]) => match parse_v(ver).and_then(|v| dir_release(root, name, &v)) {
-            Ok(r) => Response { status: 200, content_type: "application/json", body: format!("{{\"name\":{},\"version\":{},\"sha256\":{}}}", json_str(name), json_str(ver), json_str(&r.sha256)).into_bytes(), extra: vec![] },
+            Ok(r) => Response {
+                status: 200,
+                content_type: "application/json",
+                body: format!(
+                    "{{\"name\":{},\"version\":{},\"sha256\":{}}}",
+                    json_str(name),
+                    json_str(ver),
+                    json_str(&r.sha256)
+                )
+                .into_bytes(),
+                extra: vec![],
+            },
             Err(e) => text(404, e),
         },
-        ("GET", ["api", "package", name, ver, "manifest"]) => match parse_v(ver).and_then(|v| dir_release(root, name, &v)) {
-            Ok(r) => text(200, r.manifest),
-            Err(e) => text(404, e),
-        },
+        ("GET", ["api", "package", name, ver, "manifest"]) => {
+            match parse_v(ver).and_then(|v| dir_release(root, name, &v)) {
+                Ok(r) => text(200, r.manifest),
+                Err(e) => text(404, e),
+            }
+        }
         ("GET", ["download", name, ver]) => match parse_v(ver).and_then(|v| dir_release(root, name, &v)) {
-            Ok(r) => Response { status: 200, content_type: "application/octet-stream", body: r.pack, extra: vec![("X-Killer-Sha256".to_string(), r.sha256)] },
+            Ok(r) => Response {
+                status: 200,
+                content_type: "application/octet-stream",
+                body: r.pack,
+                extra: vec![("X-Killer-Sha256".to_string(), r.sha256)],
+            },
             Err(e) => text(404, e),
         },
         ("POST", ["api", "publish", name, ver]) => {
             if tokens.is_empty() {
-                return text(403, "publishing is disabled: the registry was started without a token\n");
+                return text(
+                    403,
+                    "publishing is disabled: the registry was started without a token\n",
+                );
             }
             let given = auth.and_then(|a| a.strip_prefix("Bearer ")).unwrap_or("");
             if !token_ok(given, tokens) {
                 return text(401, "missing or invalid token\n");
             }
             match parse_v(ver).and_then(|v| store_release(root, name, &v, body)) {
-                Ok(h) => Response { status: 201, content_type: "text/plain; charset=utf-8", body: format!("published {} {} sha256={}\n", name, ver, h).into_bytes(), extra: vec![] },
+                Ok(h) => Response {
+                    status: 201,
+                    content_type: "text/plain; charset=utf-8",
+                    body: format!("published {} {} sha256={}\n", name, ver, h).into_bytes(),
+                    extra: vec![],
+                },
                 Err(e) if e.contains("already published") => text(409, e),
                 Err(e) => text(400, e),
             }
@@ -453,7 +595,13 @@ fn serve_connection(mut s: TcpStream, root: &Path, tokens: &[String]) {
         413 => "Payload Too Large",
         _ => "Error",
     };
-    let mut head = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", resp.status, reason, resp.content_type, resp.body.len());
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        resp.status,
+        reason,
+        resp.content_type,
+        resp.body.len()
+    );
     for (k, v) in &resp.extra {
         head.push_str(&format!("{}: {}\r\n", k, v));
     }
@@ -495,7 +643,9 @@ pub fn spawn_server(root: PathBuf, tokens: Vec<String>, bind: &str) -> Result<Se
             if let Ok(mut s) = conn {
                 if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     active.fetch_sub(1, Ordering::SeqCst);
-                    let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = s.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                     continue;
                 }
                 let (r, t, a) = (root.clone(), tokens.clone(), active.clone());
@@ -506,7 +656,11 @@ pub fn spawn_server(root: PathBuf, tokens: Vec<String>, bind: &str) -> Result<Se
             }
         }
     });
-    Ok(Server { addr, stop, thread: Some(thread) })
+    Ok(Server {
+        addr,
+        stop,
+        thread: Some(thread),
+    })
 }
 
 /// Tokens from `registry/tokens.txt` (one per line) plus extras.
@@ -534,7 +688,10 @@ mod tests {
 
     fn pack_of(name: &str, ver: &str) -> Vec<u8> {
         pkg_files::pack(&[
-            ("killer.toml".to_string(), format!("[package]\nname = \"{}\"\nversion = \"{}\"\n", name, ver).into_bytes()),
+            (
+                "killer.toml".to_string(),
+                format!("[package]\nname = \"{}\"\nversion = \"{}\"\n", name, ver).into_bytes(),
+            ),
             ("src/lib.killer".to_string(), b"fn f() {\n  return 1\n}\n".to_vec()),
         ])
     }
@@ -542,18 +699,42 @@ mod tests {
     #[test]
     fn directory_registry_publish_list_fetch_and_immutability() {
         let d = tmp("dir");
-        let reg = open(&format!("file:///{}", d.to_string_lossy().replace('\\', "/").trim_start_matches('/'))).unwrap();
+        let reg = open(&format!(
+            "file:///{}",
+            d.to_string_lossy().replace('\\', "/").trim_start_matches('/')
+        ))
+        .unwrap();
         let v1 = Version::parse("1.0.0").unwrap();
         let h = reg.publish("lib", &v1, &pack_of("lib", "1.0.0"), None).unwrap();
-        reg.publish("lib", &Version::parse("1.10.0").unwrap(), &pack_of("lib", "1.10.0"), None).unwrap();
-        reg.publish("lib", &Version::parse("1.2.0").unwrap(), &pack_of("lib", "1.2.0"), None).unwrap();
-        assert_eq!(reg.versions("lib").unwrap().iter().map(|v| v.to_string()).collect::<Vec<_>>(), vec!["1.0.0", "1.2.0", "1.10.0"]);
+        reg.publish(
+            "lib",
+            &Version::parse("1.10.0").unwrap(),
+            &pack_of("lib", "1.10.0"),
+            None,
+        )
+        .unwrap();
+        reg.publish("lib", &Version::parse("1.2.0").unwrap(), &pack_of("lib", "1.2.0"), None)
+            .unwrap();
+        assert_eq!(
+            reg.versions("lib")
+                .unwrap()
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>(),
+            vec!["1.0.0", "1.2.0", "1.10.0"]
+        );
         let rel = reg.fetch("lib", &v1).unwrap();
         assert_eq!(rel.sha256, h);
         assert_eq!(pkg_files::content_hash(&pkg_files::unpack(&rel.pack).unwrap()), h);
-        assert!(reg.publish("lib", &v1, &pack_of("lib", "1.0.0"), None).unwrap_err().contains("already published"));
+        assert!(reg
+            .publish("lib", &v1, &pack_of("lib", "1.0.0"), None)
+            .unwrap_err()
+            .contains("already published"));
         // name / version in the archive must match
-        assert!(reg.publish("other", &v1, &pack_of("lib", "1.0.0"), None).unwrap_err().contains("killer.toml says"));
+        assert!(reg
+            .publish("other", &v1, &pack_of("lib", "1.0.0"), None)
+            .unwrap_err()
+            .contains("killer.toml says"));
         assert!(reg.versions("nothing").unwrap().is_empty());
         assert!(reg.versions("../x").is_err());
         let _ = std::fs::remove_dir_all(&d);
@@ -567,10 +748,16 @@ mod tests {
         let v = Version::parse("2.0.0").unwrap();
         let pack = pack_of("net", "2.0.0");
         assert!(reg.publish("net", &v, &pack, None).is_err());
-        assert!(reg.publish("net", &v, &pack, Some("wrong")).unwrap_err().contains("401"));
+        assert!(reg
+            .publish("net", &v, &pack, Some("wrong"))
+            .unwrap_err()
+            .contains("401"));
         let hash = reg.publish("net", &v, &pack, Some("s3cret")).unwrap();
         assert!(hash.contains("sha256="));
-        assert!(reg.publish("net", &v, &pack, Some("s3cret")).unwrap_err().contains("409"));
+        assert!(reg
+            .publish("net", &v, &pack, Some("s3cret"))
+            .unwrap_err()
+            .contains("409"));
         assert_eq!(reg.versions("net").unwrap(), vec![v.clone()]);
         assert!(reg.versions("absent").unwrap().is_empty());
         let rel = reg.fetch("net", &v).unwrap();

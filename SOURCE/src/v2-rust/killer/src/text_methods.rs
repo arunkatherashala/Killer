@@ -16,7 +16,13 @@ fn err<T>(msg: impl Into<String>) -> Result<T, VmError> {
 
 fn arity<'a>(who: &str, args: &'a [Value], min: usize, max: usize) -> Result<&'a [Value], VmError> {
     if args.len() < min || args.len() > max {
-        return err(format!("{}() expects {} to {} arguments, got {}", who, min, max, args.len()));
+        return err(format!(
+            "{}() expects {} to {} arguments, got {}",
+            who,
+            min,
+            max,
+            args.len()
+        ));
     }
     Ok(args)
 }
@@ -71,7 +77,10 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             let s = string(&a[0], name)?;
             let mut chars = s.chars();
             Ok(Value::Str(match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars.flat_map(|c| c.to_lowercase())).collect(),
+                Some(first) => first
+                    .to_uppercase()
+                    .chain(chars.flat_map(|c| c.to_lowercase()))
+                    .collect(),
                 None => String::new().into(),
             }))
         })(),
@@ -110,9 +119,9 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             // same split as CPython: the odd padding character goes on the left when width is odd
             let pad = width - len;
             let left = pad / 2 + (pad & width & 1);
-            let mut out: String = std::iter::repeat(fill).take(left).collect();
+            let mut out: String = std::iter::repeat_n(fill, left).collect();
             out.push_str(s);
-            out.extend(std::iter::repeat(fill).take(pad - left));
+            out.extend(std::iter::repeat_n(fill, pad - left));
             Ok(Value::Str(out.into()))
         })(),
         "zfill" => (|| {
@@ -123,7 +132,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             if width <= len {
                 return Ok(Value::Str(s.to_string().into()));
             }
-            let zeros: String = std::iter::repeat('0').take(width - len).collect();
+            let zeros: String = std::iter::repeat_n('0', width - len).collect();
             Ok(Value::Str(match s.chars().next() {
                 Some(sign @ ('+' | '-')) => format!("{}{}{}", sign, zeros, &s[1..]).into(),
                 _ => format!("{}{}", zeros, s).into(),
@@ -146,7 +155,10 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
         "splitlines" => (|| {
             let a = arity(name, args, 1, 1)?;
             let s = string(&a[0], name)?;
-            Ok(Value::from(crate::size_caps::collect_strings("splitlines()", s.lines())?))
+            Ok(Value::from(crate::size_caps::collect_strings(
+                "splitlines()",
+                s.lines(),
+            )?))
         })(),
         "find" | "rfind" => (|| {
             let a = arity(name, args, 2, 2)?;
@@ -212,7 +224,9 @@ pub fn call_as_method(recv: &Value, method: &str, args: &[Value]) -> Option<Resu
     if method == "split" && args.is_empty() {
         if let Value::Str(s) = recv {
             return Some(Ok(Value::from(
-                s.split_whitespace().map(|w| Value::Str(w.to_string().into())).collect::<Vec<_>>(),
+                s.split_whitespace()
+                    .map(|w| Value::Str(w.to_string().into()))
+                    .collect::<Vec<_>>(),
             )));
         }
     }

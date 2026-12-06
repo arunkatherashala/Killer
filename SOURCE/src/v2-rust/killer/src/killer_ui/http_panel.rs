@@ -22,38 +22,28 @@ pub fn run_headless_panel_server(host: &str, port: u16) -> Result<(), String> {
     })?;
 
     server.on_route("OPTIONS", "/health", |_req: &HttpRequest| {
-        HttpResponse::new(StatusCode::OK)
-            .enable_cors()
-            .set_body(String::new())
+        HttpResponse::new(StatusCode::OK).enable_cors().set_body(String::new())
     })?;
 
     server.on_route("GET", "/killer-ui/headless.json", |_req: &HttpRequest| {
         let engine = KillerUiEngine::example_parallel();
         let frame = engine.tick_headless();
         let json = headless_frame_json(engine.version, &frame);
-        HttpResponse::new(StatusCode::OK)
-            .enable_cors()
-            .json(json)
+        HttpResponse::new(StatusCode::OK).enable_cors().json(json)
     })?;
 
     server.on_route("GET", "/killer-ui/version.json", |_req: &HttpRequest| {
         let v = super::KILLER_UI_ENGINE_VERSION;
         let json = format!(r#"{{"killer_ui_engine_version":{}}}"#, v);
-        HttpResponse::new(StatusCode::OK)
-            .enable_cors()
-            .json(json)
+        HttpResponse::new(StatusCode::OK).enable_cors().json(json)
     })?;
 
     server.on_route("OPTIONS", "/killer-ui/headless.json", |_req: &HttpRequest| {
-        HttpResponse::new(StatusCode::OK)
-            .enable_cors()
-            .set_body(String::new())
+        HttpResponse::new(StatusCode::OK).enable_cors().set_body(String::new())
     })?;
 
     server.on_route("OPTIONS", "/killer-ui/version.json", |_req: &HttpRequest| {
-        HttpResponse::new(StatusCode::OK)
-            .enable_cors()
-            .set_body(String::new())
+        HttpResponse::new(StatusCode::OK).enable_cors().set_body(String::new())
     })?;
 
     server.on_route("GET", "/", |_req: &HttpRequest| {

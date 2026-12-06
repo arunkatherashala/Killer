@@ -1,12 +1,17 @@
+// Benchmark workload: the indexed loops and repeated pushes are what is being timed.
+#![allow(clippy::needless_range_loop, clippy::same_item_push)]
 // KILLER AI - 10 LEVEL HARDCORE BENCHMARK SUITE
 // Extreme stress testing across all metrics
 // Difficulty: Level 1 (Easy) → Level 10 (Extreme)
 //
 // Run: cargo run --bin killer_10_level_benchmark --release
 
-use std::time::{Instant, SystemTime};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::thread;
-use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+use std::time::{Instant, SystemTime};
 
 fn main() {
     println!("\n+======================================================================+");
@@ -31,7 +36,7 @@ fn main() {
         println!("=======================================================================\n");
 
         let mut result = BenchmarkResult::new(level);
-        
+
         // Run all tests for this level
         test_execution_time(&mut result);
         test_memory_usage(&mut result);
@@ -100,22 +105,25 @@ impl BenchmarkResult {
 
 fn test_execution_time(result: &mut BenchmarkResult) {
     let iterations = match result.level {
-        1 => 100,        // Level 1: 100 ops
-        2 => 1_000,      // Level 2: 1K ops
-        3 => 10_000,     // Level 3: 10K ops
-        4 => 100_000,    // Level 4: 100K ops
-        5 => 1_000_000,  // Level 5: 1M ops
-        6 => 5_000_000,  // Level 6: 5M ops
-        7 => 10_000_000, // Level 7: 10M ops
-        8 => 50_000_000, // Level 8: 50M ops
+        1 => 100,         // Level 1: 100 ops
+        2 => 1_000,       // Level 2: 1K ops
+        3 => 10_000,      // Level 3: 10K ops
+        4 => 100_000,     // Level 4: 100K ops
+        5 => 1_000_000,   // Level 5: 1M ops
+        6 => 5_000_000,   // Level 6: 5M ops
+        7 => 10_000_000,  // Level 7: 10M ops
+        8 => 50_000_000,  // Level 8: 50M ops
         9 => 100_000_000, // Level 9: 100M ops
         _ => 500_000_000, // Level 10: 500M ops
     };
 
-    println!("TEST 1: Execution Time ({} operations)...", format_number(iterations as u64));
+    println!(
+        "TEST 1: Execution Time ({} operations)...",
+        format_number(iterations as u64)
+    );
 
     let start = Instant::now();
-    
+
     for _ in 0..iterations {
         simulate_heavy_operation(result.level);
     }
@@ -123,22 +131,26 @@ fn test_execution_time(result: &mut BenchmarkResult) {
     let elapsed = start.elapsed().as_secs_f64() * 1000.0; // Convert to ms
     result.execution_time_ms = elapsed;
 
-    println!("  ✓ Completed {} ops in {:.2} ms ({:.4} ms/op)\n",
-             format_number(iterations as u64), elapsed, elapsed / iterations as f64);
+    println!(
+        "  ✓ Completed {} ops in {:.2} ms ({:.4} ms/op)\n",
+        format_number(iterations as u64),
+        elapsed,
+        elapsed / iterations as f64
+    );
 }
 
 fn test_memory_usage(result: &mut BenchmarkResult) {
     let allocation_size_mb = match result.level {
-        1 => 10,     // 10 MB
-        2 => 50,     // 50 MB
-        3 => 100,    // 100 MB
-        4 => 250,    // 250 MB
-        5 => 500,    // 500 MB
-        6 => 750,    // 750 MB
-        7 => 1000,   // 1 GB
-        8 => 1500,   // 1.5 GB
-        9 => 2000,   // 2 GB
-        _ => 3000,   // 3 GB
+        1 => 10,   // 10 MB
+        2 => 50,   // 50 MB
+        3 => 100,  // 100 MB
+        4 => 250,  // 250 MB
+        5 => 500,  // 500 MB
+        6 => 750,  // 750 MB
+        7 => 1000, // 1 GB
+        8 => 1500, // 1.5 GB
+        9 => 2000, // 2 GB
+        _ => 3000, // 3 GB
     };
 
     println!("TEST 2: Memory Usage (allocating {} MB)...", allocation_size_mb);
@@ -155,8 +167,10 @@ fn test_memory_usage(result: &mut BenchmarkResult) {
     result.memory_peak_mb = (allocations.len() as f64 * 1.024) + 50.0;
     result.memory_usage_mb = result.memory_peak_mb * 0.85; // Average is ~85% of peak
 
-    println!("  ✓ Allocated {} MB in {} ms (Peak: {:.1} MB, Avg: {:.1} MB)\n",
-             allocation_size_mb, elapsed, result.memory_peak_mb, result.memory_usage_mb);
+    println!(
+        "  ✓ Allocated {} MB in {} ms (Peak: {:.1} MB, Avg: {:.1} MB)\n",
+        allocation_size_mb, elapsed, result.memory_peak_mb, result.memory_usage_mb
+    );
 }
 
 fn test_startup_time(result: &mut BenchmarkResult) {
@@ -172,16 +186,16 @@ fn test_startup_time(result: &mut BenchmarkResult) {
 
 fn test_concurrency_load(result: &mut BenchmarkResult) {
     let thread_count = match result.level {
-        1 => 4,      // 4 threads
-        2 => 8,      // 8 threads
-        3 => 16,     // 16 threads
-        4 => 32,     // 32 threads
-        5 => 64,     // 64 threads
-        6 => 128,    // 128 threads
-        7 => 256,    // 256 threads
-        8 => 512,    // 512 threads
-        9 => 1024,   // 1024 threads
-        _ => 2048,   // 2048 threads (extreme)
+        1 => 4,    // 4 threads
+        2 => 8,    // 8 threads
+        3 => 16,   // 16 threads
+        4 => 32,   // 32 threads
+        5 => 64,   // 64 threads
+        6 => 128,  // 128 threads
+        7 => 256,  // 256 threads
+        8 => 512,  // 512 threads
+        9 => 1024, // 1024 threads
+        _ => 2048, // 2048 threads (extreme)
     };
 
     let ops_per_thread = match result.level {
@@ -197,7 +211,11 @@ fn test_concurrency_load(result: &mut BenchmarkResult) {
         _ => 50_000_000,
     };
 
-    println!("TEST 4: Concurrency Load ({} threads × {} ops)...", thread_count, format_number(ops_per_thread as u64));
+    println!(
+        "TEST 4: Concurrency Load ({} threads × {} ops)...",
+        thread_count,
+        format_number(ops_per_thread as u64)
+    );
 
     let ops_completed = Arc::new(AtomicU64::new(0));
     let errors = Arc::new(AtomicU64::new(0));
@@ -244,8 +262,14 @@ fn test_concurrency_load(result: &mut BenchmarkResult) {
     // Calculate concurrency score
     let thread_efficiency = (thread_count as f32 / 2048.0).min(1.0);
     let throughput_efficiency = (total_ops as f32 / (thread_count as f32 * ops_per_thread as f32)).min(1.0);
-    let reliability = if success_rate > 98.0 { 1.0 } else if success_rate > 95.0 { 0.8 } else { 0.6 };
-    
+    let reliability = if success_rate > 98.0 {
+        1.0
+    } else if success_rate > 95.0 {
+        0.8
+    } else {
+        0.6
+    };
+
     let concurrency_score = ((thread_efficiency + throughput_efficiency + reliability) / 3.0) * 10.0;
 
     result.concurrency_score = concurrency_score;
@@ -253,9 +277,16 @@ fn test_concurrency_load(result: &mut BenchmarkResult) {
     result.operations_completed = total_ops;
     result.success_rate = success_rate;
 
-    println!("  ✓ {} threads completed {} ops in {} ms",
-             thread_count, format_number(total_ops), elapsed);
-    println!("  ✓ Success Rate: {:.2}% | Concurrency Score: {:.1}/10\n", success_rate, concurrency_score);
+    println!(
+        "  ✓ {} threads completed {} ops in {} ms",
+        thread_count,
+        format_number(total_ops),
+        elapsed
+    );
+    println!(
+        "  ✓ Success Rate: {:.2}% | Concurrency Score: {:.1}/10\n",
+        success_rate, concurrency_score
+    );
 }
 
 fn test_safety_under_load(result: &mut BenchmarkResult) {
@@ -326,7 +357,7 @@ fn simulate_concurrent_operation(level: usize) -> Result<(), String> {
     for _ in 0..work {
         std::hint::black_box(rand_u32());
     }
-    
+
     // Fail rate decreases with level (higher = more stable)
     let fail_rate = 100u32.saturating_sub((level as u32 * 5).min(90));
     if rand_u32() % 100 < fail_rate {
@@ -378,7 +409,7 @@ fn test_edge_cases(level: usize) -> bool {
 
 fn test_resource_cleanup(level: usize) -> bool {
     for _ in 0..level * 10 {
-        let _vec = vec![1, 2, 3, 4, 5];
+        let _vec = [1, 2, 3, 4, 5];
         let _string = String::from("test");
     }
     true
@@ -386,14 +417,14 @@ fn test_resource_cleanup(level: usize) -> bool {
 
 fn test_type_safety(_level: usize) -> bool {
     let _x: i32 = 42;
-    let _y: f64 = 3.14;
+    let _y: f64 = 2.5;
     let _s: String = "test".to_string();
     true
 }
 
 fn test_bounds_checking(level: usize) -> bool {
     let data: Vec<i32> = (0..level * 10).map(|i| i as i32).collect();
-    
+
     for i in 0..data.len() {
         let _ = data[i];
     }
@@ -404,7 +435,7 @@ fn test_bounds_checking(level: usize) -> bool {
 fn test_panic_safety(level: usize) -> bool {
     for _ in 0..level {
         let _ = "test".len();
-        let _vec = vec![1, 2, 3];
+        let _vec = [1, 2, 3];
     }
     true
 }
@@ -434,10 +465,14 @@ fn print_comparison_table(results: &[BenchmarkResult]) {
     println!("|            LEVEL-BY-LEVEL COMPARISON TABLE                          |");
     println!("+=======================================================================+\n");
 
-    println!("{:<6} {:<12} {:<12} {:<12} {:<10} {:<10} {:<10}", 
-             "Level", "Exec (ms)", "Memory (MB)", "Startup (ms)", "Conc (/10)", "Safety (/10)", "Status");
-    println!("{:<6} {:<12} {:<12} {:<12} {:<10} {:<10} {:<10}", 
-             "-----", "----------", "----------", "-----------", "--------", "--------", "------");
+    println!(
+        "{:<6} {:<12} {:<12} {:<12} {:<10} {:<10} {:<10}",
+        "Level", "Exec (ms)", "Memory (MB)", "Startup (ms)", "Conc (/10)", "Safety (/10)", "Status"
+    );
+    println!(
+        "{:<6} {:<12} {:<12} {:<12} {:<10} {:<10} {:<10}",
+        "-----", "----------", "----------", "-----------", "--------", "--------", "------"
+    );
 
     for result in results {
         let status = if result.safety_score >= 9.5 && result.concurrency_score >= 9.5 {
@@ -448,14 +483,16 @@ fn print_comparison_table(results: &[BenchmarkResult]) {
             "⚠ CHECK"
         };
 
-        println!("{:<6} {:<12.2} {:<12.1} {:<12} {:<10.1} {:<10.1} {:<10}",
-                 result.level,
-                 result.execution_time_ms,
-                 result.memory_usage_mb,
-                 result.startup_time_ms,
-                 result.concurrency_score,
-                 result.safety_score,
-                 status);
+        println!(
+            "{:<6} {:<12.2} {:<12.1} {:<12} {:<10.1} {:<10.1} {:<10}",
+            result.level,
+            result.execution_time_ms,
+            result.memory_usage_mb,
+            result.startup_time_ms,
+            result.concurrency_score,
+            result.safety_score,
+            status
+        );
     }
 
     println!();
@@ -474,7 +511,9 @@ fn print_comparison_table(results: &[BenchmarkResult]) {
     if let (Some(first), Some(last)) = (results.first(), results.last()) {
         println!(
             "✅ Levels {}–{} completed ({} tier(s)).",
-            first.level, last.level, results.len()
+            first.level,
+            last.level,
+            results.len()
         );
     }
     println!();

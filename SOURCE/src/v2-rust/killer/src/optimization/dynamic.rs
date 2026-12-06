@@ -1,7 +1,6 @@
 /// Phase 8B: Dynamic Optimization Module
 /// Implements runtime feedback and adaptive optimization parameter adjustment
 /// Enables real-time optimization refinement based on production metrics
-
 use std::collections::HashMap;
 
 /// Performance feedback from runtime monitoring
@@ -122,7 +121,7 @@ impl DynamicOptimizer {
     pub fn record_feedback(&mut self, loop_id: &str, feedback: PerformanceFeedback) {
         self.feedback_history
             .entry(loop_id.to_string())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(feedback);
     }
 
@@ -218,7 +217,8 @@ impl DynamicOptimizer {
                 self.parameters.insert("vector_width".to_string(), adjustment.new_value);
             }
             AdaptationStrategy::AdjustUnrolling => {
-                self.parameters.insert("unroll_factor".to_string(), adjustment.new_value);
+                self.parameters
+                    .insert("unroll_factor".to_string(), adjustment.new_value);
             }
             AdaptationStrategy::DisableOptimization => {
                 self.parameters.insert("optimization_enabled".to_string(), 0.0);
@@ -263,11 +263,8 @@ impl DynamicOptimizer {
         }
 
         let avg_error = recent_errors.iter().sum::<f64>() / recent_errors.len() as f64;
-        let variance: f64 = recent_errors
-            .iter()
-            .map(|e| (e - avg_error).powi(2))
-            .sum::<f64>()
-            / recent_errors.len() as f64;
+        let variance: f64 =
+            recent_errors.iter().map(|e| (e - avg_error).powi(2)).sum::<f64>() / recent_errors.len() as f64;
 
         // Converged if error is low and stable
         avg_error < self.error_threshold && variance < 0.01
@@ -305,8 +302,8 @@ mod tests {
 
     #[test]
     fn test_error_acceptable() {
-        let good_feedback = PerformanceFeedback::new(5.0, 4.8);  // 4% error
-        let bad_feedback = PerformanceFeedback::new(5.0, 2.0);   // 60% error
+        let good_feedback = PerformanceFeedback::new(5.0, 4.8); // 4% error
+        let bad_feedback = PerformanceFeedback::new(5.0, 2.0); // 60% error
 
         assert!(good_feedback.error_acceptable(0.1));
         assert!(!bad_feedback.error_acceptable(0.1));
@@ -330,7 +327,7 @@ mod tests {
         let mut optimizer = DynamicOptimizer::new();
         optimizer.error_threshold = 0.3;
 
-        let bad_feedback = PerformanceFeedback::new(5.0, 2.0);  // 60% error
+        let bad_feedback = PerformanceFeedback::new(5.0, 2.0); // 60% error
         optimizer.record_feedback("loop_bad", bad_feedback);
 
         let adaptation = optimizer.analyze("loop_bad");
@@ -406,9 +403,9 @@ mod tests {
     fn test_average_error_calculation() {
         let mut optimizer = DynamicOptimizer::new();
 
-        let feed1 = PerformanceFeedback::new(5.0, 4.5);  // 10% error
-        let feed2 = PerformanceFeedback::new(4.0, 3.6);  // 10% error
-        let feed3 = PerformanceFeedback::new(3.0, 2.7);  // 10% error
+        let feed1 = PerformanceFeedback::new(5.0, 4.5); // 10% error
+        let feed2 = PerformanceFeedback::new(4.0, 3.6); // 10% error
+        let feed3 = PerformanceFeedback::new(3.0, 2.7); // 10% error
 
         optimizer.record_feedback("loop_avg", feed1);
         optimizer.record_feedback("loop_avg", feed2);
@@ -427,6 +424,6 @@ mod tests {
 
         let report = optimizer.status_report();
         assert!(report.contains("DynamicOptimizer"));
-        assert!(report.contains("1"));  // 1 feedback sample
+        assert!(report.contains("1")); // 1 feedback sample
     }
 }

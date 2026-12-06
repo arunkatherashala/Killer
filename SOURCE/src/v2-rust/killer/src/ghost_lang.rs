@@ -45,7 +45,10 @@ pub struct Lexer {
 
 impl Lexer {
     pub fn new(source: &str) -> Self {
-        Lexer { chars: source.chars().collect(), pos: 0 }
+        Lexer {
+            chars: source.chars().collect(),
+            pos: 0,
+        }
     }
 
     fn peek(&self) -> Option<char> {
@@ -60,14 +63,11 @@ impl Lexer {
 
     fn skip_whitespace_and_comments(&mut self) {
         loop {
-            while self.peek().map_or(false, |c| c.is_whitespace()) {
+            while self.peek().is_some_and(|c| c.is_whitespace()) {
                 self.advance();
             }
-            if self.pos + 1 < self.chars.len()
-                && self.chars[self.pos] == '/'
-                && self.chars[self.pos + 1] == '/'
-            {
-                while self.peek().map_or(false, |c| c != '\n') {
+            if self.pos + 1 < self.chars.len() && self.chars[self.pos] == '/' && self.chars[self.pos + 1] == '/' {
+                while self.peek().is_some_and(|c| c != '\n') {
                     self.advance();
                 }
                 continue;
@@ -88,17 +88,50 @@ impl Lexer {
                 }
             };
             match c {
-                '+' => { self.advance(); tokens.push(Token::Plus); }
-                '-' => { self.advance(); tokens.push(Token::Minus); }
-                '*' => { self.advance(); tokens.push(Token::Star); }
-                '/' => { self.advance(); tokens.push(Token::Slash); }
-                '%' => { self.advance(); tokens.push(Token::Percent); }
-                '(' => { self.advance(); tokens.push(Token::LParen); }
-                ')' => { self.advance(); tokens.push(Token::RParen); }
-                '{' => { self.advance(); tokens.push(Token::LBrace); }
-                '}' => { self.advance(); tokens.push(Token::RBrace); }
-                ';' => { self.advance(); tokens.push(Token::Semicolon); }
-                ',' => { self.advance(); tokens.push(Token::Comma); }
+                '+' => {
+                    self.advance();
+                    tokens.push(Token::Plus);
+                }
+                '-' => {
+                    self.advance();
+                    tokens.push(Token::Minus);
+                }
+                '*' => {
+                    self.advance();
+                    tokens.push(Token::Star);
+                }
+                '/' => {
+                    self.advance();
+                    tokens.push(Token::Slash);
+                }
+                '%' => {
+                    self.advance();
+                    tokens.push(Token::Percent);
+                }
+                '(' => {
+                    self.advance();
+                    tokens.push(Token::LParen);
+                }
+                ')' => {
+                    self.advance();
+                    tokens.push(Token::RParen);
+                }
+                '{' => {
+                    self.advance();
+                    tokens.push(Token::LBrace);
+                }
+                '}' => {
+                    self.advance();
+                    tokens.push(Token::RBrace);
+                }
+                ';' => {
+                    self.advance();
+                    tokens.push(Token::Semicolon);
+                }
+                ',' => {
+                    self.advance();
+                    tokens.push(Token::Comma);
+                }
                 '=' => {
                     self.advance();
                     if self.peek() == Some('=') {
@@ -138,7 +171,7 @@ impl Lexer {
                 c if c.is_ascii_digit() => {
                     let mut num_str = String::new();
                     let mut is_float = false;
-                    while self.peek().map_or(false, |ch| ch.is_ascii_digit() || ch == '.') {
+                    while self.peek().is_some_and(|ch| ch.is_ascii_digit() || ch == '.') {
                         let ch = self.advance().unwrap();
                         if ch == '.' {
                             is_float = true;
@@ -155,7 +188,7 @@ impl Lexer {
                 }
                 c if c.is_ascii_alphabetic() || c == '_' => {
                     let mut ident = String::new();
-                    while self.peek().map_or(false, |ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                    while self.peek().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
                         ident.push(self.advance().unwrap());
                     }
                     tokens.push(match ident.as_str() {
@@ -179,8 +212,15 @@ impl Lexer {
 
 #[derive(Debug, Clone)]
 pub enum Expr {
-    BinOp { op: BinOpKind, left: Box<Expr>, right: Box<Expr> },
-    Call { name: String, args: Vec<Expr> },
+    BinOp {
+        op: BinOpKind,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Call {
+        name: String,
+        args: Vec<Expr>,
+    },
     Ident(String),
     NumberLit(i64),
     FloatLit(f64),
@@ -188,17 +228,44 @@ pub enum Expr {
 
 #[derive(Debug, Clone, Copy)]
 pub enum BinOpKind {
-    Add, Sub, Mul, Div, Mod, Eq, Lt, Gt, LtEq, GtEq, NotEq,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    NotEq,
 }
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
-    LetStmt { name: String, expr: Expr },
-    AssignStmt { name: String, expr: Expr },
+    LetStmt {
+        name: String,
+        expr: Expr,
+    },
+    AssignStmt {
+        name: String,
+        expr: Expr,
+    },
     PrintStmt(Expr),
-    IfStmt { cond: Expr, body: Vec<Stmt>, else_body: Option<Vec<Stmt>> },
-    WhileStmt { cond: Expr, body: Vec<Stmt> },
-    FnDecl { name: String, params: Vec<String>, body: Vec<Stmt> },
+    IfStmt {
+        cond: Expr,
+        body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    WhileStmt {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    FnDecl {
+        name: String,
+        params: Vec<String>,
+        body: Vec<Stmt>,
+    },
     ReturnStmt(Expr),
     ExprStmt(Expr),
 }
@@ -250,14 +317,8 @@ impl Parser {
             Token::Fn => self.parse_fn_decl(),
             Token::Return => self.parse_return(),
             Token::Print => self.parse_print(),
-            Token::Ident(_) => {
-                if self.pos + 1 < self.tokens.len() && self.tokens[self.pos + 1] == Token::Equals {
-                    self.parse_assign()
-                } else {
-                    let expr = self.parse_expr()?;
-                    self.expect(&Token::Semicolon)?;
-                    Ok(Stmt::ExprStmt(expr))
-                }
+            Token::Ident(_) if self.pos + 1 < self.tokens.len() && self.tokens[self.pos + 1] == Token::Equals => {
+                self.parse_assign()
             }
             _ => {
                 let expr = self.parse_expr()?;
@@ -387,7 +448,11 @@ impl Parser {
             };
             self.advance();
             let right = self.parse_addition()?;
-            left = Expr::BinOp { op, left: Box::new(left), right: Box::new(right) };
+            left = Expr::BinOp {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            };
         }
         Ok(left)
     }
@@ -402,7 +467,11 @@ impl Parser {
             };
             self.advance();
             let right = self.parse_multiplication()?;
-            left = Expr::BinOp { op, left: Box::new(left), right: Box::new(right) };
+            left = Expr::BinOp {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            };
         }
         Ok(left)
     }
@@ -418,7 +487,11 @@ impl Parser {
             };
             self.advance();
             let right = self.parse_unary()?;
-            left = Expr::BinOp { op, left: Box::new(left), right: Box::new(right) };
+            left = Expr::BinOp {
+                op,
+                left: Box::new(left),
+                right: Box::new(right),
+            };
         }
         Ok(left)
     }
@@ -438,8 +511,14 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, String> {
         match self.peek().clone() {
-            Token::Number(n) => { self.advance(); Ok(Expr::NumberLit(n)) }
-            Token::FloatLit(f) => { self.advance(); Ok(Expr::FloatLit(f)) }
+            Token::Number(n) => {
+                self.advance();
+                Ok(Expr::NumberLit(n))
+            }
+            Token::FloatLit(f) => {
+                self.advance();
+                Ok(Expr::FloatLit(f))
+            }
             Token::Ident(name) => {
                 self.advance();
                 if *self.peek() == Token::LParen {
@@ -535,7 +614,9 @@ impl Codegen {
             }
             Stmt::AssignStmt { name, expr } => {
                 self.compile_expr(expr)?;
-                let addr = *self.vars.get(name)
+                let addr = *self
+                    .vars
+                    .get(name)
                     .ok_or_else(|| format!("undefined variable: {name}"))?;
                 self.emit(&format!("store {addr}"));
             }
@@ -585,11 +666,14 @@ impl Codegen {
                     self.next_addr += 8;
                     param_addrs.push(addr);
                 }
-                self.functions.insert(name.clone(), FnInfo {
-                    params: params.clone(),
-                    body: body.clone(),
-                    param_addrs,
-                });
+                self.functions.insert(
+                    name.clone(),
+                    FnInfo {
+                        params: params.clone(),
+                        body: body.clone(),
+                        param_addrs,
+                    },
+                );
             }
             Stmt::ReturnStmt(expr) => {
                 self.compile_expr(expr)?;
@@ -615,7 +699,9 @@ impl Codegen {
                 self.emit(&format!("fconst {f}"));
             }
             Expr::Ident(name) => {
-                let addr = *self.vars.get(name)
+                let addr = *self
+                    .vars
+                    .get(name)
                     .ok_or_else(|| format!("undefined variable: {name}"))?;
                 self.emit(&format!("load {addr}"));
             }
@@ -628,9 +714,9 @@ impl Codegen {
                     BinOpKind::Mul => self.emit("mul"),
                     BinOpKind::Div => self.emit("div"),
                     BinOpKind::Mod => self.emit("mod"),
-                    BinOpKind::Eq  => self.emit("eq"),
-                    BinOpKind::Lt  => self.emit("lt"),
-                    BinOpKind::Gt  => self.emit("gt"),
+                    BinOpKind::Eq => self.emit("eq"),
+                    BinOpKind::Lt => self.emit("lt"),
+                    BinOpKind::Gt => self.emit("gt"),
                     BinOpKind::GtEq => {
                         // a >= b  ↔  NOT (a < b)
                         self.emit("lt");
@@ -656,12 +742,16 @@ impl Codegen {
                 let fn_body;
                 let fn_param_addrs;
                 {
-                    let info = self.functions.get(name)
+                    let info = self
+                        .functions
+                        .get(name)
                         .ok_or_else(|| format!("undefined function: {name}"))?;
                     if args.len() != info.params.len() {
                         return Err(format!(
                             "function '{}' expects {} args, got {}",
-                            name, info.params.len(), args.len()
+                            name,
+                            info.params.len(),
+                            args.len()
                         ));
                     }
                     fn_params = info.params.clone();
@@ -750,9 +840,7 @@ mod tests {
 
     #[test]
     fn test_gl_function() {
-        let asm = compile_ghost_lang(
-            "fn double(n) { return n + n; } let r = double(21); print(r);"
-        ).unwrap();
+        let asm = compile_ghost_lang("fn double(n) { return n + n; } let r = double(21); print(r);").unwrap();
         assert!(asm.contains("push 21"), "missing push 21:\n{asm}");
         assert!(asm.contains("add"), "missing add:\n{asm}");
         assert!(asm.contains("syscall 3"), "missing syscall 3:\n{asm}");
@@ -771,9 +859,7 @@ mod tests {
 
     #[test]
     fn test_gl_while_end_to_end() {
-        let asm = compile_ghost_lang(
-            "let i = 0; while i < 5 { i = i + 1; } print(i);"
-        ).unwrap();
+        let asm = compile_ghost_lang("let i = 0; while i < 5 { i = i + 1; } print(i);").unwrap();
         let mut capsule = ghost_vm::assemble_capsule(&asm).expect("assemble failed");
         let mut host = ghost_vm::InteractiveHost::new();
         let status = ghost_vm::run(&mut capsule, &mut host, Some(10_000)).expect("run failed");

@@ -174,10 +174,12 @@ fn find_binary(s: &str) -> Option<(usize, usize)> {
                     if chars[i..].starts_with(&oc) {
                         // reject unary minus/plus and multi-char operators split in half
                         let prev = chars[..i].iter().rev().find(|c| !c.is_whitespace());
-                        let binary_ctx = matches!(prev, Some(p) if is_ident_char(*p) || matches!(p, ')' | ']' | '"' | '\''));
+                        let binary_ctx =
+                            matches!(prev, Some(p) if is_ident_char(*p) || matches!(p, ')' | ']' | '"' | '\''));
                         let next = chars.get(i + oc.len());
-                        let splits_op = (oc.len() == 1 && matches!(next, Some('=' | '&' | '|')) && matches!(*op, "<" | ">"))
-                            || (oc.len() == 1 && matches!(chars[i - 1], '=' | '!' | '<' | '>' | '&' | '|'));
+                        let splits_op =
+                            (oc.len() == 1 && matches!(next, Some('=' | '&' | '|')) && matches!(*op, "<" | ">"))
+                                || (oc.len() == 1 && matches!(chars[i - 1], '=' | '!' | '<' | '>' | '&' | '|'));
                         if binary_ctx && !splits_op {
                             found = Some((i, oc.len()));
                         }
@@ -200,7 +202,9 @@ fn infer(expr: &str, env: &Env, fns: &HashMap<String, FnSig>) -> Ty {
         return Ty::Any;
     }
     // `c ? a : b` / `a if c else b` binds looser than every binary operator
-    if let Some((_, a, b)) = crate::exprsplit::split_ternary(e).or_else(|| crate::exprsplit::split_python_conditional(e)) {
+    if let Some((_, a, b)) =
+        crate::exprsplit::split_ternary(e).or_else(|| crate::exprsplit::split_python_conditional(e))
+    {
         let (at, bt) = (infer(a, env, fns), infer(b, env, fns));
         return if at == bt { at } else { Ty::Any };
     }
@@ -375,7 +379,7 @@ fn parse_header(trimmed: &str) -> Option<Result<Header, String>> {
     let rest: String = chars[close + 1..].iter().collect();
     let rest_trim = rest.trim_start();
     let (ret, tail) = if let Some(after) = rest_trim.strip_prefix("->") {
-        let end = after.find(|c| c == '{' || c == ':').unwrap_or(after.len());
+        let end = after.find(['{', ':']).unwrap_or(after.len());
         let tname = after[..end].trim();
         match Ty::parse(tname) {
             Some(t) => {
@@ -388,10 +392,22 @@ fn parse_header(trimmed: &str) -> Option<Result<Header, String>> {
         (None, rest.clone())
     };
     let prefix: String = chars[..open].iter().collect();
-    let tail = if ret.is_some() && !tail.is_empty() { format!(" {}", tail) } else { tail };
+    let tail = if ret.is_some() && !tail.is_empty() {
+        format!(" {}", tail)
+    } else {
+        tail
+    };
     let rebuilt = format!("{}({}){}", prefix, rebuilt_params.join(", "), tail);
     let required = required.unwrap_or(params.len());
-    Some(Ok(Header { keyword_len: kw, name, params, ret, rebuilt, required, annotated }))
+    Some(Ok(Header {
+        keyword_len: kw,
+        name,
+        params,
+        ret,
+        rebuilt,
+        required,
+        annotated,
+    }))
 }
 
 /// `name: type = expr` → (name, type, expr)
@@ -466,7 +482,11 @@ fn check_calls(line: &str, lineno: usize, env: &Env, fns: &HashMap<String, FnSig
                                     "type error (line {}): {}() takes {} argument(s), got {}",
                                     lineno,
                                     name,
-                                    if sig.required == sig.params.len() { sig.params.len().to_string() } else { format!("{} to {}", sig.required, sig.params.len()) },
+                                    if sig.required == sig.params.len() {
+                                        sig.params.len().to_string()
+                                    } else {
+                                        format!("{} to {}", sig.required, sig.params.len())
+                                    },
                                     args.len()
                                 ));
                             } else {
@@ -475,7 +495,11 @@ fn check_calls(line: &str, lineno: usize, env: &Env, fns: &HashMap<String, FnSig
                                     if !p.accepts(got) {
                                         errs.push(format!(
                                             "type error (line {}): argument {} of {}() expects {}, got {}",
-                                            lineno, k + 1, name, p.name(), got.name()
+                                            lineno,
+                                            k + 1,
+                                            name,
+                                            p.name(),
+                                            got.name()
                                         ));
                                     }
                                 }
@@ -587,7 +611,10 @@ pub fn process(source: &str) -> Result<String, VmError> {
                 if !ty.accepts(got) {
                     errs.push(format!(
                         "type error (line {}): '{}' is declared {}, got {}",
-                        lineno, name, ty.name(), got.name()
+                        lineno,
+                        name,
+                        ty.name(),
+                        got.name()
                     ));
                 }
                 env.insert(name.clone(), ty);
@@ -596,13 +623,19 @@ pub fn process(source: &str) -> Result<String, VmError> {
                 check_calls(&rhs, lineno, env, &fns, &mut errs);
             } else {
                 check_calls(trimmed, lineno, env, &fns, &mut errs);
-                if let Some(rest) = trimmed.strip_prefix("return ").or(if trimmed == "return" { Some("") } else { None }) {
+                if let Some(rest) =
+                    trimmed
+                        .strip_prefix("return ")
+                        .or(if trimmed == "return" { Some("") } else { None })
+                {
                     if let Some(r) = ret {
                         let got = infer(rest, env, &fns);
                         if !rest.trim().is_empty() && !r.accepts(got) {
                             errs.push(format!(
                                 "type error (line {}): function returns {}, got {}",
-                                lineno, r.name(), got.name()
+                                lineno,
+                                r.name(),
+                                got.name()
                             ));
                         }
                     }
@@ -613,7 +646,10 @@ pub fn process(source: &str) -> Result<String, VmError> {
                         if !want.accepts(got) {
                             errs.push(format!(
                                 "type error (line {}): '{}' is {}, cannot assign {}",
-                                lineno, name, want.name(), got.name()
+                                lineno,
+                                name,
+                                want.name(),
+                                got.name()
                             ));
                         }
                     } else {
@@ -719,24 +755,33 @@ greet(\"x\")
 greet(\"x\", \"y\")
 ";
         let out = process(src).unwrap();
-        assert!(out.contains("fn greet(name, greeting = \"Hi: there\", opts = {\"a\": 1}) {"), "{}", out);
+        assert!(
+            out.contains("fn greet(name, greeting = \"Hi: there\", opts = {\"a\": 1}) {"),
+            "{}",
+            out
+        );
         // omitting defaulted parameters is fine, omitting the required one is not
         assert!(err("fn f(a: number, b: number = 2) -> number {
   return a
 }
 f()
-").contains("takes 1 to 2 argument(s), got 0"));
+")
+        .contains("takes 1 to 2 argument(s), got 0"));
         assert!(err("fn f(a: number, b: number = 2) -> number {
   return a
 }
 f(1, 2, 3)
-").contains("got 3"));
-        assert!(process("fn f(a: number, b: number = 2) -> number {
+")
+        .contains("got 3"));
+        assert!(process(
+            "fn f(a: number, b: number = 2) -> number {
   return a
 }
 f(1)
 f(1, 5)
-").is_ok());
+"
+        )
+        .is_ok());
     }
 
     #[test]
@@ -746,7 +791,10 @@ f(1, 5)
 
     #[test]
     fn python_style_type_names_are_aliases_and_still_checked() {
-        assert!(process("fn f(a: int, b: str, c: list, d: bool, e: float) {\n  return a\n}\nf(1, \"x\", [1], true, 2.5)\n").is_ok());
+        assert!(process(
+            "fn f(a: int, b: str, c: list, d: bool, e: float) {\n  return a\n}\nf(1, \"x\", [1], true, 2.5)\n"
+        )
+        .is_ok());
         assert!(err("fn f(a: int) {\n  return a\n}\nf(\"x\")\n").contains("number"));
         assert!(err("fn f(a: str) {\n  return a\n}\nf(1)\n").contains("string"));
     }

@@ -7,5 +7,9 @@ pub struct SessionStore {
 }
 
 impl SessionStore {
-    pub fn new() -> Self { Self { _sessions: HashMap::new() } }
+    pub fn new() -> Self {
+        Self {
+            _sessions: HashMap::new(),
+        }
+    }
 }

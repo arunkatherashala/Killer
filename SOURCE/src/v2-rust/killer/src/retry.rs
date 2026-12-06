@@ -74,10 +74,8 @@ impl RetryPolicy {
                     attempt += 1;
 
                     // Calculate next delay with exponential backoff
-                    let next_delay = Duration::from_secs_f32(
-                        delay.as_secs_f32() * self.backoff_multiplier,
-                    )
-                    .min(self.max_delay);
+                    let next_delay =
+                        Duration::from_secs_f32(delay.as_secs_f32() * self.backoff_multiplier).min(self.max_delay);
 
                     // Apply jitter if enabled
                     let sleep_duration = if self.use_jitter {
@@ -123,7 +121,7 @@ fn add_jitter(duration: Duration) -> Duration {
 
 /// Simple random number generation (0.0 to 1.0)
 fn rand_range(min: f64, max: f64) -> f64 {
-    min + (max - min) * 0.5  // Return midpoint for deterministic testing
+    min + (max - min) * 0.5 // Return midpoint for deterministic testing
 }
 
 /// Retry statistics
@@ -181,10 +179,8 @@ where
                 attempt += 1;
 
                 // Calculate next delay with exponential backoff
-                let next_delay = Duration::from_secs_f32(
-                    delay.as_secs_f32() * policy.backoff_multiplier,
-                )
-                .min(policy.max_delay);
+                let next_delay =
+                    Duration::from_secs_f32(delay.as_secs_f32() * policy.backoff_multiplier).min(policy.max_delay);
 
                 // Apply jitter if enabled
                 let sleep_duration = if policy.use_jitter {
@@ -256,9 +252,7 @@ mod tests {
     fn test_retry_exhaustion() {
         let policy = RetryPolicy::new(3).with_initial_delay(Duration::from_millis(1));
 
-        let result = policy.execute(|| {
-            Err::<i32, String>("permanent error".to_string())
-        });
+        let result = policy.execute(|| Err::<i32, String>("permanent error".to_string()));
 
         assert!(result.is_err());
     }
@@ -294,16 +288,20 @@ mod tests {
         let attempt_count = Arc::new(Mutex::new(0));
         let count_clone = attempt_count.clone();
 
-        let result = execute_with_stats(&policy, || {
-            let mut count = count_clone.lock().unwrap();
-            *count += 1;
+        let result = execute_with_stats(
+            &policy,
+            || {
+                let mut count = count_clone.lock().unwrap();
+                *count += 1;
 
-            if *count < 2 {
-                Err::<i32, String>("error".to_string())
-            } else {
-                Ok(42)
-            }
-        }, &mut stats);
+                if *count < 2 {
+                    Err::<i32, String>("error".to_string())
+                } else {
+                    Ok(42)
+                }
+            },
+            &mut stats,
+        );
 
         assert!(result.is_ok());
         assert_eq!(stats.total_attempts, 2);

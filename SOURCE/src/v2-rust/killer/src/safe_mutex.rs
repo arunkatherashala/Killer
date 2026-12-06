@@ -1,9 +1,8 @@
+use std::fmt;
 /// Safe Mutex Wrapper - v4.3 Enhancement
 /// Prevents panics from mutex poison by providing Result-based API
 /// Purpose: Replace all .lock().unwrap() calls with safe alternatives
-
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::fmt;
 
 /// Custom error type for safe mutex operations
 #[derive(Debug, Clone)]

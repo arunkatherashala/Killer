@@ -44,10 +44,10 @@ pub enum Severity {
 impl Severity {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Severity::Error   => "error",
+            Severity::Error => "error",
             Severity::Warning => "warning",
-            Severity::Info    => "info",
-            Severity::Perf    => "perf",
+            Severity::Info => "info",
+            Severity::Perf => "perf",
         }
     }
 }
@@ -105,9 +105,9 @@ pub enum RefactorPriority {
 impl RefactorPriority {
     pub fn as_str(&self) -> &'static str {
         match self {
-            RefactorPriority::High   => "high",
+            RefactorPriority::High => "high",
             RefactorPriority::Medium => "medium",
-            RefactorPriority::Low    => "low",
+            RefactorPriority::Low => "low",
         }
     }
 }
@@ -132,9 +132,9 @@ pub enum Impact {
 impl Impact {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Impact::High   => "high",
+            Impact::High => "high",
             Impact::Medium => "medium",
-            Impact::Low    => "low",
+            Impact::Low => "low",
         }
     }
 }
@@ -187,9 +187,9 @@ pub struct WatchEntry {
 #[derive(Clone)]
 struct VarEntry {
     assign_line: usize,
-    was_read:    bool,
+    was_read: bool,
     /// True when the variable is a kfn parameter — never report W001 for those.
-    is_param:    bool,
+    is_param: bool,
 }
 
 pub fn debug_check(code: &str) -> Vec<Issue> {
@@ -198,7 +198,7 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
 
     let mut brace_depth: i32 = 0;
     let mut paren_depth: i32 = 0;
-    let mut loop_depth:  i32 = 0;
+    let mut loop_depth: i32 = 0;
 
     // -- Scope stack for W001/W002 ---------------------------------------------
     // Each level is the set of variables defined in that brace scope.
@@ -214,8 +214,8 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
     // These operate on `scope_stack` via mutable borrow captured in the loop.
 
     for (i, &line) in lines.iter().enumerate() {
-        let ln  = i + 1;
-        let t   = line.trim();
+        let ln = i + 1;
+        let t = line.trim();
 
         // Skip full-line comments
         if t.starts_with("//") || t.starts_with('#') {
@@ -311,11 +311,14 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
                     let name = param.trim().split(':').next().unwrap_or("").trim();
                     if is_simple_identifier(name) {
                         if let Some(scope) = scope_stack.last_mut() {
-                            scope.insert(name.to_string(), VarEntry {
-                                assign_line: ln,
-                                was_read:    true, // params are always "used" (caller reads them)
-                                is_param:    true,
-                            });
+                            scope.insert(
+                                name.to_string(),
+                                VarEntry {
+                                    assign_line: ln,
+                                    was_read: true, // params are always "used" (caller reads them)
+                                    is_param: true,
+                                },
+                            );
                         }
                     }
                 }
@@ -325,7 +328,7 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
         // -- Brace tracking + scope push/pop -----------------------------------
         // Count `{` and `}` on this line; for each `{` push a scope, for each
         // `}` pop a scope (emitting W001 for unused vars in the popped scope).
-        let opens  = code_part.chars().filter(|&c| c == '{').count();
+        let opens = code_part.chars().filter(|&c| c == '{').count();
         let closes = code_part.chars().filter(|&c| c == '}').count();
 
         // Push new scopes for each `{`
@@ -381,8 +384,12 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
         // Paren tracking (E008)
         for ch in code_part.chars() {
             match ch {
-                '(' => { paren_depth += 1; }
-                ')' => { if paren_depth > 0 { paren_depth -= 1; } }
+                '(' => {
+                    paren_depth += 1;
+                }
+                ')' if paren_depth > 0 => {
+                    paren_depth -= 1;
+                }
                 _ => {}
             }
         }
@@ -397,10 +404,7 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
         }
 
         // -- P001: string concat in loop ---------------------------------------
-        if loop_depth > 0
-            && code_part.contains('+')
-            && (code_part.contains('"') || code_part.contains("str("))
-        {
+        if loop_depth > 0 && code_part.contains('+') && (code_part.contains('"') || code_part.contains("str(")) {
             issues.push(Issue {
                 code: "P001".into(),
                 severity: Severity::Perf,
@@ -440,8 +444,7 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
 
         if let Some(var) = detect_assignment(assign_part) {
             // Search scopes from innermost outward
-            let found_in_outer = scope_stack.iter().rev().skip(1)
-                .any(|scope| scope.contains_key(&var));
+            let found_in_outer = scope_stack.iter().rev().skip(1).any(|scope| scope.contains_key(&var));
 
             if let Some(current_scope) = scope_stack.last_mut() {
                 if let Some(entry) = current_scope.get_mut(&var) {
@@ -451,23 +454,23 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
                             code: "W002".into(),
                             severity: Severity::Warning,
                             line: ln,
-                            message: format!(
-                                "Variable '{}' reassigned before it was ever read",
-                                var
-                            ),
+                            message: format!("Variable '{}' reassigned before it was ever read", var),
                             fix_hint: "Check whether the first assignment is needed".into(),
                             auto_fixable: false,
                         });
                     }
                     entry.assign_line = ln;
-                    entry.was_read    = false;
+                    entry.was_read = false;
                 } else if !found_in_outer {
                     // New variable in this scope
-                    current_scope.insert(var, VarEntry {
-                        assign_line: ln,
-                        was_read:    false,
-                        is_param:    false,
-                    });
+                    current_scope.insert(
+                        var,
+                        VarEntry {
+                            assign_line: ln,
+                            was_read: false,
+                            is_param: false,
+                        },
+                    );
                 } else {
                     // Assigned to an outer-scope variable — mark it read there
                     for scope in scope_stack.iter_mut().rev().skip(1) {
@@ -500,7 +503,7 @@ pub fn debug_check(code: &str) -> Vec<Issue> {
             if let Some(start) = rhs_start {
                 &code_part[start.min(code_part.len())..]
             } else {
-                code_part  // no assignment → whole line is a read context
+                code_part // no assignment → whole line is a read context
             }
         };
 
@@ -592,12 +595,8 @@ pub fn auto_fix(code: &str) -> Vec<FixCandidate> {
 
         // E007 / E008: append closing delimiters at end of file
         if issue.code == "E007" {
-            let count = fixed_lines.iter()
-                .flat_map(|l| l.chars())
-                .filter(|&c| c == '{').count() as i32
-                - fixed_lines.iter()
-                .flat_map(|l| l.chars())
-                .filter(|&c| c == '}').count() as i32;
+            let count = fixed_lines.iter().flat_map(|l| l.chars()).filter(|&c| c == '{').count() as i32
+                - fixed_lines.iter().flat_map(|l| l.chars()).filter(|&c| c == '}').count() as i32;
             for _ in 0..count.max(0) {
                 fixed_lines.push("}".into());
                 changes.push(Change {
@@ -610,7 +609,9 @@ pub fn auto_fix(code: &str) -> Vec<FixCandidate> {
             continue;
         }
 
-        if idx >= fixed_lines.len() { continue; }
+        if idx >= fixed_lines.len() {
+            continue;
+        }
 
         let original = fixed_lines[idx].clone();
         let new_line = apply_fix_to_line(&original, &issue.code);
@@ -630,10 +631,9 @@ pub fn auto_fix(code: &str) -> Vec<FixCandidate> {
 
     // Confidence: pure syntax fixes → 0.97; mixed (semantic) → 0.75
     let all_syntax = changes.iter().all(|c| {
-        fixable.iter().any(|i| {
-            i.line == c.line
-                && matches!(i.code.as_str(), "E001" | "E002" | "E003" | "E004" | "E006" | "E007")
-        })
+        fixable
+            .iter()
+            .any(|i| i.line == c.line && matches!(i.code.as_str(), "E001" | "E002" | "E003" | "E004" | "E006" | "E007"))
     });
     let confidence = if all_syntax { 0.97 } else { 0.75 };
 
@@ -690,7 +690,7 @@ fn apply_fix_to_line(line: &str, code: &str) -> String {
             for prefix in &["println ", "print "] {
                 if let Some(pos) = s.find(prefix) {
                     let indent = &s[..pos];
-                    let after  = s[pos + prefix.len()..].trim();
+                    let after = s[pos + prefix.len()..].trim();
                     let fn_name = prefix.trim();
                     s = format!("{}{}({})", indent, fn_name, after);
                     break;
@@ -717,15 +717,14 @@ pub fn explain_error(error_msg: &str, code_context: &str) -> String {
     if !ruled.is_empty() {
         return ruled;
     }
-    try_llm_explain(error_msg, code_context)
-        .unwrap_or_else(|| {
-            format!(
-                "[explain_error] No rule matched for: {}\n\
+    try_llm_explain(error_msg, code_context).unwrap_or_else(|| {
+        format!(
+            "[explain_error] No rule matched for: {}\n\
                  Tip: Check the Killer language reference at killer-lang.dev/docs\n\
                  Context:\n{}",
-                error_msg, code_context
-            )
-        })
+            error_msg, code_context
+        )
+    })
 }
 
 fn rule_based_explanation(msg: &str) -> String {
@@ -742,8 +741,7 @@ fn rule_based_explanation(msg: &str) -> String {
     }
 
     if m.contains("type error")
-        && ((m.contains("string") && m.contains("int"))
-            || (m.contains("str") && m.contains("num")))
+        && ((m.contains("string") && m.contains("int")) || (m.contains("str") && m.contains("num")))
     {
         return "Type mismatch: using a String where a number is expected.\n\
                 → Use int(x) to convert a string to an integer\n\
@@ -874,10 +872,7 @@ pub fn suggest_refactor(code: &str) -> Vec<RefactorSuggestion> {
                 code: "S002".into(),
                 line: occurrences[0],
                 title: format!("Literal \"{}\" repeated {} times", literal, occurrences.len()),
-                description: format!(
-                    "Extract to a constant at the top:  CONST = \"{}\"",
-                    literal
-                ),
+                description: format!("Extract to a constant at the top:  CONST = \"{}\"", literal),
                 priority: RefactorPriority::Low,
             });
         }
@@ -886,16 +881,14 @@ pub fn suggest_refactor(code: &str) -> Vec<RefactorSuggestion> {
     // -- S003: Manual for-loop + push that could use functional style ----------
     for (i, &line) in lines.iter().enumerate() {
         let t = line.trim();
-        if t.starts_with("for ") && lines.get(i + 1).map(|l| l.contains("push(")).unwrap_or(false)
-        {
+        if t.starts_with("for ") && lines.get(i + 1).map(|l| l.contains("push(")).unwrap_or(false) {
             suggestions.push(RefactorSuggestion {
                 code: "S003".into(),
                 line: i + 1,
                 title: "Manual for-loop + push — consider map/filter pattern".into(),
-                description:
-                    "If you are transforming every element, a functional style is cleaner:\n  \
+                description: "If you are transforming every element, a functional style is cleaner:\n  \
                      result = items.map(kfn(x) { transform(x) })"
-                        .into(),
+                    .into(),
                 priority: RefactorPriority::Low,
             });
         }
@@ -912,10 +905,9 @@ pub fn suggest_refactor(code: &str) -> Vec<RefactorSuggestion> {
                 code: "S004".into(),
                 line: i + 1,
                 title: format!("Nesting depth {} — extract inner logic into a helper function", depth),
-                description:
-                    "Deep nesting is hard to read and test. \
+                description: "Deep nesting is hard to read and test. \
                      Pull the inner block into a named kfn with a clear purpose."
-                        .into(),
+                    .into(),
                 priority: RefactorPriority::High,
             });
             break; // one warning per function is enough
@@ -936,9 +928,7 @@ pub fn auto_test(code: &str) -> String {
     let lines: Vec<&str> = code.lines().collect();
     let functions = extract_function_signatures(&lines);
 
-    let mut out = String::from(
-        "// -- Auto-generated tests (Killer Debug Intelligence) --------------\n\n",
-    );
+    let mut out = String::from("// -- Auto-generated tests (Killer Debug Intelligence) --------------\n\n");
 
     if functions.is_empty() {
         out.push_str("// No kfn functions found — nothing to test\n");
@@ -992,9 +982,9 @@ pub fn perf_profile(code: &str) -> Vec<PerfHint> {
     let mut reported_nested = false;
 
     for (i, &line) in lines.iter().enumerate() {
-        let t   = line.trim();
-        let ln  = i + 1;
-        let cp  = strip_inline_comment(t);
+        let t = line.trim();
+        let ln = i + 1;
+        let cp = strip_inline_comment(t);
 
         // Track loop depth
         let first = cp.split_whitespace().next().unwrap_or("");
@@ -1009,10 +999,9 @@ pub fn perf_profile(code: &str) -> Vec<PerfHint> {
                         "Nested loop (depth {}) — O(n^{}) time complexity",
                         loop_depth, loop_depth
                     ),
-                    suggestion:
-                        "Consider: pre-computed lookup table, early exit, or restructuring \
+                    suggestion: "Consider: pre-computed lookup table, early exit, or restructuring \
                          the outer loop to reduce iterations"
-                            .into(),
+                        .into(),
                 });
                 reported_nested = true;
             }
@@ -1020,7 +1009,9 @@ pub fn perf_profile(code: &str) -> Vec<PerfHint> {
 
         if cp.trim() == "}" && loop_depth > 0 {
             loop_depth -= 1;
-            if loop_depth < 2 { reported_nested = false; }
+            if loop_depth < 2 {
+                reported_nested = false;
+            }
         }
 
         if loop_depth > 0 {
@@ -1031,8 +1022,7 @@ pub fn perf_profile(code: &str) -> Vec<PerfHint> {
                     category: "StringBuild".into(),
                     impact: Impact::Medium,
                     message: "String concat with '+' inside loop — O(n²) allocations".into(),
-                    suggestion:
-                        "Collect strings into an array, call join() once after the loop".into(),
+                    suggestion: "Collect strings into an array, call join() once after the loop".into(),
                 });
             }
 
@@ -1058,8 +1048,7 @@ pub fn perf_profile(code: &str) -> Vec<PerfHint> {
                     category: "ArrayBuild".into(),
                     impact: Impact::Low,
                     message: "push() inside loop — consider pre-allocation or map pattern".into(),
-                    suggestion:
-                        "For element transformation:  result = items.map(kfn(x) { f(x) })".into(),
+                    suggestion: "For element transformation:  result = items.map(kfn(x) { f(x) })".into(),
                 });
             }
         }
@@ -1068,18 +1057,13 @@ pub fn perf_profile(code: &str) -> Vec<PerfHint> {
         // (heuristic: same call site twice on consecutive lines)
         if i + 1 < lines.len() {
             let next = lines[i + 1].trim();
-            if !cp.is_empty()
-                && cp == next
-                && (cp.contains('(') && cp.contains(')'))
-                && loop_depth == 0
-            {
+            if !cp.is_empty() && cp == next && (cp.contains('(') && cp.contains(')')) && loop_depth == 0 {
                 hints.push(PerfHint {
                     line: ln,
                     category: "RedundantCall".into(),
                     impact: Impact::Low,
                     message: "Identical function call on consecutive lines".into(),
-                    suggestion:
-                        "Cache the result in a variable: result = expensive_fn(x)".into(),
+                    suggestion: "Cache the result in a variable: result = expensive_fn(x)".into(),
                 });
             }
         }
@@ -1096,8 +1080,7 @@ pub fn perf_profile(code: &str) -> Vec<PerfHint> {
 ///
 /// Tries local Ollama first; falls back to template-based generation.
 pub fn ai_pair(task_description: &str) -> String {
-    try_llm_generate(task_description)
-        .unwrap_or_else(|| template_generate(task_description))
+    try_llm_generate(task_description).unwrap_or_else(|| template_generate(task_description))
 }
 
 fn try_llm_generate(task: &str) -> Option<String> {
@@ -1428,10 +1411,7 @@ fn detect_assignment(line: &str) -> Option<String> {
 
 fn is_simple_identifier(s: &str) -> bool {
     !s.is_empty()
-        && s.chars()
-            .next()
-            .map(|c| c.is_alphabetic() || c == '_')
-            .unwrap_or(false)
+        && s.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false)
         && s.chars().all(|c| c.is_alphanumeric() || c == '_')
         && !is_keyword(s)
 }
@@ -1498,7 +1478,7 @@ fn measure_function_lengths(lines: &[&str]) -> Vec<(String, usize, usize)> {
             }
         }
 
-        let opens  = t.chars().filter(|&c| c == '{').count() as i32;
+        let opens = t.chars().filter(|&c| c == '{').count() as i32;
         let closes = t.chars().filter(|&c| c == '}').count() as i32;
         depth += opens - closes;
 
@@ -1524,10 +1504,14 @@ fn extract_string_literals(line: &str) -> Vec<String> {
         let is_k = ch == 'K' && chars.peek() == Some(&'"');
         let is_q = ch == '"';
         if is_k || is_q {
-            if is_k { chars.next(); } // consume opening "
+            if is_k {
+                chars.next();
+            } // consume opening "
             let mut s = String::new();
             for c in chars.by_ref() {
-                if c == '"' { break; }
+                if c == '"' {
+                    break;
+                }
                 s.push(c);
             }
             if s.len() > 3 {
@@ -1544,7 +1528,7 @@ fn extract_function_signatures(lines: &[&str]) -> Vec<(String, Vec<String>, usiz
         let t = line.trim();
         if t.starts_with("kfn ") {
             if let (Some(po), Some(pc)) = (t.find('('), t.find(')')) {
-                let name   = t[4..po].trim().to_string();
+                let name = t[4..po].trim().to_string();
                 let params_str = &t[po + 1..pc];
                 let params: Vec<String> = if params_str.trim().is_empty() {
                     vec![]
@@ -1562,173 +1546,173 @@ fn extract_function_signatures(lines: &[&str]) -> Vec<(String, Vec<String>, usiz
 }
 
 fn generate_test_cases(fn_name: &str, params: &[String]) -> Vec<(String, String, String)> {
-    let n  = params.len();
+    let n = params.len();
     let nm = fn_name.to_lowercase();
     let mut cases: Vec<(String, String, String)> = Vec::new();
 
     // -- Arithmetic ------------------------------------------------------------
     if nm.contains("add") || nm.contains("sum") || nm.contains("plus") {
         if n >= 2 {
-            cases.push(("basic".into(),    "1, 2".into(),   "3".into()));
-            cases.push(("zeros".into(),    "0, 0".into(),   "0".into()));
-            cases.push(("negative".into(), "-1, 1".into(),  "0".into()));
-            cases.push(("large".into(),    "100, 200".into(),"300".into()));
+            cases.push(("basic".into(), "1, 2".into(), "3".into()));
+            cases.push(("zeros".into(), "0, 0".into(), "0".into()));
+            cases.push(("negative".into(), "-1, 1".into(), "0".into()));
+            cases.push(("large".into(), "100, 200".into(), "300".into()));
         }
     } else if nm.contains("sub") || nm.contains("minus") || nm.contains("diff") {
         if n >= 2 {
-            cases.push(("basic".into(),    "5, 3".into(), "2".into()));
-            cases.push(("zero".into(),     "7, 7".into(), "0".into()));
+            cases.push(("basic".into(), "5, 3".into(), "2".into()));
+            cases.push(("zero".into(), "7, 7".into(), "0".into()));
             cases.push(("negative".into(), "3, 5".into(), "-2".into()));
         }
     } else if nm.contains("mul") || nm.contains("product") || nm.contains("times") {
         if n >= 2 {
-            cases.push(("basic".into(),  "3, 4".into(),  "12".into()));
-            cases.push(("zero".into(),   "0, 5".into(),  "0".into()));
-            cases.push(("one".into(),    "1, 7".into(),  "7".into()));
+            cases.push(("basic".into(), "3, 4".into(), "12".into()));
+            cases.push(("zero".into(), "0, 5".into(), "0".into()));
+            cases.push(("one".into(), "1, 7".into(), "7".into()));
         }
     } else if nm.contains("div") || nm.contains("quot") {
         if n >= 2 {
-            cases.push(("basic".into(),  "10, 2".into(),  "5".into()));
-            cases.push(("one".into(),    "7, 1".into(),   "7".into()));
+            cases.push(("basic".into(), "10, 2".into(), "5".into()));
+            cases.push(("one".into(), "7, 1".into(), "7".into()));
         }
     } else if nm.contains("mod") || nm.contains("remainder") {
         if n >= 2 {
-            cases.push(("basic".into(),  "10, 3".into(),  "1".into()));
-            cases.push(("zero".into(),   "9, 3".into(),   "0".into()));
+            cases.push(("basic".into(), "10, 3".into(), "1".into()));
+            cases.push(("zero".into(), "9, 3".into(), "0".into()));
         }
     } else if nm.contains("pow") || nm.contains("power") || nm.contains("exp") {
         if n >= 2 {
-            cases.push(("basic".into(),  "2, 3".into(),  "8".into()));
-            cases.push(("zero_exp".into(),"5, 0".into(), "1".into()));
+            cases.push(("basic".into(), "2, 3".into(), "8".into()));
+            cases.push(("zero_exp".into(), "5, 0".into(), "1".into()));
         }
     } else if nm.contains("sqrt") || nm.contains("square_root") {
         if n >= 1 {
-            cases.push(("four".into(),  "4".into(),   "2".into()));
-            cases.push(("nine".into(),  "9".into(),   "3".into()));
-            cases.push(("zero".into(),  "0".into(),   "0".into()));
+            cases.push(("four".into(), "4".into(), "2".into()));
+            cases.push(("nine".into(), "9".into(), "3".into()));
+            cases.push(("zero".into(), "0".into(), "0".into()));
         }
     } else if nm.contains("abs") || nm.contains("absolute") {
         if n >= 1 {
-            cases.push(("positive".into(),  "5".into(),   "5".into()));
-            cases.push(("negative".into(), "-3".into(),   "3".into()));
-            cases.push(("zero".into(),      "0".into(),   "0".into()));
+            cases.push(("positive".into(), "5".into(), "5".into()));
+            cases.push(("negative".into(), "-3".into(), "3".into()));
+            cases.push(("zero".into(), "0".into(), "0".into()));
         }
 
     // -- Comparison -----------------------------------------------------------
     } else if nm.contains("max") {
         if n >= 2 {
-            cases.push(("basic".into(),  "3, 7".into(),   "7".into()));
-            cases.push(("equal".into(),  "5, 5".into(),   "5".into()));
-            cases.push(("first".into(),  "9, 2".into(),   "9".into()));
+            cases.push(("basic".into(), "3, 7".into(), "7".into()));
+            cases.push(("equal".into(), "5, 5".into(), "5".into()));
+            cases.push(("first".into(), "9, 2".into(), "9".into()));
         }
     } else if nm.contains("min") {
         if n >= 2 {
-            cases.push(("basic".into(),  "3, 7".into(),   "3".into()));
-            cases.push(("equal".into(),  "5, 5".into(),   "5".into()));
+            cases.push(("basic".into(), "3, 7".into(), "3".into()));
+            cases.push(("equal".into(), "5, 5".into(), "5".into()));
         }
     } else if nm.contains("clamp") {
         if n >= 3 {
-            cases.push(("below".into(),  "0, 1, 10".into(),  "1".into()));
-            cases.push(("above".into(),  "15, 1, 10".into(), "10".into()));
-            cases.push(("inside".into(), "5, 1, 10".into(),  "5".into()));
+            cases.push(("below".into(), "0, 1, 10".into(), "1".into()));
+            cases.push(("above".into(), "15, 1, 10".into(), "10".into()));
+            cases.push(("inside".into(), "5, 1, 10".into(), "5".into()));
         }
 
     // -- Boolean checks --------------------------------------------------------
     } else if nm.contains("is_prime") || nm.contains("isprime") || nm.contains("prime") {
         if n >= 1 {
-            cases.push(("two".into(),    "2".into(),  "true".into()));
-            cases.push(("three".into(),  "3".into(),  "true".into()));
-            cases.push(("four".into(),   "4".into(),  "false".into()));
-            cases.push(("one".into(),    "1".into(),  "false".into()));
+            cases.push(("two".into(), "2".into(), "true".into()));
+            cases.push(("three".into(), "3".into(), "true".into()));
+            cases.push(("four".into(), "4".into(), "false".into()));
+            cases.push(("one".into(), "1".into(), "false".into()));
         }
     } else if nm.contains("is_even") || nm.contains("even") {
         if n >= 1 {
-            cases.push(("two".into(),    "2".into(),  "true".into()));
-            cases.push(("three".into(),  "3".into(),  "false".into()));
-            cases.push(("zero".into(),   "0".into(),  "true".into()));
+            cases.push(("two".into(), "2".into(), "true".into()));
+            cases.push(("three".into(), "3".into(), "false".into()));
+            cases.push(("zero".into(), "0".into(), "true".into()));
         }
     } else if nm.contains("is_odd") || nm.contains("odd") {
         if n >= 1 {
-            cases.push(("one".into(),    "1".into(),  "true".into()));
-            cases.push(("two".into(),    "2".into(),  "false".into()));
+            cases.push(("one".into(), "1".into(), "true".into()));
+            cases.push(("two".into(), "2".into(), "false".into()));
         }
     } else if nm.contains("palindrome") {
         if n >= 1 {
-            cases.push(("racecar".into(),  "\"racecar\"".into(),  "true".into()));
-            cases.push(("hello".into(),    "\"hello\"".into(),    "false".into()));
-            cases.push(("empty".into(),    "\"\"".into(),         "true".into()));
+            cases.push(("racecar".into(), "\"racecar\"".into(), "true".into()));
+            cases.push(("hello".into(), "\"hello\"".into(), "false".into()));
+            cases.push(("empty".into(), "\"\"".into(), "true".into()));
         }
     } else if nm.contains("contains") || nm.contains("includes") {
         if n >= 2 {
-            cases.push(("found".into(),    "\"hello world\", \"world\"".into(), "true".into()));
-            cases.push(("not_found".into(),"\"hello\", \"xyz\"".into(),         "false".into()));
+            cases.push(("found".into(), "\"hello world\", \"world\"".into(), "true".into()));
+            cases.push(("not_found".into(), "\"hello\", \"xyz\"".into(), "false".into()));
         }
     } else if nm.contains("starts_with") || nm.contains("startswith") {
         if n >= 2 {
-            cases.push(("match".into(),  "\"hello\", \"he\"".into(), "true".into()));
-            cases.push(("no_match".into(),"\"hello\", \"lo\"".into(), "false".into()));
+            cases.push(("match".into(), "\"hello\", \"he\"".into(), "true".into()));
+            cases.push(("no_match".into(), "\"hello\", \"lo\"".into(), "false".into()));
         }
     } else if nm.contains("ends_with") || nm.contains("endswith") {
         if n >= 2 {
-            cases.push(("match".into(),  "\"hello\", \"lo\"".into(), "true".into()));
-            cases.push(("no_match".into(),"\"hello\", \"he\"".into(), "false".into()));
+            cases.push(("match".into(), "\"hello\", \"lo\"".into(), "true".into()));
+            cases.push(("no_match".into(), "\"hello\", \"he\"".into(), "false".into()));
         }
 
     // -- Sequences -------------------------------------------------------------
     } else if nm.contains("factorial") || nm.contains("fact") {
         if n >= 1 {
-            cases.push(("zero".into(),  "0".into(), "1".into()));
-            cases.push(("one".into(),   "1".into(), "1".into()));
-            cases.push(("five".into(),  "5".into(), "120".into()));
-            cases.push(("ten".into(),   "10".into(), "3628800".into()));
+            cases.push(("zero".into(), "0".into(), "1".into()));
+            cases.push(("one".into(), "1".into(), "1".into()));
+            cases.push(("five".into(), "5".into(), "120".into()));
+            cases.push(("ten".into(), "10".into(), "3628800".into()));
         }
     } else if nm.contains("fib") || nm.contains("fibonacci") {
         if n >= 1 {
-            cases.push(("zero".into(),  "0".into(),  "0".into()));
-            cases.push(("one".into(),   "1".into(),  "1".into()));
-            cases.push(("six".into(),   "6".into(),  "8".into()));
-            cases.push(("ten".into(),   "10".into(), "55".into()));
+            cases.push(("zero".into(), "0".into(), "0".into()));
+            cases.push(("one".into(), "1".into(), "1".into()));
+            cases.push(("six".into(), "6".into(), "8".into()));
+            cases.push(("ten".into(), "10".into(), "55".into()));
         }
     } else if nm.contains("gcd") || nm.contains("greatest_common") {
         if n >= 2 {
-            cases.push(("basic".into(),  "12, 8".into(),   "4".into()));
-            cases.push(("prime".into(),  "7, 5".into(),    "1".into()));
-            cases.push(("same".into(),   "6, 6".into(),    "6".into()));
+            cases.push(("basic".into(), "12, 8".into(), "4".into()));
+            cases.push(("prime".into(), "7, 5".into(), "1".into()));
+            cases.push(("same".into(), "6, 6".into(), "6".into()));
         }
     } else if nm.contains("lcm") || nm.contains("least_common") {
         if n >= 2 {
-            cases.push(("basic".into(),  "4, 6".into(),    "12".into()));
+            cases.push(("basic".into(), "4, 6".into(), "12".into()));
         }
 
     // -- Array / list  ---------------------------------------------------------
     } else if nm.contains("reverse") || nm.contains("reversed") {
         if n >= 1 {
-            cases.push(("basic".into(),  "[1, 2, 3]".into(),   "[3, 2, 1]".into()));
-            cases.push(("single".into(), "[42]".into(),        "[42]".into()));
-            cases.push(("empty".into(),  "[]".into(),          "[]".into()));
+            cases.push(("basic".into(), "[1, 2, 3]".into(), "[3, 2, 1]".into()));
+            cases.push(("single".into(), "[42]".into(), "[42]".into()));
+            cases.push(("empty".into(), "[]".into(), "[]".into()));
         }
     } else if nm.contains("sort") || nm.contains("sorted") {
         if n >= 1 {
-            cases.push(("basic".into(),  "[3, 1, 2]".into(),   "[1, 2, 3]".into()));
-            cases.push(("sorted".into(), "[1, 2, 3]".into(),   "[1, 2, 3]".into()));
-            cases.push(("empty".into(),  "[]".into(),          "[]".into()));
+            cases.push(("basic".into(), "[3, 1, 2]".into(), "[1, 2, 3]".into()));
+            cases.push(("sorted".into(), "[1, 2, 3]".into(), "[1, 2, 3]".into()));
+            cases.push(("empty".into(), "[]".into(), "[]".into()));
         }
     } else if nm.contains("len") || nm.contains("length") || nm.contains("size") || nm.contains("count") {
-        cases.push(("empty".into(),  "[]".into(),          "0".into()));
-        cases.push(("single".into(), "[42]".into(),        "1".into()));
-        cases.push(("three".into(),  "[1, 2, 3]".into(),   "3".into()));
+        cases.push(("empty".into(), "[]".into(), "0".into()));
+        cases.push(("single".into(), "[42]".into(), "1".into()));
+        cases.push(("three".into(), "[1, 2, 3]".into(), "3".into()));
     } else if nm.contains("sum") && n == 1 {
-        cases.push(("basic".into(),  "[1, 2, 3]".into(),   "6".into()));
-        cases.push(("empty".into(),  "[]".into(),           "0".into()));
+        cases.push(("basic".into(), "[1, 2, 3]".into(), "6".into()));
+        cases.push(("empty".into(), "[]".into(), "0".into()));
     } else if nm.contains("flatten") {
         if n >= 1 {
             cases.push(("basic".into(), "[[1, 2], [3, 4]]".into(), "[1, 2, 3, 4]".into()));
-            cases.push(("empty".into(), "[]".into(),                "[]".into()));
+            cases.push(("empty".into(), "[]".into(), "[]".into()));
         }
     } else if nm.contains("unique") || nm.contains("dedup") {
         if n >= 1 {
-            cases.push(("dups".into(),  "[1, 2, 2, 3, 3]".into(), "[1, 2, 3]".into()));
-            cases.push(("clean".into(), "[1, 2, 3]".into(),        "[1, 2, 3]".into()));
+            cases.push(("dups".into(), "[1, 2, 2, 3, 3]".into(), "[1, 2, 3]".into()));
+            cases.push(("clean".into(), "[1, 2, 3]".into(), "[1, 2, 3]".into()));
         }
     } else if nm.contains("zip") {
         if n >= 2 {
@@ -1738,22 +1722,22 @@ fn generate_test_cases(fn_name: &str, params: &[String]) -> Vec<(String, String,
     // -- String operations -----------------------------------------------------
     } else if nm.contains("upper") || nm.contains("to_upper") || nm.contains("uppercase") {
         if n >= 1 {
-            cases.push(("basic".into(),  "\"hello\"".into(),  "\"HELLO\"".into()));
-            cases.push(("empty".into(),  "\"\"".into(),       "\"\"".into()));
+            cases.push(("basic".into(), "\"hello\"".into(), "\"HELLO\"".into()));
+            cases.push(("empty".into(), "\"\"".into(), "\"\"".into()));
         }
     } else if nm.contains("lower") || nm.contains("to_lower") || nm.contains("lowercase") {
         if n >= 1 {
-            cases.push(("basic".into(),  "\"HELLO\"".into(),  "\"hello\"".into()));
+            cases.push(("basic".into(), "\"HELLO\"".into(), "\"hello\"".into()));
         }
     } else if nm.contains("trim") || nm.contains("strip") {
         if n >= 1 {
             cases.push(("spaces".into(), "\"  hello  \"".into(), "\"hello\"".into()));
-            cases.push(("clean".into(),  "\"hello\"".into(),     "\"hello\"".into()));
+            cases.push(("clean".into(), "\"hello\"".into(), "\"hello\"".into()));
         }
     } else if nm.contains("repeat") {
         if n >= 2 {
-            cases.push(("basic".into(),  "\"ab\", 3".into(), "\"ababab\"".into()));
-            cases.push(("zero".into(),   "\"ab\", 0".into(), "\"\"".into()));
+            cases.push(("basic".into(), "\"ab\", 3".into(), "\"ababab\"".into()));
+            cases.push(("zero".into(), "\"ab\", 0".into(), "\"\"".into()));
         }
     } else if nm.contains("concat") {
         if n >= 2 {
@@ -1763,20 +1747,20 @@ fn generate_test_cases(fn_name: &str, params: &[String]) -> Vec<(String, String,
     // -- Type conversion -------------------------------------------------------
     } else if nm == "to_str" || nm == "to_string" || nm.contains("stringify") {
         if n >= 1 {
-            cases.push(("number".into(), "42".into(),    "\"42\"".into()));
-            cases.push(("zero".into(),   "0".into(),     "\"0\"".into()));
+            cases.push(("number".into(), "42".into(), "\"42\"".into()));
+            cases.push(("zero".into(), "0".into(), "\"0\"".into()));
         }
     } else if nm == "to_int" || nm == "parse_int" || nm.contains("to_number") {
         if n >= 1 {
-            cases.push(("basic".into(), "\"42\"".into(),  "42".into()));
-            cases.push(("zero".into(),  "\"0\"".into(),   "0".into()));
+            cases.push(("basic".into(), "\"42\"".into(), "42".into()));
+            cases.push(("zero".into(), "\"0\"".into(), "0".into()));
         }
 
     // -- Rounding / precision --------------------------------------------------
     } else if nm.contains("round") {
         if n >= 1 {
-            cases.push(("up".into(),    "2.6".into(), "3".into()));
-            cases.push(("down".into(),  "2.4".into(), "2".into()));
+            cases.push(("up".into(), "2.6".into(), "3".into()));
+            cases.push(("down".into(), "2.4".into(), "2".into()));
         }
     } else if nm.contains("floor") {
         if n >= 1 {
@@ -1799,7 +1783,10 @@ fn generate_test_cases(fn_name: &str, params: &[String]) -> Vec<(String, String,
             1 => "/* arg1 */".into(),
             2 => "/* arg1 */, /* arg2 */".into(),
             3 => "/* arg1 */, /* arg2 */, /* arg3 */".into(),
-            _ => (0..n).map(|j| format!("/* arg{} */", j + 1)).collect::<Vec<_>>().join(", "),
+            _ => (0..n)
+                .map(|j| format!("/* arg{} */", j + 1))
+                .collect::<Vec<_>>()
+                .join(", "),
         };
         cases.push(("smoke".into(), inputs, "/* expected_result */".into()));
     }
@@ -1809,10 +1796,7 @@ fn generate_test_cases(fn_name: &str, params: &[String]) -> Vec<(String, String,
 
 /// Ask Ollama to generate 3 concrete test cases for an unknown function.
 /// Returns None if Ollama is unavailable (no network penalty — pure TCP timeout).
-fn generate_test_cases_via_llm(
-    fn_name: &str,
-    params: &[String],
-) -> Option<Vec<(String, String, String)>> {
+fn generate_test_cases_via_llm(fn_name: &str, params: &[String]) -> Option<Vec<(String, String, String)>> {
     let param_list = params.join(", ");
     let prompt = format!(
         "For a Killer language function named '{fn_name}' with parameters ({param_list}), \
@@ -1825,7 +1809,9 @@ fn generate_test_cases_via_llm(
     let mut cases = Vec::new();
     for line in response.lines() {
         let line = line.trim();
-        if !line.starts_with("CASE:") { continue; }
+        if !line.starts_with("CASE:") {
+            continue;
+        }
         let parts: Vec<&str> = line["CASE:".len()..].splitn(3, '|').collect();
         if parts.len() == 3 {
             cases.push((
@@ -1835,7 +1821,11 @@ fn generate_test_cases_via_llm(
             ));
         }
     }
-    if cases.is_empty() { None } else { Some(cases) }
+    if cases.is_empty() {
+        None
+    } else {
+        Some(cases)
+    }
 }
 
 // -----------------------------------------------------------------------------

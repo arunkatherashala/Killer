@@ -70,7 +70,7 @@ impl GpuDevice {
                 supports_opencl: false,
                 supports_hip: false,
             })
-        } else if let Ok(_) = std::env::var("HIP_PATH") {
+        } else if std::env::var("HIP_PATH").is_ok() {
             Some(GpuDevice {
                 device_type: GpuDeviceType::AmdGpu,
                 name: "AMD GPU".to_string(),
@@ -89,10 +89,7 @@ impl GpuDevice {
     pub fn generate_cuda_code(&self, kernel: &GpuKernel) -> CudaKernelCode {
         let mut code = String::new();
 
-        code.push_str(&format!(
-            "__global__ void {}(/* params */) {{\n",
-            kernel.name
-        ));
+        code.push_str(&format!("__global__ void {}(/* params */) {{\n", kernel.name));
         code.push_str("    // Get thread indices\n");
         code.push_str("    int idx = blockIdx.x * blockDim.x + threadIdx.x;\n");
         code.push_str("    int idy = blockIdx.y * blockDim.y + threadIdx.y;\n");
@@ -139,10 +136,7 @@ impl GpuDevice {
                 code.push_str("    output[idx][idy] = (center + left + right + top + bottom) * 0.2f;\n");
             }
             GpuKernelType::Custom(kernel_name) => {
-                code.push_str(&format!(
-                    "    // Custom kernel: {}\n",
-                    kernel_name
-                ));
+                code.push_str(&format!("    // Custom kernel: {}\n", kernel_name));
                 code.push_str("    // Implementation depends on kernel semantics\n");
             }
         }

@@ -17,11 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let frame = engine.tick_headless();
     println!("  headless frame floats: {:?}", frame.cooked_floats);
 
-    let line = format!(
-        "{} | workspace panels: {}",
-        summary,
-        engine.workspace.panels.len()
-    );
+    let line = format!("{} | workspace panels: {}", summary, engine.workspace.panels.len());
     runtime_native::run_demo_window(line)?;
 
     Ok(())

@@ -111,9 +111,7 @@ impl Operations {
     pub fn negate(val: &Value) -> Result<Value, VmError> {
         match val {
             Value::Number(n) => Ok(Value::Number(-n)),
-            _ => Err(VmError::runtime_error(
-                "Cannot negate non-number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("Cannot negate non-number".to_string())),
         }
     }
 
@@ -121,9 +119,7 @@ impl Operations {
     pub fn prefix_inc(val: &Value) -> Result<Value, VmError> {
         match val {
             Value::Number(n) => Ok(Value::Number(n + 1.0)),
-            _ => Err(VmError::runtime_error(
-                "Cannot increment non-number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("Cannot increment non-number".to_string())),
         }
     }
 
@@ -131,9 +127,7 @@ impl Operations {
     pub fn prefix_dec(val: &Value) -> Result<Value, VmError> {
         match val {
             Value::Number(n) => Ok(Value::Number(n - 1.0)),
-            _ => Err(VmError::runtime_error(
-                "Cannot decrement non-number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("Cannot decrement non-number".to_string())),
         }
     }
 
@@ -141,9 +135,7 @@ impl Operations {
     pub fn postfix_inc(val: &Value) -> Result<Value, VmError> {
         match val {
             Value::Number(n) => Ok(Value::Number(*n)), // Returns original
-            _ => Err(VmError::runtime_error(
-                "Cannot increment non-number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("Cannot increment non-number".to_string())),
         }
     }
 
@@ -151,9 +143,7 @@ impl Operations {
     pub fn postfix_dec(val: &Value) -> Result<Value, VmError> {
         match val {
             Value::Number(n) => Ok(Value::Number(*n)), // Returns original
-            _ => Err(VmError::runtime_error(
-                "Cannot decrement non-number".to_string(),
-            )),
+            _ => Err(VmError::runtime_error("Cannot decrement non-number".to_string())),
         }
     }
 }
@@ -170,7 +160,11 @@ mod tests {
 
     #[test]
     fn test_add_strings() {
-        let result = Operations::add(&Value::Str("Hello".to_string().into()), &Value::Str(" World".to_string().into())).unwrap();
+        let result = Operations::add(
+            &Value::Str("Hello".to_string().into()),
+            &Value::Str(" World".to_string().into()),
+        )
+        .unwrap();
         assert_eq!(result, Value::Str("Hello World".to_string().into()));
     }
 
@@ -187,7 +181,10 @@ mod tests {
         assert!(e.to_string().contains("too large"), "{}", e);
         let e = Operations::mul(&Value::Number(150_000_000.0), &Value::Str("ab".to_string().into())).unwrap_err();
         assert!(e.to_string().contains("too large"), "{}", e);
-        assert_eq!(Operations::mul(&Value::Str("ab".to_string().into()), &Value::Number(0.0)).unwrap(), Value::Str(String::new().into()));
+        assert_eq!(
+            Operations::mul(&Value::Str("ab".to_string().into()), &Value::Number(0.0)).unwrap(),
+            Value::Str(String::new().into())
+        );
     }
 
     #[test]

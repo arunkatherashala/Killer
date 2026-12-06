@@ -24,7 +24,10 @@ pub struct SseEvent {
 
 impl SseEvent {
     pub fn new(data: &str) -> Self {
-        Self { data: data.to_string(), ..Default::default() }
+        Self {
+            data: data.to_string(),
+            ..Default::default()
+        }
     }
 
     /// Wire format of this event.
@@ -146,7 +149,12 @@ impl SseParser {
         }
         let data = self.data.join("\n");
         self.data.clear();
-        out.push(SseEvent { event, data, id: self.id.clone(), retry });
+        out.push(SseEvent {
+            event,
+            data,
+            id: self.id.clone(),
+            retry,
+        });
     }
 }
 
@@ -175,8 +183,14 @@ impl LineParser {
     }
 
     pub fn finish(&mut self) -> Vec<String> {
-        let s = String::from_utf8_lossy(&std::mem::take(&mut self.buf)).trim().to_string();
-        if s.is_empty() { vec![] } else { vec![s] }
+        let s = String::from_utf8_lossy(&std::mem::take(&mut self.buf))
+            .trim()
+            .to_string();
+        if s.is_empty() {
+            vec![]
+        } else {
+            vec![s]
+        }
     }
 }
 
@@ -217,7 +231,13 @@ mod tests {
     #[test]
     fn basic_event() {
         let v = all(&[b"data: hello\n\n"]);
-        assert_eq!(v, vec![SseEvent { data: "hello".into(), ..Default::default() }]);
+        assert_eq!(
+            v,
+            vec![SseEvent {
+                data: "hello".into(),
+                ..Default::default()
+            }]
+        );
     }
 
     #[test]
@@ -260,7 +280,8 @@ mod tests {
 
     #[test]
     fn every_split_point_gives_the_same_events() {
-        let src = "event: m\r\ndata: caf\u{e9} \u{1F600}\r\ndata: line2\r\n\r\n: ka\r\n\r\ndata: [DONE]\r\n\r\n".as_bytes();
+        let src =
+            "event: m\r\ndata: caf\u{e9} \u{1F600}\r\ndata: line2\r\n\r\n: ka\r\n\r\ndata: [DONE]\r\n\r\n".as_bytes();
         let whole = all(&[src]);
         assert_eq!(whole.len(), 2);
         for i in 0..=src.len() {

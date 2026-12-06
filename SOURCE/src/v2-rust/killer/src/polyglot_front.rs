@@ -72,7 +72,7 @@ fn dedent(raw: &str) -> String {
     }
     let first = lines.remove(0).trim();
     // the line holding the closing `}` contributes nothing when it is only indentation
-    if lines.last().map_or(false, |l| l.trim().is_empty()) {
+    if lines.last().is_some_and(|l| l.trim().is_empty()) {
         lines.pop();
     }
     let indent = lines
@@ -82,7 +82,12 @@ fn dedent(raw: &str) -> String {
         .fold(None::<&str>, |acc, ws| match acc {
             None => Some(ws),
             Some(a) => {
-                let n = a.chars().zip(ws.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum();
+                let n = a
+                    .chars()
+                    .zip(ws.chars())
+                    .take_while(|(x, y)| x == y)
+                    .map(|(x, _)| x.len_utf8())
+                    .sum();
                 Some(&a[..n])
             }
         })
@@ -98,10 +103,10 @@ fn dedent(raw: &str) -> String {
             out.push(l.strip_prefix(indent).unwrap_or(l).trim_end().to_string());
         }
     }
-    while out.first().map_or(false, |l| l.is_empty()) {
+    while out.first().is_some_and(|l| l.is_empty()) {
         out.remove(0);
     }
-    while out.last().map_or(false, |l| l.is_empty()) {
+    while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
     }
     out.join("\n")
@@ -210,27 +215,118 @@ const BASE: Syntax = Syntax {
     zig: false,
     doc_end: None,
 };
-const C_LIKE: Syntax = Syntax { slash: true, c_block: true, single: Single::Char, ..BASE };
+const C_LIKE: Syntax = Syntax {
+    slash: true,
+    c_block: true,
+    single: Single::Char,
+    ..BASE
+};
 
 fn syntax_for(lang: &str) -> Syntax {
     match crate::polyglot::find_runtime(lang).map(|r| r.name).unwrap_or("") {
-        "python" => Syntax { hash: Hash::Any, triple: true, ..BASE },
-        "node" | "ts" => Syntax { slash: true, c_block: true, backtick: 2, regex: true, ..BASE },
-        "ruby" => Syntax { hash: Hash::Any, single: Single::Multi, double_multi: true, doc_end: Some("=end"), ..BASE },
-        "perl" => Syntax { hash: Hash::NotAfterDollar, single: Single::Multi, double_multi: true, doc_end: Some("=cut"), ..BASE },
-        "php" => Syntax { hash: Hash::Any, slash: true, c_block: true, single: Single::Multi, double_multi: true, heredoc: 3, ..BASE },
-        "lua" => Syntax { dash: true, lua_long: true, ..BASE },
-        "r" => Syntax { hash: Hash::Any, single: Single::Multi, double_multi: true, backtick: 1, ..BASE },
+        "python" => Syntax {
+            hash: Hash::Any,
+            triple: true,
+            ..BASE
+        },
+        "node" | "ts" => Syntax {
+            slash: true,
+            c_block: true,
+            backtick: 2,
+            regex: true,
+            ..BASE
+        },
+        "ruby" => Syntax {
+            hash: Hash::Any,
+            single: Single::Multi,
+            double_multi: true,
+            doc_end: Some("=end"),
+            ..BASE
+        },
+        "perl" => Syntax {
+            hash: Hash::NotAfterDollar,
+            single: Single::Multi,
+            double_multi: true,
+            doc_end: Some("=cut"),
+            ..BASE
+        },
+        "php" => Syntax {
+            hash: Hash::Any,
+            slash: true,
+            c_block: true,
+            single: Single::Multi,
+            double_multi: true,
+            heredoc: 3,
+            ..BASE
+        },
+        "lua" => Syntax {
+            dash: true,
+            lua_long: true,
+            ..BASE
+        },
+        "r" => Syntax {
+            hash: Hash::Any,
+            single: Single::Multi,
+            double_multi: true,
+            backtick: 1,
+            ..BASE
+        },
         "go" => Syntax { backtick: 1, ..C_LIKE },
-        "bash" | "sh" => Syntax { hash: Hash::WordStart, single: Single::Multi, single_escape: false, double_multi: true, code_escape: true, heredoc: 2, ..BASE },
-        "powershell" => Syntax { hash: Hash::WordStart, single: Single::Multi, single_escape: false, double_multi: true, esc: b'`', code_escape: true, powershell: true, ..BASE },
-        "swift" => Syntax { nest: true, single: Single::No, triple: true, ..C_LIKE },
-        "kotlin" | "scala" => Syntax { nest: true, triple: true, ..C_LIKE },
-        "elixir" => Syntax { hash: Hash::Any, single: Single::Multi, double_multi: true, triple: true, ..BASE },
-        "haskell" => Syntax { dash: true, haskell: true, single: Single::Char, ..BASE },
-        "zig" => Syntax { c_block: false, zig: true, ..C_LIKE },
+        "bash" | "sh" => Syntax {
+            hash: Hash::WordStart,
+            single: Single::Multi,
+            single_escape: false,
+            double_multi: true,
+            code_escape: true,
+            heredoc: 2,
+            ..BASE
+        },
+        "powershell" => Syntax {
+            hash: Hash::WordStart,
+            single: Single::Multi,
+            single_escape: false,
+            double_multi: true,
+            esc: b'`',
+            code_escape: true,
+            powershell: true,
+            ..BASE
+        },
+        "swift" => Syntax {
+            nest: true,
+            single: Single::No,
+            triple: true,
+            ..C_LIKE
+        },
+        "kotlin" | "scala" => Syntax {
+            nest: true,
+            triple: true,
+            ..C_LIKE
+        },
+        "elixir" => Syntax {
+            hash: Hash::Any,
+            single: Single::Multi,
+            double_multi: true,
+            triple: true,
+            ..BASE
+        },
+        "haskell" => Syntax {
+            dash: true,
+            haskell: true,
+            single: Single::Char,
+            ..BASE
+        },
+        "zig" => Syntax {
+            c_block: false,
+            zig: true,
+            ..C_LIKE
+        },
         "java" => Syntax { triple: true, ..C_LIKE },
-        "rust" => Syntax { nest: true, double_multi: true, rust_raw: true, ..C_LIKE },
+        "rust" => Syntax {
+            nest: true,
+            double_multi: true,
+            rust_raw: true,
+            ..C_LIKE
+        },
         "c" | "cpp" => C_LIKE,
         // an unknown name fails when the block runs; its strings end at the line end, so a stray
         // quote cannot hide the closing brace
@@ -242,9 +338,18 @@ fn syntax_for(lang: &str) -> Syntax {
 enum Mode {
     Code,
     /// a string closed by `q`; `multi`: it may span lines; `esc`: escape character (0 = none)
-    Str { q: u8, multi: bool, esc: u8 },
+    Str {
+        q: u8,
+        multi: bool,
+        esc: u8,
+    },
     Triple(u8),
-    Block { open: &'static [u8], close: &'static [u8], nest: bool, depth: usize },
+    Block {
+        open: &'static [u8],
+        close: &'static [u8],
+        nest: bool,
+        depth: usize,
+    },
     /// Lua long bracket of this level (`]==]` = 2)
     Long(usize),
     /// Rust raw string closed by a double quote and this many `#`
@@ -349,7 +454,7 @@ fn heredoc_word(b: &[u8], mut j: usize, dash: bool) -> Option<(String, usize)> {
 
 /// Can a `/` after `prev` (the last non-blank byte before it) start a JS regex literal?
 fn regex_may_start(prev: Option<u8>) -> bool {
-    prev.map_or(true, |p| b"(,=:[!&|?{};+-*%<>~^".contains(&p))
+    prev.is_none_or(|p| b"(,=:[!&|?{};+-*%<>~^".contains(&p))
 }
 
 /// Find the `}` that closes a block whose body starts at `v.get(line)[col..]`. Returns the closing
@@ -371,7 +476,11 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
         match mode.clone() {
             Mode::HereDoc(word) => {
                 if text.trim() == word {
-                    mode = if pending.is_empty() { Mode::Code } else { Mode::HereDoc(pending.remove(0)) };
+                    mode = if pending.is_empty() {
+                        Mode::Code
+                    } else {
+                        Mode::HereDoc(pending.remove(0))
+                    };
                 }
                 li += 1;
                 continue;
@@ -395,7 +504,7 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
             _ => {}
         }
         if let (Mode::Code, Some(end), 0) = (&mode, syn.doc_end, i) {
-            if b.first() == Some(&b'=') && b.get(1).map_or(false, |c| c.is_ascii_alphabetic()) && !text.starts_with(end) {
+            if b.first() == Some(&b'=') && b.get(1).is_some_and(|c| c.is_ascii_alphabetic()) && !text.starts_with(end) {
                 mode = Mode::Doc(end);
                 opened = li;
                 li += 1;
@@ -411,11 +520,26 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                         break;
                     }
                     let block = if syn.c_block && starts(b, i, b"/*") {
-                        Some(Mode::Block { open: b"/*", close: b"*/", nest: syn.nest, depth: 1 })
+                        Some(Mode::Block {
+                            open: b"/*",
+                            close: b"*/",
+                            nest: syn.nest,
+                            depth: 1,
+                        })
                     } else if syn.haskell && starts(b, i, b"{-") {
-                        Some(Mode::Block { open: b"{-", close: b"-}", nest: true, depth: 1 })
+                        Some(Mode::Block {
+                            open: b"{-",
+                            close: b"-}",
+                            nest: true,
+                            depth: 1,
+                        })
                     } else if syn.powershell && starts(b, i, b"<#") {
-                        Some(Mode::Block { open: b"<#", close: b"#>", nest: false, depth: 1 })
+                        Some(Mode::Block {
+                            open: b"<#",
+                            close: b"#>",
+                            nest: false,
+                            depth: 1,
+                        })
                     } else {
                         None
                     };
@@ -440,7 +564,7 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                         let comment = match syn.hash {
                             Hash::No => false,
                             Hash::Any => true,
-                            Hash::WordStart => prev.map_or(true, |p| p.is_ascii_whitespace() || b";|&()".contains(&p)),
+                            Hash::WordStart => prev.is_none_or(|p| p.is_ascii_whitespace() || b";|&()".contains(&p)),
                             Hash::NotAfterDollar => prev != Some(b'$'),
                         };
                         if comment {
@@ -455,7 +579,10 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                             continue;
                         }
                     }
-                    if syn.rust_raw && c == b'r' && prev.map_or(true, |p| !ident_byte(p) || (p == b'b' && (i < 2 || !ident_byte(b[i - 2])))) {
+                    if syn.rust_raw
+                        && c == b'r'
+                        && prev.is_none_or(|p| !ident_byte(p) || (p == b'b' && (i < 2 || !ident_byte(b[i - 2]))))
+                    {
                         let mut j = i + 1;
                         while b.get(j) == Some(&b'#') {
                             j += 1;
@@ -467,14 +594,20 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                             continue;
                         }
                     }
-                    if syn.powershell && c == b'@' && matches!(b.get(i + 1), Some(&q) if q == DQ || q == SQ) && text[i + 2..].trim().is_empty() {
+                    if syn.powershell
+                        && c == b'@'
+                        && matches!(b.get(i + 1), Some(&q) if q == DQ || q == SQ)
+                        && text[i + 2..].trim().is_empty()
+                    {
                         mode = Mode::PsHere(b[i + 1]);
                         opened = li;
                         break;
                     }
                     if syn.heredoc == 2 && starts(b, i, b"<<") && !starts(b, i, b"<<<") {
                         let before = &text[..i];
-                        let arith = before.rfind("((").map_or(false, |o| before.rfind("))").map_or(true, |e| e < o));
+                        let arith = before
+                            .rfind("((")
+                            .is_some_and(|o| before.rfind("))").is_none_or(|e| e < o));
                         if !arith {
                             if let Some((word, j)) = heredoc_word(b, i + 2, true) {
                                 pending.push(word);
@@ -498,7 +631,11 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                             mode = Mode::Triple(DQ);
                             i += 3;
                         } else {
-                            mode = Mode::Str { q: DQ, multi: syn.double_multi, esc: syn.esc };
+                            mode = Mode::Str {
+                                q: DQ,
+                                multi: syn.double_multi,
+                                esc: syn.esc,
+                            };
                             i += 1;
                         }
                         continue;
@@ -514,8 +651,16 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                                     i += 3;
                                 } else {
                                     // `$'...'` is the shell string that has escapes
-                                    let esc = if syn.single_escape || (syn.heredoc == 2 && prev == Some(b'$')) { syn.esc } else { 0 };
-                                    mode = Mode::Str { q: SQ, multi: syn.single == Single::Multi, esc };
+                                    let esc = if syn.single_escape || (syn.heredoc == 2 && prev == Some(b'$')) {
+                                        syn.esc
+                                    } else {
+                                        0
+                                    };
+                                    mode = Mode::Str {
+                                        q: SQ,
+                                        multi: syn.single == Single::Multi,
+                                        esc,
+                                    };
                                     i += 1;
                                 }
                             }
@@ -523,7 +668,15 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                         continue;
                     }
                     if c == b'`' && syn.backtick > 0 {
-                        mode = if syn.backtick == 2 { Mode::Template } else { Mode::Str { q: b'`', multi: true, esc: 0 } };
+                        mode = if syn.backtick == 2 {
+                            Mode::Template
+                        } else {
+                            Mode::Str {
+                                q: b'`',
+                                multi: true,
+                                esc: 0,
+                            }
+                        };
                         opened = li;
                         i += 1;
                         continue;
@@ -589,19 +742,41 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
                         i += 1;
                     }
                 }
-                Mode::Block { open, close, nest, depth: d } => {
+                Mode::Block {
+                    open,
+                    close,
+                    nest,
+                    depth: d,
+                } => {
                     if nest && starts(b, i, open) {
-                        mode = Mode::Block { open, close, nest, depth: d + 1 };
+                        mode = Mode::Block {
+                            open,
+                            close,
+                            nest,
+                            depth: d + 1,
+                        };
                         i += open.len();
                     } else if starts(b, i, close) {
-                        mode = if d == 1 { Mode::Code } else { Mode::Block { open, close, nest, depth: d - 1 } };
+                        mode = if d == 1 {
+                            Mode::Code
+                        } else {
+                            Mode::Block {
+                                open,
+                                close,
+                                nest,
+                                depth: d - 1,
+                            }
+                        };
                         i += close.len();
                     } else {
                         i += 1;
                     }
                 }
                 Mode::Long(level) => {
-                    if c == b']' && b[i + 1..].iter().take(level).filter(|&&x| x == b'=').count() == level && b.get(i + 1 + level) == Some(&b']') {
+                    if c == b']'
+                        && b[i + 1..].iter().take(level).filter(|&&x| x == b'=').count() == level
+                        && b.get(i + 1 + level) == Some(&b']')
+                    {
                         mode = Mode::Code;
                         i += level + 2;
                     } else {
@@ -652,12 +827,28 @@ fn scan_body(v: &View, line: usize, col: usize, syn: &Syntax) -> Result<(usize, 
 
 /// Collect a block body starting at `v.get(line)[col..]` (just after the opening `{`): `(raw body,
 /// index of the closing line, byte column after the closing brace)`, or the compile error.
-fn collect_body(v: &View, header: usize, lang: &str, line: usize, col: usize) -> Result<(String, usize, usize), String> {
+fn collect_body(
+    v: &View,
+    header: usize,
+    lang: &str,
+    line: usize,
+    col: usize,
+) -> Result<(String, usize, usize), String> {
     let (close_line, close_col) = scan_body(v, line, col, &syntax_for(lang)).map_err(|(at, what)| {
         if what.is_empty() {
-            format!("Line {}: @{} block is never closed: no closing brace matches its opening brace", header + 1, lang)
+            format!(
+                "Line {}: @{} block is never closed: no closing brace matches its opening brace",
+                header + 1,
+                lang
+            )
         } else {
-            format!("Line {}: @{} block is never closed: the {} opened on line {} runs to the end of the file", header + 1, lang, what, at + 1)
+            format!(
+                "Line {}: @{} block is never closed: the {} opened on line {} runs to the end of the file",
+                header + 1,
+                lang,
+                what,
+                at + 1
+            )
         }
     })?;
     let mut body = String::new();
@@ -685,7 +876,13 @@ struct Hit {
 
 /// Parse the header that starts at `seg[at] == '@'`: `@lang`, optional `(a, b)`, then `{` on the
 /// same line or alone on the next line. Returns `(lang, args, body start line offset, body col)`.
-fn parse_header(seg: &str, at: usize, lines: &View, line: usize, allow_next_line_brace: bool) -> Option<(String, Vec<String>, usize, usize, usize)> {
+fn parse_header(
+    seg: &str,
+    at: usize,
+    lines: &View,
+    line: usize,
+    allow_next_line_brace: bool,
+) -> Option<(String, Vec<String>, usize, usize, usize)> {
     let rest = &seg[at + 1..];
     let mut chars = rest.char_indices().peekable();
     match chars.peek() {
@@ -712,7 +909,7 @@ fn parse_header(seg: &str, at: usize, lines: &View, line: usize, allow_next_line
             if a.is_empty() {
                 continue;
             }
-            if !a.chars().next().map_or(false, is_ident_start) || !a.chars().all(is_ident) {
+            if !a.chars().next().is_some_and(is_ident_start) || !a.chars().all(is_ident) {
                 return None;
             }
             args.push(a.to_string());
@@ -734,7 +931,14 @@ fn parse_header(seg: &str, at: usize, lines: &View, line: usize, allow_next_line
 }
 
 /// Find the first block header in `seg` (Killer text, lexed with `carry`) and build its replacement.
-fn find_block(seg: &str, prefix_out: &str, line_start: bool, carry: &mut Carry, lines: &View, line: usize) -> Result<Option<Hit>, String> {
+fn find_block(
+    seg: &str,
+    prefix_out: &str,
+    line_start: bool,
+    carry: &mut Carry,
+    lines: &View,
+    line: usize,
+) -> Result<Option<Hit>, String> {
     let b: Vec<(usize, char)> = seg.char_indices().collect();
     let mut k = 0;
     while k < b.len() {
@@ -748,9 +952,16 @@ fn find_block(seg: &str, prefix_out: &str, line_start: bool, carry: &mut Carry, 
             }
             continue;
         }
-        let prev = if k == 0 { prefix_out.chars().last() } else { Some(b[k - 1].1) };
+        let prev = if k == 0 {
+            prefix_out.chars().last()
+        } else {
+            Some(b[k - 1].1)
+        };
         // comments run to the end of the line
-        if (c == '#' && prev.map_or(true, |p| p.is_whitespace())) || seg[i..].starts_with("//") || seg[i..].starts_with("--") {
+        if (c == '#' && prev.is_none_or(|p| p.is_whitespace()))
+            || seg[i..].starts_with("//")
+            || seg[i..].starts_with("--")
+        {
             return Ok(None);
         }
         if c == '"' || c == '\'' {
@@ -774,11 +985,15 @@ fn find_block(seg: &str, prefix_out: &str, line_start: bool, carry: &mut Carry, 
             }
             continue;
         }
-        if c == '@' && !prev.map_or(false, |p| is_ident(p) || p == '@') {
+        if c == '@' && !prev.is_some_and(|p| is_ident(p) || p == '@') {
             let before = format!("{}{}", prefix_out, &seg[..i]);
             let before = before.trim_end();
             let statement = line_start && before.is_empty();
-            let assignment = before.ends_with('=') && !before.ends_with("==") && !before.ends_with("!=") && !before.ends_with("<=") && !before.ends_with(">=");
+            let assignment = before.ends_with('=')
+                && !before.ends_with("==")
+                && !before.ends_with("!=")
+                && !before.ends_with("<=")
+                && !before.ends_with(">=");
             if let Some((lang, args, line_off, col, _)) = parse_header(seg, i, lines, line, statement || assignment) {
                 if statement || assignment || crate::polyglot::is_known_lang(&lang) {
                     // `lines[line]` is `seg`, so columns are relative to the text being scanned
@@ -789,7 +1004,13 @@ fn find_block(seg: &str, prefix_out: &str, line_start: bool, carry: &mut Carry, 
                         let call = if args.is_empty() {
                             format!("polyglot_exec(\"{}\", \"{}\")", lang, encode(&body))
                         } else {
-                            format!("polyglot_exec_args(\"{}\", \"{}\", \"{}\", {})", lang, encode(&body), args.join(","), args.join(", "))
+                            format!(
+                                "polyglot_exec_args(\"{}\", \"{}\", \"{}\", {})",
+                                lang,
+                                encode(&body),
+                                args.join(","),
+                                args.join(", ")
+                            )
                         };
                         let replacement = if statement { format!("print({})", call) } else { call };
                         return Ok(Some(Hit {
@@ -831,8 +1052,22 @@ pub fn extract(source: &str) -> Result<String, String> {
         let mut extra = 0usize;
         loop {
             let base = li + extra;
-            let hit = if carry == Carry::Normal || crate::linemask::has(&seg, "'''") || crate::linemask::has(&seg, "\"\"\"") {
-                find_block(&seg, &cur, line_start, &mut carry, &View { lines: &lines, at: base, seg: &seg }, base)?
+            let hit = if carry == Carry::Normal
+                || crate::linemask::has(&seg, "'''")
+                || crate::linemask::has(&seg, "\"\"\"")
+            {
+                find_block(
+                    &seg,
+                    &cur,
+                    line_start,
+                    &mut carry,
+                    &View {
+                        lines: &lines,
+                        at: base,
+                        seg: &seg,
+                    },
+                    base,
+                )?
             } else {
                 None
             };
@@ -869,7 +1104,11 @@ struct View<'a> {
 
 impl<'a> View<'a> {
     fn get(&self, i: usize) -> &'a str {
-        if i == self.at { self.seg } else { self.lines[i] }
+        if i == self.at {
+            self.seg
+        } else {
+            self.lines[i]
+        }
     }
 
     fn len(&self) -> usize {
@@ -886,7 +1125,8 @@ fn has_header_candidate(source: &str) -> bool {
     while let Some(p) = source[from..].find('@') {
         let i = from + p;
         if (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'@'))
-            && b.get(i + 1).map_or(false, |&n| n.is_ascii_alphabetic() || n == b'_' || n >= 0x80)
+            && b.get(i + 1)
+                .is_some_and(|&n| n.is_ascii_alphabetic() || n == b'_' || n >= 0x80)
         {
             return true;
         }
@@ -917,10 +1157,17 @@ mod tests {
 
     #[test]
     fn statement_assignment_and_expression_forms() {
-        assert!(extract("@bash { echo 1 }").unwrap().starts_with("print(polyglot_exec(\"bash\""));
-        assert!(extract("y = @bash { echo 1 }").unwrap().starts_with("y = polyglot_exec(\"bash\""));
+        assert!(extract("@bash { echo 1 }")
+            .unwrap()
+            .starts_with("print(polyglot_exec(\"bash\""));
+        assert!(extract("y = @bash { echo 1 }")
+            .unwrap()
+            .starts_with("y = polyglot_exec(\"bash\""));
         let e = extract("println(@python { print(5) })").unwrap();
-        assert!(e.starts_with("println(polyglot_exec(\"python\"") && e.ends_with("\"))"), "{e}");
+        assert!(
+            e.starts_with("println(polyglot_exec(\"python\"") && e.ends_with("\"))"),
+            "{e}"
+        );
         // an unknown name in expression position is left alone
         assert_eq!(extract("f(@zz { 1 })").unwrap(), "f(@zz { 1 })");
     }
@@ -935,14 +1182,20 @@ mod tests {
         // hides the header inside it and ends before the real block
         let u = "u = '''\nplain\n@python { q }\nstill text '''\nx = @python {\nprint(1)\n}\ny = \"@a\"";
         let out = extract(u).unwrap();
-        assert!(out.starts_with("u = '''\nplain\n@python { q }\nstill text '''\nx = polyglot_exec(\"python\", \""), "{out}");
+        assert!(
+            out.starts_with("u = '''\nplain\n@python { q }\nstill text '''\nx = polyglot_exec(\"python\", \""),
+            "{out}"
+        );
         assert!(out.ends_with("\")\n\n\ny = \"@a\""), "{out}");
     }
 
     #[test]
     fn args_header_and_next_line_brace() {
         let e = extract("r = @python(name, n) { print(name) }").unwrap();
-        assert!(e.starts_with("r = polyglot_exec_args(\"python\", \"") && e.ends_with("\"name,n\", name, n)"), "{e}");
+        assert!(
+            e.starts_with("r = polyglot_exec_args(\"python\", \"") && e.ends_with("\"name,n\", name, n)"),
+            "{e}"
+        );
         let src = "r = @python\n{\n    print(1)\n}\nz = 1";
         let out = extract(src).unwrap();
         assert_eq!(out.lines().count(), src.lines().count());
@@ -960,9 +1213,14 @@ mod tests {
     fn split(src: &str) -> (String, String) {
         let out = extract(src).unwrap();
         assert_eq!(out.matches('\n').count(), src.matches('\n').count(), "{out}");
-        let start = out.find(BLOCK_PREFIX).unwrap_or_else(|| panic!("no block found in {out}"));
+        let start = out
+            .find(BLOCK_PREFIX)
+            .unwrap_or_else(|| panic!("no block found in {out}"));
         let hex: String = out[start..].chars().take_while(|c| *c != '"').collect();
-        let rest = out[start + hex.len()..].trim_start_matches(|c| c == '"' || c == ')').trim().to_string();
+        let rest = out[start + hex.len()..]
+            .trim_start_matches(['"', ')'])
+            .trim()
+            .to_string();
         (decode(&hex).into_owned(), rest)
     }
 
@@ -974,34 +1232,52 @@ mod tests {
 
     #[test]
     fn a_stray_quote_in_a_string_or_comment_does_not_hide_the_closing_brace() {
-        check(r#"x = @python {
+        check(
+            r#"x = @python {
     print('a "quote')
 }
-println(x)"#, r#"print('a "quote')"#);
-        check(r#"x = @bash {
+println(x)"#,
+            r#"print('a "quote')"#,
+        );
+        check(
+            r#"x = @bash {
     echo 'say "hi'
 }
-println(x)"#, r#"echo 'say "hi'"#);
-        check(r#"x = @python {
+println(x)"#,
+            r#"echo 'say "hi'"#,
+        );
+        check(
+            r#"x = @python {
     # the "x
     print(1)
 }
-println(x)"#, "# the \"x\nprint(1)");
-        check(r#"x = @python {
+println(x)"#,
+            "# the \"x\nprint(1)",
+        );
+        check(
+            r#"x = @python {
     # don't } close
     print("it's", 'q"}', """a "b
     } c""")
 }
-println(x)"#, "# don't } close\nprint(\"it's\", 'q\"}', \"\"\"a \"b\n} c\"\"\")");
-        check(r#"x = @bash {
+println(x)"#,
+            "# don't } close\nprint(\"it's\", 'q\"}', \"\"\"a \"b\n} c\"\"\")",
+        );
+        check(
+            r#"x = @bash {
     # don't "panic }
     echo "it's ${HOME}" '}' $'a\'"}'
 }
-println(x)"#, "# don't \"panic }\necho \"it's ${HOME}\" '}' $'a\\'\"}'");
-        check(r#"x = @ruby {
+println(x)"#,
+            "# don't \"panic }\necho \"it's ${HOME}\" '}' $'a\\'\"}'",
+        );
+        check(
+            r#"x = @ruby {
     puts 'it''s "x }' # don't
 }
-println(x)"#, "puts 'it''s \"x }' # don't");
+println(x)"#,
+            "puts 'it''s \"x }' # don't",
+        );
     }
 
     #[test]
@@ -1013,17 +1289,38 @@ println(x)"#, "puts 'it''s \"x }' # don't");
 
     #[test]
     fn heredocs_here_strings_and_long_strings() {
-        check("x = @bash {\n    cat <<EOF\nit's a \"test\" }\nEOF\n    echo done\n}\nprintln(x)", "    cat <<EOF\nit's a \"test\" }\nEOF\n    echo done");
-        check("x = @powershell {\n    $s = @\"\nit's \"quoted\" }\n\"@\n    Write-Output $s\n}\nprintln(x)", "    $s = @\"\nit's \"quoted\" }\n\"@\n    Write-Output $s");
-        check("x = @lua {\n    -- don't \"\n    print([[ } \" ]])\n}\nprintln(x)", "-- don't \"\nprint([[ } \" ]])");
-        check("x = @go {\n    s := `\"}`\n    r := '\"'\n}\nprintln(x)", "s := `\"}`\nr := '\"'");
+        check(
+            "x = @bash {\n    cat <<EOF\nit's a \"test\" }\nEOF\n    echo done\n}\nprintln(x)",
+            "    cat <<EOF\nit's a \"test\" }\nEOF\n    echo done",
+        );
+        check(
+            "x = @powershell {\n    $s = @\"\nit's \"quoted\" }\n\"@\n    Write-Output $s\n}\nprintln(x)",
+            "    $s = @\"\nit's \"quoted\" }\n\"@\n    Write-Output $s",
+        );
+        check(
+            "x = @lua {\n    -- don't \"\n    print([[ } \" ]])\n}\nprintln(x)",
+            "-- don't \"\nprint([[ } \" ]])",
+        );
+        check(
+            "x = @go {\n    s := `\"}`\n    r := '\"'\n}\nprintln(x)",
+            "s := `\"}`\nr := '\"'",
+        );
     }
 
     #[test]
     fn char_literals_lifetimes_and_raw_strings() {
-        check("x = @rust {\n    fn f<'a>(s: &'a str) -> char { '}' }\n    let q = '\"'; let r = r#\"}\"#;\n}\nprintln(x)", "fn f<'a>(s: &'a str) -> char { '}' }\nlet q = '\"'; let r = r#\"}\"#;");
-        check("x = @c {\n    char c = '{'; puts(\"}\"); /* } */\n}\nprintln(x)", "char c = '{'; puts(\"}\"); /* } */");
-        check("x = @cpp {\n    int n = 1'000; char c = '\"';\n}\nprintln(x)", "int n = 1'000; char c = '\"';");
+        check(
+            "x = @rust {\n    fn f<'a>(s: &'a str) -> char { '}' }\n    let q = '\"'; let r = r#\"}\"#;\n}\nprintln(x)",
+            "fn f<'a>(s: &'a str) -> char { '}' }\nlet q = '\"'; let r = r#\"}\"#;",
+        );
+        check(
+            "x = @c {\n    char c = '{'; puts(\"}\"); /* } */\n}\nprintln(x)",
+            "char c = '{'; puts(\"}\"); /* } */",
+        );
+        check(
+            "x = @cpp {\n    int n = 1'000; char c = '\"';\n}\nprintln(x)",
+            "int n = 1'000; char c = '\"';",
+        );
     }
 
     #[test]
@@ -1036,8 +1333,14 @@ println(x)"#, "puts 'it''s \"x }' # don't");
         let e = extract("x = @python {\n    print(1)\n").unwrap_err();
         assert!(e.starts_with("Line 1: @python block is never closed"), "{e}");
         let e = extract("println(1)\ny = @python {\n    s = \"\"\"never\n}\n").unwrap_err();
-        assert!(e.starts_with("Line 2: ") && e.contains("triple-quoted string opened on line 3"), "{e}");
+        assert!(
+            e.starts_with("Line 2: ") && e.contains("triple-quoted string opened on line 3"),
+            "{e}"
+        );
         let e = extract("a = 1\nprintln(@bash { echo 'x }\n").unwrap_err();
-        assert!(e.starts_with("Line 2: @bash block is never closed") && e.contains("string opened on line 2"), "{e}");
+        assert!(
+            e.starts_with("Line 2: @bash block is never closed") && e.contains("string opened on line 2"),
+            "{e}"
+        );
     }
 }

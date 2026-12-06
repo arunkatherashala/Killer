@@ -1,3 +1,4 @@
+use crate::error_handling::Result;
 /// Killer Concurrency Primitives
 /// Channels, mutexes, semaphores, and synchronization primitives
 ///
@@ -8,11 +9,9 @@
 /// - Barrier for thread synchronization
 /// - Atomic operations
 /// - Thread spawning
-
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
-use crate::error_handling::Result;
 
 /// MPSC Channel sender
 pub struct Sender<T> {
@@ -249,9 +248,7 @@ mod tests {
 
     #[test]
     fn test_spawn() {
-        let handle = spawn(|| {
-            42
-        });
+        let handle = spawn(|| 42);
         let result = handle.join().unwrap();
         assert_eq!(result, 42);
     }

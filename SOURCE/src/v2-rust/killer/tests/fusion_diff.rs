@@ -9,7 +9,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run_with(src: &str, no_fusion: bool) -> String {
-    let path = std::env::temp_dir().join(format!("killer_fd_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_fd_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer_super"));
     cmd.arg(&path).arg("--run");
@@ -20,7 +24,11 @@ fn run_with(src: &str, no_fusion: bool) -> String {
     }
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_file(&path);
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     // the temp file name differs between the two runs
     let name = path.file_name().unwrap().to_string_lossy().to_string();
     // the instruction number in a runtime error differs when instructions were fused away
@@ -93,11 +101,14 @@ while k < 10 {
 }
 println(k)
 ";
-    assert_eq!(same(src), "119
+    assert_eq!(
+        same(src),
+        "119
 4
 40
 -1
-8");
+8"
+    );
 }
 
 #[test]
@@ -195,7 +206,11 @@ println(total)
 println(f(7))
 ";
     let out2 = same(src2);
-    assert!(out2.contains(":4") || out2.contains("line 4"), "error should name line 4: {}", out2);
+    assert!(
+        out2.contains(":4") || out2.contains("line 4"),
+        "error should name line 4: {}",
+        out2
+    );
 }
 
 #[test]
@@ -273,7 +288,11 @@ println(i)
 for i in range(1000000000000) { break }
 ";
     let out = same(src);
-    assert!(out.starts_with("0\n1\n2\n2\n2\n3\n4\n-2\n-1\n0\n1\n0\n1\n2\n1\n2\n100\n200\n0\n2\n3"), "{}", out);
+    assert!(
+        out.starts_with("0\n1\n2\n2\n2\n3\n4\n-2\n-1\n0\n1\n0\n1\n2\n1\n2\n100\n200\n0\n2\n3"),
+        "{}",
+        out
+    );
     assert!(out.contains("range is too large"), "{}", out);
 }
 

@@ -1,9 +1,9 @@
 // Phase 9: Async/Await Runtime - Futures, promises, async tasks, concurrency
 // Features: Futures, promises, async/await patterns, task scheduling, timeout handling
 
-use std::collections::VecDeque;
-use std::time::{SystemTime, UNIX_EPOCH, Duration};
 use crate::value::Value;
+use std::collections::VecDeque;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Future state
 #[derive(Clone, Debug, PartialEq)]
@@ -25,10 +25,13 @@ pub struct Future {
 impl Future {
     /// Create new pending future
     pub fn new() -> Self {
-        let id = format!("future_{}", SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos());
+        let id = format!(
+            "future_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
 
         Future {
             state: FutureState::Pending,
@@ -44,20 +47,24 @@ impl Future {
     /// Resolve with value
     pub fn resolve(mut self, value: Value) -> Self {
         self.state = FutureState::Resolved(value);
-        self.resolved_at = Some(SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs());
+        self.resolved_at = Some(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        );
         self
     }
 
     /// Reject with error
     pub fn reject(mut self, error: String) -> Self {
         self.state = FutureState::Rejected(error);
-        self.resolved_at = Some(SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs());
+        self.resolved_at = Some(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        );
         self
     }
 
@@ -169,10 +176,13 @@ pub struct AsyncTask {
 
 impl AsyncTask {
     pub fn new(name: String) -> Self {
-        let id = format!("task_{}", SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos());
+        let id = format!(
+            "task_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
 
         AsyncTask {
             id,
@@ -246,12 +256,15 @@ impl TaskScheduler {
 
     /// Run all pending tasks
     pub fn execute_all(&mut self) {
-        while let Some(_) = self.execute_next() {}
+        while self.execute_next().is_some() {}
     }
 
     /// Get task by ID
     pub fn get_task(&self, id: &str) -> Option<AsyncTask> {
-        self.tasks.iter().find(|t| t.id == id).cloned()
+        self.tasks
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
             .or_else(|| self.completed_tasks.iter().find(|t| t.id == id).cloned())
             .or_else(|| self.failed_tasks.iter().find(|t| t.id == id).cloned())
     }
@@ -311,11 +324,7 @@ impl DelayTimer {
             .unwrap_or_default()
             .as_millis() as u64;
         let elapsed = now - self.started_at;
-        if elapsed >= self.duration_ms {
-            0
-        } else {
-            self.duration_ms - elapsed
-        }
+        self.duration_ms.saturating_sub(elapsed)
     }
 
     /// Get elapsed time (ms)
@@ -417,13 +426,16 @@ impl AsyncRuntime {
         let all_resolved = futures.iter().all(|f| f.is_resolved());
         if all_resolved {
             combined = combined.resolve(Value::Array(
-                futures.iter().map(|f| {
-                    if let FutureState::Resolved(v) = &f.state {
-                        v.clone()
-                    } else {
-                        Value::Null
-                    }
-                }).collect()
+                futures
+                    .iter()
+                    .map(|f| {
+                        if let FutureState::Resolved(v) = &f.state {
+                            v.clone()
+                        } else {
+                            Value::Null
+                        }
+                    })
+                    .collect(),
             ));
         }
         combined
@@ -440,9 +452,94 @@ impl AsyncRuntime {
     }
 }
 
+// ── Global numeric-ID future registry ────────────────────────────────────────
+//
+// Provides a thread-safe registry of `Value::Future`-compatible results keyed
+// by an auto-incrementing i64 handle.  Used by the `spawn()` / `await()`
+// builtins when callers prefer an integer handle over a Value::Future pointer.
+//
+// The VM's SpawnCall* opcodes and AwaitTask opcode bypass this registry
+// entirely — they embed the Arc<Mutex<...>> directly in Value::Future.
+// This registry is an optional convenience for scripts that call `spawn(val)`
+// and receive a numeric handle they pass around before calling `await(handle)`.
+
+use std::collections::HashMap as _HashMap;
+use std::sync::atomic::{AtomicI64 as _AtomicI64, Ordering as _Ordering};
+use std::sync::{Mutex as _Mutex, OnceLock as _OnceLock};
+
+pub enum AsyncResult {
+    Pending,
+    Ready(Value),
+    Error(String),
+}
+
+static REGISTRY: _OnceLock<_Mutex<_HashMap<i64, AsyncResult>>> = _OnceLock::new();
+static NEXT_ID: _AtomicI64 = _AtomicI64::new(1);
+
+fn registry() -> &'static _Mutex<_HashMap<i64, AsyncResult>> {
+    REGISTRY.get_or_init(|| _Mutex::new(_HashMap::new()))
+}
+
+/// Allocate a new pending future slot; returns its numeric ID.
+pub fn new_future_id() -> i64 {
+    let id = NEXT_ID.fetch_add(1, _Ordering::Relaxed);
+    if let Ok(mut map) = registry().lock() {
+        map.insert(id, AsyncResult::Pending);
+    }
+    id
+}
+
+/// Mark a future as successfully resolved.
+pub fn complete_future(id: i64, result: Value) {
+    if let Ok(mut map) = registry().lock() {
+        map.insert(id, AsyncResult::Ready(result));
+    }
+}
+
+/// Mark a future as failed.
+pub fn fail_future(id: i64, error: String) {
+    if let Ok(mut map) = registry().lock() {
+        map.insert(id, AsyncResult::Error(error));
+    }
+}
+
+/// Non-blocking poll.  Returns `None` while still pending.
+pub fn poll_future(id: i64) -> Option<Result<Value, String>> {
+    let map = registry().lock().ok()?;
+    match map.get(&id)? {
+        AsyncResult::Pending => None,
+        AsyncResult::Ready(v) => Some(Ok(v.clone())),
+        AsyncResult::Error(e) => Some(Err(e.clone())),
+    }
+}
+
+/// Blocking await with spin-wait (no tokio required).
+/// Times out after ~10 s and returns an error.
+pub fn await_future_id(id: i64) -> Result<Value, String> {
+    let mut attempts: u32 = 0;
+    loop {
+        if let Some(result) = poll_future(id) {
+            return result;
+        }
+        attempts += 1;
+        if attempts > 10_000 {
+            return Err(format!("future {} timed out", id));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Remove a future from the registry (optional clean-up).
+pub fn drop_future_id(id: i64) {
+    if let Ok(mut map) = registry().lock() {
+        map.remove(&id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn test_future_creation() {
@@ -452,15 +549,13 @@ mod tests {
 
     #[test]
     fn test_future_resolve() {
-        let future = Future::new()
-            .resolve(Value::Number(42.0));
+        let future = Future::new().resolve(Value::Number(42.0));
         assert!(matches!(future.state, FutureState::Resolved(_)));
     }
 
     #[test]
     fn test_future_reject() {
-        let future = Future::new()
-            .reject("error".to_string());
+        let future = Future::new().reject("error".to_string());
         assert!(matches!(future.state, FutureState::Rejected(_)));
     }
 
@@ -468,7 +563,7 @@ mod tests {
     fn test_future_is_resolved() {
         let pending = Future::new();
         assert!(!pending.is_resolved());
-        
+
         let resolved = Future::new().resolve(Value::Number(1.0));
         assert!(resolved.is_resolved());
     }
@@ -481,22 +576,19 @@ mod tests {
 
     #[test]
     fn test_promise_then() {
-        let promise = Promise::new()
-            .then("handler".to_string());
+        let promise = Promise::new().then("handler".to_string());
         assert_eq!(promise.on_resolve.len(), 1);
     }
 
     #[test]
     fn test_promise_catch() {
-        let promise = Promise::new()
-            .catch("error_handler".to_string());
+        let promise = Promise::new().catch("error_handler".to_string());
         assert_eq!(promise.on_reject.len(), 1);
     }
 
     #[test]
     fn test_promise_finally() {
-        let promise = Promise::new()
-            .finally("cleanup".to_string());
+        let promise = Promise::new().finally("cleanup".to_string());
         assert_eq!(promise.on_resolve.len(), 1);
         assert_eq!(promise.on_reject.len(), 1);
     }
@@ -509,8 +601,7 @@ mod tests {
 
     #[test]
     fn test_async_task_priority() {
-        let task = AsyncTask::new("test".to_string())
-            .with_priority(10);
+        let task = AsyncTask::new("test".to_string()).with_priority(10);
         assert_eq!(task.priority, 10);
     }
 
@@ -574,7 +665,7 @@ mod tests {
         pool.submit(AsyncTask::new("task1".to_string()));
         pool.submit(AsyncTask::new("task2".to_string()));
         pool.submit(AsyncTask::new("task3".to_string()));
-        
+
         assert_eq!(pool.running_tasks_count(), 2);
         assert_eq!(pool.pending_tasks(), 1);
     }
@@ -602,89 +693,5 @@ mod tests {
         let f2 = Future::new();
         let winner = AsyncRuntime::race(vec![f1, f2]);
         assert!(winner.is_resolved());
-    }
-}
-
-// ── Global numeric-ID future registry ────────────────────────────────────────
-//
-// Provides a thread-safe registry of `Value::Future`-compatible results keyed
-// by an auto-incrementing i64 handle.  Used by the `spawn()` / `await()`
-// builtins when callers prefer an integer handle over a Value::Future pointer.
-//
-// The VM's SpawnCall* opcodes and AwaitTask opcode bypass this registry
-// entirely — they embed the Arc<Mutex<...>> directly in Value::Future.
-// This registry is an optional convenience for scripts that call `spawn(val)`
-// and receive a numeric handle they pass around before calling `await(handle)`.
-
-use std::collections::HashMap as _HashMap;
-use std::sync::{Mutex as _Mutex, OnceLock as _OnceLock};
-use std::sync::atomic::{AtomicI64 as _AtomicI64, Ordering as _Ordering};
-
-pub enum AsyncResult {
-    Pending,
-    Ready(Value),
-    Error(String),
-}
-
-static REGISTRY: _OnceLock<_Mutex<_HashMap<i64, AsyncResult>>> = _OnceLock::new();
-static NEXT_ID: _AtomicI64 = _AtomicI64::new(1);
-
-fn registry() -> &'static _Mutex<_HashMap<i64, AsyncResult>> {
-    REGISTRY.get_or_init(|| _Mutex::new(_HashMap::new()))
-}
-
-/// Allocate a new pending future slot; returns its numeric ID.
-pub fn new_future_id() -> i64 {
-    let id = NEXT_ID.fetch_add(1, _Ordering::Relaxed);
-    if let Ok(mut map) = registry().lock() {
-        map.insert(id, AsyncResult::Pending);
-    }
-    id
-}
-
-/// Mark a future as successfully resolved.
-pub fn complete_future(id: i64, result: Value) {
-    if let Ok(mut map) = registry().lock() {
-        map.insert(id, AsyncResult::Ready(result));
-    }
-}
-
-/// Mark a future as failed.
-pub fn fail_future(id: i64, error: String) {
-    if let Ok(mut map) = registry().lock() {
-        map.insert(id, AsyncResult::Error(error));
-    }
-}
-
-/// Non-blocking poll.  Returns `None` while still pending.
-pub fn poll_future(id: i64) -> Option<Result<Value, String>> {
-    let map = registry().lock().ok()?;
-    match map.get(&id)? {
-        AsyncResult::Pending   => None,
-        AsyncResult::Ready(v)  => Some(Ok(v.clone())),
-        AsyncResult::Error(e)  => Some(Err(e.clone())),
-    }
-}
-
-/// Blocking await with spin-wait (no tokio required).
-/// Times out after ~10 s and returns an error.
-pub fn await_future_id(id: i64) -> Result<Value, String> {
-    let mut attempts: u32 = 0;
-    loop {
-        if let Some(result) = poll_future(id) {
-            return result;
-        }
-        attempts += 1;
-        if attempts > 10_000 {
-            return Err(format!("future {} timed out", id));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-}
-
-/// Remove a future from the registry (optional clean-up).
-pub fn drop_future_id(id: i64) {
-    if let Ok(mut map) = registry().lock() {
-        map.remove(&id);
     }
 }

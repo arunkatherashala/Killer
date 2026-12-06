@@ -40,8 +40,8 @@ enum Tok {
 }
 
 const SYMS: &[&str] = &[
-    "+=", "-=", "*=", "/=", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "->", "+", "-", "*", "/", "%", "(", ")", "{", "}", "[", "]", ",", ":", "=", "<", ">", "!",
-    ";",
+    "+=", "-=", "*=", "/=", "++", "--", "==", "!=", "<=", ">=", "&&", "||", "->", "+", "-", "*", "/", "%", "(", ")",
+    "{", "}", "[", "]", ",", ":", "=", "<", ">", "!", ";",
 ];
 
 fn lex(src: &str) -> Result<Vec<(Tok, usize)>, String> {
@@ -60,7 +60,7 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, String> {
             while i < c.len() && c[i] != NL {
                 i += 1;
             }
-        } else if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).map_or(false, |d| d.is_ascii_digit())) {
+        } else if ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
             let s = i;
             while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.' || ((c[i] == 'e' || c[i] == 'E') && i > s)) {
                 if (c[i] == 'e' || c[i] == 'E') && matches!(c.get(i + 1), Some('+') | Some('-')) {
@@ -69,7 +69,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                 i += 1;
             }
             let t: String = c[s..i].iter().collect();
-            out.push((Tok::Num(t.parse().map_err(|_| format!("Line {}: bad number {}", line, t))?), line));
+            out.push((
+                Tok::Num(t.parse().map_err(|_| format!("Line {}: bad number {}", line, t))?),
+                line,
+            ));
         } else if ch.is_alphabetic() || ch == '_' {
             let s = i;
             while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
@@ -101,7 +104,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize)>, String> {
                     }
                     Some(&NL) => return Err(format!("Line {}: unterminated string", line)),
                     Some(&x) if !x.is_ascii() => {
-                        return Err(format!("Line {}: only ASCII text can be compiled to WebAssembly strings (one byte per character)", line))
+                        return Err(format!(
+                            "Line {}: only ASCII text can be compiled to WebAssembly strings (one byte per character)",
+                            line
+                        ))
                     }
                     Some(&x) => {
                         s.push(x);
@@ -258,7 +264,12 @@ impl P {
     fn type_ann(&mut self) -> Result<T, String> {
         let line = self.line();
         let n = self.ident()?;
-        type_name(&n).ok_or_else(|| format!("Line {}: the type `{}` cannot be compiled (use number, string or array)", line, n))
+        type_name(&n).ok_or_else(|| {
+            format!(
+                "Line {}: the type `{}` cannot be compiled (use number, string or array)",
+                line, n
+            )
+        })
     }
 
     fn block(&mut self) -> Result<Vec<Sn>, String> {
@@ -292,11 +303,17 @@ impl P {
             if !self.word("in") {
                 return Err(format!("Line {}: expected `in`", line));
             }
-            if matches!(self.peek(), Some(Tok::Id(x)) if x == "range") && matches!(self.t.get(self.i + 1), Some((Tok::Sym("("), _))) {
+            if matches!(self.peek(), Some(Tok::Id(x)) if x == "range")
+                && matches!(self.t.get(self.i + 1), Some((Tok::Sym("("), _)))
+            {
                 self.i += 1;
                 self.expect("(")?;
                 let first = self.expr()?;
-                let (lo, hi) = if self.sym(",") { (first, self.expr()?) } else { (Expr::Num(0.0), first) };
+                let (lo, hi) = if self.sym(",") {
+                    (first, self.expr()?)
+                } else {
+                    (Expr::Num(0.0), first)
+                };
                 self.expect(")")?;
                 return Ok(Stmt::For(v, lo, hi, self.block()?));
             }
@@ -310,7 +327,10 @@ impl P {
             return Ok(Stmt::Continue);
         }
         if self.word("return") {
-            if matches!(self.peek(), Some(Tok::Nl) | Some(Tok::Sym("}")) | Some(Tok::Sym(";")) | None) {
+            if matches!(
+                self.peek(),
+                Some(Tok::Nl) | Some(Tok::Sym("}")) | Some(Tok::Sym(";")) | None
+            ) {
                 return Ok(Stmt::Return(None));
             }
             return Ok(Stmt::Return(Some(self.expr()?)));
@@ -349,11 +369,18 @@ impl P {
                 }
                 let v = match bop {
                     None => rhs,
-                    Some(o) => Expr::Bin(o, Box::new(Expr::Index(Box::new(clone_expr(&b)), Box::new(clone_expr(&i)))), Box::new(rhs)),
+                    Some(o) => Expr::Bin(
+                        o,
+                        Box::new(Expr::Index(Box::new(clone_expr(&b)), Box::new(clone_expr(&i)))),
+                        Box::new(rhs),
+                    ),
                 };
                 Ok(Stmt::SetIndex(*b, *i, v))
             }
-            _ => Err(format!("Line {}: only a variable or an element xs[i] can be assigned", line)),
+            _ => Err(format!(
+                "Line {}: only a variable or an element xs[i] can be assigned",
+                line
+            )),
         }
     }
 
@@ -381,13 +408,23 @@ impl P {
     }
 
     fn level(&mut self, lvl: usize) -> Result<Expr, String> {
-        const LEVELS: &[&[&str]] = &[&["||"], &["&&"], &["==", "!="], &["<", "<=", ">", ">="], &["+", "-"], &["*", "/", "%"]];
+        const LEVELS: &[&[&str]] = &[
+            &["||"],
+            &["&&"],
+            &["==", "!="],
+            &["<", "<=", ">", ">="],
+            &["+", "-"],
+            &["*", "/", "%"],
+        ];
         if lvl == LEVELS.len() {
             return self.unary();
         }
         let mut l = self.level(lvl + 1)?;
         loop {
-            let op = LEVELS[lvl].iter().find(|o| matches!(self.peek(), Some(Tok::Sym(x)) if x == *o)).copied();
+            let op = LEVELS[lvl]
+                .iter()
+                .find(|o| matches!(self.peek(), Some(Tok::Sym(x)) if x == *o))
+                .copied();
             match op {
                 Some(o) => {
                     self.i += 1;
@@ -474,7 +511,10 @@ impl P {
                 }
                 Ok(Expr::Var(name))
             }
-            _ => Err(format!("Line {}: this expression cannot be compiled to WebAssembly (no dicts, sets, lambdas or method calls)", line)),
+            _ => Err(format!(
+                "Line {}: this expression cannot be compiled to WebAssembly (no dicts, sets, lambdas or method calls)",
+                line
+            )),
         }
     }
 }
@@ -494,7 +534,11 @@ fn clone_expr(e: &Expr) -> Expr {
 }
 
 fn parse(src: &str) -> Result<Vec<Func>, String> {
-    let mut p = P { t: lex(src)?, i: 0, consts: HashMap::new() };
+    let mut p = P {
+        t: lex(src)?,
+        i: 0,
+        consts: HashMap::new(),
+    };
     let mut funcs = Vec::new();
     loop {
         p.skip_nl();
@@ -516,7 +560,10 @@ fn parse(src: &str) -> Result<Vec<Func>, String> {
             continue;
         }
         if !p.word("fn") {
-            return Err(format!("Line {}: only `fn` definitions and `const NAME = number` can be compiled to WebAssembly", line));
+            return Err(format!(
+                "Line {}: only `fn` definitions and `const NAME = number` can be compiled to WebAssembly",
+                line
+            ));
         }
         let name = p.ident()?;
         p.expect("(")?;
@@ -534,7 +581,13 @@ fn parse(src: &str) -> Result<Vec<Func>, String> {
         }
         let ret = if p.sym("->") { Some(p.type_ann()?) } else { None };
         let body = p.block()?;
-        funcs.push(Func { name, params, ret, body, line });
+        funcs.push(Func {
+            name,
+            params,
+            ret,
+            body,
+            line,
+        });
     }
     if funcs.is_empty() {
         return Err("no functions to compile".to_string());
@@ -575,7 +628,12 @@ impl Typer {
     fn learn(&mut self, name: &str, t: T) -> R<()> {
         let cur = self.var_ty(name);
         match cur {
-            Some(Some(c)) if c != t => self.fail(format!("`{}` is a {} elsewhere but a {} here (a compiled variable has one type)", name, c.name(), t.name())),
+            Some(Some(c)) if c != t => self.fail(format!(
+                "`{}` is a {} elsewhere but a {} here (a compiled variable has one type)",
+                name,
+                c.name(),
+                t.name()
+            )),
             Some(Some(_)) => Ok(()),
             _ => {
                 match self.names[self.cur].iter().position(|n| n == name) {
@@ -591,7 +649,11 @@ impl Typer {
     }
     fn learn_ret(&mut self, fi: usize, t: T) -> R<()> {
         match self.sigs[fi].ret {
-            Some(c) if c != t => self.fail(format!("the function returns a {} elsewhere but a {} here", c.name(), t.name())),
+            Some(c) if c != t => self.fail(format!(
+                "the function returns a {} elsewhere but a {} here",
+                c.name(),
+                t.name()
+            )),
             Some(_) => Ok(()),
             None => {
                 self.sigs[fi].ret = Some(t);
@@ -632,7 +694,13 @@ impl Typer {
                     let tr = self.expr(r, None)?;
                     let t = match (tl, tr) {
                         (Some(a), Some(b)) if a == b => Some(a),
-                        (Some(a), Some(b)) => return self.fail(format!("cannot add a {} and a {} (convert first; str() is not available)", a.name(), b.name())),
+                        (Some(a), Some(b)) => {
+                            return self.fail(format!(
+                                "cannot add a {} and a {} (convert first; str() is not available)",
+                                a.name(),
+                                b.name()
+                            ))
+                        }
                         (Some(a), None) => {
                             self.expr(r, Some(a))?;
                             Some(a)
@@ -659,8 +727,12 @@ impl Typer {
                     let tl = self.expr(l, None)?;
                     let tr = self.expr(r, None)?;
                     match (tl, tr) {
-                        (Some(a), Some(b)) if a != b => return self.fail(format!("cannot compare a {} with a {}", a.name(), b.name())),
-                        (Some(T::List), _) => return self.fail("lists cannot be compared in compiled code".to_string()),
+                        (Some(a), Some(b)) if a != b => {
+                            return self.fail(format!("cannot compare a {} with a {}", a.name(), b.name()))
+                        }
+                        (Some(T::List), _) => {
+                            return self.fail("lists cannot be compared in compiled code".to_string())
+                        }
                         (Some(a), None) => {
                             self.expr(r, Some(a))?;
                         }
@@ -696,7 +768,10 @@ impl Typer {
                 match tb {
                     Some(T::List) => Some(T::Num),
                     Some(T::Str) => Some(T::Str),
-                    Some(T::Num) => return self.fail("a number cannot be indexed (if this is a parameter, annotate it: `xs: array` or `s: string`)".to_string()),
+                    Some(T::Num) => return self.fail(
+                        "a number cannot be indexed (if this is a parameter, annotate it: `xs: array` or `s: string`)"
+                            .to_string(),
+                    ),
                     None => None,
                 }
             }
@@ -723,7 +798,13 @@ impl Typer {
                     "sqrt" | "abs" | "floor" | "ceil" | "trunc" | "min" | "max" => {
                         let want_n = if matches!(name.as_str(), "min" | "max") { 2 } else { 1 };
                         if n != want_n {
-                            return Err(format!("Line {}: {}() takes {} argument{}", line, name, if want_n == 1 { "one" } else { "two" }, if want_n == 1 { "" } else { "s" }));
+                            return Err(format!(
+                                "Line {}: {}() takes {} argument{}",
+                                line,
+                                name,
+                                if want_n == 1 { "one" } else { "two" },
+                                if want_n == 1 { "" } else { "s" }
+                            ));
                         }
                         for a in args {
                             self.expr(a, Some(T::Num))?;
@@ -741,7 +822,13 @@ impl Typer {
                             }
                         };
                         if self.sigs[fi].params.len() != n {
-                            return Err(format!("Line {}: {}() takes {} argument(s), got {}", line, name, self.sigs[fi].params.len(), n));
+                            return Err(format!(
+                                "Line {}: {}() takes {} argument(s), got {}",
+                                line,
+                                name,
+                                self.sigs[fi].params.len(),
+                                n
+                            ));
                         }
                         for (k, a) in args.iter().enumerate() {
                             match self.sigs[fi].params[k] {
@@ -821,7 +908,10 @@ impl Typer {
                 match self.expr(e, None)? {
                     Some(T::List) => self.learn(v, T::Num)?,
                     Some(T::Str) => self.learn(v, T::Str)?,
-                    Some(T::Num) => return self.fail("`for x in ...` needs a list or a string here (if it is a parameter, annotate it: `xs: array`)".to_string()),
+                    Some(T::Num) => return self.fail(
+                        "`for x in ...` needs a list or a string here (if it is a parameter, annotate it: `xs: array`)"
+                            .to_string(),
+                    ),
                     None => {}
                 }
                 self.stmts(b)?;
@@ -926,7 +1016,7 @@ impl Data {
         let at = DATA_BASE + self.bytes.len() as u32;
         self.bytes.extend_from_slice(&(s.len() as u32).to_le_bytes());
         self.bytes.extend_from_slice(s.as_bytes());
-        while self.bytes.len() % 4 != 0 {
+        while !self.bytes.len().is_multiple_of(4) {
             self.bytes.push(0);
         }
         self.map.insert(s.to_string(), at);
@@ -968,7 +1058,13 @@ struct Gen<'a> {
     heap: bool,
 }
 
-const MATH1: &[(&str, u8)] = &[("sqrt", 0x9f), ("abs", 0x99), ("floor", 0x9c), ("ceil", 0x9b), ("trunc", 0x9d)];
+const MATH1: &[(&str, u8)] = &[
+    ("sqrt", 0x9f),
+    ("abs", 0x99),
+    ("floor", 0x9c),
+    ("ceil", 0x9b),
+    ("trunc", 0x9d),
+];
 const MATH2: &[(&str, u8)] = &[("min", 0xa4), ("max", 0xa5)];
 
 fn is_cond(e: &Expr) -> bool {
@@ -1199,7 +1295,13 @@ impl<'a> Gen<'a> {
     fn block(&mut self, stmts: &[Sn]) -> Result<(), String> {
         for s in stmts {
             self.line = s.0;
-            self.stmt(&s.1).map_err(|e| if e.starts_with("Line ") { e } else { format!("Line {}: {}", s.0, e) })?;
+            self.stmt(&s.1).map_err(|e| {
+                if e.starts_with("Line ") {
+                    e
+                } else {
+                    format!("Line {}: {}", s.0, e)
+                }
+            })?;
         }
         Ok(())
     }
@@ -1454,13 +1556,23 @@ fn helpers(nuser: u32) -> Vec<Helper> {
     a.begin(0x04).op(0x00).end(); // grow failed: trap
     a.end();
     a.lg(1).end();
-    v.push(Helper { params: vec![I], result: Some(I), locals: vec![I], code: a.c });
+    v.push(Helper {
+        params: vec![I],
+        result: Some(I),
+        locals: vec![I],
+        code: a.c,
+    });
     // StrNew(len) -> ptr (the length is stored, the bytes are the caller's)
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ic(4).op(0x6a).call(h(H::Alloc)).ls(1);
     a.lg(1).lg(0).st32(0);
     a.lg(1).end();
-    v.push(Helper { params: vec![I], result: Some(I), locals: vec![I], code: a.c });
+    v.push(Helper {
+        params: vec![I],
+        result: Some(I),
+        locals: vec![I],
+        code: a.c,
+    });
     // Copy(dst, src, n)
     let mut a = Asm { c: Vec::new() };
     a.begin(0x02).begin(0x03);
@@ -1471,16 +1583,35 @@ fn helpers(nuser: u32) -> Vec<Helper> {
     a.lg(3).ic(1).op(0x6a).ls(3);
     a.br(0);
     a.end().end().end();
-    v.push(Helper { params: vec![I, I, I], result: None, locals: vec![I], code: a.c });
+    v.push(Helper {
+        params: vec![I, I, I],
+        result: None,
+        locals: vec![I],
+        code: a.c,
+    });
     // Concat(a, b) -> ptr
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ld32(0).ls(2);
     a.lg(1).ld32(0).ls(3);
     a.lg(2).lg(3).op(0x6a).call(h(H::StrNew)).ls(4);
     a.lg(4).ic(4).op(0x6a).lg(0).ic(4).op(0x6a).lg(2).call(h(H::Copy));
-    a.lg(4).ic(4).op(0x6a).lg(2).op(0x6a).lg(1).ic(4).op(0x6a).lg(3).call(h(H::Copy));
+    a.lg(4)
+        .ic(4)
+        .op(0x6a)
+        .lg(2)
+        .op(0x6a)
+        .lg(1)
+        .ic(4)
+        .op(0x6a)
+        .lg(3)
+        .call(h(H::Copy));
     a.lg(4).end();
-    v.push(Helper { params: vec![I, I], result: Some(I), locals: vec![I, I, I], code: a.c });
+    v.push(Helper {
+        params: vec![I, I],
+        result: Some(I),
+        locals: vec![I, I, I],
+        code: a.c,
+    });
     // StrEq(a, b) -> 0/1
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ld32(0).ls(2);
@@ -1494,25 +1625,45 @@ fn helpers(nuser: u32) -> Vec<Helper> {
     a.br(0);
     a.end().end();
     a.ic(1).end();
-    v.push(Helper { params: vec![I, I], result: Some(I), locals: vec![I, I], code: a.c });
+    v.push(Helper {
+        params: vec![I, I],
+        result: Some(I),
+        locals: vec![I, I],
+        code: a.c,
+    });
     // Idx(len, k: f64) -> i32 index (negative counts from the end; out of range traps)
     let mut a = Asm { c: Vec::new() };
     a.lg(1).op(0xaa).ls(2);
     a.lg(2).ic(0).op(0x48).begin(0x04).lg(2).lg(0).op(0x6a).ls(2).end();
     a.lg(2).lg(0).op(0x4f).begin(0x04).op(0x00).end();
     a.lg(2).end();
-    v.push(Helper { params: vec![I, F], result: Some(I), locals: vec![I], code: a.c });
+    v.push(Helper {
+        params: vec![I, F],
+        result: Some(I),
+        locals: vec![I],
+        code: a.c,
+    });
     // StrIndex(s, k: f64) -> one-character string
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ld32(0).lg(1).call(h(H::Idx)).ls(2);
     a.ic(1).call(h(H::StrNew)).ls(3);
     a.lg(3).lg(0).lg(2).op(0x6a).ld8(4).st8(4);
     a.lg(3).end();
-    v.push(Helper { params: vec![I, F], result: Some(I), locals: vec![I, I], code: a.c });
+    v.push(Helper {
+        params: vec![I, F],
+        result: Some(I),
+        locals: vec![I, I],
+        code: a.c,
+    });
     // ListNew() -> ptr (16 bytes: len, capacity, data pointer; fresh memory is zero)
     let mut a = Asm { c: Vec::new() };
     a.ic(16).call(h(H::Alloc)).end();
-    v.push(Helper { params: vec![], result: Some(I), locals: vec![], code: a.c });
+    v.push(Helper {
+        params: vec![],
+        result: Some(I),
+        locals: vec![],
+        code: a.c,
+    });
     // ListPush(l, x: f64) -> l
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ld32(0).ls(2);
@@ -1527,21 +1678,41 @@ fn helpers(nuser: u32) -> Vec<Helper> {
     a.lg(0).ld32(8).lg(2).ic(3).op(0x74).op(0x6a).lg(1).stf();
     a.lg(0).lg(2).ic(1).op(0x6a).st32(0);
     a.lg(0).end();
-    v.push(Helper { params: vec![I, F], result: Some(I), locals: vec![I, I, I], code: a.c });
+    v.push(Helper {
+        params: vec![I, F],
+        result: Some(I),
+        locals: vec![I, I, I],
+        code: a.c,
+    });
     // ListGet(l, k: f64) -> f64
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ld32(0).lg(1).call(h(H::Idx)).ls(2);
     a.lg(0).ld32(8).lg(2).ic(3).op(0x74).op(0x6a).ldf().end();
-    v.push(Helper { params: vec![I, F], result: Some(F), locals: vec![I], code: a.c });
+    v.push(Helper {
+        params: vec![I, F],
+        result: Some(F),
+        locals: vec![I],
+        code: a.c,
+    });
     // ListSet(l, k: f64, x: f64)
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ld32(0).lg(1).call(h(H::Idx)).ls(3);
     a.lg(0).ld32(8).lg(3).ic(3).op(0x74).op(0x6a).lg(2).stf().end();
-    v.push(Helper { params: vec![I, F, F], result: None, locals: vec![I], code: a.c });
+    v.push(Helper {
+        params: vec![I, F, F],
+        result: None,
+        locals: vec![I],
+        code: a.c,
+    });
     // Len(p) -> the length stored at the start of a string or a list
     let mut a = Asm { c: Vec::new() };
     a.lg(0).ld32(0).end();
-    v.push(Helper { params: vec![I], result: Some(I), locals: vec![], code: a.c });
+    v.push(Helper {
+        params: vec![I],
+        result: Some(I),
+        locals: vec![],
+        code: a.c,
+    });
     assert_eq!(v.len(), NHELPERS);
     v
 }
@@ -1579,8 +1750,17 @@ pub fn compile_full(source: &str) -> Result<(Vec<u8>, Vec<Export>), String> {
         }
     }
     let mut typer = Typer {
-        sigs: funcs.iter().map(|f| Sig { params: f.params.iter().map(|p| p.1).collect(), ret: f.ret }).collect(),
-        names: funcs.iter().map(|f| f.params.iter().map(|p| p.0.clone()).collect()).collect(),
+        sigs: funcs
+            .iter()
+            .map(|f| Sig {
+                params: f.params.iter().map(|p| p.1).collect(),
+                ret: f.ret,
+            })
+            .collect(),
+        names: funcs
+            .iter()
+            .map(|f| f.params.iter().map(|p| p.0.clone()).collect())
+            .collect(),
         idx: idx.clone(),
         vars: funcs.iter().map(|_| HashMap::new()).collect(),
         cur: 0,
@@ -1589,7 +1769,10 @@ pub fn compile_full(source: &str) -> Result<(Vec<u8>, Vec<Export>), String> {
     };
     typer.infer(&funcs)?;
     let nuser = funcs.len() as u32;
-    let mut data = Data { bytes: Vec::new(), map: HashMap::new() };
+    let mut data = Data {
+        bytes: Vec::new(),
+        map: HashMap::new(),
+    };
     let mut bodies: Vec<(Vec<u8>, Vec<u8>, Option<u8>)> = Vec::new(); // (code with locals, param types, result type)
     let mut heap = false;
     let mut exports: Vec<Export> = Vec::new();
@@ -1615,7 +1798,13 @@ pub fn compile_full(source: &str) -> Result<(Vec<u8>, Vec<Export>), String> {
             g.locals.insert(p.clone(), k as u32);
             g.ltypes.push(sig_params[k]);
         }
-        g.block(&f.body).map_err(|e| if e.starts_with("Line ") { e } else { format!("Line {}: in function {}: {}", f.line, f.name, e) })?;
+        g.block(&f.body).map_err(|e| {
+            if e.starts_with("Line ") {
+                e
+            } else {
+                format!("Line {}: in function {}: {}", f.line, f.name, e)
+            }
+        })?;
         g.default_value(ret); // falling off the end gives 0 / the empty string / an empty list
         g.code.push(0x0b);
         let mut body = Vec::new();
@@ -1629,9 +1818,19 @@ pub fn compile_full(source: &str) -> Result<(Vec<u8>, Vec<Export>), String> {
         let mut sized = Vec::new();
         uleb(body.len() as u64, &mut sized);
         sized.extend_from_slice(&body);
-        heap |= g.heap || sig_params.iter().any(|t| *t != T::Num) || ret != T::Num || g.ltypes.iter().any(|t| *t != T::Num);
+        heap |=
+            g.heap || sig_params.iter().any(|t| *t != T::Num) || ret != T::Num || g.ltypes.iter().any(|t| *t != T::Num);
         bodies.push((sized, sig_params.iter().map(|t| t.vt()).collect(), Some(ret.vt())));
-        exports.push(Export { name: f.name.clone(), params: f.params.iter().zip(&sig_params).map(|(p, t)| (p.0.clone(), t.name())).collect(), ret: ret.name() });
+        exports.push(Export {
+            name: f.name.clone(),
+            params: f
+                .params
+                .iter()
+                .zip(&sig_params)
+                .map(|(p, t)| (p.0.clone(), t.name()))
+                .collect(),
+            ret: ret.name(),
+        });
     }
     let hs = helpers(nuser);
     let mut host_exports: Vec<(&str, u32)> = Vec::new();
@@ -1705,7 +1904,7 @@ pub fn compile_full(source: &str) -> Result<(Vec<u8>, Vec<Export>), String> {
     section(3, fs, &mut m);
     let heap_start = (DATA_BASE + data.bytes.len() as u32 + 7) & !7;
     if heap {
-        let pages = (heap_start as u64 + 65535) / 65536;
+        let pages = (heap_start as u64).div_ceil(65536);
         let mut mem = Vec::new();
         uleb(1, &mut mem);
         mem.push(0x00);
@@ -1812,7 +2011,9 @@ pub fn cmd_wasm(args: &[String]) -> i32 {
                 return 1;
             }
             println!("wrote {} ({} bytes)", target, bytes.len());
-            let typed = exports.iter().any(|e| e.ret != "number" || e.params.iter().any(|p| p.1 != "number"));
+            let typed = exports
+                .iter()
+                .any(|e| e.ret != "number" || e.params.iter().any(|p| p.1 != "number"));
             let uses_memory = typed || bytes.windows(6).any(|w| w == b"memory");
             for e in exports {
                 if e.ret == "number" && e.params.iter().all(|p| p.1 == "number") {
@@ -1850,13 +2051,23 @@ mod tests {
 
     #[test]
     fn unsupported_things_are_clear_errors() {
-        assert!(compile("fn f() { return {\"a\": 1} }").unwrap_err().contains("cannot be compiled"));
-        assert!(compile("fn f() {\n  return \"x\" * 2\n}").unwrap_err().starts_with("Line 2"));
+        assert!(compile("fn f() { return {\"a\": 1} }")
+            .unwrap_err()
+            .contains("cannot be compiled"));
+        assert!(compile("fn f() {\n  return \"x\" * 2\n}")
+            .unwrap_err()
+            .starts_with("Line 2"));
         assert!(compile("println(1)").unwrap_err().contains("only `fn`"));
-        assert!(compile("fn f(x) { return g(x) }").unwrap_err().contains("not a function"));
-        assert!(compile("fn f(x) { return y }").unwrap_err().contains("before it is assigned"));
+        assert!(compile("fn f(x) { return g(x) }")
+            .unwrap_err()
+            .contains("not a function"));
+        assert!(compile("fn f(x) { return y }")
+            .unwrap_err()
+            .contains("before it is assigned"));
         assert!(compile("fn f(x) { break }").unwrap_err().contains("outside a loop"));
-        assert!(compile("fn f(x) { return x }\nfn f(y) { return y }").unwrap_err().contains("twice"));
+        assert!(compile("fn f(x) { return x }\nfn f(y) { return y }")
+            .unwrap_err()
+            .contains("twice"));
     }
 
     #[test]

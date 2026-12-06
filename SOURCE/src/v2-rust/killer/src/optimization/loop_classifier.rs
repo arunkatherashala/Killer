@@ -1,9 +1,8 @@
 /// Week 6 Phase 4: Loop Classification and Parameter Discovery
-/// 
+///
 /// Classifies loops into types (CPU-bound, memory-bound, mixed) and uses genetic algorithm
 /// to discover optimal optimization parameters for each type
-
-use crate::optimization::{OptimizationGene, GeneticOptimizer};
+use crate::optimization::{GeneticOptimizer, OptimizationGene};
 use std::collections::HashMap;
 
 /// Loop type classification
@@ -32,16 +31,16 @@ impl std::fmt::Display for LoopType {
 pub struct LoopFeatures {
     /// Memory access patterns (0.0-1.0, 0=sequential/predictable, 1=random/irregular)
     pub memory_irregularity: f64,
-    
+
     /// Arithmetic intensity (ops per byte loaded)
     pub arithmetic_intensity: f64,
-    
+
     /// Branch density (branches per instruction)
     pub branch_density: f64,
-    
+
     /// Loop trip count (estimated iterations)
     pub trip_count: u64,
-    
+
     /// whether loop is vectorizable
     pub vectorizable: bool,
 }
@@ -53,10 +52,10 @@ impl LoopFeatures {
         // High arithmetic intensity + low memory irregularity = CPU-bound
         // Low arithmetic intensity + high memory irregularity = Memory-bound
         // Otherwise = Mixed
-        
+
         let cpu_score = self.arithmetic_intensity * (1.0 - self.memory_irregularity);
         let mem_score = self.memory_irregularity;
-        
+
         if cpu_score > 2.0 && mem_score < 0.4 {
             LoopType::CpuBound
         } else if mem_score > 0.6 && cpu_score < 1.0 {
@@ -73,7 +72,7 @@ pub struct OptimalParameters {
     pub loop_type: LoopType,
     pub gene: OptimizationGene,
     pub fitness: f64,
-    pub confidence: f64,  // 0.0-1.0, higher = more runs confirm this parameter
+    pub confidence: f64, // 0.0-1.0, higher = more runs confirm this parameter
 }
 
 impl std::fmt::Display for OptimalParameters {
@@ -93,13 +92,13 @@ impl std::fmt::Display for OptimalParameters {
 pub struct ParameterDiscovery {
     /// Discovered parameters by loop type
     parameters: HashMap<LoopType, OptimalParameters>,
-    
+
     /// Number of GA runs per loop type
     runs_per_type: usize,
-    
+
     /// GA population size
     population_size: usize,
-    
+
     /// GA generations per run
     generations: u32,
 }
@@ -116,11 +115,7 @@ impl ParameterDiscovery {
     }
 
     /// Discover optimal parameters for a loop type
-    pub fn discover_parameters(
-        &mut self,
-        loop_type: LoopType,
-        fitness_fn: impl Fn(&OptimizationGene) -> f64 + Copy,
-    ) {
+    pub fn discover_parameters(&mut self, loop_type: LoopType, fitness_fn: impl Fn(&OptimizationGene) -> f64 + Copy) {
         let mut best_gene: Option<OptimizationGene> = None;
         let mut best_fitness: f64 = 0.0;
         let mut success_count = 0;
@@ -141,7 +136,7 @@ impl ParameterDiscovery {
 
             if stats.best_fitness > 0.0 {
                 success_count += 1;
-                
+
                 if let Some(ind) = optimizer.best_individual.as_ref() {
                     let fitness = ind.get_fitness();
                     if fitness > best_fitness {
@@ -168,10 +163,7 @@ impl ParameterDiscovery {
     }
 
     /// Get optimal parameters for loop type (or discover if not found)
-    pub fn get_parameters(
-        &self,
-        loop_type: LoopType,
-    ) -> Option<&OptimalParameters> {
+    pub fn get_parameters(&self, loop_type: LoopType) -> Option<&OptimalParameters> {
         self.parameters.get(&loop_type)
     }
 
@@ -183,9 +175,7 @@ impl ParameterDiscovery {
     /// Recommend parameters for loop
     pub fn recommend(&self, features: &LoopFeatures) -> Option<OptimizationGene> {
         let loop_type = features.classify();
-        self.parameters
-            .get(&loop_type)
-            .map(|params| params.gene)
+        self.parameters.get(&loop_type).map(|params| params.gene)
     }
 }
 
@@ -313,7 +303,7 @@ mod tests {
         assert!(params.is_some());
         let p = params.unwrap();
         assert!(p.fitness > 50.0); // Should have good fitness
-        // The search is random, so whether it lands on vectorization = true is not guaranteed; the fitness bound is.
+                                   // The search is random, so whether it lands on vectorization = true is not guaranteed; the fitness bound is.
         println!("✅ CPU-bound discovery: {}", p);
     }
 
@@ -361,17 +351,12 @@ mod tests {
     fn test_confidence_tracking() {
         let mut discovery = ParameterDiscovery::new(10, 3);
 
-        discovery.discover_parameters(LoopType::CpuBound, |gene| {
-            gene.opt_level as f64 * 5.0
-        });
+        discovery.discover_parameters(LoopType::CpuBound, |gene| gene.opt_level as f64 * 5.0);
 
         if let Some(params) = discovery.get_parameters(LoopType::CpuBound) {
             assert!(params.confidence > 0.0);
             assert!(params.confidence <= 1.0);
-            println!(
-                "✅ Confidence: {:.1}%",
-                params.confidence * 100.0
-            );
+            println!("✅ Confidence: {:.1}%", params.confidence * 100.0);
         }
     }
 

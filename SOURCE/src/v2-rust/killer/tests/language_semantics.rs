@@ -6,11 +6,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_ls_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_ls_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -519,7 +534,8 @@ fn return_in_finally_overrides_the_try_return() {
 
 #[test]
 fn return_in_finally_swallows_a_thrown_error() {
-    let src = "fn f() {\n  try {\n    throw \"x\"\n  } finally {\n    return 5\n  }\n}\nprintln(f())\nprintln(\"after\")\n";
+    let src =
+        "fn f() {\n  try {\n    throw \"x\"\n  } finally {\n    return 5\n  }\n}\nprintln(f())\nprintln(\"after\")\n";
     assert_eq!(run(src), "5\nafter");
 }
 
@@ -682,7 +698,10 @@ for i in range(2) {
   }
 }
 "#;
-    assert_eq!(run(src), "j 0\ninner fin 0\ninner fin 1\nouter fin 0\nj 0\ninner fin 0\ninner fin 1\nouter fin 1");
+    assert_eq!(
+        run(src),
+        "j 0\ninner fin 0\ninner fin 1\nouter fin 0\nj 0\ninner fin 0\ninner fin 1\nouter fin 1"
+    );
 }
 
 #[test]
@@ -864,8 +883,11 @@ fn walk(n) {
 println(walk(4))
 println(count)
 "#;
-    assert_eq!(run(src), "4
-5");
+    assert_eq!(
+        run(src),
+        "4
+5"
+    );
 }
 
 #[test]
@@ -892,8 +914,11 @@ try {
 }
 println("done")
 "#;
-    assert_eq!(run(src), "caught bad
-done");
+    assert_eq!(
+        run(src),
+        "caught bad
+done"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -907,7 +932,10 @@ fn floor_division_with_double_slash_is_a_compile_error_with_a_hint() {
     let out = run("x = 10\ny = x // 2\nprintln(y)\n");
     assert!(out.contains(FLOOR_HINT), "{out}");
     assert!(out.contains("Line 2"), "{out}");
-    assert!(!out.lines().any(|l| l.trim() == "10"), "the program must not run: {out}");
+    assert!(
+        !out.lines().any(|l| l.trim() == "10"),
+        "the program must not run: {out}"
+    );
 }
 
 #[test]
@@ -1085,5 +1113,8 @@ println(file_exists("{p}"))
     );
     let out = run(&src);
     let _ = std::fs::remove_file(&path);
-    assert_eq!(out, "pi is 3.14\nb-a\nell\nlo\n5!\n43\n3\n3.5\nnumber\ntrue\ntrue\nabcdef\nfalse");
+    assert_eq!(
+        out,
+        "pi is 3.14\nb-a\nell\nlo\n5!\n43\n3\n3.5\nnumber\ntrue\ntrue\nabcdef\nfalse"
+    );
 }

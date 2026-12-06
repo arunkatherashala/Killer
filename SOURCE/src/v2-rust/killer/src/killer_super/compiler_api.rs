@@ -2,7 +2,7 @@
 // High-level interface for using Killer Super
 
 use crate::killer_super::config::KillerSuperConfig;
-use crate::killer_super::pipeline::{CompilationPipeline};
+use crate::killer_super::pipeline::CompilationPipeline;
 use std::time::Instant;
 
 /// Main Killer Super compiler struct
@@ -181,7 +181,12 @@ impl std::fmt::Display for CompilerInfo {
              Target: {}\n\
              Active Phases: {}\n\
              Expected Speedup: {:.1}x\n",
-            self.version, self.mode, self.optimization_level, self.target_arch, self.active_phases, self.expected_speedup
+            self.version,
+            self.mode,
+            self.optimization_level,
+            self.target_arch,
+            self.active_phases,
+            self.expected_speedup
         )
     }
 }

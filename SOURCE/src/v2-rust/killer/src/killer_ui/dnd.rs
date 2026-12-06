@@ -28,22 +28,42 @@ pub struct DragItem {
 #[derive(Debug, Clone)]
 pub struct DropZone {
     pub id: String,
-    pub accept: Vec<String>,  // accepted drag item kinds
-    pub items: Vec<String>,   // item IDs currently in this zone
+    pub accept: Vec<String>, // accepted drag item kinds
+    pub items: Vec<String>,  // item IDs currently in this zone
     pub max_items: Option<usize>,
-    pub x: f64, pub y: f64, pub width: f64, pub height: f64,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 impl DropZone {
     pub fn new(id: &str, x: f64, y: f64, w: f64, h: f64) -> Self {
-        DropZone { id: id.into(), accept: Vec::new(), items: Vec::new(), max_items: None, x, y, width: w, height: h }
+        DropZone {
+            id: id.into(),
+            accept: Vec::new(),
+            items: Vec::new(),
+            max_items: None,
+            x,
+            y,
+            width: w,
+            height: h,
+        }
     }
 
-    pub fn accept_kind(mut self, kind: &str) -> Self { self.accept.push(kind.into()); self }
-    pub fn with_max(mut self, max: usize) -> Self { self.max_items = Some(max); self }
+    pub fn accept_kind(mut self, kind: &str) -> Self {
+        self.accept.push(kind.into());
+        self
+    }
+    pub fn with_max(mut self, max: usize) -> Self {
+        self.max_items = Some(max);
+        self
+    }
 
     pub fn can_accept(&self, item: &DragItem) -> bool {
-        if self.accept.is_empty() { return true; }
+        if self.accept.is_empty() {
+            return true;
+        }
         self.accept.contains(&item.kind)
     }
 
@@ -65,7 +85,8 @@ pub struct DragEvent {
     pub kind: DragEventKind,
     pub item_id: String,
     pub zone_id: Option<String>,
-    pub x: f64, pub y: f64,
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,8 +113,11 @@ pub struct DndManager {
 impl DndManager {
     pub fn new() -> Self {
         DndManager {
-            zones: HashMap::new(), items: HashMap::new(),
-            active_drag: None, status: DragStatus::Idle, events: Vec::new(),
+            zones: HashMap::new(),
+            items: HashMap::new(),
+            active_drag: None,
+            status: DragStatus::Idle,
+            events: Vec::new(),
         }
     }
 
@@ -107,10 +131,18 @@ impl DndManager {
 
     /// Begin dragging an item.
     pub fn start_drag(&mut self, item_id: &str, x: f64, y: f64) -> bool {
-        if !self.items.contains_key(item_id) { return false; }
+        if !self.items.contains_key(item_id) {
+            return false;
+        }
         self.active_drag = Some(item_id.into());
         self.status = DragStatus::Dragging;
-        self.events.push(DragEvent { kind: DragEventKind::Start, item_id: item_id.into(), zone_id: None, x, y });
+        self.events.push(DragEvent {
+            kind: DragEventKind::Start,
+            item_id: item_id.into(),
+            zone_id: None,
+            x,
+            y,
+        });
         true
     }
 
@@ -128,7 +160,13 @@ impl DndManager {
             Some(zid) => DragStatus::Hovering(zid.clone()),
             None => DragStatus::Dragging,
         };
-        self.events.push(DragEvent { kind: DragEventKind::Move, item_id, zone_id: hovered_zone.clone(), x, y });
+        self.events.push(DragEvent {
+            kind: DragEventKind::Move,
+            item_id,
+            zone_id: hovered_zone.clone(),
+            x,
+            y,
+        });
         hovered_zone
     }
 
@@ -160,10 +198,17 @@ impl DndManager {
             }
             self.status = DragStatus::Dropped;
             self.events.push(DragEvent {
-                kind: DragEventKind::Drop, item_id: item_id.clone(),
-                zone_id: Some(zid.clone()), x, y,
+                kind: DragEventKind::Drop,
+                item_id: item_id.clone(),
+                zone_id: Some(zid.clone()),
+                x,
+                y,
             });
-            return Some(DropResult { item_id, target_zone: zid, source_zone: source });
+            return Some(DropResult {
+                item_id,
+                target_zone: zid,
+                source_zone: source,
+            });
         }
         // No valid drop target
         self.cancel_drag();
@@ -173,17 +218,25 @@ impl DndManager {
     pub fn cancel_drag(&mut self) {
         if let Some(item_id) = self.active_drag.take() {
             self.events.push(DragEvent {
-                kind: DragEventKind::Cancel, item_id, zone_id: None, x: 0.0, y: 0.0,
+                kind: DragEventKind::Cancel,
+                item_id,
+                zone_id: None,
+                x: 0.0,
+                y: 0.0,
             });
         }
         self.status = DragStatus::Idle;
     }
 
-    pub fn is_dragging(&self) -> bool { self.active_drag.is_some() }
+    pub fn is_dragging(&self) -> bool {
+        self.active_drag.is_some()
+    }
 }
 
 impl Default for DndManager {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -210,7 +263,9 @@ impl SortableList {
     }
 
     pub fn move_item(&mut self, from: usize, to: usize) {
-        if from >= self.items.len() || to >= self.items.len() { return; }
+        if from >= self.items.len() || to >= self.items.len() {
+            return;
+        }
         let item = self.items.remove(from);
         self.items.insert(to, item);
     }
@@ -233,8 +288,10 @@ mod tests {
         mgr.add_zone(DropZone::new("zone-a", 0.0, 0.0, 100.0, 100.0).accept_kind("card"));
         mgr.add_zone(DropZone::new("zone-b", 200.0, 0.0, 100.0, 100.0).accept_kind("card"));
         mgr.register_item(DragItem {
-            id: "card-1".into(), kind: "card".into(),
-            data: HashMap::new(), source_zone: Some("zone-a".into()),
+            id: "card-1".into(),
+            kind: "card".into(),
+            data: HashMap::new(),
+            source_zone: Some("zone-a".into()),
         });
         mgr.zones.get_mut("zone-a").unwrap().items.push("card-1".into());
         mgr
@@ -281,7 +338,12 @@ mod tests {
         let mut mgr = DndManager::new();
         mgr.add_zone(DropZone::new("small", 0.0, 0.0, 100.0, 100.0).with_max(1));
         mgr.zones.get_mut("small").unwrap().items.push("existing".into());
-        mgr.register_item(DragItem { id: "new".into(), kind: "any".into(), data: HashMap::new(), source_zone: None });
+        mgr.register_item(DragItem {
+            id: "new".into(),
+            kind: "any".into(),
+            data: HashMap::new(),
+            source_zone: None,
+        });
         mgr.start_drag("new", 50.0, 50.0);
         let result = mgr.drop(50.0, 50.0);
         assert!(result.is_none()); // zone full
@@ -291,7 +353,12 @@ mod tests {
     fn zone_reject_kind() {
         let mut mgr = DndManager::new();
         mgr.add_zone(DropZone::new("images-only", 0.0, 0.0, 100.0, 100.0).accept_kind("image"));
-        mgr.register_item(DragItem { id: "text-1".into(), kind: "text".into(), data: HashMap::new(), source_zone: None });
+        mgr.register_item(DragItem {
+            id: "text-1".into(),
+            kind: "text".into(),
+            data: HashMap::new(),
+            source_zone: None,
+        });
         mgr.start_drag("text-1", 50.0, 50.0);
         let result = mgr.drop(50.0, 50.0);
         assert!(result.is_none());

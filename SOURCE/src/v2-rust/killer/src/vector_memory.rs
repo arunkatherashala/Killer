@@ -24,9 +24,9 @@
 // Zero external crates — pure std
 // ===============================================================================
 
+use crate::value::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use crate::value::Value;
 
 // --- Types --------------------------------------------------------------------
 
@@ -94,10 +94,9 @@ impl VectorMemory {
     /// Tokenize text into lowercase words (removes punctuation, stop words).
     fn tokenize(text: &str) -> Vec<String> {
         static STOP_WORDS: &[&str] = &[
-            "the", "a", "an", "and", "or", "but", "in", "on", "at", "to",
-            "for", "of", "with", "is", "are", "was", "were", "be", "been",
-            "have", "has", "had", "do", "does", "did", "not", "by", "from",
-            "this", "that", "it", "its", "as", "if", "use", "can", "will",
+            "the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "is", "are", "was",
+            "were", "be", "been", "have", "has", "had", "do", "does", "did", "not", "by", "from", "this", "that", "it",
+            "its", "as", "if", "use", "can", "will",
         ];
         text.split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|w| w.len() > 2)
@@ -156,7 +155,9 @@ impl VectorMemory {
     /// Store a text entry. Rebuilds existing entry if key already exists.
     pub fn store(&mut self, key: &str, text: &str) {
         let tokens = Self::tokenize(text);
-        if tokens.is_empty() { return; }
+        if tokens.is_empty() {
+            return;
+        }
 
         // Register new words in vocabulary
         let tf = Self::term_freq(&tokens);
@@ -178,14 +179,17 @@ impl VectorMemory {
             .unwrap_or_default()
             .as_millis();
 
-        self.entries.insert(key.to_string(), MemoryEntry {
-            key: key.to_string(),
-            text: text.to_string(),
-            vector,
-            norm,
-            stored_at,
-            hits: 0,
-        });
+        self.entries.insert(
+            key.to_string(),
+            MemoryEntry {
+                key: key.to_string(),
+                text: text.to_string(),
+                vector,
+                norm,
+                stored_at,
+                hits: 0,
+            },
+        );
     }
 
     /// Recall exact entry by key.
@@ -217,10 +221,12 @@ impl VectorMemory {
         let q_norm = (q_vec.values().map(|v| v * v).sum::<f64>()).sqrt().max(1e-10);
 
         // Score all entries via cosine similarity
-        let mut scores: Vec<(String, f64)> = self.entries
+        let mut scores: Vec<(String, f64)> = self
+            .entries
             .values()
             .map(|entry| {
-                let dot: f64 = q_vec.iter()
+                let dot: f64 = q_vec
+                    .iter()
                     .filter_map(|(idx, qw)| entry.vector.get(idx).map(|ew| qw * ew))
                     .sum();
                 let sim = dot / (q_norm * entry.norm);
@@ -231,14 +237,17 @@ impl VectorMemory {
         scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let k = top_k.min(scores.len());
-        let keys_to_bump: Vec<String> = scores[..k].iter()
+        let keys_to_bump: Vec<String> = scores[..k]
+            .iter()
             .filter(|(_, s)| *s > 0.0)
             .map(|(k, _)| k.clone())
             .collect();
 
         let mut results = Vec::new();
         for (key, score) in &scores[..k] {
-            if *score <= 0.0 { continue; }
+            if *score <= 0.0 {
+                continue;
+            }
             if let Some(entry) = self.entries.get(key) {
                 results.push(SearchResult {
                     key: key.clone(),
@@ -251,7 +260,9 @@ impl VectorMemory {
 
         // Bump hit counters
         for key in keys_to_bump {
-            if let Some(e) = self.entries.get_mut(&key) { e.hits += 1; }
+            if let Some(e) = self.entries.get_mut(&key) {
+                e.hits += 1;
+            }
         }
 
         results
@@ -279,8 +290,7 @@ impl VectorMemory {
         let avg_tokens = if self.entries.is_empty() {
             0.0
         } else {
-            self.entries.values().map(|e| e.vector.len()).sum::<usize>() as f64
-                / self.entries.len() as f64
+            self.entries.values().map(|e| e.vector.len()).sum::<usize>() as f64 / self.entries.len() as f64
         };
         format!(
             "Vector Memory Stats\n  Entries:    {}\n  Vocabulary: {} words\n  Avg vec dim: {:.0} features\n  Total hits: {}\n  Sim threshold: {:.2}\n",
@@ -306,8 +316,12 @@ impl VectorMemory {
 /// Auto-store a KhLM answer into vector memory for future recall.
 /// Called by khlm_polyglot after every successful answer.
 pub fn auto_store_khlm_answer(operation: &str, lang: &str, query: &str, answer: &str) {
-    let key = format!("khlm:{}:{}:{}", operation, lang,
-        &query.chars().take(40).collect::<String>().replace(' ', "_"));
+    let key = format!(
+        "khlm:{}:{}:{}",
+        operation,
+        lang,
+        &query.chars().take(40).collect::<String>().replace(' ', "_")
+    );
     let combined = format!("{} {} {}", query, answer, lang);
     if let Ok(mut mem) = vmem().lock() {
         mem.store(&key, &combined);
@@ -323,11 +337,7 @@ pub fn recall_for_khlm(operation: &str, lang: &str, query: &str) -> Option<Strin
         let results = mem.search(&search_text, 1);
         if let Some(top) = results.first() {
             if top.score >= threshold {
-                return Some(format!(
-                    "[vmem sim {:.0}%] {}",
-                    top.score * 100.0,
-                    top.text
-                ));
+                return Some(format!("[vmem sim {:.0}%] {}", top.score * 100.0, top.text));
             }
         }
     }
@@ -342,11 +352,21 @@ use crate::error::VmError;
 pub fn builtin_vmem_store(args: &[Value]) -> Result<Value, VmError> {
     let key = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_store(key, text) — key must be a string".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: vmem_store(key, text) — key must be a string".to_string().into(),
+            ))
+        }
     };
     let text = match args.get(1) {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_store(key, text) — text must be a string".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: vmem_store(key, text) — text must be a string"
+                    .to_string()
+                    .into(),
+            ))
+        }
     };
     if let Ok(mut mem) = vmem().lock() {
         mem.store(&key, &text);
@@ -360,7 +380,11 @@ pub fn builtin_vmem_store(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_recall(args: &[Value]) -> Result<Value, VmError> {
     let key = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_recall(key) — key must be a string".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: vmem_recall(key) — key must be a string".to_string().into(),
+            ))
+        }
     };
     if let Ok(mut mem) = vmem().lock() {
         match mem.recall(&key) {
@@ -376,7 +400,11 @@ pub fn builtin_vmem_recall(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_search(args: &[Value]) -> Result<Value, VmError> {
     let query = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_search(query) — query must be a string".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: vmem_search(query) — query must be a string".to_string().into(),
+            ))
+        }
     };
     let top_k = match args.get(1) {
         Some(Value::Number(n)) => *n as usize,
@@ -394,8 +422,14 @@ pub fn builtin_vmem_search(args: &[Value]) -> Result<Value, VmError> {
             } else {
                 r.text.clone()
             };
-            out.push_str(&format!("  {}. [sim {:.0}%] {} (hits: {})\n     {}\n",
-                i + 1, r.score * 100.0, r.key, r.hits, preview));
+            out.push_str(&format!(
+                "  {}. [sim {:.0}%] {} (hits: {})\n     {}\n",
+                i + 1,
+                r.score * 100.0,
+                r.key,
+                r.hits,
+                preview
+            ));
         }
         Ok(Value::Str(out.into()))
     } else {
@@ -407,7 +441,11 @@ pub fn builtin_vmem_search(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_forget(args: &[Value]) -> Result<Value, VmError> {
     let key = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Str("Error: vmem_forget(key) — key must be a string".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: vmem_forget(key) — key must be a string".to_string().into(),
+            ))
+        }
     };
     if let Ok(mut mem) = vmem().lock() {
         if mem.forget(&key) {
@@ -426,9 +464,13 @@ pub fn builtin_vmem_list(args: &[Value]) -> Result<Value, VmError> {
     if let Ok(mem) = vmem().lock() {
         let keys = mem.list_keys();
         if keys.is_empty() {
-            Ok(Value::Str("Vector Memory: empty (no entries stored)".to_string().into()))
+            Ok(Value::Str(
+                "Vector Memory: empty (no entries stored)".to_string().into(),
+            ))
         } else {
-            Ok(Value::Str(format!("Vector Memory keys ({}):\n  {}", keys.len(), keys.join("\n  ")).into()))
+            Ok(Value::Str(
+                format!("Vector Memory keys ({}):\n  {}", keys.len(), keys.join("\n  ")).into(),
+            ))
         }
     } else {
         Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
@@ -460,14 +502,24 @@ pub fn builtin_vmem_clear(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_vmem_set_threshold(args: &[Value]) -> Result<Value, VmError> {
     let t = match args.first() {
         Some(Value::Number(n)) => *n,
-        _ => return Ok(Value::Str("Error: vmem_set_threshold(0.0..1.0) — requires a float".to_string().into())),
+        _ => {
+            return Ok(Value::Str(
+                "Error: vmem_set_threshold(0.0..1.0) — requires a float"
+                    .to_string()
+                    .into(),
+            ))
+        }
     };
     if !(0.0..=1.0).contains(&t) {
-        return Ok(Value::Str(format!("Error: threshold must be 0.0–1.0, got {}", t).into()));
+        return Ok(Value::Str(
+            format!("Error: threshold must be 0.0–1.0, got {}", t).into(),
+        ));
     }
     if let Ok(mut mem) = vmem().lock() {
         mem.similarity_threshold = t;
-        Ok(Value::Str(format!("Vector Memory: threshold set to {:.0}%", t * 100.0).into()))
+        Ok(Value::Str(
+            format!("Vector Memory: threshold set to {:.0}%", t * 100.0).into(),
+        ))
     } else {
         Ok(Value::Str("Error: vector memory lock failed".to_string().into()))
     }

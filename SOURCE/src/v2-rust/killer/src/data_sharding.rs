@@ -1,11 +1,10 @@
 /// Data Sharding for Killer V2.1
 /// Partitions data across cores to achieve perfect load balancing
-/// 
+///
 /// Strategy: shard_key % core_count → no cross-core sync needed
 /// Load balance: Each core gets exactly 25% of data (on 4-core system)
-/// 
+///
 /// Benefit: Eliminate lock contention, improve cache locality per core
-
 use std::collections::HashMap;
 
 /// A unit of data to be sharded
@@ -45,7 +44,7 @@ impl Shard {
 
     pub fn insert(&mut self, key: u64, value: Vec<u8>) -> Result<(), String> {
         let size = value.len();
-        
+
         let metadata = ShardMetadata {
             created_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -59,11 +58,7 @@ impl Shard {
             size_bytes: size,
         };
 
-        let data = ShardedData {
-            key,
-            value,
-            metadata,
-        };
+        let data = ShardedData { key, value, metadata };
 
         self.data.insert(key, data);
         self.total_size_bytes += size;
@@ -110,13 +105,9 @@ impl Shard {
     }
 
     pub fn get_hot_keys(&self, limit: usize) -> Vec<(u64, u64)> {
-        let mut hot_keys: Vec<(u64, u64)> = self
-            .data
-            .iter()
-            .map(|(k, v)| (*k, v.metadata.access_count))
-            .collect();
-        
-        hot_keys.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut hot_keys: Vec<(u64, u64)> = self.data.iter().map(|(k, v)| (*k, v.metadata.access_count)).collect();
+
+        hot_keys.sort_by_key(|b| std::cmp::Reverse(b.1));
         hot_keys.into_iter().take(limit).collect()
     }
 
@@ -163,11 +154,11 @@ impl ShardKey {
     /// Hash a string key to shard ID
     pub fn shard_id_str(&self, key: &str) -> usize {
         let mut hash = 5381u64;
-        
+
         for byte in key.bytes() {
             hash = hash.wrapping_mul(33).wrapping_add(byte as u64);
         }
-        
+
         (hash as usize) % self.core_count
     }
 }
@@ -237,7 +228,7 @@ impl ShardManager {
     /// Get load balancing statistics
     pub fn load_balance_stats(&self) -> LoadBalanceStats {
         let stats: Vec<ShardStats> = self.shards.iter().map(|s| s.stats()).collect();
-        
+
         let data_per_core: Vec<u64> = stats.iter().map(|s| s.item_count).collect();
         let bytes_per_core: Vec<u64> = stats.iter().map(|s| s.total_bytes).collect();
 
@@ -298,7 +289,7 @@ mod tests {
     #[test]
     fn test_shard_basic() {
         let mut shard = Shard::new(0);
-        
+
         shard.insert(1, vec![42; 100]).unwrap();
         assert!(shard.contains_key(1));
         assert_eq!(shard.size(), 1);
@@ -308,7 +299,7 @@ mod tests {
     #[test]
     fn test_shard_key_distribution() {
         let shard_key = ShardKey::new(4);
-        
+
         let mut shard_counts = vec![0; 4];
         for i in 0..1000 {
             let shard_id = shard_key.shard_id(i);
@@ -324,7 +315,7 @@ mod tests {
     #[test]
     fn test_shard_manager_insertion() {
         let mut manager = ShardManager::new(4);
-        
+
         for i in 0..100 {
             let result = manager.insert_sharded(i, vec![42; 50]);
             assert!(result.is_ok());
@@ -336,9 +327,9 @@ mod tests {
     #[test]
     fn test_shard_manager_retrieval() {
         let mut manager = ShardManager::new(4);
-        
+
         manager.insert_sharded(123, vec![42; 50]).unwrap();
-        
+
         let retrieved = manager.get_sharded(123);
         assert!(retrieved.is_some());
         assert_eq!(retrieved.unwrap().len(), 50);
@@ -347,14 +338,14 @@ mod tests {
     #[test]
     fn test_load_balance() {
         let mut manager = ShardManager::new(4);
-        
+
         for i in 0..1000 {
             manager.insert_sharded(i, vec![42; 50]).unwrap();
         }
 
         let lb_stats = manager.load_balance_stats();
         assert_eq!(lb_stats.core_count, 4);
-        
+
         // Check skew is minimal (should be < 1.1x)
         assert!(lb_stats.skew_ratio < 1.5);
     }
@@ -362,7 +353,7 @@ mod tests {
     #[test]
     fn test_shard_statistics() {
         let mut manager = ShardManager::new(4);
-        
+
         for i in 0..40 {
             manager.insert_sharded(i, vec![42; 50]).unwrap();
         }
@@ -378,10 +369,10 @@ mod tests {
     #[test]
     fn test_shard_key_string() {
         let shard_key = ShardKey::new(4);
-        
+
         let id1 = shard_key.shard_id_str("user:123");
         let id2 = shard_key.shard_id_str("user:456");
-        
+
         assert!(id1 < 4);
         assert!(id2 < 4);
     }

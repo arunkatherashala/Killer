@@ -110,7 +110,7 @@ pub fn unpack_novt_trits(blob: &[u8]) -> Result<Vec<i8>, NovaTritCodecError> {
     let trit_count = u64::from_le_bytes(blob[5..13].try_into().map_err(|_| NovaTritCodecError::Truncated)?) as usize;
     let payload = &blob[HEADER_LEN..];
     let need_bits = trit_count.saturating_mul(2);
-    let need_bytes = (need_bits + 7) / 8;
+    let need_bytes = need_bits.div_ceil(8);
     if payload.len() < need_bytes {
         return Err(NovaTritCodecError::Truncated);
     }
@@ -270,11 +270,13 @@ mod tests {
 
     #[test]
     fn round_trip_non_multiple_of_four_len() {
-        let v: Vec<i8> = (0..19).map(|i| match i % 3 {
-            0 => -1,
-            1 => 0,
-            _ => 1,
-        }).collect();
+        let v: Vec<i8> = (0..19)
+            .map(|i| match i % 3 {
+                0 => -1,
+                1 => 0,
+                _ => 1,
+            })
+            .collect();
         let b = pack_trits_novt(&v).unwrap();
         assert_eq!(unpack_novt_trits(&b).unwrap(), v);
     }

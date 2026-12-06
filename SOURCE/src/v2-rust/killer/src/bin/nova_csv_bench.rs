@@ -1,9 +1,9 @@
 // nova_csv_bench.rs — Apply Nova compression directly to CSV file
 // Usage: nova_csv_bench <csv_path>
 
-use std::time::Instant;
 use killer_native::nova::{nova_compress, nova_decompress};
 use killer_native::value::Value;
+use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -17,7 +17,7 @@ fn main() {
     let csv_size = std::fs::metadata(csv_path).expect("Cannot stat CSV").len();
     println!("Nova Compression Benchmark");
     println!("==========================");
-    println!("Input: {} ({:.1} MB)", csv_path, csv_size as f64 / (1024.0*1024.0));
+    println!("Input: {} ({:.1} MB)", csv_path, csv_size as f64 / (1024.0 * 1024.0));
 
     // CSV → Nova
     println!("\n--- CSV -> Nova (.nvz) ---");
@@ -32,7 +32,11 @@ fn main() {
             let ratio = nvz_size as f64 / csv_size as f64 * 100.0;
             let speed = csv_size as f64 / (1024.0 * 1024.0) / elapsed.as_secs_f64();
             println!("  Time:    {:.2}s", elapsed.as_secs_f64());
-            println!("  Size:    {:.1} MB ({:.1}% of CSV)", nvz_size as f64 / (1024.0*1024.0), ratio);
+            println!(
+                "  Size:    {:.1} MB ({:.1}% of CSV)",
+                nvz_size as f64 / (1024.0 * 1024.0),
+                ratio
+            );
             println!("  Speed:   {:.1} MB/s", speed);
 
             // Decompress round-trip
@@ -58,8 +62,15 @@ fn main() {
             }
 
             println!("\n=== COMPARISON ===");
-            println!("  CSV (raw):       {:.1} MB  (100%)", csv_size as f64 / (1024.0*1024.0));
-            println!("  CSV+Nova:        {:.1} MB  ({:.1}%)", nvz_size as f64 / (1024.0*1024.0), ratio);
+            println!(
+                "  CSV (raw):       {:.1} MB  (100%)",
+                csv_size as f64 / (1024.0 * 1024.0)
+            );
+            println!(
+                "  CSV+Nova:        {:.1} MB  ({:.1}%)",
+                nvz_size as f64 / (1024.0 * 1024.0),
+                ratio
+            );
             println!("  KORE v10:        147.7 MB  (13.0%)");
             println!("  KORE+Nova:       148.6 MB  (13.0%)  <- Nova adds nothing to KORE");
             println!("  Parquet+Snappy:  ~175 MB   (~15.3%) <- estimated");

@@ -10,7 +10,11 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let dir: PathBuf = std::env::temp_dir().join(format!("killer_cs_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "killer_cs_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.killer");
     std::fs::write(&path, src).unwrap();
@@ -36,10 +40,14 @@ fn run(src: &str) -> String {
     }
     let out = common::proc::wait_output(child, std::time::Duration::from_secs(120));
     let _ = std::fs::remove_dir_all(&dir);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
-        .replace("\r\n", "\n")
-        .trim()
-        .to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
@@ -205,7 +213,10 @@ try {
 chan_close(ch)
 println("double close ok")
 "#;
-    assert_eq!(run(src), "1\n2\nrecv: channel 1 is closed\nsend: channel 1 is closed\ndouble close ok");
+    assert_eq!(
+        run(src),
+        "1\n2\nrecv: channel 1 is closed\nsend: channel 1 is closed\ndouble close ok"
+    );
 }
 
 #[test]
@@ -264,7 +275,10 @@ println(async_await(async_spawn(arr)))
 println(async_await(async_spawn(dct)))
 println(async_await(async_spawn(flag)))
 "#;
-    assert_eq!(run(src), "2.5\ntext\nnull\n[1, [2, 3], {k: v}]\n{a: [1, 2], b: {c: true}}\nfalse");
+    assert_eq!(
+        run(src),
+        "2.5\ntext\nnull\n[1, [2, 3], {k: v}]\n{a: [1, 2], b: {c: true}}\nfalse"
+    );
 }
 
 #[test]
@@ -554,7 +568,10 @@ println(out)
 println(mutex_get(m))
 "#;
     let first = run(src);
-    assert_eq!(first, "[19900, 1, 39800, 2, 59700, 3, 79600, 4, 99500, 5, 119400, 6, 139300, 7, 159200, 8]\n36");
+    assert_eq!(
+        first,
+        "[19900, 1, 39800, 2, 59700, 3, 79600, 4, 99500, 5, 119400, 6, 139300, 7, 159200, 8]\n36"
+    );
     for _ in 0..19 {
         assert_eq!(run(src), first);
     }

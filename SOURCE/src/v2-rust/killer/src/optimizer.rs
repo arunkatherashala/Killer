@@ -63,21 +63,39 @@ fn add_lookahead_shortcuts(mut code: Vec<Instruction>) -> Vec<Instruction> {
     }
     for i in 0..code.len().saturating_sub(2) {
         let replacement = match (&code[i], &code[i + 1], &code[i + 2]) {
-            (Instruction::Load(name), Instruction::GetField(f), Instruction::CallMethodDynamic { method_name, arg_count: 0 })
-                if f == method_name =>
-            {
-                Some(Instruction::LoadField { name: name.clone(), field: f.clone() })
-            }
-            (Instruction::LoadSlot(s), Instruction::GetField(f), Instruction::CallMethodDynamic { method_name, arg_count: 0 })
-                if f == method_name =>
-            {
-                Some(Instruction::LoadSlotField { slot: *s, field: f.clone() })
-            }
+            (
+                Instruction::Load(name),
+                Instruction::GetField(f),
+                Instruction::CallMethodDynamic {
+                    method_name,
+                    arg_count: 0,
+                },
+            ) if f == method_name => Some(Instruction::LoadField {
+                name: name.clone(),
+                field: f.clone(),
+            }),
+            (
+                Instruction::LoadSlot(s),
+                Instruction::GetField(f),
+                Instruction::CallMethodDynamic {
+                    method_name,
+                    arg_count: 0,
+                },
+            ) if f == method_name => Some(Instruction::LoadSlotField {
+                slot: *s,
+                field: f.clone(),
+            }),
             (Instruction::Load(name), Instruction::ConstStr(k), Instruction::IndexRead) => {
-                Some(Instruction::LoadIndexStr { name: name.clone(), key: k.clone().into_string() })
+                Some(Instruction::LoadIndexStr {
+                    name: name.clone(),
+                    key: k.clone().into_string(),
+                })
             }
             (Instruction::LoadSlot(s), Instruction::ConstStr(k), Instruction::IndexRead) => {
-                Some(Instruction::LoadSlotIndexStr { slot: *s, key: k.clone().into_string() })
+                Some(Instruction::LoadSlotIndexStr {
+                    slot: *s,
+                    key: k.clone().into_string(),
+                })
             }
             _ => None,
         };
@@ -177,7 +195,10 @@ fn visit_code_addresses(code: &mut [Instruction], f: &mut dyn FnMut(&mut usize))
                 }
                 *body_end = m(*body_end);
             }
-            Instruction::TryEnter { catch_target, finally_target } => {
+            Instruction::TryEnter {
+                catch_target,
+                finally_target,
+            } => {
                 *catch_target = m(*catch_target);
                 if *finally_target != usize::MAX {
                     *finally_target = m(*finally_target);
@@ -202,9 +223,7 @@ fn fold_const_arithmetic(instructions: &[Instruction]) -> (Vec<Instruction>, Vec
         old_to_new[i] = out.len();
         // Look for: ConstNum(a) ConstNum(b) <Op>
         if i + 2 < lim {
-            if let (Instruction::ConstNum(a), Instruction::ConstNum(b)) =
-                (&instructions[i], &instructions[i + 1])
-            {
+            if let (Instruction::ConstNum(a), Instruction::ConstNum(b)) = (&instructions[i], &instructions[i + 1]) {
                 let a = *a;
                 let b = *b;
                 let folded = match &instructions[i + 2] {
@@ -389,11 +408,9 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
 
         // ── Constant folding (numeric / bool / compare) — 3→1, jump-remapped like other fusions ──
         if i + 2 < lim {
-            if let (Instruction::ConstNum(a), Instruction::ConstNum(b), op) = (
-                &instructions[i],
-                &instructions[i + 1],
-                &instructions[i + 2],
-            ) {
+            if let (Instruction::ConstNum(a), Instruction::ConstNum(b), op) =
+                (&instructions[i], &instructions[i + 1], &instructions[i + 2])
+            {
                 let folded: Option<Instruction> = match op {
                     Instruction::Add => Some(Instruction::ConstNum(a + b)),
                     Instruction::Sub => Some(Instruction::ConstNum(a - b)),
@@ -445,11 +462,9 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
             }
         }
         if i + 2 < lim {
-            if let (Instruction::ConstBool(a), Instruction::ConstBool(b), op) = (
-                &instructions[i],
-                &instructions[i + 1],
-                &instructions[i + 2],
-            ) {
+            if let (Instruction::ConstBool(a), Instruction::ConstBool(b), op) =
+                (&instructions[i], &instructions[i + 1], &instructions[i + 2])
+            {
                 let folded: Option<Instruction> = match op {
                     Instruction::And => Some(Instruction::ConstBool(*a && *b)),
                     Instruction::Or => Some(Instruction::ConstBool(*a || *b)),
@@ -468,10 +483,7 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
 
         // Pattern TR0 (2→1): ConstNum(n), IntToTrit → ConstTrit — matches VM clamp (int_to_trit / trit_from_int)
         if i + 1 < lim {
-            if let (Instruction::ConstNum(nv), Instruction::IntToTrit) = (
-                &instructions[i],
-                &instructions[i + 1],
-            ) {
+            if let (Instruction::ConstNum(nv), Instruction::IntToTrit) = (&instructions[i], &instructions[i + 1]) {
                 let t = (*nv as i64).clamp(-1, 1) as i8;
                 old_to_new[i + 1] = new_idx;
                 out.push(Instruction::ConstTrit(t));
@@ -482,10 +494,7 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
         }
         // Pattern TR1 (2→1): ConstTrit(t), TritToInt → ConstNum — stack-neutral trit→scalar for literals
         if i + 1 < lim {
-            if let (Instruction::ConstTrit(t), Instruction::TritToInt) = (
-                &instructions[i],
-                &instructions[i + 1],
-            ) {
+            if let (Instruction::ConstTrit(t), Instruction::TritToInt) = (&instructions[i], &instructions[i + 1]) {
                 old_to_new[i + 1] = new_idx;
                 out.push(Instruction::ConstNum(*t as f64));
                 i += 2;
@@ -567,8 +576,14 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
                     old_to_new[i + 3] = new_idx;
                     old_to_new[i + 4] = new_idx;
                     old_to_new[i + 5] = new_idx;
-                    out.push(Instruction::PrefixSlotSuffix { slot: *s, pre: pre.clone().into_string(), suf: suf.clone().into_string() });
-                    i += 6; new_idx += 1; continue;
+                    out.push(Instruction::PrefixSlotSuffix {
+                        slot: *s,
+                        pre: pre.clone().into_string(),
+                        suf: suf.clone().into_string(),
+                    });
+                    i += 6;
+                    new_idx += 1;
+                    continue;
                 }
             }
         }
@@ -590,8 +605,13 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
                     old_to_new[i + 1] = new_idx;
                     old_to_new[i + 2] = new_idx;
                     old_to_new[i + 3] = new_idx;
-                    out.push(Instruction::PrefixStrSlot { slot: *s, pre: pre.clone().into_string() });
-                    i += 4; new_idx += 1; continue;
+                    out.push(Instruction::PrefixStrSlot {
+                        slot: *s,
+                        pre: pre.clone().into_string(),
+                    });
+                    i += 4;
+                    new_idx += 1;
+                    continue;
                 }
             }
         }
@@ -613,22 +633,21 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
                     old_to_new[i + 1] = new_idx;
                     old_to_new[i + 2] = new_idx;
                     old_to_new[i + 3] = new_idx;
-                    out.push(Instruction::SlotStrSuffix { slot: *s, suf: suf.clone().into_string() });
-                    i += 4; new_idx += 1; continue;
+                    out.push(Instruction::SlotStrSuffix {
+                        slot: *s,
+                        suf: suf.clone().into_string(),
+                    });
+                    i += 4;
+                    new_idx += 1;
+                    continue;
                 }
             }
         }
         // Pattern B family: LoadSlot(s), ConstNum(n), CMP -> CmpSlotConst(s, n)
         if i + 2 < lim {
-            if let (
-                Instruction::LoadSlot(s),
-                Instruction::ConstNum(nv),
-                cmp_instr,
-            ) = (
-                &instructions[i],
-                &instructions[i + 1],
-                &instructions[i + 2],
-            ) {
+            if let (Instruction::LoadSlot(s), Instruction::ConstNum(nv), cmp_instr) =
+                (&instructions[i], &instructions[i + 1], &instructions[i + 2])
+            {
                 let fused = match cmp_instr {
                     Instruction::Lt => Some(Instruction::LtSlotConst(*s, *nv)),
                     Instruction::Gt => Some(Instruction::GtSlotConst(*s, *nv)),
@@ -649,24 +668,43 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
         }
         // Pattern T (Trit/Fuzzy 4→1): LoadSlot(s1), LoadSlot(s2), TritAnd/TritOr/FuzzyAnd/FuzzyOr, StoreSlot(dst)
         if i + 3 < lim {
-            if let (
-                Instruction::LoadSlot(s1),
-                Instruction::LoadSlot(s2),
-                trit_op,
-                Instruction::StoreSlot(dst),
-            ) = (
+            if let (Instruction::LoadSlot(s1), Instruction::LoadSlot(s2), trit_op, Instruction::StoreSlot(dst)) = (
                 &instructions[i],
                 &instructions[i + 1],
                 &instructions[i + 2],
                 &instructions[i + 3],
             ) {
                 let fused: Option<Instruction> = match trit_op {
-                    Instruction::TritAnd => Some(Instruction::TritAndSlots { dst: *dst, s1: *s1, s2: *s2 }),
-                    Instruction::TritOr  => Some(Instruction::TritOrSlots  { dst: *dst, s1: *s1, s2: *s2 }),
-                    Instruction::TritAdd => Some(Instruction::TritAddSlots { dst: *dst, s1: *s1, s2: *s2 }),
-                    Instruction::TritMul => Some(Instruction::TritMulSlots { dst: *dst, s1: *s1, s2: *s2 }),
-                    Instruction::FuzzyAnd => Some(Instruction::FuzzyAndSlots { dst: *dst, s1: *s1, s2: *s2 }),
-                    Instruction::FuzzyOr  => Some(Instruction::FuzzyOrSlots  { dst: *dst, s1: *s1, s2: *s2 }),
+                    Instruction::TritAnd => Some(Instruction::TritAndSlots {
+                        dst: *dst,
+                        s1: *s1,
+                        s2: *s2,
+                    }),
+                    Instruction::TritOr => Some(Instruction::TritOrSlots {
+                        dst: *dst,
+                        s1: *s1,
+                        s2: *s2,
+                    }),
+                    Instruction::TritAdd => Some(Instruction::TritAddSlots {
+                        dst: *dst,
+                        s1: *s1,
+                        s2: *s2,
+                    }),
+                    Instruction::TritMul => Some(Instruction::TritMulSlots {
+                        dst: *dst,
+                        s1: *s1,
+                        s2: *s2,
+                    }),
+                    Instruction::FuzzyAnd => Some(Instruction::FuzzyAndSlots {
+                        dst: *dst,
+                        s1: *s1,
+                        s2: *s2,
+                    }),
+                    Instruction::FuzzyOr => Some(Instruction::FuzzyOrSlots {
+                        dst: *dst,
+                        s1: *s1,
+                        s2: *s2,
+                    }),
                     _ => None,
                 };
                 if let Some(instr) = fused {
@@ -682,17 +720,11 @@ fn fuse_slot_patterns(instructions: &[Instruction]) -> (Vec<Instruction>, Vec<us
         }
         // Pattern T3 (Trit/Fuzzy 3→1): LoadSlot(s), TritNot/FuzzyNot, StoreSlot(dst)
         if i + 2 < lim {
-            if let (
-                Instruction::LoadSlot(src),
-                not_op,
-                Instruction::StoreSlot(dst),
-            ) = (
-                &instructions[i],
-                &instructions[i + 1],
-                &instructions[i + 2],
-            ) {
+            if let (Instruction::LoadSlot(src), not_op, Instruction::StoreSlot(dst)) =
+                (&instructions[i], &instructions[i + 1], &instructions[i + 2])
+            {
                 let fused: Option<Instruction> = match not_op {
-                    Instruction::TritNot  => Some(Instruction::TritNotSlot  { dst: *dst, src: *src }),
+                    Instruction::TritNot => Some(Instruction::TritNotSlot { dst: *dst, src: *src }),
                     Instruction::FuzzyNot => Some(Instruction::FuzzyNotSlot { dst: *dst, src: *src }),
                     _ => None,
                 };
@@ -741,11 +773,20 @@ mod tests {
         let (out, map) = optimize_bytecode_with_map(&code);
         // the folded constant replaces three instructions, so everything after moves up by two
         match &out[0] {
-            Instruction::Jump(t) => assert!(matches!(out[*t], Instruction::ConstNum(v) if v == 7.0), "jump lands on {:?}", out[*t]),
+            Instruction::Jump(t) => assert!(
+                matches!(out[*t], Instruction::ConstNum(v) if v == 7.0),
+                "jump lands on {:?}",
+                out[*t]
+            ),
             other => panic!("expected a jump, got {:?}", other),
         }
         assert_eq!(map.len(), code.len() + 1);
-        assert_eq!(map[6], out.iter().position(|i| matches!(i, Instruction::ConstNum(v) if *v == 7.0)).unwrap());
+        assert_eq!(
+            map[6],
+            out.iter()
+                .position(|i| matches!(i, Instruction::ConstNum(v) if *v == 7.0))
+                .unwrap()
+        );
     }
 
     #[test]
@@ -756,7 +797,10 @@ mod tests {
             Instruction::ConstNum(1.0),
             Instruction::Sub,
             Instruction::Ret,
-            Instruction::Call { target: 1, arg_count: 0 }, // 5
+            Instruction::Call {
+                target: 1,
+                arg_count: 0,
+            }, // 5
             Instruction::JumpIfFalse(8),
             Instruction::Jump(5),
             Instruction::Halt, // 8
@@ -802,11 +846,7 @@ mod tests {
 
     #[test]
     fn dead_store_unused_slot_becomes_pop() {
-        let input = vec![
-            Instruction::ConstNum(1.0),
-            Instruction::StoreSlot(7),
-            Instruction::Halt,
-        ];
+        let input = vec![Instruction::ConstNum(1.0), Instruction::StoreSlot(7), Instruction::Halt];
         let (out, _) = optimize_bytecode_with_map(&input);
         assert!(
             matches!(out.as_slice(), [Instruction::ConstNum(x), Instruction::Pop, Instruction::Halt] if *x == 1.0),

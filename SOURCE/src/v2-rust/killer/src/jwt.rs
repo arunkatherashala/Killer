@@ -111,7 +111,9 @@ mod pubkey;
 
 /// The public-key algorithms that a `jwt-pubkey` build has.
 #[cfg(not(feature = "jwt-pubkey"))]
-const PUBKEY_ALGS: [&str; 9] = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "EdDSA"];
+const PUBKEY_ALGS: [&str; 9] = [
+    "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "EdDSA",
+];
 
 /// Map an algorithm name to a supported one, or say why it is refused.
 fn parse_alg(name: &str) -> Result<Alg, String> {
@@ -119,7 +121,9 @@ fn parse_alg(name: &str) -> Result<Alg, String> {
         "HS256" => return Ok(Alg::Hs256),
         "HS384" => return Ok(Alg::Hs384),
         "HS512" => return Ok(Alg::Hs512),
-        n if n.eq_ignore_ascii_case("none") => return Err("algorithm 'none' is never accepted (unsigned tokens are refused)".to_string()),
+        n if n.eq_ignore_ascii_case("none") => {
+            return Err("algorithm 'none' is never accepted (unsigned tokens are refused)".to_string())
+        }
         _ => {}
     }
     #[cfg(feature = "jwt-pubkey")]
@@ -128,7 +132,10 @@ fn parse_alg(name: &str) -> Result<Alg, String> {
     }
     #[cfg(not(feature = "jwt-pubkey"))]
     if PUBKEY_ALGS.contains(&name) {
-        return Err(format!("unsupported algorithm {}: needs the jwt-pubkey feature (build with --features jwt-pubkey)", name));
+        return Err(format!(
+            "unsupported algorithm {}: needs the jwt-pubkey feature (build with --features jwt-pubkey)",
+            name
+        ));
     }
     if name == "ES512" {
         return Err("unsupported algorithm ES512: P-521 is not supported".to_string());
@@ -212,7 +219,10 @@ pub fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
 fn check_key_arg(v: &Value, who: &str) -> Result<(), String> {
     match v {
         Value::Str(_) | Value::Bytes(_) | Value::Dict(_) => Ok(()),
-        _ => Err(format!("{}(): the secret must be a string or bytes (or a PEM string / JWK dict for a public-key algorithm)", who)),
+        _ => Err(format!(
+            "{}(): the secret must be a string or bytes (or a PEM string / JWK dict for a public-key algorithm)",
+            who
+        )),
     }
 }
 
@@ -226,7 +236,13 @@ fn hmac_secret(alg: Alg, v: &Value, who: &str) -> Result<Vec<u8>, String> {
     let key = match v {
         Value::Str(s) => s.as_bytes().to_vec(),
         Value::Bytes(b) => b.clone(),
-        Value::Dict(_) => return Err(format!("{}(): {} needs a secret string or bytes, not a key dict (JWK)", who, alg.name())),
+        Value::Dict(_) => {
+            return Err(format!(
+                "{}(): {} needs a secret string or bytes, not a key dict (JWK)",
+                who,
+                alg.name()
+            ))
+        }
         _ => return Err(format!("{}(): the secret must be a string or bytes", who)),
     };
     if looks_like_pem(&key) {
@@ -263,7 +279,9 @@ fn opts_dict(v: Option<&Value>, who: &str) -> Result<Option<SharedDict>, String>
 }
 
 fn opt(d: &Option<SharedDict>, key: &str) -> Option<Value> {
-    d.as_ref().and_then(|d| d.get(key)).filter(|v| !matches!(v, Value::Null))
+    d.as_ref()
+        .and_then(|d| d.get(key))
+        .filter(|v| !matches!(v, Value::Null))
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -299,7 +317,10 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
     };
     let signer = Signer::new(alg, &args[1], W)?;
 
-    let mut header: Vec<(String, Value)> = vec![("alg".to_string(), Value::Str(alg.name().into())), ("typ".to_string(), Value::Str("JWT".into()))];
+    let mut header: Vec<(String, Value)> = vec![
+        ("alg".to_string(), Value::Str(alg.name().into())),
+        ("typ".to_string(), Value::Str("JWT".into())),
+    ];
     match opt(&opts, "kid") {
         None => {}
         Some(Value::Str(k)) => header.push(("kid".to_string(), Value::Str(k))),
@@ -314,7 +335,9 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
     match opt(&opts, "expires_in") {
         None => {}
         Some(v) => {
-            let secs = num(&v).filter(|s| *s > 0.0).ok_or("jwt_sign(): opts.expires_in must be a positive number of seconds")?;
+            let secs = num(&v)
+                .filter(|s| *s > 0.0)
+                .ok_or("jwt_sign(): opts.expires_in must be a positive number of seconds")?;
             let now = now_secs().floor();
             pairs.retain(|(k, _)| k != "iat" && k != "exp");
             pairs.push(("iat".to_string(), Value::Number(now)));
@@ -322,8 +345,10 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
         }
     }
 
-    let header_json = crate::json_lang::stringify(&Value::Dict(SharedDict::from_pairs(header)), 0).map_err(|e| format!("jwt_sign(): {}", e))?;
-    let claims_json = crate::json_lang::stringify(&Value::Dict(SharedDict::from_pairs(pairs)), 0).map_err(|e| format!("jwt_sign(): {}", e))?;
+    let header_json = crate::json_lang::stringify(&Value::Dict(SharedDict::from_pairs(header)), 0)
+        .map_err(|e| format!("jwt_sign(): {}", e))?;
+    let claims_json = crate::json_lang::stringify(&Value::Dict(SharedDict::from_pairs(pairs)), 0)
+        .map_err(|e| format!("jwt_sign(): {}", e))?;
     if claims_json.len() > MAX_TOKEN_BYTES {
         return Err(format!("jwt_sign(): token too large (limit {} bytes)", MAX_TOKEN_BYTES));
     }
@@ -334,7 +359,11 @@ fn sign_builtin(args: &[Value]) -> Result<String, String> {
     token.push('.');
     token.push_str(&b64url_encode(&sig));
     if token.len() > MAX_TOKEN_BYTES {
-        return Err(format!("jwt_sign(): token too large ({} bytes, limit {})", token.len(), MAX_TOKEN_BYTES));
+        return Err(format!(
+            "jwt_sign(): token too large ({} bytes, limit {})",
+            token.len(),
+            MAX_TOKEN_BYTES
+        ));
     }
     Ok(token)
 }
@@ -443,17 +472,23 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
             for x in a.to_vec() {
                 match x {
                     Value::Str(s) if s.eq_ignore_ascii_case("none") => {} // never allowed; the header check reports it
-                    Value::Str(s) => out.push(parse_alg(&s).map_err(|e| format!("jwt_verify(): opts.algorithms: {}", e))?),
+                    Value::Str(s) => {
+                        out.push(parse_alg(&s).map_err(|e| format!("jwt_verify(): opts.algorithms: {}", e))?)
+                    }
                     _ => return Err("jwt_verify(): opts.algorithms must be a list of strings".to_string()),
                 }
             }
             out
         }
-        Some(_) => return Err("jwt_verify(): opts.algorithms must be a list of strings such as [\"HS256\"]".to_string()),
+        Some(_) => {
+            return Err("jwt_verify(): opts.algorithms must be a list of strings such as [\"HS256\"]".to_string())
+        }
     };
     let leeway = match opt(&opts, "leeway") {
         None => DEFAULT_LEEWAY,
-        Some(v) => num(&v).filter(|l| *l >= 0.0).ok_or("jwt_verify(): opts.leeway must be a non-negative number of seconds")?,
+        Some(v) => num(&v)
+            .filter(|l| *l >= 0.0)
+            .ok_or("jwt_verify(): opts.leeway must be a non-negative number of seconds")?,
     };
     let require_exp = match opt(&opts, "require_exp") {
         None => true,
@@ -469,7 +504,11 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
 
     // ---- shape ----
     if token.len() > MAX_TOKEN_BYTES {
-        return Err(format!("jwt_verify(): token too large ({} bytes, limit {})", token.len(), MAX_TOKEN_BYTES));
+        return Err(format!(
+            "jwt_verify(): token too large ({} bytes, limit {})",
+            token.len(),
+            MAX_TOKEN_BYTES
+        ));
     }
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
@@ -489,7 +528,11 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
     let alg = parse_alg(&alg_name).map_err(|e| format!("jwt_verify(): {}", e))?;
     if !allowed.contains(&alg) {
         let names: Vec<&str> = allowed.iter().map(|a| a.name()).collect();
-        return Err(format!("jwt_verify(): algorithm {} is not allowed (allowed: {})", alg.name(), names.join(", ")));
+        return Err(format!(
+            "jwt_verify(): algorithm {} is not allowed (allowed: {})",
+            alg.name(),
+            names.join(", ")
+        ));
     }
     if header.get("crit").is_some() {
         return Err("jwt_verify(): header has crit extensions, which are not supported".to_string());
@@ -507,7 +550,9 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
     let time_claim = |k: &str| -> Result<Option<f64>, String> {
         match claims.get(k) {
             None | Some(Value::Null) => Ok(None),
-            Some(v) => num(&v).map(Some).ok_or(format!("jwt_verify(): claim {} must be a number of unix seconds", k)),
+            Some(v) => num(&v)
+                .map(Some)
+                .ok_or(format!("jwt_verify(): claim {} must be a number of unix seconds", k)),
         }
     };
     match time_claim("exp")? {
@@ -516,7 +561,11 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
                 return Err("jwt_verify(): token expired (exp is in the past)".to_string());
             }
         }
-        None if require_exp => return Err("jwt_verify(): token has no exp claim (set opts.require_exp to false to allow that)".to_string()),
+        None if require_exp => {
+            return Err(
+                "jwt_verify(): token has no exp claim (set opts.require_exp to false to allow that)".to_string(),
+            )
+        }
         None => {}
     }
     if let Some(nbf) = time_claim("nbf")? {
@@ -531,7 +580,10 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
     }
     let token_aud = match claims.get("aud") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(string_set(&v, "claim aud").map_err(|_| "jwt_verify(): claim aud must be a string or a list of strings".to_string())?),
+        Some(v) => Some(
+            string_set(&v, "claim aud")
+                .map_err(|_| "jwt_verify(): claim aud must be a string or a list of strings".to_string())?,
+        ),
     };
     match (&want_aud, &token_aud) {
         (Some(want), Some(have)) => {
@@ -540,7 +592,9 @@ fn verify_builtin(args: &[Value]) -> Result<Value, String> {
             }
         }
         (Some(_), None) => return Err("jwt_verify(): token has no audience (aud) but opts.aud was given".to_string()),
-        (None, Some(_)) => return Err("jwt_verify(): token has an audience (aud); pass the expected one as opts.aud".to_string()),
+        (None, Some(_)) => {
+            return Err("jwt_verify(): token has an audience (aud); pass the expected one as opts.aud".to_string())
+        }
         (None, None) => {}
     }
     if let Some(want) = &want_iss {
@@ -564,7 +618,10 @@ mod tests {
     #[test]
     fn hmac_sha2_rfc_4231_case_2() {
         let (k, d) = (b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(hex(&Alg::Hs256.mac(k, d)), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        assert_eq!(
+            hex(&Alg::Hs256.mac(k, d)),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
         assert_eq!(
             hex(&Alg::Hs384.mac(k, d)),
             "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"
@@ -577,9 +634,14 @@ mod tests {
 
     #[test]
     fn rfc7515_a1_signature_is_reproduced() {
-        let key = b64url_decode("AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow").unwrap();
+        let key =
+            b64url_decode("AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow")
+                .unwrap();
         let input = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ";
-        assert_eq!(b64url_encode(&Alg::Hs256.mac(&key, input.as_bytes())), "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+        assert_eq!(
+            b64url_encode(&Alg::Hs256.mac(&key, input.as_bytes())),
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        );
     }
 
     #[test]
@@ -591,7 +653,15 @@ mod tests {
             assert_eq!(b64url_decode(&e).unwrap(), data);
         }
         // RFC 4648 section 10 vectors, unpadded
-        for (plain, enc) in [("", ""), ("f", "Zg"), ("fo", "Zm8"), ("foo", "Zm9v"), ("foob", "Zm9vYg"), ("fooba", "Zm9vYmE"), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg"),
+            ("fo", "Zm8"),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg"),
+            ("fooba", "Zm9vYmE"),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(b64url_encode(plain.as_bytes()), enc);
             assert_eq!(b64url_decode(enc).unwrap(), plain.as_bytes());
         }
@@ -613,7 +683,10 @@ mod tests {
 
     #[cfg(feature = "jwt-pubkey")]
     fn unhex(h: &str) -> Vec<u8> {
-        (0..h.len()).step_by(2).filter_map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok()).collect()
+        (0..h.len())
+            .step_by(2)
+            .filter_map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok())
+            .collect()
     }
 
     /// RFC 6979 appendix A.2.5: P-256, SHA-256, message "sample". Deterministic signing must give exactly this
@@ -621,7 +694,9 @@ mod tests {
     #[cfg(feature = "jwt-pubkey")]
     #[test]
     fn es256_signing_matches_rfc6979_a_2_5() {
-        let x: [u8; 32] = unhex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721").try_into().unwrap();
+        let x: [u8; 32] = unhex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+            .try_into()
+            .unwrap();
         let k = p256::ecdsa::SigningKey::from_bytes(&x.into()).unwrap();
         let sig = pubkey::SignKey::P256(k.clone()).sign(b"sample").unwrap();
         assert_eq!(
@@ -637,7 +712,8 @@ mod tests {
     #[cfg(feature = "jwt-pubkey")]
     #[test]
     fn es384_signing_matches_rfc6979_a_2_6() {
-        let x = unhex("6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5");
+        let x =
+            unhex("6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5");
         let k = p384::ecdsa::SigningKey::from_slice(&x).unwrap();
         let sig = pubkey::SignKey::P384(k.clone()).sign(b"sample").unwrap();
         assert_eq!(
@@ -657,12 +733,41 @@ mod tests {
         use super::super::*;
         use super::hex;
 
-        const A2_N: &str = concat!("ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJ", "PMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0", "LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uD", "Zlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2", "PAcDTW9gb54h4FRWyuXpoQ");
-        const A2_E: &str = concat!("AQAB");
-        const A2_D: &str = concat!("Eq5xpGnNCivDflJsRQBXHx1hdR1k6Ulwe2JZD50LpXyWPEAeP88vLNO97IjlA7_GQ5sLKMgvfTeXZx9S", "E-7YwVol2NXOoAJe46sui395IW_GO-pWJ1O0BkTGoVEn2bKVRUCgu-GjBVaYLU6f3l9kJfFNS3E0QbVd", "xzubSu3Mkqzjkn439X0M_V51gfpRLI9JYanrC4D4qAdGcopV_0ZHHzQlBjudU2QvXt4ehNYTCBr6XCLQ", "UShb1juUO1ZdiYoFaFQT5Tw8bGUl_x_jTj3ccPDVZFD9pIuhLhBOneufuBiB4cS98l2SR_RQyGWSeWjn", "czT0QU91p1DhOVRuOopznQ");
-        const A2_P: &str = concat!("4BzEEOtIpmVdVEZNCqS7baC4crd0pqnRH_5IB3jw3bcxGn6QLvnEtfdUdiYrqBdss1l58BQ3KhooKeQT", "a9AB0Hw_Py5PJdTJNPY8cQn7ouZ2KKDcmnPGBY5t7yLc1QlQ5xHdwW1VhvKn-nXqhJTBgIPgtldC-KDV", "5z-y2XDwGUc");
-        const A2_Q: &str = concat!("uQPEfgmVtjL0Uyyx88GZFF1fOunH3-7cepKmtH4pxhtCoHqpWmT8YAmZxaewHgHAjLYsp1ZSe7zFYHj7", "C6ul7TjeLQeZD_YwD66t62wDmpe_HlB-TnBA-njbglfIsRLtXlnDzQkv5dTltRJ11BKBBypeeF6689rj", "cJIDEz9RWdc");
-        const A2_SIG_HEX: &str = concat!("702e218943e88fd11eb5d82dbf7845f34106ae1b81fff7731116add1717d8365", "6d420afd3c96eedd73a2663e5166687b000b87226e0187ed1073f945e582adfc", "ef16d85a798ee8c66ddb3db8975b17d09402beedd5d9d97007108db28160d5f8", "040ca7445762b81fbe7ff9d92e0ae76f24f25b33bbe6f44ae61eb1040acb2004", "4d3ef9128ed40130795bd4bd3b41eecad066ab651981fde48df77f372dc38b9f", "afdd3befb18b5da3cc3c2eb02f9e3a41d612caad15911273a05f23b9e838faaf", "849d698429ef5a1e88798236c3d40e604522a544c8f27a7a2db80663d16cf7ca", "ea56de405cb2215a45b2c25566b55ac1a748a070dfc8a32a469543d019eefb47");
+        const A2_N: &str = concat!(
+            "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJ",
+            "PMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0",
+            "LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uD",
+            "Zlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2",
+            "PAcDTW9gb54h4FRWyuXpoQ"
+        );
+        const A2_E: &str = "AQAB";
+        const A2_D: &str = concat!(
+            "Eq5xpGnNCivDflJsRQBXHx1hdR1k6Ulwe2JZD50LpXyWPEAeP88vLNO97IjlA7_GQ5sLKMgvfTeXZx9S",
+            "E-7YwVol2NXOoAJe46sui395IW_GO-pWJ1O0BkTGoVEn2bKVRUCgu-GjBVaYLU6f3l9kJfFNS3E0QbVd",
+            "xzubSu3Mkqzjkn439X0M_V51gfpRLI9JYanrC4D4qAdGcopV_0ZHHzQlBjudU2QvXt4ehNYTCBr6XCLQ",
+            "UShb1juUO1ZdiYoFaFQT5Tw8bGUl_x_jTj3ccPDVZFD9pIuhLhBOneufuBiB4cS98l2SR_RQyGWSeWjn",
+            "czT0QU91p1DhOVRuOopznQ"
+        );
+        const A2_P: &str = concat!(
+            "4BzEEOtIpmVdVEZNCqS7baC4crd0pqnRH_5IB3jw3bcxGn6QLvnEtfdUdiYrqBdss1l58BQ3KhooKeQT",
+            "a9AB0Hw_Py5PJdTJNPY8cQn7ouZ2KKDcmnPGBY5t7yLc1QlQ5xHdwW1VhvKn-nXqhJTBgIPgtldC-KDV",
+            "5z-y2XDwGUc"
+        );
+        const A2_Q: &str = concat!(
+            "uQPEfgmVtjL0Uyyx88GZFF1fOunH3-7cepKmtH4pxhtCoHqpWmT8YAmZxaewHgHAjLYsp1ZSe7zFYHj7",
+            "C6ul7TjeLQeZD_YwD66t62wDmpe_HlB-TnBA-njbglfIsRLtXlnDzQkv5dTltRJ11BKBBypeeF6689rj",
+            "cJIDEz9RWdc"
+        );
+        const A2_SIG_HEX: &str = concat!(
+            "702e218943e88fd11eb5d82dbf7845f34106ae1b81fff7731116add1717d8365",
+            "6d420afd3c96eedd73a2663e5166687b000b87226e0187ed1073f945e582adfc",
+            "ef16d85a798ee8c66ddb3db8975b17d09402beedd5d9d97007108db28160d5f8",
+            "040ca7445762b81fbe7ff9d92e0ae76f24f25b33bbe6f44ae61eb1040acb2004",
+            "4d3ef9128ed40130795bd4bd3b41eecad066ab651981fde48df77f372dc38b9f",
+            "afdd3befb18b5da3cc3c2eb02f9e3a41d612caad15911273a05f23b9e838faaf",
+            "849d698429ef5a1e88798236c3d40e604522a544c8f27a7a2db80663d16cf7ca",
+            "ea56de405cb2215a45b2c25566b55ac1a748a070dfc8a32a469543d019eefb47"
+        );
 
         const A2_INPUT: &str = concat!(
             "eyJhbGciOiJSUzI1NiJ9",
@@ -724,10 +829,20 @@ mod tests {
     #[test]
     fn eddsa_signature_matches_rfc8037_a_4() {
         let d = |pairs: &[(&str, &str)]| {
-            Value::Dict(SharedDict::from_pairs(pairs.iter().map(|(k, v)| (k.to_string(), Value::Str((*v).into()))).collect()))
+            Value::Dict(SharedDict::from_pairs(
+                pairs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), Value::Str((*v).into())))
+                    .collect(),
+            ))
         };
         let x = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
-        let private = d(&[("kty", "OKP"), ("crv", "Ed25519"), ("d", "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A"), ("x", x)]);
+        let private = d(&[
+            ("kty", "OKP"),
+            ("crv", "Ed25519"),
+            ("d", "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A"),
+            ("x", x),
+        ]);
         let public = d(&[("kty", "OKP"), ("crv", "Ed25519"), ("x", x)]);
         let input = b"eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc";
         let k = pubkey::signing_key(pubkey::PkAlg::EdDsa, &private, "jwt_sign").unwrap();
@@ -741,7 +856,9 @@ mod tests {
         );
         let v = pubkey::verifying_key(pubkey::PkAlg::EdDsa, &public, "jwt_verify").unwrap();
         assert!(v.verify(input, &sig).is_ok());
-        assert!(v.verify(b"eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmd", &sig).is_err());
+        assert!(v
+            .verify(b"eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmd", &sig)
+            .is_err());
     }
 
     #[test]

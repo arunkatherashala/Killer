@@ -10,17 +10,14 @@ use std::collections::HashMap;
 pub fn parse_model_params(params: &Value) -> HashMap<String, String> {
     let mut result = HashMap::new();
 
-    match params {
-        Value::Dict(map) => {
-            for (key, val) in map.iter() {
-                if let Value::Str(s) = val {
-                    result.insert(key.clone(), s.to_string());
-                } else {
-                    result.insert(key.clone(), val.to_string().into());
-                }
+    if let Value::Dict(map) = params {
+        for (key, val) in map.iter() {
+            if let Value::Str(s) = val {
+                result.insert(key.clone(), s.to_string());
+            } else {
+                result.insert(key.clone(), val.to_string());
             }
         }
-        _ => {}
     }
 
     result
@@ -28,11 +25,7 @@ pub fn parse_model_params(params: &Value) -> HashMap<String, String> {
 
 /// Validate and normalize a model name
 pub fn normalize_model_name(model: &str) -> String {
-    model
-        .to_lowercase()
-        .trim()
-        .replace(" ", "-")
-        .replace("_", "-")
+    model.to_lowercase().trim().replace(" ", "-").replace("_", "-")
 }
 
 /// Generate a cache key from parameters
@@ -121,10 +114,7 @@ pub fn value_to_embedding(value: &Value) -> Option<Vec<f32>> {
 
 /// Convert embedding vector to Value
 pub fn embedding_to_value(embedding: &[f32]) -> Value {
-    let arr: Vec<Value> = embedding
-        .iter()
-        .map(|&f| Value::Number(f as f64))
-        .collect();
+    let arr: Vec<Value> = embedding.iter().map(|&f| Value::Number(f as f64)).collect();
     Value::from(arr)
 }
 
@@ -162,10 +152,7 @@ pub fn format_error(error: &str) -> Value {
     Value::Dict(crate::value::SharedDict::new({
         let mut map = HashMap::new();
         map.insert("error".to_string(), Value::Str(error.to_string().into()));
-        map.insert(
-            "code".to_string(),
-            Value::Str("AI_ERROR".to_string().into()),
-        );
+        map.insert("code".to_string(), Value::Str("AI_ERROR".to_string().into()));
         map
     }))
 }

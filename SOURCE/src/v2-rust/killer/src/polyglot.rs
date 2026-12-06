@@ -78,16 +78,45 @@ pub struct LangRuntime {
     pub kind: Kind,
 }
 
-const fn script(name: &'static str, aliases: &'static [&'static str], executables: &'static [&'static str], ext: &'static str, pre_args: &'static [&'static str], detect_args: &'static [&'static str]) -> LangRuntime {
-    LangRuntime { name, aliases, executables, ext, pre_args, detect_args, kind: Kind::Script }
+const fn script(
+    name: &'static str,
+    aliases: &'static [&'static str],
+    executables: &'static [&'static str],
+    ext: &'static str,
+    pre_args: &'static [&'static str],
+    detect_args: &'static [&'static str],
+) -> LangRuntime {
+    LangRuntime {
+        name,
+        aliases,
+        executables,
+        ext,
+        pre_args,
+        detect_args,
+        kind: Kind::Script,
+    }
 }
 
 const PS_FLAGS: &[&str] = &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"];
-const PS_DETECT: &[&str] = &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$PSVersionTable.PSVersion.ToString()"];
+const PS_DETECT: &[&str] = &[
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-Command",
+    "$PSVersionTable.PSVersion.ToString()",
+];
 
 /// Every supported language.
 pub static RUNTIMES: &[LangRuntime] = &[
-    script("python", &["python3"], &["python3", "python", "py"], "py", &[], &["--version"]),
+    script(
+        "python",
+        &["python3"],
+        &["python3", "python", "py"],
+        "py",
+        &[],
+        &["--version"],
+    ),
     script("node", &["js"], &["node", "nodejs"], "js", &[], &["--version"]),
     script("ts", &["typescript"], &["ts-node"], "ts", &[], &["--version"]),
     script("ruby", &[], &["ruby", "ruby3"], "rb", &[], &["--version"]),
@@ -98,17 +127,63 @@ pub static RUNTIMES: &[LangRuntime] = &[
     script("go", &[], &["go"], "go", &["run"], &["version"]),
     script("bash", &[], &["bash"], "sh", &[], &["-c", "echo $BASH_VERSION"]),
     script("sh", &[], &["sh"], "sh", &[], &["-c", "exit 0"]),
-    script("powershell", &["ps", "pwsh"], &["powershell", "pwsh"], "ps1", PS_FLAGS, PS_DETECT),
+    script(
+        "powershell",
+        &["ps", "pwsh"],
+        &["powershell", "pwsh"],
+        "ps1",
+        PS_FLAGS,
+        PS_DETECT,
+    ),
     script("swift", &[], &["swift"], "swift", &[], &["--version"]),
-    script("kotlin", &[], &["kotlin", "kotlinc-jvm"], "kts", &["-script"], &["-version"]),
+    script(
+        "kotlin",
+        &[],
+        &["kotlin", "kotlinc-jvm"],
+        "kts",
+        &["-script"],
+        &["-version"],
+    ),
     script("scala", &[], &["scala", "scala3"], "sc", &[], &["-version"]),
     script("elixir", &[], &["elixir"], "exs", &[], &["--version"]),
     script("haskell", &[], &["runghc", "runhaskell"], "hs", &[], &["--version"]),
     script("zig", &[], &["zig"], "zig", &["run"], &["version"]),
-    LangRuntime { name: "java", aliases: &[], executables: &["java"], ext: "java", pre_args: &[], detect_args: &["-version"], kind: Kind::Java },
-    LangRuntime { name: "rust", aliases: &[], executables: &["rustc"], ext: "rs", pre_args: &[], detect_args: &["--version"], kind: Kind::Rust },
-    LangRuntime { name: "c", aliases: &[], executables: &["gcc", "clang", "cc"], ext: "c", pre_args: &[], detect_args: &["--version"], kind: Kind::C },
-    LangRuntime { name: "cpp", aliases: &["c++"], executables: &["g++", "clang++", "c++"], ext: "cpp", pre_args: &[], detect_args: &["--version"], kind: Kind::Cpp },
+    LangRuntime {
+        name: "java",
+        aliases: &[],
+        executables: &["java"],
+        ext: "java",
+        pre_args: &[],
+        detect_args: &["-version"],
+        kind: Kind::Java,
+    },
+    LangRuntime {
+        name: "rust",
+        aliases: &[],
+        executables: &["rustc"],
+        ext: "rs",
+        pre_args: &[],
+        detect_args: &["--version"],
+        kind: Kind::Rust,
+    },
+    LangRuntime {
+        name: "c",
+        aliases: &[],
+        executables: &["gcc", "clang", "cc"],
+        ext: "c",
+        pre_args: &[],
+        detect_args: &["--version"],
+        kind: Kind::C,
+    },
+    LangRuntime {
+        name: "cpp",
+        aliases: &["c++"],
+        executables: &["g++", "clang++", "c++"],
+        ext: "cpp",
+        pre_args: &[],
+        detect_args: &["--version"],
+        kind: Kind::Cpp,
+    },
 ];
 
 /// Find the runtime for a language name or alias (case-insensitive).
@@ -126,7 +201,13 @@ pub fn is_known_lang(lang: &str) -> bool {
 pub fn supported_list() -> String {
     RUNTIMES
         .iter()
-        .map(|r| if r.aliases.is_empty() { r.name.to_string() } else { format!("{} ({})", r.name, r.aliases.join(", ")) })
+        .map(|r| {
+            if r.aliases.is_empty() {
+                r.name.to_string()
+            } else {
+                format!("{} ({})", r.name, r.aliases.join(", "))
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -150,18 +231,47 @@ pub fn override_vars(key: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PolyglotError {
     UnknownLang(String),
-    RuntimeMissing { lang: String, detail: String },
+    RuntimeMissing {
+        lang: String,
+        detail: String,
+    },
     /// `tree_killed`: every process of the block is proven dead (see `kill_tree`). `app_alias`:
     /// the runtime is a Windows Store app alias, whose children cannot be contained.
-    Timeout { lang: String, secs: f64, tree_killed: bool, app_alias: bool },
+    Timeout {
+        lang: String,
+        secs: f64,
+        tree_killed: bool,
+        app_alias: bool,
+    },
     /// The block (or its compile step, `stage == "compile"`) exited with a non-zero code
     /// (`code == None`: killed by a signal).
-    NonZeroExit { lang: String, stage: &'static str, code: Option<i32>, stderr: String, stdout: String },
-    OutputTooLarge { lang: String, limit: usize, tree_killed: bool, app_alias: bool },
-    PolicyDenied { lang: String, reason: String },
-    Spawn { lang: String, detail: String },
+    NonZeroExit {
+        lang: String,
+        stage: &'static str,
+        code: Option<i32>,
+        stderr: String,
+        stdout: String,
+    },
+    OutputTooLarge {
+        lang: String,
+        limit: usize,
+        tree_killed: bool,
+        app_alias: bool,
+    },
+    PolicyDenied {
+        lang: String,
+        reason: String,
+    },
+    Spawn {
+        lang: String,
+        detail: String,
+    },
     /// The block hit `KILLER_POLYGLOT_MAX_MEMORY_MB` or `KILLER_POLYGLOT_MAX_CPU_S`.
-    Limit { lang: String, resource: Resource, stderr: String },
+    Limit {
+        lang: String,
+        resource: Resource,
+        stderr: String,
+    },
 }
 
 /// A resource limit a block can hit.
@@ -215,7 +325,9 @@ fn killed_text(lang: &str, tree_killed: bool, app_alias: bool) -> String {
     let mut t = "; the block's process was killed but child processes may still be running".to_string();
     if app_alias {
         let var = override_vars(lang).into_iter().next().unwrap_or_default();
-        t.push_str(&format!(" (Windows Store app alias {lang} cannot be contained: set {var} to a regular {lang}.exe)"));
+        t.push_str(&format!(
+            " (Windows Store app alias {lang} cannot be contained: set {var} to a regular {lang}.exe)"
+        ));
     }
     t
 }
@@ -337,38 +449,64 @@ impl Limits {
 }
 
 fn truthy(v: &Option<String>) -> bool {
-    matches!(v.as_deref().map(|s| s.trim().to_lowercase()).as_deref(), Some("1") | Some("true") | Some("yes") | Some("on"))
+    matches!(
+        v.as_deref().map(|s| s.trim().to_lowercase()).as_deref(),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    )
 }
 
 impl Settings {
     /// Build from a variable lookup (testable).
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Settings {
-        let strict = matches!(get("KILLER_PROFILE").map(|s| s.trim().to_lowercase()).as_deref(), Some("strict") | Some("prod") | Some("production"));
+        let strict = matches!(
+            get("KILLER_PROFILE").map(|s| s.trim().to_lowercase()).as_deref(),
+            Some("strict") | Some("prod") | Some("production")
+        );
         let allow = match get("KILLER_POLYGLOT_ALLOW") {
             None => Allow::Unset,
             Some(v) => {
-                let items: Vec<String> = v.split(|c: char| c == ',' || c.is_whitespace()).map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+                let items: Vec<String> = v
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 if items.iter().any(|s| s == "all" || s == "*") {
                     Allow::All
                 } else {
-                    Allow::Only(items.iter().filter(|s| *s != "none").map(|s| find_runtime(s).map(|r| r.name.to_string()).unwrap_or_else(|| s.clone())).collect())
+                    Allow::Only(
+                        items
+                            .iter()
+                            .filter(|s| *s != "none")
+                            .map(|s| find_runtime(s).map(|r| r.name.to_string()).unwrap_or_else(|| s.clone()))
+                            .collect(),
+                    )
                 }
             }
         };
         let timeout = match get("KILLER_POLYGLOT_TIMEOUT").and_then(|v| v.trim().parse::<f64>().ok()) {
-            Some(s) if s == 0.0 => None,
+            Some(0.0) => None,
             Some(s) if s > 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
             _ => Some(Duration::from_secs(DEFAULT_TIMEOUT_S)),
         };
-        let max_output = get("KILLER_POLYGLOT_MAX_OUTPUT").and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(DEFAULT_MAX_OUTPUT);
-        let env_pass = get("KILLER_POLYGLOT_ENV_PASS").map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+        let max_output = get("KILLER_POLYGLOT_MAX_OUTPUT")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(DEFAULT_MAX_OUTPUT);
+        let env_pass = get("KILLER_POLYGLOT_ENV_PASS")
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         let max_memory_mb = match get("KILLER_POLYGLOT_MAX_MEMORY_MB").and_then(|v| v.trim().parse::<u64>().ok()) {
             Some(0) => None,
             Some(n) => Some(n),
             None => Some(DEFAULT_MAX_MEMORY_MB),
         };
         let max_cpu = match get("KILLER_POLYGLOT_MAX_CPU_S").and_then(|v| v.trim().parse::<f64>().ok()) {
-            Some(s) if s == 0.0 => None,
+            Some(0.0) => None,
             Some(s) if s > 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
             _ => timeout,
         };
@@ -378,7 +516,12 @@ impl Settings {
         };
         let images = RUNTIMES
             .iter()
-            .filter_map(|rt| get(&crate::polyglot_sandbox::image_var(rt.name)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| (rt.name.to_string(), v)))
+            .filter_map(|rt| {
+                get(&crate::polyglot_sandbox::image_var(rt.name))
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .map(|v| (rt.name.to_string(), v))
+            })
             .collect();
         Settings {
             max_memory_mb,
@@ -392,7 +535,9 @@ impl Settings {
             max_output,
             env_pass,
             ai: truthy(&get("KILLER_POLYGLOT_AI")),
-            audit_log: get("KILLER_AUDIT_LOG").filter(|s| !s.trim().is_empty()).map(PathBuf::from),
+            audit_log: get("KILLER_AUDIT_LOG")
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from),
             audit_code: truthy(&get("KILLER_AUDIT_CODE")),
         }
     }
@@ -403,17 +548,27 @@ impl Settings {
 
     /// Limits of a run step.
     pub fn run_limits(&self) -> Limits {
-        Limits { memory_mb: self.max_memory_mb, cpu: self.max_cpu }
+        Limits {
+            memory_mb: self.max_memory_mb,
+            cpu: self.max_cpu,
+        }
     }
 
     /// The image a container sandbox runs `lang` in.
     pub fn image(&self, lang: &str) -> Option<String> {
-        self.images.iter().find(|(l, _)| l == lang).map(|(_, i)| i.clone()).or_else(|| crate::polyglot_sandbox::default_image(lang).map(str::to_string))
+        self.images
+            .iter()
+            .find(|(l, _)| l == lang)
+            .map(|(_, i)| i.clone())
+            .or_else(|| crate::polyglot_sandbox::default_image(lang).map(str::to_string))
     }
 
     /// Limits of a compile step: twice the CPU time, like the timeout.
     pub fn compile_limits(&self) -> Limits {
-        Limits { memory_mb: self.max_memory_mb, cpu: self.max_cpu.map(|c| c * 2) }
+        Limits {
+            memory_mb: self.max_memory_mb,
+            cpu: self.max_cpu.map(|c| c * 2),
+        }
     }
 }
 
@@ -427,7 +582,12 @@ pub fn settings() -> &'static Settings {
 
 /// Decide whether `lang` (canonical) may run. `Ok(true)` = allowed, and the one-time warning is due.
 pub fn policy_decision(lang: &str, s: &Settings, process_capability: bool) -> Result<bool, PolyglotError> {
-    let deny = |reason: &str| Err(PolyglotError::PolicyDenied { lang: lang.to_string(), reason: reason.to_string() });
+    let deny = |reason: &str| {
+        Err(PolyglotError::PolicyDenied {
+            lang: lang.to_string(),
+            reason: reason.to_string(),
+        })
+    };
     if !process_capability {
         return deny("the process capability is disabled in this execution context");
     }
@@ -492,12 +652,29 @@ fn probe(path: &Path, args: &[&str]) -> Option<String> {
     cmd.args(args);
     scrub_env(&mut cmd, settings());
     cmd.current_dir(std::env::temp_dir());
-    let c = run_limited(&mut cmd, Some(Duration::from_secs(30)), 64 * 1024, false, Limits::default()).ok()?;
+    let c = run_limited(
+        &mut cmd,
+        Some(Duration::from_secs(30)),
+        64 * 1024,
+        false,
+        Limits::default(),
+    )
+    .ok()?;
     if c.code != Some(0) {
         return None;
     }
-    let text = format!("{}\n{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
-    Some(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string())
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&c.stdout),
+        String::from_utf8_lossy(&c.stderr)
+    );
+    Some(
+        text.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .to_string(),
+    )
 }
 
 fn cache() -> &'static Mutex<HashMap<String, Result<Resolved, String>>> {
@@ -512,7 +689,10 @@ fn resolve_tool(key: &str, exes: &[&str], detect: &[&str]) -> Result<Resolved, S
         return r.clone();
     }
     let r = resolve_uncached(key, exes, detect);
-    cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), r.clone());
+    cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key.to_string(), r.clone());
     r
 }
 
@@ -522,16 +702,34 @@ fn resolve_uncached(key: &str, exes: &[&str], detect: &[&str]) -> Result<Resolve
             let path = crate::tool_path::check_override(&var, &val)?;
             let app_alias = crate::tool_path::is_app_alias(&path);
             return match probe(&path, detect) {
-                Some(version) => Ok(Resolved { path, version, app_alias }),
-                None => Err(format!("{}={} did not run `{}` successfully", var, val, detect.join(" "))),
+                Some(version) => Ok(Resolved {
+                    path,
+                    version,
+                    app_alias,
+                }),
+                None => Err(format!(
+                    "{}={} did not run `{}` successfully",
+                    var,
+                    val,
+                    detect.join(" ")
+                )),
             };
         }
     }
-    let found = candidate_order(exes, &|exe: &str| system_copy(exe).into_iter().chain(crate::tool_path::find_all_on_path(exe)).collect());
+    let found = candidate_order(exes, &|exe: &str| {
+        system_copy(exe)
+            .into_iter()
+            .chain(crate::tool_path::find_all_on_path(exe))
+            .collect()
+    });
     for path in found {
         if let Some(version) = probe(&path, detect) {
             let app_alias = crate::tool_path::is_app_alias(&path);
-            return Ok(Resolved { path, version, app_alias });
+            return Ok(Resolved {
+                path,
+                version,
+                app_alias,
+            });
         }
     }
     Err(format!(
@@ -553,14 +751,19 @@ fn candidate_order(exes: &[&str], find: &dyn Fn(&str) -> Vec<PathBuf>) -> Vec<Pa
             }
         }
     }
-    let (aliases, regular): (Vec<PathBuf>, Vec<PathBuf>) = all.into_iter().partition(|p| crate::tool_path::is_app_alias(p));
+    let (aliases, regular): (Vec<PathBuf>, Vec<PathBuf>) =
+        all.into_iter().partition(|p| crate::tool_path::is_app_alias(p));
     regular.into_iter().chain(aliases).collect()
 }
 
 /// Windows PowerShell lives under %SystemRoot%: prefer that copy.
 #[cfg(windows)]
 fn system_copy(exe: &str) -> Option<PathBuf> {
-    if exe == "powershell" { crate::tool_path::powershell().ok() } else { None }
+    if exe == "powershell" {
+        crate::tool_path::powershell().ok()
+    } else {
+        None
+    }
 }
 #[cfg(not(windows))]
 fn system_copy(_exe: &str) -> Option<PathBuf> {
@@ -569,18 +772,28 @@ fn system_copy(_exe: &str) -> Option<PathBuf> {
 
 /// Resolve the main program of a language.
 pub fn resolve_runtime(rt: &LangRuntime) -> Result<Resolved, PolyglotError> {
-    resolve_tool(rt.name, rt.executables, rt.detect_args).map_err(|detail| PolyglotError::RuntimeMissing { lang: rt.name.to_string(), detail })
+    resolve_tool(rt.name, rt.executables, rt.detect_args).map_err(|detail| PolyglotError::RuntimeMissing {
+        lang: rt.name.to_string(),
+        detail,
+    })
 }
 
 fn resolve_javac() -> Result<Resolved, PolyglotError> {
-    resolve_tool("javac", &["javac"], &["-version"]).map_err(|detail| PolyglotError::RuntimeMissing { lang: "java".to_string(), detail: format!("javac: {}", detail) })
+    resolve_tool("javac", &["javac"], &["-version"]).map_err(|detail| PolyglotError::RuntimeMissing {
+        lang: "java".to_string(),
+        detail: format!("javac: {}", detail),
+    })
 }
 
 /// Every language whose runtime resolves here: `(name, absolute path, version)`.
 pub fn detect_all_runtimes() -> Vec<(String, String)> {
     RUNTIMES
         .iter()
-        .filter_map(|rt| resolve_runtime(rt).ok().map(|r| (rt.name.to_string(), r.path.to_string_lossy().into_owned())))
+        .filter_map(|rt| {
+            resolve_runtime(rt)
+                .ok()
+                .map(|r| (rt.name.to_string(), r.path.to_string_lossy().into_owned()))
+        })
         .collect()
 }
 
@@ -588,16 +801,39 @@ pub fn detect_all_runtimes() -> Vec<(String, String)> {
 
 /// Environment variables a child keeps (when the parent has them). Everything else is removed.
 pub const ENV_ALLOW: &[&str] = &[
-    "PATH", "SYSTEMROOT", "SystemDrive", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LANG", "LC_ALL", "TZ",
+    "PATH",
+    "SYSTEMROOT",
+    "SystemDrive",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LANG",
+    "LC_ALL",
+    "TZ",
     // toolchain locators (no secrets): without them rustup picks another toolchain
-    "RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "RUSTUP_TOOLCHAIN",
 ];
 
 /// Windows basics most programs need to start (no secrets).
 #[cfg(windows)]
 pub const ENV_ALLOW_OS: &[&str] = &[
-    "WINDIR", "COMSPEC", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "APPDATA", "LOCALAPPDATA",
-    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "USERNAME",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "ProgramData",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "USERNAME",
 ];
 #[cfg(not(windows))]
 pub const ENV_ALLOW_OS: &[&str] = &["USER", "LOGNAME"];
@@ -607,7 +843,12 @@ pub const ENV_ALLOW_OS: &[&str] = &["USER", "LOGNAME"];
 /// gets, such as its PATH.
 fn scrub_env(cmd: &mut Command, s: &Settings) {
     cmd.env_clear();
-    for name in ENV_ALLOW.iter().chain(ENV_ALLOW_OS.iter()).map(|n| n.to_string()).chain(s.env_pass.iter().cloned()) {
+    for name in ENV_ALLOW
+        .iter()
+        .chain(ENV_ALLOW_OS.iter())
+        .map(|n| n.to_string())
+        .chain(s.env_pass.iter().cloned())
+    {
         if let Some(v) = crate::tool_path::var_os(&name) {
             cmd.env(&name, v);
         }
@@ -620,8 +861,17 @@ static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// pid + nanosecond clock + per-process counter: unique and not guessable from the pid alone.
 fn unique_temp_name(prefix: &str) -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("{}_{}_{}_{}", prefix, std::process::id(), nanos, TEMP_SEQ.fetch_add(1, Ordering::SeqCst))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{}_{}_{}_{}",
+        prefix,
+        std::process::id(),
+        nanos,
+        TEMP_SEQ.fetch_add(1, Ordering::SeqCst)
+    )
 }
 
 /// A fresh private directory (0700 on Unix) removed on drop, also after errors, timeouts and panics.
@@ -641,10 +891,18 @@ impl WorkDir {
             match b.create(&path) {
                 Ok(()) => return Ok(WorkDir(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(PolyglotError::Spawn { lang: lang.to_string(), detail: format!("cannot create a temp directory: {}", e) }),
+                Err(e) => {
+                    return Err(PolyglotError::Spawn {
+                        lang: lang.to_string(),
+                        detail: format!("cannot create a temp directory: {}", e),
+                    })
+                }
             }
         }
-        Err(PolyglotError::Spawn { lang: lang.to_string(), detail: "cannot create a unique temp directory".to_string() })
+        Err(PolyglotError::Spawn {
+            lang: lang.to_string(),
+            detail: "cannot create a unique temp directory".to_string(),
+        })
     }
 
     /// Create `name` (owner-only on Unix, never an existing file) holding `content`.
@@ -657,8 +915,14 @@ impl WorkDir {
             use std::os::unix::fs::OpenOptionsExt;
             o.mode(0o600);
         }
-        let mut f = o.open(&path).map_err(|e| PolyglotError::Spawn { lang: lang.to_string(), detail: format!("cannot create the block file: {}", e) })?;
-        f.write_all(content.as_bytes()).map_err(|e| PolyglotError::Spawn { lang: lang.to_string(), detail: format!("cannot write the block file: {}", e) })?;
+        let mut f = o.open(&path).map_err(|e| PolyglotError::Spawn {
+            lang: lang.to_string(),
+            detail: format!("cannot create the block file: {}", e),
+        })?;
+        f.write_all(content.as_bytes()).map_err(|e| PolyglotError::Spawn {
+            lang: lang.to_string(),
+            detail: format!("cannot write the block file: {}", e),
+        })?;
         Ok(path)
     }
 }
@@ -784,7 +1048,13 @@ mod job {
         fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
         fn CloseHandle(h: Handle) -> i32;
         fn CreateIoCompletionPort(file: Handle, existing: Handle, key: usize, threads: u32) -> Handle;
-        fn GetQueuedCompletionStatus(port: Handle, bytes: *mut u32, key: *mut usize, overlapped: *mut *mut c_void, millis: u32) -> i32;
+        fn GetQueuedCompletionStatus(
+            port: Handle,
+            bytes: *mut u32,
+            key: *mut usize,
+            overlapped: *mut *mut c_void,
+            millis: u32,
+        ) -> i32;
     }
 
     pub struct Job {
@@ -816,7 +1086,14 @@ mod job {
         }
         // SAFETY: `h` is a job handle this module owns; `info` is a live, correctly laid out
         // JOBOBJECT_EXTENDED_LIMIT_INFORMATION and the length passed is its size.
-        unsafe { SetInformationJobObject(h, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &info as *const ExtendedLimit as *const c_void, std::mem::size_of::<ExtendedLimit>() as u32) != 0 }
+        unsafe {
+            SetInformationJobObject(
+                h,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                &info as *const ExtendedLimit as *const c_void,
+                std::mem::size_of::<ExtendedLimit>() as u32,
+            ) != 0
+        }
     }
 
     impl Job {
@@ -830,17 +1107,31 @@ mod job {
             if h.is_null() {
                 return None;
             }
-            let mut job = Job { h, port: std::ptr::null_mut(), limits };
+            let mut job = Job {
+                h,
+                port: std::ptr::null_mut(),
+                limits,
+            };
             if limits.memory_mb.is_some() || limits.cpu.is_some() {
                 // INVALID_HANDLE_VALUE (-1) with no existing port: a new port not tied to a file
                 // SAFETY: plain call; the returned handle is checked and owned by `job` (closed in drop).
                 let port = unsafe { CreateIoCompletionPort(-1isize as Handle, std::ptr::null_mut(), 0, 1) };
                 if !port.is_null() {
                     job.port = port;
-                    let assoc = AssociatePort { completion_key: std::ptr::null_mut(), completion_port: port };
+                    let assoc = AssociatePort {
+                        completion_key: std::ptr::null_mut(),
+                        completion_port: port,
+                    };
                     // SAFETY: `job.h` is the job created above; `assoc` is a live, correctly laid out
                     // JOBOBJECT_ASSOCIATE_COMPLETION_PORT and the length passed is its size.
-                    let ok = unsafe { SetInformationJobObject(job.h, JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION, &assoc as *const AssociatePort as *const c_void, std::mem::size_of::<AssociatePort>() as u32) } != 0;
+                    let ok = unsafe {
+                        SetInformationJobObject(
+                            job.h,
+                            JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION,
+                            &assoc as *const AssociatePort as *const c_void,
+                            std::mem::size_of::<AssociatePort>() as u32,
+                        )
+                    } != 0;
                     if !ok {
                         // SAFETY: `port` was created above and is closed once; `job.port` is cleared.
                         unsafe { CloseHandle(port) };
@@ -850,7 +1141,9 @@ mod job {
             }
             // SAFETY: `child.as_raw_handle()` is the child's process handle, valid while `child`
             // lives (it is borrowed for this call); `job.h` is the handle created above.
-            if !set_info(job.h, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, &limits) || unsafe { AssignProcessToJobObject(job.h, child.as_raw_handle() as Handle) } == 0 {
+            if !set_info(job.h, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, &limits)
+                || unsafe { AssignProcessToJobObject(job.h, child.as_raw_handle() as Handle) } == 0
+            {
                 return None; // dropping `job` closes the handles; the child is not in it
             }
             Some(job)
@@ -868,7 +1161,15 @@ mod job {
             let mut a = Accounting::default();
             // SAFETY: `self.h` is a valid job handle; `a` is a live, correctly laid out
             // JOBOBJECT_BASIC_ACCOUNTING_INFORMATION and the length passed is its size.
-            let ok = unsafe { QueryInformationJobObject(self.h, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &mut a as *mut Accounting as *mut c_void, std::mem::size_of::<Accounting>() as u32, std::ptr::null_mut()) } != 0;
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.h,
+                    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                    &mut a as *mut Accounting as *mut c_void,
+                    std::mem::size_of::<Accounting>() as u32,
+                    std::ptr::null_mut(),
+                )
+            } != 0;
             ok.then_some(a.total_user_time)
         }
 
@@ -1057,7 +1358,11 @@ mod job {
         let procs = snapshot();
         let me = std::process::id();
         // (pid, creation time, exit time or MAX): a child must be created while its parent lived
-        let mut found: Vec<(u32, u64, u64)> = vec![(root.id(), root_created, if root_exit == 0 { u64::MAX } else { root_exit })];
+        let mut found: Vec<(u32, u64, u64)> = vec![(
+            root.id(),
+            root_created,
+            if root_exit == 0 { u64::MAX } else { root_exit },
+        )];
         let mut grew = true;
         while grew {
             grew = false;
@@ -1087,7 +1392,9 @@ mod job {
             }
             let mut code = 0u32;
             // SAFETY: `h` is a valid process handle with the rights requested above; `code` is live.
-            let dead = unsafe { TerminateProcess(h, 1) != 0 || (GetExitCodeProcess(h, &mut code) != 0 && code != STILL_ACTIVE) };
+            let dead = unsafe {
+                TerminateProcess(h, 1) != 0 || (GetExitCodeProcess(h, &mut code) != 0 && code != STILL_ACTIVE)
+            };
             all &= dead;
             // SAFETY: `h` was opened above and is closed once.
             unsafe { CloseHandle(h) };
@@ -1135,8 +1442,8 @@ fn kill_tree(child: &mut Child, job: Option<&job::Job>, app_alias: bool) -> Kill
         // list the tree first: once a parent dies its children can no longer be told from strangers
         let found = job::descendants(child);
         // a descendant outside our job escaped it: what it started may not be found either
-        let outside = job.map_or(true, |j| found.iter().any(|&pid| !j.holds(pid)));
-        let by_job = job.map_or(false, |j| j.terminate());
+        let outside = job.is_none_or(|j| found.iter().any(|&pid| !j.holds(pid)));
+        let by_job = job.is_some_and(|j| j.terminate());
         let mut killed = by_job;
         if !killed && !matches!(child.try_wait(), Ok(Some(_))) {
             if let Some(root) = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")) {
@@ -1148,7 +1455,7 @@ fn kill_tree(child: &mut Child, job: Option<&job::Job>, app_alias: bool) -> Kill
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
-                    .map_or(false, |s| s.success());
+                    .is_ok_and(|s| s.success());
             }
         }
         let root_done = killed || matches!(child.try_wait(), Ok(Some(_)));
@@ -1161,7 +1468,13 @@ fn kill_tree(child: &mut Child, job: Option<&job::Job>, app_alias: bool) -> Kill
     Killed { tree, app_alias }
 }
 
-fn pump<R: Read + Send + 'static>(mut r: R, total: Arc<AtomicUsize>, cap: usize, over: Arc<AtomicBool>, echo: bool) -> std::thread::JoinHandle<Vec<u8>> {
+fn pump<R: Read + Send + 'static>(
+    mut r: R,
+    total: Arc<AtomicUsize>,
+    cap: usize,
+    over: Arc<AtomicBool>,
+    echo: bool,
+) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 16 * 1024];
@@ -1223,16 +1536,26 @@ fn apply_rlimits(cmd: &mut Command, limits: Limits) {
     let pre = move || -> std::io::Result<()> {
         // soft, hard
         let set = |resource, soft: u64, hard: u64| -> std::io::Result<()> {
-            let mut cur = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            let mut cur = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
             // SAFETY: `cur` is a live rlimit; getrlimit is async-signal-safe.
             if unsafe { libc::getrlimit(resource, &mut cur) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             let cap = |v: u64| -> libc::rlim_t {
                 let v = v as libc::rlim_t;
-                if cur.rlim_max != libc::RLIM_INFINITY && v > cur.rlim_max { cur.rlim_max } else { v }
+                if cur.rlim_max != libc::RLIM_INFINITY && v > cur.rlim_max {
+                    cur.rlim_max
+                } else {
+                    v
+                }
             };
-            let new = libc::rlimit { rlim_cur: cap(soft), rlim_max: cap(hard) };
+            let new = libc::rlimit {
+                rlim_cur: cap(soft),
+                rlim_max: cap(hard),
+            };
             // SAFETY: `new` is a live rlimit; setrlimit is async-signal-safe.
             if unsafe { libc::setrlimit(resource, &new) } != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -1260,8 +1583,17 @@ fn apply_rlimits(cmd: &mut Command, limits: Limits) {
 /// exit with one of these on stderr, while a memory limit is set, counts as hitting it.
 pub fn looks_out_of_memory(stderr: &str) -> bool {
     const MARKERS: &[&str] = &[
-        "MemoryError", "Cannot allocate memory", "out of memory", "Out of memory", "bad_alloc", "memory allocation of", "OutOfMemoryError", "failed to allocate", "NoMemoryError",
-        "failed to reserve", "cannot allocate",
+        "MemoryError",
+        "Cannot allocate memory",
+        "out of memory",
+        "Out of memory",
+        "bad_alloc",
+        "memory allocation of",
+        "OutOfMemoryError",
+        "failed to allocate",
+        "NoMemoryError",
+        "failed to reserve",
+        "cannot allocate",
     ];
     MARKERS.iter().any(|m| stderr.contains(m))
 }
@@ -1290,7 +1622,13 @@ fn unix_limit_hit(status: Option<std::process::ExitStatus>, stderr: &[u8], limit
 /// Run `cmd` with stdin closed and both pipes drained concurrently. Kills the process tree when
 /// `timeout` passes or stdout + stderr exceed `cap` bytes. `echo` prints stdout lines as they come.
 /// `limits` caps memory and CPU time (see [`Limits`]); `Captured::limit` says which one ended it.
-fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: bool, limits: Limits) -> Result<Captured, LimitFail> {
+fn run_limited(
+    cmd: &mut Command,
+    timeout: Option<Duration>,
+    cap: usize,
+    echo: bool,
+    limits: Limits,
+) -> Result<Captured, LimitFail> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
@@ -1310,12 +1648,14 @@ fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: b
             // both were requested as pipes above; if the OS did not give them, do not leave the child running
             let _ = child.kill();
             let _ = child.wait();
-            return Err(LimitFail::Spawn(std::io::Error::new(std::io::ErrorKind::Other, "child process pipes were not created")));
+            return Err(LimitFail::Spawn(std::io::Error::other(
+                "child process pipes were not created",
+            )));
         }
     };
     let t_out = pump(out_pipe, total.clone(), cap, over.clone(), echo);
     let t_err = pump(err_pipe, total.clone(), cap, over.clone(), false);
-    let expired = |start: &Instant| timeout.map_or(false, |t| start.elapsed() >= t);
+    let expired = |start: &Instant| timeout.is_some_and(|t| start.elapsed() >= t);
     let mut nap = Duration::from_millis(1);
     let status = loop {
         if over.load(Ordering::SeqCst) {
@@ -1327,7 +1667,10 @@ fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: b
             Err(_) => break None,
         }
         if expired(&start) {
-            return Err(LimitFail::Timeout(timeout.unwrap_or_default(), kill_tree(&mut child, job.as_ref(), app_alias)));
+            return Err(LimitFail::Timeout(
+                timeout.unwrap_or_default(),
+                kill_tree(&mut child, job.as_ref(), app_alias),
+            ));
         }
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(20));
@@ -1338,7 +1681,10 @@ fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: b
             return Err(LimitFail::Overflow(cap, kill_tree(&mut child, job.as_ref(), app_alias)));
         }
         if expired(&start) {
-            return Err(LimitFail::Timeout(timeout.unwrap_or_default(), kill_tree(&mut child, job.as_ref(), app_alias)));
+            return Err(LimitFail::Timeout(
+                timeout.unwrap_or_default(),
+                kill_tree(&mut child, job.as_ref(), app_alias),
+            ));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1349,7 +1695,11 @@ fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: b
     }
     let code = status.and_then(|s| s.code());
     #[cfg(windows)]
-    let limit = if code == Some(0) { None } else { job.as_ref().and_then(|j| j.hit(code, 0)) };
+    let limit = if code == Some(0) {
+        None
+    } else {
+        job.as_ref().and_then(|j| j.hit(code, 0))
+    };
     #[cfg(unix)]
     let limit = unix_limit_hit(status, &stderr, limits);
     #[cfg(not(any(windows, unix)))]
@@ -1357,7 +1707,12 @@ fn run_limited(cmd: &mut Command, timeout: Option<Duration>, cap: usize, echo: b
     if let Some(j) = job {
         j.release();
     }
-    Ok(Captured { code, stdout, stderr, limit })
+    Ok(Captured {
+        code,
+        stdout,
+        stderr,
+        limit,
+    })
 }
 
 // --- Execution ---------------------------------------------------------------------------------
@@ -1379,16 +1734,27 @@ enum Backend {
     /// On the host, with the resolved runtime (and `javac`).
     Host { exe: Resolved, javac: Option<Resolved> },
     /// In a docker / podman container from `image`; the host runtime is not used.
-    Container { engine: Sandbox, tool: Resolved, image: String },
+    Container {
+        engine: Sandbox,
+        tool: Resolved,
+        image: String,
+    },
     /// Under bubblewrap, with the host runtime.
-    Bwrap { tool: Resolved, exe: Resolved, javac: Option<Resolved> },
+    Bwrap {
+        tool: Resolved,
+        exe: Resolved,
+        javac: Option<Resolved>,
+    },
 }
 
 /// The sandbox program (`docker`, `podman`, `bwrap`), resolved like a runtime: absolute PATH
 /// entries only, or `KILLER_POLYGLOT_DOCKER` / `_PODMAN` / `_BWRAP` (absolute).
 fn sandbox_tool(engine: Sandbox, lang: &str) -> Result<Resolved, PolyglotError> {
     let name = engine.name();
-    let missing = |detail: String| PolyglotError::RuntimeMissing { lang: name.to_string(), detail: format!("KILLER_POLYGLOT_SANDBOX={} for @{}: {}", name, lang, detail) };
+    let missing = |detail: String| PolyglotError::RuntimeMissing {
+        lang: name.to_string(),
+        detail: format!("KILLER_POLYGLOT_SANDBOX={} for @{}: {}", name, lang, detail),
+    };
     if engine == Sandbox::Bwrap && !cfg!(target_os = "linux") {
         return Err(missing("bubblewrap runs on Linux only".to_string()));
     }
@@ -1396,24 +1762,50 @@ fn sandbox_tool(engine: Sandbox, lang: &str) -> Result<Resolved, PolyglotError> 
 }
 
 fn backend_for(rt: &'static LangRuntime, s: &Settings) -> Result<Backend, PolyglotError> {
-    let javac = || if rt.kind == Kind::Java { resolve_javac().map(Some) } else { Ok(None) };
+    let javac = || {
+        if rt.kind == Kind::Java {
+            resolve_javac().map(Some)
+        } else {
+            Ok(None)
+        }
+    };
     let engine = match &s.sandbox {
         Ok(e) => *e,
-        Err(v) => return Err(PolyglotError::PolicyDenied { lang: rt.name.to_string(), reason: format!("KILLER_POLYGLOT_SANDBOX={} is not one of none, docker, podman, bwrap", v) }),
+        Err(v) => {
+            return Err(PolyglotError::PolicyDenied {
+                lang: rt.name.to_string(),
+                reason: format!(
+                    "KILLER_POLYGLOT_SANDBOX={} is not one of none, docker, podman, bwrap",
+                    v
+                ),
+            })
+        }
     };
     match engine {
-        Sandbox::None => Ok(Backend::Host { exe: resolve_runtime(rt)?, javac: javac()? }),
+        Sandbox::None => Ok(Backend::Host {
+            exe: resolve_runtime(rt)?,
+            javac: javac()?,
+        }),
         Sandbox::Docker | Sandbox::Podman => {
             let tool = sandbox_tool(engine, rt.name)?;
             let image = s.image(rt.name).ok_or_else(|| PolyglotError::RuntimeMissing {
                 lang: rt.name.to_string(),
-                detail: format!("KILLER_POLYGLOT_SANDBOX={} has no default image for @{}: set {}", engine.name(), rt.name, sandbox::image_var(rt.name)),
+                detail: format!(
+                    "KILLER_POLYGLOT_SANDBOX={} has no default image for @{}: set {}",
+                    engine.name(),
+                    rt.name,
+                    sandbox::image_var(rt.name)
+                ),
             })?;
             Ok(Backend::Container { engine, tool, image })
         }
         Sandbox::Bwrap => {
             let tool = sandbox_tool(engine, rt.name)?;
-            Ok(Backend::Bwrap { tool, exe: resolve_runtime(rt)?, javac: javac()? })
+            Ok(Backend::Bwrap {
+                tool,
+                exe: resolve_runtime(rt)?,
+                javac: javac()?,
+            })
         }
     }
 }
@@ -1441,11 +1833,32 @@ fn engine_env(cmd: &mut Command) {
 
 fn step_result(lang: String, res: Result<Captured, LimitFail>) -> Result<Captured, PolyglotError> {
     match res {
-        Ok(Captured { limit: Some(resource), stderr, .. }) => Err(PolyglotError::Limit { lang, resource, stderr: String::from_utf8_lossy(&stderr).into_owned() }),
+        Ok(Captured {
+            limit: Some(resource),
+            stderr,
+            ..
+        }) => Err(PolyglotError::Limit {
+            lang,
+            resource,
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        }),
         Ok(c) => Ok(c),
-        Err(LimitFail::Spawn(e)) => Err(PolyglotError::Spawn { lang, detail: e.to_string() }),
-        Err(LimitFail::Timeout(t, k)) => Err(PolyglotError::Timeout { lang, secs: t.as_secs_f64(), tree_killed: k.tree, app_alias: k.app_alias }),
-        Err(LimitFail::Overflow(limit, k)) => Err(PolyglotError::OutputTooLarge { lang, limit, tree_killed: k.tree, app_alias: k.app_alias }),
+        Err(LimitFail::Spawn(e)) => Err(PolyglotError::Spawn {
+            lang,
+            detail: e.to_string(),
+        }),
+        Err(LimitFail::Timeout(t, k)) => Err(PolyglotError::Timeout {
+            lang,
+            secs: t.as_secs_f64(),
+            tree_killed: k.tree,
+            app_alias: k.app_alias,
+        }),
+        Err(LimitFail::Overflow(limit, k)) => Err(PolyglotError::OutputTooLarge {
+            lang,
+            limit,
+            tree_killed: k.tree,
+            app_alias: k.app_alias,
+        }),
     }
 }
 
@@ -1462,7 +1875,10 @@ struct Ctx<'a> {
 impl Ctx<'_> {
     /// `extra_env` as a sandbox sees it (`KILLER_ARGS_FILE` under `/work`).
     fn sandbox_env(&self) -> Vec<(String, String)> {
-        self.extra_env.iter().map(|(k, v)| (k.clone(), sandbox::sandbox_value(v, &self.wd.0))).collect()
+        self.extra_env
+            .iter()
+            .map(|(k, v)| (k.clone(), sandbox::sandbox_value(v, &self.wd.0)))
+            .collect()
     }
 
     /// The command for `st` on this backend, and the container name when it runs in one.
@@ -1496,9 +1912,26 @@ impl Ctx<'_> {
                 let name = unique_temp_name("killer");
                 let mut env_names: Vec<String> = vec!["PYTHONIOENCODING".to_string(), "PYTHONUTF8".to_string()];
                 env_names.extend(self.extra_env.iter().map(|(k, _)| k.clone()));
-                env_names.extend(self.s.env_pass.iter().filter(|n| crate::tool_path::var_os(n).is_some()).cloned());
-                let run = sandbox::ContainerRun { engine: *engine, image, name: &name, work_dir: wd, limits, env_names: &env_names, user: container_user(*engine) };
-                let v = sandbox::container_args(&run, &program, &args).map_err(|detail| PolyglotError::Spawn { lang: lang.to_string(), detail })?;
+                env_names.extend(
+                    self.s
+                        .env_pass
+                        .iter()
+                        .filter(|n| crate::tool_path::var_os(n).is_some())
+                        .cloned(),
+                );
+                let run = sandbox::ContainerRun {
+                    engine: *engine,
+                    image,
+                    name: &name,
+                    work_dir: wd,
+                    limits,
+                    env_names: &env_names,
+                    user: container_user(*engine),
+                };
+                let v = sandbox::container_args(&run, &program, &args).map_err(|detail| PolyglotError::Spawn {
+                    lang: lang.to_string(),
+                    detail,
+                })?;
                 let mut c = Command::new(&tool.path);
                 c.args(v);
                 Ok((c, Some(name)))
@@ -1522,7 +1955,13 @@ impl Ctx<'_> {
         }
     }
 
-    fn step(&self, st: &sandbox::Step, stage: &'static str, timeout: Option<Duration>, limits: Limits) -> Result<Captured, PolyglotError> {
+    fn step(
+        &self,
+        st: &sandbox::Step,
+        stage: &'static str,
+        timeout: Option<Duration>,
+        limits: Limits,
+    ) -> Result<Captured, PolyglotError> {
         let (mut cmd, container) = self.command(st, limits)?;
         scrub_env(&mut cmd, self.s);
         match &self.backend {
@@ -1552,13 +1991,21 @@ impl Ctx<'_> {
         // a container's limits are the engine's (`--memory`, `--ulimit cpu`), not its client's
         let local = if container.is_some() { Limits::default() } else { limits };
         let res = run_limited(&mut cmd, timeout, self.s.max_output, echo, local);
-        if let (Err(LimitFail::Timeout(..) | LimitFail::Overflow(..)), Some(name), Backend::Container { tool, .. }) = (&res, &container, &self.backend) {
+        if let (Err(LimitFail::Timeout(..) | LimitFail::Overflow(..)), Some(name), Backend::Container { tool, .. }) =
+            (&res, &container, &self.backend)
+        {
             // killing the client does not stop the container
             let mut rm = Command::new(&tool.path);
             rm.args(sandbox::container_rm_args(name));
             scrub_env(&mut rm, self.s);
             engine_env(&mut rm);
-            let _ = run_limited(&mut rm, Some(Duration::from_secs(30)), 64 * 1024, false, Limits::default());
+            let _ = run_limited(
+                &mut rm,
+                Some(Duration::from_secs(30)),
+                64 * 1024,
+                false,
+                Limits::default(),
+            );
         }
         step_result(lang, res)
     }
@@ -1570,7 +2017,10 @@ impl Ctx<'_> {
             env.push(("KILLER_CWD".to_string(), cwd.to_string_lossy().into_owned()));
         }
         env.extend(self.extra_env.iter().cloned());
-        step_result(self.rt.name.to_string(), worker::run(exe, self.s, &self.wd.0, &self.wd.0.join(file), &env))
+        step_result(
+            self.rt.name.to_string(),
+            worker::run(exe, self.s, &self.wd.0, &self.wd.0.join(file), &env),
+        )
     }
 
     fn compile(&self, st: &sandbox::Step) -> Result<(), PolyglotError> {
@@ -1594,7 +2044,10 @@ fn wrap_java_if_needed(code: &str) -> String {
     if t.contains("class ") && t.contains('{') {
         return code.to_string();
     }
-    format!("public class KillerMain {{\n    public static void main(String[] args) {{\n{}\n    }}\n}}\n", indent(code, "        "))
+    format!(
+        "public class KillerMain {{\n    public static void main(String[] args) {{\n{}\n    }}\n}}\n",
+        indent(code, "        ")
+    )
 }
 
 fn wrap_rust_if_needed(code: &str) -> String {
@@ -1619,7 +2072,10 @@ fn wrap_cpp_if_needed(code: &str) -> String {
 }
 
 fn indent(code: &str, pad: &str) -> String {
-    code.lines().map(|l| format!("{}{}", pad, l)).collect::<Vec<_>>().join("\n")
+    code.lines()
+        .map(|l| format!("{}{}", pad, l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// One Killer value passed into a block.
@@ -1635,11 +2091,23 @@ pub struct BlockArg {
 /// Values passed into a block (`@lang(a, b) { }`).
 pub type BlockArgs = Vec<BlockArg>;
 
-fn execute(rt: &'static LangRuntime, code: &str, args: Option<&BlockArgs>, echo: bool) -> Result<RunOutput, PolyglotError> {
+fn execute(
+    rt: &'static LangRuntime,
+    code: &str,
+    args: Option<&BlockArgs>,
+    echo: bool,
+) -> Result<RunOutput, PolyglotError> {
     check_policy(rt)?;
     let s = settings();
     let backend = backend_for(rt, s)?;
-    let mut ctx = Ctx { rt, s, wd: WorkDir::new(rt.name)?, echo, extra_env: Vec::new(), backend };
+    let mut ctx = Ctx {
+        rt,
+        s,
+        wd: WorkDir::new(rt.name)?,
+        echo,
+        extra_env: Vec::new(),
+        backend,
+    };
     let (args_env, prelude) = block_args(rt, &ctx.wd, args)?;
     ctx.extra_env = args_env;
     let (file, compile, run) = sandbox::plan(rt);
@@ -1662,7 +2130,13 @@ fn execute(rt: &'static LangRuntime, code: &str, args: Option<&BlockArgs>, echo:
         Backend::Host { exe, .. } | Backend::Bwrap { exe, .. } => (exe.path.clone(), exe.version.clone()),
         Backend::Container { tool, image, .. } => (tool.path.clone(), format!("image {} ({})", image, tool.version)),
     };
-    Ok(RunOutput { stdout: String::from_utf8_lossy(&c.stdout).trim_end().to_string(), stderr: String::from_utf8_lossy(&c.stderr).into_owned(), code: c.code.unwrap_or(-1), exe, version })
+    Ok(RunOutput {
+        stdout: String::from_utf8_lossy(&c.stdout).trim_end().to_string(),
+        stderr: String::from_utf8_lossy(&c.stderr).into_owned(),
+        code: c.code.unwrap_or(-1),
+        exe,
+        version,
+    })
 }
 
 /// Above this many bytes the arguments go through a file (`KILLER_ARGS_FILE`), not the environment.
@@ -1673,9 +2147,21 @@ pub const ARGS_ENV_LIMIT: usize = 8 * 1024;
 /// Node get a one-line prelude that defines the variables (so their error line numbers are one
 /// higher); Bash / sh get one shell assignment per variable on that line. Every other language
 /// reads the JSON itself.
-fn block_args(rt: &LangRuntime, wd: &WorkDir, args: Option<&BlockArgs>) -> Result<(Vec<(String, String)>, String), PolyglotError> {
-    let Some(args) = args.filter(|a| !a.is_empty()) else { return Ok((Vec::new(), String::new())) };
-    let json = format!("{{{}}}", args.iter().map(|a| format!("{}:{}", js(&a.name), a.json)).collect::<Vec<_>>().join(","));
+fn block_args(
+    rt: &LangRuntime,
+    wd: &WorkDir,
+    args: Option<&BlockArgs>,
+) -> Result<(Vec<(String, String)>, String), PolyglotError> {
+    let Some(args) = args.filter(|a| !a.is_empty()) else {
+        return Ok((Vec::new(), String::new()));
+    };
+    let json = format!(
+        "{{{}}}",
+        args.iter()
+            .map(|a| format!("{}:{}", js(&a.name), a.json))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     let env = if json.len() > ARGS_ENV_LIMIT {
         let f = wd.write(rt.name, "killer_args.json", &json)?;
         vec![("KILLER_ARGS_FILE".to_string(), f.to_string_lossy().into_owned())]
@@ -1725,12 +2211,22 @@ fn run_block(lang: &str, code: &str, args: Option<&BlockArgs>, echo: bool) -> Re
         Some(rt) => execute(rt, &code, args, echo),
         None => Err(PolyglotError::UnknownLang(lang.to_string())),
     };
-    audit(find_runtime(lang).map_or(lang, |r| r.name), &code, start.elapsed(), &res);
+    audit(
+        find_runtime(lang).map_or(lang, |r| r.name),
+        &code,
+        start.elapsed(),
+        &res,
+    );
     res
 }
 
 /// Run a block; a non-zero exit is an error.
-pub fn polyglot_exec_typed(lang: &str, code: &str, args: Option<&BlockArgs>, echo: bool) -> Result<String, PolyglotError> {
+pub fn polyglot_exec_typed(
+    lang: &str,
+    code: &str,
+    args: Option<&BlockArgs>,
+    echo: bool,
+) -> Result<String, PolyglotError> {
     let out = run_block(lang, code, args, echo)?;
     if out.code == 0 {
         Ok(out.stdout)
@@ -1779,7 +2275,10 @@ fn assisted(lang: &str, code: &str, args: Option<&BlockArgs>, echo: bool) -> Res
     let result = typed.map_err(|e| e.to_string());
     let duration_ms = start.elapsed().as_millis();
     // a suggestion (if any) goes to the assist log (`nova_assist_log()`), not into the error text
-    let (stdout, _suggestion) = crate::assassin_assist::layer().lock().unwrap_or_else(|e| e.into_inner()).process_execution(lang, &code, &result, duration_ms, allow_ai);
+    let (stdout, _suggestion) = crate::assassin_assist::layer()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .process_execution(lang, &code, &result, duration_ms, allow_ai);
     result.map(|_| stdout)
 }
 
@@ -1806,7 +2305,10 @@ fn js(s: &str) -> String {
 
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(data).iter().map(|b| format!("{:02x}", b)).collect()
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 /// Append one JSON line for a run to `KILLER_AUDIT_LOG` (when set). The block source is only
@@ -1827,10 +2329,15 @@ fn audit(lang: &str, code: &str, took: Duration, res: &Result<RunOutput, Polyglo
     let (exit_code, outcome) = match res {
         Ok(o) if o.code == 0 => (o.code.to_string(), "ok"),
         Ok(o) => (o.code.to_string(), "POLYGLOT_E_EXIT"),
-        Err(PolyglotError::NonZeroExit { code, .. }) => (code.map_or("null".to_string(), |c| c.to_string()), "POLYGLOT_E_EXIT"),
+        Err(PolyglotError::NonZeroExit { code, .. }) => {
+            (code.map_or("null".to_string(), |c| c.to_string()), "POLYGLOT_E_EXIT")
+        }
         Err(e) => ("null".to_string(), e.code()),
     };
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     let mut line = format!(
         "{{\"ts\":{},\"pid\":{},\"lang\":{},\"exe\":{},\"version\":{},\"code_sha256\":\"{}\",\"code_len\":{},\"duration_ms\":{},\"exit_code\":{},\"outcome\":\"{}\"",
         ts,
@@ -1886,13 +2393,28 @@ pub fn runtime_rows() -> Vec<RuntimeRow> {
     RUNTIMES
         .iter()
         .map(|rt| {
-            let mut row = RuntimeRow { name: rt.name, aliases: rt.aliases, status: "ok", path: String::new(), version: String::new(), override_var: override_vars(rt.name)[0].clone(), detail: String::new(), app_alias: false };
+            let mut row = RuntimeRow {
+                name: rt.name,
+                aliases: rt.aliases,
+                status: "ok",
+                path: String::new(),
+                version: String::new(),
+                override_var: override_vars(rt.name)[0].clone(),
+                detail: String::new(),
+                app_alias: false,
+            };
             if let Err(e) = policy_decision(rt.name, settings(), true) {
                 row.status = "denied";
                 row.detail = e.to_string();
                 return row;
             }
-            let found = resolve_runtime(rt).and_then(|r| if rt.kind == Kind::Java { resolve_javac().map(|_| r) } else { Ok(r) });
+            let found = resolve_runtime(rt).and_then(|r| {
+                if rt.kind == Kind::Java {
+                    resolve_javac().map(|_| r)
+                } else {
+                    Ok(r)
+                }
+            });
             match found {
                 Ok(r) => {
                     row.path = r.path.to_string_lossy().into_owned();
@@ -1931,7 +2453,13 @@ fn rows_json(rows: &[RuntimeRow]) -> String {
 fn rows_text(rows: &[RuntimeRow]) -> String {
     let mut out = format!("{:<11} {:<8} {:<60} {}\n", "LANGUAGE", "STATUS", "PATH", "VERSION");
     for r in rows {
-        out.push_str(&format!("{:<11} {:<8} {:<60} {}\n", r.name, r.status, if r.path.is_empty() { "-" } else { &r.path }, r.version));
+        out.push_str(&format!(
+            "{:<11} {:<8} {:<60} {}\n",
+            r.name,
+            r.status,
+            if r.path.is_empty() { "-" } else { &r.path },
+            r.version
+        ));
     }
     for r in rows.iter().filter(|r| r.app_alias) {
         out.push_str(&format!(
@@ -2004,7 +2532,10 @@ pub fn cmd_doctor(args: &[String]) -> i32 {
                 }
             }
             other => {
-                eprintln!("killer doctor: unknown argument `{}`\nusage: killer doctor [--require python,bash] [--json]", other);
+                eprintln!(
+                    "killer doctor: unknown argument `{}`\nusage: killer doctor [--require python,bash] [--json]",
+                    other
+                );
                 return 2;
             }
         }
@@ -2020,7 +2551,7 @@ pub fn cmd_doctor(args: &[String]) -> i32 {
         .iter()
         .filter(|l| match find_runtime(l) {
             None => true,
-            Some(rt) => rows.iter().find(|r| r.name == rt.name).map_or(true, |r| r.status != "ok"),
+            Some(rt) => rows.iter().find(|r| r.name == rt.name).is_none_or(|r| r.status != "ok"),
         })
         .cloned()
         .collect();
@@ -2045,11 +2576,15 @@ fn str_arg(args: &[Value], i: usize, f: &str, what: &str) -> Result<String, VmEr
 pub fn builtin_polyglot_exec(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_process_spawn()?;
     if args.len() < 2 {
-        return Err(VmError::runtime_error("polyglot_exec(lang, code) requires 2 arguments".to_string()));
+        return Err(VmError::runtime_error(
+            "polyglot_exec(lang, code) requires 2 arguments".to_string(),
+        ));
     }
     let lang = str_arg(args, 0, "polyglot_exec", "lang")?;
     let code = str_arg(args, 1, "polyglot_exec", "code")?;
-    assisted(&lang, &code, None, false).map(Value::str).map_err(VmError::runtime_error)
+    assisted(&lang, &code, None, false)
+        .map(Value::str)
+        .map_err(VmError::runtime_error)
 }
 
 /// `polyglot_run(lang, code)`: `{"stdout", "stderr", "code"}`; a non-zero exit is not an error.
@@ -2060,7 +2595,10 @@ pub fn builtin_polyglot_run(args: &[Value]) -> Result<Value, VmError> {
     let out = polyglot_run(&lang, &code, None).map_err(|e| VmError::runtime_error(e.to_string()))?;
     Ok(Value::Dict(crate::value::SharedDict::from_pairs(vec![
         ("stdout".to_string(), Value::Str(out.stdout.into())),
-        ("stderr".to_string(), Value::Str(out.stderr.trim_end().to_string().into())),
+        (
+            "stderr".to_string(),
+            Value::Str(out.stderr.trim_end().to_string().into()),
+        ),
         ("code".to_string(), Value::Number(out.code as f64)),
     ])))
 }
@@ -2073,18 +2611,27 @@ pub fn builtin_polyglot_exec_args(args: &[Value]) -> Result<Value, VmError> {
     let names = str_arg(args, 2, "polyglot_exec_args", "names")?;
     let names: Vec<&str> = names.split(',').filter(|n| !n.is_empty()).collect();
     if names.len() != args.len().saturating_sub(3) {
-        return Err(VmError::runtime_error("polyglot_exec_args: one value per name is required".to_string()));
+        return Err(VmError::runtime_error(
+            "polyglot_exec_args: one value per name is required".to_string(),
+        ));
     }
     let mut pairs = BlockArgs::new();
     for (n, v) in names.iter().zip(&args[3..]) {
-        let json = crate::json_lang::stringify(v, 0).map_err(|e| VmError::runtime_error(format!("@{}({}): {}", lang, n, e)))?;
+        let json = crate::json_lang::stringify(v, 0)
+            .map_err(|e| VmError::runtime_error(format!("@{}({}): {}", lang, n, e)))?;
         let text = match v {
             Value::Str(s) => s.clone(),
             _ => json.clone().into(),
         };
-        pairs.push(BlockArg { name: n.to_string(), json, text: text.into_string() });
+        pairs.push(BlockArg {
+            name: n.to_string(),
+            json,
+            text: text.into_string(),
+        });
     }
-    assisted(&lang, &code, Some(&pairs), false).map(Value::str).map_err(VmError::runtime_error)
+    assisted(&lang, &code, Some(&pairs), false)
+        .map(Value::str)
+        .map_err(VmError::runtime_error)
 }
 
 /// `polyglot_list()`: the installed runtimes.
@@ -2097,10 +2644,14 @@ pub fn builtin_polyglot_list(_args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_polyglot_check(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_process_spawn()?;
     if args.is_empty() {
-        return Err(VmError::runtime_error("polyglot_check(lang) requires 1 argument".to_string()));
+        return Err(VmError::runtime_error(
+            "polyglot_check(lang) requires 1 argument".to_string(),
+        ));
     }
     let lang = str_arg(args, 0, "polyglot_check", "lang")?;
-    let Some(rt) = find_runtime(&lang) else { return Ok(Value::Bool(false)) };
+    let Some(rt) = find_runtime(&lang) else {
+        return Ok(Value::Bool(false));
+    };
     let cap = crate::security::current_capabilities().allow_process_spawn;
     if policy_decision(rt.name, settings(), cap).is_err() {
         return Ok(Value::Bool(false));
@@ -2113,11 +2664,15 @@ pub fn builtin_polyglot_check(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_polyglot_stream(args: &[Value]) -> Result<Value, VmError> {
     crate::security::require_process_spawn()?;
     if args.len() < 2 {
-        return Err(VmError::runtime_error("polyglot_stream(lang, code) requires 2 arguments".to_string()));
+        return Err(VmError::runtime_error(
+            "polyglot_stream(lang, code) requires 2 arguments".to_string(),
+        ));
     }
     let lang = str_arg(args, 0, "polyglot_stream", "lang")?;
     let code = str_arg(args, 1, "polyglot_stream", "code")?;
-    assisted(&lang, &code, None, true).map(Value::str).map_err(VmError::runtime_error)
+    assisted(&lang, &code, None, true)
+        .map(Value::str)
+        .map_err(VmError::runtime_error)
 }
 
 #[cfg(test)]
@@ -2131,39 +2686,103 @@ mod tests {
 
     #[test]
     fn error_variants_have_stable_codes_and_exit_codes() {
-        let e = PolyglotError::NonZeroExit { lang: "bash".into(), stage: "", code: Some(3), stderr: "boom".into(), stdout: String::new() };
+        let e = PolyglotError::NonZeroExit {
+            lang: "bash".into(),
+            stage: "",
+            code: Some(3),
+            stderr: "boom".into(),
+            stdout: String::new(),
+        };
         assert!(matches!(e, PolyglotError::NonZeroExit { code: Some(3), .. }));
-        assert!(e.to_string().starts_with("POLYGLOT_E_EXIT: @bash failed with exit code 3:\nboom"));
-        assert_eq!(PolyglotError::Timeout { lang: "x".into(), secs: 1.0, tree_killed: true, app_alias: false }.code(), "POLYGLOT_E_TIMEOUT");
-        assert!(PolyglotError::RuntimeMissing { lang: "python".into(), detail: "d".into() }.to_string().contains("runtime not found"));
+        assert!(e
+            .to_string()
+            .starts_with("POLYGLOT_E_EXIT: @bash failed with exit code 3:\nboom"));
+        assert_eq!(
+            PolyglotError::Timeout {
+                lang: "x".into(),
+                secs: 1.0,
+                tree_killed: true,
+                app_alias: false
+            }
+            .code(),
+            "POLYGLOT_E_TIMEOUT"
+        );
+        assert!(PolyglotError::RuntimeMissing {
+            lang: "python".into(),
+            detail: "d".into()
+        }
+        .to_string()
+        .contains("runtime not found"));
     }
 
     #[test]
     fn limit_errors_claim_a_killed_tree_only_when_it_was() {
-        let t = |k| PolyglotError::Timeout { lang: "python".into(), secs: 2.0, tree_killed: k, app_alias: false }.to_string();
+        let t = |k| {
+            PolyglotError::Timeout {
+                lang: "python".into(),
+                secs: 2.0,
+                tree_killed: k,
+                app_alias: false,
+            }
+            .to_string()
+        };
         assert!(t(true).contains("process tree was killed"), "{}", t(true));
-        assert!(!t(false).contains("tree was killed") && t(false).contains("may still be running"), "{}", t(false));
+        assert!(
+            !t(false).contains("tree was killed") && t(false).contains("may still be running"),
+            "{}",
+            t(false)
+        );
         assert!(!t(false).contains("Windows Store"), "{}", t(false));
-        let o = PolyglotError::OutputTooLarge { lang: "python".into(), limit: 9, tree_killed: false, app_alias: false }.to_string();
-        assert!(!o.contains("tree was killed") && o.contains("may still be running"), "{o}");
+        let o = PolyglotError::OutputTooLarge {
+            lang: "python".into(),
+            limit: 9,
+            tree_killed: false,
+            app_alias: false,
+        }
+        .to_string();
+        assert!(
+            !o.contains("tree was killed") && o.contains("may still be running"),
+            "{o}"
+        );
     }
 
     #[test]
     fn escaped_store_alias_tree_gets_the_truthful_message() {
-        let t = PolyglotError::Timeout { lang: "python".into(), secs: 3.0, tree_killed: false, app_alias: true }.to_string();
+        let t = PolyglotError::Timeout {
+            lang: "python".into(),
+            secs: 3.0,
+            tree_killed: false,
+            app_alias: true,
+        }
+        .to_string();
         assert!(t.starts_with("POLYGLOT_E_TIMEOUT: @python timed out after 3 s; the block's process was killed but child processes may still be running"), "{t}");
         assert!(t.contains("(Windows Store app alias python cannot be contained: set KILLER_POLYGLOT_PYTHON to a regular python.exe)"), "{t}");
         assert!(!t.contains("tree was killed"), "{t}");
-        let o = PolyglotError::OutputTooLarge { lang: "node".into(), limit: 9, tree_killed: false, app_alias: true }.to_string();
-        assert!(o.contains("may still be running") && o.contains("set KILLER_POLYGLOT_NODE to a regular node.exe"), "{o}");
+        let o = PolyglotError::OutputTooLarge {
+            lang: "node".into(),
+            limit: 9,
+            tree_killed: false,
+            app_alias: true,
+        }
+        .to_string();
+        assert!(
+            o.contains("may still be running") && o.contains("set KILLER_POLYGLOT_NODE to a regular node.exe"),
+            "{o}"
+        );
     }
 
     #[test]
     fn windows_apps_paths_are_recognised() {
         use crate::tool_path::in_windows_apps_dir;
-        assert!(in_windows_apps_dir(Path::new("C:/Users/u/AppData/Local/Microsoft/WindowsApps/python3.exe")));
-        assert!(in_windows_apps_dir(Path::new("C:/Program Files/windowsapps/PythonSoftwareFoundation.Python.3.13_x64/python.exe")));
-        assert!(!in_windows_apps_dir(Path::new("C:/Users/u/AppData/Local/Programs/Python/Python312/python.exe")));
+        assert!(in_windows_apps_dir(Path::new(
+            "C:/Users/u/AppData/Local/Microsoft/WindowsApps/python3.exe"
+        )));
+        assert!(in_windows_apps_dir(Path::new(
+            "C:/Program Files/windowsapps/PythonSoftwareFoundation.Python.3.13_x64/python.exe"
+        )));
+        assert!(!in_windows_apps_dir(Path::new(
+            "C:/Users/u/AppData/Local/Programs/Python/Python312/python.exe"
+        )));
         assert!(!in_windows_apps_dir(Path::new("/usr/bin/WindowsAppsTool/python3")));
     }
 
@@ -2175,17 +2794,30 @@ mod tests {
         let real = base.join("Programs").join("Python312");
         fs::create_dir_all(&apps).unwrap();
         fs::create_dir_all(&real).unwrap();
-        for p in [apps.join("python3.exe"), apps.join("python.exe"), real.join("python.exe")] {
+        for p in [
+            apps.join("python3.exe"),
+            apps.join("python.exe"),
+            real.join("python.exe"),
+        ] {
             fs::write(p, b"x").unwrap();
         }
         // the alias directory comes first on PATH and `python3` is tried before `python`
         let pv = std::env::join_paths([apps.clone(), real.clone()]).unwrap();
         let find = |exe: &str| crate::tool_path::find_all_in(exe, Some(&pv), None);
         let order = candidate_order(&["python3", "python", "py"], &find);
-        assert_eq!(order, vec![real.join("python.exe"), apps.join("python3.exe"), apps.join("python.exe")]);
+        assert_eq!(
+            order,
+            vec![
+                real.join("python.exe"),
+                apps.join("python3.exe"),
+                apps.join("python.exe")
+            ]
+        );
         // only aliases: they are still used
         let pv2 = std::env::join_paths([apps.clone()]).unwrap();
-        let only = candidate_order(&["python3", "python"], &|exe: &str| crate::tool_path::find_all_in(exe, Some(&pv2), None));
+        let only = candidate_order(&["python3", "python"], &|exe: &str| {
+            crate::tool_path::find_all_in(exe, Some(&pv2), None)
+        });
         assert_eq!(only, vec![apps.join("python3.exe"), apps.join("python.exe")]);
         let _ = fs::remove_dir_all(&base);
     }
@@ -2223,7 +2855,11 @@ mod tests {
         assert_eq!(s.timeout, Some(Duration::from_secs(DEFAULT_TIMEOUT_S)));
         assert_eq!(s.max_output, DEFAULT_MAX_OUTPUT);
         assert_eq!(s.compile_timeout(), Some(Duration::from_secs(2 * DEFAULT_TIMEOUT_S)));
-        let s = settings_with(&[("KILLER_POLYGLOT_TIMEOUT", "0"), ("KILLER_POLYGLOT_MAX_OUTPUT", "1024"), ("KILLER_POLYGLOT_ENV_PASS", "A, B")]);
+        let s = settings_with(&[
+            ("KILLER_POLYGLOT_TIMEOUT", "0"),
+            ("KILLER_POLYGLOT_MAX_OUTPUT", "1024"),
+            ("KILLER_POLYGLOT_ENV_PASS", "A, B"),
+        ]);
         assert_eq!(s.timeout, None);
         assert_eq!(s.max_output, 1024);
         assert_eq!(s.env_pass, vec!["A".to_string(), "B".to_string()]);
@@ -2238,15 +2874,30 @@ mod tests {
         assert_eq!(s.max_cpu, Some(Duration::from_secs(5)));
         let s = settings_with(&[("KILLER_POLYGLOT_TIMEOUT", "0")]);
         assert_eq!(s.max_cpu, None);
-        let s = settings_with(&[("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"), ("KILLER_POLYGLOT_MAX_CPU_S", "2.5")]);
-        assert_eq!(s.run_limits(), Limits { memory_mb: Some(256), cpu: Some(Duration::from_millis(2500)) });
+        let s = settings_with(&[
+            ("KILLER_POLYGLOT_MAX_MEMORY_MB", "256"),
+            ("KILLER_POLYGLOT_MAX_CPU_S", "2.5"),
+        ]);
+        assert_eq!(
+            s.run_limits(),
+            Limits {
+                memory_mb: Some(256),
+                cpu: Some(Duration::from_millis(2500))
+            }
+        );
         assert_eq!(s.compile_limits().cpu, Some(Duration::from_secs(5)));
         assert_eq!(s.run_limits().memory_bytes(), Some(256 * 1024 * 1024));
         assert_eq!(s.run_limits().cpu_secs(), Some(3));
-        let s = settings_with(&[("KILLER_POLYGLOT_MAX_MEMORY_MB", "0"), ("KILLER_POLYGLOT_MAX_CPU_S", "0")]);
+        let s = settings_with(&[
+            ("KILLER_POLYGLOT_MAX_MEMORY_MB", "0"),
+            ("KILLER_POLYGLOT_MAX_CPU_S", "0"),
+        ]);
         assert_eq!(s.run_limits(), Limits::default());
         // garbage falls back to the defaults
-        let s = settings_with(&[("KILLER_POLYGLOT_MAX_MEMORY_MB", "lots"), ("KILLER_POLYGLOT_MAX_CPU_S", "-1")]);
+        let s = settings_with(&[
+            ("KILLER_POLYGLOT_MAX_MEMORY_MB", "lots"),
+            ("KILLER_POLYGLOT_MAX_CPU_S", "-1"),
+        ]);
         assert_eq!((s.max_memory_mb, s.max_cpu), (Some(DEFAULT_MAX_MEMORY_MB), s.timeout));
     }
 
@@ -2255,12 +2906,19 @@ mod tests {
         let s = settings_with(&[]);
         assert_eq!(s.sandbox, Ok(Sandbox::None));
         assert_eq!(s.image("python").as_deref(), Some("python:3-slim"));
-        let s = settings_with(&[("KILLER_POLYGLOT_SANDBOX", "Docker"), ("KILLER_POLYGLOT_IMAGE_PYTHON", "registry.local/py:3.12"), ("KILLER_POLYGLOT_IMAGE_LUA", "nickblah/lua")]);
+        let s = settings_with(&[
+            ("KILLER_POLYGLOT_SANDBOX", "Docker"),
+            ("KILLER_POLYGLOT_IMAGE_PYTHON", "registry.local/py:3.12"),
+            ("KILLER_POLYGLOT_IMAGE_LUA", "nickblah/lua"),
+        ]);
         assert_eq!(s.sandbox, Ok(Sandbox::Docker));
         assert_eq!(s.image("python").as_deref(), Some("registry.local/py:3.12"));
         assert_eq!(s.image("lua").as_deref(), Some("nickblah/lua"));
         assert_eq!(s.image("zig"), None);
-        assert_eq!(settings_with(&[("KILLER_POLYGLOT_SANDBOX", "chroot")]).sandbox, Err("chroot".to_string()));
+        assert_eq!(
+            settings_with(&[("KILLER_POLYGLOT_SANDBOX", "chroot")]).sandbox,
+            Err("chroot".to_string())
+        );
     }
 
     #[test]
@@ -2270,34 +2928,79 @@ mod tests {
             other => format!("allowed: {:?}", other),
         };
         let r = reason(&[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_ALLOW", "python")]);
-        assert!(r.contains("KILLER_POLYGLOT_SANDBOX is none") && r.contains("docker, podman or bwrap"), "{r}");
+        assert!(
+            r.contains("KILLER_POLYGLOT_SANDBOX is none") && r.contains("docker, podman or bwrap"),
+            "{r}"
+        );
         for sb in ["docker", "podman", "bwrap"] {
-            assert_eq!(policy_decision("python", &settings_with(&[("KILLER_PROFILE", "prod"), ("KILLER_POLYGLOT_ALLOW", "python"), ("KILLER_POLYGLOT_SANDBOX", sb)]), true), Ok(false), "{sb}");
+            assert_eq!(
+                policy_decision(
+                    "python",
+                    &settings_with(&[
+                        ("KILLER_PROFILE", "prod"),
+                        ("KILLER_POLYGLOT_ALLOW", "python"),
+                        ("KILLER_POLYGLOT_SANDBOX", sb)
+                    ]),
+                    true
+                ),
+                Ok(false),
+                "{sb}"
+            );
         }
         // a strict profile still needs the allow list, also with a sandbox
-        assert!(reason(&[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_SANDBOX", "docker")]).contains("KILLER_POLYGLOT_ALLOW"));
+        assert!(
+            reason(&[("KILLER_PROFILE", "strict"), ("KILLER_POLYGLOT_SANDBOX", "docker")])
+                .contains("KILLER_POLYGLOT_ALLOW")
+        );
         // an unknown backend fails closed, whatever the profile
-        assert!(reason(&[("KILLER_POLYGLOT_SANDBOX", "dokcer")]).contains("KILLER_POLYGLOT_SANDBOX=dokcer is not one of"));
+        assert!(
+            reason(&[("KILLER_POLYGLOT_SANDBOX", "dokcer")]).contains("KILLER_POLYGLOT_SANDBOX=dokcer is not one of")
+        );
         // the default profile does not need a sandbox
         assert_eq!(policy_decision("python", &settings_with(&[]), true), Ok(true));
     }
 
     #[test]
     fn limit_errors_name_the_resource_and_the_variable() {
-        let m = PolyglotError::Limit { lang: "python".into(), resource: Resource::Memory(256), stderr: "MemoryError".into() };
+        let m = PolyglotError::Limit {
+            lang: "python".into(),
+            resource: Resource::Memory(256),
+            stderr: "MemoryError".into(),
+        };
         assert_eq!(m.code(), "POLYGLOT_E_LIMIT");
         assert!(m.to_string().starts_with("POLYGLOT_E_LIMIT: @python exceeded its memory limit (256 MB) (raise KILLER_POLYGLOT_MAX_MEMORY_MB; 0 = no limit):\nMemoryError"), "{m}");
-        let c = PolyglotError::Limit { lang: "bash".into(), resource: Resource::Cpu(2.0), stderr: String::new() }.to_string();
-        assert_eq!(c, "POLYGLOT_E_LIMIT: @bash exceeded its CPU time limit (2 s) (raise KILLER_POLYGLOT_MAX_CPU_S; 0 = no limit)");
-        assert!(!ai_assist_allowed(true, &PolyglotError::Limit { lang: "python".into(), resource: Resource::Cpu(1.0), stderr: String::new() }));
+        let c = PolyglotError::Limit {
+            lang: "bash".into(),
+            resource: Resource::Cpu(2.0),
+            stderr: String::new(),
+        }
+        .to_string();
+        assert_eq!(
+            c,
+            "POLYGLOT_E_LIMIT: @bash exceeded its CPU time limit (2 s) (raise KILLER_POLYGLOT_MAX_CPU_S; 0 = no limit)"
+        );
+        assert!(!ai_assist_allowed(
+            true,
+            &PolyglotError::Limit {
+                lang: "python".into(),
+                resource: Resource::Cpu(1.0),
+                stderr: String::new()
+            }
+        ));
     }
 
     #[test]
     fn out_of_memory_messages_are_recognised() {
-        assert!(looks_out_of_memory("Traceback (most recent call last):\n  File \"x\", line 1\nMemoryError"));
-        assert!(looks_out_of_memory("terminate called after throwing an instance of 'std::bad_alloc'"));
+        assert!(looks_out_of_memory(
+            "Traceback (most recent call last):\n  File \"x\", line 1\nMemoryError"
+        ));
+        assert!(looks_out_of_memory(
+            "terminate called after throwing an instance of 'std::bad_alloc'"
+        ));
         assert!(looks_out_of_memory("memory allocation of 1073741824 bytes failed"));
-        assert!(looks_out_of_memory("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"));
+        assert!(looks_out_of_memory(
+            "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+        ));
         assert!(!looks_out_of_memory("NameError: name 'x' is not defined"));
     }
 
@@ -2305,7 +3008,10 @@ mod tests {
     #[test]
     fn unix_cpu_limit_is_sigxcpu() {
         use std::os::unix::process::ExitStatusExt;
-        let l = Limits { memory_mb: Some(64), cpu: Some(Duration::from_secs(2)) };
+        let l = Limits {
+            memory_mb: Some(64),
+            cpu: Some(Duration::from_secs(2)),
+        };
         let xcpu = std::process::ExitStatus::from_raw(libc::SIGXCPU);
         assert_eq!(unix_limit_hit(Some(xcpu), b"", l), Some(Resource::Cpu(2.0)));
         // bwrap (and a shell) exit with 128 + SIGXCPU when the block's process got the signal
@@ -2313,14 +3019,23 @@ mod tests {
         assert_eq!(unix_limit_hit(Some(wrapped), b"", l), Some(Resource::Cpu(2.0)));
         assert_eq!(unix_limit_hit(Some(wrapped), b"", Limits::default()), None);
         let fail = std::process::ExitStatus::from_raw(1 << 8);
-        assert_eq!(unix_limit_hit(Some(fail), b"MemoryError", l), Some(Resource::Memory(64)));
+        assert_eq!(
+            unix_limit_hit(Some(fail), b"MemoryError", l),
+            Some(Resource::Memory(64))
+        );
         assert_eq!(unix_limit_hit(Some(fail), b"MemoryError", Limits::default()), None);
-        assert_eq!(unix_limit_hit(Some(std::process::ExitStatus::from_raw(0)), b"MemoryError", l), None);
+        assert_eq!(
+            unix_limit_hit(Some(std::process::ExitStatus::from_raw(0)), b"MemoryError", l),
+            None
+        );
     }
 
     #[test]
     fn override_variable_names() {
-        assert_eq!(override_vars("python"), vec!["KILLER_POLYGLOT_PYTHON".to_string(), "KILLER_PYTHON".to_string()]);
+        assert_eq!(
+            override_vars("python"),
+            vec!["KILLER_POLYGLOT_PYTHON".to_string(), "KILLER_PYTHON".to_string()]
+        );
         assert_eq!(override_vars("cpp"), vec!["KILLER_POLYGLOT_CPP".to_string()]);
     }
 
@@ -2337,17 +3052,44 @@ mod tests {
     #[test]
     fn ai_assist_needs_opt_in_capabilities_and_a_block_failure() {
         use crate::security::{CapabilityScopeGuard, CapabilitySet};
-        let fail = PolyglotError::NonZeroExit { lang: "python".into(), stage: "", code: Some(1), stderr: "x".into(), stdout: String::new() };
+        let fail = PolyglotError::NonZeroExit {
+            lang: "python".into(),
+            stage: "",
+            code: Some(1),
+            stderr: "x".into(),
+            stdout: String::new(),
+        };
         let _t = CapabilityScopeGuard::install(CapabilitySet::trusted_local());
         assert!(ai_assist_allowed(true, &fail));
         assert!(!ai_assist_allowed(false, &fail));
-        assert!(!ai_assist_allowed(true, &PolyglotError::Timeout { lang: "python".into(), secs: 1.0, tree_killed: true, app_alias: false }));
-        assert!(!ai_assist_allowed(true, &PolyglotError::RuntimeMissing { lang: "python".into(), detail: String::new() }));
+        assert!(!ai_assist_allowed(
+            true,
+            &PolyglotError::Timeout {
+                lang: "python".into(),
+                secs: 1.0,
+                tree_killed: true,
+                app_alias: false
+            }
+        ));
+        assert!(!ai_assist_allowed(
+            true,
+            &PolyglotError::RuntimeMissing {
+                lang: "python".into(),
+                detail: String::new()
+            }
+        ));
         {
-            let _g = CapabilityScopeGuard::install(CapabilitySet { allow_process_spawn: true, allow_llm: false, ..CapabilitySet::trusted_local() });
+            let _g = CapabilityScopeGuard::install(CapabilitySet {
+                allow_process_spawn: true,
+                allow_llm: false,
+                ..CapabilitySet::trusted_local()
+            });
             assert!(!ai_assist_allowed(true, &fail));
         }
-        let _n = CapabilityScopeGuard::install(CapabilitySet { allow_network: false, ..CapabilitySet::trusted_local() });
+        let _n = CapabilityScopeGuard::install(CapabilitySet {
+            allow_network: false,
+            ..CapabilitySet::trusted_local()
+        });
         assert!(!ai_assist_allowed(true, &fail));
     }
 
@@ -2355,7 +3097,13 @@ mod tests {
     fn assist_layer_does_not_ask_a_model_unless_allowed() {
         let before = crate::assassin_assist::ai_call_count();
         let err: Result<String, String> = Err("POLYGLOT_E_EXIT: @python failed with exit code 1".into());
-        let _ = crate::assassin_assist::layer().lock().unwrap().process_execution("python", "raise SystemExit(1)", &err, 1, false);
+        let _ = crate::assassin_assist::layer().lock().unwrap().process_execution(
+            "python",
+            "raise SystemExit(1)",
+            &err,
+            1,
+            false,
+        );
         assert_eq!(crate::assassin_assist::ai_call_count(), before);
     }
 
@@ -2367,7 +3115,15 @@ mod tests {
         c.arg("--list");
         match run_limited(&mut c, Some(Duration::from_secs(60)), 64, false, Limits::default()) {
             Err(LimitFail::Overflow(64, _)) => {}
-            other => panic!("expected overflow, got {}", match other { Ok(_) => "ok", Err(LimitFail::Timeout(..)) => "timeout", Err(LimitFail::Spawn(_)) => "spawn", _ => "?" }),
+            other => panic!(
+                "expected overflow, got {}",
+                match other {
+                    Ok(_) => "ok",
+                    Err(LimitFail::Timeout(..)) => "timeout",
+                    Err(LimitFail::Spawn(_)) => "spawn",
+                    _ => "?",
+                }
+            ),
         }
     }
 }

@@ -18,7 +18,7 @@ pub fn expand_paths(args: &[String]) -> Vec<PathBuf> {
                 if name != "target" && !name.starts_with('.') && name != "node_modules" {
                     walk(&p, out);
                 }
-            } else if p.extension().map_or(false, |e| e == "killer") {
+            } else if p.extension().is_some_and(|e| e == "killer") {
                 out.push(p);
             }
         }
@@ -39,7 +39,10 @@ pub fn expand_paths(args: &[String]) -> Vec<PathBuf> {
 /// Resolve `import` relative to the script's folder and name the script in error messages
 /// (what `killer_super` does before compiling).
 pub fn prepare_script(path: &Path) {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     crate::imports::set_base_dir(dir);
     crate::imports::set_main_file(path.display().to_string());
 }
@@ -122,7 +125,11 @@ pub fn cmd_fmt(args: &[String]) -> i32 {
         }
         return if changed > 0 || failed { 1 } else { 0 };
     }
-    if failed { 1 } else { 0 }
+    if failed {
+        1
+    } else {
+        0
+    }
 }
 
 /// `killer lint [--deny-warnings] [--allow RULE] [--rules] <files or dirs...>`.
@@ -193,7 +200,11 @@ pub fn cmd_lint(args: &[String]) -> i32 {
         }
     }
     println!("{errors} error(s), {warnings} warning(s)");
-    if errors > 0 || (deny_warnings && warnings > 0) { 1 } else { 0 }
+    if errors > 0 || (deny_warnings && warnings > 0) {
+        1
+    } else {
+        0
+    }
 }
 
 /// `killer repl`: variables persist between lines; a line ending in `{` continues until braces balance.
@@ -265,7 +276,7 @@ mod tests {
     fn fmt_check_and_write() {
         let f = tmp("fmt1.killer", "fn f() {\nreturn 1   \n}\n");
         assert_eq!(cmd_fmt(&["--check".into(), f.clone()]), 1);
-        assert_eq!(cmd_fmt(&[f.clone()]), 0);
+        assert_eq!(cmd_fmt(std::slice::from_ref(&f)), 0);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "fn f() {\n  return 1\n}\n");
         assert_eq!(cmd_fmt(&["--check".into(), f]), 0);
     }
@@ -273,10 +284,13 @@ mod tests {
     #[test]
     fn lint_exit_codes() {
         let bad = tmp("lint_bad.killer", "prnt(1)\n");
-        let warn = tmp("lint_warn.killer", "fn f() {\n  unused = 1\n  return 2\n}\nprint(f())\n");
+        let warn = tmp(
+            "lint_warn.killer",
+            "fn f() {\n  unused = 1\n  return 2\n}\nprint(f())\n",
+        );
         let ok = tmp("lint_ok.killer", "print(1)\n");
         assert_eq!(cmd_lint(&[bad]), 1);
-        assert_eq!(cmd_lint(&[warn.clone()]), 0);
+        assert_eq!(cmd_lint(std::slice::from_ref(&warn)), 0);
         assert_eq!(cmd_lint(&["--deny-warnings".into(), warn]), 1);
         assert_eq!(cmd_lint(&[ok]), 0);
     }

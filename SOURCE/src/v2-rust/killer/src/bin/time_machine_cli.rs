@@ -11,22 +11,12 @@
 ///   analyze          Deep system analysis
 ///   simulate         Run temporal simulations
 ///   help             Show command help
-
 use std::io::{self, Write};
 use std::time::Instant;
 
 // Import all 8 phases
 use killer_native::time_machine::{
-    event::*,
-    event_log::*,
-
-    causality_engine::*,
-    reversible::*,
-    timeseries::*,
-    quantum::*,
-    whatif::*,
-    ml::*,
-    physics::*,
+    causality_engine::*, event::*, event_log::*, ml::*, physics::*, quantum::*, reversible::*, timeseries::*, whatif::*,
 };
 
 /// Main CLI context holding all 8 phase engines
@@ -89,7 +79,7 @@ impl TimeMachineContext {
                 break;
             }
 
-            let parts: Vec<&str> = input.trim().split_whitespace().collect();
+            let parts: Vec<&str> = input.split_whitespace().collect();
             if parts.is_empty() {
                 continue;
             }
@@ -162,9 +152,18 @@ impl TimeMachineContext {
         println!("| Phase 7: Temporal ML          [✓ Active]");
         println!("| Phase 8: Physics Engine       [✓ Active]");
         println!("+---------------------------------------------------------------+");
-        println!("| Events logged:               {:>10}", self.event_log.total_events_count());
-        println!("| Operations performed:        {:>10}", self.session_stats.total_operations);
-        println!("| Commands executed:           {:>10}", self.session_stats.commands_executed);
+        println!(
+            "| Events logged:               {:>10}",
+            self.event_log.total_events_count()
+        );
+        println!(
+            "| Operations performed:        {:>10}",
+            self.session_stats.total_operations
+        );
+        println!(
+            "| Commands executed:           {:>10}",
+            self.session_stats.commands_executed
+        );
         println!("|                                          ");
         println!("| System ready for:                        ");
         println!("|   ✓ Temporal queries                      ");
@@ -262,7 +261,7 @@ impl TimeMachineContext {
                     timestamp: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap()
-                        .as_nanos() as u128,
+                        .as_nanos(),
                     value,
                     measurement: parts[2].to_string(),
                     tags: vec![],
@@ -363,7 +362,7 @@ impl TimeMachineContext {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos(),
-                i as u64,
+                i,
                 OperationType::Add,
                 format!("entity_{}", i),
                 vec![],
@@ -373,7 +372,11 @@ impl TimeMachineContext {
         }
         let elapsed = start.elapsed();
         let throughput = 10000.0 / elapsed.as_secs_f64();
-        println!("✓ Event Insertion:      {:>8.0} events/sec ({:.2}ms)", throughput, elapsed.as_millis());
+        println!(
+            "✓ Event Insertion:      {:>8.0} events/sec ({:.2}ms)",
+            throughput,
+            elapsed.as_millis()
+        );
 
         // Benchmark 2: Time-series insertion
         let start = Instant::now();
@@ -388,7 +391,11 @@ impl TimeMachineContext {
         }
         let elapsed = start.elapsed();
         let throughput = 10000.0 / elapsed.as_secs_f64();
-        println!("✓ Time-Series Insert:   {:>8.0} points/sec ({:.2}ms)", throughput, elapsed.as_millis());
+        println!(
+            "✓ Time-Series Insert:   {:>8.0} points/sec ({:.2}ms)",
+            throughput,
+            elapsed.as_millis()
+        );
 
         // Benchmark 3: Causality linking
         let start = Instant::now();
@@ -400,7 +407,11 @@ impl TimeMachineContext {
         }
         let elapsed = start.elapsed();
         let throughput = count as f64 / elapsed.as_secs_f64();
-        println!("✓ Causality Linking:    {:>8.0} links/sec ({:.2}ms)", throughput, elapsed.as_millis());
+        println!(
+            "✓ Causality Linking:    {:>8.0} links/sec ({:.2}ms)",
+            throughput,
+            elapsed.as_millis()
+        );
 
         // Benchmark 4: Reversible operations
         let start = Instant::now();
@@ -415,7 +426,11 @@ impl TimeMachineContext {
         }
         let elapsed = start.elapsed();
         let throughput = 1000.0 / elapsed.as_secs_f64();
-        println!("✓ Reversible Operations: {:>8.0} ops/sec ({:.2}ms)", throughput, elapsed.as_millis());
+        println!(
+            "✓ Reversible Operations: {:>8.0} ops/sec ({:.2}ms)",
+            throughput,
+            elapsed.as_millis()
+        );
 
         println!("\n✓ Benchmark complete!\n");
         self.session_stats.total_operations += 1;
@@ -436,7 +451,7 @@ impl TimeMachineContext {
 
             for i in 0..scale {
                 let point = DataPoint {
-                    timestamp: ((i as u128 / 1000) + 1000) as u128,
+                    timestamp: ((i as u128 / 1000) + 1000),
                     value: (i as f64) % 100.0,
                     measurement: format!("stress_{}", i % 10),
                     tags: vec![],
@@ -448,7 +463,8 @@ impl TimeMachineContext {
             let throughput = scale as f64 / elapsed.as_secs_f64();
             let memory_per_op = 48.0 / (scale as f64); // Estimated bytes
 
-            println!("  ✓ {:>8} ops in {:>6.2}ms ({:>10.0} ops/sec, {:.4}µs/op)",
+            println!(
+                "  ✓ {:>8} ops in {:>6.2}ms ({:>10.0} ops/sec, {:.4}µs/op)",
                 scale,
                 elapsed.as_millis(),
                 throughput,
@@ -484,7 +500,10 @@ impl TimeMachineContext {
         println!("+--- Phase 3: Reversible Computation -------------+");
         println!("| Undo stack size:       {:>18}", self.reversible.undo_stack_size());
         println!("| Redo operations:       {:>18}", self.reversible.redo_stack_size());
-        println!("| Reversibility rate:    {:.1}%", self.reversible.reversibility_percentage());
+        println!(
+            "| Reversibility rate:    {:.1}%",
+            self.reversible.reversibility_percentage()
+        );
         println!("+--------------------------------------------------+\n");
 
         println!("+--- Phase 8: Physics Engine ----------------------+");
@@ -502,9 +521,18 @@ impl TimeMachineContext {
         println!("\n+===============================================================+");
         println!("|                   SESSION SUMMARY REPORT                     |");
         println!("+===============================================================+");
-        println!("| Commands executed:                {:>20}", self.session_stats.commands_executed);
-        println!("| Total operations:                 {:>20}", self.session_stats.total_operations);
-        println!("| Events logged:                    {:>20}", self.event_log.total_events_count());
+        println!(
+            "| Commands executed:                {:>20}",
+            self.session_stats.commands_executed
+        );
+        println!(
+            "| Total operations:                 {:>20}",
+            self.session_stats.total_operations
+        );
+        println!(
+            "| Events logged:                    {:>20}",
+            self.event_log.total_events_count()
+        );
         println!("|                                          ");
         println!("| Status: ✓ All 8 temporal phases operational");
         println!("|         ✓ System ready for production deployment");

@@ -21,26 +21,72 @@ type Handler = fn(&[String]) -> i32;
 /// The subcommand table: the single place to extend the driver.
 const COMMANDS: &[(&str, &str, Handler)] = &[
     ("run", "run a program: killer run <file.killer>", cli_tools::cmd_run),
-    ("fmt", "format files: killer fmt [--check] <files or dirs>", cli_tools::cmd_fmt),
-    ("profile", "profile a program: killer profile <file.killer> [--html out.html] [--top N] [--lines N]", killer_native::profile_cli::cmd_profile),
-    ("debug", "step debugger: killer debug <file.killer> [--break LINE]...", killer_native::vm_debug::cmd_debug),
-    ("wasm", "compile numeric functions to WebAssembly: killer wasm <file.killer> [-o out.wasm]", killer_native::wasm_compile::cmd_wasm),
-    ("polyglot", "polyglot runtimes: killer polyglot list [--json]", killer_native::polyglot::cmd_polyglot),
-    ("doctor", "check runtimes and polyglot settings: killer doctor [--require python,bash] [--json]", killer_native::polyglot::cmd_doctor),
-    ("lint", "lint files: killer lint [--deny-warnings] <files or dirs>", cli_tools::cmd_lint),
-    ("test", "run tests: killer test [--junit FILE] [filter] [paths]", testfw::cmd_test),
+    (
+        "fmt",
+        "format files: killer fmt [--check] <files or dirs>",
+        cli_tools::cmd_fmt,
+    ),
+    (
+        "profile",
+        "profile a program: killer profile <file.killer> [--html out.html] [--top N] [--lines N]",
+        killer_native::profile_cli::cmd_profile,
+    ),
+    (
+        "debug",
+        "step debugger: killer debug <file.killer> [--break LINE]...",
+        killer_native::vm_debug::cmd_debug,
+    ),
+    (
+        "wasm",
+        "compile numeric functions to WebAssembly: killer wasm <file.killer> [-o out.wasm]",
+        killer_native::wasm_compile::cmd_wasm,
+    ),
+    (
+        "polyglot",
+        "polyglot runtimes: killer polyglot list [--json]",
+        killer_native::polyglot::cmd_polyglot,
+    ),
+    (
+        "doctor",
+        "check runtimes and polyglot settings: killer doctor [--require python,bash] [--json]",
+        killer_native::polyglot::cmd_doctor,
+    ),
+    (
+        "lint",
+        "lint files: killer lint [--deny-warnings] <files or dirs>",
+        cli_tools::cmd_lint,
+    ),
+    (
+        "test",
+        "run tests: killer test [--junit FILE] [filter] [paths]",
+        testfw::cmd_test,
+    ),
     ("repl", "interactive prompt", cli_tools::cmd_repl),
     ("lsp", "language server over stdio", |_| lsp_core::serve_stdio()),
-    ("new", "create a project: killer new <name> [--lib]", |a| pkg_cmd("new", a)),
-    ("init", "create killer.toml in the current directory", |a| pkg_cmd("init", a)),
-    ("add", "add a dependency: killer add <name>[@req] [--path DIR | --git URL]", |a| pkg_cmd("add", a)),
+    ("new", "create a project: killer new <name> [--lib]", |a| {
+        pkg_cmd("new", a)
+    }),
+    ("init", "create killer.toml in the current directory", |a| {
+        pkg_cmd("init", a)
+    }),
+    (
+        "add",
+        "add a dependency: killer add <name>[@req] [--path DIR | --git URL]",
+        |a| pkg_cmd("add", a),
+    ),
     ("remove", "remove a dependency", |a| pkg_cmd("remove", a)),
-    ("install", "resolve, verify checksums, write killer.lock", |a| pkg_cmd("install", a)),
+    ("install", "resolve, verify checksums, write killer.lock", |a| {
+        pkg_cmd("install", a)
+    }),
     ("update", "re-resolve dependencies", |a| pkg_cmd("update", a)),
     ("list", "show dependencies", |a| pkg_cmd("list", a)),
-    ("publish", "publish this package to a registry", |a| pkg_cmd("publish", a)),
+    ("publish", "publish this package to a registry", |a| {
+        pkg_cmd("publish", a)
+    }),
     ("check", "check manifest and lockfile", |a| pkg_cmd("check", a)),
-    ("pin", "pin locked registry checksums in killer.toml [checksums]", |a| pkg_cmd("pin", a)),
+    ("pin", "pin locked registry checksums in killer.toml [checksums]", |a| {
+        pkg_cmd("pin", a)
+    }),
 ];
 
 /// Package manager commands share one implementation with the `killer_pkg` binary.

@@ -1,8 +1,8 @@
 // Performance Profiling and Optimization Module
 // Measures compiler performance and identifies optimization opportunities
 
-use std::time::{Duration, Instant};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub struct CompilerStage {
@@ -104,7 +104,8 @@ impl CompilationProfile {
                     1.0
                 }
             })
-            .sum::<f64>() / (self.stages.len() as f64);
+            .sum::<f64>()
+            / (self.stages.len() as f64);
 
         (avg_throughput / 100_000.0).min(100.0).max(1.0) as f32
     }
@@ -114,7 +115,10 @@ impl CompilationProfile {
         println!("|              COMPILATION PERFORMANCE PROFILE                   |");
         println!("+================================================================+");
         println!();
-        println!("Total Compilation Time: {:.2}ms", self.total_duration.as_secs_f64() * 1000.0);
+        println!(
+            "Total Compilation Time: {:.2}ms",
+            self.total_duration.as_secs_f64() * 1000.0
+        );
         println!("Peak Memory Usage: {}MB", self.peak_memory_mb);
         println!("Optimization Speedup: {:.2}x", self.optimization_speedup);
         println!("Bottleneck Stage: {}", self.bottleneck_stage);
@@ -127,10 +131,7 @@ impl CompilationProfile {
         for stage in &self.stages {
             println!(
                 "| {:<23} | {:>8.2} | {:>10} | {:>12} |",
-                stage.name,
-                stage.duration_ms,
-                stage.input_size_bytes,
-                stage.output_size_bytes
+                stage.name, stage.duration_ms, stage.input_size_bytes, stage.output_size_bytes
             );
         }
 
@@ -323,7 +324,7 @@ mod tests {
     #[test]
     fn test_compilation_profile() {
         let mut profile = CompilationProfile::new();
-        
+
         let stage1 = CompilerStage {
             name: "lexer".to_string(),
             duration_ms: 5.0,
@@ -342,10 +343,10 @@ mod tests {
     #[test]
     fn test_cache_analyzer() {
         let mut analyzer = CacheAnalyzer::new(64);
-        analyzer.access(0);       // Cache line 0, miss
-        analyzer.access(32);      // Cache line 0, hit (same line)
-        analyzer.access(64);      // Cache line 1, miss
-        analyzer.access(96);      // Cache line 1, hit (same line)
+        analyzer.access(0); // Cache line 0, miss
+        analyzer.access(32); // Cache line 0, hit (same line)
+        analyzer.access(64); // Cache line 1, miss
+        analyzer.access(96); // Cache line 1, hit (same line)
 
         assert_eq!(analyzer.hits, 2);
         assert_eq!(analyzer.misses, 2);

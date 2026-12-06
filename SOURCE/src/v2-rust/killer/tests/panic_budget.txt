@@ -4,7 +4,7 @@ src/aead.rs 1
 src/ai_workflow_engine.rs 5
 src/bigint.rs 11
 src/bin/ghost_vm.rs 2
-src/bin/killer_super.rs 2
+src/bin/killer_super.rs 1
 src/bin/kore_bench.rs 8
 src/bin/kore_nova_bench.rs 4
 src/bin/kore_profile.rs 13
@@ -12,7 +12,7 @@ src/bin/nova_csv_bench.rs 1
 src/bin/time_machine_api.rs 3
 src/bin/time_machine_cli.rs 4
 src/bin/use_cases.rs 1
-src/builtin.rs 6
+src/builtin.rs 4
 src/cffi.rs 1
 src/compiler.rs 10
 src/concurrency.rs 1
@@ -75,4 +75,4 @@ src/version.rs 2
 src/vm.rs 10
 src/vm_profile.rs 1
 src/wasm_compile.rs 7
-TOTAL 234
+TOTAL 231

@@ -41,14 +41,22 @@ impl SourceMap {
     pub fn identity(name: &str, text: &str) -> SourceMap {
         SourceMap {
             files: vec![name.to_string()],
-            locs: (0..line_count(text)).map(|i| Loc { file: 0, line: i as u32 + 1 }).collect(),
+            locs: (0..line_count(text))
+                .map(|i| Loc {
+                    file: 0,
+                    line: i as u32 + 1,
+                })
+                .collect(),
             sources: std::rc::Rc::new(vec![text.to_string()]),
         }
     }
 
     /// The original text of the line `loc` points at.
     pub fn source_line(&self, loc: Loc) -> Option<&str> {
-        self.sources.get(loc.file as usize)?.split('\n').nth((loc.line as usize).checked_sub(1)?)
+        self.sources
+            .get(loc.file as usize)?
+            .split('\n')
+            .nth((loc.line as usize).checked_sub(1)?)
     }
 
     /// Map for the output of a pass, given the pass's own line map (output line -> input line
@@ -157,7 +165,12 @@ impl<'a> Rewriter<'a> {
                 line_starts.push(i + 1);
             }
         }
-        Rewriter { src, line_starts, out: String::with_capacity(src.len() + 64), map: vec![0] }
+        Rewriter {
+            src,
+            line_starts,
+            out: String::with_capacity(src.len() + 64),
+            map: vec![0],
+        }
     }
 
     /// 0-based line index of the byte offset `pos` of the source.
@@ -245,7 +258,11 @@ mod tests {
         let m = SourceMap {
             sources: Default::default(),
             files: vec!["main.killer".into(), "lib.killer".into()],
-            locs: vec![Loc { file: 1, line: 1 }, Loc { file: 1, line: 2 }, Loc { file: 0, line: 2 }],
+            locs: vec![
+                Loc { file: 1, line: 1 },
+                Loc { file: 1, line: 2 },
+                Loc { file: 0, line: 2 },
+            ],
         };
         let c = m.compose(&[2, 1]);
         assert_eq!(c.resolve(1), Some(("main.killer", 2)));
@@ -257,12 +274,22 @@ mod tests {
         let m = SourceMap {
             sources: Default::default(),
             files: vec!["main.killer".into(), "lib.killer".into()],
-            locs: vec![Loc { file: 0, line: 1 }, Loc { file: 1, line: 7 }, Loc { file: 0, line: 2 }],
+            locs: vec![
+                Loc { file: 0, line: 1 },
+                Loc { file: 1, line: 7 },
+                Loc { file: 0, line: 2 },
+            ],
         };
         assert_eq!(remap_message("Line 2: bad", &m), "Line 7 of lib.killer: bad");
         assert_eq!(remap_message("Line 3: x", &m), "Line 2: x");
-        assert_eq!(remap_message("type error (line 2): y", &m), "type error (line 7 of lib.killer): y");
-        assert_eq!(remap_message("Line 1: unsupported `see line 2`", &m), "Line 1: unsupported `see line 2`");
+        assert_eq!(
+            remap_message("type error (line 2): y", &m),
+            "type error (line 7 of lib.killer): y"
+        );
+        assert_eq!(
+            remap_message("Line 1: unsupported `see line 2`", &m),
+            "Line 1: unsupported `see line 2`"
+        );
         assert_eq!(remap_message("found `x` on line 3", &m), "found `x` on line 2");
     }
 

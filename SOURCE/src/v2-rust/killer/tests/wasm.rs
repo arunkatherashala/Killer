@@ -104,7 +104,13 @@ fn decode(bytes: &[u8]) -> Module {
     let mut r = R { b: bytes, p: 8 };
     let mut types: Vec<(Vec<u8>, Option<u8>)> = Vec::new();
     let mut func_types: Vec<usize> = Vec::new();
-    let mut m = Module { funcs: Vec::new(), exports: Vec::new(), mem_pages: None, globals: Vec::new(), data: Vec::new() };
+    let mut m = Module {
+        funcs: Vec::new(),
+        exports: Vec::new(),
+        mem_pages: None,
+        globals: Vec::new(),
+        data: Vec::new(),
+    };
     let mut last_id = 0u8;
     while r.p < bytes.len() {
         let id = r.u8();
@@ -162,7 +168,7 @@ fn decode(bytes: &[u8]) -> Module {
                     for _ in 0..r.uleb() {
                         let n = r.uleb() as usize;
                         let t = valtype(r.u8());
-                        locals.extend(std::iter::repeat(t).take(n));
+                        locals.extend(std::iter::repeat_n(t, n));
                     }
                     let mut ops = Vec::new();
                     let mut open: Vec<usize> = Vec::new();
@@ -240,7 +246,19 @@ fn decode(bytes: &[u8]) -> Module {
                                 r.p += 8;
                                 Op::F64Const(f64::from_le_bytes(a))
                             }
-                            0x45..=0x4f | 0x61..=0x66 | 0x6a | 0x6b | 0x6c | 0x71 | 0x72 | 0x74..=0x76 | 0x99..=0x9f | 0xa0..=0xa5 | 0xaa | 0xb7 | 0xb8 => Op::Simple(op),
+                            0x45..=0x4f
+                            | 0x61..=0x66
+                            | 0x6a
+                            | 0x6b
+                            | 0x6c
+                            | 0x71
+                            | 0x72
+                            | 0x74..=0x76
+                            | 0x99..=0x9f
+                            | 0xa0..=0xa5
+                            | 0xaa
+                            | 0xb7
+                            | 0xb8 => Op::Simple(op),
                             other => panic!("unsupported opcode 0x{:02x}", other),
                         };
                         ops.push(decoded);
@@ -248,7 +266,12 @@ fn decode(bytes: &[u8]) -> Module {
                     assert!(open.is_empty(), "unbalanced blocks");
                     assert_eq!(r.p, body_end);
                     let (params, result) = types[func_types[k]].clone();
-                    m.funcs.push(Func { params, result, locals, ops });
+                    m.funcs.push(Func {
+                        params,
+                        result,
+                        locals,
+                        ops,
+                    });
                 }
             }
             11 => {
@@ -290,11 +313,21 @@ impl<'m> Inst<'m> {
         for (off, bytes) in &m.data {
             mem[*off as usize..*off as usize + bytes.len()].copy_from_slice(bytes);
         }
-        Inst { m, mem, globals: m.globals.clone(), fuel: 200_000_000 }
+        Inst {
+            m,
+            mem,
+            globals: m.globals.clone(),
+            fuel: 200_000_000,
+        }
     }
 
     fn export(&self, name: &str) -> usize {
-        self.m.exports.iter().find(|(n, k, _)| n == name && *k == 0).unwrap_or_else(|| panic!("no export {name}")).2
+        self.m
+            .exports
+            .iter()
+            .find(|(n, k, _)| n == name && *k == 0)
+            .unwrap_or_else(|| panic!("no export {name}"))
+            .2
     }
 
     fn call(&mut self, name: &str, args: &[V]) -> Result<Option<V>, Trap> {
@@ -315,7 +348,10 @@ impl<'m> Inst<'m> {
         let f = &m.funcs[idx];
         assert_eq!(args.len(), f.params.len());
         for (a, t) in args.iter().zip(&f.params) {
-            assert!(matches!((a, t), (V::F(_), 0x7c) | (V::I(_), 0x7f)), "argument type mismatch calling function {idx}");
+            assert!(
+                matches!((a, t), (V::F(_), 0x7c) | (V::I(_), 0x7f)),
+                "argument type mismatch calling function {idx}"
+            );
         }
         let mut locals: Vec<V> = args.to_vec();
         locals.extend(f.locals.iter().map(|t| if *t == 0x7c { V::F(0.0) } else { V::I(0) }));
@@ -362,7 +398,10 @@ impl<'m> Inst<'m> {
             match f.ops[pc].clone() {
                 Op::Unreachable => return Err("trap: unreachable".to_string()),
                 Op::Block(end) => labels.push(Label { end, loop_start: None }),
-                Op::Loop => labels.push(Label { end: loop_end[&pc], loop_start: Some(pc + 1) }),
+                Op::Loop => labels.push(Label {
+                    end: loop_end[&pc],
+                    loop_start: Some(pc + 1),
+                }),
                 Op::If(end, els) => {
                     let c = pi!();
                     labels.push(Label { end, loop_start: None });
@@ -428,7 +467,10 @@ impl<'m> Inst<'m> {
                 Op::Get(i) => stack.push(locals[i as usize]),
                 Op::Set(i) => {
                     let v = stack.pop().unwrap();
-                    assert!(std::mem::discriminant(&v) == std::mem::discriminant(&locals[i as usize]), "local {i} gets the wrong type");
+                    assert!(
+                        std::mem::discriminant(&v) == std::mem::discriminant(&locals[i as usize]),
+                        "local {i} gets the wrong type"
+                    );
                     locals[i as usize] = v;
                 }
                 Op::GGet(i) => stack.push(V::I(self.globals[i as usize])),
@@ -577,7 +619,10 @@ impl<'m> Inst<'m> {
         match f.result {
             Some(t) => {
                 let v = stack.pop().expect("function left no result");
-                assert!(matches!((v, t), (V::F(_), 0x7c) | (V::I(_), 0x7f)), "function result has the wrong type");
+                assert!(
+                    matches!((v, t), (V::F(_), 0x7c) | (V::I(_), 0x7f)),
+                    "function result has the wrong type"
+                );
                 Ok(Some(v))
             }
             None => Ok(None),
@@ -614,10 +659,12 @@ impl<'m> Inst<'m> {
             other => panic!("killer_list_len gave {other:?}"),
         };
         (0..n)
-            .map(|i| match self.call("killer_list_get", &[V::I(p), V::F(i as f64)]).unwrap() {
-                Some(V::F(x)) => x,
-                other => panic!("killer_list_get gave {other:?}"),
-            })
+            .map(
+                |i| match self.call("killer_list_get", &[V::I(p), V::F(i as f64)]).unwrap() {
+                    Some(V::F(x)) => x,
+                    other => panic!("killer_list_get gave {other:?}"),
+                },
+            )
             .collect()
     }
 }
@@ -646,7 +693,10 @@ fn killer_literal(v: &Val) -> String {
     match v {
         Val::N(x) => format!("{:?}", x),
         Val::S(t) => format!("{:?}", t),
-        Val::L(xs) => format!("[{}]", xs.iter().map(|x| format!("{:?}", x)).collect::<Vec<_>>().join(", ")),
+        Val::L(xs) => format!(
+            "[{}]",
+            xs.iter().map(|x| format!("{:?}", x)).collect::<Vec<_>>().join(", ")
+        ),
     }
 }
 
@@ -659,14 +709,29 @@ fn vm_lines(src: &str, calls: &[(&str, Vec<Val>)]) -> Vec<String> {
         script.push_str(&format!("println({}({}))\n", f, args.join(", ")));
     }
     static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("killer_wasm_{}_{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_wasm_{}_{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("t{}.killer", std::process::id()));
     std::fs::write(&file, script).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(out.status.success(), "VM failed: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).lines().map(|l| l.to_string()).collect()
+    assert!(
+        out.status.success(),
+        "VM failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.to_string())
+        .collect()
 }
 
 fn parse_num(t: &str) -> f64 {
@@ -733,7 +798,13 @@ fn check_vals(src: &str, calls: Vec<(&str, Vec<Val>)>) {
 
 /// The numbers-only form used by the original tests.
 fn check(src: &str, calls: Vec<(&str, Vec<f64>)>) {
-    check_vals(src, calls.into_iter().map(|(f, a)| (f, a.into_iter().map(Val::N).collect())).collect());
+    check_vals(
+        src,
+        calls
+            .into_iter()
+            .map(|(f, a)| (f, a.into_iter().map(Val::N).collect()))
+            .collect(),
+    );
 }
 
 fn wasm_call(m: &Module, name: &str, args: &[f64]) -> f64 {
@@ -815,16 +886,32 @@ fn the_cli_writes_a_module_and_lists_the_exports() {
     let src = dir.join("m.killer");
     let out = dir.join("m.wasm");
     std::fs::write(&src, "fn sq(x) { return x * x }\n").unwrap();
-    let r = Command::new(env!("CARGO_BIN_EXE_killer")).arg("wasm").arg(&src).arg("-o").arg(&out).output().unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("wasm")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     assert!(String::from_utf8_lossy(&r.stdout).contains("export sq(1 number)"));
     let bytes = std::fs::read(&out).unwrap();
     assert_eq!(wasm_call(&decode(&bytes), "sq", &[7.0]), 49.0);
     // an unsupported script is an error that names the line
     std::fs::write(&src, "fn ok(x) { return x }\nfn bad(x) { return {1: 2} }\n").unwrap();
-    let r = Command::new(env!("CARGO_BIN_EXE_killer")).arg("wasm").arg(&src).arg("-o").arg(&out).output().unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("wasm")
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap();
     assert!(!r.status.success());
-    assert!(String::from_utf8_lossy(&r.stderr).contains("Line 2"), "{}", String::from_utf8_lossy(&r.stderr));
+    assert!(
+        String::from_utf8_lossy(&r.stderr).contains("Line 2"),
+        "{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1114,13 +1201,17 @@ fn memory_grows_for_big_allocations() {
 
 #[test]
 fn out_of_range_indexes_trap() {
-    let (bytes, _) = compile_full("fn get(xs: array, i) { return xs[i] }\nfn ch(s: string, i) { return s[i] }\n").unwrap();
+    let (bytes, _) =
+        compile_full("fn get(xs: array, i) { return xs[i] }\nfn ch(s: string, i) { return s[i] }\n").unwrap();
     let m = decode(&bytes);
     let mut inst = Inst::new(&m);
     let p = inst.new_list(&[1.0, 2.0]);
     assert_eq!(inst.call("get", &[V::I(p), V::F(1.0)]).unwrap(), Some(V::F(2.0)));
     assert_eq!(inst.call("get", &[V::I(p), V::F(-2.0)]).unwrap(), Some(V::F(1.0)));
-    assert!(inst.call("get", &[V::I(p), V::F(2.0)]).unwrap_err().contains("unreachable"));
+    assert!(inst
+        .call("get", &[V::I(p), V::F(2.0)])
+        .unwrap_err()
+        .contains("unreachable"));
     assert!(inst.call("get", &[V::I(p), V::F(-3.0)]).is_err());
     let q = inst.new_str("ab");
     assert!(inst.call("ch", &[V::I(q), V::F(2.0)]).is_err());
@@ -1139,7 +1230,10 @@ fn a_numbers_only_module_still_has_no_memory() {
 fn unsupported_string_and_list_uses_name_the_line() {
     let cases: Vec<(&str, &str)> = vec![
         ("fn f(x) {\n  return {1: 2}\n}\n", "Line 2"),
-        ("fn f(s) {\n  y = s + 1\n  return y\n}\nfn g() { return f(\"a\") }\n", "Line 5"),
+        (
+            "fn f(s) {\n  y = s + 1\n  return y\n}\nfn g() { return f(\"a\") }\n",
+            "Line 5",
+        ),
         ("fn f(xs: array) {\n  return xs + xs\n}\n", "Line 2"),
         ("fn f(s: string) {\n  x = 1\n  x = s\n  return x\n}\n", "Line 3"),
         ("fn f(xs: array) {\n  return [xs]\n}\n", "Line 2"),
@@ -1149,10 +1243,15 @@ fn unsupported_string_and_list_uses_name_the_line() {
         ("fn f() {\n  return \"caf\u{e9}\"\n}\n", "Line 2"),
         ("fn f() {\n  return \"abc\n}\n", "Line 2"),
         ("fn f(a: string, b: array) {\n  return a == b\n}\n", "Line 2"),
-        ("fn f(xs: array) {\n  xs[foo()] += 1\n}\nfn foo() { return 0 }\n", "Line 2"),
+        (
+            "fn f(xs: array) {\n  xs[foo()] += 1\n}\nfn foo() { return 0 }\n",
+            "Line 2",
+        ),
     ];
     for (src, line) in cases {
-        let e = compile(src).err().unwrap_or_else(|| panic!("should not compile:\n{src}"));
+        let e = compile(src)
+            .err()
+            .unwrap_or_else(|| panic!("should not compile:\n{src}"));
         assert!(e.starts_with(line), "expected {line} in {e:?} for\n{src}");
     }
 }

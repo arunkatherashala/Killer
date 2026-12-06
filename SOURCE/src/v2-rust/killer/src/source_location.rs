@@ -1,7 +1,6 @@
 /// Source Location Information for Better Error Reporting
 /// Purpose: Track source code positions for precise error messages and debugging
 /// Part of v4.3 refactoring - HIGH priority fix
-
 use std::fmt::{Display, Formatter};
 
 /// Represents a location in source code
@@ -144,12 +143,7 @@ mod tests {
 
     #[test]
     fn source_location_with_context() {
-        let loc = SourceLocation::with_context(
-            "file.killer".to_string(),
-            5,
-            10,
-            "let x = abc;".to_string(),
-        );
+        let loc = SourceLocation::with_context("file.killer".to_string(), 5, 10, "let x = abc;".to_string());
         assert!(loc.context.is_some());
         assert_eq!(loc.context.unwrap(), "let x = abc;");
     }

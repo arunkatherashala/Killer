@@ -7,34 +7,34 @@
 pub struct AIConfig {
     /// Default provider (openai, local, etc.)
     pub default_provider: String,
-    
+
     /// Default model to use
     pub default_model: String,
-    
+
     /// Default temperature for generation
     pub default_temperature: f64,
-    
+
     /// Default max tokens
     pub default_max_tokens: usize,
-    
+
     /// Enable caching
     pub enable_cache: bool,
-    
+
     /// Cache size (number of entries)
     pub cache_size: usize,
-    
+
     /// Enable rate limiting
     pub enable_rate_limit: bool,
-    
+
     /// Requests per minute limit
     pub rate_limit_rpm: usize,
-    
+
     /// Request timeout in seconds
     pub timeout_secs: u64,
-    
+
     /// Enable telemetry
     pub enable_telemetry: bool,
-    
+
     /// Privacy mode (don't log conversations)
     pub privacy_mode: bool,
 }

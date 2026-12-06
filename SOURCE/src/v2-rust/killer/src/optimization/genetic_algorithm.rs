@@ -1,8 +1,7 @@
 /// Week 6 Phase 3: Genetic Algorithm Foundation
-/// 
+///
 /// Implements genetic algorithm framework for automated optimization parameter discovery
 /// Searches parameter space to maximize: speedup × (1 - code_size_ratio) × (1 - compile_time_ratio)
-
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,10 +13,7 @@ struct SimpleRng {
 
 impl SimpleRng {
     fn new() -> Self {
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos() as u64;
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64;
         SimpleRng { seed, counter: 0 }
     }
 
@@ -52,16 +48,16 @@ impl SimpleRng {
 pub struct OptimizationGene {
     /// Unroll factor: 1, 2, 4, 8, 16, 32
     pub unroll_factor: u8,
-    
+
     /// Enable SIMD vectorization hints
     pub vectorization: bool,
-    
+
     /// Add inline hints to functions
     pub inline_hints: bool,
-    
+
     /// Enable memory prefetching
     pub prefetch: bool,
-    
+
     /// LLVM optimization level: 0=O0, 1=O1, 2=O2, 3=O3, 4=Oz
     pub opt_level: u8,
 }
@@ -197,7 +193,7 @@ impl Individual {
     /// Create offspring from two parents (crossover)
     pub fn crossover(&self, other: &Individual) -> Individual {
         let mut rng = SimpleRng::new();
-        
+
         // Randomly choose each parameter from either parent
         let gene = OptimizationGene {
             unroll_factor: if rng.gen_bool(0.5) {
@@ -269,9 +265,7 @@ impl GeneticOptimizer {
     pub fn new(population_size: usize) -> Self {
         let mut rng = SimpleRng::new();
         let population = (0..population_size)
-            .map(|_| {
-                Individual::with_gene(OptimizationGene::random(&mut rng))
-            })
+            .map(|_| Individual::with_gene(OptimizationGene::random(&mut rng)))
             .collect();
 
         GeneticOptimizer {
@@ -340,7 +334,7 @@ impl GeneticOptimizer {
     /// Get summary statistics
     pub fn generation_stats(&self) -> GenerationStats {
         let fitnesses: Vec<f64> = self.population.iter().map(|i| i.get_fitness()).collect();
-        
+
         let best = *fitnesses.iter().max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
         let worst = *fitnesses.iter().min_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
         let avg = fitnesses.iter().sum::<f64>() / fitnesses.len() as f64;
@@ -404,7 +398,7 @@ mod tests {
     fn test_individual_mutation() {
         let parent = Individual::random();
         let child = parent.mutate();
-        
+
         // Child should be different (with high probability)
         assert_ne!(parent.gene, child.gene);
     }
@@ -414,7 +408,7 @@ mod tests {
         let parent1 = Individual::random();
         let parent2 = Individual::random();
         let child = parent1.crossover(&parent2);
-        
+
         // Child gets parameters from parents
         assert_eq!(child.fitness, None);
     }
@@ -430,7 +424,7 @@ mod tests {
         };
 
         let fitness = metrics.fitness();
-        
+
         // Fitness should reward speedup and penalize size/time increases
         assert!(fitness > 0.0);
         assert!(fitness < 2.0); // Penalized, not full 2x
@@ -447,7 +441,7 @@ mod tests {
     #[test]
     fn test_optimizer_evaluation() {
         let mut optimizer = GeneticOptimizer::new(5);
-        
+
         // Simple fitness function: reward higher opt_level
         optimizer.evaluate_population(|gene| gene.opt_level as f64);
 
@@ -483,7 +477,7 @@ mod tests {
         optimizer.evaluate_population(|gene| gene.opt_level as f64);
 
         let stats = optimizer.generation_stats();
-        
+
         assert_eq!(stats.generation, 0);
         assert_eq!(stats.population_size, 5);
         assert!(stats.best_fitness >= stats.worst_fitness);

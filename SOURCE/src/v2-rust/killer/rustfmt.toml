@@ -1,0 +1,3 @@
+# The tree was written to a ~120-column style; keeping it avoids re-wrapping thousands of lines.
+# Everything else is rustfmt's default (stable options only). Run `cargo fmt`; CI runs `cargo fmt --check`.
+max_width = 120

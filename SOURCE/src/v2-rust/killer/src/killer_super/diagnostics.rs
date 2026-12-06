@@ -110,15 +110,11 @@ impl DiagnosticsCollector {
     }
 
     pub fn has_errors(&self) -> bool {
-        self.diagnostics
-            .iter()
-            .any(|d| d.level >= DiagnosticLevel::Error)
+        self.diagnostics.iter().any(|d| d.level >= DiagnosticLevel::Error)
     }
 
     pub fn has_fatals(&self) -> bool {
-        self.diagnostics
-            .iter()
-            .any(|d| d.level == DiagnosticLevel::Fatal)
+        self.diagnostics.iter().any(|d| d.level == DiagnosticLevel::Fatal)
     }
 
     pub fn error_count(&self) -> usize {
@@ -164,19 +160,14 @@ mod tests {
 
     #[test]
     fn test_diagnostic_creation() {
-        let diag = Diagnostic::new(
-            DiagnosticLevel::Error,
-            "Parser",
-            "Unexpected token".to_string(),
-        );
+        let diag = Diagnostic::new(DiagnosticLevel::Error, "Parser", "Unexpected token".to_string());
         assert_eq!(diag.level, DiagnosticLevel::Error);
         assert_eq!(diag.stage, "Parser");
     }
 
     #[test]
     fn test_diagnostic_with_location() {
-        let diag = Diagnostic::error("Lexer", "Invalid number".to_string())
-            .with_location(42, 15);
+        let diag = Diagnostic::error("Lexer", "Invalid number".to_string()).with_location(42, 15);
         assert_eq!(diag.line, Some(42));
         assert_eq!(diag.column, Some(15));
     }

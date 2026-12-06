@@ -34,7 +34,7 @@ pub struct Span {
 }
 
 fn prev_is_word(src: &str, i: usize) -> bool {
-    src[..i].chars().next_back().map_or(false, |c| c.is_alphanumeric())
+    src[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric())
 }
 
 /// True when the quote at `i` is glued to a string prefix (`f'..'`, `k'..'`, either case) that is itself a whole
@@ -43,7 +43,7 @@ fn prev_is_word(src: &str, i: usize) -> bool {
 fn prefix_before(src: &str, i: usize) -> bool {
     let mut it = src[..i].chars().rev();
     match it.next() {
-        Some('f' | 'F' | 'k' | 'K') => it.next().map_or(true, |c| !(c.is_alphanumeric() || c == '_')),
+        Some('f' | 'F' | 'k' | 'K') => it.next().is_none_or(|c| !(c.is_alphanumeric() || c == '_')),
         _ => false,
     }
 }
@@ -61,7 +61,11 @@ pub fn spans(src: &str) -> Vec<Span> {
             || (c == b'-' && b.get(i + 1) == Some(&b'-'));
         if comment {
             let end = b[i..].iter().position(|&x| x == b'\n').map_or(b.len(), |p| i + p);
-            out.push(Span { start: i, end, kind: Kind::Comment });
+            out.push(Span {
+                start: i,
+                end,
+                kind: Kind::Comment,
+            });
             i = end;
             continue;
         }
@@ -80,7 +84,11 @@ pub fn spans(src: &str) -> Vec<Span> {
                 }
                 j += 1;
             }
-            out.push(Span { start: i, end, kind: Kind::Str });
+            out.push(Span {
+                start: i,
+                end,
+                kind: Kind::Str,
+            });
             i = end;
             continue;
         }
@@ -105,13 +113,21 @@ pub fn spans(src: &str) -> Vec<Span> {
             }
             match end {
                 Some(e) => {
-                    out.push(Span { start: i, end: e, kind: Kind::Str });
+                    out.push(Span {
+                        start: i,
+                        end: e,
+                        kind: Kind::Str,
+                    });
                     i = e;
                 }
                 // an unterminated `'` is an apostrophe, not a string; the others run to the end of the text
                 None if q == b'\'' => i += 1,
                 None => {
-                    out.push(Span { start: i, end: b.len(), kind: Kind::Str });
+                    out.push(Span {
+                        start: i,
+                        end: b.len(),
+                        kind: Kind::Str,
+                    });
                     i = b.len();
                 }
             }
@@ -152,7 +168,12 @@ pub fn mask(src: &str, o: Opts) -> String {
         match s.kind {
             Kind::Str => {
                 let opener = sb[s.start];
-                let ql = if opener != b'`' && sb.get(s.start + 1) == Some(&opener) && sb.get(s.start + 2) == Some(&opener) { 3 } else { 1 };
+                let ql =
+                    if opener != b'`' && sb.get(s.start + 1) == Some(&opener) && sb.get(s.start + 2) == Some(&opener) {
+                        3
+                    } else {
+                        1
+                    };
                 let closed = s.end - s.start >= 2 * ql && sb[s.end - ql..s.end].iter().all(|&x| x == opener);
                 let open_end = (s.start + ql).min(s.end);
                 let close_start = if closed { s.end - ql } else { s.end };
@@ -203,7 +224,14 @@ fn mask_reference(src: &str, o: Opts) -> String {
                 Some(s) if s.kind == Kind::Str => {
                     let sb = src.as_bytes();
                     let opener = sb[s.start];
-                    let ql = if opener != b'`' && sb.get(s.start + 1) == Some(&opener) && sb.get(s.start + 2) == Some(&opener) { 3 } else { 1 };
+                    let ql = if opener != b'`'
+                        && sb.get(s.start + 1) == Some(&opener)
+                        && sb.get(s.start + 2) == Some(&opener)
+                    {
+                        3
+                    } else {
+                        1
+                    };
                     let closed = s.end - s.start >= 2 * ql && sb[s.end - ql..s.end].iter().all(|&x| x == opener);
                     let is_quote = i < s.start + ql || (closed && i >= s.end - ql);
                     if o.keep_quotes && is_quote {
@@ -231,19 +259,44 @@ fn mask_reference(src: &str, o: Opts) -> String {
 /// Strings and comments blanked with spaces, quotes included, one space per character (columns are kept): for
 /// counting brackets and finding keywords on a line.
 pub fn mask_code(line: &str) -> String {
-    mask(line, Opts { fill: ' ', keep_quotes: false, blank_comments: true, per_byte: false })
+    mask(
+        line,
+        Opts {
+            fill: ' ',
+            keep_quotes: false,
+            blank_comments: true,
+            per_byte: false,
+        },
+    )
 }
 
 /// Whole-source mask for structural scanning: string contents become `_`, comments become spaces, quotes and line
 /// breaks stay, and the result has exactly the byte length of the source.
 pub fn mask_source(src: &str) -> Vec<u8> {
-    mask(src, Opts { fill: '_', keep_quotes: true, blank_comments: true, per_byte: true }).into_bytes()
+    mask(
+        src,
+        Opts {
+            fill: '_',
+            keep_quotes: true,
+            blank_comments: true,
+            per_byte: true,
+        },
+    )
+    .into_bytes()
 }
 
 /// String contents replaced by `fill` (quotes kept), comments left alone, one fill character per byte, so offsets
 /// found in the result are valid in `line`.
 pub fn mask_strings(line: &str, fill: char) -> String {
-    mask(line, Opts { fill, keep_quotes: true, blank_comments: false, per_byte: true })
+    mask(
+        line,
+        Opts {
+            fill,
+            keep_quotes: true,
+            blank_comments: false,
+            per_byte: true,
+        },
+    )
 }
 
 /// `hay.contains(needle)`, found by jumping between occurrences of one byte of the needle with
@@ -260,7 +313,10 @@ pub fn has(hay: &str, needle: &str) -> bool {
     if !needle.is_ascii() {
         return hay.contains(needle);
     }
-    let k = n.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(0);
+    let k = n
+        .iter()
+        .position(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+        .unwrap_or(0);
     let pivot = n[k] as char;
     let h = hay.as_bytes();
     let mut from = 0;
@@ -287,7 +343,11 @@ pub struct StringRun {
 
 impl StringRun {
     pub fn new(q: u8, escapes: bool) -> Self {
-        StringRun { q, escapes, next_q: None }
+        StringRun {
+            q,
+            escapes,
+            next_q: None,
+        }
     }
 
     /// The smallest `j >= i` with `text[j] == q`, or a backslash when escapes are on; `text.len()` when none.
@@ -323,7 +383,10 @@ pub fn has_any(hay: &str, needles: &[&str]) -> bool {
 
 /// Byte offset of the first comment on `line` (a `//`, `--` or `#` comment outside strings), if any.
 pub fn comment_start(line: &str) -> Option<usize> {
-    spans(line).into_iter().find(|s| s.kind == Kind::Comment).map(|s| s.start)
+    spans(line)
+        .into_iter()
+        .find(|s| s.kind == Kind::Comment)
+        .map(|s| s.start)
 }
 
 #[cfg(test)]
@@ -427,7 +490,13 @@ mod tests {
     #[test]
     fn triple_quoted_text_spans_lines() {
         let src = "n = 1\ndoc = \"\"\"line // one\nn += 5\n'x' -- y\n\"\"\"\nm = 2 // c";
-        let want = format!("n = 1\ndoc = \"\"\"{}\n{}\n{}\n\"\"\"\nm = 2 {}", "_".repeat(11), "_".repeat(6), "_".repeat(8), sp(4));
+        let want = format!(
+            "n = 1\ndoc = \"\"\"{}\n{}\n{}\n\"\"\"\nm = 2 {}",
+            "_".repeat(11),
+            "_".repeat(6),
+            "_".repeat(8),
+            sp(4)
+        );
         assert_eq!(src_mask(src), want);
         assert_eq!(src_mask(src).len(), src.len());
         // single-quote triples too, with the other quote and comment markers inside
@@ -460,7 +529,21 @@ mod tests {
     #[test]
     fn spans_report_kinds_and_offsets() {
         let s = spans("a = \"x\" // c");
-        assert_eq!(s, vec![Span { start: 4, end: 7, kind: Kind::Str }, Span { start: 8, end: 12, kind: Kind::Comment }]);
+        assert_eq!(
+            s,
+            vec![
+                Span {
+                    start: 4,
+                    end: 7,
+                    kind: Kind::Str
+                },
+                Span {
+                    start: 8,
+                    end: 12,
+                    kind: Kind::Comment
+                }
+            ]
+        );
     }
 
     #[test]
@@ -475,13 +558,17 @@ mod tests {
         };
         for _ in 0..3000 {
             let len = (next() % 20) as usize;
-            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
             let b = text.as_bytes();
             for (q, escapes) in [(b'"', true), (b'\'', true), (b'`', false)] {
                 let mut run = StringRun::new(q, escapes);
                 // positions only ever increase, as in the scanners
                 for i in 0..=b.len() {
-                    let want = (i..b.len()).find(|&j| b[j] == q || (escapes && b[j] == b'\\')).unwrap_or(b.len());
+                    let want = (i..b.len())
+                        .find(|&j| b[j] == q || (escapes && b[j] == b'\\'))
+                        .unwrap_or(b.len());
                     assert_eq!(run.next_stop(&text, i), want, "{text:?} from {i}");
                 }
             }
@@ -501,11 +588,16 @@ mod tests {
         };
         for _ in 0..5000 {
             let len = (next() % 20) as usize;
-            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
             for n in needles {
                 assert_eq!(has(&text, n), text.contains(n), "{text:?} / {n:?}");
             }
-            assert_eq!(has_any(&text, &needles[..3]), needles[..3].iter().any(|n| text.contains(n)));
+            assert_eq!(
+                has_any(&text, &needles[..3]),
+                needles[..3].iter().any(|n| text.contains(n))
+            );
         }
     }
 
@@ -513,7 +605,9 @@ mod tests {
     /// texts made of quotes, escapes, comment markers, line breaks and multi-byte characters.
     #[test]
     fn bulk_mask_matches_the_reference_on_random_text() {
-        let alphabet = ['"', '\'', '`', '\\', '\n', '\r', '#', '/', '-', ' ', 'a', 'f', 'k', 'é', '→', '(', ']'];
+        let alphabet = [
+            '"', '\'', '`', '\\', '\n', '\r', '#', '/', '-', ' ', 'a', 'f', 'k', 'é', '→', '(', ']',
+        ];
         let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = move || {
             seed ^= seed << 13;
@@ -523,11 +617,22 @@ mod tests {
         };
         for round in 0..4000 {
             let len = (next() % 40) as usize;
-            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
             for fill in ['_', ' ', '\u{1}', 'é'] {
                 for bits in 0..8u8 {
-                    let o = Opts { fill, keep_quotes: bits & 1 != 0, blank_comments: bits & 2 != 0, per_byte: bits & 4 != 0 };
-                    assert_eq!(mask(&text, o), mask_reference(&text, o), "round {round}: {text:?} with {o:?}");
+                    let o = Opts {
+                        fill,
+                        keep_quotes: bits & 1 != 0,
+                        blank_comments: bits & 2 != 0,
+                        per_byte: bits & 4 != 0,
+                    };
+                    assert_eq!(
+                        mask(&text, o),
+                        mask_reference(&text, o),
+                        "round {round}: {text:?} with {o:?}"
+                    );
                 }
             }
         }

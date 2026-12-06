@@ -19,7 +19,7 @@
 //   // vec is a 768-dim L2-normalized Vec<f32>
 
 use super::engine::KillerInference;
-use super::vector_store::{VectorStore, cosine_similarity, chunk_text, build_rag_prompt};
+use super::vector_store::{build_rag_prompt, chunk_text, cosine_similarity, VectorStore};
 
 // --- Embedding model ----------------------------------------------------------
 
@@ -45,9 +45,13 @@ impl KillerEmbedder {
     /// unsupported tensor format.
     pub fn load(path: &str) -> Result<Self, String> {
         let engine = KillerInference::load(path)?;
-        let dims   = engine.config.n_embd;
+        let dims = engine.config.n_embd;
         eprintln!("[KillerEmbed] Ready — dims={}", dims);
-        Ok(KillerEmbedder { engine, dims, model_path: path.to_string() })
+        Ok(KillerEmbedder {
+            engine,
+            dims,
+            model_path: path.to_string(),
+        })
     }
 
     /// Convert a text string to a dense L2-normalized float vector.
@@ -71,12 +75,14 @@ impl KillerEmbedder {
 
     /// Embed and add a single document string to a `VectorStore`.
     /// Splits into chunks of `chunk_size` chars with `overlap` char context window.
-    pub fn index_document(&mut self,
-                           store: &mut VectorStore,
-                           text: &str,
-                           chunk_size: usize,
-                           overlap: usize,
-                           source: Option<String>) -> Result<(), String> {
+    pub fn index_document(
+        &mut self,
+        store: &mut VectorStore,
+        text: &str,
+        chunk_size: usize,
+        overlap: usize,
+        source: Option<String>,
+    ) -> Result<(), String> {
         let chunks = chunk_text(text, chunk_size, overlap);
         let source_ref = source.as_deref();
 
@@ -85,28 +91,35 @@ impl KillerEmbedder {
             store.add(chunk, emb, source_ref.map(|s| s.to_string()));
         }
 
-        eprintln!("[KillerEmbed] Indexed {} chunks from {:?}",
-                  chunks.len(), source.unwrap_or_else(|| "(no source)".into()));
+        eprintln!(
+            "[KillerEmbed] Indexed {} chunks from {:?}",
+            chunks.len(),
+            source.unwrap_or_else(|| "(no source)".into())
+        );
         Ok(())
     }
 
     /// Index multiple documents at once.
-    pub fn index_documents(&mut self,
-                            store: &mut VectorStore,
-                            docs: &[(&str, Option<&str>)],
-                            chunk_size: usize,
-                            overlap: usize) -> Result<(), String> {
+    pub fn index_documents(
+        &mut self,
+        store: &mut VectorStore,
+        docs: &[(&str, Option<&str>)],
+        chunk_size: usize,
+        overlap: usize,
+    ) -> Result<(), String> {
         for (text, source) in docs {
-            self.index_document(store, text, chunk_size, overlap,
-                                source.map(|s| s.to_string()))?;
+            self.index_document(store, text, chunk_size, overlap, source.map(|s| s.to_string()))?;
         }
         Ok(())
     }
 
     /// Find the `top_k` chunks from `store` most similar to `question`.
-    pub fn retrieve<'a>(&mut self, store: &'a VectorStore, question: &str, top_k: usize)
-        -> Result<Vec<&'a str>, String>
-    {
+    pub fn retrieve<'a>(
+        &mut self,
+        store: &'a VectorStore,
+        question: &str,
+        top_k: usize,
+    ) -> Result<Vec<&'a str>, String> {
         let q_emb = self.embed(question)?;
         Ok(store.query(&q_emb, top_k))
     }
@@ -119,9 +132,13 @@ impl KillerEmbedder {
 pub use super::vector_store::cosine_similarity as embed_cosine;
 
 /// L2-normalize a vector in-place (makes magnitude = 1.0).
-pub fn l2_normalize(v: &mut Vec<f32>) {
+pub fn l2_normalize(v: &mut [f32]) {
     let norm: f32 = v.iter().map(|&x| x * x).sum::<f32>().sqrt();
-    if norm > 1e-8 { for x in v.iter_mut() { *x /= norm; } }
+    if norm > 1e-8 {
+        for x in v.iter_mut() {
+            *x /= norm;
+        }
+    }
 }
 
 /// Top-k most similar indices from a list of candidate embeddings.
@@ -130,7 +147,9 @@ pub fn l2_normalize(v: &mut Vec<f32>) {
 /// `candidates` — list of candidate embeddings (L2-normalized)
 /// Returns indices into `candidates`, sorted by decreasing similarity.
 pub fn top_k_similar(query: &[f32], candidates: &[Vec<f32>], k: usize) -> Vec<usize> {
-    let mut scored: Vec<(f32, usize)> = candidates.iter().enumerate()
+    let mut scored: Vec<(f32, usize)> = candidates
+        .iter()
+        .enumerate()
         .map(|(i, c)| (cosine_similarity(query, c), i))
         .collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -161,16 +180,17 @@ pub fn top_k_similar(query: &[f32], candidates: &[Vec<f32>], k: usize) -> Vec<us
 /// )?;
 /// println!("{}", answer);
 /// ```
-pub fn killer_rag(embed_model: &str,
-                  llm_model:   &str,
-                  docs:         &[(&str, Option<&str>)],
-                  question:    &str,
-                  top_k:       usize,
-                  max_tokens:  usize) -> Result<String, String>
-{
+pub fn killer_rag(
+    embed_model: &str,
+    llm_model: &str,
+    docs: &[(&str, Option<&str>)],
+    question: &str,
+    top_k: usize,
+    max_tokens: usize,
+) -> Result<String, String> {
     // Step 1: Load embed model and index all documents
     let mut embedder = KillerEmbedder::load(embed_model)?;
-    let mut store    = VectorStore::new();
+    let mut store = VectorStore::new();
     embedder.index_documents(&mut store, docs, 512, 64)?;
 
     eprintln!("[KillerRAG] Indexed {} chunks total.", store.len());
@@ -196,11 +216,12 @@ pub fn killer_rag(embed_model: &str,
 
 /// RAG with a single model doing both embedding and generation.
 /// Lower quality embeddings than a dedicated model but zero extra setup.
-pub fn killer_rag_single_model(model:      &str,
-                                docs:      &[(&str, Option<&str>)],
-                                question:  &str,
-                                top_k:     usize,
-                                max_tokens: usize) -> Result<String, String>
-{
+pub fn killer_rag_single_model(
+    model: &str,
+    docs: &[(&str, Option<&str>)],
+    question: &str,
+    top_k: usize,
+    max_tokens: usize,
+) -> Result<String, String> {
     killer_rag(model, model, docs, question, top_k, max_tokens)
 }

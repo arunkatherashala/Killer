@@ -3,8 +3,8 @@
 // Tracks compilation performance, resource usage, and system health
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Represents a point-in-time measurement
 #[derive(Clone, Debug)]
@@ -229,7 +229,10 @@ impl fmt::Display for HealthMonitor {
         write!(
             f,
             "Status: {}, Success: {:.1}%, Slow: {}, Failed: {}",
-            self.status, self.success_rate * 100.0, self.slow_compilations, self.failed_compilations
+            self.status,
+            self.success_rate * 100.0,
+            self.slow_compilations,
+            self.failed_compilations
         )
     }
 }
@@ -337,7 +340,7 @@ impl Monitor {
         if !self.phases.is_empty() {
             report.push_str("⏱️  COMPILATION PHASES:\n");
             let mut total_time = 0.0;
-            for (_, phase) in &self.phases {
+            for phase in self.phases.values() {
                 report.push_str(&format!("   • {}\n", phase));
                 total_time += phase.duration_ms;
             }
@@ -356,7 +359,7 @@ impl Monitor {
             if self.measurements.len() > 10 {
                 report.push_str(&format!("   ... and {} more\n", self.measurements.len() - 10));
             }
-            report.push_str("\n");
+            report.push('\n');
         }
 
         report.push_str("+============================================================+\n");
@@ -372,14 +375,20 @@ impl Monitor {
         json.push_str("    \"health\": {\n");
         json.push_str(&format!("      \"status\": \"{}\",\n", self.health.status));
         json.push_str(&format!("      \"success_rate\": {},\n", self.health.success_rate));
-        json.push_str(&format!("      \"failed_compilations\": {}\n", self.health.failed_compilations));
+        json.push_str(&format!(
+            "      \"failed_compilations\": {}\n",
+            self.health.failed_compilations
+        ));
         json.push_str("    },\n");
 
         // Resources
         json.push_str("    \"resources\": {\n");
         json.push_str(&format!("      \"cpu_percent\": {},\n", self.resources.cpu_percent));
         json.push_str(&format!("      \"memory_bytes\": {},\n", self.resources.memory_bytes));
-        json.push_str(&format!("      \"cache_hit_rate\": {}\n", self.resources.cache_hit_rate));
+        json.push_str(&format!(
+            "      \"cache_hit_rate\": {}\n",
+            self.resources.cache_hit_rate
+        ));
         json.push_str("    },\n");
 
         // Phases
@@ -457,9 +466,11 @@ mod tests {
 
     #[test]
     fn test_resource_metrics_display() {
-        let mut res = ResourceMetrics::default();
-        res.memory_bytes = 1024 * 1024;
-        res.peak_memory_bytes = 2 * 1024 * 1024;
+        let res = ResourceMetrics {
+            memory_bytes: 1024 * 1024,
+            peak_memory_bytes: 2 * 1024 * 1024,
+            ..Default::default()
+        };
 
         assert_eq!(res.memory_display(), "1.00 MB");
         assert_eq!(res.peak_memory_display(), "2.00 MB");

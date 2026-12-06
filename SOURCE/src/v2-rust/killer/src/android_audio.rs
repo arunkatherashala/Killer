@@ -16,10 +16,13 @@
 
 #![allow(unsafe_code)]
 
-use crate::value::Value;
 use crate::error::VmError;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use crate::value::Value;
 use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 // ── Constants ─────────────────────────────────────────────────
 const SAMPLE_RATE: u32 = 44_100;
@@ -43,28 +46,28 @@ pub enum AudioSource {
 impl AudioSource {
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_lowercase().as_str() {
-            "default"              => Some(AudioSource::Default),
-            "mic" | "microphone"   => Some(AudioSource::Mic),
-            "voice_uplink"         => Some(AudioSource::VoiceUplink),
-            "voice_downlink"       => Some(AudioSource::VoiceDownlink),
-            "voice_call"           => Some(AudioSource::VoiceCall),
-            "voice_communication"  => Some(AudioSource::VoiceCommunication),
-            "voice_recognition"    => Some(AudioSource::VoiceRecognition),
-            "unprocessed"          => Some(AudioSource::Unprocessed),
+            "default" => Some(AudioSource::Default),
+            "mic" | "microphone" => Some(AudioSource::Mic),
+            "voice_uplink" => Some(AudioSource::VoiceUplink),
+            "voice_downlink" => Some(AudioSource::VoiceDownlink),
+            "voice_call" => Some(AudioSource::VoiceCall),
+            "voice_communication" => Some(AudioSource::VoiceCommunication),
+            "voice_recognition" => Some(AudioSource::VoiceRecognition),
+            "unprocessed" => Some(AudioSource::Unprocessed),
             _ => None,
         }
     }
 
     pub fn name(&self) -> &'static str {
         match self {
-            AudioSource::Default            => "default",
-            AudioSource::Mic                => "mic",
-            AudioSource::VoiceUplink        => "voice_uplink",
-            AudioSource::VoiceDownlink      => "voice_downlink",
-            AudioSource::VoiceCall          => "voice_call",
+            AudioSource::Default => "default",
+            AudioSource::Mic => "mic",
+            AudioSource::VoiceUplink => "voice_uplink",
+            AudioSource::VoiceDownlink => "voice_downlink",
+            AudioSource::VoiceCall => "voice_call",
             AudioSource::VoiceCommunication => "voice_communication",
-            AudioSource::VoiceRecognition   => "voice_recognition",
-            AudioSource::Unprocessed        => "unprocessed",
+            AudioSource::VoiceRecognition => "voice_recognition",
+            AudioSource::Unprocessed => "unprocessed",
         }
     }
 
@@ -93,8 +96,8 @@ fn build_wav(samples: &[i16]) -> Vec<u8> {
     wav.extend_from_slice(b"WAVE");
     // fmt chunk
     wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());       // chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes());        // PCM format
+    wav.extend_from_slice(&16u32.to_le_bytes()); // chunk size
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
     wav.extend_from_slice(&CHANNELS.to_le_bytes());
     wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
     wav.extend_from_slice(&byte_rate.to_le_bytes());
@@ -112,7 +115,7 @@ fn build_wav(samples: &[i16]) -> Vec<u8> {
 // ── Base64 encoder (pure Rust, no deps) ───────────────────────
 fn base64_encode(data: &[u8]) -> String {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
     let chunks = data.chunks(3);
     for chunk in chunks {
         let b0 = chunk[0] as u32;
@@ -178,9 +181,13 @@ mod android_aaudio {
 
     // Opaque AAudio types
     #[repr(C)]
-    pub struct AAudioStreamBuilder { _private: [u8; 0] }
+    pub struct AAudioStreamBuilder {
+        _private: [u8; 0],
+    }
     #[repr(C)]
-    pub struct AAudioStream { _private: [u8; 0] }
+    pub struct AAudioStream {
+        _private: [u8; 0],
+    }
 
     // AAudio NDK functions (available in libaaudio.so on Android 8.0+)
     extern "C" {
@@ -233,10 +240,8 @@ mod android_aaudio {
 
                 // Set input preset based on audio source
                 let preset = match source {
-                    AudioSource::VoiceCommunication | AudioSource::VoiceCall =>
-                        AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION,
-                    AudioSource::VoiceRecognition =>
-                        AAUDIO_INPUT_PRESET_VOICE_RECOGNITION,
+                    AudioSource::VoiceCommunication | AudioSource::VoiceCall => AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION,
+                    AudioSource::VoiceRecognition => AAUDIO_INPUT_PRESET_VOICE_RECOGNITION,
                     _ => AAUDIO_INPUT_PRESET_GENERIC,
                 };
                 AAudioStreamBuilder_setInputPreset(builder, preset);
@@ -283,7 +288,11 @@ mod android_aaudio {
                     }
                 });
 
-                Ok(NativeAudioStream { stream, buffer, running })
+                Ok(NativeAudioStream {
+                    stream,
+                    buffer,
+                    running,
+                })
             }
         }
 
@@ -295,31 +304,33 @@ mod android_aaudio {
                 AAudioStream_requestStop(self.stream);
                 AAudioStream_close(self.stream);
             }
-            let samples = self.buffer.lock()
-                .map(|b| b.clone())
-                .unwrap_or_default();
+            let samples = self.buffer.lock().map(|b| b.clone()).unwrap_or_default();
             samples
         }
 
         /// Pause recording
         pub fn pause(&self) {
-            unsafe { AAudioStream_requestPause(self.stream); }
+            unsafe {
+                AAudioStream_requestPause(self.stream);
+            }
         }
 
         /// Resume recording after pause
         pub fn resume(&self) {
-            unsafe { AAudioStream_requestStart(self.stream); }
+            unsafe {
+                AAudioStream_requestStart(self.stream);
+            }
         }
 
         /// Get current amplitude (RMS of last 1024 samples)
         pub fn amplitude(&self) -> f64 {
             let buf = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
-            if buf.is_empty() { return 0.0; }
+            if buf.is_empty() {
+                return 0.0;
+            }
             let start = buf.len().saturating_sub(1024);
             let chunk = &buf[start..];
-            let sum_sq: f64 = chunk.iter()
-                .map(|&s| (s as f64) * (s as f64))
-                .sum();
+            let sum_sq: f64 = chunk.iter().map(|&s| (s as f64) * (s as f64)).sum();
             (sum_sq / chunk.len() as f64).sqrt() / 32768.0
         }
     }
@@ -364,12 +375,16 @@ mod desktop_audio {
                         buf.extend_from_slice(&chunk);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(
-                        (1024.0 / SAMPLE_RATE as f64 * 1000.0) as u64
+                        (1024.0 / SAMPLE_RATE as f64 * 1000.0) as u64,
                     ));
                 }
             });
 
-            Ok(NativeAudioStream { buffer, running, _start_ms: start_ms })
+            Ok(NativeAudioStream {
+                buffer,
+                running,
+                _start_ms: start_ms,
+            })
         }
 
         pub fn stop(self) -> Vec<i16> {
@@ -389,12 +404,12 @@ mod desktop_audio {
 
         pub fn amplitude(&self) -> f64 {
             let buf = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
-            if buf.is_empty() { return 0.0; }
+            if buf.is_empty() {
+                return 0.0;
+            }
             let start = buf.len().saturating_sub(1024);
             let chunk = &buf[start..];
-            let sum_sq: f64 = chunk.iter()
-                .map(|&s| (s as f64) * (s as f64))
-                .sum();
+            let sum_sq: f64 = chunk.iter().map(|&s| (s as f64) * (s as f64)).sum();
             (sum_sq / chunk.len() as f64).sqrt() / 32768.0
         }
     }
@@ -420,11 +435,13 @@ struct RecordingManager {
 static MANAGER: OnceLock<Mutex<RecordingManager>> = OnceLock::new();
 
 fn manager() -> &'static Mutex<RecordingManager> {
-    MANAGER.get_or_init(|| Mutex::new(RecordingManager {
-        active_streams: HashMap::new(),
-        active_source: AudioSource::VoiceCommunication,
-        next_id: 1,
-    }))
+    MANAGER.get_or_init(|| {
+        Mutex::new(RecordingManager {
+            active_streams: HashMap::new(),
+            active_source: AudioSource::VoiceCommunication,
+            next_id: 1,
+        })
+    })
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -442,7 +459,7 @@ pub fn builtin_mic_record_start(args: &[Value]) -> Result<Value, VmError> {
                 AudioSource::VoiceCommunication
             }
         } else if let Value::Str(src_name) = &args[0] {
-            AudioSource::from_name(&src_name).unwrap_or(AudioSource::VoiceCommunication)
+            AudioSource::from_name(src_name).unwrap_or(AudioSource::VoiceCommunication)
         } else {
             AudioSource::VoiceCommunication
         }
@@ -461,7 +478,9 @@ pub fn builtin_mic_record_start(args: &[Value]) -> Result<Value, VmError> {
     for src in &sources {
         match NativeAudioStream::start(*src) {
             Ok(stream) => {
-                let mut mgr = manager().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+                let mut mgr = manager()
+                    .lock()
+                    .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
                 let id = mgr.next_id;
                 mgr.next_id += 1;
                 mgr.active_source = *src;
@@ -475,7 +494,10 @@ pub fn builtin_mic_record_start(args: &[Value]) -> Result<Value, VmError> {
         }
     }
 
-    Err(VmError::runtime_error(format!("mic_record_start: all sources failed. Last: {}", last_err)))
+    Err(VmError::runtime_error(format!(
+        "mic_record_start: all sources failed. Last: {}",
+        last_err
+    )))
 }
 
 /// mic_record_stop(handle) → base64 WAV string
@@ -489,8 +511,11 @@ pub fn builtin_mic_record_stop(args: &[Value]) -> Result<Value, VmError> {
     };
 
     let stream = {
-        let mut mgr = manager().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
-        mgr.active_streams.remove(&handle)
+        let mut mgr = manager()
+            .lock()
+            .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+        mgr.active_streams
+            .remove(&handle)
             .ok_or_else(|| VmError::runtime_error(format!("mic_record_stop: invalid handle {}", handle)))?
     };
 
@@ -513,7 +538,9 @@ pub fn builtin_mic_record_pause(args: &[Value]) -> Result<Value, VmError> {
         Value::Number(n) => *n as u64,
         _ => return Err(VmError::runtime_error("handle must be number")),
     };
-    let mgr = manager().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = manager()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     if let Some(stream) = mgr.active_streams.get(&handle) {
         stream.pause();
     }
@@ -529,7 +556,9 @@ pub fn builtin_mic_record_resume(args: &[Value]) -> Result<Value, VmError> {
         Value::Number(n) => *n as u64,
         _ => return Err(VmError::runtime_error("handle must be number")),
     };
-    let mgr = manager().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = manager()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     if let Some(stream) = mgr.active_streams.get(&handle) {
         stream.resume();
     }
@@ -539,7 +568,9 @@ pub fn builtin_mic_record_resume(args: &[Value]) -> Result<Value, VmError> {
 /// mic_status() → dict {recording: bool, count: number, source: string}
 pub fn builtin_mic_status(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
-    let mgr = manager().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = manager()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
     let mut dict = HashMap::new();
     dict.insert("recording".into(), Value::Bool(!mgr.active_streams.is_empty()));
     dict.insert("count".into(), Value::Number(mgr.active_streams.len() as f64));
@@ -551,8 +582,14 @@ pub fn builtin_mic_status(args: &[Value]) -> Result<Value, VmError> {
 pub fn builtin_mic_list_sources(args: &[Value]) -> Result<Value, VmError> {
     let _ = args;
     let sources = vec![
-        "default", "mic", "voice_uplink", "voice_downlink",
-        "voice_call", "voice_communication", "voice_recognition", "unprocessed",
+        "default",
+        "mic",
+        "voice_uplink",
+        "voice_downlink",
+        "voice_call",
+        "voice_communication",
+        "voice_recognition",
+        "unprocessed",
     ];
     let arr: Vec<Value> = sources.into_iter().map(|s| Value::Str(s.into())).collect();
     Ok(Value::Array(arr.into()))
@@ -568,7 +605,9 @@ pub fn builtin_mic_set_source(args: &[Value]) -> Result<Value, VmError> {
         _ => return Err(VmError::runtime_error("mic_set_source: name must be string")),
     };
     if let Some(src) = AudioSource::from_name(name) {
-        let mut mgr = manager().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+        let mut mgr = manager()
+            .lock()
+            .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
         mgr.active_source = src;
         Ok(Value::Bool(true))
     } else {
@@ -578,7 +617,9 @@ pub fn builtin_mic_set_source(args: &[Value]) -> Result<Value, VmError> {
 
 /// mic_get_amplitude(handle?) → Number (0.0 to 1.0 RMS)
 pub fn builtin_mic_get_amplitude(args: &[Value]) -> Result<Value, VmError> {
-    let mgr = manager().lock().map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
+    let mgr = manager()
+        .lock()
+        .map_err(|e| VmError::runtime_error(format!("lock: {}", e)))?;
 
     if let Some(Value::Number(h)) = args.first() {
         let handle = *h as u64;
@@ -599,7 +640,15 @@ mod b64_rfc4648_vectors {
     /// RFC 4648 section 10 test vectors, plus high bytes and padding, for this module's own encoder.
     #[test]
     fn encoder_matches_rfc_4648() {
-        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(super::base64_encode(plain.as_bytes()), enc);
         }
         assert_eq!(super::base64_encode(&[0xfb, 0xff, 0xfe]), "+//+");

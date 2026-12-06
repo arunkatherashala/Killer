@@ -36,7 +36,10 @@ pub enum DepSource {
     Registry(Option<String>),
     /// A directory (relative to the manifest that declares it).
     Path(String),
-    Git { url: String, reference: Option<String> },
+    Git {
+        url: String,
+        reference: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,18 +99,30 @@ pub fn valid_name(name: &str) -> bool {
 impl Manifest {
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let root = pkg_toml::parse(text)?;
-        let pkg = root.get_table("package").ok_or("killer.toml: missing [package] section")?;
-        let name = pkg.get_str("name").ok_or("killer.toml: [package] needs a name")?.to_string();
+        let pkg = root
+            .get_table("package")
+            .ok_or("killer.toml: missing [package] section")?;
+        let name = pkg
+            .get_str("name")
+            .ok_or("killer.toml: [package] needs a name")?
+            .to_string();
         if !valid_name(&name) {
-            return Err(format!("killer.toml: invalid package name '{}' (letters, digits, '_' and '-', starting with a letter)", name));
+            return Err(format!(
+                "killer.toml: invalid package name '{}' (letters, digits, '_' and '-', starting with a letter)",
+                name
+            ));
         }
-        let version = Version::parse(pkg.get_str("version").unwrap_or("0.1.0")).map_err(|e| format!("killer.toml: {}", e))?;
+        let version =
+            Version::parse(pkg.get_str("version").unwrap_or("0.1.0")).map_err(|e| format!("killer.toml: {}", e))?;
         Ok(Manifest {
             name,
             version,
             description: pkg.get_str("description").unwrap_or("").to_string(),
             entry: pkg.get_str("entry").map(|s| s.to_string()),
-            registry: root.get_table("registry").and_then(|r| r.get_str("url")).map(|s| s.to_string()),
+            registry: root
+                .get_table("registry")
+                .and_then(|r| r.get_str("url"))
+                .map(|s| s.to_string()),
             dependencies: parse_deps(root.get_table("dependencies"))?,
             dev_dependencies: parse_deps(root.get_table("dev-dependencies"))?,
             checksums: parse_checksums(root.get_table("checksums"))?,
@@ -116,7 +131,10 @@ impl Manifest {
 
     /// The pinned sha256 for a registry release, if `[checksums]` has one.
     pub fn pinned(&self, name: &str, version: &str) -> Option<&str> {
-        self.checksums.iter().find(|(n, v, _)| n == name && v == version).map(|(_, _, h)| h.as_str())
+        self.checksums
+            .iter()
+            .find(|(n, v, _)| n == name && v == version)
+            .map(|(_, _, h)| h.as_str())
     }
 
     pub fn load(dir: &Path) -> Result<Manifest, String> {
@@ -143,23 +161,36 @@ fn parse_checksums(t: Option<&Table>) -> Result<Vec<(String, String, String)>, S
     let Some(t) = t else { return Ok(Vec::new()) };
     let mut out = Vec::new();
     for (key, v) in &t.entries {
-        let (name, ver) = key.split_once('@').ok_or_else(|| format!("killer.toml: [checksums] key '{}' must look like \"name@1.2.3\"", key))?;
+        let (name, ver) = key
+            .split_once('@')
+            .ok_or_else(|| format!("killer.toml: [checksums] key '{}' must look like \"name@1.2.3\"", key))?;
         let parsed = match Version::parse(ver) {
             Ok(v) if valid_name(name) => v,
-            _ => return Err(format!("killer.toml: [checksums] key '{}' must look like \"name@1.2.3\"", key)),
+            _ => {
+                return Err(format!(
+                    "killer.toml: [checksums] key '{}' must look like \"name@1.2.3\"",
+                    key
+                ))
+            }
         };
         // Pins are matched against the locked version by exact text, so a form that parses but is not canonical
         // ("01.0.0", "1.0.0+b", " 1.0.0") would validate and then never match: an integrity pin that is
         // silently ignored. Refuse it and say what to write instead.
         if parsed.to_string() != ver {
-            return Err(format!("killer.toml: [checksums] key '{}' is not in canonical form; write \"{}@{}\"", key, name, parsed));
+            return Err(format!(
+                "killer.toml: [checksums] key '{}' is not in canonical form; write \"{}@{}\"",
+                key, name, parsed
+            ));
         }
         let hash = match v {
             Value::Str(s) => s.trim().to_ascii_lowercase(),
             _ => return Err(format!("killer.toml: [checksums] '{}' must be a sha256 string", key)),
         };
         if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(format!("killer.toml: [checksums] '{}' must be 64 hex digits (sha256)", key));
+            return Err(format!(
+                "killer.toml: [checksums] '{}' must be 64 hex digits (sha256)",
+                key
+            ));
         }
         out.push((name.to_string(), ver.to_string(), hash));
     }
@@ -175,18 +206,33 @@ fn parse_deps(t: Option<&Table>) -> Result<Vec<DepSpec>, String> {
         }
         let ctx = |e: String| format!("killer.toml: dependency '{}': {}", name, e);
         let spec = match v {
-            Value::Str(s) => DepSpec { name: name.clone(), req: VersionReq::parse(s).map_err(ctx)?, source: DepSource::Registry(None) },
+            Value::Str(s) => DepSpec {
+                name: name.clone(),
+                req: VersionReq::parse(s).map_err(ctx)?,
+                source: DepSource::Registry(None),
+            },
             Value::Table(d) => {
                 let req = VersionReq::parse(d.get_str("version").unwrap_or("*")).map_err(ctx)?;
                 let source = if let Some(p) = d.get_str("path") {
                     DepSource::Path(p.to_string())
                 } else if let Some(g) = d.get_str("git") {
-                    let reference = d.get_str("rev").or_else(|| d.get_str("tag")).or_else(|| d.get_str("branch")).map(|s| s.to_string());
-                    DepSource::Git { url: g.to_string(), reference }
+                    let reference = d
+                        .get_str("rev")
+                        .or_else(|| d.get_str("tag"))
+                        .or_else(|| d.get_str("branch"))
+                        .map(|s| s.to_string());
+                    DepSource::Git {
+                        url: g.to_string(),
+                        reference,
+                    }
                 } else {
                     DepSource::Registry(d.get_str("registry").map(|s| s.to_string()))
                 };
-                DepSpec { name: name.clone(), req, source }
+                DepSpec {
+                    name: name.clone(),
+                    req,
+                    source,
+                }
             }
             _ => return Err(ctx("expected a version string or an inline table".to_string())),
         };
@@ -229,7 +275,11 @@ impl Lockfile {
         let mut packages = Vec::new();
         for item in root.get_array("package").map(|a| a.as_slice()).unwrap_or(&[]) {
             let Value::Table(t) = item else { continue };
-            let field = |k: &str| t.get_str(k).map(|s| s.to_string()).ok_or_else(|| format!("{}: package entry is missing '{}'", LOCKFILE, k));
+            let field = |k: &str| {
+                t.get_str(k)
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| format!("{}: package entry is missing '{}'", LOCKFILE, k))
+            };
             packages.push(LockedPackage {
                 name: field("name")?,
                 version: field("version")?,
@@ -237,7 +287,11 @@ impl Lockfile {
                 sha256: field("sha256")?,
                 dependencies: t
                     .get_array("dependencies")
-                    .map(|a| a.iter().filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None }).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None })
+                            .collect()
+                    })
                     .unwrap_or_default(),
             });
         }
@@ -258,7 +312,10 @@ impl Lockfile {
                 t.set("source", Value::Str(p.source.clone()));
                 t.set("sha256", Value::Str(p.sha256.clone()));
                 if !p.dependencies.is_empty() {
-                    t.set("dependencies", Value::Array(p.dependencies.iter().map(|d| Value::Str(d.clone())).collect()));
+                    t.set(
+                        "dependencies",
+                        Value::Array(p.dependencies.iter().map(|d| Value::Str(d.clone())).collect()),
+                    );
                 }
                 Value::Table(t)
             })
@@ -266,7 +323,10 @@ impl Lockfile {
         if !arr.is_empty() {
             root.set("package", Value::Array(arr));
         }
-        format!("# killer.lock - generated by killer_pkg; do not edit by hand\n{}", pkg_toml::to_string(&root))
+        format!(
+            "# killer.lock - generated by killer_pkg; do not edit by hand\n{}",
+            pkg_toml::to_string(&root)
+        )
     }
 
     pub fn load(dir: &Path) -> Result<Option<Lockfile>, String> {
@@ -275,7 +335,9 @@ impl Lockfile {
             return Ok(None);
         }
         let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {}", p.display(), e))?;
-        Lockfile::parse(&text).map(Some).map_err(|e| format!("{}: {}", p.display(), e))
+        Lockfile::parse(&text)
+            .map(Some)
+            .map_err(|e| format!("{}: {}", p.display(), e))
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -301,11 +363,22 @@ mod tests {
         assert_eq!(m.registry.as_deref(), Some("file:///r"));
         assert_eq!(m.dependencies.len(), 4);
         assert_eq!(m.dependencies[1].source, DepSource::Path("../b".into()));
-        assert_eq!(m.dependencies[2].source, DepSource::Git { url: "https://x/c.git".into(), reference: Some("abc".into()) });
+        assert_eq!(
+            m.dependencies[2].source,
+            DepSource::Git {
+                url: "https://x/c.git".into(),
+                reference: Some("abc".into())
+            }
+        );
         assert_eq!(m.dependencies[3].source, DepSource::Registry(Some("file:///o".into())));
         assert_eq!(m.dev_dependencies.len(), 1);
         for d in &m.dependencies {
-            let again = parse_deps(pkg_toml::parse(&format!("[dependencies]\n{} = {}\n", d.name, d.to_toml_value())).unwrap().get_table("dependencies")).unwrap();
+            let again = parse_deps(
+                pkg_toml::parse(&format!("[dependencies]\n{} = {}\n", d.name, d.to_toml_value()))
+                    .unwrap()
+                    .get_table("dependencies"),
+            )
+            .unwrap();
             assert_eq!(again[0], *d);
         }
     }
@@ -313,27 +386,38 @@ mod tests {
     #[test]
     fn manifest_errors_are_readable() {
         assert!(Manifest::parse("[dependencies]\n").unwrap_err().contains("[package]"));
-        assert!(Manifest::parse("[package]\nname = \"../evil\"\n").unwrap_err().contains("invalid package name"));
+        assert!(Manifest::parse("[package]\nname = \"../evil\"\n")
+            .unwrap_err()
+            .contains("invalid package name"));
         let e = Manifest::parse("[package]\nname = \"a\"\n[dependencies]\nb = \"^x\"\n").unwrap_err();
-        assert!(e.contains("dependency 'b'") && e.contains("invalid version requirement"), "{e}");
+        assert!(
+            e.contains("dependency 'b'") && e.contains("invalid version requirement"),
+            "{e}"
+        );
     }
 
     #[test]
     fn non_canonical_checksum_versions_are_refused_not_ignored() {
         let h = "a".repeat(64);
         for bad in ["01.0.0", "1.0.0+build", "1.00.0"] {
-            let e = Manifest::parse(&format!("[package]
+            let e = Manifest::parse(&format!(
+                "[package]
 name = \"a\"
 [checksums]
 \"dep@{bad}\" = \"{h}\"
-")).unwrap_err();
+"
+            ))
+            .unwrap_err();
             assert!(e.contains("canonical form") && e.contains("dep@1.0.0"), "{bad}: {e}");
         }
-        let m = Manifest::parse(&format!("[package]
+        let m = Manifest::parse(&format!(
+            "[package]
 name = \"a\"
 [checksums]
 \"dep@1.0.0\" = \"{h}\"
-")).unwrap();
+"
+        ))
+        .unwrap();
         assert_eq!(m.pinned("dep", "1.0.0"), Some(h.as_str()));
     }
 
@@ -341,8 +425,20 @@ name = \"a\"
     fn lockfile_round_trip() {
         let l = Lockfile {
             packages: vec![
-                LockedPackage { name: "b".into(), version: "1.0.0".into(), source: "path+../b".into(), sha256: "ab".into(), dependencies: vec![] },
-                LockedPackage { name: "a".into(), version: "1.1.0".into(), source: "registry+file:///r".into(), sha256: "cd".into(), dependencies: vec!["b 1.0.0".into()] },
+                LockedPackage {
+                    name: "b".into(),
+                    version: "1.0.0".into(),
+                    source: "path+../b".into(),
+                    sha256: "ab".into(),
+                    dependencies: vec![],
+                },
+                LockedPackage {
+                    name: "a".into(),
+                    version: "1.1.0".into(),
+                    source: "registry+file:///r".into(),
+                    sha256: "cd".into(),
+                    dependencies: vec!["b 1.0.0".into()],
+                },
             ],
         };
         let again = Lockfile::parse(&l.to_text()).unwrap();

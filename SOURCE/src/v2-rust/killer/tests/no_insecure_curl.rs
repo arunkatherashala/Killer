@@ -9,7 +9,7 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         let path = entry.unwrap().path();
         if path.is_dir() {
             rust_files(&path, out);
-        } else if path.extension().map_or(false, |e| e == "rs") {
+        } else if path.extension().is_some_and(|e| e == "rs") {
             out.push(path);
         }
     }
@@ -58,7 +58,11 @@ fn no_source_file_disables_certificate_checks_except_the_explicit_option() {
             }
         }
     }
-    assert!(found.is_empty(), "curl certificate checks disabled outside http_request(insecure): \n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "curl certificate checks disabled outside http_request(insecure): \n{}",
+        found.join("\n")
+    );
 }
 
 #[test]
@@ -66,7 +70,18 @@ fn the_flag_detector_catches_the_known_spellings() {
     for bad in ["-k", "-sk", "-sLk", "-ks", "--insecure"] {
         assert!(is_insecure_flag(bad), "{bad}");
     }
-    for good in ["-s", "-sL", "-S", "--ssl-no-revoke", "--max-time", "-o", "-X", "-H", "-A", "-d"] {
+    for good in [
+        "-s",
+        "-sL",
+        "-S",
+        "--ssl-no-revoke",
+        "--max-time",
+        "-o",
+        "-X",
+        "-H",
+        "-A",
+        "-d",
+    ] {
         assert!(!is_insecure_flag(good), "{good}");
     }
 }
@@ -77,9 +92,16 @@ fn run_script(name: &str, src: &str) -> (String, String) {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, src).unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).output().unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    (
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    )
 }
 
 #[test]
@@ -91,8 +113,14 @@ fn insecure_true_prints_a_warning_naming_the_host_only() {
 }
 "#;
     let (_, err) = run_script("warn", src);
-    assert!(err.contains("warning: TLS certificate verification is DISABLED for example.invalid"), "{err}");
-    assert!(!err.contains("TOPSECRET"), "the warning must not echo the URL query: {err}");
+    assert!(
+        err.contains("warning: TLS certificate verification is DISABLED for example.invalid"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("TOPSECRET"),
+        "the warning must not echo the URL query: {err}"
+    );
     assert_eq!(err.matches("DISABLED").count(), 1, "one warning per request: {err}");
 }
 
@@ -124,8 +152,12 @@ fn no_source_file_writes_a_bearer_key_to_a_raw_socket() {
         }
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let prod = text.split("#[cfg(test)]").next().unwrap_or("");
-        let has_sock = prod.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("TcpStream"));
-        let has_bearer = prod.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("Bearer {"));
+        let has_sock = prod
+            .lines()
+            .any(|l| !l.trim_start().starts_with("//") && l.contains("TcpStream"));
+        let has_bearer = prod
+            .lines()
+            .any(|l| !l.trim_start().starts_with("//") && l.contains("Bearer {"));
         if has_sock && has_bearer {
             found.push(name);
         }
@@ -144,7 +176,19 @@ fn leaks_secret_argument(flag: &str, rest: &str) -> bool {
         return true; // a computed value (format!, a variable, a header list): could carry a key
     }
     let lit = rest[1..].split('"').next().unwrap_or("").to_ascii_lowercase();
-    ["authorization", "bearer", "api-key", "api_key", "apikey", "token", "secret", "key"].iter().any(|w| lit.contains(w)) || flag != "-H" && flag != "--header"
+    [
+        "authorization",
+        "bearer",
+        "api-key",
+        "api_key",
+        "apikey",
+        "token",
+        "secret",
+        "key",
+    ]
+    .iter()
+    .any(|w| lit.contains(w))
+        || flag != "-H" && flag != "--header"
 }
 
 #[test]
@@ -186,7 +230,10 @@ fn no_curl_call_passes_a_secret_on_the_command_line() {
                 let mut from = 0;
                 while let Some(i) = line[from..].find(&tok) {
                     let after = &line[from + i + tok.len()..];
-                    let rest = if after.trim_matches(|c: char| c == ',' || c.is_whitespace() || c == ']' || c == ')').is_empty() {
+                    let rest = if after
+                        .trim_matches(|c: char| c == ',' || c.is_whitespace() || c == ']' || c == ')')
+                        .is_empty()
+                    {
                         lines.get(n + 1).copied().unwrap_or("")
                     } else {
                         after
@@ -199,5 +246,9 @@ fn no_curl_call_passes_a_secret_on_the_command_line() {
             }
         }
     }
-    assert!(found.is_empty(), "secrets must go through curl's stdin config, not argv:\n{}", found.join("\n"));
+    assert!(
+        found.is_empty(),
+        "secrets must go through curl's stdin config, not argv:\n{}",
+        found.join("\n")
+    );
 }

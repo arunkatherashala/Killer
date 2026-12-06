@@ -10,11 +10,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_cc_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_cc_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     text.replace("\r\n", "\n").trim().to_string()
 }
 
@@ -64,7 +76,11 @@ println(cnt[0])
     // o.n: nx() = 3 -> 1 + 3 = 4
     // u[nx() - 3]: nx() = 4 -> index 1 -> 2 + 100
     let out = lines(&src);
-    assert_eq!(&out[..6], ["[0, 7, 7, 0]", "[1, 2]", "{a: 33, b: 2}", "4", "4", "[1, 102, 3]"], "{out:?}");
+    assert_eq!(
+        &out[..6],
+        ["[0, 7, 7, 0]", "[1, 2]", "{a: 33, b: 2}", "4", "4", "[1, 102, 3]"],
+        "{out:?}"
+    );
     assert_eq!(out[6], "4", "u[...] called nx() once: {out:?}");
 }
 
@@ -140,7 +156,24 @@ println(n)
 "#;
     assert_eq!(
         lines(src),
-        ["a//b", "x -- y", "br[acket)", "say \"hi\" // not a comment", "é→ü", "[1, 7, 3]", "v//w", "5", "line one", "n += 5", "x = y ?? z", "// not a comment", "fn fake() {", "}", "", "1"]
+        [
+            "a//b",
+            "x -- y",
+            "br[acket)",
+            "say \"hi\" // not a comment",
+            "é→ü",
+            "[1, 7, 3]",
+            "v//w",
+            "5",
+            "line one",
+            "n += 5",
+            "x = y ?? z",
+            "// not a comment",
+            "fn fake() {",
+            "}",
+            "",
+            "1"
+        ]
     );
 }
 
@@ -181,7 +214,18 @@ println(map([1, 2], x => '[' + str(x) + ']'))
 g = x => x * 2 // it's doubling
 println(g(2))
 "#;
-    assert_eq!(lines(src), ["x => y", "fn(x) { return x }", "}1", "[b]", "=> (a) => a", "[[1], [2]]", "4"]);
+    assert_eq!(
+        lines(src),
+        [
+            "x => y",
+            "fn(x) { return x }",
+            "}1",
+            "[b]",
+            "=> (a) => a",
+            "[[1], [2]]",
+            "4"
+        ]
+    );
 }
 
 #[test]
@@ -226,7 +270,22 @@ println(m)
 ok: bool = 1 < 2 and 2 < 3
 println(not ok)
 "#;
-    assert_eq!(lines(src), ["1", "XY", "5", "b", "a: number = 5", "3", "returns number: 5", "[2, 2, 3]", "2", "1", "false"]);
+    assert_eq!(
+        lines(src),
+        [
+            "1",
+            "XY",
+            "5",
+            "b",
+            "a: number = 5",
+            "3",
+            "returns number: 5",
+            "[2, 2, 3]",
+            "2",
+            "1",
+            "false"
+        ]
+    );
 }
 
 #[test]
@@ -259,6 +318,17 @@ println("it's fine") -- it's a comment
 "#;
     assert_eq!(
         lines(src),
-        ["a // b 5 ]", "x -- y 5 # z", "1[z!", "3", "p // q|r -- s", "big // 5", "x => 5", "(a, b) => a + b 5", "15", "it's fine"]
+        [
+            "a // b 5 ]",
+            "x -- y 5 # z",
+            "1[z!",
+            "3",
+            "p // q|r -- s",
+            "big // 5",
+            "x => 5",
+            "(a, b) => a + b 5",
+            "15",
+            "it's fine"
+        ]
     );
 }

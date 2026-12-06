@@ -13,7 +13,7 @@
 //! No LLM needed. No web search. 100% deterministic creative reasoning.
 //! Speed: instant (< 1ms).
 
-use crate::affect::{affect_sense, affect_brief, affect_color, affect_state_str};
+use crate::affect::{affect_brief, affect_color, affect_sense, affect_state_str};
 use crate::guardian::{detect_harm, HarmCategory};
 
 // ============================================================================
@@ -29,7 +29,9 @@ pub fn imagine(question: &str) -> String {
 
     if q.starts_with("what if") || q.starts_with("suppose ") || q.starts_with("imagine if") {
         imagine_what_if(question)
-    } else if q.contains(" and ") && (q.contains("connect") || q.contains("bridge") || q.contains("link") || q.contains("relation")) {
+    } else if q.contains(" and ")
+        && (q.contains("connect") || q.contains("bridge") || q.contains("link") || q.contains("relation"))
+    {
         let parts: Vec<&str> = q.splitn(2, " and ").collect();
         if parts.len() == 2 {
             imagine_connect(parts[0].trim(), parts[1].trim())
@@ -51,8 +53,9 @@ pub fn imagine_what_if(scenario: &str) -> String {
         return crate::guardian::guardian_check(scenario);
     }
     affect_sense(scenario);
-    let s    = scenario.trim();
-    let core = s.to_lowercase()
+    let s = scenario.trim();
+    let core = s
+        .to_lowercase()
         .replace("what if ", "")
         .replace("suppose ", "")
         .replace("imagine if ", "")
@@ -60,9 +63,9 @@ pub fn imagine_what_if(scenario: &str) -> String {
         .replace("if ", "");
 
     let domain = detect_domain(&core);
-    let first  = first_order(&core, domain);
+    let first = first_order(&core, domain);
     let second = second_order(&core, domain);
-    let meta   = meta_insight(&core, domain);
+    let meta = meta_insight(&core, domain);
     let reveal = what_it_reveals(&core, domain);
 
     let raw = format!(
@@ -75,7 +78,9 @@ pub fn imagine_what_if(scenario: &str) -> String {
          SECOND-ORDER SURPRISES (what emerges unexpectedly):\n{}\n\
          META-INSIGHT:\n  {}\n\n\
          WHAT THIS REVEALS ABOUT CURRENT REALITY:\n  {}",
-        s, domain, affect_brief(),
+        s,
+        domain,
+        affect_brief(),
         capitalize(&core),
         bullet_list(&first, "  •"),
         bullet_list(&second, "  →"),
@@ -99,7 +104,7 @@ pub fn imagine_connect(concept_a: &str, concept_b: &str) -> String {
     let shared = shared_structure(&al, &bl);
     let analogy = build_analogy(&al, &bl);
     let insight = cross_pollinate(&al, &bl);
-    let new_q   = new_question(&al, &bl);
+    let new_q = new_question(&al, &bl);
 
     let raw = format!(
         "+-- Imagination Engine: Conceptual Bridge ─────────────────────\n\
@@ -110,9 +115,14 @@ pub fn imagine_connect(concept_a: &str, concept_b: &str) -> String {
          ANALOGY:\n  {} is to {} what {} is to {}.\n\n\
          UNEXPECTED CROSS-POLLINATION:\n  {}\n\n\
          THIS OPENS A NEW QUESTION:\n  {}",
-        a, b, affect_brief(),
+        a,
+        b,
+        affect_brief(),
         shared,
-        analogy.0, analogy.1, analogy.2, analogy.3,
+        analogy.0,
+        analogy.1,
+        analogy.2,
+        analogy.3,
         insight,
         new_q,
     );
@@ -125,13 +135,13 @@ pub fn imagine_connect(concept_a: &str, concept_b: &str) -> String {
 /// Killer: more = imagine_beyond("the speed of light is 299792458 m/s")
 pub fn imagine_beyond(given: &str) -> String {
     affect_sense(given);
-    let g  = given.trim();
+    let g = given.trim();
     let gl = g.to_lowercase();
 
-    let deeper  = go_deeper(&gl);
+    let deeper = go_deeper(&gl);
     let further = go_further(&gl);
-    let flip    = flip_assumption(&gl);
-    let synth   = synthesize(&gl);
+    let flip = flip_assumption(&gl);
+    let synth = synthesize(&gl);
 
     let raw = format!(
         "+-- Imagination Engine: Beyond ────────────────────────────────\n\
@@ -142,8 +152,12 @@ pub fn imagine_beyond(given: &str) -> String {
          GO FURTHER (where does this lead in 50 years):\n  {}\n\n\
          FLIP THE ASSUMPTION (what if the opposite were true):\n  {}\n\n\
          SYNTHESIS (what should we build/do/think because of this):\n  {}",
-        g, affect_brief(),
-        deeper, further, flip, synth,
+        g,
+        affect_brief(),
+        deeper,
+        further,
+        flip,
+        synth,
     );
 
     affect_color(&raw)
@@ -226,31 +240,83 @@ enum Domain {
 }
 
 fn detect_domain(s: &str) -> &'static str {
-    if s.contains("gravity") || s.contains("mass") || s.contains("energy") || s.contains("force")
-       || s.contains("light") || s.contains("speed") || s.contains("quantum") || s.contains("particle") {
+    if s.contains("gravity")
+        || s.contains("mass")
+        || s.contains("energy")
+        || s.contains("force")
+        || s.contains("light")
+        || s.contains("speed")
+        || s.contains("quantum")
+        || s.contains("particle")
+    {
         "Physics"
-    } else if s.contains("human") || s.contains("animal") || s.contains("body") || s.contains("brain")
-       || s.contains("cell") || s.contains("evolut") || s.contains("life") || s.contains("dna") || s.contains("gene") {
+    } else if s.contains("human")
+        || s.contains("animal")
+        || s.contains("body")
+        || s.contains("brain")
+        || s.contains("cell")
+        || s.contains("evolut")
+        || s.contains("life")
+        || s.contains("dna")
+        || s.contains("gene")
+    {
         "Biology"
-    } else if s.contains("society") || s.contains("money") || s.contains("government") || s.contains("law")
-       || s.contains("language") || s.contains("culture") || s.contains("war") || s.contains("power")
-       || s.contains("freedom") || s.contains("nation") || s.contains("economy")
-       || s.contains("internet") || s.contains("disappeared overnight") || s.contains("social media") {
+    } else if s.contains("society")
+        || s.contains("money")
+        || s.contains("government")
+        || s.contains("law")
+        || s.contains("language")
+        || s.contains("culture")
+        || s.contains("war")
+        || s.contains("power")
+        || s.contains("freedom")
+        || s.contains("nation")
+        || s.contains("economy")
+        || s.contains("internet")
+        || s.contains("disappeared overnight")
+        || s.contains("social media")
+    {
         "Society"
-    } else if s.contains("killer") || s.contains("city runs on") || s.contains("cities run on")
-       || s.contains("computer") || s.contains("ai ") || s.contains("robot")
-       || s.contains("software") || s.contains("code") || s.contains("data") {
+    } else if s.contains("killer")
+        || s.contains("city runs on")
+        || s.contains("cities run on")
+        || s.contains("computer")
+        || s.contains("ai ")
+        || s.contains("robot")
+        || s.contains("software")
+        || s.contains("code")
+        || s.contains("data")
+    {
         "Technology"
-    } else if s.contains("consciou") || s.contains("awareness") || s.contains("mind") || s.contains("thought")
-       || s.contains("feel") || s.contains("experience") || s.contains("sentient") || s.contains("soul") {
+    } else if s.contains("consciou")
+        || s.contains("awareness")
+        || s.contains("mind")
+        || s.contains("thought")
+        || s.contains("feel")
+        || s.contains("experience")
+        || s.contains("sentient")
+        || s.contains("soul")
+    {
         "Consciousness"
-    } else if s.contains("math") || s.contains("number") || s.contains("proof") || s.contains("infinite")
-       || s.contains("equation") || s.contains("zero") || s.contains("infinity") {
+    } else if s.contains("math")
+        || s.contains("number")
+        || s.contains("proof")
+        || s.contains("infinite")
+        || s.contains("equation")
+        || s.contains("zero")
+        || s.contains("infinity")
+    {
         "Mathematics"
-    } else if s.contains("time machine") || s.contains("time travel") || s.contains("time meach")
-       || s.contains("time maach") || s.contains("time travell") {
-        "Time"
-    } else if s.contains("time") || s.contains("past") || s.contains("future") || s.contains("age") {
+    } else if s.contains("time machine")
+        || s.contains("time travel")
+        || s.contains("time meach")
+        || s.contains("time maach")
+        || s.contains("time travell")
+        || s.contains("time")
+        || s.contains("past")
+        || s.contains("future")
+        || s.contains("age")
+    {
         "Time"
     } else {
         "General"
@@ -343,7 +409,7 @@ fn first_order(core: &str, domain: &str) -> Vec<&'static str> {
             "The fundamental constraint being changed would require all dependent systems to adapt",
             "New possibilities emerge that are currently impossible within the current framework",
             "Adjacent systems that co-evolved with this constraint would also need to change",
-        ]
+        ],
     }
 }
 
@@ -394,7 +460,7 @@ fn second_order(core: &str, domain: &str) -> Vec<&'static str> {
             "The second-order effect is often opposite to the first: removing a constraint reveals a deeper one",
             "Human meaning-making rushes in to fill the vacuum left by the changed physical reality",
             "New hierarchies form around the new scarcity, even if the old scarcity is gone",
-        ]
+        ],
     }
 }
 
@@ -436,10 +502,12 @@ fn meta_insight(core: &str, domain: &str) -> &'static str {
                  to solve a problem we've forgotten. Removing it reveals the problem it was hiding."
             }
         }
-        _ => "The meta-insight is this: the thing you imagined removing \
+        _ => {
+            "The meta-insight is this: the thing you imagined removing \
               is almost certainly load-bearing. The most interesting question \
               is not 'what if it were gone?' but 'WHY does it exist in the \
               first place?' That answer is where the real world is."
+        }
     }
 }
 
@@ -490,21 +558,41 @@ fn shared_structure(a: &str, b: &str) -> &'static str {
 
 fn build_analogy(a: &str, b: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     if a.contains("music") && b.contains("quantum") {
-        ("A musical rest", "the silence that makes rhythm meaningful",
-         "quantum superposition", "the possibility space that makes measurement meaningful")
+        (
+            "A musical rest",
+            "the silence that makes rhythm meaningful",
+            "quantum superposition",
+            "the possibility space that makes measurement meaningful",
+        )
     } else if a.contains("language") && b.contains("dna") {
-        ("A word", "meaning in a sentence",
-         "a codon", "a protein in a biological system")
+        (
+            "A word",
+            "meaning in a sentence",
+            "a codon",
+            "a protein in a biological system",
+        )
     } else if a.contains("city") && b.contains("brain") {
-        ("A street network", "traffic flow in a city",
-         "a neural pathway", "signal routing in a brain")
+        (
+            "A street network",
+            "traffic flow in a city",
+            "a neural pathway",
+            "signal routing in a brain",
+        )
     } else if a.contains("chess") && b.contains("evolution") {
-        ("A chess opening", "the mid-game it enables",
-         "a mutation", "the organism it builds")
+        (
+            "A chess opening",
+            "the mid-game it enables",
+            "a mutation",
+            "the organism it builds",
+        )
     } else {
         // Generic deep analogy
-        ("the pattern in A", "the system that runs A",
-         "the pattern in B", "the system that runs B")
+        (
+            "the pattern in A",
+            "the system that runs A",
+            "the pattern in B",
+            "the system that runs B",
+        )
     }
 }
 
@@ -580,15 +668,22 @@ fn go_deeper(given: &str) -> &'static str {
         "Percentages express ratios — relationships between parts and wholes. \
          The deeper question underneath any ratio: what determines the whole? \
          In finance, in biology, in physics, the question of what counts as 100%% is often the hardest question."
-    } else if given.contains("killer") || given.contains("city runs on") || given.contains("cities run on")
-           || given.contains("every city") {
+    } else if given.contains("killer")
+        || given.contains("city runs on")
+        || given.contains("cities run on")
+        || given.contains("every city")
+    {
         "The assumption beneath 'every city runs on Killer code' is that code is infrastructure — \
          neutral, invisible, replaceable. It is not. Code encodes decisions: what is measurable, \
          what is optimizable, what counts as an error. A city running on Killer means its intelligence — \
          traffic, energy, emergency response — runs inside a specific philosophy about computation. \
          The deepest question: should cities choose their programming language the way they choose their constitution?"
-    } else if given.contains("time machine") || given.contains("time meach") || given.contains("time maach")
-           || given.contains("time travel") || given.contains("time travell") {
+    } else if given.contains("time machine")
+        || given.contains("time meach")
+        || given.contains("time maach")
+        || given.contains("time travel")
+        || given.contains("time travell")
+    {
         "The assumption beneath 'time machine' is that time is a dimension navigable in both directions, like space. \
          But time's arrow is thermodynamic — created by entropy increase, not by fundamental physics. \
          Reversibility is permitted by the equations; we just have never seen it at macro scale. \
@@ -607,16 +702,23 @@ fn go_further(given: &str) -> &'static str {
          In 200 years, if we solve the energy problem, generation ships at 10% c could reach Alpha Centauri in 40 years. \
          In 500 years, if FTL is impossible, humanity becomes an interstellar species that has never met itself — \
          each colony diverging into something new."
-    } else if given.contains("killer") || given.contains("city runs on") || given.contains("cities run on")
-           || given.contains("every city") {
+    } else if given.contains("killer")
+        || given.contains("city runs on")
+        || given.contains("cities run on")
+        || given.contains("every city")
+    {
         "In 10 years: cities will choose their smart city OS from 2-3 dominant platforms — \
          whoever controls the runtime controls the city's behavior. \
          In 25 years: programming languages become geopolitical instruments — \
          Killer cities vs Python cities vs Rust cities develop different governance models. \
          In 50 years: a city's language is its immune system — some fast and exploitable, some slow and safe. \
          In 100 years: cities fork their runtimes when they secede, the way they once issued their own currency."
-    } else if given.contains("time machine") || given.contains("time meach") || given.contains("time maach")
-           || given.contains("time travel") || given.contains("time travell") {
+    } else if given.contains("time machine")
+        || given.contains("time meach")
+        || given.contains("time maach")
+        || given.contains("time travel")
+        || given.contains("time travell")
+    {
         "In 50 years: quantum computing will simulate past physical states with enough fidelity to reconstruct \
          historical events — a computational time machine. \
          In 100 years: 'temporal archaeology' may let us observe the past via quantum decoherence traces, \
@@ -650,15 +752,22 @@ fn flip_assumption(given: &str) -> &'static str {
         "What if light speed were infinite? Then there would be no time delay between cause and effect anywhere in the universe — \
          everything would be simultaneous. Remarkably, this is the classical physics assumption before Einstein corrected it. \
          Infinite c means no relativity, no time dilation, no E=mc² — and no nuclear energy."
-    } else if given.contains("killer") || given.contains("city runs on") || given.contains("cities run on")
-           || given.contains("every city") {
+    } else if given.contains("killer")
+        || given.contains("city runs on")
+        || given.contains("cities run on")
+        || given.contains("every city")
+    {
         "What if no single language ran a city — each service chose its own runtime? \
          You'd get maximum flexibility and maximum attack surface. The dangerous insight: \
          the internet was built exactly that way and gave us both 40 years of innovation \
          and 40 years of security vulnerabilities we still haven't solved. \
          Monoculture is fragile but coordinated; polyglot is resilient but chaotic."
-    } else if given.contains("time machine") || given.contains("time meach") || given.contains("time maach")
-           || given.contains("time travel") || given.contains("time travell") {
+    } else if given.contains("time machine")
+        || given.contains("time meach")
+        || given.contains("time maach")
+        || given.contains("time travel")
+        || given.contains("time travell")
+    {
         "What if time machines already exist — we just call them libraries, museums, and DNA? \
          Every book is a time machine pointed backward. Every child born is one pointed forward. \
          Physical time travel may be impossible, but informational time travel is already \
@@ -690,14 +799,21 @@ fn synthesize(given: &str) -> &'static str {
         "We should build AI systems that reason about physics the way physicists dream — \
          with the patient intuition that every constant is a clue, and every mystery is an invitation. \
          The speed of light tells us: the universe is not infinite in its reach, only in its complexity."
-    } else if given.contains("killer") || given.contains("city runs on") || given.contains("cities run on")
-           || given.contains("every city") {
+    } else if given.contains("killer")
+        || given.contains("city runs on")
+        || given.contains("cities run on")
+        || given.contains("every city")
+    {
         "We should build languages not just to run programs, but to run civilizations — \
          with the same care architects put into buildings: clear, auditable, equitable in who it protects, \
          designed to outlast their creators. The Killer language project is not just building a compiler. \
          It is writing the grammar of future cities."
-    } else if given.contains("time machine") || given.contains("time meach") || given.contains("time maach")
-           || given.contains("time travel") || given.contains("time travell") {
+    } else if given.contains("time machine")
+        || given.contains("time meach")
+        || given.contains("time maach")
+        || given.contains("time travel")
+        || given.contains("time travell")
+    {
         "We should build the most powerful time machine we actually can: archives, simulations, and languages \
          that preserve not just what happened, but why — and how people felt when it was happening. \
          The past is the only teacher we have for the future, and we are doing a poor job of keeping it."
@@ -726,13 +842,11 @@ fn synthesize(given: &str) -> &'static str {
 fn capitalize(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
-        None    => String::new(),
+        None => String::new(),
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
     }
 }
 
 fn bullet_list(items: &[&str], prefix: &str) -> String {
-    items.iter()
-        .map(|item| format!("{} {}\n", prefix, item))
-        .collect()
+    items.iter().map(|item| format!("{} {}\n", prefix, item)).collect()
 }

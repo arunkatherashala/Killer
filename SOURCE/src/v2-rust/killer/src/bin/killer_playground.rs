@@ -15,14 +15,17 @@ use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 fn main() {
-    let port: u16 = std::env::args().nth(1)
+    let port: u16 = std::env::args()
+        .nth(1)
         .and_then(|p| p.parse().ok())
         .or_else(|| std::env::var("PLAYGROUND_PORT").ok().and_then(|p| p.parse().ok()))
         .unwrap_or(3000);
 
     let addr = format!("127.0.0.1:{}", port);
-    let listener = TcpListener::bind(&addr)
-        .unwrap_or_else(|e| { eprintln!("Cannot bind {}: {}", addr, e); std::process::exit(1); });
+    let listener = TcpListener::bind(&addr).unwrap_or_else(|e| {
+        eprintln!("Cannot bind {}: {}", addr, e);
+        std::process::exit(1);
+    });
 
     println!("Killer Playground running at http://{}", addr);
     println!("  POST /run    — execute Killer code");
@@ -37,12 +40,17 @@ fn main() {
 fn handle(mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buf = [0u8; 65536];
-    let n = match stream.read(&mut buf) { Ok(n) => n, Err(_) => return };
+    let n = match stream.read(&mut buf) {
+        Ok(n) => n,
+        Err(_) => return,
+    };
     let req = String::from_utf8_lossy(&buf[..n]);
 
     let first_line = req.lines().next().unwrap_or("");
     let parts: Vec<&str> = first_line.split_whitespace().collect();
-    if parts.len() < 2 { return; }
+    if parts.len() < 2 {
+        return;
+    }
     let (method, path) = (parts[0], parts[1]);
 
     match (method, path) {
@@ -50,7 +58,12 @@ fn handle(mut stream: TcpStream) {
             respond(&mut stream, 200, PLAYGROUND_HTML, "text/html; charset=utf-8");
         }
         ("GET", "/health") => {
-            respond(&mut stream, 200, r#"{"status":"ok","runtime":"killer-v2.1"}"#, "application/json");
+            respond(
+                &mut stream,
+                200,
+                r#"{"status":"ok","runtime":"killer-v2.1"}"#,
+                "application/json",
+            );
         }
         ("POST", "/run") => {
             let body = extract_body(&req);
@@ -58,7 +71,9 @@ fn handle(mut stream: TcpStream) {
             let (output, error, elapsed_ms) = run_code(&code);
             let resp = format!(
                 r#"{{"output":{},"error":{},"elapsed_ms":{}}}"#,
-                json_str(&output), json_str(&error), elapsed_ms
+                json_str(&output),
+                json_str(&error),
+                elapsed_ms
             );
             respond(&mut stream, 200, &resp, "application/json");
         }
@@ -77,25 +92,31 @@ fn run_code(code: &str) -> (String, String, u64) {
     let start = Instant::now();
 
     // Write code to a temp file
-    let tmp_path = std::env::temp_dir().join(format!("killer_play_{}.killer", std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos()));
+    let tmp_path = std::env::temp_dir().join(format!(
+        "killer_play_{}.killer",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos()
+    ));
     if std::fs::write(&tmp_path, code).is_err() {
         return (String::new(), "Failed to write temp file".to_string(), 0);
     }
 
     // Find the killer_super binary next to our own executable
-    let killer_bin = std::env::current_exe().ok()
+    let killer_bin = std::env::current_exe()
+        .ok()
         .and_then(|p| p.parent().map(|d| d.join("killer_super.exe")))
         .filter(|p| p.exists())
-        .or_else(|| std::env::current_exe().ok()
-            .and_then(|p| p.parent().map(|d| d.join("killer_super")))
-            .filter(|p| p.exists()))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("killer_super")))
+                .filter(|p| p.exists())
+        })
         .unwrap_or_else(|| std::path::PathBuf::from("killer_super"));
 
-    let result = Command::new(&killer_bin)
-        .arg("--run")
-        .arg(&tmp_path)
-        .output();
+    let result = Command::new(&killer_bin).arg("--run").arg(&tmp_path).output();
 
     let _ = std::fs::remove_file(&tmp_path);
     let elapsed = start.elapsed().as_millis() as u64;
@@ -109,7 +130,11 @@ fn run_code(code: &str) -> (String, String, u64) {
             } else if !stderr.is_empty() {
                 (stdout, stderr, elapsed)
             } else {
-                (String::new(), format!("Process exited with code {:?}", out.status.code()), elapsed)
+                (
+                    String::new(),
+                    format!("Process exited with code {:?}", out.status.code()),
+                    elapsed,
+                )
             }
         }
         Err(e) => (String::new(), format!("Could not run killer_super: {}", e), elapsed),
@@ -117,22 +142,32 @@ fn run_code(code: &str) -> (String, String, u64) {
 }
 
 fn extract_body(req: &str) -> String {
-    if let Some(idx) = req.find("\r\n\r\n") { req[idx + 4..].to_string() }
-    else if let Some(idx) = req.find("\n\n") { req[idx + 2..].to_string() }
-    else { String::new() }
+    if let Some(idx) = req.find("\r\n\r\n") {
+        req[idx + 4..].to_string()
+    } else if let Some(idx) = req.find("\n\n") {
+        req[idx + 2..].to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn extract_json_str(json: &str, key: &str) -> Option<String> {
     let search = format!("\"{}\"", key);
     let pos = json.find(&search)?;
-    let after = json[pos + search.len()..].trim_start().trim_start_matches(':').trim_start();
-    if after.starts_with('"') {
-        let content = &after[1..];
+    let after = json[pos + search.len()..]
+        .trim_start()
+        .trim_start_matches(':')
+        .trim_start();
+    if let Some(content) = after.strip_prefix('"') {
         let mut result = String::new();
         let mut escaped = false;
         for ch in content.chars() {
             if escaped {
-                match ch { 'n' => result.push('\n'), 't' => result.push('\t'), _ => result.push(ch) }
+                match ch {
+                    'n' => result.push('\n'),
+                    't' => result.push('\t'),
+                    _ => result.push(ch),
+                }
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
@@ -143,16 +178,28 @@ fn extract_json_str(json: &str, key: &str) -> Option<String> {
             }
         }
         Some(result)
-    } else { None }
+    } else {
+        None
+    }
 }
 
 fn json_str(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")
-        .replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t"))
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+    )
 }
 
 fn respond(stream: &mut TcpStream, status: u16, body: &str, ct: &str) {
-    let status_text = match status { 200 => "OK", 404 => "Not Found", _ => "Error" };
+    let status_text = match status {
+        200 => "OK",
+        404 => "Not Found",
+        _ => "Error",
+    };
     let resp = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{}",
         status, status_text, ct, body.len(), body

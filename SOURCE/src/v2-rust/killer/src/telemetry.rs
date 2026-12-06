@@ -10,13 +10,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub enum MetricValue {
     Counter(u64),
     Gauge(f64),
-    Histogram(Vec<f64>),  // Stores samples for histogram
+    Histogram(Vec<f64>), // Stores samples for histogram
 }
 
 /// Histogram for tracking latency distributions
 #[derive(Debug, Clone)]
 pub struct Histogram {
-    buckets: Vec<(f64, u64)>,  // (boundary_ms, count)
+    buckets: Vec<(f64, u64)>, // (boundary_ms, count)
     total_count: u64,
     total_sum: f64,
 }
@@ -25,8 +25,14 @@ impl Histogram {
     pub fn new() -> Self {
         Histogram {
             buckets: vec![
-                (1.0, 0), (5.0, 0), (10.0, 0), (50.0, 0), (100.0, 0),
-                (500.0, 0), (1000.0, 0), (5000.0, 0),
+                (1.0, 0),
+                (5.0, 0),
+                (10.0, 0),
+                (50.0, 0),
+                (100.0, 0),
+                (500.0, 0),
+                (1000.0, 0),
+                (5000.0, 0),
             ],
             total_count: 0,
             total_sum: 0.0,
@@ -331,24 +337,39 @@ impl MetricsSnapshot {
 
         output.push_str("# HELP killer_latency_p50_ms P50 latency in milliseconds\n");
         output.push_str("# TYPE killer_latency_p50_ms gauge\n");
-        output.push_str(&format!("killer_latency_p50_ms {}\n", self.app_metrics.get_p50_latency()));
+        output.push_str(&format!(
+            "killer_latency_p50_ms {}\n",
+            self.app_metrics.get_p50_latency()
+        ));
 
         output.push_str("# HELP killer_latency_p95_ms P95 latency in milliseconds\n");
         output.push_str("# TYPE killer_latency_p95_ms gauge\n");
-        output.push_str(&format!("killer_latency_p95_ms {}\n", self.app_metrics.get_p95_latency()));
+        output.push_str(&format!(
+            "killer_latency_p95_ms {}\n",
+            self.app_metrics.get_p95_latency()
+        ));
 
         output.push_str("# HELP killer_latency_p99_ms P99 latency in milliseconds\n");
         output.push_str("# TYPE killer_latency_p99_ms gauge\n");
-        output.push_str(&format!("killer_latency_p99_ms {}\n", self.app_metrics.get_p99_latency()));
+        output.push_str(&format!(
+            "killer_latency_p99_ms {}\n",
+            self.app_metrics.get_p99_latency()
+        ));
 
         output.push_str("# HELP killer_latency_avg_ms Average latency in milliseconds\n");
         output.push_str("# TYPE killer_latency_avg_ms gauge\n");
-        output.push_str(&format!("killer_latency_avg_ms {}\n", self.app_metrics.latency_histogram.avg()));
+        output.push_str(&format!(
+            "killer_latency_avg_ms {}\n",
+            self.app_metrics.latency_histogram.avg()
+        ));
 
         // VM metrics
         output.push_str("# HELP killer_instructions_total Total instructions executed\n");
         output.push_str("# TYPE killer_instructions_total counter\n");
-        output.push_str(&format!("killer_instructions_total {}\n", self.vm_metrics.instructions_executed));
+        output.push_str(&format!(
+            "killer_instructions_total {}\n",
+            self.vm_metrics.instructions_executed
+        ));
 
         output.push_str("# HELP killer_gc_runs_total Total garbage collection runs\n");
         output.push_str("# TYPE killer_gc_runs_total counter\n");
@@ -397,10 +418,7 @@ impl MetricsSnapshot {
     "cpu_percent": {}
   }}
 }}"#,
-            self.timestamp
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            self.timestamp.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
             self.uptime.as_secs(),
             self.app_metrics.request_count,
             self.app_metrics.error_count,

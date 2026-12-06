@@ -53,7 +53,10 @@ mod tests {
 
     impl Poly1305 {
         fn new(key: &[u8; 32]) -> Self {
-            Poly1305 { key: *key, buf: Vec::new() }
+            Poly1305 {
+                key: *key,
+                buf: Vec::new(),
+            }
         }
         fn update(&mut self, data: &[u8]) {
             self.buf.extend_from_slice(data);
@@ -64,9 +67,10 @@ mod tests {
         }
     }
 
-
     fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
+        (0..s.len() / 2)
+            .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
     }
 
     fn arr<const N: usize>(v: &[u8]) -> [u8; N] {
@@ -77,7 +81,9 @@ mod tests {
 
     #[test]
     fn rfc8439_poly1305_vector() {
-        let key: [u8; 32] = arr(&unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"));
+        let key: [u8; 32] = arr(&unhex(
+            "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b",
+        ));
         let mut p = Poly1305::new(&key);
         p.update(b"Cryptographic Forum Research Group");
         assert_eq!(p.finish().to_vec(), unhex("a8061dc1305136c6c22b8baf0c0127a9"));
@@ -88,7 +94,10 @@ mod tests {
         let key: [u8; 32] = arr(&(0..32u8).collect::<Vec<_>>());
         let nonce: [u8; 12] = arr(&unhex("000000090000004a00000000"));
         let b = block(&key, 1, &nonce);
-        assert_eq!(b[..32].to_vec(), unhex("10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e"));
+        assert_eq!(
+            b[..32].to_vec(),
+            unhex("10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e")
+        );
     }
 
     #[test]
@@ -146,21 +155,55 @@ mod tests {
         assert_eq!(poly(&format!("{z}{z}"), &[0u8; 64]), vec![0u8; 16]);
         let ietf = br#"Any submission to the IETF intended by the Contributor for publication as all or part of an IETF Internet-Draft or RFC and any statement made within the context of an IETF activity is considered an "IETF Contribution". Such statements include oral statements in IETF sessions, as well as written and electronic communications made at any time or place, which are addressed to"#;
         // 2: r = 0, so the tag is s; 3: s = 0
-        assert_eq!(poly(&format!("{z}36e5f6b5c5e06070f0efca96227a863e"), ietf), unhex("36e5f6b5c5e06070f0efca96227a863e"));
-        assert_eq!(poly(&format!("36e5f6b5c5e06070f0efca96227a863e{z}"), ietf), unhex("f3477e7cd95417af89a6b8794c310cf0"));
+        assert_eq!(
+            poly(&format!("{z}36e5f6b5c5e06070f0efca96227a863e"), ietf),
+            unhex("36e5f6b5c5e06070f0efca96227a863e")
+        );
+        assert_eq!(
+            poly(&format!("36e5f6b5c5e06070f0efca96227a863e{z}"), ietf),
+            unhex("f3477e7cd95417af89a6b8794c310cf0")
+        );
         // 4: the Jabberwocky text, 127 bytes (not a multiple of 16)
         let jab = b"'Twas brillig, and the slithy toves\nDid gyre and gimble in the wabe:\nAll mimsy were the borogoves,\nAnd the mome raths outgrabe.";
         assert_eq!(jab.len(), 127);
-        assert_eq!(poly("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0", jab), unhex("4541669a7eaaee61e708dc7cbcc5eb62"));
+        assert_eq!(
+            poly("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0", jab),
+            unhex("4541669a7eaaee61e708dc7cbcc5eb62")
+        );
         // 5, 6, 9: carries and the wrap at 2^130 - 5
-        assert_eq!(poly(&format!("02{}{z}", "00".repeat(15)), &[0xff; 16]), unhex("03000000000000000000000000000000"));
-        assert_eq!(poly(&format!("02{}{}", "00".repeat(15), "ff".repeat(16)), &unhex("02000000000000000000000000000000")), unhex("03000000000000000000000000000000"));
-        assert_eq!(poly(&format!("02{}{z}", "00".repeat(15)), &unhex("fdffffffffffffffffffffffffffffff")), unhex("faffffffffffffffffffffffffffffff"));
+        assert_eq!(
+            poly(&format!("02{}{z}", "00".repeat(15)), &[0xff; 16]),
+            unhex("03000000000000000000000000000000")
+        );
+        assert_eq!(
+            poly(
+                &format!("02{}{}", "00".repeat(15), "ff".repeat(16)),
+                &unhex("02000000000000000000000000000000")
+            ),
+            unhex("03000000000000000000000000000000")
+        );
+        assert_eq!(
+            poly(
+                &format!("02{}{z}", "00".repeat(15)),
+                &unhex("fdffffffffffffffffffffffffffffff")
+            ),
+            unhex("faffffffffffffffffffffffffffffff")
+        );
         // 7 and 8: sums that land exactly on, and just below, a multiple of 2^130 - 5
         let k78 = format!("01{}{z}", "00".repeat(15));
-        let m7 = [vec![0xffu8; 16], unhex("f0ffffffffffffffffffffffffffffff"), unhex("11000000000000000000000000000000")].concat();
+        let m7 = [
+            vec![0xffu8; 16],
+            unhex("f0ffffffffffffffffffffffffffffff"),
+            unhex("11000000000000000000000000000000"),
+        ]
+        .concat();
         assert_eq!(poly(&k78, &m7), unhex("05000000000000000000000000000000"));
-        let m8 = [vec![0xffu8; 16], unhex("fbfefefefefefefefefefefefefefefe"), unhex("01010101010101010101010101010101")].concat();
+        let m8 = [
+            vec![0xffu8; 16],
+            unhex("fbfefefefefefefefefefefefefefefe"),
+            unhex("01010101010101010101010101010101"),
+        ]
+        .concat();
         assert_eq!(poly(&k78, &m8), vec![0u8; 16]);
     }
 
@@ -179,13 +222,18 @@ mod tests {
 
     #[test]
     fn rfc8439_a5_decryption_vector() {
-        let key: [u8; 32] = arr(&unhex("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0"));
+        let key: [u8; 32] = arr(&unhex(
+            "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0",
+        ));
         let nonce: [u8; 12] = arr(&unhex("000000000102030405060708"));
         let aad = unhex("f33388860000000000004e91");
         let pt = "Internet-Drafts are draft documents valid for a maximum of six months and may be updated, replaced, or obsoleted by other documents at any time. It is inappropriate to use Internet-Drafts as reference material or to cite them other than as /\u{201c}work in progress./\u{201d}";
         let sealed = seal(&key, &nonce, &aad, pt.as_bytes());
         assert_eq!(sealed.len(), 265 + 16);
-        assert_eq!(sealed[..32].to_vec(), unhex("64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb2"));
+        assert_eq!(
+            sealed[..32].to_vec(),
+            unhex("64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb2")
+        );
         assert_eq!(sealed[265..].to_vec(), unhex("eead9d67890cbb22392336fea1851f38"));
         assert_eq!(open(&key, &nonce, &aad, &sealed).unwrap(), pt.as_bytes().to_vec());
     }
@@ -215,7 +263,12 @@ mod tests {
             let (got_ct, got_tag) = sealed.split_at(sealed.len() - 16);
             assert_eq!(got_ct.to_vec(), unhex(ct), "ciphertext, length {}", n);
             assert_eq!(got_tag.to_vec(), unhex(tag), "tag, length {}", n);
-            assert_eq!(open(&key, &nonce, &unhex(aad), &sealed).unwrap(), pt, "round trip, length {}", n);
+            assert_eq!(
+                open(&key, &nonce, &unhex(aad), &sealed).unwrap(),
+                pt,
+                "round trip, length {}",
+                n
+            );
         }
     }
 
@@ -233,7 +286,10 @@ mod tests {
         assert!(open(&key, &nonce, b"other", &sealed).is_none(), "wrong aad");
         assert!(open(&[8u8; 32], &nonce, b"header", &sealed).is_none(), "wrong key");
         assert!(open(&key, &[5u8; 12], b"header", &sealed).is_none(), "wrong nonce");
-        assert!(open(&key, &nonce, b"header", &sealed[..sealed.len() - 1]).is_none(), "truncated");
+        assert!(
+            open(&key, &nonce, b"header", &sealed[..sealed.len() - 1]).is_none(),
+            "truncated"
+        );
         assert!(open(&key, &nonce, b"header", &[]).is_none(), "empty");
     }
 }

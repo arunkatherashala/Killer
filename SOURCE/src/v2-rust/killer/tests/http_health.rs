@@ -37,7 +37,12 @@ struct Started(std::path::PathBuf);
 impl Started {
     fn new() -> Started {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("killer_started_{}_{}_{}.txt", module_path!(), std::process::id(), n));
+        let p = std::env::temp_dir().join(format!(
+            "killer_started_{}_{}_{}.txt",
+            module_path!(),
+            std::process::id(),
+            n
+        ));
         let _ = std::fs::remove_file(&p);
         Started(p)
     }
@@ -50,7 +55,11 @@ impl Started {
     fn wait(&self) {
         let started = Instant::now();
         while !self.0.exists() {
-            assert!(started.elapsed() < Duration::from_secs(60), "the handler never started ({})", self.0.display());
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the handler never started ({})",
+                self.0.display()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -68,7 +77,8 @@ fn send_get(port: u16, path: &str, timeout_s: u64) -> std::thread::JoinHandle<(u
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let nl = crlf();
-    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes()).expect("send");
+    s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes())
+        .expect("send");
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = s.read_to_end(&mut buf);
@@ -96,23 +106,48 @@ impl Drop for Server {
 }
 
 fn script_path() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("killer_health_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)))
+    std::env::temp_dir().join(format!(
+        "killer_health_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ))
 }
 
 fn start(src: &str) -> Server {
     let path = script_path();
     std::fs::write(&path, src).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&path).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    Server { child: Some(child), path }
+    let child = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    Server {
+        child: Some(child),
+        path,
+    }
 }
 
 /// Run a script to the end; returns (success, stdout+stderr).
 fn run(src: &str) -> (bool, String) {
     let path = script_path();
     std::fs::write(&path, src).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&path).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&path)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(&crlf(), "\n"))
+    (
+        o.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+        .replace(&crlf(), "\n"),
+    )
 }
 
 fn crlf() -> String {
@@ -127,7 +162,9 @@ fn get_full(port: u16, path: &str, timeout_s: u64) -> (u16, Vec<(String, String)
     };
     let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let nl = crlf();
-    if s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes()).is_err() {
+    if s.write_all(format!("GET {} HTTP/1.1{nl}Host: localhost{nl}Connection: close{nl}{nl}", path).as_bytes())
+        .is_err()
+    {
         return (0, vec![], String::new());
     }
     let mut buf = Vec::new();
@@ -142,7 +179,10 @@ fn get_full(port: u16, path: &str, timeout_s: u64) -> (u16, Vec<(String, String)
     let headers = head
         .split(&nl)
         .skip(1)
-        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())))
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        })
         .collect();
     (status, headers, body)
 }
@@ -158,7 +198,11 @@ fn wait_ready(port: u16) {
         if get(port, "/ping", 30).0 == 200 {
             return;
         }
-        assert!(started.elapsed() < Duration::from_secs(120), "server never came up on port {}", port);
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "server never came up on port {}",
+            port
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -175,10 +219,16 @@ impl Server {
             std::thread::sleep(Duration::from_millis(20));
         }
         let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
-        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace(&crlf(), "\n").trim().to_string()
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+        .replace(&crlf(), "\n")
+        .trim()
+        .to_string()
     }
 }
-
 
 #[test]
 fn probes_bypass_the_handler_and_do_not_count_as_requests() {
@@ -204,7 +254,8 @@ println("served", n)
     let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let nl = crlf();
-    c.write_all(format!("POST /healthz HTTP/1.1{nl}Host: x{nl}Content-Length: 0{nl}{nl}").as_bytes()).unwrap();
+    c.write_all(format!("POST /healthz HTTP/1.1{nl}Host: x{nl}Content-Length: 0{nl}{nl}").as_bytes())
+        .unwrap();
     let mut out = String::new();
     let _ = c.read_to_string(&mut out);
     assert!(out.ends_with("handler POST /healthz"), "{}", out);
@@ -258,7 +309,11 @@ serve({port}, h, {{"workers": 1, "queue": 4, "ready_queue": 1, "health": true}})
             assert_eq!(r.1, "ready");
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(30), "never ready again: {:?}", r);
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "never ready again: {:?}",
+            r
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -294,7 +349,11 @@ serve({port}, h, {{"workers": 1, "queue": 1, "health": true, "metrics": true}})
     assert_eq!(get(port, "/readyz", 60), (200, "ready".to_string()));
     // /readyz and /other were rejected; /healthz was answered and is not counted
     let (_, text) = get(port, "/metrics", 60);
-    assert!(text.contains(&format!("\nkiller_http_rejected_total{{server=\"{}\"}} 2\n", port)), "{}", text);
+    assert!(
+        text.contains(&format!("\nkiller_http_rejected_total{{server=\"{}\"}} 2\n", port)),
+        "{}",
+        text
+    );
 }
 
 #[test]
@@ -327,7 +386,10 @@ serve({port}, h, {{"workers": 2, "health_check": check}})
     // health_check alone turns the probes on
     assert_eq!(get(port, "/readyz", 60), (200, "ready".to_string()));
     assert_eq!(get(port, "/down", 60).0, 200);
-    assert_eq!(get(port, "/readyz", 60), (503, "not ready: health_check failed".to_string()));
+    assert_eq!(
+        get(port, "/readyz", 60),
+        (503, "not ready: health_check failed".to_string())
+    );
     assert_eq!(get(port, "/healthz", 60), (200, "ok".to_string()));
     assert_eq!(get(port, "/broken", 60).0, 200);
     assert_eq!(get(port, "/readyz", 60).0, 503);

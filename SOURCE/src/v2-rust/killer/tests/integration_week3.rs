@@ -2,14 +2,11 @@
 // Tests the complete end-to-end compilation pipeline
 // NOTE: Disabled - uses outdated APIs from Week 3, not relevant to Week 6+
 
-#[cfg(test_disabled)]
+#[cfg(any())] // disabled: uses the outdated Week 3 APIs
 mod week3_integration_tests {
-    use killer_rcore::{
-        RustCompiler,
-        JITCache, JITLoader, LoopSignature,
-    };
     use killer_rcore::jit::signature::LoopProfile;
-    
+    use killer_rcore::{JITCache, JITLoader, LoopSignature, RustCompiler};
+
     /// Test complete pipeline: detect -> generate -> compile -> load
     #[test]
     fn test_complete_jit_pipeline() {
@@ -18,7 +15,7 @@ mod week3_integration_tests {
             eprintln!("Skipping: rustc not available");
             return;
         }
-        
+
         // Create a simple loop profile (would normally come from detector)
         let profile = LoopProfile {
             loop_id: "test_loop_0".to_string(),
@@ -30,7 +27,7 @@ mod week3_integration_tests {
             hot: true,
             optimization_score: 95,
         };
-        
+
         // Step 1: Generate Rust code (normally done by RustCodegen)
         let rust_code = r#"
 #[no_mangle]
@@ -42,37 +39,37 @@ pub extern "C" fn killer_jit_loop_test() -> i64 {
     sum
 }
 "#;
-        
+
         // Step 2: Compile to native code
         let compiler = RustCompiler::new();
         let result = compiler.compile(rust_code, "test_jit_function");
-        
+
         assert!(result.success, "Compilation failed: {:?}", result.error);
         assert!(result.binary_path.is_some());
         assert!(result.error.is_none());
-        
+
         // Step 3: Signature system (cache key generation)
         let sig = LoopSignature::from_profile(&profile);
         assert!(!sig.hash.is_empty());
         assert!(sig.hash.len() > 0);
-        
+
         // Step 4: Load and execute (if we have a valid binary)
         if let Some(binary_path) = result.binary_path {
             let loader = JITLoader::new();
-            
+
             // Verify binary can be loaded
             assert!(loader.verify_binary(&binary_path).is_ok());
-            
+
             // Execute the function
             let exec_result = loader.execute_loop_function(&binary_path, "killer_jit_loop_test");
-            
+
             if let Ok(result) = exec_result {
                 // 0 + 1 + 2 + ... + 99 = 4950
                 assert_eq!(result, 4950, "Wrong computation result");
             }
         }
     }
-    
+
     /// Test signature generation consistency
     #[test]
     fn test_signature_consistency() {
@@ -86,7 +83,7 @@ pub extern "C" fn killer_jit_loop_test() -> i64 {
             hot: true,
             optimization_score: 85,
         };
-        
+
         let profile2 = LoopProfile {
             loop_id: "loop_1".to_string(),
             var_name: "i".to_string(),
@@ -97,14 +94,14 @@ pub extern "C" fn killer_jit_loop_test() -> i64 {
             hot: true,
             optimization_score: 85,
         };
-        
+
         let sig1 = LoopSignature::from_profile(&profile1);
         let sig2 = LoopSignature::from_profile(&profile2);
-        
+
         // Same profiles should produce same signatures
         assert_eq!(sig1.hash, sig2.hash);
     }
-    
+
     /// Test cache integration
     #[test]
     fn test_cache_integration() {
@@ -115,7 +112,7 @@ pub extern "C" fn killer_jit_loop_test() -> i64 {
                 return;
             }
         };
-        
+
         let profile = LoopProfile {
             loop_id: "cache_test".to_string(),
             var_name: "x".to_string(),
@@ -126,21 +123,21 @@ pub extern "C" fn killer_jit_loop_test() -> i64 {
             hot: true,
             optimization_score: 90,
         };
-        
+
         let sig = LoopSignature::from_profile(&profile);
-        
+
         // Create dummy binary data
         let binary_data = vec![1, 2, 3, 4, 5];
-        
+
         // Store in cache
         let store_result = cache.store(&sig, &binary_data);
         assert!(store_result.is_ok() || store_result.is_err(), "Store should not panic");
-        
+
         // Verify stats
         let stats = cache.stats();
         assert!(stats.total_size >= 0);
     }
-    
+
     /// Test compiler error handling
     #[test]
     fn test_compiler_error_handling() {
@@ -148,24 +145,24 @@ pub extern "C" fn killer_jit_loop_test() -> i64 {
             eprintln!("Skipping: rustc not available");
             return;
         }
-        
+
         let compiler = RustCompiler::new();
-        
+
         // Invalid Rust code
         let invalid_code = r#"
 pub extern "C" fn broken() {
     this is not valid rust
 }
 "#;
-        
+
         let result = compiler.compile(invalid_code, "test_broken");
-        
+
         // Should fail gracefully
         assert!(!result.success);
         assert!(result.error.is_some());
         assert!(result.binary_path.is_none());
     }
-    
+
     /// Test loader with nonexistent binary
     #[test]
     fn test_loader_nonexistent() {
@@ -175,10 +172,10 @@ pub extern "C" fn broken() {
     }
 }
 
-#[cfg(test_disabled)]
+#[cfg(any())] // disabled: uses the outdated Week 3 APIs
 mod pipeline_flow_tests {
     use killer_rcore::jit::signature::LoopProfile;
-    
+
     /// Verify a LoopProfile can represent a typical hot loop
     #[test]
     fn test_loop_profile_structure() {
@@ -192,14 +189,14 @@ mod pipeline_flow_tests {
             hot: true,
             optimization_score: 98,
         };
-        
+
         assert_eq!(profile.loop_id, "bench_loop_1");
         assert_eq!(profile.var_name, "iter");
         assert_eq!(profile.iterations, 1_000_000);
         assert!(profile.hot);
         assert!(profile.optimization_score > 90);
     }
-    
+
     /// Verify optimization score calculation
     #[test]
     fn test_optimization_score() {
@@ -213,7 +210,7 @@ mod pipeline_flow_tests {
             hot: false,
             optimization_score: 20, // Not worth optimizing
         };
-        
+
         let hot_loop = LoopProfile {
             loop_id: "hot".to_string(),
             var_name: "i".to_string(),
@@ -224,7 +221,7 @@ mod pipeline_flow_tests {
             hot: true,
             optimization_score: 95, // Worth optimizing
         };
-        
+
         assert!(hot_loop.optimization_score > simple_loop.optimization_score);
     }
 }

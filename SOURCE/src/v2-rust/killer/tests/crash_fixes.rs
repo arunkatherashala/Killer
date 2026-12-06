@@ -44,7 +44,13 @@ fn splice_with_huge_counts_does_not_panic() {
 
 #[test]
 fn parse_datetime_rejects_bad_fields() {
-    for bad in ["2020-13-01", "2020-00-01", "2000000000-01-01", "2020-02-30", "2020-01-01 25:00:00"] {
+    for bad in [
+        "2020-13-01",
+        "2020-00-01",
+        "2000000000-01-01",
+        "2020-02-30",
+        "2020-01-01 25:00:00",
+    ] {
         assert!(BuiltinFunctions::call("parse_datetime", &[s(bad)]).is_err(), "{bad}");
     }
     assert!(BuiltinFunctions::call("parse_datetime", &[s("2024-02-29 12:00:00")]).is_ok());
@@ -59,9 +65,18 @@ fn date_parts_are_bounded_and_correct() {
         let _ = BuiltinFunctions::call(f, &[dt(f64::NAN)]).unwrap();
     }
     // 2024-02-29 12:00:00 UTC = 1709208000
-    assert_eq!(BuiltinFunctions::call("date_year", &[dt(1709208000.0)]).unwrap(), n(2024.0));
-    assert_eq!(BuiltinFunctions::call("date_month", &[dt(1709208000.0)]).unwrap(), n(2.0));
-    assert_eq!(BuiltinFunctions::call("date_day", &[dt(1709208000.0)]).unwrap(), n(29.0));
+    assert_eq!(
+        BuiltinFunctions::call("date_year", &[dt(1709208000.0)]).unwrap(),
+        n(2024.0)
+    );
+    assert_eq!(
+        BuiltinFunctions::call("date_month", &[dt(1709208000.0)]).unwrap(),
+        n(2.0)
+    );
+    assert_eq!(
+        BuiltinFunctions::call("date_day", &[dt(1709208000.0)]).unwrap(),
+        n(29.0)
+    );
     // epoch and a pre-epoch date: 1969-12-31
     assert_eq!(BuiltinFunctions::call("date_year", &[dt(0.0)]).unwrap(), n(1970.0));
     assert_eq!(BuiltinFunctions::call("date_year", &[dt(-1.0)]).unwrap(), n(1969.0));
@@ -83,14 +98,26 @@ fn date_add_and_diff_do_not_overflow() {
 
 #[test]
 fn sorted_with_nan_does_not_panic() {
-    let mut v: Vec<Value> = (0..200).map(|i| if i % 7 == 0 { n(f64::NAN) } else { n(((i * 37) % 101) as f64) }).collect();
+    let mut v: Vec<Value> = (0..200)
+        .map(|i| {
+            if i % 7 == 0 {
+                n(f64::NAN)
+            } else {
+                n(((i * 37) % 101) as f64)
+            }
+        })
+        .collect();
     v.reverse();
     let out = BuiltinFunctions::call("sorted", &[Value::Array(v.into())]).unwrap();
     if let Value::Array(a) = out {
         let items = a.to_vec();
         assert_eq!(items.len(), 200);
         // non-NaN values come out in order
-        let nums: Vec<f64> = items.iter().filter_map(|x| if let Value::Number(f) = x { Some(*f) } else { None }).filter(|f| !f.is_nan()).collect();
+        let nums: Vec<f64> = items
+            .iter()
+            .filter_map(|x| if let Value::Number(f) = x { Some(*f) } else { None })
+            .filter(|f| !f.is_nan())
+            .collect();
         assert!(nums.windows(2).all(|w| w[0] <= w[1]));
     } else {
         panic!("expected array");

@@ -1,7 +1,6 @@
 /// Phase 8B: Vector Loop Optimization Module
 /// Implements SIMD/vectorization optimizations for data-parallel loops
 /// Target speedups: 3-8x (AVX-512) or 2.5-4x (AVX2)
-
 use crate::optimization::loop_classifier::{LoopFeatures, LoopType};
 use std::collections::HashMap;
 
@@ -168,7 +167,10 @@ impl VectorLoopOptimizer {
 
         let expected_speedup = (base_speedup * register_penalty).min(self.simd_capability.speedup_multiplier());
 
-        let method = format!("SIMD {:?} + {:?} register allocation", self.simd_capability, self.register_strategy);
+        let method = format!(
+            "SIMD {:?} + {:?} register allocation",
+            self.simd_capability, self.register_strategy
+        );
         let simd_instructions = self.generate_simd_instructions(features);
 
         let code = VectorizedCode {
@@ -277,7 +279,10 @@ mod tests {
             trip_count: 1000,
             vectorizable: true,
         };
-        assert_eq!(optimizer.analyze_vectorization(&high_features), VectorizationPotential::High);
+        assert_eq!(
+            optimizer.analyze_vectorization(&high_features),
+            VectorizationPotential::High
+        );
 
         // Low potential: some issues but still viable
         let medium_features = LoopFeatures {
@@ -287,7 +292,10 @@ mod tests {
             trip_count: 500,
             vectorizable: true,
         };
-        assert_eq!(optimizer.analyze_vectorization(&medium_features), VectorizationPotential::Medium);
+        assert_eq!(
+            optimizer.analyze_vectorization(&medium_features),
+            VectorizationPotential::Medium
+        );
 
         // None: irregular memory access
         let none_features = LoopFeatures {
@@ -297,7 +305,10 @@ mod tests {
             trip_count: 1000,
             vectorizable: true,
         };
-        assert_eq!(optimizer.analyze_vectorization(&none_features), VectorizationPotential::None);
+        assert_eq!(
+            optimizer.analyze_vectorization(&none_features),
+            VectorizationPotential::None
+        );
     }
 
     #[test]

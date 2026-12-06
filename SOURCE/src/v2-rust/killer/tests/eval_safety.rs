@@ -28,7 +28,12 @@ fn fwd(p: &std::path::Path) -> String {
 
 /// Run on a thread with a large stack, like the interpreter's own main thread does (nested VMs are deep).
 fn big<F: FnOnce() + Send + 'static>(f: F) {
-    std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(f).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 fn is_denied(r: &Result<Value, String>) -> bool {
@@ -111,7 +116,10 @@ fn eval_nesting_is_limited_to_eight_levels() {
         let ok = ev("eval", &nest(7)).map(|v| format!("{v}"));
         assert_eq!(ok, Ok("1".to_string()));
         let bad = ev("eval", &nest(8));
-        assert!(matches!(&bad, Err(m) if m.contains("nested more than 8 levels")), "{bad:?}");
+        assert!(
+            matches!(&bad, Err(m) if m.contains("nested more than 8 levels")),
+            "{bad:?}"
+        );
         // the depth counter is restored afterwards
         assert_eq!(ev("eval", "2 + 2").map(|v| format!("{v}")), Ok("4".to_string()));
     });
@@ -120,20 +128,27 @@ fn eval_nesting_is_limited_to_eight_levels() {
 #[test]
 fn eval_cannot_see_or_change_callers_variables() {
     // run a real script: the caller has `secret`, the evaluated text must not see it and cannot assign to it
-    let program = killer_native::compiler::compile_killer_default(
-        "secret = 41\n__a = eval(\"secret\")\n",
-    );
+    let program = killer_native::compiler::compile_killer_default("secret = 41\n__a = eval(\"secret\")\n");
     let program = program.expect("compile");
     let mut vm = killer_native::vm::VirtualMachine::new();
     let r = vm.run(&program);
     let msg = format!("{:?}", r);
-    assert!(r.is_err() && (msg.contains("secret") || msg.contains("ndefined")), "evaluated text saw the caller's variable: {msg}");
+    assert!(
+        r.is_err() && (msg.contains("secret") || msg.contains("ndefined")),
+        "evaluated text saw the caller's variable: {msg}"
+    );
 
-    let program = killer_native::compiler::compile_killer_default("secret = 41\n__a = exec(\"secret = 99\")\n__b = secret\n").expect("compile");
+    let program =
+        killer_native::compiler::compile_killer_default("secret = 41\n__a = exec(\"secret = 99\")\n__b = secret\n")
+            .expect("compile");
     let mut vm = killer_native::vm::VirtualMachine::new();
     vm.run(&program).expect("run");
     let g = vm.get_globals();
-    assert_eq!(format!("{}", g.get("__b").unwrap()), "41", "exec changed the caller's variable");
+    assert_eq!(
+        format!("{}", g.get("__b").unwrap()),
+        "41",
+        "exec changed the caller's variable"
+    );
 }
 
 #[test]
@@ -144,23 +159,44 @@ fn only_the_passed_variables_are_visible() {
     let r = BuiltinFunctions::call("eval", &[s("y"), vars]);
     assert!(r.is_err());
     // functions and handles cannot be smuggled in through vars
-    let bad = Value::Dict(SharedDict::new(HashMap::from([("1bad name".to_string(), Value::Integer(1))])));
+    let bad = Value::Dict(SharedDict::new(HashMap::from([(
+        "1bad name".to_string(),
+        Value::Integer(1),
+    )])));
     assert!(BuiltinFunctions::call("eval", &[s("1"), bad]).is_err());
 }
 
 #[test]
 fn errors_do_not_leak_host_paths() {
     let _g = CapabilityScopeGuard::install(CapabilitySet::restricted());
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default().replace('\\', "/").to_lowercase();
-    for code in ["1 +", "undefined_name_xyz", "1 / 0", "readFile(\"nope.txt\")", "[1,2][9]", "\"a\" - 1", "fn ("] {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default()
+        .replace('\\', "/")
+        .to_lowercase();
+    for code in [
+        "1 +",
+        "undefined_name_xyz",
+        "1 / 0",
+        "readFile(\"nope.txt\")",
+        "[1,2][9]",
+        "\"a\" - 1",
+        "fn (",
+    ] {
         for call in ["eval", "exec"] {
             let m = match ev(call, code) {
                 Ok(v) => format!("{v}"),
                 Err(e) => e,
             };
             let low = m.replace('\\', "/").to_lowercase();
-            assert!(!low.contains(".rs:") && !low.contains("/src/") && !low.contains("c:/") && !low.contains("/users/"), "{call}({code:?}) leaked a path: {m}");
-            assert!(home.is_empty() || !low.contains(&home), "{call}({code:?}) leaked the home directory: {m}");
+            assert!(
+                !low.contains(".rs:") && !low.contains("/src/") && !low.contains("c:/") && !low.contains("/users/"),
+                "{call}({code:?}) leaked a path: {m}"
+            );
+            assert!(
+                home.is_empty() || !low.contains(&home),
+                "{call}({code:?}) leaked the home directory: {m}"
+            );
             assert!(!low.contains("panicked"), "{m}");
         }
     }
@@ -172,8 +208,14 @@ fn the_docs_carry_a_warning_about_untrusted_text() {
     let lang = std::fs::read_to_string(root.join("LANGUAGE.md")).unwrap();
     let i = lang.find("**`eval` and `exec`.**").expect("eval section");
     let section = &lang[i..(i + 2500).min(lang.len())];
-    assert!(section.to_lowercase().contains("warning") && section.contains("untrusted"), "no warning near the eval docs");
+    assert!(
+        section.to_lowercase().contains("warning") && section.contains("untrusted"),
+        "no warning near the eval docs"
+    );
     let feat = std::fs::read_to_string(root.join("FEATURES.md")).unwrap();
-    let row = feat.lines().find(|l| l.contains("`eval` / `exec`")).expect("FEATURES row");
+    let row = feat
+        .lines()
+        .find(|l| l.contains("`eval` / `exec`"))
+        .expect("FEATURES row");
     assert!(row.contains("untrusted"), "FEATURES row lacks the warning: {row}");
 }

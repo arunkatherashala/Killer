@@ -3,7 +3,7 @@
 //! AxesHelper, GridHelper, BoundingBoxHelper, SkeletonHelper, ArrowHelper.
 //! Generates line-based wireframe geometry for debugging visualisation.
 
-use super::scene3d::{Vec3, Color3};
+use super::scene3d::{Color3, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Line Vertex
@@ -30,7 +30,10 @@ pub struct AxesHelper {
 
 impl AxesHelper {
     pub fn new(size: f64) -> Self {
-        AxesHelper { size, origin: Vec3::ZERO }
+        AxesHelper {
+            size,
+            origin: Vec3::ZERO,
+        }
     }
 
     pub fn with_origin(mut self, origin: Vec3) -> Self {
@@ -41,9 +44,21 @@ impl AxesHelper {
     pub fn lines(&self) -> Vec<LineSegment> {
         let o = &self.origin;
         vec![
-            LineSegment { start: o.clone(), end: Vec3::new(o.x + self.size, o.y, o.z), color: Color3::new(1.0, 0.0, 0.0) },
-            LineSegment { start: o.clone(), end: Vec3::new(o.x, o.y + self.size, o.z), color: Color3::new(0.0, 1.0, 0.0) },
-            LineSegment { start: o.clone(), end: Vec3::new(o.x, o.y, o.z + self.size), color: Color3::new(0.0, 0.0, 1.0) },
+            LineSegment {
+                start: *o,
+                end: Vec3::new(o.x + self.size, o.y, o.z),
+                color: Color3::new(1.0, 0.0, 0.0),
+            },
+            LineSegment {
+                start: *o,
+                end: Vec3::new(o.x, o.y + self.size, o.z),
+                color: Color3::new(0.0, 1.0, 0.0),
+            },
+            LineSegment {
+                start: *o,
+                end: Vec3::new(o.x, o.y, o.z + self.size),
+                color: Color3::new(0.0, 0.0, 1.0),
+            },
         ]
     }
 }
@@ -64,7 +79,8 @@ pub struct GridHelper {
 impl GridHelper {
     pub fn new(size: f64, divisions: usize) -> Self {
         GridHelper {
-            size, divisions,
+            size,
+            divisions,
             color_center: Color3::new(0.5, 0.5, 0.5),
             color_grid: Color3::new(0.3, 0.3, 0.3),
         }
@@ -77,16 +93,26 @@ impl GridHelper {
         for i in 0..=self.divisions {
             let t = -half + i as f64 * step;
             let is_center = t.abs() < step * 0.01;
-            let color = if is_center { self.color_center.clone() } else { self.color_grid.clone() };
+            let color = if is_center { self.color_center } else { self.color_grid };
             // line along X
-            out.push(LineSegment { start: Vec3::new(-half, 0.0, t), end: Vec3::new(half, 0.0, t), color: color.clone() });
+            out.push(LineSegment {
+                start: Vec3::new(-half, 0.0, t),
+                end: Vec3::new(half, 0.0, t),
+                color,
+            });
             // line along Z
-            out.push(LineSegment { start: Vec3::new(t, 0.0, -half), end: Vec3::new(t, 0.0, half), color });
+            out.push(LineSegment {
+                start: Vec3::new(t, 0.0, -half),
+                end: Vec3::new(t, 0.0, half),
+                color,
+            });
         }
         out
     }
 
-    pub fn line_count(&self) -> usize { (self.divisions + 1) * 2 }
+    pub fn line_count(&self) -> usize {
+        (self.divisions + 1) * 2
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -103,10 +129,17 @@ pub struct BoundingBoxHelper {
 
 impl BoundingBoxHelper {
     pub fn new(min: Vec3, max: Vec3) -> Self {
-        BoundingBoxHelper { min, max, color: Color3::new(1.0, 1.0, 0.0) }
+        BoundingBoxHelper {
+            min,
+            max,
+            color: Color3::new(1.0, 1.0, 0.0),
+        }
     }
 
-    pub fn with_color(mut self, c: Color3) -> Self { self.color = c; self }
+    pub fn with_color(mut self, c: Color3) -> Self {
+        self.color = c;
+        self
+    }
 
     pub fn center(&self) -> Vec3 {
         Vec3::new(
@@ -117,7 +150,11 @@ impl BoundingBoxHelper {
     }
 
     pub fn extents(&self) -> Vec3 {
-        Vec3::new(self.max.x - self.min.x, self.max.y - self.min.y, self.max.z - self.min.z)
+        Vec3::new(
+            self.max.x - self.min.x,
+            self.max.y - self.min.y,
+            self.max.z - self.min.z,
+        )
     }
 
     /// 12 edges of the AABB wireframe.
@@ -136,20 +173,68 @@ impl BoundingBoxHelper {
         let c111 = Vec3::new(mx.x, mx.y, mx.z);
         vec![
             // bottom face
-            LineSegment { start: c000.clone(), end: c100.clone(), color: c.clone() },
-            LineSegment { start: c100.clone(), end: c101.clone(), color: c.clone() },
-            LineSegment { start: c101.clone(), end: c001.clone(), color: c.clone() },
-            LineSegment { start: c001.clone(), end: c000.clone(), color: c.clone() },
+            LineSegment {
+                start: c000,
+                end: c100,
+                color: *c,
+            },
+            LineSegment {
+                start: c100,
+                end: c101,
+                color: *c,
+            },
+            LineSegment {
+                start: c101,
+                end: c001,
+                color: *c,
+            },
+            LineSegment {
+                start: c001,
+                end: c000,
+                color: *c,
+            },
             // top face
-            LineSegment { start: c010.clone(), end: c110.clone(), color: c.clone() },
-            LineSegment { start: c110.clone(), end: c111.clone(), color: c.clone() },
-            LineSegment { start: c111.clone(), end: c011.clone(), color: c.clone() },
-            LineSegment { start: c011.clone(), end: c010.clone(), color: c.clone() },
+            LineSegment {
+                start: c010,
+                end: c110,
+                color: *c,
+            },
+            LineSegment {
+                start: c110,
+                end: c111,
+                color: *c,
+            },
+            LineSegment {
+                start: c111,
+                end: c011,
+                color: *c,
+            },
+            LineSegment {
+                start: c011,
+                end: c010,
+                color: *c,
+            },
             // vertical edges
-            LineSegment { start: c000, end: c010, color: c.clone() },
-            LineSegment { start: c100, end: c110, color: c.clone() },
-            LineSegment { start: c101, end: c111, color: c.clone() },
-            LineSegment { start: c001, end: c011, color: c.clone() },
+            LineSegment {
+                start: c000,
+                end: c010,
+                color: *c,
+            },
+            LineSegment {
+                start: c100,
+                end: c110,
+                color: *c,
+            },
+            LineSegment {
+                start: c101,
+                end: c111,
+                color: *c,
+            },
+            LineSegment {
+                start: c001,
+                end: c011,
+                color: *c,
+            },
         ]
     }
 }
@@ -172,14 +257,19 @@ pub struct ArrowHelper {
 impl ArrowHelper {
     pub fn new(origin: Vec3, direction: Vec3, length: f64) -> Self {
         ArrowHelper {
-            origin, direction: direction.normalize(), length,
+            origin,
+            direction: direction.normalize(),
+            length,
             color: Color3::new(1.0, 1.0, 0.0),
             head_length: length * 0.2,
             head_width: length * 0.06,
         }
     }
 
-    pub fn with_color(mut self, c: Color3) -> Self { self.color = c; self }
+    pub fn with_color(mut self, c: Color3) -> Self {
+        self.color = c;
+        self
+    }
 
     pub fn tip(&self) -> Vec3 {
         Vec3::new(
@@ -208,12 +298,48 @@ impl ArrowHelper {
         let hw = self.head_width;
         vec![
             // shaft
-            LineSegment { start: self.origin.clone(), end: tip.clone(), color: self.color.clone() },
+            LineSegment {
+                start: self.origin,
+                end: tip,
+                color: self.color,
+            },
             // arrowhead
-            LineSegment { start: tip.clone(), end: Vec3::new(head_base.x + side1.x * hw, head_base.y + side1.y * hw, head_base.z + side1.z * hw), color: self.color.clone() },
-            LineSegment { start: tip.clone(), end: Vec3::new(head_base.x - side1.x * hw, head_base.y - side1.y * hw, head_base.z - side1.z * hw), color: self.color.clone() },
-            LineSegment { start: tip.clone(), end: Vec3::new(head_base.x + side2.x * hw, head_base.y + side2.y * hw, head_base.z + side2.z * hw), color: self.color.clone() },
-            LineSegment { start: tip, end: Vec3::new(head_base.x - side2.x * hw, head_base.y - side2.y * hw, head_base.z - side2.z * hw), color: self.color.clone() },
+            LineSegment {
+                start: tip,
+                end: Vec3::new(
+                    head_base.x + side1.x * hw,
+                    head_base.y + side1.y * hw,
+                    head_base.z + side1.z * hw,
+                ),
+                color: self.color,
+            },
+            LineSegment {
+                start: tip,
+                end: Vec3::new(
+                    head_base.x - side1.x * hw,
+                    head_base.y - side1.y * hw,
+                    head_base.z - side1.z * hw,
+                ),
+                color: self.color,
+            },
+            LineSegment {
+                start: tip,
+                end: Vec3::new(
+                    head_base.x + side2.x * hw,
+                    head_base.y + side2.y * hw,
+                    head_base.z + side2.z * hw,
+                ),
+                color: self.color,
+            },
+            LineSegment {
+                start: tip,
+                end: Vec3::new(
+                    head_base.x - side2.x * hw,
+                    head_base.y - side2.y * hw,
+                    head_base.z - side2.z * hw,
+                ),
+                color: self.color,
+            },
         ]
     }
 }
@@ -227,7 +353,7 @@ impl ArrowHelper {
 pub struct Bone {
     pub name: String,
     pub position: Vec3,
-    pub parent: Option<usize>,  // index into skeleton's bones array
+    pub parent: Option<usize>, // index into skeleton's bones array
 }
 
 /// Visualises a bone hierarchy.
@@ -239,31 +365,45 @@ pub struct SkeletonHelper {
 
 impl SkeletonHelper {
     pub fn new() -> Self {
-        SkeletonHelper { bones: Vec::new(), color: Color3::new(0.0, 1.0, 1.0) }
+        SkeletonHelper {
+            bones: Vec::new(),
+            color: Color3::new(0.0, 1.0, 1.0),
+        }
     }
 
     pub fn add_bone(&mut self, name: &str, position: Vec3, parent: Option<usize>) -> usize {
         let idx = self.bones.len();
-        self.bones.push(Bone { name: name.into(), position, parent });
+        self.bones.push(Bone {
+            name: name.into(),
+            position,
+            parent,
+        });
         idx
     }
 
     /// Line from each bone to its parent.
     pub fn lines(&self) -> Vec<LineSegment> {
-        self.bones.iter().filter_map(|b| {
-            b.parent.map(|pi| LineSegment {
-                start: self.bones[pi].position.clone(),
-                end: b.position.clone(),
-                color: self.color.clone(),
+        self.bones
+            .iter()
+            .filter_map(|b| {
+                b.parent.map(|pi| LineSegment {
+                    start: self.bones[pi].position,
+                    end: b.position,
+                    color: self.color,
+                })
             })
-        }).collect()
+            .collect()
     }
 
-    pub fn bone_count(&self) -> usize { self.bones.len() }
+    pub fn bone_count(&self) -> usize {
+        self.bones.len()
+    }
 }
 
 impl Default for SkeletonHelper {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

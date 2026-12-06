@@ -47,26 +47,50 @@ impl PreTokenizer {
         let n = match name {
             Some(n) if !n.is_empty() => n,
             _ => {
-                return (PreTokenizer::Gpt2, Some(
-                    "tokenizer.ggml.pre is missing: using the GPT-2 pre-tokenizer; token ids may \
-                     differ from the model's reference tokenizer".to_string()));
+                return (
+                    PreTokenizer::Gpt2,
+                    Some(
+                        "tokenizer.ggml.pre is missing: using the GPT-2 pre-tokenizer; token ids may \
+                     differ from the model's reference tokenizer"
+                            .to_string(),
+                    ),
+                );
             }
         };
         let lower = n.to_ascii_lowercase();
         let l = lower.as_str();
-        if GPT2_NAMES.contains(&l) { return (PreTokenizer::Gpt2, None); }
-        if LLAMA3_NAMES.contains(&l) { return (PreTokenizer::Llama3, None); }
-        if QWEN2_NAMES.contains(&l) { return (PreTokenizer::Qwen2, None); }
-        if STARCODER_NAMES.contains(&l) { return (PreTokenizer::StarCoder, None); }
-        (PreTokenizer::Gpt2, Some(format!(
-            "unsupported pre-tokenizer '{}' (tokenizer.ggml.pre): using the GPT-2 pre-tokenizer; \
+        if GPT2_NAMES.contains(&l) {
+            return (PreTokenizer::Gpt2, None);
+        }
+        if LLAMA3_NAMES.contains(&l) {
+            return (PreTokenizer::Llama3, None);
+        }
+        if QWEN2_NAMES.contains(&l) {
+            return (PreTokenizer::Qwen2, None);
+        }
+        if STARCODER_NAMES.contains(&l) {
+            return (PreTokenizer::StarCoder, None);
+        }
+        (
+            PreTokenizer::Gpt2,
+            Some(format!(
+                "unsupported pre-tokenizer '{}' (tokenizer.ggml.pre): using the GPT-2 pre-tokenizer; \
              token ids may differ from the model's reference tokenizer. Supported: {}",
-            n, Self::supported_names().join(", "))))
+                n,
+                Self::supported_names().join(", ")
+            )),
+        )
     }
 
     /// Every accepted `tokenizer.ggml.pre` value.
     pub fn supported_names() -> Vec<&'static str> {
-        GPT2_NAMES.iter().chain(LLAMA3_NAMES).chain(QWEN2_NAMES).chain(STARCODER_NAMES).copied().collect()
+        GPT2_NAMES
+            .iter()
+            .chain(LLAMA3_NAMES)
+            .chain(QWEN2_NAMES)
+            .chain(STARCODER_NAMES)
+            .copied()
+            .collect()
     }
 
     /// Split `text` into pre-tokens. The pieces are contiguous and concatenate to `text`.
@@ -85,7 +109,9 @@ impl PreTokenizer {
                         continue;
                     }
                     let mut j = i;
-                    while j < cs.len() && !is_number(cs[j].1) { j += 1; }
+                    while j < cs.len() && !is_number(cs[j].1) {
+                        j += 1;
+                    }
                     let gap = &text[byte_at(i)..byte_at(j)];
                     out.extend(PreTokenizer::Gpt2.split(gap));
                     i = j;
@@ -119,32 +145,59 @@ const CR: char = 13u8 as char;
 const LF: char = 10u8 as char;
 
 fn is_letter(c: char) -> bool {
-    if c.is_ascii() { c.is_ascii_alphabetic() } else { in_table(LETTER, c) }
+    if c.is_ascii() {
+        c.is_ascii_alphabetic()
+    } else {
+        in_table(LETTER, c)
+    }
 }
 fn is_number(c: char) -> bool {
-    if c.is_ascii() { c.is_ascii_digit() } else { in_table(NUMBER, c) }
+    if c.is_ascii() {
+        c.is_ascii_digit()
+    } else {
+        in_table(NUMBER, c)
+    }
 }
 fn is_ws(c: char) -> bool {
-    if c.is_ascii() { c == ' ' || ('\t'..=CR).contains(&c) } else { in_table(WHITE_SPACE, c) }
+    if c.is_ascii() {
+        c == ' ' || ('\t'..=CR).contains(&c)
+    } else {
+        in_table(WHITE_SPACE, c)
+    }
 }
-fn is_other(c: char) -> bool { !is_ws(c) && !is_letter(c) && !is_number(c) }
-fn is_newline(c: char) -> bool { c == CR || c == LF }
+fn is_other(c: char) -> bool {
+    !is_ws(c) && !is_letter(c) && !is_number(c)
+}
+fn is_newline(c: char) -> bool {
+    c == CR || c == LF
+}
 
 fn run(cs: &[char], from: usize, pred: fn(char) -> bool) -> usize {
     let mut j = from;
-    while j < cs.len() && pred(cs[j]) { j += 1; }
+    while j < cs.len() && pred(cs[j]) {
+        j += 1;
+    }
     j
 }
 
 /// `'s|'t|'re|'ve|'m|'ll|'d` at `i`; returns the match length in chars.
 fn contraction(cs: &[char], i: usize, case_insensitive: bool) -> Option<usize> {
-    if cs.get(i) != Some(&'\'') { return None; }
+    if cs.get(i) != Some(&'\'') {
+        return None;
+    }
     // Case-insensitive: ASCII lowercase, plus the generated list of non-ASCII chars that the
     // reference regex's (?i:) folds onto an ASCII suffix letter.
     let fold = |c: char| {
-        if !case_insensitive { return c; }
-        if c.is_ascii() { return c.to_ascii_lowercase(); }
-        CASE_FOLD_EXTRA.iter().find(|&&(from, _)| from == c).map_or(c, |&(_, to)| to)
+        if !case_insensitive {
+            return c;
+        }
+        if c.is_ascii() {
+            return c.to_ascii_lowercase();
+        }
+        CASE_FOLD_EXTRA
+            .iter()
+            .find(|&&(from, _)| from == c)
+            .map_or(c, |&(_, to)| to)
     };
     let at = |k: usize| cs.get(i + k).map(|&c| fold(c));
     for suffix in ["s", "t", "re", "ve", "m", "ll", "d"] {
@@ -159,30 +212,50 @@ fn contraction(cs: &[char], i: usize, case_insensitive: bool) -> Option<usize> {
 /// following non-space, so the last space can prefix the next word.
 fn whitespace_tail(cs: &[char], i: usize) -> usize {
     let end = run(cs, i, is_ws);
-    if end == i { return i + 1; }
-    if end == cs.len() || end - i == 1 { end } else { end - 1 }
+    if end == i {
+        return i + 1;
+    }
+    if end == cs.len() || end - i == 1 {
+        end
+    } else {
+        end - 1
+    }
 }
 
 fn gpt2_at(cs: &[char], i: usize) -> usize {
-    if let Some(n) = contraction(cs, i, false) { return i + n; }
+    if let Some(n) = contraction(cs, i, false) {
+        return i + n;
+    }
     let j = if cs[i] == ' ' && i + 1 < cs.len() { i + 1 } else { i };
     let c = cs[j];
-    if is_letter(c) { return run(cs, j, is_letter); }
-    if is_number(c) { return run(cs, j, is_number); }
-    if is_other(c) { return run(cs, j, is_other); }
+    if is_letter(c) {
+        return run(cs, j, is_letter);
+    }
+    if is_number(c) {
+        return run(cs, j, is_number);
+    }
+    if is_other(c) {
+        return run(cs, j, is_other);
+    }
     whitespace_tail(cs, i)
 }
 
 fn llama3_at(cs: &[char], i: usize, max_digits: usize) -> usize {
-    if let Some(n) = contraction(cs, i, true) { return i + n; }
+    if let Some(n) = contraction(cs, i, true) {
+        return i + n;
+    }
     let c = cs[i];
     // [^\r\n\p{L}\p{N}]?\p{L}+
-    if is_letter(c) { return run(cs, i, is_letter); }
+    if is_letter(c) {
+        return run(cs, i, is_letter);
+    }
     if !is_newline(c) && !is_number(c) && i + 1 < cs.len() && is_letter(cs[i + 1]) {
         return run(cs, i + 1, is_letter);
     }
     // \p{N}{1,max}
-    if is_number(c) { return run(cs, i, is_number).min(i + max_digits); }
+    if is_number(c) {
+        return run(cs, i, is_number).min(i + max_digits);
+    }
     //  ?[^\s\p{L}\p{N}]+[\r\n]*
     let j = if c == ' ' && i + 1 < cs.len() { i + 1 } else { i };
     if is_other(cs[j]) {
@@ -218,9 +291,14 @@ mod tests {
     #[test]
     fn gpt2_contractions_words_numbers_symbols() {
         let p = PreTokenizer::Gpt2;
-        assert_eq!(s(p, "I'm don't they're we've he'll she'd it's"),
-            ["I", "'m", " don", "'t", " they", "'re", " we", "'ve", " he", "'ll", " she", "'d", " it", "'s"]);
-        assert_eq!(s(p, "Hello world 12345 ok!!"), ["Hello", " world", " 12345", " ok", "!!"]);
+        assert_eq!(
+            s(p, "I'm don't they're we've he'll she'd it's"),
+            ["I", "'m", " don", "'t", " they", "'re", " we", "'ve", " he", "'ll", " she", "'d", " it", "'s"]
+        );
+        assert_eq!(
+            s(p, "Hello world 12345 ok!!"),
+            ["Hello", " world", " 12345", " ok", "!!"]
+        );
         // case-sensitive contractions: 'S is not one
         assert_eq!(s(p, "IT'S"), ["IT", "'", "S"]);
         assert_eq!(s(p, "a+b=c;"), ["a", "+", "b", "=", "c", ";"]);
@@ -253,7 +331,10 @@ mod tests {
     #[test]
     fn llama3_splits() {
         let p = PreTokenizer::Llama3;
-        assert_eq!(s(p, "Hello world 12345 ok!!"), ["Hello", " world", " ", "123", "45", " ok", "!!"]);
+        assert_eq!(
+            s(p, "Hello world 12345 ok!!"),
+            ["Hello", " world", " ", "123", "45", " ok", "!!"]
+        );
         // case-insensitive contractions
         assert_eq!(s(p, "IT'S I'M"), ["IT", "'S", " I", "'M"]);
         // any non-newline non-alnum char may prefix a word
@@ -268,7 +349,10 @@ mod tests {
     #[test]
     fn qwen2_splits_digits_individually() {
         let p = PreTokenizer::Qwen2;
-        assert_eq!(s(p, "Hello world 12345 ok!!"), ["Hello", " world", " ", "1", "2", "3", "4", "5", " ok", "!!"]);
+        assert_eq!(
+            s(p, "Hello world 12345 ok!!"),
+            ["Hello", " world", " ", "1", "2", "3", "4", "5", " ok", "!!"]
+        );
         assert_eq!(s(p, "x=42;"), ["x", "=", "4", "2", ";"]);
         assert_eq!(s(p, "I've"), ["I", "'ve"]);
     }
@@ -295,9 +379,22 @@ mod tests {
         // हिन्दी भाषा: the vowel signs U+093F/U+0940/U+093E and virama U+094D are Mc/Mn
         // (Rust's Alphabetic includes them; \p{L} does not).
         let t = "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} \u{92d}\u{93e}\u{937}\u{93e}";
-        assert_eq!(s(PreTokenizer::Gpt2, t),
-            ["\u{939}", "\u{93f}", "\u{928}", "\u{94d}", "\u{926}", "\u{940}", " \u{92d}", "\u{93e}", "\u{937}", "\u{93e}"]);
-        let l3 = ["\u{939}", "\u{93f}\u{928}", "\u{94d}\u{926}", "\u{940}", " \u{92d}", "\u{93e}\u{937}", "\u{93e}"];
+        assert_eq!(
+            s(PreTokenizer::Gpt2, t),
+            [
+                "\u{939}", "\u{93f}", "\u{928}", "\u{94d}", "\u{926}", "\u{940}", " \u{92d}", "\u{93e}", "\u{937}",
+                "\u{93e}"
+            ]
+        );
+        let l3 = [
+            "\u{939}",
+            "\u{93f}\u{928}",
+            "\u{94d}\u{926}",
+            "\u{940}",
+            " \u{92d}",
+            "\u{93e}\u{937}",
+            "\u{93e}",
+        ];
         assert_eq!(s(PreTokenizer::Llama3, t), l3);
         assert_eq!(s(PreTokenizer::Qwen2, t), l3);
     }
@@ -322,8 +419,14 @@ mod tests {
         assert_eq!(s(PreTokenizer::Llama3, t), [word, "123"]);
         assert_eq!(s(PreTokenizer::Qwen2, t), [word, "1", "2", "3"]);
         // U+216B ROMAN NUMERAL TWELVE is Nl
-        assert_eq!(s(PreTokenizer::Gpt2, "\u{216b} apples \u{216b}"), ["\u{216b}", " apples", " \u{216b}"]);
-        assert_eq!(s(PreTokenizer::Llama3, "\u{216b} apples \u{216b}"), ["\u{216b}", " apples", " ", "\u{216b}"]);
+        assert_eq!(
+            s(PreTokenizer::Gpt2, "\u{216b} apples \u{216b}"),
+            ["\u{216b}", " apples", " \u{216b}"]
+        );
+        assert_eq!(
+            s(PreTokenizer::Llama3, "\u{216b} apples \u{216b}"),
+            ["\u{216b}", " apples", " ", "\u{216b}"]
+        );
     }
 
     #[test]
@@ -351,21 +454,31 @@ mod tests {
     #[test]
     #[ignore]
     fn corpus_matches_python_reference() {
-        let path = match std::env::var("KILLER_PRETOK_CORPUS") { Ok(p) => p, Err(_) => return };
+        let path = match std::env::var("KILLER_PRETOK_CORPUS") {
+            Ok(p) => p,
+            Err(_) => return,
+        };
         let text = std::fs::read_to_string(&path).unwrap();
         let (mut total, mut bad) = (0usize, 0usize);
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();
             let p = match f[0] {
-                "gpt2" => PreTokenizer::Gpt2, "llama3" => PreTokenizer::Llama3,
-                "qwen2" => PreTokenizer::Qwen2, _ => PreTokenizer::StarCoder,
+                "gpt2" => PreTokenizer::Gpt2,
+                "llama3" => PreTokenizer::Llama3,
+                "qwen2" => PreTokenizer::Qwen2,
+                _ => PreTokenizer::StarCoder,
             };
-            let t: String = f[1].split(' ').map(|h| char::from_u32(u32::from_str_radix(h, 16).unwrap()).unwrap()).collect();
+            let t: String = f[1]
+                .split(' ')
+                .map(|h| char::from_u32(u32::from_str_radix(h, 16).unwrap()).unwrap())
+                .collect();
             let want: Vec<usize> = f[2].split(' ').map(|n| n.parse().unwrap()).collect();
             let got: Vec<usize> = p.split(&t).iter().map(|x| x.chars().count()).collect();
             total += 1;
             if got != want {
-                if bad < 5 { eprintln!("MISMATCH {:?} {:?}: got {:?} want {:?}", p, t, got, want); }
+                if bad < 5 {
+                    eprintln!("MISMATCH {:?} {:?}: got {:?} want {:?}", p, t, got, want);
+                }
                 bad += 1;
             }
         }
@@ -378,11 +491,13 @@ mod tests {
     #[ignore]
     fn pretok_throughput() {
         let unit = "Hello world, it's 2024! caf\u{e9} \u{4f60}\u{597d} \u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} x=42;\n\tdone. ";
-        let text: String = std::iter::repeat(unit).take(20_000).collect();
+        let text: String = std::iter::repeat_n(unit, 20_000).collect();
         for p in [PreTokenizer::Gpt2, PreTokenizer::Llama3, PreTokenizer::Qwen2] {
             let t0 = std::time::Instant::now();
             let mut n = 0;
-            for _ in 0..5 { n += p.split(&text).len(); }
+            for _ in 0..5 {
+                n += p.split(&text).len();
+            }
             let dt = t0.elapsed().as_secs_f64();
             eprintln!("{:?}: {:.1} MB/s ({} pieces)", p, 5.0 * text.len() as f64 / dt / 1e6, n);
         }
@@ -392,12 +507,22 @@ mod tests {
     fn pre_name_resolution() {
         assert_eq!(PreTokenizer::from_gguf_name(Some("gpt-2")), (PreTokenizer::Gpt2, None));
         assert_eq!(PreTokenizer::from_gguf_name(Some("qwen2")), (PreTokenizer::Qwen2, None));
-        assert_eq!(PreTokenizer::from_gguf_name(Some("llama-bpe")), (PreTokenizer::Llama3, None));
-        assert_eq!(PreTokenizer::from_gguf_name(Some("starcoder")), (PreTokenizer::StarCoder, None));
+        assert_eq!(
+            PreTokenizer::from_gguf_name(Some("llama-bpe")),
+            (PreTokenizer::Llama3, None)
+        );
+        assert_eq!(
+            PreTokenizer::from_gguf_name(Some("starcoder")),
+            (PreTokenizer::StarCoder, None)
+        );
         let (p, w) = PreTokenizer::from_gguf_name(Some("deepseek-coder"));
         assert_eq!(p, PreTokenizer::Gpt2);
         let w = w.expect("unsupported name must warn");
-        assert!(w.contains("unsupported pre-tokenizer 'deepseek-coder'") && w.contains("qwen2"), "{}", w);
+        assert!(
+            w.contains("unsupported pre-tokenizer 'deepseek-coder'") && w.contains("qwen2"),
+            "{}",
+            w
+        );
         let (_, w) = PreTokenizer::from_gguf_name(None);
         assert!(w.unwrap().contains("missing"));
     }

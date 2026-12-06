@@ -15,7 +15,13 @@ pub struct ProfileOpts {
 
 impl Default for ProfileOpts {
     fn default() -> Self {
-        ProfileOpts { html: None, top: 30, lines: 15, title: "Killer profile".to_string(), file: None }
+        ProfileOpts {
+            html: None,
+            top: 30,
+            lines: 15,
+            title: "Killer profile".to_string(),
+            file: None,
+        }
     }
 }
 
@@ -56,8 +62,16 @@ pub fn parse_args(args: &[String]) -> Result<(String, ProfileOpts), String> {
         };
         match a {
             "--html" => opts.html = Some(value("--html")?),
-            "--top" => opts.top = value("--top")?.parse().map_err(|_| "--top needs a number".to_string())?,
-            "--lines" => opts.lines = value("--lines")?.parse().map_err(|_| "--lines needs a number".to_string())?,
+            "--top" => {
+                opts.top = value("--top")?
+                    .parse()
+                    .map_err(|_| "--top needs a number".to_string())?
+            }
+            "--lines" => {
+                opts.lines = value("--lines")?
+                    .parse()
+                    .map_err(|_| "--lines needs a number".to_string())?
+            }
             x if x.starts_with('-') => return Err(format!("unknown option {}", x)),
             x => {
                 if file.is_some() {
@@ -68,7 +82,8 @@ pub fn parse_args(args: &[String]) -> Result<(String, ProfileOpts), String> {
         }
         i += 1;
     }
-    let file = file.ok_or_else(|| "usage: killer profile <file.killer> [--html out.html] [--top N] [--lines N]".to_string())?;
+    let file =
+        file.ok_or_else(|| "usage: killer profile <file.killer> [--html out.html] [--top N] [--lines N]".to_string())?;
     opts.file = Some(file.clone());
     opts.title = format!("Killer profile: {}", file);
     Ok((file, opts))
@@ -91,7 +106,9 @@ pub fn cmd_profile(args: &[String]) -> i32 {
     };
     crate::imports::set_main_file(path.clone());
     // deep recursion in the profiled script needs the same large stack the compiler binary uses
-    let handle = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(move || run_profiled(&source, &opts));
+    let handle = std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(move || run_profiled(&source, &opts));
     match handle.map(|h| h.join()) {
         Ok(Ok(Ok(()))) => 0,
         Ok(Ok(Err(e))) => {

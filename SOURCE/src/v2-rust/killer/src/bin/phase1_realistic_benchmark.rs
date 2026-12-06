@@ -1,5 +1,5 @@
-use std::time::Instant;
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// Realistic KILLER Benchmark - Cannot be optimized away
 /// Simulates actual temporal event processing
@@ -25,33 +25,43 @@ fn main() {
         std::io::Write::flush(&mut std::io::stdout()).ok();
 
         let start = Instant::now();
-        
+
         // Pre-allocate to prevent allocation noise
         let mut events = Vec::with_capacity(ops_count);
         let mut state = HashMap::with_capacity(1000);
-        
+
         // Phase 1: Generate events
         for i in 0..ops_count {
             events.push((i as u64, (i % 100) as u32));
         }
-        
+
         // Phase 2: Process events (actual work)
         for (timestamp, event_type) in &events {
             let key = format!("event_{}", event_type);
             *state.entry(key).or_insert(0u64) += timestamp;
         }
-        
+
         // Phase 3: Finalize (prevent dead code elimination)
         let final_result: u64 = state.values().sum();
-        
+
         let duration = start.elapsed();
         let ops_per_sec = (ops_count as f64) / duration.as_secs_f64();
 
         println!(
             " ✅ {} ops/sec | {:.3}s | Result: {}",
-            format!("{:.0}", ops_per_sec).chars().rev().enumerate()
-                .map(|(i, c)| if i > 0 && i % 3 == 0 { format!(",{}", c) } else { c.to_string() })
-                .collect::<String>().chars().rev().collect::<String>(),
+            format!("{:.0}", ops_per_sec)
+                .chars()
+                .rev()
+                .enumerate()
+                .map(|(i, c)| if i > 0 && i % 3 == 0 {
+                    format!(",{}", c)
+                } else {
+                    c.to_string()
+                })
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>(),
             duration.as_secs_f64(),
             final_result
         );
@@ -67,8 +77,11 @@ fn main() {
     println!("+================================================================+\n");
 
     let peak_millions = peak_throughput / 1_000_000.0;
-    println!("🏆 Peak Performance: {:.2} Million ops/sec @ {}", peak_millions, peak_scale);
-    
+    println!(
+        "🏆 Peak Performance: {:.2} Million ops/sec @ {}",
+        peak_millions, peak_scale
+    );
+
     println!("\n📊 Analysis:");
     println!("   ✅ LTO optimization enabled");
     println!("   ✅ Phase 1 baseline established");

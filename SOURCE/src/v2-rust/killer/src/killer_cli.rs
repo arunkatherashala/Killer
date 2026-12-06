@@ -60,7 +60,9 @@ impl ParsedArgs {
         self.values.get(name).and_then(|s| s.parse().ok())
     }
 
-    pub fn has_errors(&self) -> bool { !self.errors.is_empty() }
+    pub fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -88,7 +90,10 @@ impl Command {
         }
     }
 
-    pub fn version(mut self, v: &str) -> Self { self.version = Some(v.to_string()); self }
+    pub fn version(mut self, v: &str) -> Self {
+        self.version = Some(v.to_string());
+        self
+    }
 
     /// Add a boolean flag.
     pub fn flag(mut self, name: &str, short: Option<char>, help: &str) -> Self {
@@ -202,9 +207,7 @@ impl Command {
 
         let mut i = 0;
         let mut positional_idx = 0;
-        let positional_defs: Vec<&ArgDef> = self.args.iter()
-            .filter(|a| a.arg_type == ArgType::Positional)
-            .collect();
+        let positional_defs: Vec<&ArgDef> = self.args.iter().filter(|a| a.arg_type == ArgType::Positional).collect();
 
         while i < args.len() {
             let arg = &args[i];
@@ -235,8 +238,7 @@ impl Command {
                 continue;
             }
 
-            if arg.starts_with("--") {
-                let name = &arg[2..];
+            if let Some(name) = arg.strip_prefix("--") {
                 // Check for --name=value
                 if let Some(eq_pos) = name.find('=') {
                     let key = &name[..eq_pos];
@@ -278,7 +280,9 @@ impl Command {
             } else {
                 // Positional argument
                 if positional_idx < positional_defs.len() {
-                    result.values.insert(positional_defs[positional_idx].name.clone(), arg.clone());
+                    result
+                        .values
+                        .insert(positional_defs[positional_idx].name.clone(), arg.clone());
                     positional_idx += 1;
                 }
                 result.positional.push(arg.clone());
@@ -289,8 +293,12 @@ impl Command {
         // Check required args
         for arg_def in &self.args {
             if arg_def.required && !result.values.contains_key(&arg_def.name) {
-                if arg_def.arg_type == ArgType::Flag { continue; }
-                result.errors.push(format!("missing required argument: {}", arg_def.name));
+                if arg_def.arg_type == ArgType::Flag {
+                    continue;
+                }
+                result
+                    .errors
+                    .push(format!("missing required argument: {}", arg_def.name));
             }
         }
 
@@ -307,21 +315,26 @@ impl Command {
 
     fn validate_and_set(&self, def: &ArgDef, value: &str, result: &mut ParsedArgs) {
         if !def.choices.is_empty() && !def.choices.iter().any(|c| c == value) {
-            result.errors.push(format!("--{}: invalid choice '{}' (choose from {:?})", def.name, value, def.choices));
+            result.errors.push(format!(
+                "--{}: invalid choice '{}' (choose from {:?})",
+                def.name, value, def.choices
+            ));
             return;
         }
         match def.arg_type {
             ArgType::Int => {
                 if value.parse::<i64>().is_err() {
-                    result.errors.push(format!("--{}: expected integer, got '{}'", def.name, value));
+                    result
+                        .errors
+                        .push(format!("--{}: expected integer, got '{}'", def.name, value));
                     return;
                 }
             }
-            ArgType::Float => {
-                if value.parse::<f64>().is_err() {
-                    result.errors.push(format!("--{}: expected number, got '{}'", def.name, value));
-                    return;
-                }
+            ArgType::Float if value.parse::<f64>().is_err() => {
+                result
+                    .errors
+                    .push(format!("--{}: expected number, got '{}'", def.name, value));
+                return;
             }
             _ => {}
         }
@@ -338,8 +351,11 @@ impl Command {
         s.push_str(&format!("USAGE:\n  {} [OPTIONS]", self.name));
         let positionals: Vec<&ArgDef> = self.args.iter().filter(|a| a.arg_type == ArgType::Positional).collect();
         for p in &positionals {
-            if p.required { s.push_str(&format!(" <{}>", p.name)); }
-            else { s.push_str(&format!(" [{}]", p.name)); }
+            if p.required {
+                s.push_str(&format!(" <{}>", p.name));
+            } else {
+                s.push_str(&format!(" [{}]", p.name));
+            }
         }
         if !self.subcommands.is_empty() {
             s.push_str(" [COMMAND]");
@@ -354,7 +370,11 @@ impl Command {
         }
 
         let flags: Vec<&ArgDef> = self.args.iter().filter(|a| a.arg_type == ArgType::Flag).collect();
-        let options: Vec<&ArgDef> = self.args.iter().filter(|a| !matches!(a.arg_type, ArgType::Flag | ArgType::Positional)).collect();
+        let options: Vec<&ArgDef> = self
+            .args
+            .iter()
+            .filter(|a| !matches!(a.arg_type, ArgType::Flag | ArgType::Positional))
+            .collect();
 
         if !flags.is_empty() || !options.is_empty() {
             s.push_str("\nOPTIONS:\n");
@@ -368,7 +388,9 @@ impl Command {
                 if let Some(ref def) = o.default {
                     line.push_str(&format!(" [default: {}]", def));
                 }
-                if o.required { line.push_str(" (required)"); }
+                if o.required {
+                    line.push_str(" (required)");
+                }
                 s.push_str(&line);
                 s.push('\n');
             }
@@ -412,19 +434,18 @@ mod tests {
             .subcommand(
                 Command::new("test", "Run tests")
                     .flag("parallel", None, "Run tests in parallel")
-                    .option("filter", None, "Test name filter", false)
+                    .option("filter", None, "Test name filter", false),
             )
-            .subcommand(
-                Command::new("build", "Build project")
-                    .flag("release", None, "Optimized build")
-            )
+            .subcommand(Command::new("build", "Build project").flag("release", None, "Optimized build"))
     }
 
     #[test]
     fn parse_flags_and_options() {
         let cli = sample_cli();
         let args: Vec<String> = vec!["--verbose", "-o", "out.txt", "main.killer"]
-            .into_iter().map(String::from).collect();
+            .into_iter()
+            .map(String::from)
+            .collect();
         let parsed = cli.parse(&args);
         assert!(parsed.get_flag("verbose"));
         assert_eq!(parsed.get_str("output"), Some("out.txt"));
@@ -444,7 +465,9 @@ mod tests {
     fn parse_subcommand() {
         let cli = sample_cli();
         let args: Vec<String> = vec!["test", "--parallel", "--filter", "unit_"]
-            .into_iter().map(String::from).collect();
+            .into_iter()
+            .map(String::from)
+            .collect();
         let parsed = cli.parse(&args);
         assert_eq!(parsed.command.as_deref(), Some("test"));
         assert!(parsed.get_flag("parallel"));
@@ -455,7 +478,9 @@ mod tests {
     fn parse_invalid_choice() {
         let cli = sample_cli();
         let args: Vec<String> = vec!["--format", "xml", "main.killer"]
-            .into_iter().map(String::from).collect();
+            .into_iter()
+            .map(String::from)
+            .collect();
         let parsed = cli.parse(&args);
         assert!(parsed.has_errors());
         assert!(parsed.errors[0].contains("invalid choice"));
@@ -465,7 +490,9 @@ mod tests {
     fn parse_equals_syntax() {
         let cli = sample_cli();
         let args: Vec<String> = vec!["--output=result.txt", "main.killer"]
-            .into_iter().map(String::from).collect();
+            .into_iter()
+            .map(String::from)
+            .collect();
         let parsed = cli.parse(&args);
         assert_eq!(parsed.get_str("output"), Some("result.txt"));
     }
@@ -501,8 +528,7 @@ mod tests {
     #[test]
     fn parse_short_flags() {
         let cli = sample_cli();
-        let args: Vec<String> = vec!["-v", "-d", "main.killer"]
-            .into_iter().map(String::from).collect();
+        let args: Vec<String> = vec!["-v", "-d", "main.killer"].into_iter().map(String::from).collect();
         let parsed = cli.parse(&args);
         assert!(parsed.get_flag("verbose"));
         assert!(parsed.get_flag("debug"));

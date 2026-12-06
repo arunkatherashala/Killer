@@ -12,16 +12,20 @@
 //!   killer-native --test str             # only files whose name contains "str"
 //!   killer-native --test tests/          # run all test files under tests/
 
+use crate::error::VmError;
 use std::path::PathBuf;
 use std::time::Instant;
-use crate::error::VmError;
 
 /// Discover and run test files, printing results in TAP-like format.
 /// True when `arg` is written like a path (separator, `.killer` suffix or leading `.`/`~`)
 /// rather than a plain name filter.
 fn looks_like_path(arg: &str) -> bool {
     arg != "."
-        && (arg.contains('/') || arg.contains('\\') || arg.ends_with(".killer") || arg.starts_with('.') || arg.starts_with('~'))
+        && (arg.contains('/')
+            || arg.contains('\\')
+            || arg.ends_with(".killer")
+            || arg.starts_with('.')
+            || arg.starts_with('~'))
 }
 
 /// Resolve the CLI argument into the list of files to run. A path that does not exist is an
@@ -62,7 +66,8 @@ pub fn run_test_suite(pattern: &str) -> Result<(), VmError> {
     let suite_start = Instant::now();
 
     for file in &files {
-        let name = file.file_name()
+        let name = file
+            .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| file.display().to_string());
 
@@ -95,8 +100,13 @@ pub fn run_test_suite(pattern: &str) -> Result<(), VmError> {
 
     let total_time = suite_start.elapsed();
     println!("\n──────────────────────────────────────────");
-    println!("Results: {} passed, {} failed, {} total ({:.2?})",
-             passed, failed, passed + failed, total_time);
+    println!(
+        "Results: {} passed, {} failed, {} total ({:.2?})",
+        passed,
+        failed,
+        passed + failed,
+        total_time
+    );
 
     if !errors.is_empty() {
         println!("\nFailures:");
@@ -117,18 +127,18 @@ pub fn run_test_suite(pattern: &str) -> Result<(), VmError> {
 /// whose name also contains `pattern` (unless pattern is "." for match-all).
 fn discover_test_files(dir: &std::path::Path, pattern: &str) -> Vec<PathBuf> {
     let mut results = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return results; };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return results;
+    };
 
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
             results.extend(discover_test_files(&path, pattern));
         } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            let is_test = (name.starts_with("test_") || name.starts_with("_test_")
-                           || name.ends_with("_test.killer"))
-                          && name.ends_with(".killer");
-            let matches_pattern = pattern == "." || name.contains(pattern)
-                                  || dir.to_string_lossy().contains(pattern);
+            let is_test = (name.starts_with("test_") || name.starts_with("_test_") || name.ends_with("_test.killer"))
+                && name.ends_with(".killer");
+            let matches_pattern = pattern == "." || name.contains(pattern) || dir.to_string_lossy().contains(pattern);
             if is_test && matches_pattern {
                 results.push(path);
             }

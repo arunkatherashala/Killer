@@ -3,8 +3,8 @@
 //! Generates extruded text meshes from a built-in bitmap font.
 //! Supports text alignment, character spacing, line height, and bevel.
 
+use super::geometry3d::{BufferGeometry, Triangle, Vertex};
 use super::scene3d::Vec3;
-use super::geometry3d::{BufferGeometry, Vertex, Triangle};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Font / Glyph
@@ -33,9 +33,17 @@ impl BitmapFont {
         for c in 32u8..=126u8 {
             let ch = c as char;
             let contour = glyph_contour(ch);
-            glyphs.push(Glyph { character: ch, width: 0.6, contours: vec![contour] });
+            glyphs.push(Glyph {
+                character: ch,
+                width: 0.6,
+                contours: vec![contour],
+            });
         }
-        BitmapFont { name: "monospace".into(), line_height: 1.2, glyphs }
+        BitmapFont {
+            name: "monospace".into(),
+            line_height: 1.2,
+            glyphs,
+        }
     }
 
     pub fn get_glyph(&self, c: char) -> Option<&Glyph> {
@@ -46,13 +54,13 @@ impl BitmapFont {
 /// Generate a simplified contour for a character (pixel-art style).
 fn glyph_contour(ch: char) -> Vec<[f64; 2]> {
     // For non-space characters: a simple rectangular outline with notch
-    if ch == ' ' { return vec![]; }
+    if ch == ' ' {
+        return vec![];
+    }
     // Simple stylized rectangle
     let w = 0.5;
     let h = 0.8;
-    vec![
-        [0.0, 0.0], [w, 0.0], [w, h], [0.0, h],
-    ]
+    vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -108,7 +116,8 @@ pub fn text_geometry(text: &str, font: &BitmapFont, config: &TextGeometryConfig)
     let mut cursor_y = 0.0;
 
     for line in &lines {
-        let line_width = line.chars().count() as f64 * (config.size * 0.6 + config.letter_spacing) - config.letter_spacing;
+        let line_width =
+            line.chars().count() as f64 * (config.size * 0.6 + config.letter_spacing) - config.letter_spacing;
         let offset_x = match config.align {
             TextAlign::Left => 0.0,
             TextAlign::Center => -line_width / 2.0,
@@ -123,10 +132,20 @@ pub fn text_geometry(text: &str, font: &BitmapFont, config: &TextGeometryConfig)
             }
             if let Some(glyph) = font.get_glyph(ch) {
                 for contour in &glyph.contours {
-                    if contour.len() < 3 { continue; }
+                    if contour.len() < 3 {
+                        continue;
+                    }
                     let base_idx = all_vertices.len() as u32;
                     // Extrude the contour to create 3D geometry
-                    extrude_contour(contour, cursor_x, cursor_y, config, &mut all_vertices, &mut all_indices, base_idx);
+                    extrude_contour(
+                        contour,
+                        cursor_x,
+                        cursor_y,
+                        config,
+                        &mut all_vertices,
+                        &mut all_indices,
+                        base_idx,
+                    );
                 }
                 cursor_x += glyph.width * config.size + config.letter_spacing;
             } else {
@@ -136,13 +155,25 @@ pub fn text_geometry(text: &str, font: &BitmapFont, config: &TextGeometryConfig)
         cursor_y -= config.size * config.line_height;
     }
 
-    let mut geo = BufferGeometry { vertices: all_vertices, indices: all_indices, bounding_box: None, bounding_sphere: None };
+    let mut geo = BufferGeometry {
+        vertices: all_vertices,
+        indices: all_indices,
+        bounding_box: None,
+        bounding_sphere: None,
+    };
     geo.compute_bounds();
     geo
 }
 
-fn extrude_contour(contour: &[[f64; 2]], x_off: f64, y_off: f64, config: &TextGeometryConfig,
-                    vertices: &mut Vec<Vertex>, indices: &mut Vec<Triangle>, base: u32) {
+fn extrude_contour(
+    contour: &[[f64; 2]],
+    x_off: f64,
+    y_off: f64,
+    config: &TextGeometryConfig,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<Triangle>,
+    base: u32,
+) {
     let n = contour.len();
     let s = config.size;
     let d = config.depth;
@@ -211,7 +242,9 @@ fn extrude_contour(contour: &[[f64; 2]], x_off: f64, y_off: f64, config: &TextGe
 pub fn centered_text(text: &str, size: f64, depth: f64) -> BufferGeometry {
     let font = BitmapFont::monospace();
     let config = TextGeometryConfig {
-        size, depth, align: TextAlign::Center,
+        size,
+        depth,
+        align: TextAlign::Center,
         ..Default::default()
     };
     text_geometry(text, &font, &config)
@@ -286,7 +319,10 @@ mod tests {
     #[test]
     fn text_alignment_left() {
         let font = BitmapFont::monospace();
-        let config = TextGeometryConfig { align: TextAlign::Left, ..Default::default() };
+        let config = TextGeometryConfig {
+            align: TextAlign::Left,
+            ..Default::default()
+        };
         let geo = text_geometry("A", &font, &config);
         let bb = geo.bounding_box.as_ref().unwrap();
         assert!(bb.min.x >= -0.01); // Left-aligned starts at ~0
@@ -295,7 +331,10 @@ mod tests {
     #[test]
     fn text_alignment_right() {
         let font = BitmapFont::monospace();
-        let config = TextGeometryConfig { align: TextAlign::Right, ..Default::default() };
+        let config = TextGeometryConfig {
+            align: TextAlign::Right,
+            ..Default::default()
+        };
         let geo = text_geometry("A", &font, &config);
         let bb = geo.bounding_box.as_ref().unwrap();
         assert!(bb.max.x <= 0.01); // Right-aligned ends at ~0

@@ -46,16 +46,32 @@ pub struct DeferBlock {
 impl DeferBlock {
     pub fn new(id: &str, trigger: DeferTrigger) -> Self {
         DeferBlock {
-            id: id.into(), trigger, state: DeferState::Placeholder,
-            minimum_ms: None, placeholder_content: None,
-            loading_content: None, error_content: None,
+            id: id.into(),
+            trigger,
+            state: DeferState::Placeholder,
+            minimum_ms: None,
+            placeholder_content: None,
+            loading_content: None,
+            error_content: None,
         }
     }
 
-    pub fn with_minimum(mut self, ms: u64) -> Self { self.minimum_ms = Some(ms); self }
-    pub fn with_placeholder(mut self, content: &str) -> Self { self.placeholder_content = Some(content.into()); self }
-    pub fn with_loading(mut self, content: &str) -> Self { self.loading_content = Some(content.into()); self }
-    pub fn with_error(mut self, content: &str) -> Self { self.error_content = Some(content.into()); self }
+    pub fn with_minimum(mut self, ms: u64) -> Self {
+        self.minimum_ms = Some(ms);
+        self
+    }
+    pub fn with_placeholder(mut self, content: &str) -> Self {
+        self.placeholder_content = Some(content.into());
+        self
+    }
+    pub fn with_loading(mut self, content: &str) -> Self {
+        self.loading_content = Some(content.into());
+        self
+    }
+    pub fn with_error(mut self, content: &str) -> Self {
+        self.error_content = Some(content.into());
+        self
+    }
 
     /// Trigger loading.
     pub fn start_loading(&mut self) {
@@ -64,8 +80,12 @@ impl DeferBlock {
         }
     }
 
-    pub fn complete(&mut self) { self.state = DeferState::Loaded; }
-    pub fn fail(&mut self, err: &str) { self.state = DeferState::Error(err.into()); }
+    pub fn complete(&mut self) {
+        self.state = DeferState::Loaded;
+    }
+    pub fn fail(&mut self, err: &str) {
+        self.state = DeferState::Error(err.into());
+    }
 
     pub fn display_content(&self) -> &str {
         match &self.state {
@@ -84,7 +104,9 @@ pub struct DeferManager {
 }
 
 impl DeferManager {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn register(&mut self, block: DeferBlock) {
         self.blocks.insert(block.id.clone(), block);
@@ -153,7 +175,12 @@ pub struct RouteResolver {
 
 impl RouteResolver {
     pub fn new(name: &str, pattern: &str, key: &str) -> Self {
-        RouteResolver { name: name.into(), route_pattern: pattern.into(), data_key: key.into(), resolved: ResolvedData::None }
+        RouteResolver {
+            name: name.into(),
+            route_pattern: pattern.into(),
+            data_key: key.into(),
+            resolved: ResolvedData::None,
+        }
     }
 
     pub fn resolve(&mut self, value: &str) {
@@ -164,7 +191,9 @@ impl RouteResolver {
         self.resolved = ResolvedData::Error(err.into());
     }
 
-    pub fn is_resolved(&self) -> bool { matches!(self.resolved, ResolvedData::Value(_)) }
+    pub fn is_resolved(&self) -> bool {
+        matches!(self.resolved, ResolvedData::Value(_))
+    }
 }
 
 /// Registry of route resolvers.
@@ -174,20 +203,31 @@ pub struct ResolverRegistry {
 }
 
 impl ResolverRegistry {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn add(&mut self, resolver: RouteResolver) {
-        self.resolvers.entry(resolver.route_pattern.clone()).or_default().push(resolver);
+        self.resolvers
+            .entry(resolver.route_pattern.clone())
+            .or_default()
+            .push(resolver);
     }
 
     /// Get resolvers for a route, pre-fetch data before activation.
     pub fn resolve_route(&mut self, pattern: &str) -> Vec<&RouteResolver> {
-        self.resolvers.get(pattern).map(|v| v.iter().collect()).unwrap_or_default()
+        self.resolvers
+            .get(pattern)
+            .map(|v| v.iter().collect())
+            .unwrap_or_default()
     }
 
     /// Check if all resolvers for a route are done.
     pub fn all_resolved(&self, pattern: &str) -> bool {
-        self.resolvers.get(pattern).map(|v| v.iter().all(|r| r.is_resolved())).unwrap_or(true)
+        self.resolvers
+            .get(pattern)
+            .map(|v| v.iter().all(|r| r.is_resolved()))
+            .unwrap_or(true)
     }
 }
 
@@ -213,11 +253,18 @@ pub struct ChangeDetector {
 
 impl ChangeDetector {
     pub fn new(id: &str, strategy: ChangeDetectionStrategy) -> Self {
-        ChangeDetector { component_id: id.into(), strategy, dirty: true, check_count: 0 }
+        ChangeDetector {
+            component_id: id.into(),
+            strategy,
+            dirty: true,
+            check_count: 0,
+        }
     }
 
     /// Mark component for check (like Angular markForCheck).
-    pub fn mark_for_check(&mut self) { self.dirty = true; }
+    pub fn mark_for_check(&mut self) {
+        self.dirty = true;
+    }
 
     /// Run change detection.
     pub fn detect_changes(&mut self) -> bool {
@@ -255,13 +302,17 @@ impl ChangeDetector {
 #[derive(Debug, Clone)]
 pub struct SwitchBlock {
     pub expression_value: String,
-    pub cases: Vec<(String, String)>,  // (match_value, template_content)
+    pub cases: Vec<(String, String)>, // (match_value, template_content)
     pub default: Option<String>,
 }
 
 impl SwitchBlock {
     pub fn new(value: &str) -> Self {
-        SwitchBlock { expression_value: value.into(), cases: Vec::new(), default: None }
+        SwitchBlock {
+            expression_value: value.into(),
+            cases: Vec::new(),
+            default: None,
+        }
     }
 
     pub fn case(mut self, match_val: &str, content: &str) -> Self {
@@ -371,9 +422,7 @@ mod tests {
 
     #[test]
     fn switch_block_default() {
-        let sw = SwitchBlock::new("unknown")
-            .case("a", "A")
-            .default("fallback");
+        let sw = SwitchBlock::new("unknown").case("a", "A").default("fallback");
         assert_eq!(sw.evaluate(), Some("fallback"));
     }
 

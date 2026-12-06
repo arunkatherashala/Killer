@@ -38,25 +38,28 @@ fn preflight_checks() {
 
 fn init_subsystems() {
     let subsystems = [
-        ("VM Core",          "Bytecode execution engine"),
-        ("Compiler",         "Killer -> bytecode pipeline"),
-        ("Optimizer",        "Dead-code + CSE passes"),
-        ("Instruction Cache","Hot-path loop acceleration"),
-        ("Call Site Cache",  "Inline function dispatch"),
-        ("Allocation Pool",  "Value buffer reuse"),
-        ("Loop Patterns",    "Pattern-based unrolling hints"),
-        ("Security Guard",   "Recursion & path validation"),
-        ("Telemetry",        "Metrics collection ready"),
+        ("VM Core", "Bytecode execution engine"),
+        ("Compiler", "Killer -> bytecode pipeline"),
+        ("Optimizer", "Dead-code + CSE passes"),
+        ("Instruction Cache", "Hot-path loop acceleration"),
+        ("Call Site Cache", "Inline function dispatch"),
+        ("Allocation Pool", "Value buffer reuse"),
+        ("Loop Patterns", "Pattern-based unrolling hints"),
+        ("Security Guard", "Recursion & path validation"),
+        ("Telemetry", "Metrics collection ready"),
         // -- Kala AI subsystem ------------------------------------------------
-        ("Kala AI Engine",   "Kala (\u{0915}\u{093E}\u{0932}) — brand face of Killer AI"),
-        ("AI Runtime",       "OpenAI / Anthropic / Ollama / Gemini / Mistral"),
-        ("Prose Engine",     "kala_write — 7 styles, LLM + native offline"),
-        ("Vision Engine",    "kala_vision — OpenAI / Anthropic / Gemini Vision"),
-        ("AI Annotations",   "@ai_assist | @ai_schedule | @ai_validate"),
-        ("AI Analyzer",      "Pattern detection + optimization hints"),
+        (
+            "Kala AI Engine",
+            "Kala (\u{0915}\u{093E}\u{0932}) — brand face of Killer AI",
+        ),
+        ("AI Runtime", "OpenAI / Anthropic / Ollama / Gemini / Mistral"),
+        ("Prose Engine", "kala_write — 7 styles, LLM + native offline"),
+        ("Vision Engine", "kala_vision — OpenAI / Anthropic / Gemini Vision"),
+        ("AI Annotations", "@ai_assist | @ai_schedule | @ai_validate"),
+        ("AI Analyzer", "Pattern detection + optimization hints"),
         ("AI Code Analyzer", "AST-level analysis + hint ranking"),
-        ("AI Optimizer",     "ML-driven JIT threshold tuning"),
-        ("AI Workflow",      "Secure multi-stage workflow orchestration"),
+        ("AI Optimizer", "ML-driven JIT threshold tuning"),
+        ("AI Workflow", "Secure multi-stage workflow orchestration"),
     ];
 
     println!("  INITIALIZING SUBSYSTEMS:");

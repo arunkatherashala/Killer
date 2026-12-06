@@ -57,8 +57,10 @@ fn test_stdlib_collections_count() {
 #[test]
 fn test_math_trigonometric_functions() {
     let builder = StdlibBuilder::new();
-    let trig_funcs = vec!["sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "atan2"];
-    
+    let trig_funcs = vec![
+        "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "atan2",
+    ];
+
     for func_name in trig_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing trigonometric function: {}", func_name);
@@ -70,8 +72,10 @@ fn test_math_trigonometric_functions() {
 #[test]
 fn test_math_exponential_functions() {
     let builder = StdlibBuilder::new();
-    let exp_funcs = vec!["exp", "log", "log10", "log2", "pow", "sqrt", "cbrt", "hypot", "expm1", "logp1"];
-    
+    let exp_funcs = vec![
+        "exp", "log", "log10", "log2", "pow", "sqrt", "cbrt", "hypot", "expm1", "logp1",
+    ];
+
     for func_name in exp_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing exponential function: {}", func_name);
@@ -83,7 +87,7 @@ fn test_math_exponential_functions() {
 fn test_math_rounding_functions() {
     let builder = StdlibBuilder::new();
     let round_funcs = vec!["abs", "fabs", "ceil", "floor", "round", "trunc", "fmod", "remainder"];
-    
+
     for func_name in round_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing rounding function: {}", func_name);
@@ -95,7 +99,7 @@ fn test_math_rounding_functions() {
 fn test_math_special_functions() {
     let builder = StdlibBuilder::new();
     let special_funcs = vec!["factorial", "combinations", "permutations", "is_prime", "gcd", "lcm"];
-    
+
     for func_name in special_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing special function: {}", func_name);
@@ -107,7 +111,7 @@ fn test_math_special_functions() {
 fn test_math_random_functions() {
     let builder = StdlibBuilder::new();
     let random_funcs = vec!["random", "random_int", "random_range", "random_float", "randn", "seed"];
-    
+
     for func_name in random_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing random function: {}", func_name);
@@ -118,8 +122,18 @@ fn test_math_random_functions() {
 #[test]
 fn test_math_statistical_functions() {
     let builder = StdlibBuilder::new();
-    let stat_funcs = vec!["mean", "median", "stddev", "variance", "sum", "product", "min_of", "max_of", "percentile"];
-    
+    let stat_funcs = vec![
+        "mean",
+        "median",
+        "stddev",
+        "variance",
+        "sum",
+        "product",
+        "min_of",
+        "max_of",
+        "percentile",
+    ];
+
     for func_name in stat_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing statistical function: {}", func_name);
@@ -134,8 +148,17 @@ fn test_math_statistical_functions() {
 #[test]
 fn test_string_basic_operations() {
     let builder = StdlibBuilder::new();
-    let basic_funcs = vec!["length", "concat", "substring", "index_of", "contains", "replace", "split", "join"];
-    
+    let basic_funcs = vec![
+        "length",
+        "concat",
+        "substring",
+        "index_of",
+        "contains",
+        "replace",
+        "split",
+        "join",
+    ];
+
     for func_name in basic_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing string function: {}", func_name);
@@ -146,8 +169,15 @@ fn test_string_basic_operations() {
 #[test]
 fn test_string_case_functions() {
     let builder = StdlibBuilder::new();
-    let case_funcs = vec!["to_upper", "to_lower", "to_title_case", "capitalize", "camel_case", "snake_case"];
-    
+    let case_funcs = vec![
+        "to_upper",
+        "to_lower",
+        "to_title_case",
+        "capitalize",
+        "camel_case",
+        "snake_case",
+    ];
+
     for func_name in case_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing case function: {}", func_name);
@@ -159,7 +189,7 @@ fn test_string_case_functions() {
 fn test_string_testing_functions() {
     let builder = StdlibBuilder::new();
     let test_funcs = vec!["is_empty", "is_blank", "is_numeric", "is_alpha", "is_alphanumeric"];
-    
+
     for func_name in test_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing test function: {}", func_name);
@@ -171,7 +201,7 @@ fn test_string_testing_functions() {
 fn test_string_parsing_functions() {
     let builder = StdlibBuilder::new();
     let parse_funcs = vec!["parse_int", "parse_float", "parse_bool", "to_string", "format"];
-    
+
     for func_name in parse_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing parsing function: {}", func_name);
@@ -183,7 +213,7 @@ fn test_string_parsing_functions() {
 fn test_string_pattern_functions() {
     let builder = StdlibBuilder::new();
     let pattern_funcs = vec!["match", "matches", "split_pattern", "replace_pattern", "count_pattern"];
-    
+
     for func_name in pattern_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing pattern function: {}", func_name);
@@ -198,8 +228,16 @@ fn test_string_pattern_functions() {
 #[test]
 fn test_collections_list_functions() {
     let builder = StdlibBuilder::new();
-    let list_funcs = vec!["list_push", "list_pop", "list_get", "list_set", "list_sort", "list_map", "list_filter"];
-    
+    let list_funcs = vec![
+        "list_push",
+        "list_pop",
+        "list_get",
+        "list_set",
+        "list_sort",
+        "list_map",
+        "list_filter",
+    ];
+
     for func_name in list_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing list function: {}", func_name);
@@ -211,7 +249,7 @@ fn test_collections_list_functions() {
 fn test_collections_map_functions() {
     let builder = StdlibBuilder::new();
     let map_funcs = vec!["map_put", "map_get", "map_remove", "map_keys", "map_values"];
-    
+
     for func_name in map_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing map function: {}", func_name);
@@ -223,7 +261,7 @@ fn test_collections_map_functions() {
 fn test_collections_set_functions() {
     let builder = StdlibBuilder::new();
     let set_funcs = vec!["set_add", "set_remove", "set_contains", "set_union", "set_intersection"];
-    
+
     for func_name in set_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing set function: {}", func_name);
@@ -238,8 +276,15 @@ fn test_collections_set_functions() {
 #[test]
 fn test_io_functions() {
     let builder = StdlibBuilder::new();
-    let io_funcs = vec!["print", "println", "read_line", "read_file", "write_file", "file_exists"];
-    
+    let io_funcs = vec![
+        "print",
+        "println",
+        "read_line",
+        "read_file",
+        "write_file",
+        "file_exists",
+    ];
+
     for func_name in io_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing I/O function: {}", func_name);
@@ -255,7 +300,7 @@ fn test_io_functions() {
 fn test_time_functions() {
     let builder = StdlibBuilder::new();
     let time_funcs = vec!["now_ms", "now_s", "sleep", "sleep_seconds"];
-    
+
     for func_name in time_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing time function: {}", func_name);
@@ -271,7 +316,7 @@ fn test_time_functions() {
 fn test_type_functions() {
     let builder = StdlibBuilder::new();
     let type_funcs = vec!["type_of", "is_int", "is_float", "is_string"];
-    
+
     for func_name in type_funcs {
         let func = builder.get_function(func_name);
         assert!(func.is_some(), "Missing type function: {}", func_name);
@@ -287,13 +332,21 @@ fn test_type_functions() {
 fn test_function_metadata_completeness() {
     let builder = StdlibBuilder::new();
     let funcs = builder.list_all();
-    
+
     for func in funcs {
         assert!(!func.name.is_empty(), "Function has empty name");
         assert!(!func.category.is_empty(), "Function {} has empty category", func.name);
         assert!(!func.signature.is_empty(), "Function {} has empty signature", func.name);
-        assert!(!func.description.is_empty(), "Function {} has empty description", func.name);
-        assert!(!func.complexity.is_empty(), "Function {} has empty complexity", func.name);
+        assert!(
+            !func.description.is_empty(),
+            "Function {} has empty description",
+            func.name
+        );
+        assert!(
+            !func.complexity.is_empty(),
+            "Function {} has empty complexity",
+            func.name
+        );
     }
     println!("✓ All {} functions have complete metadata", funcs.len());
 }
@@ -301,15 +354,29 @@ fn test_function_metadata_completeness() {
 #[test]
 fn test_function_complexity_notation() {
     let builder = StdlibBuilder::new();
-    let valid_complexities = vec!["O(1)", "O(n)", "O(n log n)", "O(n^2)", "O(sqrt(n))", "O(log n)", "O(min(n,m))", "O(n+m)", "O(n*m)"];
-    
+    let valid_complexities = vec![
+        "O(1)",
+        "O(n)",
+        "O(n log n)",
+        "O(n^2)",
+        "O(sqrt(n))",
+        "O(log n)",
+        "O(min(n,m))",
+        "O(n+m)",
+        "O(n*m)",
+    ];
+
     for func in builder.list_all() {
         let complexity = &func.complexity;
-        let is_valid = valid_complexities.iter().any(|v| complexity.contains(v)) 
-                    || complexity.contains("amortized")
-                    || complexity.contains("hash")
-                    || complexity.contains("euclidean");
-        assert!(is_valid, "Invalid complexity notation for {}: {}", func.name, complexity);
+        let is_valid = valid_complexities.iter().any(|v| complexity.contains(v))
+            || complexity.contains("amortized")
+            || complexity.contains("hash")
+            || complexity.contains("euclidean");
+        assert!(
+            is_valid,
+            "Invalid complexity notation for {}: {}",
+            func.name, complexity
+        );
     }
     println!("✓ All functions have valid complexity notation");
 }
@@ -322,7 +389,7 @@ fn test_function_complexity_notation() {
 fn test_categories_coverage() {
     let builder = StdlibBuilder::new();
     let categories = vec!["math", "string", "collections", "io", "time", "type", "concurrency"];
-    
+
     for category in categories {
         let count = builder.count_by_category(category);
         assert!(count > 0, "Category {} has no functions", category);
@@ -333,18 +400,30 @@ fn test_categories_coverage() {
 #[test]
 fn test_list_functions_by_category() {
     let builder = StdlibBuilder::new();
-    
+
     let math_funcs = builder.list_functions("math");
-    println!("✓ Math functions ({}): {:?}", math_funcs.len(), 
-        math_funcs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()[..std::cmp::min(5, math_funcs.len())].to_vec());
-    
+    println!(
+        "✓ Math functions ({}): {:?}",
+        math_funcs.len(),
+        math_funcs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()[..std::cmp::min(5, math_funcs.len())].to_vec()
+    );
+
     let string_funcs = builder.list_functions("string");
-    println!("✓ String functions ({}): {:?}", string_funcs.len(),
-        string_funcs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()[..std::cmp::min(5, string_funcs.len())].to_vec());
-    
+    println!(
+        "✓ String functions ({}): {:?}",
+        string_funcs.len(),
+        string_funcs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()[..std::cmp::min(5, string_funcs.len())]
+            .to_vec()
+    );
+
     let collection_funcs = builder.list_functions("collections");
-    println!("✓ Collections functions ({}): {:?}", collection_funcs.len(),
-        collection_funcs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()[..std::cmp::min(5, collection_funcs.len())].to_vec());
+    println!(
+        "✓ Collections functions ({}): {:?}",
+        collection_funcs.len(),
+        collection_funcs.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()
+            [..std::cmp::min(5, collection_funcs.len())]
+            .to_vec()
+    );
 }
 
 // ================================================================
@@ -355,7 +434,7 @@ fn test_list_functions_by_category() {
 fn test_killer_module_generation() {
     let builder = StdlibBuilder::new();
     let killer_module = builder.generate_killer_module();
-    
+
     assert!(killer_module.contains("AUTO-GENERATED"));
     assert!(killer_module.contains("Standard Library v1.0"));
     assert!(killer_module.contains("Total Functions"));
@@ -370,7 +449,7 @@ fn test_killer_module_generation() {
 fn test_stdlib_math_sqrt_metadata() {
     let builder = StdlibBuilder::new();
     let sqrt = builder.get_function("sqrt").unwrap();
-    
+
     assert_eq!(sqrt.name, "sqrt");
     assert_eq!(sqrt.category, "math");
     assert!(sqrt.signature.contains("Float"));
@@ -382,7 +461,7 @@ fn test_stdlib_math_sqrt_metadata() {
 fn test_stdlib_string_split_metadata() {
     let builder = StdlibBuilder::new();
     let split = builder.get_function("split").unwrap();
-    
+
     assert_eq!(split.name, "split");
     assert_eq!(split.category, "string");
     assert!(split.signature.contains("String"));
@@ -394,7 +473,7 @@ fn test_stdlib_string_split_metadata() {
 fn test_stdlib_list_map_metadata() {
     let builder = StdlibBuilder::new();
     let list_map = builder.get_function("list_map").unwrap();
-    
+
     assert_eq!(list_map.name, "list_map");
     assert_eq!(list_map.category, "collections");
     assert!(list_map.signature.contains("Fn(T)->U"));
@@ -408,19 +487,25 @@ fn test_stdlib_list_map_metadata() {
 #[test]
 fn test_phase21_stdlib_summary() {
     let builder = StdlibBuilder::new();
-    
+
     println!("\n+========================================+");
     println!("|     PHASE 21 STDLIB SUMMARY            |");
     println!("+========================================+");
     println!("Total Functions: {}", builder.count());
     println!("Math:            {} functions", builder.count_by_category("math"));
     println!("String:          {} functions", builder.count_by_category("string"));
-    println!("Collections:     {} functions", builder.count_by_category("collections"));
+    println!(
+        "Collections:     {} functions",
+        builder.count_by_category("collections")
+    );
     println!("I/O:             {} functions", builder.count_by_category("io"));
     println!("Time:            {} functions", builder.count_by_category("time"));
     println!("Type:            {} functions", builder.count_by_category("type"));
-    println!("Concurrency:     {} functions", builder.count_by_category("concurrency"));
+    println!(
+        "Concurrency:     {} functions",
+        builder.count_by_category("concurrency")
+    );
     println!("+========================================+\n");
-    
+
     assert!(builder.count() >= 210);
 }

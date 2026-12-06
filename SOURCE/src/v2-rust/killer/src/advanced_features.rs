@@ -1,8 +1,7 @@
+use crate::error_handling::Result;
 /// Advanced JIT, Package Manager, Memory Profiler, FFI, GC, REPL, Debugger
 /// Consolidated rapid implementation of remaining 7 features
-
 use std::collections::HashMap;
-use crate::error_handling::Result;
 
 // ============================================================================
 // #6 JIT COMPILATION - Just-in-time code compilation to native
@@ -88,11 +87,14 @@ pub mod package_manager {
         }
 
         pub fn install(&mut self, package: Package) {
-            self.manifests.insert(package.name.clone(), PackageManifest {
-                package,
-                dev_dependencies: Vec::new(),
-                features: Vec::new(),
-            });
+            self.manifests.insert(
+                package.name.clone(),
+                PackageManifest {
+                    package,
+                    dev_dependencies: Vec::new(),
+                    features: Vec::new(),
+                },
+            );
         }
 
         pub fn resolve_dependencies(&self, package: &Package) -> HashMap<String, String> {
@@ -311,7 +313,7 @@ pub mod repl {
         }
 
         fn execute(&mut self, input: &str) -> Result<()> {
-            let parts: Vec<&str> = input.trim().split_whitespace().collect();
+            let parts: Vec<&str> = input.split_whitespace().collect();
             if parts.is_empty() {
                 return Ok(());
             }

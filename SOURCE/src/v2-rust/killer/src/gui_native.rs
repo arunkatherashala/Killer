@@ -15,8 +15,16 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 pub const NAMES: &[&str] = &[
-    "gui_win_new", "gui_win_add", "gui_win_get", "gui_win_set", "gui_win_items", "gui_win_wait", "gui_win_click",
-    "gui_win_close", "gui_win_mode", "gui_message_box",
+    "gui_win_new",
+    "gui_win_add",
+    "gui_win_get",
+    "gui_win_set",
+    "gui_win_items",
+    "gui_win_wait",
+    "gui_win_click",
+    "gui_win_close",
+    "gui_win_mode",
+    "gui_message_box",
 ];
 
 fn err<T>(m: impl Into<String>) -> Result<T, VmError> {
@@ -59,7 +67,11 @@ thread_local! {
 fn s(v: Option<&Value>, what: &str) -> Result<String, VmError> {
     match v {
         Some(Value::Str(x)) => Ok(x.clone().into_string()),
-        Some(Value::Number(n)) => Ok(if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", *n as i64) } else { format!("{}", n) }),
+        Some(Value::Number(n)) => Ok(if n.fract() == 0.0 && n.abs() < 1e15 {
+            format!("{}", *n as i64)
+        } else {
+            format!("{}", n)
+        }),
         Some(Value::Integer(n)) => Ok(n.to_string()),
         Some(Value::Bool(b)) => Ok(b.to_string()),
         Some(Value::Null) | None => Ok(String::new()),
@@ -113,7 +125,9 @@ fn is_real(id: f64) -> bool {
 
 fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
     match name {
-        "gui_win_mode" => Ok(Value::Str((if headless() { "headless" } else { "win32" }.to_string()).into())),
+        "gui_win_mode" => Ok(Value::Str(
+            (if headless() { "headless" } else { "win32" }.to_string()).into(),
+        )),
         "gui_message_box" => {
             crate::security::require_process_spawn()?;
             let title = s(a.first(), "title")?;
@@ -124,7 +138,9 @@ fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
             }
             if headless() {
                 // nobody to ask: the affirmative answer, so a headless script does not hang
-                return Ok(Value::Str((if kind == "yesno" { "yes" } else { "ok" }.to_string()).into()));
+                return Ok(Value::Str(
+                    (if kind == "yesno" { "yes" } else { "ok" }.to_string()).into(),
+                ));
             }
             sys::message_box(&title, &text, &kind).map(Value::str)
         }
@@ -142,7 +158,16 @@ fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
             let hwnd = if real { sys::create_window(&title, w, h)? } else { 0 };
             WINS.with(|ws| {
                 let mut ws = ws.borrow_mut();
-                ws.push(Win { hwnd, width: w, widgets: vec![], events: VecDeque::new(), closed: false, shown: false, next_y: 10, real });
+                ws.push(Win {
+                    hwnd,
+                    width: w,
+                    widgets: vec![],
+                    events: VecDeque::new(),
+                    closed: false,
+                    shown: false,
+                    next_y: 10,
+                    real,
+                });
                 Ok(Value::Number((ws.len() - 1) as f64))
             })
         }
@@ -165,7 +190,16 @@ fn dispatch(name: &str, a: &[Value]) -> Result<Value, VmError> {
                 };
                 let (x, y, w) = (10, win.next_y, (win.width - 40).max(20));
                 let widx = win.widgets.len() as u32 + 1000;
-                let mut wd = Widget { name: wname, kind, text, checked: false, items, sel: None, hwnd: 0, id: widx };
+                let mut wd = Widget {
+                    name: wname,
+                    kind,
+                    text,
+                    checked: false,
+                    items,
+                    sel: None,
+                    hwnd: 0,
+                    id: widx,
+                };
                 if win.real {
                     // a combo box needs room for its drop-down list in its own height
                     let ch = if wd.kind == "combo" { 200 } else { h };
@@ -388,7 +422,9 @@ fn route_events() {
     WINS.with(|ws| {
         let mut ws = ws.borrow_mut();
         for (hwnd, id, code) in raw {
-            let Some(win) = ws.iter_mut().find(|w| w.real && w.hwnd == hwnd) else { continue };
+            let Some(win) = ws.iter_mut().find(|w| w.real && w.hwnd == hwnd) else {
+                continue;
+            };
             if id == u32::MAX {
                 if !win.closed {
                     snapshot(win); // WM_CLOSE: the user closed the window; keep what the widgets showed
@@ -419,7 +455,10 @@ fn route_events() {
 #[cfg(windows)]
 mod sys {
     use super::*;
-    use crate::win32_sys::{self as w32, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetModuleHandleW, LoadCursorW, PeekMessageW, ShowWindow, TranslateMessage};
+    use crate::win32_sys::{
+        self as w32, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetModuleHandleW, LoadCursorW,
+        PeekMessageW, ShowWindow, TranslateMessage,
+    };
 
     type Hwnd = isize;
 
@@ -530,10 +569,28 @@ mod sys {
                 };
                 RegisterClassW(&c);
             }
-            let mut r = Rect { left: 0, top: 0, right: w, bottom: h };
+            let mut r = Rect {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
             AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, 0);
             let t = w16(title);
-            let hwnd = CreateWindowExW(0, class.as_ptr(), t.as_ptr(), WS_OVERLAPPEDWINDOW, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, r.right - r.left, r.bottom - r.top, std::ptr::null_mut(), std::ptr::null_mut(), inst as w32::HINSTANCE, std::ptr::null_mut()) as isize;
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                t.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0x8000_0000u32 as i32,
+                0x8000_0000u32 as i32,
+                r.right - r.left,
+                r.bottom - r.top,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                inst as w32::HINSTANCE,
+                std::ptr::null_mut(),
+            ) as isize;
             if hwnd == 0 {
                 return err("cannot create a window (is a desktop available?)");
             }
@@ -542,18 +599,40 @@ mod sys {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn create_control(parent: isize, kind: &str, text: &str, x: i32, y: i32, w: i32, h: i32, id: u32) -> Result<isize, VmError> {
+    pub fn create_control(
+        parent: isize,
+        kind: &str,
+        text: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: u32,
+    ) -> Result<isize, VmError> {
         let (class, style) = match kind {
             "label" => ("STATIC", 0),
             "button" => ("BUTTON", WS_TABSTOP),
-            "checkbox" => ("BUTTON", WS_TABSTOP | 3),            // BS_AUTOCHECKBOX
-            "input" => ("EDIT", WS_TABSTOP | WS_BORDER | 0x80),  // ES_AUTOHSCROLL
+            "checkbox" => ("BUTTON", WS_TABSTOP | 3), // BS_AUTOCHECKBOX
+            "input" => ("EDIT", WS_TABSTOP | WS_BORDER | 0x80), // ES_AUTOHSCROLL
             "list" => ("LISTBOX", WS_TABSTOP | WS_BORDER | WS_VSCROLL | 1), // LBS_NOTIFY
-            _ => ("COMBOBOX", WS_TABSTOP | WS_VSCROLL | 3),      // CBS_DROPDOWNLIST
+            _ => ("COMBOBOX", WS_TABSTOP | WS_VSCROLL | 3), // CBS_DROPDOWNLIST
         };
         unsafe {
             let (c, t) = (w16(class), w16(text));
-            let hw = CreateWindowExW(0, c.as_ptr(), t.as_ptr(), WS_CHILD | WS_VISIBLE | style, x, y, w, h, parent as w32::HWND, id as usize as w32::HMENU, GetModuleHandleW(std::ptr::null()), std::ptr::null_mut()) as isize;
+            let hw = CreateWindowExW(
+                0,
+                c.as_ptr(),
+                t.as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                x,
+                y,
+                w,
+                h,
+                parent as w32::HWND,
+                id as usize as w32::HMENU,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            ) as isize;
             if hw == 0 {
                 return err(format!("cannot create a {}", kind));
             }
@@ -622,11 +701,20 @@ mod sys {
     }
     pub fn get_sel(h: isize, kind: &str) -> Option<usize> {
         let r = unsafe { SendMessageW(h, if kind == "list" { 0x188 } else { 0x147 }, 0, 0) };
-        if r < 0 { None } else { Some(r as usize) }
+        if r < 0 {
+            None
+        } else {
+            Some(r as usize)
+        }
     }
     pub fn set_sel(h: isize, kind: &str, i: Option<usize>) {
         unsafe {
-            SendMessageW(h, if kind == "list" { 0x186 } else { 0x14E }, i.map(|x| x as isize).unwrap_or(-1) as usize, 0);
+            SendMessageW(
+                h,
+                if kind == "list" { 0x186 } else { 0x14E },
+                i.map(|x| x as isize).unwrap_or(-1) as usize,
+                0,
+            );
         }
     }
     pub fn message_box(title: &str, text: &str, kind: &str) -> Result<String, VmError> {
@@ -660,7 +748,16 @@ mod sys {
         no()
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn create_control(_: isize, _: &str, _: &str, _: i32, _: i32, _: i32, _: i32, _: u32) -> Result<isize, VmError> {
+    pub fn create_control(
+        _: isize,
+        _: &str,
+        _: &str,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: i32,
+        _: u32,
+    ) -> Result<isize, VmError> {
         no()
     }
     pub fn show(_: isize) {}

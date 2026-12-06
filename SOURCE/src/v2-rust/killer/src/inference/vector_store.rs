@@ -43,18 +43,22 @@ pub struct VectorStore {
 
 impl VectorStore {
     /// Create an empty store.
-    pub fn new() -> Self { VectorStore { chunks: Vec::new() } }
+    pub fn new() -> Self {
+        VectorStore { chunks: Vec::new() }
+    }
 
     /// Create a store with pre-allocated capacity.
     pub fn with_capacity(cap: usize) -> Self {
-        VectorStore { chunks: Vec::with_capacity(cap) }
+        VectorStore {
+            chunks: Vec::with_capacity(cap),
+        }
     }
 
     /// Add a chunk with its embedding.
     /// `source` is optional metadata (filename, URL, section, etc.).
     pub fn add(&mut self, text: &str, embedding: Vec<f32>, source: Option<String>) {
         self.chunks.push(Chunk {
-            text:      text.to_string(),
+            text: text.to_string(),
             embedding,
             source,
         });
@@ -64,68 +68,87 @@ impl VectorStore {
     ///
     /// Assumes L2-normalized embeddings (cosine similarity = dot product).
     pub fn query(&self, query_embedding: &[f32], top_k: usize) -> Vec<&str> {
-        if self.chunks.is_empty() { return Vec::new(); }
+        if self.chunks.is_empty() {
+            return Vec::new();
+        }
 
-        let mut scored: Vec<(f32, usize)> = self.chunks.iter().enumerate()
+        let mut scored: Vec<(f32, usize)> = self
+            .chunks
+            .iter()
+            .enumerate()
             .map(|(i, c)| (cosine_similarity(&c.embedding, query_embedding), i))
             .collect();
 
         // Sort descending by similarity score
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0)
-                                  .unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        scored.iter()
-              .take(top_k)
-              .map(|&(_, i)| self.chunks[i].text.as_str())
-              .collect()
+        scored
+            .iter()
+            .take(top_k)
+            .map(|&(_, i)| self.chunks[i].text.as_str())
+            .collect()
     }
 
     /// Return top-k chunks as full `Chunk` structs (includes source metadata).
     pub fn query_chunks(&self, query_embedding: &[f32], top_k: usize) -> Vec<&Chunk> {
-        if self.chunks.is_empty() { return Vec::new(); }
+        if self.chunks.is_empty() {
+            return Vec::new();
+        }
 
-        let mut scored: Vec<(f32, usize)> = self.chunks.iter().enumerate()
+        let mut scored: Vec<(f32, usize)> = self
+            .chunks
+            .iter()
+            .enumerate()
             .map(|(i, c)| (cosine_similarity(&c.embedding, query_embedding), i))
             .collect();
 
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0)
-                                  .unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        scored.iter()
-              .take(top_k)
-              .map(|&(_, i)| &self.chunks[i])
-              .collect()
+        scored.iter().take(top_k).map(|&(_, i)| &self.chunks[i]).collect()
     }
 
     /// Return top-k results with their similarity scores.
     pub fn query_scored(&self, query_embedding: &[f32], top_k: usize) -> Vec<(f32, &str)> {
-        if self.chunks.is_empty() { return Vec::new(); }
+        if self.chunks.is_empty() {
+            return Vec::new();
+        }
 
-        let mut scored: Vec<(f32, usize)> = self.chunks.iter().enumerate()
+        let mut scored: Vec<(f32, usize)> = self
+            .chunks
+            .iter()
+            .enumerate()
             .map(|(i, c)| (cosine_similarity(&c.embedding, query_embedding), i))
             .collect();
 
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0)
-                                  .unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        scored.iter()
-              .take(top_k)
-              .map(|&(score, i)| (score, self.chunks[i].text.as_str()))
-              .collect()
+        scored
+            .iter()
+            .take(top_k)
+            .map(|&(score, i)| (score, self.chunks[i].text.as_str()))
+            .collect()
     }
 
     /// Total number of chunks in the store.
-    pub fn len(&self) -> usize { self.chunks.len() }
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
 
     /// True if no chunks have been added yet.
-    pub fn is_empty(&self) -> bool { self.chunks.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
 
     /// Clear all chunks.
-    pub fn clear(&mut self) { self.chunks.clear(); }
+    pub fn clear(&mut self) {
+        self.chunks.clear();
+    }
 }
 
 impl Default for VectorStore {
-    fn default() -> Self { VectorStore::new() }
+    fn default() -> Self {
+        VectorStore::new()
+    }
 }
 
 // --- Similarity metric --------------------------------------------------------
@@ -136,18 +159,28 @@ impl Default for VectorStore {
 /// Returns a value in [-1.0, 1.0].  Higher = more similar.
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     let len = a.len().min(b.len());
-    if len == 0 { return 0.0; }
+    if len == 0 {
+        return 0.0;
+    }
 
-    let dot: f32   = a[..len].iter().zip(&b[..len]).map(|(&ai, &bi)| ai * bi).sum();
+    let dot: f32 = a[..len].iter().zip(&b[..len]).map(|(&ai, &bi)| ai * bi).sum();
     let mag_a: f32 = a[..len].iter().map(|&v| v * v).sum::<f32>().sqrt();
     let mag_b: f32 = b[..len].iter().map(|&v| v * v).sum::<f32>().sqrt();
 
-    if mag_a < 1e-8 || mag_b < 1e-8 { 0.0 } else { dot / (mag_a * mag_b) }
+    if mag_a < 1e-8 || mag_b < 1e-8 {
+        0.0
+    } else {
+        dot / (mag_a * mag_b)
+    }
 }
 
 /// L2 distance between two vectors (Euclidean).  Lower = more similar.
 pub fn l2_distance(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b.iter()).map(|(&ai, &bi)| (ai - bi).powi(2)).sum::<f32>().sqrt()
+    a.iter()
+        .zip(b.iter())
+        .map(|(&ai, &bi)| (ai - bi).powi(2))
+        .sum::<f32>()
+        .sqrt()
 }
 
 // --- Document chunker ---------------------------------------------------------
@@ -158,7 +191,7 @@ pub fn l2_distance(a: &[f32], b: &[f32]) -> f32 {
 /// - `text`       — source document text
 /// - `chunk_size` — target number of characters per chunk
 /// - `overlap`    — number of characters to repeat at the start of each new chunk
-///                  (preserves context across chunk boundaries)
+///   (preserves context across chunk boundaries)
 ///
 /// # Example
 /// ```
@@ -166,27 +199,35 @@ pub fn l2_distance(a: &[f32], b: &[f32]) -> f32 {
 /// // Each chunk is ~100 chars, consecutive chunks share 20 chars of context.
 /// ```
 pub fn chunk_text(text: &str, chunk_size: usize, overlap: usize) -> Vec<String> {
-    if text.is_empty() || chunk_size == 0 { return Vec::new(); }
+    if text.is_empty() || chunk_size == 0 {
+        return Vec::new();
+    }
 
     // Work on character boundaries (safe for Unicode)
     let chars: Vec<char> = text.chars().collect();
-    let total  = chars.len();
-    let step   = chunk_size.saturating_sub(overlap).max(1);
+    let total = chars.len();
+    let step = chunk_size.saturating_sub(overlap).max(1);
     let mut chunks = Vec::new();
-    let mut start  = 0usize;
+    let mut start = 0usize;
 
     while start < total {
         let end = (start + chunk_size).min(total);
         // Extend to the next whitespace boundary for cleaner splits
         let end = if end < total {
             let scan_from = end.saturating_sub(20);
-            chars[scan_from..end].iter().rposition(|&c| c.is_whitespace())
+            chars[scan_from..end]
+                .iter()
+                .rposition(|&c| c.is_whitespace())
                 .map(|p| scan_from + p + 1)
                 .unwrap_or(end)
-        } else { end };
+        } else {
+            end
+        };
 
         chunks.push(chars[start..end].iter().collect::<String>().trim().to_string());
-        if end >= total { break; }
+        if end >= total {
+            break;
+        }
         start = (start + step).min(end.saturating_sub(overlap));
     }
 
@@ -196,22 +237,26 @@ pub fn chunk_text(text: &str, chunk_size: usize, overlap: usize) -> Vec<String> 
 /// Split text on sentence boundaries (`.`, `!`, `?` followed by whitespace).
 /// Useful when you want each chunk to be a complete thought.
 pub fn chunk_by_sentence(text: &str, max_sentences: usize) -> Vec<String> {
-    let mut chunks   = Vec::new();
-    let mut current  = String::new();
-    let mut count    = 0usize;
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut count = 0usize;
 
     for ch in text.chars() {
         current.push(ch);
         if (ch == '.' || ch == '!' || ch == '?') && count + 1 >= max_sentences {
             let s = current.trim().to_string();
-            if !s.is_empty() { chunks.push(s); }
+            if !s.is_empty() {
+                chunks.push(s);
+            }
             current.clear();
             count = 0;
         } else if ch == '.' || ch == '!' || ch == '?' {
             count += 1;
         }
     }
-    if !current.trim().is_empty() { chunks.push(current.trim().to_string()); }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
     chunks
 }
 
@@ -265,8 +310,8 @@ mod tests {
     #[test]
     fn test_vector_store_query() {
         let mut store = VectorStore::new();
-        store.add("cats",    vec![1.0, 0.0, 0.0], None);
-        store.add("dogs",    vec![0.9, 0.1, 0.0], None);
+        store.add("cats", vec![1.0, 0.0, 0.0], None);
+        store.add("dogs", vec![0.9, 0.1, 0.0], None);
         store.add("physics", vec![0.0, 0.0, 1.0], None);
 
         let query = vec![1.0, 0.0, 0.0]; // close to "cats"
@@ -280,7 +325,9 @@ mod tests {
         let text = "Hello world this is a test of the chunking function";
         let chunks = chunk_text(text, 20, 5);
         assert!(!chunks.is_empty());
-        for c in &chunks { assert!(!c.is_empty()); }
+        for c in &chunks {
+            assert!(!c.is_empty());
+        }
     }
 
     #[test]

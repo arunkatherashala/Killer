@@ -142,7 +142,11 @@ fn mul_mag(a: &[u32], b: &[u32]) -> Mag {
     }
     let m = a.len() / 2;
     let (a0, a1) = (trimmed(&a[..m]), &a[m..]);
-    let (b0, b1) = if b.len() > m { (trimmed(&b[..m]), &b[m..]) } else { (b, &b[..0]) };
+    let (b0, b1) = if b.len() > m {
+        (trimmed(&b[..m]), &b[m..])
+    } else {
+        (b, &b[..0])
+    };
     let z0 = mul_mag(a0, b0);
     let z2 = mul_mag(a1, b1);
     let sa = add_mag(a0, a1);
@@ -185,7 +189,11 @@ fn shr_bits_mag(a: &[u32], bits: usize) -> Mag {
     let mut out = Vec::with_capacity(src.len());
     for i in 0..src.len() {
         let lo = src[i] >> rem;
-        let hi = if rem != 0 && i + 1 < src.len() { src[i + 1] << (32 - rem) } else { 0 };
+        let hi = if rem != 0 && i + 1 < src.len() {
+            src[i + 1] << (32 - rem)
+        } else {
+            0
+        };
         out.push(lo | hi);
     }
     trim(&mut out);
@@ -283,7 +291,10 @@ fn bit_length_mag(a: &[u32]) -> u64 {
 
 impl BigInt {
     pub fn zero() -> BigInt {
-        BigInt { neg: false, mag: Vec::new() }
+        BigInt {
+            neg: false,
+            mag: Vec::new(),
+        }
     }
 
     pub fn one() -> BigInt {
@@ -315,12 +326,18 @@ impl BigInt {
     }
 
     pub fn is_even(&self) -> bool {
-        self.mag.first().map_or(true, |l| l & 1 == 0)
+        self.mag.first().is_none_or(|l| l & 1 == 0)
     }
 
     /// -1, 0 or 1.
     pub fn signum(&self) -> i32 {
-        if self.is_zero() { 0 } else if self.neg { -1 } else { 1 }
+        if self.is_zero() {
+            0
+        } else if self.neg {
+            -1
+        } else {
+            1
+        }
     }
 
     pub fn neg(&self) -> BigInt {
@@ -328,7 +345,10 @@ impl BigInt {
     }
 
     pub fn abs(&self) -> BigInt {
-        BigInt { neg: false, mag: self.mag.clone() }
+        BigInt {
+            neg: false,
+            mag: self.mag.clone(),
+        }
     }
 
     /// Number of bits of the magnitude (0 for zero).
@@ -342,7 +362,11 @@ impl BigInt {
         }
         let v = self.mag.iter().rev().fold(0u64, |acc, &l| (acc << 32) | l as u64);
         if self.neg {
-            if v <= 1u64 << 63 { Some((v as i64).wrapping_neg()) } else { None }
+            if v <= 1u64 << 63 {
+                Some((v as i64).wrapping_neg())
+            } else {
+                None
+            }
         } else if v <= i64::MAX as u64 {
             Some(v as i64)
         } else {
@@ -362,15 +386,22 @@ impl BigInt {
             // sticky bit: anything dropped below makes a tie round correctly
             let dropped_nonzero = {
                 let (limbs, rem) = (shift / 32, shift % 32);
-                self.mag[..limbs].iter().any(|&l| l != 0)
-                    || (rem != 0 && self.mag[limbs] & ((1u32 << rem) - 1) != 0)
+                self.mag[..limbs].iter().any(|&l| l != 0) || (rem != 0 && self.mag[limbs] & ((1u32 << rem) - 1) != 0)
             };
             if dropped_nonzero {
                 v |= 1;
             }
-            if shift > 1100 { f64::INFINITY } else { v as f64 * 2f64.powi(shift as i32) }
+            if shift > 1100 {
+                f64::INFINITY
+            } else {
+                v as f64 * 2f64.powi(shift as i32)
+            }
         };
-        if self.neg { -magnitude } else { magnitude }
+        if self.neg {
+            -magnitude
+        } else {
+            magnitude
+        }
     }
 
     /// The exact integer value of `f`, or `None` when it is not finite or has a fraction.
@@ -388,7 +419,11 @@ impl BigInt {
         let mant = frac | (1u64 << 52);
         let e = exp - 1075;
         let m = BigInt::from_u64(mant);
-        let mag = if e >= 0 { shl_bits_mag(&m.mag, e as usize) } else { shr_bits_mag(&m.mag, (-e) as usize) };
+        let mag = if e >= 0 {
+            shl_bits_mag(&m.mag, e as usize)
+        } else {
+            shr_bits_mag(&m.mag, (-e) as usize)
+        };
         Some(BigInt::from_parts(neg, mag))
     }
 
@@ -434,7 +469,11 @@ impl BigInt {
             return Ok(BigInt::one());
         }
         if self.is_zero() || (self.mag == [1]) {
-            return Ok(if self.neg && exp % 2 == 1 { self.clone() } else { self.abs() });
+            return Ok(if self.neg && exp % 2 == 1 {
+                self.clone()
+            } else {
+                self.abs()
+            });
         }
         // (bits - 1) * exp is a lower bound of the result's bit length
         if (self.bit_length() - 1).saturating_mul(exp) > MAX_POW_BITS {
@@ -477,7 +516,7 @@ impl BigInt {
         if self.is_zero() {
             return Some(BigInt::zero());
         }
-        let mut x = BigInt::from_parts(false, shl_bits_mag(&[1], ((self.bit_length() + 1) / 2) as usize));
+        let mut x = BigInt::from_parts(false, shl_bits_mag(&[1], self.bit_length().div_ceil(2) as usize));
         loop {
             let (q, _) = divmod_mag(&self.mag, &x.mag);
             let y = BigInt::from_parts(false, shr_bits_mag(&add_mag(&x.mag, &q), 1));
@@ -490,7 +529,7 @@ impl BigInt {
 
     fn bit(&self, i: u64) -> bool {
         let (limb, off) = ((i / 32) as usize, (i % 32) as u32);
-        self.mag.get(limb).map_or(false, |l| (l >> off) & 1 == 1)
+        self.mag.get(limb).is_some_and(|l| (l >> off) & 1 == 1)
     }
 
     /// `self ** exp mod m` (Python `pow(a, b, m)`): `exp >= 0`, `m != 0`, result takes the sign of `m`.
@@ -735,7 +774,14 @@ mod tests {
 
     #[test]
     fn parse_and_print_round_trip() {
-        for s in ["0", "1", "-1", "4294967296", "-18446744073709551616", "123456789012345678901234567890"] {
+        for s in [
+            "0",
+            "1",
+            "-1",
+            "4294967296",
+            "-18446744073709551616",
+            "123456789012345678901234567890",
+        ] {
             assert_eq!(b(s).to_string(), s);
         }
         assert_eq!(b("0xFF").to_string(), "255");
@@ -755,7 +801,14 @@ mod tests {
 
     #[test]
     fn floor_division_semantics() {
-        for (a, d, q, r) in [(7, 2, 3, 1), (-7, 2, -4, 1), (7, -2, -4, -1), (-7, -2, 3, -1), (6, 3, 2, 0), (-6, 3, -2, 0)] {
+        for (a, d, q, r) in [
+            (7, 2, 3, 1),
+            (-7, 2, -4, 1),
+            (7, -2, -4, -1),
+            (-7, -2, 3, -1),
+            (6, 3, 2, 0),
+            (-6, 3, -2, 0),
+        ] {
             let (qq, rr) = BigInt::from_i64(a).divmod(&BigInt::from_i64(d)).unwrap();
             assert_eq!((qq.to_i64().unwrap(), rr.to_i64().unwrap()), (q, r), "{a} divmod {d}");
         }
@@ -777,8 +830,12 @@ mod tests {
 
     #[test]
     fn karatsuba_matches_schoolbook() {
-        let a: Mag = (0..200u32).map(|i| i.wrapping_mul(2654435761).wrapping_add(7)).collect();
-        let c: Mag = (0..150u32).map(|i| i.wrapping_mul(40503).wrapping_add(11) | 1).collect();
+        let a: Mag = (0..200u32)
+            .map(|i| i.wrapping_mul(2654435761).wrapping_add(7))
+            .collect();
+        let c: Mag = (0..150u32)
+            .map(|i| i.wrapping_mul(40503).wrapping_add(11) | 1)
+            .collect();
         let mut s = mul_school(&a, &c);
         let mut k = mul_mag(&a, &c);
         trim(&mut s);
@@ -788,12 +845,27 @@ mod tests {
 
     #[test]
     fn pow_gcd_isqrt_powmod() {
-        assert_eq!(BigInt::from_i64(2).pow(128).unwrap().to_string(), "340282366920938463463374607431768211456");
+        assert_eq!(
+            BigInt::from_i64(2).pow(128).unwrap().to_string(),
+            "340282366920938463463374607431768211456"
+        );
         assert!(BigInt::from_i64(10).pow(10_000_000_000).is_err());
         assert_eq!(BigInt::from_i64(-3).pow(3).unwrap().to_i64(), Some(-27));
-        assert_eq!(b("123456789123456789").gcd(&b("987654321987654321")).to_string(), "9000000009");
-        assert_eq!(b("1000000000000000000000000000000").isqrt().unwrap().to_string(), "1000000000000000");
-        assert_eq!(BigInt::from_i64(4).powmod(&BigInt::from_i64(13), &BigInt::from_i64(497)).unwrap().to_i64(), Some(445));
+        assert_eq!(
+            b("123456789123456789").gcd(&b("987654321987654321")).to_string(),
+            "9000000009"
+        );
+        assert_eq!(
+            b("1000000000000000000000000000000").isqrt().unwrap().to_string(),
+            "1000000000000000"
+        );
+        assert_eq!(
+            BigInt::from_i64(4)
+                .powmod(&BigInt::from_i64(13), &BigInt::from_i64(497))
+                .unwrap()
+                .to_i64(),
+            Some(445)
+        );
     }
 
     #[test]

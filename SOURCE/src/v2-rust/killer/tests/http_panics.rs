@@ -47,14 +47,23 @@ impl Server {
         let mut child = self.child.take().unwrap();
         let _ = child.kill();
         let o = common::proc::wait_output(child, std::time::Duration::from_secs(120));
-        format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
     }
 
     /// Fail at once (with the server's output) when the server has exited.
     fn check_alive(&mut self) {
         if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
             let o = common::proc::wait_output(self.child.take().unwrap(), std::time::Duration::from_secs(120));
-            panic!("the server exited ({:?}): {}{}", status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            panic!(
+                "the server exited ({:?}): {}{}",
+                status,
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
         }
     }
 
@@ -63,10 +72,16 @@ impl Server {
         let started = Instant::now();
         loop {
             if let Ok(text) = std::fs::read_to_string(&self.listening) {
-                return text.trim().parse().unwrap_or_else(|_| panic!("bad port in the listen file: {:?}", text));
+                return text
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|_| panic!("bad port in the listen file: {:?}", text));
             }
             self.check_alive();
-            assert!(started.elapsed() < Duration::from_secs(120), "the server never listened");
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "the server never listened"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -76,7 +91,10 @@ impl Server {
         let started = Instant::now();
         while !self.started.exists() {
             self.check_alive();
-            assert!(started.elapsed() < Duration::from_secs(60), "the /slow handler never started");
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the /slow handler never started"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -113,7 +131,12 @@ serve(0, h, {{"workers": {workers}, "queue": 0{opts}}})
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut srv = Server { child: Some(child), path, listening, started };
+    let mut srv = Server {
+        child: Some(child),
+        path,
+        listening,
+        started,
+    };
     let port = srv.wait_listening();
     (srv, port)
 }
@@ -145,14 +168,22 @@ fn get(port: u16, path: &str, timeout_s: u64) -> (u16, String) {
 /// `path` panics once on its first request (dropped without a reply), then the same server answers it.
 fn first_request_dropped_then_served(site: &str, opts: &str, path: &str, want_body: &str) {
     let (srv, port) = start(site, 1, opts);
-    assert_eq!(get(port, path, 30).0, 0, "the request that panicked should have been dropped");
+    assert_eq!(
+        get(port, path, 30).0,
+        0,
+        "the request that panicked should have been dropped"
+    );
     let (status, body) = get(port, path, 30);
     assert_eq!(status, 200, "the server stopped answering after the panic at {}", site);
     assert!(body.contains(want_body), "{}", body);
     assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()));
     let out = srv.stop();
     assert!(out.contains("connection dropped"), "{}", out);
-    assert!(out.contains(&format!("KILLER_TEST_PANIC_AT test hook at {}", site)), "{}", out);
+    assert!(
+        out.contains(&format!("KILLER_TEST_PANIC_AT test hook at {}", site)),
+        "{}",
+        out
+    );
 }
 
 #[test]
@@ -162,7 +193,12 @@ fn a_panic_on_the_reader_drops_one_connection() {
 
 #[test]
 fn a_panic_in_the_metrics_endpoint_drops_one_scrape() {
-    first_request_dropped_then_served("http:metrics", ", \"metrics\": true", "/metrics", "killer_http_requests_total");
+    first_request_dropped_then_served(
+        "http:metrics",
+        ", \"metrics\": true",
+        "/metrics",
+        "killer_http_requests_total",
+    );
 }
 
 #[test]
@@ -175,8 +211,18 @@ fn a_panic_in_the_accept_loop_drops_one_connection() {
     for workers in [1, 2] {
         let (srv, port) = start("http:accept", workers, "");
         // the first accepted connection panics in the accept loop and is dropped; the next one is served
-        assert_eq!(get(port, "/ping", 30).0, 0, "workers {}: the connection that panicked should have been dropped", workers);
-        assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()), "workers {}: the accept loop stopped after the panic", workers);
+        assert_eq!(
+            get(port, "/ping", 30).0,
+            0,
+            "workers {}: the connection that panicked should have been dropped",
+            workers
+        );
+        assert_eq!(
+            get(port, "/ping", 30),
+            (200, "pong".to_string()),
+            "workers {}: the accept loop stopped after the panic",
+            workers
+        );
         assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()));
         let out = srv.stop();
         assert!(out.contains("connection dropped"), "{}", out);
@@ -193,10 +239,22 @@ fn a_panic_on_the_rejecter_drops_one_connection() {
     // one worker, no queue: while /slow runs every other connection goes to the rejecter
     let slow = std::thread::spawn(move || get(port, "/slow", 60));
     srv.wait_slow_started();
-    assert_eq!(get(port, "/ping", 30).0, 0, "the connection whose refusal panicked should have been dropped");
+    assert_eq!(
+        get(port, "/ping", 30).0,
+        0,
+        "the connection whose refusal panicked should have been dropped"
+    );
     let t = Instant::now();
-    assert_eq!(get(port, "/ping", 30).0, 503, "the rejecter stopped answering after the panic");
-    assert!(t.elapsed() < Duration::from_secs(3), "the refusal took {:?}", t.elapsed());
+    assert_eq!(
+        get(port, "/ping", 30).0,
+        503,
+        "the rejecter stopped answering after the panic"
+    );
+    assert!(
+        t.elapsed() < Duration::from_secs(3),
+        "the refusal took {:?}",
+        t.elapsed()
+    );
     // the reply to /slow is written after its place is free: the next request is served, not refused
     assert_eq!(slow.join().unwrap(), (200, "slow done".to_string()));
     assert_eq!(get(port, "/ping", 30), (200, "pong".to_string()));

@@ -24,7 +24,7 @@ fn test_cvalue_conversion_f64() {
 fn test_cvalue_conversion_bool() {
     let true_val = CValue::from_killer("true", CType::Bool).expect("Should parse bool");
     assert!(matches!(true_val, CValue::Bool(true)));
-    
+
     let false_val = CValue::from_killer("false", CType::Bool).expect("Should parse bool");
     assert!(matches!(false_val, CValue::Bool(false)));
 }
@@ -47,13 +47,13 @@ fn test_cvalue_invalid_i32() {
 #[test]
 fn test_cfunction_registration() {
     let mut bindings = FFIBindings::new();
-    
+
     let func = CFunction {
         name: "test_func".to_string(),
         return_type: CType::I32,
         param_types: vec![CType::I32, CType::I32],
     };
-    
+
     bindings.register(func);
     assert!(bindings.get("test_func").is_some());
 }
@@ -62,7 +62,7 @@ fn test_cfunction_registration() {
 fn test_math_bindings() {
     let bindings = create_math_bindings();
     let funcs = bindings.list_all();
-    
+
     assert!(funcs.contains(&"sqrt".to_string()));
     assert!(funcs.contains(&"sin".to_string()));
     assert!(funcs.contains(&"cos".to_string()));
@@ -74,7 +74,7 @@ fn test_math_bindings() {
 fn test_string_bindings() {
     let bindings = create_string_bindings();
     let funcs = bindings.list_all();
-    
+
     assert!(funcs.contains(&"strlen".to_string()));
 }
 
@@ -82,7 +82,7 @@ fn test_string_bindings() {
 fn test_utils_bindings() {
     let bindings = create_utils_bindings();
     let funcs = bindings.list_all();
-    
+
     assert!(funcs.contains(&"abs".to_string()));
 }
 
@@ -90,13 +90,11 @@ fn test_utils_bindings() {
 fn test_ffi_abs() {
     // Mock library for testing
     let mock_lib = std::sync::Arc::new(std::sync::Mutex::new(()));
-    
+
     // Test abs with negative number
     let args = vec![CValue::I32(-42)];
-    let lib = unsafe {
-        libloading::Library::new("").ok()
-    };
-    
+    let lib = unsafe { libloading::Library::new("").ok() };
+
     // We'll test with built-in functions
     let result = call_c_function(
         &CLibrary {
@@ -107,7 +105,7 @@ fn test_ffi_abs() {
         args,
         CType::I32,
     );
-    
+
     assert!(matches!(result, Ok(CValue::I32(42))));
 }
 
@@ -115,7 +113,7 @@ fn test_ffi_abs() {
 fn test_ffi_sqrt() {
     let args = vec![CValue::F64(4.0)];
     let lib = unsafe { libloading::Library::new("").ok() };
-    
+
     let result = call_c_function(
         &CLibrary {
             library: lib.unwrap(),
@@ -125,7 +123,7 @@ fn test_ffi_sqrt() {
         args,
         CType::F64,
     );
-    
+
     match result {
         Ok(CValue::F64(x)) => assert!((x - 2.0).abs() < 0.0001),
         _ => panic!("Expected F64 with sqrt(4) = 2"),
@@ -136,7 +134,7 @@ fn test_ffi_sqrt() {
 fn test_ffi_pow() {
     let args = vec![CValue::F64(2.0), CValue::F64(8.0)];
     let lib = unsafe { libloading::Library::new("").ok() };
-    
+
     let result = call_c_function(
         &CLibrary {
             library: lib.unwrap(),
@@ -146,7 +144,7 @@ fn test_ffi_pow() {
         args,
         CType::F64,
     );
-    
+
     match result {
         Ok(CValue::F64(x)) => assert!((x - 256.0).abs() < 0.0001), // 2^8 = 256
         _ => panic!("Expected F64 with pow(2,8) = 256"),
@@ -157,7 +155,7 @@ fn test_ffi_pow() {
 fn test_ffi_strlen() {
     let args = vec![CValue::CStr("hello world".to_string())];
     let lib = unsafe { libloading::Library::new("").ok() };
-    
+
     let result = call_c_function(
         &CLibrary {
             library: lib.unwrap(),
@@ -167,7 +165,7 @@ fn test_ffi_strlen() {
         args,
         CType::U64,
     );
-    
+
     assert!(matches!(result, Ok(CValue::U64(11))));
 }
 
@@ -175,7 +173,7 @@ fn test_ffi_strlen() {
 fn test_ffi_sin() {
     let args = vec![CValue::F64(0.0)];
     let lib = unsafe { libloading::Library::new("").ok() };
-    
+
     let result = call_c_function(
         &CLibrary {
             library: lib.unwrap(),
@@ -185,7 +183,7 @@ fn test_ffi_sin() {
         args,
         CType::F64,
     );
-    
+
     assert!(matches!(result, Ok(CValue::F64(x)) if (x - 0.0).abs() < 0.0001));
 }
 
@@ -193,7 +191,7 @@ fn test_ffi_sin() {
 fn test_ffi_cos() {
     let args = vec![CValue::F64(0.0)];
     let lib = unsafe { libloading::Library::new("").ok() };
-    
+
     let result = call_c_function(
         &CLibrary {
             library: lib.unwrap(),
@@ -203,7 +201,7 @@ fn test_ffi_cos() {
         args,
         CType::F64,
     );
-    
+
     assert!(matches!(result, Ok(CValue::F64(x)) if (x - 1.0).abs() < 0.0001));
 }
 
@@ -211,7 +209,7 @@ fn test_ffi_cos() {
 fn test_ffi_log() {
     let args = vec![CValue::F64(std::f64::consts::E)];
     let lib = unsafe { libloading::Library::new("").ok() };
-    
+
     let result = call_c_function(
         &CLibrary {
             library: lib.unwrap(),
@@ -221,7 +219,7 @@ fn test_ffi_log() {
         args,
         CType::F64,
     );
-    
+
     assert!(matches!(result, Ok(CValue::F64(x)) if (x - 1.0).abs() < 0.0001));
 }
 
@@ -237,7 +235,7 @@ fn test_ffi_error_symbol_not_found() {
         vec![],
         CType::Void,
     );
-    
+
     assert!(matches!(result, Err(FFIError::SymbolNotFound(_))));
 }
 
@@ -253,7 +251,7 @@ fn test_ffi_error_invalid_args() {
         vec![], // strlen needs 1 arg
         CType::U64,
     );
-    
+
     assert!(matches!(result, Err(FFIError::InvalidArgument(_))));
 }
 
@@ -269,6 +267,6 @@ fn test_ffi_error_type_mismatch() {
         vec![CValue::I32(123)], // strlen expects string
         CType::U64,
     );
-    
+
     assert!(matches!(result, Err(FFIError::TypeMismatch(_))));
 }

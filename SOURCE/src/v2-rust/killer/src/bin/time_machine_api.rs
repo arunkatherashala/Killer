@@ -5,15 +5,7 @@ use std::thread;
 use std::time::Instant;
 
 use killer_native::time_machine::{
-    event::*,
-    event_log::*,
-    causality_engine::*,
-    reversible::*,
-    timeseries::*,
-    quantum::*,
-    whatif::*,
-    ml::*,
-    physics::*,
+    causality_engine::*, event::*, event_log::*, ml::*, physics::*, quantum::*, reversible::*, timeseries::*, whatif::*,
 };
 
 /// Shared temporal API context
@@ -75,20 +67,24 @@ impl TemporalAPI {
 
     fn status_response(&self) -> String {
         let count = *self.request_count.lock().unwrap_or_else(|e| e.into_inner());
-        let events = self.event_log.lock().unwrap_or_else(|e| e.into_inner()).total_events_count();
-        
+        let events = self
+            .event_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .total_events_count();
+
         let response = format!(
             r#"{{"system": "KILLER Time Machine", "version": "2.1.0", "status": "operational", "phases_active": 8, "events": {}, "requests": {}}}"#,
             events, count
         );
-        
+
         self.ok_response(&response)
     }
 
     fn create_event_response(&self) -> String {
         let mut log = self.event_log.lock().unwrap_or_else(|e| e.into_inner());
         let event_id = log.total_events_count();
-        
+
         let event = Event::new(
             event_id,
             std::time::SystemTime::now()
@@ -101,28 +97,22 @@ impl TemporalAPI {
             vec![],
             true,
         );
-        
+
         let _ = log.append(event);
-        
-        let response = format!(
-            r#"{{"event_id": {}, "status": "created"}}"#,
-            event_id
-        );
-        
+
+        let response = format!(r#"{{"event_id": {}, "status": "created"}}"#, event_id);
+
         self.ok_response(&response)
     }
 
     fn link_causality_response(&self) -> String {
         let cause_id = 1u64;
         let effect_id = 2u64;
-        
+
         let mut causality = self.causality.lock().unwrap_or_else(|e| e.into_inner());
         match causality.link_events(cause_id, effect_id) {
             Ok(_) => {
-                let response = format!(
-                    r#"{{"cause": {}, "effect": {}, "linked": true}}"#,
-                    cause_id, effect_id
-                );
+                let response = format!(r#"{{"cause": {}, "effect": {}, "linked": true}}"#, cause_id, effect_id);
                 self.ok_response(&response)
             }
             Err(_) => self.error_response("Failed to link"),
@@ -140,9 +130,9 @@ impl TemporalAPI {
             measurement: "api_metric".to_string(),
             tags: vec![],
         };
-        
+
         ts.insert(point);
-        
+
         let response = r#"{"inserted": true, "value": 42.0}"#;
         self.ok_response(response)
     }
@@ -150,7 +140,7 @@ impl TemporalAPI {
     fn deep_analysis_response(&self) -> String {
         let log = self.event_log.lock().unwrap_or_else(|e| e.into_inner());
         let reversible = self.reversible.lock().unwrap_or_else(|e| e.into_inner());
-        
+
         let response = format!(
             r#"{{"events": {}, "reversibility": {:.1}%, "consistency": 100.0}}"#,
             log.total_events_count(),
@@ -162,7 +152,7 @@ impl TemporalAPI {
     fn benchmark_response(&self) -> String {
         let start = Instant::now();
         let mut ts = self.timeseries.lock().unwrap_or_else(|e| e.into_inner());
-        
+
         for i in 0..1000 {
             let point = DataPoint {
                 timestamp: i as u128,
@@ -172,10 +162,10 @@ impl TemporalAPI {
             };
             ts.insert(point);
         }
-        
+
         let elapsed = start.elapsed();
         let throughput = 1000.0 / elapsed.as_secs_f64();
-        
+
         let response = format!(
             r#"{{"operations": 1000, "duration_ms": {:.2}, "throughput": {:.0}}}"#,
             elapsed.as_millis(),
@@ -206,7 +196,7 @@ fn main() {
     let port = 8080u16;
     let addr = format!("127.0.0.1:{}", port);
     let listener = TcpListener::bind(&addr).expect("Failed to bind");
-    
+
     let api = Arc::new(TemporalAPI::new());
 
     println!("\n+================================================================+");

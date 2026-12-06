@@ -19,7 +19,11 @@ const MARK: &str = "KILLER_TEST_PANIC_AT test hook";
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn script(text: &str, ext: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("killer_panic_boundary_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_panic_boundary_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join(format!("prog.{ext}"));
     std::fs::write(&p, text).unwrap();
@@ -60,12 +64,24 @@ fn run_reports_a_builtin_panic_as_a_killer_error_that_try_catch_catches() {
     assert_eq!(stdout.trim(), "caught true\nafter", "stderr: {stderr}");
     // the uncaught second panic: a Killer error (exit 1, not the 101 of a panicking process) with the script line
     assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
-    assert!(stderr.contains("Error:") && stderr.contains("internal error:") && stderr.contains(MARK), "stderr: {stderr}");
-    assert!(stderr.contains("prog.killer:9"), "the script location is reported: {stderr}");
+    assert!(
+        stderr.contains("Error:") && stderr.contains("internal error:") && stderr.contains(MARK),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("prog.killer:9"),
+        "the script location is reported: {stderr}"
+    );
     // the Rust location is shown once, inside the error, and the default panic report is not printed as well
     assert_eq!(stderr.matches("panicked at").count(), 1, "stderr: {stderr}");
-    assert!(stderr.contains("(panicked at src") && stderr.contains("panic_guard.rs:"), "stderr: {stderr}");
-    assert!(!stderr.contains("' panicked") && !stderr.contains("RUST_BACKTRACE"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("(panicked at src") && stderr.contains("panic_guard.rs:"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("' panicked") && !stderr.contains("RUST_BACKTRACE"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
@@ -93,9 +109,18 @@ fn killer_test_fails_only_the_panicking_test() {
     std::fs::rename(&p, &file).unwrap();
     let (code, stdout, stderr) = killer(&["test", file.to_str().unwrap()], "upper");
     assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
-    assert!(stdout.contains("FAIL") && stdout.contains("first panics"), "stdout: {stdout}");
-    assert!(stdout.contains("ok") && stdout.contains("second still runs"), "stdout: {stdout}");
-    assert!(stdout.contains("internal error") && stdout.contains(MARK), "stdout: {stdout}");
+    assert!(
+        stdout.contains("FAIL") && stdout.contains("first panics"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("ok") && stdout.contains("second still runs"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("internal error") && stdout.contains(MARK),
+        "stdout: {stdout}"
+    );
 }
 
 // ------------------------------------------------------------------------------------------------ HTTP
@@ -113,7 +138,9 @@ fn free_port() -> u16 {
 
 /// One GET; (status, body). Status 0: no connection or no reply within `timeout_s`.
 fn get(port: u16, path: &str, timeout_s: u64) -> (u16, String) {
-    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return (0, String::new()) };
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else {
+        return (0, String::new());
+    };
     let _ = s.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     if s.write_all(req.as_bytes()).is_err() {
@@ -123,7 +150,10 @@ fn get(port: u16, path: &str, timeout_s: u64) -> (u16, String) {
     let _ = s.read_to_end(&mut buf);
     let text = String::from_utf8_lossy(&buf).to_string();
     let status = text.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    let body = text.find("\r\n\r\n").map(|i| text[i + 4..].to_string()).unwrap_or_default();
+    let body = text
+        .find("\r\n\r\n")
+        .map(|i| text[i + 4..].to_string())
+        .unwrap_or_default();
     (status, body)
 }
 
@@ -161,7 +191,11 @@ fn http_handler_panic_answers_500_and_the_worker_keeps_serving() {
         let _ = child.kill();
         common::proc::wait_output(child, std::time::Duration::from_secs(120))
     };
-    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert_eq!(boom.0, 500, "{boom:?}\n{out}");
     assert_eq!(after, (200, "ok".to_string()), "{out}");
     assert_eq!(again.0, 500, "{again:?}\n{out}");
@@ -257,7 +291,10 @@ fn lsp_answers_a_panicking_request_with_an_error_and_keeps_the_session() {
     c.until("publishDiagnostics");
     c.send(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///p.killer"},"position":{"line":0,"character":0}}}"#);
     let err = c.until("\"id\":2");
-    assert!(err.contains("\"error\"") && err.contains("internal error") && err.contains(MARK), "{err}");
+    assert!(
+        err.contains("\"error\"") && err.contains("internal error") && err.contains(MARK),
+        "{err}"
+    );
     // the open document survived: completion still answers for it
     c.send(r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///p.killer"},"position":{"line":0,"character":0}}}"#);
     let ok = c.until("\"id\":3");
@@ -276,7 +313,10 @@ fn dap_answers_a_panicking_request_with_an_error_and_keeps_the_session() {
     d.until("\"request_seq\":1");
     d.send(r#"{"seq":2,"type":"request","command":"threads","arguments":{}}"#);
     let err = d.until("\"request_seq\":2");
-    assert!(err.contains("\"success\":false") && err.contains("internal error") && err.contains(MARK), "{err}");
+    assert!(
+        err.contains("\"success\":false") && err.contains("internal error") && err.contains(MARK),
+        "{err}"
+    );
     d.send(r#"{"seq":3,"type":"request","command":"setExceptionBreakpoints","arguments":{"filters":[]}}"#);
     let ok = d.until("\"request_seq\":3");
     assert!(ok.contains("\"success\":true"), "{ok}");
@@ -292,7 +332,10 @@ fn mcp_tool_panic_is_a_tool_error_and_the_server_keeps_running() {
     m.until("\"id\":1");
     m.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"killer_version","arguments":{}}}"#);
     let err = m.until("\"id\":2");
-    assert!(err.contains("\"isError\":true") && err.contains("internal error") && err.contains(MARK), "{err}");
+    assert!(
+        err.contains("\"isError\":true") && err.contains("internal error") && err.contains(MARK),
+        "{err}"
+    );
     m.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"killer_compile","arguments":{"source":"x = 1\n"}}}"#);
     let ok = m.until("\"id\":3");
     assert!(ok.contains("\"isError\":false"), "{ok}");

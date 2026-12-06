@@ -4,7 +4,7 @@
 //! FXAA anti-aliasing, color grading, vignette, chromatic aberration.
 
 use super::renderer3d::RenderTarget;
-use super::scene3d::{Vec3, Color3};
+use super::scene3d::{Color3, Vec3};
 
 // ══════════════════════════════════════════════════════════════════════════════
 // SSAO — Screen-Space Ambient Occlusion
@@ -22,13 +22,21 @@ pub struct SsaoConfig {
 
 impl Default for SsaoConfig {
     fn default() -> Self {
-        SsaoConfig { radius: 0.5, bias: 0.025, intensity: 1.0, samples: 16, enabled: true }
+        SsaoConfig {
+            radius: 0.5,
+            bias: 0.025,
+            intensity: 1.0,
+            samples: 16,
+            enabled: true,
+        }
     }
 }
 
 /// Apply SSAO to a render target using depth buffer.
 pub fn apply_ssao(target: &mut RenderTarget, config: &SsaoConfig) {
-    if !config.enabled { return; }
+    if !config.enabled {
+        return;
+    }
     let w = target.width as usize;
     let h = target.height as usize;
     let mut occlusion = vec![0.0f64; w * h];
@@ -40,7 +48,9 @@ pub fn apply_ssao(target: &mut RenderTarget, config: &SsaoConfig) {
         for x in 1..w - 1 {
             let idx = y * w + x;
             let center_depth = target.depth[idx];
-            if center_depth >= 1.0 { continue; } // sky
+            if center_depth >= 1.0 {
+                continue;
+            } // sky
 
             let mut ao = 0.0;
             for sample in &kernel {
@@ -48,7 +58,11 @@ pub fn apply_ssao(target: &mut RenderTarget, config: &SsaoConfig) {
                 let sy = (y as f64 + sample.y * config.radius * h as f64) as usize;
                 if sx < w && sy < h {
                     let sample_depth = target.depth[sy * w + sx];
-                    let range_check = if (center_depth - sample_depth).abs() < config.radius { 1.0 } else { 0.0 };
+                    let range_check = if (center_depth - sample_depth).abs() < config.radius {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     if sample_depth < center_depth - config.bias {
                         ao += range_check;
                     }
@@ -105,13 +119,20 @@ pub struct DofConfig {
 
 impl Default for DofConfig {
     fn default() -> Self {
-        DofConfig { focus_distance: 5.0, focus_range: 2.0, blur_radius: 3, enabled: true }
+        DofConfig {
+            focus_distance: 5.0,
+            focus_range: 2.0,
+            blur_radius: 3,
+            enabled: true,
+        }
     }
 }
 
 /// Apply depth-of-field blur.
 pub fn apply_dof(target: &mut RenderTarget, config: &DofConfig) {
-    if !config.enabled { return; }
+    if !config.enabled {
+        return;
+    }
     let w = target.width as usize;
     let h = target.height as usize;
     let original = target.color.clone();
@@ -124,10 +145,14 @@ pub fn apply_dof(target: &mut RenderTarget, config: &DofConfig) {
             let dist_from_focus = (depth - config.focus_distance).abs();
             let blur_amount = ((dist_from_focus - config.focus_range / 2.0) / config.focus_range).clamp(0.0, 1.0);
 
-            if blur_amount < 0.01 { continue; }
+            if blur_amount < 0.01 {
+                continue;
+            }
 
             let kernel_size = (r as f64 * blur_amount).round() as usize;
-            if kernel_size == 0 { continue; }
+            if kernel_size == 0 {
+                continue;
+            }
 
             let mut sum_r = 0u32;
             let mut sum_g = 0u32;
@@ -148,8 +173,10 @@ pub fn apply_dof(target: &mut RenderTarget, config: &DofConfig) {
                 let base = idx * 4;
                 let t = blur_amount;
                 target.color[base] = ((original[base] as f64 * (1.0 - t)) + (sum_r as f64 / count as f64 * t)) as u8;
-                target.color[base + 1] = ((original[base + 1] as f64 * (1.0 - t)) + (sum_g as f64 / count as f64 * t)) as u8;
-                target.color[base + 2] = ((original[base + 2] as f64 * (1.0 - t)) + (sum_b as f64 / count as f64 * t)) as u8;
+                target.color[base + 1] =
+                    ((original[base + 1] as f64 * (1.0 - t)) + (sum_g as f64 / count as f64 * t)) as u8;
+                target.color[base + 2] =
+                    ((original[base + 2] as f64 * (1.0 - t)) + (sum_b as f64 / count as f64 * t)) as u8;
             }
         }
     }
@@ -178,7 +205,9 @@ pub fn apply_fxaa(target: &mut RenderTarget) {
             let w_l = luma(x - 1, y);
 
             let range = n.max(s).max(e).max(w_l).max(c) - n.min(s).min(e).min(w_l).min(c);
-            if range < 8.0 { continue; }
+            if range < 8.0 {
+                continue;
+            }
 
             // Blend with neighbors
             let base = (y * w + x) * 4;
@@ -187,8 +216,9 @@ pub fn apply_fxaa(target: &mut RenderTarget) {
                 let avg = (original[((y - 1) * w + x) * 4 + ch] as f64
                     + original[((y + 1) * w + x) * 4 + ch] as f64
                     + original[(y * w + x + 1) * 4 + ch] as f64
-                    + original[(y * w + x - 1) * 4 + ch] as f64) / 4.0;
-                target.color[base + ch] = ((center * 0.5 + avg * 0.5) as u8).min(255);
+                    + original[(y * w + x - 1) * 4 + ch] as f64)
+                    / 4.0;
+                target.color[base + ch] = (center * 0.5 + avg * 0.5) as u8;
             }
         }
     }
@@ -204,13 +234,19 @@ pub struct ColorGrading {
     pub brightness: f64,
     pub contrast: f64,
     pub saturation: f64,
-    pub temperature: f64,  // -1.0 (cool) to 1.0 (warm)
-    pub tint: Color3,      // multiply tint
+    pub temperature: f64, // -1.0 (cool) to 1.0 (warm)
+    pub tint: Color3,     // multiply tint
 }
 
 impl Default for ColorGrading {
     fn default() -> Self {
-        ColorGrading { brightness: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: Color3::WHITE }
+        ColorGrading {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            temperature: 0.0,
+            tint: Color3::WHITE,
+        }
     }
 }
 
@@ -289,46 +325,87 @@ pub struct PostProcessPipeline {
     pub dof: Option<DofConfig>,
     pub fxaa: bool,
     pub color_grading: Option<ColorGrading>,
-    pub vignette: Option<(f64, f64)>,  // (intensity, radius)
+    pub vignette: Option<(f64, f64)>, // (intensity, radius)
     pub bloom_threshold: Option<f64>,
 }
 
 impl PostProcessPipeline {
     pub fn new() -> Self {
         PostProcessPipeline {
-            ssao: None, dof: None, fxaa: false,
-            color_grading: None, vignette: None, bloom_threshold: None,
+            ssao: None,
+            dof: None,
+            fxaa: false,
+            color_grading: None,
+            vignette: None,
+            bloom_threshold: None,
         }
     }
 
-    pub fn with_ssao(mut self, config: SsaoConfig) -> Self { self.ssao = Some(config); self }
-    pub fn with_dof(mut self, config: DofConfig) -> Self { self.dof = Some(config); self }
-    pub fn with_fxaa(mut self) -> Self { self.fxaa = true; self }
-    pub fn with_color_grading(mut self, cg: ColorGrading) -> Self { self.color_grading = Some(cg); self }
-    pub fn with_vignette(mut self, intensity: f64, radius: f64) -> Self { self.vignette = Some((intensity, radius)); self }
+    pub fn with_ssao(mut self, config: SsaoConfig) -> Self {
+        self.ssao = Some(config);
+        self
+    }
+    pub fn with_dof(mut self, config: DofConfig) -> Self {
+        self.dof = Some(config);
+        self
+    }
+    pub fn with_fxaa(mut self) -> Self {
+        self.fxaa = true;
+        self
+    }
+    pub fn with_color_grading(mut self, cg: ColorGrading) -> Self {
+        self.color_grading = Some(cg);
+        self
+    }
+    pub fn with_vignette(mut self, intensity: f64, radius: f64) -> Self {
+        self.vignette = Some((intensity, radius));
+        self
+    }
 
     /// Apply the full post-processing chain in order.
     pub fn apply(&self, target: &mut RenderTarget) {
-        if let Some(ref ssao) = self.ssao { apply_ssao(target, ssao); }
-        if let Some(ref dof) = self.dof { apply_dof(target, dof); }
-        if self.fxaa { apply_fxaa(target); }
-        if let Some(ref cg) = self.color_grading { apply_color_grading(target, cg); }
-        if let Some((intensity, radius)) = self.vignette { apply_vignette(target, intensity, radius); }
+        if let Some(ref ssao) = self.ssao {
+            apply_ssao(target, ssao);
+        }
+        if let Some(ref dof) = self.dof {
+            apply_dof(target, dof);
+        }
+        if self.fxaa {
+            apply_fxaa(target);
+        }
+        if let Some(ref cg) = self.color_grading {
+            apply_color_grading(target, cg);
+        }
+        if let Some((intensity, radius)) = self.vignette {
+            apply_vignette(target, intensity, radius);
+        }
     }
 
     pub fn effect_count(&self) -> usize {
         let mut c = 0;
-        if self.ssao.is_some() { c += 1; }
-        if self.dof.is_some() { c += 1; }
-        if self.fxaa { c += 1; }
-        if self.color_grading.is_some() { c += 1; }
-        if self.vignette.is_some() { c += 1; }
+        if self.ssao.is_some() {
+            c += 1;
+        }
+        if self.dof.is_some() {
+            c += 1;
+        }
+        if self.fxaa {
+            c += 1;
+        }
+        if self.color_grading.is_some() {
+            c += 1;
+        }
+        if self.vignette.is_some() {
+            c += 1;
+        }
         c
     }
 }
 
 impl Default for PostProcessPipeline {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -368,7 +445,15 @@ mod tests {
     #[test]
     fn dof_runs() {
         let mut target = make_target(32, 32);
-        apply_dof(&mut target, &DofConfig { focus_distance: 0.5, focus_range: 0.2, blur_radius: 2, enabled: true });
+        apply_dof(
+            &mut target,
+            &DofConfig {
+                focus_distance: 0.5,
+                focus_range: 0.2,
+                blur_radius: 2,
+                enabled: true,
+            },
+        );
         // Should modify out-of-focus regions
     }
 
@@ -400,14 +485,26 @@ mod tests {
     fn color_grading_brightness() {
         let mut target = make_target(4, 4);
         let before = target.color[0];
-        apply_color_grading(&mut target, &ColorGrading { brightness: 0.2, ..Default::default() });
+        apply_color_grading(
+            &mut target,
+            &ColorGrading {
+                brightness: 0.2,
+                ..Default::default()
+            },
+        );
         assert!(target.color[0] >= before);
     }
 
     #[test]
     fn color_grading_desaturate() {
         let mut target = make_target(4, 4);
-        apply_color_grading(&mut target, &ColorGrading { saturation: 0.0, ..Default::default() });
+        apply_color_grading(
+            &mut target,
+            &ColorGrading {
+                saturation: 0.0,
+                ..Default::default()
+            },
+        );
         // All pixels should be grayscale (r≈g≈b)
         let r = target.color[0];
         let g = target.color[1];

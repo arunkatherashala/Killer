@@ -20,10 +20,49 @@ use std::io::{BufRead, Read, Write};
 
 /// Reserved words of the language.
 pub const KEYWORDS: &[&str] = &[
-    "fn", "kfn", "akfn", "class", "extends", "static", "new", "this", "super", "if", "else", "elif",
-    "while", "for", "in", "of", "do", "match", "switch", "case", "default", "try", "catch",
-    "finally", "throw", "return", "break", "continue", "yield", "import", "global", "let", "async",
-    "await", "spawn", "true", "false", "null", "and", "or", "not", "instanceof", "test",
+    "fn",
+    "kfn",
+    "akfn",
+    "class",
+    "extends",
+    "static",
+    "new",
+    "this",
+    "super",
+    "if",
+    "else",
+    "elif",
+    "while",
+    "for",
+    "in",
+    "of",
+    "do",
+    "match",
+    "switch",
+    "case",
+    "default",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "return",
+    "break",
+    "continue",
+    "yield",
+    "import",
+    "global",
+    "let",
+    "async",
+    "await",
+    "spawn",
+    "true",
+    "false",
+    "null",
+    "and",
+    "or",
+    "not",
+    "instanceof",
+    "test",
 ];
 
 /// Every builtin function name the compiler routes to `CallBuiltin`, read from the compiler's own
@@ -187,16 +226,23 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
         let masked = mask_line(raw);
         let trimmed = masked.trim_start();
         let indent_cols = masked.chars().count() - trimmed.chars().count();
-        let words: Vec<&str> = trimmed.split(|c: char| !is_ident_char(c)).filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = trimmed
+            .split(|c: char| !is_ident_char(c))
+            .filter(|w| !w.is_empty())
+            .collect();
         let first = words.first().copied().unwrap_or("");
         let mut pending_class: Option<String> = None;
         let sig_end = raw.find('{').unwrap_or(raw.len());
         let signature = raw[..sig_end].trim().to_string();
         let find_name = |name: &str, after: usize| -> usize {
             // column of `name` on the masked line after the keyword at `after`
-            masked.chars().skip(after).collect::<String>().find(name).map(|b| {
-                masked.chars().skip(after).collect::<String>()[..b].chars().count() + after
-            }).unwrap_or(indent_cols)
+            masked
+                .chars()
+                .skip(after)
+                .collect::<String>()
+                .find(name)
+                .map(|b| masked.chars().skip(after).collect::<String>()[..b].chars().count() + after)
+                .unwrap_or(indent_cols)
         };
         match first {
             "fn" | "kfn" | "akfn" => {
@@ -204,7 +250,11 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
                     let in_class = class_stack.last().filter(|(_, d)| *d == depth).map(|(n, _)| n.clone());
                     syms.push(Symbol {
                         name: name.to_string(),
-                        kind: if in_class.is_some() { SymKind::Method } else { SymKind::Function },
+                        kind: if in_class.is_some() {
+                            SymKind::Method
+                        } else {
+                            SymKind::Function
+                        },
                         line: ln,
                         col: find_name(name, indent_cols + first.chars().count()),
                         detail: signature.clone(),
@@ -212,7 +262,7 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
                     });
                 }
             }
-            "async" if words.get(1).map_or(false, |w| *w == "fn" || *w == "kfn") => {
+            "async" if words.get(1).is_some_and(|w| *w == "fn" || *w == "kfn") => {
                 if let Some(name) = words.get(2) {
                     syms.push(Symbol {
                         name: name.to_string(),
@@ -250,7 +300,10 @@ pub fn scan_symbols(text: &str) -> Vec<Symbol> {
                     let rest_trim = rest.trim_start();
                     let lead = rest.chars().count() - rest_trim.chars().count();
                     let name: String = rest_trim.chars().take_while(|c| is_ident_char(*c)).collect();
-                    if !name.is_empty() && name.chars().next().map_or(false, is_ident_start) && !KEYWORDS.contains(&name.as_str()) {
+                    if !name.is_empty()
+                        && name.chars().next().is_some_and(is_ident_start)
+                        && !KEYWORDS.contains(&name.as_str())
+                    {
                         let after: String = rest_trim.chars().skip(name.chars().count()).collect();
                         let after = after.trim_start();
                         let assigns = after.starts_with('=') && !after.starts_with("==")
@@ -346,7 +399,11 @@ pub fn diagnose(text: &str) -> Vec<Diag> {
     match crate::panic_guard::catch(|| crate::compiler::compile_killer_subset(text).map(|_| ())) {
         Ok(Ok(())) => Vec::new(),
         Ok(Err(e)) => vec![error_to_diag(&e.to_string(), text)],
-        Err(message) => vec![Diag { line: 0, message: format!("internal compiler error: {}", message), severity: 1 }],
+        Err(message) => vec![Diag {
+            line: 0,
+            message: format!("internal compiler error: {}", message),
+            severity: 1,
+        }],
     }
 }
 
@@ -392,14 +449,20 @@ fn error_to_diag(raw: &str, text: &str) -> Diag {
     if other_file {
         line = 0;
     }
-    Diag { line, message: msg.trim().to_string(), severity: 1 }
+    Diag {
+        line,
+        message: msg.trim().to_string(),
+        severity: 1,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // JSON helpers (on top of json_lang)
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
-    Value::Dict(SharedDict::from_pairs(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
+    Value::Dict(SharedDict::from_pairs(
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+    ))
 }
 fn arr(items: Vec<Value>) -> Value {
     Value::from(items)
@@ -446,7 +509,10 @@ fn range_u16(text: &str, line: usize, c0: usize, c1: usize) -> Value {
 }
 fn range_value(line: usize, c0: usize, c1: usize) -> Value {
     obj(vec![
-        ("start", obj(vec![("line", n(line as i64)), ("character", n(c0 as i64))])),
+        (
+            "start",
+            obj(vec![("line", n(line as i64)), ("character", n(c0 as i64))]),
+        ),
         ("end", obj(vec![("line", n(line as i64)), ("character", n(c1 as i64))])),
     ])
 }
@@ -469,11 +535,20 @@ impl Default for Server {
 
 impl Server {
     pub fn new() -> Server {
-        Server { docs: HashMap::new(), builtins: builtin_names(), shutdown_requested: false, exited: false }
+        Server {
+            docs: HashMap::new(),
+            builtins: builtin_names(),
+            shutdown_requested: false,
+            exited: false,
+        }
     }
 
     fn response(id: &Value, result: Value) -> String {
-        encode(&obj(vec![("jsonrpc", s("2.0")), ("id", id.clone()), ("result", result)]))
+        encode(&obj(vec![
+            ("jsonrpc", s("2.0")),
+            ("id", id.clone()),
+            ("result", result),
+        ]))
     }
 
     fn error_response(id: &Value, code: i64, message: &str) -> String {
@@ -569,7 +644,10 @@ impl Server {
         } else {
             return Value::Null;
         };
-        obj(vec![("contents", obj(vec![("kind", s("markdown")), ("value", s(&body))]))])
+        obj(vec![(
+            "contents",
+            obj(vec![("kind", s("markdown")), ("value", s(&body))]),
+        )])
     }
 
     fn definition(&self, params: &Value) -> Value {
@@ -585,7 +663,10 @@ impl Server {
         match pick {
             Some(sym) => obj(vec![
                 ("uri", s(&uri)),
-                ("range", range_u16(&self.docs[&uri], sym.line, sym.col, sym.col + sym.name.chars().count())),
+                (
+                    "range",
+                    range_u16(&self.docs[&uri], sym.line, sym.col, sym.col + sym.name.chars().count()),
+                ),
             ]),
             None => Value::Null,
         }
@@ -610,7 +691,10 @@ impl Server {
                         "location",
                         obj(vec![
                             ("uri", s(&uri)),
-                            ("range", range_u16(text, sym.line, sym.col, sym.col + sym.name.chars().count())),
+                            (
+                                "range",
+                                range_u16(text, sym.line, sym.col, sym.col + sym.name.chars().count()),
+                            ),
                         ]),
                     ),
                 ];
@@ -634,8 +718,14 @@ impl Server {
         match method.as_str() {
             "initialize" => {
                 let caps = obj(vec![
-                    ("textDocumentSync", obj(vec![("openClose", Value::Bool(true)), ("change", n(1))])),
-                    ("completionProvider", obj(vec![("triggerCharacters", arr(vec![s(".")]))])),
+                    (
+                        "textDocumentSync",
+                        obj(vec![("openClose", Value::Bool(true)), ("change", n(1))]),
+                    ),
+                    (
+                        "completionProvider",
+                        obj(vec![("triggerCharacters", arr(vec![s(".")]))]),
+                    ),
                     ("hoverProvider", Value::Bool(true)),
                     ("definitionProvider", Value::Bool(true)),
                     ("documentSymbolProvider", Value::Bool(true)),
@@ -644,7 +734,13 @@ impl Server {
                     &id,
                     obj(vec![
                         ("capabilities", caps),
-                        ("serverInfo", obj(vec![("name", s("killer-lsp")), ("version", s(env!("CARGO_PKG_VERSION")))])),
+                        (
+                            "serverInfo",
+                            obj(vec![
+                                ("name", s("killer-lsp")),
+                                ("version", s(env!("CARGO_PKG_VERSION"))),
+                            ]),
+                        ),
                     ]),
                 ));
             }
@@ -689,7 +785,11 @@ impl Server {
             "textDocument/documentSymbol" => out.push(Self::response(&id, self.document_symbols(&params))),
             _ => {
                 if is_request {
-                    out.push(Self::error_response(&id, -32601, &format!("method not found: {method}")));
+                    out.push(Self::error_response(
+                        &id,
+                        -32601,
+                        &format!("method not found: {method}"),
+                    ));
                 }
             }
         }
@@ -766,10 +866,18 @@ pub fn read_frame<R: BufRead>(r: &mut R) -> Frame {
     }
     let n = match len {
         Some(n) => n,
-        None => return Frame::Invalid { message: bad.unwrap_or_else(|| "missing Content-Length".to_string()), skip: 0 },
+        None => {
+            return Frame::Invalid {
+                message: bad.unwrap_or_else(|| "missing Content-Length".to_string()),
+                skip: 0,
+            }
+        }
     };
     if n > MAX_MESSAGE_BYTES {
-        return Frame::Invalid { message: format!("message too large ({n} bytes; limit {MAX_MESSAGE_BYTES})"), skip: n as u64 };
+        return Frame::Invalid {
+            message: format!("message too large ({n} bytes; limit {MAX_MESSAGE_BYTES})"),
+            skip: n as u64,
+        };
     }
     let mut buf = vec![0u8; n];
     if r.read_exact(&mut buf).is_err() {
@@ -813,7 +921,10 @@ pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W) -> i32 {
         let msg = match json_lang::parse(&body) {
             Ok(m) => m,
             Err(_) => {
-                let _ = write_message(&mut output, &Server::error_response(&Value::Null, -32700, "parse error"));
+                let _ = write_message(
+                    &mut output,
+                    &Server::error_response(&Value::Null, -32700, "parse error"),
+                );
                 continue;
             }
         };
@@ -836,7 +947,11 @@ pub fn serve<R: BufRead, W: Write>(mut input: R, mut output: W) -> i32 {
             return if server.shutdown_requested { 0 } else { 1 };
         }
     }
-    if server.shutdown_requested { 0 } else { 1 }
+    if server.shutdown_requested {
+        0
+    } else {
+        1
+    }
 }
 
 /// Serve over the process's stdin/stdout.
@@ -851,7 +966,12 @@ mod tests {
     use super::*;
 
     fn req(id: i64, method: &str, params: Value) -> Value {
-        obj(vec![("jsonrpc", s("2.0")), ("id", n(id)), ("method", s(method)), ("params", params)])
+        obj(vec![
+            ("jsonrpc", s("2.0")),
+            ("id", n(id)),
+            ("method", s(method)),
+            ("params", params),
+        ])
     }
     fn note(method: &str, params: Value) -> Value {
         obj(vec![("jsonrpc", s("2.0")), ("method", s(method)), ("params", params)])
@@ -859,11 +979,22 @@ mod tests {
     fn open(uri: &str, text: &str) -> Value {
         note(
             "textDocument/didOpen",
-            obj(vec![("textDocument", obj(vec![("uri", s(uri)), ("languageId", s("killer")), ("version", n(1)), ("text", s(text))]))]),
+            obj(vec![(
+                "textDocument",
+                obj(vec![
+                    ("uri", s(uri)),
+                    ("languageId", s("killer")),
+                    ("version", n(1)),
+                    ("text", s(text)),
+                ]),
+            )]),
         )
     }
     fn pos(uri: &str, line: i64, ch: i64) -> Value {
-        obj(vec![("textDocument", obj(vec![("uri", s(uri))])), ("position", obj(vec![("line", n(line)), ("character", n(ch))]))])
+        obj(vec![
+            ("textDocument", obj(vec![("uri", s(uri))])),
+            ("position", obj(vec![("line", n(line)), ("character", n(ch))])),
+        ])
     }
     fn parse(m: &str) -> Value {
         json_lang::parse(m).unwrap()
@@ -872,7 +1003,11 @@ mod tests {
     #[test]
     fn builtin_names_come_from_compiler() {
         let b = builtin_names();
-        assert!(b.contains(&"print") && b.contains(&"json_parse") && b.len() > 200, "{}", b.len());
+        assert!(
+            b.contains(&"print") && b.contains(&"json_parse") && b.len() > 200,
+            "{}",
+            b.len()
+        );
     }
 
     #[test]
@@ -914,7 +1049,9 @@ mod tests {
         let r = parse(&sv.handle(&req(2, "textDocument/definition", pos("file:///a.killer", 8, 10)))[0]);
         assert_eq!(as_usize(&path(&r, &["result", "range", "start", "line"])), Some(5));
         let h = parse(&sv.handle(&req(3, "textDocument/hover", pos("file:///a.killer", 8, 10)))[0]);
-        assert!(as_str(&path(&h, &["result", "contents", "value"])).unwrap().contains("fn add(a, b)"));
+        assert!(as_str(&path(&h, &["result", "contents", "value"]))
+            .unwrap()
+            .contains("fn add(a, b)"));
     }
 
     fn frame(body: &str) -> Vec<u8> {
@@ -942,7 +1079,7 @@ mod tests {
     fn oversized_body_is_skipped_and_the_session_continues() {
         let big = MAX_MESSAGE_BYTES + 1;
         let mut input = format!("Content-Length: {}\r\n\r\n", big).into_bytes();
-        input.extend(std::iter::repeat(b' ').take(big));
+        input.extend(std::iter::repeat_n(b' ', big));
         for m in [INIT, SHUTDOWN, EXIT] {
             input.extend(frame(m));
         }
@@ -964,7 +1101,10 @@ mod tests {
             input.extend(frame(m));
         }
         let (code, out) = run_serve(input);
-        assert!(out.contains("capabilities"), "initialize after bad utf-8 unanswered: {out}");
+        assert!(
+            out.contains("capabilities"),
+            "initialize after bad utf-8 unanswered: {out}"
+        );
         assert!(out.contains("\"id\":2"), "later request unanswered: {out}");
         assert_eq!(code, 0);
     }
@@ -976,7 +1116,10 @@ mod tests {
             input.extend(frame(m));
         }
         let (code, out) = run_serve(input);
-        assert!(out.contains("bad Content-Length") && out.contains("capabilities"), "{out}");
+        assert!(
+            out.contains("bad Content-Length") && out.contains("capabilities"),
+            "{out}"
+        );
         assert_eq!(code, 0);
     }
 
@@ -1001,7 +1144,11 @@ mod tests {
         let char_idx = line.find("add").map(|b| line[..b].chars().count()).unwrap();
         let utf16_idx = char_to_utf16_col(line, char_idx);
         assert!(utf16_idx > char_idx);
-        let out = sv.handle(&req(2, "textDocument/hover", pos("file:///u.killer", 3, utf16_idx as i64 + 1)));
+        let out = sv.handle(&req(
+            2,
+            "textDocument/hover",
+            pos("file:///u.killer", 3, utf16_idx as i64 + 1),
+        ));
         assert!(out[0].contains("fn add(a, b)"), "{}", out[0]);
     }
 

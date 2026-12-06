@@ -13,7 +13,10 @@ pub enum OperatorKind {
     Add,
     Mul,
     /// Placeholder bridge to procedural texture metadata (e.g. nova_gen size).
-    TextureMeta { width: u32, height: u32 },
+    TextureMeta {
+        width: u32,
+        height: u32,
+    },
     DatTablePlaceholder,
 }
 
@@ -132,11 +135,7 @@ impl OperatorGraph {
                         a.iter().copied().sum::<f64>() / a.len() as f64
                     }
                 }
-                OperatorKind::Add => node
-                    .inputs
-                    .iter()
-                    .map(|i| vals.get(&i.0).copied().unwrap_or(0.0))
-                    .sum(),
+                OperatorKind::Add => node.inputs.iter().map(|i| vals.get(&i.0).copied().unwrap_or(0.0)).sum(),
                 OperatorKind::Mul => {
                     let ps: Vec<f64> = node
                         .inputs

@@ -9,8 +9,8 @@ use crate::value::Value;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Instant, SystemTime};
 
-use super::{AICache, AIConfig, AIStats, ClassifyResult};
 use super::providers::ProviderManager;
+use super::{AICache, AIConfig, AIStats, ClassifyResult};
 
 /// GHOST Layer: Performance Monitoring & Error Prediction
 /// Monitors all AI operations to predict and prevent errors
@@ -27,7 +27,7 @@ pub struct GhostMonitor {
 #[derive(Debug, Clone)]
 pub struct ErrorPrediction {
     pub operation_id: u64,
-    pub risk_level: f64,        // 0.0 - 1.0
+    pub risk_level: f64, // 0.0 - 1.0
     pub error_type: String,
     pub suggested_action: String,
     pub timestamp: SystemTime,
@@ -59,9 +59,9 @@ pub struct AssassinShield {
 pub struct SecurityEvent {
     pub timestamp: SystemTime,
     pub operation: String,
-    pub status: String,           // "allowed", "blocked", "suspicious"
+    pub status: String, // "allowed", "blocked", "suspicious"
     pub details: String,
-    pub severity: u32,            // 0-10
+    pub severity: u32, // 0-10
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -221,9 +221,7 @@ impl AssassinShield {
     /// Check rate limiting
     pub fn check_rate_limit(&mut self) -> Result<bool, String> {
         let now = SystemTime::now();
-        let one_sec_ago = now
-            .checked_sub(std::time::Duration::from_secs(1))
-            .unwrap_or(now);
+        let one_sec_ago = now.checked_sub(std::time::Duration::from_secs(1)).unwrap_or(now);
 
         // Remove old entries outside the 1-second window
         while let Some(front) = self.request_times.front() {
@@ -256,19 +254,14 @@ impl AssassinShield {
                     &format!("Blocked pattern: {}", blocked),
                     9,
                 );
-                return Err(format!("Prompt validation failed: suspicious pattern detected"));
+                return Err("Prompt validation failed: suspicious pattern detected".to_string());
             }
         }
 
         // Check for unusual length (potential DOS)
         if prompt.len() > 1_000_000 {
             self.blocked_attacks += 1;
-            self.log_security_event(
-                "dos_attempt",
-                "blocked",
-                "Prompt exceeds 1MB limit",
-                7,
-            );
+            self.log_security_event("dos_attempt", "blocked", "Prompt exceeds 1MB limit", 7);
             return Err("Prompt too large (max 1MB)".to_string());
         }
 
@@ -276,13 +269,7 @@ impl AssassinShield {
     }
 
     /// Log security event
-    pub fn log_security_event(
-        &mut self,
-        operation: &str,
-        status: &str,
-        details: &str,
-        severity: u32,
-    ) {
+    pub fn log_security_event(&mut self, operation: &str, status: &str, details: &str, severity: u32) {
         self.audit_log.push(SecurityEvent {
             timestamp: SystemTime::now(),
             operation: operation.to_string(),
@@ -304,10 +291,7 @@ impl AssassinShield {
             "total_attacks_blocked".to_string(),
             Value::Number(self.blocked_attacks as f64),
         );
-        summary.insert(
-            "audit_log_size".to_string(),
-            Value::Number(self.audit_log.len() as f64),
-        );
+        summary.insert("audit_log_size".to_string(), Value::Number(self.audit_log.len() as f64));
         summary.insert(
             "rate_limit".to_string(),
             Value::Number(self.rate_limit_per_second as f64),
@@ -345,16 +329,11 @@ impl AIRuntime {
         }
     }
 
-
     /// Generate text using configured provider
     /// AI_GENERATE function - Core LLM interface
     /// ASSASSIN: Validates prompt and enforces rate limits
     /// GHOST: Monitors performance and predicts errors
-    pub fn ai_generate(
-        &mut self,
-        prompt: &str,
-        options: HashMap<String, Value>,
-    ) -> Result<String, String> {
+    pub fn ai_generate(&mut self, prompt: &str, options: HashMap<String, Value>) -> Result<String, String> {
         // ASSASSIN: Check rate limiting
         self.assassin.check_rate_limit()?;
 
@@ -408,8 +387,7 @@ impl AIRuntime {
         if let Some(cached) = self.cache.get(&cache_key) {
             self.stats.cache_hits += 1;
             self.ghost.record_success("ai_generate");
-            self.assassin
-                .log_security_event("generate", "allowed", "Cache hit", 0);
+            self.assassin.log_security_event("generate", "allowed", "Cache hit", 0);
             return Ok(cached);
         }
 
@@ -420,7 +398,10 @@ impl AIRuntime {
         let start = Instant::now();
         // Auto-fallback: if the configured provider fails with an auth/config error,
         // transparently retry with the built-in local provider.
-        let result = match self.providers.infer(&provider_name, prompt, &model, temperature, max_tokens) {
+        let result = match self
+            .providers
+            .infer(&provider_name, prompt, &model, temperature, max_tokens)
+        {
             Err(e) if e.contains("API key") || e.contains("not configured") || e.contains("auth") => {
                 self.providers.infer("local", prompt, &model, temperature, max_tokens)
             }
@@ -457,13 +438,11 @@ impl AIRuntime {
             }
             Err(e) => {
                 self.ghost.record_error("ai_generate");
-                self.assassin
-                    .log_security_event("generate", "error", &e, 3);
+                self.assassin.log_security_event("generate", "error", &e, 3);
                 Err(e)
             }
         }
     }
-
 
     /// Generate embeddings
     /// AI_EMBED function - Text to vector
@@ -493,20 +472,14 @@ impl AIRuntime {
 
         // Cache embedding as string
         let embedding_str = format!("{:?}", embedding);
-        self.cache
-            .put(cache_key, embedding_str, Some(86400)); // 24 hour TTL
+        self.cache.put(cache_key, embedding_str, Some(86400)); // 24 hour TTL
 
         Ok(embedding)
     }
 
     /// Classify text into categories
     /// AI_CLASSIFY function - Zero-shot classification
-    pub fn ai_classify(
-        &mut self,
-        text: &str,
-        categories: Vec<String>,
-        model: &str,
-    ) -> Result<ClassifyResult, String> {
+    pub fn ai_classify(&mut self, text: &str, categories: Vec<String>, model: &str) -> Result<ClassifyResult, String> {
         if text.is_empty() {
             return Err("Text cannot be empty".to_string());
         }
@@ -577,11 +550,7 @@ impl AIRuntime {
 
     /// Configure provider settings
     /// AI_PROVIDER_SET function
-    pub fn set_provider_config(
-        &mut self,
-        provider: &str,
-        config: HashMap<String, Value>,
-    ) -> Result<bool, String> {
+    pub fn set_provider_config(&mut self, provider: &str, config: HashMap<String, Value>) -> Result<bool, String> {
         self.providers.configure(provider, config)?;
         Ok(true)
     }
@@ -630,14 +599,8 @@ impl AIRuntime {
     /// AI_CACHE_STATS function
     pub fn get_cache_stats(&self) -> HashMap<String, Value> {
         let mut stats = HashMap::new();
-        stats.insert(
-            "hits".to_string(),
-            Value::Number(self.stats.cache_hits as f64),
-        );
-        stats.insert(
-            "misses".to_string(),
-            Value::Number(self.stats.cache_misses as f64),
-        );
+        stats.insert("hits".to_string(), Value::Number(self.stats.cache_hits as f64));
+        stats.insert("misses".to_string(), Value::Number(self.stats.cache_misses as f64));
 
         let hit_rate = if self.stats.cache_hits + self.stats.cache_misses > 0 {
             self.stats.cache_hits as f64 / (self.stats.cache_hits + self.stats.cache_misses) as f64
@@ -657,10 +620,7 @@ impl AIRuntime {
             "total_requests".to_string(),
             Value::Number(self.stats.total_requests as f64),
         );
-        metrics.insert(
-            "cache_hits".to_string(),
-            Value::Number(self.stats.cache_hits as f64),
-        );
+        metrics.insert("cache_hits".to_string(), Value::Number(self.stats.cache_hits as f64));
         metrics.insert(
             "cache_misses".to_string(),
             Value::Number(self.stats.cache_misses as f64),
@@ -720,8 +680,7 @@ impl AIRuntime {
         if !self.ghost.latency_history.is_empty() {
             let max_latency = *self.ghost.latency_history.iter().max().unwrap_or(&0);
             let min_latency = *self.ghost.latency_history.iter().min().unwrap_or(&0);
-            let avg_latency = self.ghost.latency_history.iter().sum::<u64>()
-                / self.ghost.latency_history.len() as u64;
+            let avg_latency = self.ghost.latency_history.iter().sum::<u64>() / self.ghost.latency_history.len() as u64;
 
             status.insert("max_latency_ms".to_string(), Value::Number(max_latency as f64));
             status.insert("min_latency_ms".to_string(), Value::Number(min_latency as f64));
@@ -779,7 +738,11 @@ mod tests {
     #[test]
     fn generate_cache_is_keyed_on_the_whole_prompt() {
         let mut rt = AIRuntime::new();
-        rt.cache.put(gen_cache_key("nosuch", "m", 0.7, 256, "ping"), "PING-ANSWER".to_string(), Some(3600));
+        rt.cache.put(
+            gen_cache_key("nosuch", "m", 0.7, 256, "ping"),
+            "PING-ANSWER".to_string(),
+            Some(3600),
+        );
         assert_eq!(rt.ai_generate("ping", gen_opts("nosuch")).unwrap(), "PING-ANSWER");
         // same length, different prompt: not a cache hit (the unknown provider is an error)
         let other = rt.ai_generate("pong", gen_opts("nosuch"));
@@ -788,8 +751,14 @@ mod tests {
         let mut o = gen_opts("nosuch");
         o.insert("model".to_string(), Value::Str("m2".to_string().into()));
         assert!(rt.ai_generate("ping", o).is_err());
-        assert_ne!(gen_cache_key("a", "m", 0.7, 256, "ab"), gen_cache_key("a", "m", 0.7, 256, "cd"));
-        assert_ne!(gen_cache_key("a", "m", 0.2, 256, "ab"), gen_cache_key("a", "m", 0.7, 256, "ab"));
+        assert_ne!(
+            gen_cache_key("a", "m", 0.7, 256, "ab"),
+            gen_cache_key("a", "m", 0.7, 256, "cd")
+        );
+        assert_ne!(
+            gen_cache_key("a", "m", 0.2, 256, "ab"),
+            gen_cache_key("a", "m", 0.7, 256, "ab")
+        );
     }
 
     #[test]

@@ -12,7 +12,11 @@ const LIMIT: Duration = Duration::from_secs(180);
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn script(src: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("killer_sock_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_sock_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("t.killer");
     std::fs::write(&file, src).unwrap();
@@ -21,7 +25,11 @@ fn script(src: &str) -> PathBuf {
 
 fn run(src: &str) -> (bool, String, String) {
     let file = script(src);
-    let (st, out, err) = proc::output(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file), "killer", LIMIT);
+    let (st, out, err) = proc::output(
+        Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file),
+        "killer",
+        LIMIT,
+    );
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     let s = |t: String| t.replace("\r\n", "\n");
     (st.success(), s(out).trim_end().to_string(), s(err))
@@ -85,7 +93,14 @@ ws_send(w, repeat("y", 70000))
 println(ws_recv(w, 20000))
 "#;
     let file = script(server_src);
-    let mut server = Proc::spawn(Command::new(env!("CARGO_BIN_EXE_killer")).arg("run").arg(&file).stdout(Stdio::piped()).stderr(Stdio::piped()), "websocket server script");
+    let mut server = Proc::spawn(
+        Command::new(env!("CARGO_BIN_EXE_killer"))
+            .arg("run")
+            .arg(&file)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        "websocket server script",
+    );
     let addr = server.line(LIMIT).trim().to_string();
     assert!(addr.starts_with("127.0.0.1:"), "server printed {addr:?}");
 
@@ -109,7 +124,13 @@ ws_close(c)
 // TLS (through the system `openssl`): skipped when the tool is missing
 
 fn have_openssl() -> bool {
-    Command::new("openssl").arg("version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    Command::new("openssl")
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 struct TlsServer {
@@ -128,12 +149,28 @@ impl Drop for TlsServer {
 }
 
 fn tls_server() -> TlsServer {
-    let dir = std::env::temp_dir().join(format!("killer_tls_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let dir = std::env::temp_dir().join(format!(
+        "killer_tls_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
     let made = Command::new("openssl")
         .env("MSYS_NO_PATHCONV", "1")
-        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"])
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+        ])
         .arg("-keyout")
         .arg(&key)
         .arg("-out")
@@ -143,7 +180,11 @@ fn tls_server() -> TlsServer {
         .status()
         .unwrap();
     assert!(made.success(), "openssl could not make a test certificate");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let child = Command::new("openssl")
         .args(["s_server", "-quiet", "-www", "-accept", &port.to_string()])
         .arg("-cert")
@@ -163,7 +204,12 @@ fn tls_server() -> TlsServer {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    TlsServer { child, port, cert: cert.to_string_lossy().replace('\\', "/"), dir }
+    TlsServer {
+        child,
+        port,
+        cert: cert.to_string_lossy().replace('\\', "/"),
+        dir,
+    }
 }
 
 #[test]
@@ -198,7 +244,10 @@ fn wss_to_an_untrusted_server_is_a_clear_error() {
     let s = tls_server();
     let (ok, _, err) = run(&format!("ws_connect(\"wss://localhost:{}/\")\n", s.port));
     assert!(!ok);
-    assert!(err.contains("closed during the handshake") && err.contains("TLS"), "{err}");
+    assert!(
+        err.contains("closed during the handshake") && err.contains("TLS"),
+        "{err}"
+    );
 }
 
 /// `localhost` may resolve to `::1` before `127.0.0.1` (GitHub's runners) or the other way round (many desktops):
@@ -206,10 +255,15 @@ fn wss_to_an_untrusted_server_is_a_clear_error() {
 #[test]
 fn connecting_to_localhost_tries_every_address_it_resolves_to() {
     use std::net::ToSocketAddrs;
-    let resolved: Vec<_> = ("localhost", 1).to_socket_addrs().map(|a| a.collect()).unwrap_or_default();
+    let resolved: Vec<_> = ("localhost", 1)
+        .to_socket_addrs()
+        .map(|a| a.collect())
+        .unwrap_or_default();
     for listen in ["127.0.0.1:0", "[::1]:0"] {
         let v6 = listen.starts_with('[');
-        if !resolved.iter().any(|a: &std::net::SocketAddr| a.is_ipv6() == v6) || std::net::TcpListener::bind(listen).is_err() {
+        if !resolved.iter().any(|a: &std::net::SocketAddr| a.is_ipv6() == v6)
+            || std::net::TcpListener::bind(listen).is_err()
+        {
             eprintln!("localhost does not resolve to {listen} here: skipping it");
             continue;
         }

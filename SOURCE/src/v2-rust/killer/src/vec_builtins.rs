@@ -51,7 +51,11 @@ fn with_store<R>(id: u64, f: impl FnOnce(&mut Store) -> Result<R, VmError>) -> R
 fn register(store: Store) -> Value {
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dim = store.dim;
-    REGISTRY.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(id, store);
+    REGISTRY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(id, store);
     Value::Dict(SharedDict::from_pairs(vec![
         ("type".to_string(), Value::Str("vec_store".to_string().into())),
         ("id".to_string(), Value::Number(id as f64)),
@@ -86,10 +90,18 @@ fn floats(v: &Value, who: &str) -> Result<Vec<f32>, VmError> {
             .map(|x| match num(x) {
                 Some(n) if n.is_finite() => Ok(n as f32),
                 Some(_) => err(format!("{}(): vector contains NaN or infinity", who)),
-                None => err(format!("{}(): vector elements must be numbers, got {}", who, x.type_name())),
+                None => err(format!(
+                    "{}(): vector elements must be numbers, got {}",
+                    who,
+                    x.type_name()
+                )),
             })
             .collect(),
-        other => err(format!("{}() expects an array of numbers, got {}", who, other.type_name())),
+        other => err(format!(
+            "{}() expects an array of numbers, got {}",
+            who,
+            other.type_name()
+        )),
     }
 }
 
@@ -102,7 +114,11 @@ fn id_string(v: &Value, who: &str) -> Result<String, VmError> {
         Value::Str(s) => Ok(s.clone().into_string()),
         Value::Number(n) if n.fract() == 0.0 => Ok(format!("{}", *n as i64)),
         Value::Integer(i) => Ok(i.to_string()),
-        other => err(format!("{}(): id must be a string or whole number, got {}", who, other.type_name())),
+        other => err(format!(
+            "{}(): id must be a string or whole number, got {}",
+            who,
+            other.type_name()
+        )),
     }
 }
 
@@ -143,7 +159,12 @@ fn pair(args: &[Value], who: &str) -> Result<(Vec<f64>, Vec<f64>), VmError> {
         [a, b] => {
             let (a, b) = (get(a)?, get(b)?);
             if a.len() != b.len() {
-                return err(format!("{}(): vectors differ in length ({} vs {})", who, a.len(), b.len()));
+                return err(format!(
+                    "{}(): vectors differ in length ({} vs {})",
+                    who,
+                    a.len(),
+                    b.len()
+                ));
             }
             Ok((a, b))
         }
@@ -161,13 +182,22 @@ pub fn norm(a: &[f64]) -> f64 {
 
 pub fn cosine(a: &[f64], b: &[f64]) -> f64 {
     let (na, nb) = (norm(a), norm(b));
-    if na < 1e-12 || nb < 1e-12 { 0.0 } else { dot(a, b) / (na * nb) }
+    if na < 1e-12 || nb < 1e-12 {
+        0.0
+    } else {
+        dot(a, b) / (na * nb)
+    }
 }
 
 /// Indices of the `k` largest scores, best first (ties keep the earlier index first).
 pub fn top_k_indices(scores: &[f64], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..scores.len()).filter(|&i| !scores[i].is_nan()).collect();
-    idx.sort_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+    idx.sort_by(|&a, &b| {
+        scores[b]
+            .partial_cmp(&scores[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.cmp(&b))
+    });
     idx.truncate(k);
     idx
 }
@@ -217,20 +247,30 @@ fn deserialize(bytes: &[u8]) -> Result<Store, String> {
     if !bytes.starts_with(MAGIC) {
         return Err("not a Killer vector store file".to_string());
     }
-    let mut r = Reader { b: bytes, pos: MAGIC.len() };
+    let mut r = Reader {
+        b: bytes,
+        pos: MAGIC.len(),
+    };
     let dim = r.u32()? as usize;
     if dim == 0 || dim > MAX_DIM {
         return Err("invalid dimension".to_string());
     }
     let count = r.u64()?;
-    let mut store = Store { dim, entries: Vec::new(), index: HashMap::new() };
+    let mut store = Store {
+        dim,
+        entries: Vec::new(),
+        index: HashMap::new(),
+    };
     for _ in 0..count {
         let idl = r.u32()? as usize;
         let id = String::from_utf8(r.take(idl)?.to_vec()).map_err(|_| "id is not UTF-8".to_string())?;
         let ml = r.u32()? as usize;
         let meta = String::from_utf8(r.take(ml)?.to_vec()).map_err(|_| "metadata is not UTF-8".to_string())?;
         let raw = r.take(dim.checked_mul(4).ok_or("bad dimension")?)?;
-        let vec: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let vec: Vec<f32> = raw
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
         if store.index.insert(id.clone(), store.entries.len()).is_some() {
             return Err("duplicate id in file".to_string());
         }
@@ -246,15 +286,20 @@ fn deserialize(bytes: &[u8]) -> Result<Store, String> {
 
 pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
     Some(match name {
-        "vec_new" => (|| match args {
+        "vec_new" => match args {
             [d] => match num(d) {
-                Some(n) if n >= 1.0 && n.fract() == 0.0 && (n as usize) <= MAX_DIM => {
-                    Ok(register(Store { dim: n as usize, entries: Vec::new(), index: HashMap::new() }))
-                }
-                _ => err(format!("vec_new(dim): dim must be a whole number from 1 to {}", MAX_DIM)),
+                Some(n) if n >= 1.0 && n.fract() == 0.0 && (n as usize) <= MAX_DIM => Ok(register(Store {
+                    dim: n as usize,
+                    entries: Vec::new(),
+                    index: HashMap::new(),
+                })),
+                _ => err(format!(
+                    "vec_new(dim): dim must be a whole number from 1 to {}",
+                    MAX_DIM
+                )),
             },
             _ => err("vec_new(dim) expects 1 argument"),
-        })(),
+        },
         "vec_add" => (|| {
             if args.len() < 3 || args.len() > 4 {
                 return err("vec_add(store, id, vector[, meta]) expects 3 or 4 arguments");
@@ -268,7 +313,11 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             };
             with_store(sid, |s| {
                 if vec.len() != s.dim {
-                    return err(format!("vec_add(): vector has {} elements but the store dimension is {}", vec.len(), s.dim));
+                    return err(format!(
+                        "vec_add(): vector has {} elements but the store dimension is {}",
+                        vec.len(),
+                        s.dim
+                    ));
                 }
                 match s.index.get(&id) {
                     Some(&i) => s.entries[i] = Entry { id, vec, meta },
@@ -297,7 +346,11 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
             };
             let hits: Vec<(f32, String, String)> = with_store(sid, |s| {
                 if q.len() != s.dim {
-                    return err(format!("vec_search(): query has {} elements but the store dimension is {}", q.len(), s.dim));
+                    return err(format!(
+                        "vec_search(): query has {} elements but the store dimension is {}",
+                        q.len(),
+                        s.dim
+                    ));
                 }
                 let mut scored: Vec<(f32, usize)> = Vec::new();
                 for (i, e) in s.entries.iter().enumerate() {
@@ -308,8 +361,16 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     }
                     scored.push((cosine_similarity(&e.vec, &q), i));
                 }
-                scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
-                Ok(scored.into_iter().take(k).map(|(sc, i)| (sc, s.entries[i].id.clone(), s.entries[i].meta.clone())).collect())
+                scored.sort_by(|a, b| {
+                    b.0.partial_cmp(&a.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(a.1.cmp(&b.1))
+                });
+                Ok(scored
+                    .into_iter()
+                    .take(k)
+                    .map(|(sc, i)| (sc, s.entries[i].id.clone(), s.entries[i].meta.clone()))
+                    .collect())
             })?;
             Ok(Value::Array(SharedArray::new(
                 hits.into_iter()
@@ -373,7 +434,12 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
         "vec_free" => (|| match args {
             [h] => {
                 let id = handle_id(h, "vec_free")?;
-                let removed = REGISTRY.lock().unwrap_or_else(|p| p.into_inner()).as_mut().and_then(|m| m.remove(&id)).is_some();
+                let removed = REGISTRY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_mut()
+                    .and_then(|m| m.remove(&id))
+                    .is_some();
                 Ok(Value::Bool(removed))
             }
             _ => err("vec_free(store) expects 1 argument"),
@@ -384,10 +450,12 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 let bytes = with_store(handle_id(h, "vec_save")?, |s| Ok(serialize(s)))?;
                 // write to a sibling temp file first so a crash never leaves a half-written store
                 let tmp = format!("{}.tmp", path);
-                std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    VmError::runtime_error(format!("vec_save: {}", e))
-                })?;
+                std::fs::write(&tmp, &bytes)
+                    .and_then(|_| std::fs::rename(&tmp, path))
+                    .map_err(|e| {
+                        let _ = std::fs::remove_file(&tmp);
+                        VmError::runtime_error(format!("vec_save: {}", e))
+                    })?;
                 Ok(Value::Number(bytes.len() as f64))
             }
             _ => err("vec_save(store, path) expects a store and a path string"),
@@ -404,7 +472,9 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
         "cosine" => pair(args, "cosine").map(|(a, b)| Value::Number(cosine(&a, &b))),
         "dot" => pair(args, "dot").map(|(a, b)| Value::Number(dot(&a, &b))),
         "norm" => (|| match args {
-            [a] => Ok(Value::Number(norm(&floats(a, "norm")?.into_iter().map(|x| x as f64).collect::<Vec<_>>()))),
+            [a] => Ok(Value::Number(norm(
+                &floats(a, "norm")?.into_iter().map(|x| x as f64).collect::<Vec<_>>(),
+            ))),
             _ => err("norm(a) expects 1 argument"),
         })(),
         "top_k" => (|| match args {
@@ -414,7 +484,12 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     Some(n) if n >= 0.0 => n as usize,
                     _ => return err("top_k(scores, k): k must be a non-negative number"),
                 };
-                Ok(Value::Array(SharedArray::new(top_k_indices(&scores, k).into_iter().map(|i| Value::Number(i as f64)).collect())))
+                Ok(Value::Array(SharedArray::new(
+                    top_k_indices(&scores, k)
+                        .into_iter()
+                        .map(|i| Value::Number(i as f64))
+                        .collect(),
+                )))
             }
             _ => err("top_k(scores, k) expects 2 arguments"),
         })(),
@@ -423,8 +498,20 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
 }
 
 pub const NAMES: &[&str] = &[
-    "vec_new", "vec_add", "vec_search", "vec_get", "vec_delete", "vec_len", "vec_clear", "vec_free", "vec_save",
-    "vec_load", "cosine", "dot", "norm", "top_k",
+    "vec_new",
+    "vec_add",
+    "vec_search",
+    "vec_get",
+    "vec_delete",
+    "vec_len",
+    "vec_clear",
+    "vec_free",
+    "vec_save",
+    "vec_load",
+    "cosine",
+    "dot",
+    "norm",
+    "top_k",
 ];
 
 #[cfg(test)]
@@ -463,18 +550,27 @@ mod tests {
         ok("vec_add", &[st.clone(), s("a"), arr(&[1.0, 0.0]), meta("x")]);
         ok("vec_add", &[st.clone(), s("b"), arr(&[0.9, 0.1]), meta("y")]);
         ok("vec_add", &[st.clone(), s("c"), arr(&[0.0, 1.0]), meta("x")]);
-        assert_eq!(ok("vec_len", &[st.clone()]), n(3.0));
-        let hits = match ok("vec_search", &[st.clone(), arr(&[1.0, 0.0]), n(2.0)]) { Value::Array(a) => a.clone_elements(), _ => panic!() };
+        assert_eq!(ok("vec_len", std::slice::from_ref(&st)), n(3.0));
+        let hits = match ok("vec_search", &[st.clone(), arr(&[1.0, 0.0]), n(2.0)]) {
+            Value::Array(a) => a.clone_elements(),
+            _ => panic!(),
+        };
         assert_eq!(hits.len(), 2);
-        let first = match &hits[0] { Value::Dict(d) => d.get("id").unwrap(), _ => panic!() };
+        let first = match &hits[0] {
+            Value::Dict(d) => d.get("id").unwrap(),
+            _ => panic!(),
+        };
         assert_eq!(first, s("a"));
         // filter on metadata
         let f = Value::Dict(SharedDict::from_pairs(vec![("cat".to_string(), s("y"))]));
-        let hits = match ok("vec_search", &[st.clone(), arr(&[0.0, 1.0]), n(5.0), f]) { Value::Array(a) => a.clone_elements(), _ => panic!() };
+        let hits = match ok("vec_search", &[st.clone(), arr(&[0.0, 1.0]), n(5.0), f]) {
+            Value::Array(a) => a.clone_elements(),
+            _ => panic!(),
+        };
         assert_eq!(hits.len(), 1);
         // upsert keeps the count
         ok("vec_add", &[st.clone(), s("a"), arr(&[0.0, 1.0])]);
-        assert_eq!(ok("vec_len", &[st.clone()]), n(3.0));
+        assert_eq!(ok("vec_len", std::slice::from_ref(&st)), n(3.0));
         // delete (swap_remove) keeps the index consistent
         assert_eq!(ok("vec_delete", &[st.clone(), s("a")]), Value::Bool(true));
         assert_eq!(ok("vec_delete", &[st.clone(), s("a")]), Value::Bool(false));
@@ -482,23 +578,39 @@ mod tests {
         assert!(matches!(ok("vec_get", &[st.clone(), s("b")]), Value::Dict(_)));
         // dimension mismatch is an error
         assert!(call("vec_add", &[st.clone(), s("z"), arr(&[1.0])]).unwrap().is_err());
-        assert!(call("vec_search", &[st.clone(), arr(&[1.0, 2.0, 3.0]), n(1.0)]).unwrap().is_err());
-        assert_eq!(ok("vec_free", &[st.clone()]), Value::Bool(true));
+        assert!(call("vec_search", &[st.clone(), arr(&[1.0, 2.0, 3.0]), n(1.0)])
+            .unwrap()
+            .is_err());
+        assert_eq!(ok("vec_free", std::slice::from_ref(&st)), Value::Bool(true));
         assert!(call("vec_len", &[st]).unwrap().is_err());
     }
 
     #[test]
     fn save_and_load_round_trip_and_reject_corruption() {
         let st = ok("vec_new", &[n(3.0)]);
-        ok("vec_add", &[st.clone(), s("one"), arr(&[1.0, 2.0, 3.0]), Value::Dict(SharedDict::from_pairs(vec![("k".to_string(), n(7.0))]))]);
+        ok(
+            "vec_add",
+            &[
+                st.clone(),
+                s("one"),
+                arr(&[1.0, 2.0, 3.0]),
+                Value::Dict(SharedDict::from_pairs(vec![("k".to_string(), n(7.0))])),
+            ],
+        );
         ok("vec_add", &[st.clone(), s("two"), arr(&[0.5, 0.5, 0.5])]);
         let path = std::env::temp_dir().join(format!("killer_vec_{}.kvec", std::process::id()));
         let p = path.to_string_lossy().to_string();
         ok("vec_save", &[st, s(&p)]);
         let loaded = ok("vec_load", &[s(&p)]);
-        assert_eq!(ok("vec_len", &[loaded.clone()]), n(2.0));
-        let hit = match ok("vec_get", &[loaded, s("one")]) { Value::Dict(d) => d, _ => panic!() };
-        match hit.get("meta").unwrap() { Value::Dict(m) => assert_eq!(m.get("k").unwrap(), n(7.0)), _ => panic!() }
+        assert_eq!(ok("vec_len", std::slice::from_ref(&loaded)), n(2.0));
+        let hit = match ok("vec_get", &[loaded, s("one")]) {
+            Value::Dict(d) => d,
+            _ => panic!(),
+        };
+        match hit.get("meta").unwrap() {
+            Value::Dict(m) => assert_eq!(m.get("k").unwrap(), n(7.0)),
+            _ => panic!(),
+        }
         // every truncation of the file must fail cleanly (no panic, no huge allocation)
         let bytes = std::fs::read(&path).unwrap();
         for cut in 0..bytes.len() {

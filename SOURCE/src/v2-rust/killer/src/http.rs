@@ -53,14 +53,14 @@ impl HttpRequest {
     /// Convert request to string format
     pub fn to_string_http(&self) -> String {
         let mut request_line = format!("{} {} {}\r\n", self.method, self.path, self.version);
-        
+
         for (key, value) in &self.headers {
             request_line.push_str(&format!("{}: {}\r\n", key, value));
         }
-        
+
         request_line.push_str("\r\n");
         request_line.push_str(&self.body);
-        
+
         request_line
     }
 }
@@ -91,7 +91,7 @@ impl HttpResponse {
             503 => "Service Unavailable",
             _ => "Unknown",
         };
-        
+
         let mut response = HttpResponse {
             status_code,
             status_text: status_text.to_string(),
@@ -99,10 +99,10 @@ impl HttpResponse {
             headers: HashMap::new(),
             body: String::new(),
         };
-        
+
         response.add_header("Content-Type", "text/plain");
         response.add_header("Server", "Killer-HTTP/3.0");
-        
+
         response
     }
 
@@ -148,25 +148,17 @@ impl HttpResponse {
 
     /// Convert response to HTTP string format
     pub fn to_string_http(&self) -> String {
-        let mut response_line = format!(
-            "{} {} {}\r\n",
-            self.version, self.status_code, self.status_text
-        );
-        
-        // Add Content-Length if body exists
-        let body_to_send = if self.body.is_empty() {
-            self.body.clone()
-        } else {
-            self.body.clone()
-        };
-        
+        let mut response_line = format!("{} {} {}\r\n", self.version, self.status_code, self.status_text);
+
+        let body_to_send = self.body.clone();
+
         for (key, value) in &self.headers {
             response_line.push_str(&format!("{}: {}\r\n", key, value));
         }
-        
+
         response_line.push_str("\r\n");
         response_line.push_str(&body_to_send);
-        
+
         response_line
     }
 }
@@ -174,24 +166,24 @@ impl HttpResponse {
 /// Parse HTTP request from raw string
 pub fn parse_http_request(raw_request: &str) -> Result<HttpRequest, String> {
     let lines: Vec<&str> = raw_request.lines().collect();
-    
+
     if lines.is_empty() {
         return Err("Empty request".to_string());
     }
-    
+
     // Parse request line
     let request_line_parts: Vec<&str> = lines[0].split_whitespace().collect();
     if request_line_parts.len() < 3 {
         return Err("Invalid request line".to_string());
     }
-    
+
     let method = request_line_parts[0].to_uppercase();
     let path = request_line_parts[1];
     let version = request_line_parts[2];
-    
+
     let mut request = HttpRequest::new(&method, path);
     request.version = version.to_string();
-    
+
     // Parse headers
     let mut header_end = 1;
     for i in 1..lines.len() {
@@ -200,19 +192,19 @@ pub fn parse_http_request(raw_request: &str) -> Result<HttpRequest, String> {
             header_end = i;
             break;
         }
-        
+
         if let Some(colon_pos) = line.find(':') {
             let key = line[..colon_pos].trim();
             let value = line[colon_pos + 1..].trim();
             request.add_header(key, value);
         }
     }
-    
+
     // Parse body
     if header_end + 1 < lines.len() {
         request.body = lines[header_end + 1..].join("\n");
     }
-    
+
     Ok(request)
 }
 
@@ -225,50 +217,47 @@ pub struct JsonValue {
 /// Parse simple JSON to dict (basic implementation)
 pub fn parse_json_basic(json_str: &str) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
-    
+
     // Simple JSON parser for {"key": "value", ...} format
     let json_str = json_str.trim();
-    
+
     if !json_str.starts_with('{') || !json_str.ends_with('}') {
         return Err("Invalid JSON format".to_string());
     }
-    
-    let content = &json_str[1..json_str.len()-1];
-    
+
+    let content = &json_str[1..json_str.len() - 1];
+
     for pair in content.split(',') {
         let pair = pair.trim();
         if let Some(colon_pos) = pair.find(':') {
             let key_part = pair[..colon_pos].trim();
             let value_part = pair[colon_pos + 1..].trim();
-            
+
             // Remove quotes from key
             let key = if key_part.starts_with('"') && key_part.ends_with('"') {
-                key_part[1..key_part.len()-1].to_string()
+                key_part[1..key_part.len() - 1].to_string()
             } else {
                 key_part.to_string()
             };
-            
+
             // Remove quotes from value
             let value = if value_part.starts_with('"') && value_part.ends_with('"') {
-                value_part[1..value_part.len()-1].to_string()
+                value_part[1..value_part.len() - 1].to_string()
             } else {
                 value_part.to_string()
             };
-            
+
             result.insert(key, value);
         }
     }
-    
+
     Ok(result)
 }
 
 /// Convert dict to JSON string (basic implementation)
 pub fn dict_to_json(dict: &HashMap<String, String>) -> String {
     let mut json = String::from("{");
-    let entries: Vec<String> = dict
-        .iter()
-        .map(|(k, v)| format!("\"{}\":\"{}\"", k, v))
-        .collect();
+    let entries: Vec<String> = dict.iter().map(|(k, v)| format!("\"{}\":\"{}\"", k, v)).collect();
     json.push_str(&entries.join(","));
     json.push('}');
     json
@@ -317,7 +306,7 @@ impl HttpClientResponse {
     pub fn new(status_code: u16, body: &str) -> Self {
         let mut headers = HashMap::new();
         headers.insert("content-type".to_string(), "text/plain".to_string());
-        
+
         HttpClientResponse {
             status_code,
             headers,
@@ -330,11 +319,11 @@ impl HttpClientResponse {
 pub fn http_get_request(url: &str) -> Result<HttpClientResponse, String> {
     // v3.0: Return a mock response for demo purposes
     // v3.1+: Will implement actual HTTP client
-    
+
     if url.contains("error") {
         return Ok(HttpClientResponse::new(500, "{\"error\":\"Server error\"}"));
     }
-    
+
     Ok(HttpClientResponse::new(
         200,
         "{\"status\":\"ok\",\"message\":\"Demo response\"}",
@@ -345,11 +334,11 @@ pub fn http_get_request(url: &str) -> Result<HttpClientResponse, String> {
 pub fn http_post_request(_url: &str, body: &str) -> Result<HttpClientResponse, String> {
     // v3.0: Return a mock response for demo purposes
     // v3.1+: Will implement actual HTTP client
-    
+
     if body.contains("error") {
         return Ok(HttpClientResponse::new(400, "{\"error\":\"Bad request\"}"));
     }
-    
+
     Ok(HttpClientResponse::new(
         201,
         "{\"status\":\"created\",\"id\":\"12345\"}",

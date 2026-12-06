@@ -7,11 +7,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run(src: &str) -> String {
-    let path = std::env::temp_dir().join(format!("killer_sp_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_sp_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = net_cmd(env!("CARGO_BIN_EXE_killer_super")).arg(&path).arg("--run").output().unwrap();
+    let out = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .arg("--run")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 // ---------------------------------------------------------------- mock provider
@@ -135,7 +150,10 @@ fn api(req) {
   return {"stream": events(body["model"])}
 }
 "#;
-    let out = run(&provider_script(r#"{"provider": "openai", "key": "sk-test", "model": "m"}"#, server));
+    let out = run(&provider_script(
+        r#"{"provider": "openai", "key": "sk-test", "model": "m"}"#,
+        server,
+    ));
     assert_eq!(out, "[Hel, lo,  wor, ld]");
 }
 
@@ -162,7 +180,10 @@ fn api(req) {
   return {"stream": events()}
 }
 "#;
-    let out = run(&provider_script(r#"{"provider": "anthropic", "key": "ak", "model": "m", "system": "sys"}"#, server));
+    let out = run(&provider_script(
+        r#"{"provider": "anthropic", "key": "ak", "model": "m", "system": "sys"}"#,
+        server,
+    ));
     assert_eq!(out, "[Cl, aude,  here]");
 }
 
@@ -312,11 +333,24 @@ println(r[1])
 
 /// Run a script and return stdout+stderr with the given extra arguments for killer_super.
 fn run_super(src: &str, extra: &[&str]) -> String {
-    let path = std::env::temp_dir().join(format!("killer_sp_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_sp_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
-    let out = net_cmd(env!("CARGO_BIN_EXE_killer_super")).arg(&path).args(extra).output().unwrap();
+    let out = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
+        .arg(&path)
+        .args(extra)
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&path);
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n")
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
 }
 
 const PROFILED: &str = r#"
@@ -338,7 +372,9 @@ fn driver() {
 "#;
 
 fn calls_of(rows_var: &str, name: &str) -> String {
-    format!("for r in {rows_var} {{\n  if r[\"name\"] == \"{name}\" {{\n    println(\"{name}\", r[\"calls\"])\n  }}\n}}\n")
+    format!(
+        "for r in {rows_var} {{\n  if r[\"name\"] == \"{name}\" {{\n    println(\"{name}\", r[\"calls\"])\n  }}\n}}\n"
+    )
 }
 
 #[test]
@@ -420,7 +456,13 @@ fn killer_profile_command_prints_a_table_sorted_by_self_time_and_writes_html() {
     let script = dir.join(format!("killer_prof_{}_{}.killer", std::process::id(), id));
     let html = dir.join(format!("killer_prof_{}_{}.html", std::process::id(), id));
     std::fs::write(&script, format!("{}driver()\nprintln(\"done\")\n", PROFILED)).unwrap();
-    let out = net_cmd(env!("CARGO_BIN_EXE_killer")).arg("profile").arg(&script).arg("--html").arg(&html).output().unwrap();
+    let out = net_cmd(env!("CARGO_BIN_EXE_killer"))
+        .arg("profile")
+        .arg(&script)
+        .arg("--html")
+        .arg(&html)
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     assert!(out.status.success(), "{}{}", text, String::from_utf8_lossy(&out.stderr));
     assert!(text.starts_with("done\n"), "{}", text);
@@ -438,7 +480,10 @@ fn killer_profile_command_prints_a_table_sorted_by_self_time_and_writes_html() {
     let _ = std::fs::remove_file(&html);
     assert!(page.starts_with("<!DOCTYPE html>"));
     assert!(page.contains("heavy") && page.contains("<script>") && page.contains("<style>"));
-    assert!(!page.contains("http://") && !page.contains("https://") && !page.contains("src="), "must be self-contained");
+    assert!(
+        !page.contains("http://") && !page.contains("https://") && !page.contains("src="),
+        "must be self-contained"
+    );
     // help lists the command
     let help = net_cmd(env!("CARGO_BIN_EXE_killer")).arg("--help").output().unwrap();
     assert!(String::from_utf8_lossy(&help.stdout).contains("profile"));
@@ -469,7 +514,6 @@ fn net_cmd(bin: &str) -> Command {
     c
 }
 
-
 fn free_port() -> u16 {
     // Windows hands a just-released port to the next caller, so two parallel tests could be given the same one:
     // remember every port this process has handed out and never return one twice.
@@ -494,7 +538,11 @@ fn free_port() -> u16 {
 
 /// Start a script in the background (killer_super --run) and return the child.
 fn spawn_script(src: &str) -> (std::process::Child, std::path::PathBuf) {
-    let path = std::env::temp_dir().join(format!("killer_sp_{}_{}.killer", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let path = std::env::temp_dir().join(format!(
+        "killer_sp_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     std::fs::write(&path, src).unwrap();
     let child = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
         .arg(&path)
@@ -524,7 +572,14 @@ fn finish(mut child: std::process::Child, path: std::path::PathBuf, secs: u64) -
     let _ = std::fs::remove_file(&path);
     // bounded: a process the script started may still hold the pipes
     let o = common::proc::wait_output(child, Duration::from_secs(120));
-    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).replace("\r\n", "\n").trim().to_string()
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 fn run_timeout(src: &str, secs: u64) -> String {
@@ -590,8 +645,16 @@ fn idle_and_dribbling_clients_cannot_block_the_next_request() {
     good.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
     let mut reply = String::new();
     let _ = good.read_to_string(&mut reply);
-    assert!(reply.starts_with("HTTP/1.1 200 OK") && reply.ends_with("pong"), "{}", reply);
-    assert!(started.elapsed() < Duration::from_secs(8), "took {:?}", started.elapsed());
+    assert!(
+        reply.starts_with("HTTP/1.1 200 OK") && reply.ends_with("pong"),
+        "{}",
+        reply
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "took {:?}",
+        started.elapsed()
+    );
     assert!(dribble.join().unwrap(), "the dribbling client was never cut off");
     drop(idle);
     assert_eq!(finish(child, path, 15), "served 1");
@@ -599,9 +662,14 @@ fn idle_and_dribbling_clients_cannot_block_the_next_request() {
 
 #[test]
 fn server_stop_from_another_thread_ends_an_idle_server() {
-    let out = run_on_free_port(|port| format!(
+    let out = run_on_free_port(
+        |port| {
+            format!(
         "fn h(req) {{\n  return \"x\"\n}}\nfn stopper() {{\n  sleep_ms(400)\n  server_stop()\n  return 1\n}}\nt = async_spawn(stopper)\nn = serve({port}, h)\nprintln(\"stopped\", n)\nasync_await(t)\n"
-    ), 20);
+    )
+        },
+        20,
+    );
     assert_eq!(out, "stopped 0");
 }
 
@@ -624,8 +692,10 @@ fn server_stop_interrupts_a_connection_that_is_mid_request() {
 
 #[test]
 fn a_runaway_handler_gets_a_503_at_the_deadline_and_the_server_carries_on() {
-    let out = run_on_free_port(|port| format!(
-        r#"
+    let out = run_on_free_port(
+        |port| {
+            format!(
+                r#"
 port = {port}
 fn handler(req) {{
   if req["path"] == "/slow" {{
@@ -646,14 +716,19 @@ t = async_spawn(client, port)
 serve(port, handler, {{"max_requests": 3, "request_timeout": 0.5}})
 println(async_await(t))
 "#
-    ), 40);
+            )
+        },
+        40,
+    );
     assert_eq!(out, "[503, true, fast]");
 }
 
 #[test]
 fn a_slow_handler_cannot_hold_off_server_stop_beyond_its_deadline() {
-    let out = run_on_free_port(|port| format!(
-        r#"
+    let out = run_on_free_port(
+        |port| {
+            format!(
+                r#"
 port = {port}
 fn handler(req) {{
   if req["path"] == "/ready" {{
@@ -700,11 +775,18 @@ println("stopped", n, async_await(c))
 println("lag", lag)
 async_await(s)
 "#
-    ), 120);
+            )
+        },
+        120,
+    );
     let mut lines = out.lines();
     assert_eq!(lines.next(), Some("stopped 2 503"), "{out}");
     // serve returned soon after server_stop(): it did not wait for the runaway handler (the drain timeout is
     // 30 s and the handler never ends); measured inside the script, so a slow start under load does not count
-    let lag: f64 = lines.next().and_then(|l| l.strip_prefix("lag ")).and_then(|v| v.trim().parse().ok()).unwrap_or(f64::MAX);
+    let lag: f64 = lines
+        .next()
+        .and_then(|l| l.strip_prefix("lag "))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(f64::MAX);
     assert!(lag < 15.0, "serve returned {lag} s after server_stop()\n{out}");
 }

@@ -14,7 +14,10 @@ pub enum Source {
     Registry(String),
     /// Absolute (lexically normalized) directory.
     Path(PathBuf),
-    Git { url: String, commit: String },
+    Git {
+        url: String,
+        commit: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -78,14 +81,30 @@ pub fn resolve(
         direct.extend(root.dev_dependencies.iter());
     }
     for d in direct {
-        add_req(&mut st, Req { by: who.clone(), spec: d.clone(), from_dir: root_dir.to_path_buf() });
+        add_req(
+            &mut st,
+            Req {
+                by: who.clone(),
+                spec: d.clone(),
+                from_dir: root_dir.to_path_buf(),
+            },
+        );
     }
-    let mut solver = Solver { index, prefer, cache: HashMap::new() };
+    let mut solver = Solver {
+        index,
+        prefer,
+        cache: HashMap::new(),
+    };
     let done = solver.solve(st)?;
     Ok(done
         .chosen
         .into_iter()
-        .map(|(name, c)| Resolved { deps: done.deps.get(&name).cloned().unwrap_or_default(), name, version: c.version, source: c.source })
+        .map(|(name, c)| Resolved {
+            deps: done.deps.get(&name).cloned().unwrap_or_default(),
+            name,
+            version: c.version,
+            source: c.source,
+        })
         .collect())
 }
 
@@ -115,7 +134,10 @@ fn conflict(name: &str, reqs: &[Req], available: &[Candidate], extra: &str) -> S
     } else {
         let mut vs: Vec<&Version> = available.iter().map(|c| &c.version).collect();
         vs.sort();
-        msg.push_str(&format!("\n  available versions: {}", vs.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ")));
+        msg.push_str(&format!(
+            "\n  available versions: {}",
+            vs.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ")
+        ));
     }
     msg
 }
@@ -126,8 +148,15 @@ impl<'a> Solver<'a> {
             return Ok(c.clone());
         }
         // a path or git requirement decides where the package comes from
-        let pinned: Vec<&Req> = reqs.iter().filter(|r| !matches!(r.spec.source, DepSource::Registry(_))).collect();
-        if pinned.len() > 1 && pinned.iter().any(|r| r.spec.source != pinned[0].spec.source || r.from_dir != pinned[0].from_dir) {
+        let pinned: Vec<&Req> = reqs
+            .iter()
+            .filter(|r| !matches!(r.spec.source, DepSource::Registry(_)))
+            .collect();
+        if pinned.len() > 1
+            && pinned
+                .iter()
+                .any(|r| r.spec.source != pinned[0].spec.source || r.from_dir != pinned[0].from_dir)
+        {
             let owned: Vec<Req> = pinned.iter().map(|r| (*r).clone()).collect();
             return Err(conflict(name, &owned, &[], "it is required from different sources"));
         }
@@ -141,7 +170,9 @@ impl<'a> Solver<'a> {
     }
 
     fn solve(&mut self, st: State) -> Result<State, String> {
-        let Some(name) = st.reqs.keys().find(|n| !st.chosen.contains_key(*n)).cloned() else { return Ok(st) };
+        let Some(name) = st.reqs.keys().find(|n| !st.chosen.contains_key(*n)).cloned() else {
+            return Ok(st);
+        };
         let reqs = st.reqs[&name].clone();
         let all = self.candidates_for(&name, &reqs)?;
         let mut cands: Vec<Candidate> = all
@@ -179,14 +210,29 @@ impl<'a> Solver<'a> {
         let mut dep_ids = Vec::new();
         for d in &manifest.dependencies {
             if matches!(d.source, DepSource::Path(_)) && dir.is_none() {
-                return Err(format!("{} depends on `{}` by path, which a published package cannot do", who, d.name));
+                return Err(format!(
+                    "{} depends on `{}` by path, which a published package cannot do",
+                    who, d.name
+                ));
             }
-            add_req(&mut next, Req { by: who.clone(), spec: d.clone(), from_dir: dir.clone().unwrap_or_default() });
+            add_req(
+                &mut next,
+                Req {
+                    by: who.clone(),
+                    spec: d.clone(),
+                    from_dir: dir.clone().unwrap_or_default(),
+                },
+            );
             if let Some(chosen) = next.chosen.get(&d.name) {
                 if !d.req.matches(&chosen.version) {
                     let reqs = next.reqs[&d.name].clone();
                     let avail = self.cache.get(&d.name).cloned().unwrap_or_default();
-                    return Err(conflict(&d.name, &reqs, &avail, &format!("{} was already selected", chosen.version)));
+                    return Err(conflict(
+                        &d.name,
+                        &reqs,
+                        &avail,
+                        &format!("{} was already selected", chosen.version),
+                    ));
                 }
             }
             dep_ids.push(d.name.clone());
@@ -195,7 +241,10 @@ impl<'a> Solver<'a> {
         let mut done = self.solve(next)?;
         // dependency ids become "name version" once everything is chosen
         let ids = done.deps.get(name).cloned().unwrap_or_default();
-        let fixed: Vec<String> = ids.iter().map(|n| format!("{} {}", n, done.chosen[n].version)).collect();
+        let fixed: Vec<String> = ids
+            .iter()
+            .map(|n| format!("{} {}", n, done.chosen[n].version))
+            .collect();
         done.deps.insert(name.to_string(), fixed);
         Ok(done)
     }
@@ -218,9 +267,13 @@ pub fn source_from_lock(s: &str, root_dir: &Path) -> Option<Source> {
         Some(Source::Registry(u.to_string()))
     } else if let Some(r) = s.strip_prefix("git+") {
         let (url, commit) = r.rsplit_once('#')?;
-        Some(Source::Git { url: url.to_string(), commit: commit.to_string() })
+        Some(Source::Git {
+            url: url.to_string(),
+            commit: commit.to_string(),
+        })
     } else {
-        s.strip_prefix("path+").map(|p| Source::Path(crate::pkg_files::normalize(&root_dir.join(p))))
+        s.strip_prefix("path+")
+            .map(|p| Source::Path(crate::pkg_files::normalize(&root_dir.join(p))))
     }
 }
 
@@ -267,8 +320,16 @@ mod tests {
 
     impl PackageIndex for Mem {
         fn candidates(&mut self, name: &str, _s: &DepSpec, _d: &Path) -> Result<Vec<Candidate>, String> {
-            let v = self.pkgs.get(name).ok_or_else(|| format!("package `{}` was not found in the registry", name))?;
-            Ok(v.iter().map(|(v, _)| Candidate { version: v.clone(), source: Source::Registry("mem".into()) }).collect())
+            let v = self
+                .pkgs
+                .get(name)
+                .ok_or_else(|| format!("package `{}` was not found in the registry", name))?;
+            Ok(v.iter()
+                .map(|(v, _)| Candidate {
+                    version: v.clone(),
+                    source: Source::Registry("mem".into()),
+                })
+                .collect())
         }
         fn manifest(&mut self, name: &str, c: &Candidate) -> Result<Manifest, String> {
             let (_, deps) = self.pkgs[name].iter().find(|(v, _)| *v == c.version).unwrap();
@@ -280,7 +341,11 @@ mod tests {
                 registry: None,
                 dependencies: deps
                     .iter()
-                    .map(|(n, r)| DepSpec { name: n.clone(), req: VersionReq::parse(r).unwrap(), source: DepSource::Registry(None) })
+                    .map(|(n, r)| DepSpec {
+                        name: n.clone(),
+                        req: VersionReq::parse(r).unwrap(),
+                        source: DepSource::Registry(None),
+                    })
                     .collect(),
                 dev_dependencies: vec![],
                 checksums: vec![],
@@ -298,7 +363,14 @@ mod tests {
             description: String::new(),
             entry: None,
             registry: None,
-            dependencies: deps.iter().map(|(n, r)| DepSpec { name: n.to_string(), req: VersionReq::parse(r).unwrap(), source: DepSource::Registry(None) }).collect(),
+            dependencies: deps
+                .iter()
+                .map(|(n, r)| DepSpec {
+                    name: n.to_string(),
+                    req: VersionReq::parse(r).unwrap(),
+                    source: DepSource::Registry(None),
+                })
+                .collect(),
             dev_dependencies: vec![],
             checksums: vec![],
         }
@@ -340,7 +412,10 @@ mod tests {
         m.add("c", "1.0.0", &[]);
         m.add("c", "2.0.0", &[]);
         let e = go(&mut m, &[("a", "^1.0"), ("c", "^1.0")]).unwrap_err();
-        assert!(e.contains("`c`") && e.contains("app requires c ^1.0") && e.contains("a 1.0.0 requires c ^2.0"), "{e}");
+        assert!(
+            e.contains("`c`") && e.contains("app requires c ^1.0") && e.contains("a 1.0.0 requires c ^2.0"),
+            "{e}"
+        );
         assert!(e.contains("available versions: 1.0.0, 2.0.0"), "{e}");
     }
 
@@ -372,7 +447,10 @@ mod tests {
         let s = source_to_lock(&p, root);
         assert_eq!(s, "path+../libB");
         assert_eq!(source_from_lock(&s, root), Some(Source::Path(PathBuf::from("/w/libB"))));
-        let g = Source::Git { url: "https://x/y.git".into(), commit: "abc".into() };
+        let g = Source::Git {
+            url: "https://x/y.git".into(),
+            commit: "abc".into(),
+        };
         assert_eq!(source_from_lock(&source_to_lock(&g, root), root), Some(g));
     }
 }

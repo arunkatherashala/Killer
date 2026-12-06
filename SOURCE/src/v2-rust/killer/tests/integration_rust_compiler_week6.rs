@@ -1,12 +1,12 @@
 #![cfg(feature = "legacy-killer-rcore-tests")]
 /// Integration tests for RustCompiler real compilation
-/// 
+///
 /// Tests real Rust compilation with various optimization levels
 /// Validates performance measurement and comparative analysis
 
 #[cfg(test)]
 mod integration_rust_compiler {
-    use killer_rcore::optimization::{RustCompiler, OptLevel, GeneratedLoop};
+    use killer_rcore::optimization::{GeneratedLoop, OptLevel, RustCompiler};
 
     /// Helper to create a simple arithmetic loop
     fn simple_arithmetic_loop(iterations: u64) -> GeneratedLoop {
@@ -53,11 +53,11 @@ mod integration_rust_compiler {
     fn test_compile_with_o0() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let result = compiler
             .compile_and_measure(&loop_def, OptLevel::O0)
             .expect("Failed to compile with O0");
-        
+
         assert_eq!(result.opt_level, OptLevel::O0);
         assert!(result.compile_time_ms > 0.0);
         assert!(result.avg_execution_time_ms > 0.0);
@@ -69,11 +69,11 @@ mod integration_rust_compiler {
     fn test_compile_with_o2() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let result = compiler
             .compile_and_measure(&loop_def, OptLevel::O2)
             .expect("Failed to compile with O2");
-        
+
         assert_eq!(result.opt_level, OptLevel::O2);
         assert!(result.compile_time_ms > 0.0);
         assert!(result.avg_execution_time_ms > 0.0);
@@ -84,11 +84,11 @@ mod integration_rust_compiler {
     fn test_compile_with_o3() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let result = compiler
             .compile_and_measure(&loop_def, OptLevel::O3)
             .expect("Failed to compile with O3");
-        
+
         assert_eq!(result.opt_level, OptLevel::O3);
         assert!(result.compile_time_ms > 0.0);
         assert!(result.avg_execution_time_ms > 0.0);
@@ -99,14 +99,14 @@ mod integration_rust_compiler {
     fn test_compile_all_levels() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let results = compiler
             .compile_all_levels(&loop_def)
             .expect("Failed to compile all levels");
-        
+
         // Should have 5 results: O0, O1, O2, O3, Oz
         assert_eq!(results.len(), 5);
-        
+
         // Verify each level is present
         assert!(results.iter().any(|r| r.opt_level == OptLevel::O0));
         assert!(results.iter().any(|r| r.opt_level == OptLevel::O1));
@@ -120,15 +120,15 @@ mod integration_rust_compiler {
     fn test_o2_faster_than_o0() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let o0 = compiler
             .compile_and_measure(&loop_def, OptLevel::O0)
             .expect("Failed to compile with O0");
-        
+
         let o2 = compiler
             .compile_and_measure(&loop_def, OptLevel::O2)
             .expect("Failed to compile with O2");
-        
+
         // O2 should be at least 10% faster than O0
         let speedup = o0.avg_execution_time_ms / o2.avg_execution_time_ms;
         assert!(
@@ -143,15 +143,15 @@ mod integration_rust_compiler {
     fn test_o3_faster_or_equal_to_o2() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(1_000_000); // Larger iterations for more stable results
-        
+
         let o2 = compiler
             .compile_and_measure(&loop_def, OptLevel::O2)
             .expect("Failed to compile with O2");
-        
+
         let o3 = compiler
             .compile_and_measure(&loop_def, OptLevel::O3)
             .expect("Failed to compile with O3");
-        
+
         // O3 should typically be at least as fast as O2 (allowing 10% variance for system noise)
         let speedup = o2.avg_execution_time_ms / o3.avg_execution_time_ms;
         assert!(
@@ -166,15 +166,15 @@ mod integration_rust_compiler {
     fn test_array_access_compilation() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = array_access_loop(50_000);
-        
+
         let o0 = compiler
             .compile_and_measure(&loop_def, OptLevel::O0)
             .expect("Failed to compile array access with O0");
-        
+
         let o3 = compiler
             .compile_and_measure(&loop_def, OptLevel::O3)
             .expect("Failed to compile array access with O3");
-        
+
         // Array access should also benefit from optimization
         let speedup = o0.avg_execution_time_ms / o3.avg_execution_time_ms;
         assert!(
@@ -189,15 +189,15 @@ mod integration_rust_compiler {
     fn test_speedup_calculation() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let baseline = compiler
             .compile_and_measure(&loop_def, OptLevel::O0)
             .expect("Failed to compile baseline");
-        
+
         let optimized = compiler
             .compile_and_measure(&loop_def, OptLevel::O3)
             .expect("Failed to compile optimized");
-        
+
         let speedup = optimized.speedup_vs(&baseline);
         assert!(speedup > 1.0, "Speedup should be greater than 1.0");
     }
@@ -207,15 +207,15 @@ mod integration_rust_compiler {
     fn test_size_ratio_calculation() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let baseline = compiler
             .compile_and_measure(&loop_def, OptLevel::O0)
             .expect("Failed to compile baseline");
-        
+
         let optimized = compiler
             .compile_and_measure(&loop_def, OptLevel::O3)
             .expect("Failed to compile optimized");
-        
+
         let ratio = optimized.size_ratio_vs(&baseline);
         assert!(ratio > 0.0, "Size ratio should be positive");
         // O3 typically produces larger binaries than O0
@@ -227,17 +227,17 @@ mod integration_rust_compiler {
     fn test_execution_consistency() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(1_000_000); // Larger iterations reduce variance
-        
+
         // Compile once
         let result1 = compiler
             .compile_and_measure(&loop_def, OptLevel::O2)
             .expect("First compilation failed");
-        
+
         // Compile again
         let result2 = compiler
             .compile_and_measure(&loop_def, OptLevel::O2)
             .expect("Second compilation failed");
-        
+
         // Results should be reasonably consistent (within 35% for system variance)
         // Note: JIT can have significant variance on small iterations due to warmup
         let variance = (result1.avg_execution_time_ms / result2.avg_execution_time_ms - 1.0).abs();
@@ -252,18 +252,18 @@ mod integration_rust_compiler {
     #[test]
     fn test_scaling_with_larger_iterations() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
-        
+
         // Test with larger iteration count
         let loop_1m = simple_arithmetic_loop(1_000_000);
-        
+
         let o0 = compiler
             .compile_and_measure(&loop_1m, OptLevel::O0)
             .expect("Failed to compile 1M iterations O0");
-        
+
         let o3 = compiler
             .compile_and_measure(&loop_1m, OptLevel::O3)
             .expect("Failed to compile 1M iterations O3");
-        
+
         // Should still see optimization benefit
         let speedup = o0.avg_execution_time_ms / o3.avg_execution_time_ms;
         assert!(speedup >= 1.1, "Should see optimization benefit at 1M iterations");
@@ -274,21 +274,21 @@ mod integration_rust_compiler {
     fn test_compilation_optimization_tradeoff() {
         let compiler = RustCompiler::new(true).expect("Failed to create compiler");
         let loop_def = simple_arithmetic_loop(100_000);
-        
+
         let o0 = compiler
             .compile_and_measure(&loop_def, OptLevel::O0)
             .expect("Failed to compile O0");
-        
+
         let o3 = compiler
             .compile_and_measure(&loop_def, OptLevel::O3)
             .expect("Failed to compile O3");
-        
+
         // O3 will take longer to compile but produce faster code
         assert!(
             o3.compile_time_ms >= o0.compile_time_ms,
             "O3 should take at least as long to compile as O0"
         );
-        
+
         // But execution should be faster
         assert!(
             o3.avg_execution_time_ms < o0.avg_execution_time_ms,

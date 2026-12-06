@@ -6,7 +6,6 @@
 
 use crate::error::VmError;
 use crate::value::{SharedDict, Value};
-use std::collections::HashMap;
 
 const MAX_DEPTH: usize = 512;
 const MAX_OUTPUT_BYTES: usize = 1 << 26;
@@ -136,7 +135,7 @@ impl<'a> Parser<'a> {
 
     fn string(&mut self) -> Result<String, String> {
         self.pos += 1; // opening quote
-        // fast path: no escapes -> one copy of the text between the quotes
+                       // fast path: no escapes -> one copy of the text between the quotes
         let run = self.bytes[self.pos..]
             .iter()
             .position(|&b| b == b'"' || b == b'\\' || b < 0x20);
@@ -268,7 +267,11 @@ impl<'a> Parser<'a> {
 
 /// Parse JSON text into a Killer value.
 pub fn parse(text: &str) -> Result<Value, String> {
-    let mut p = Parser { src: text, bytes: text.as_bytes(), pos: 0 };
+    let mut p = Parser {
+        src: text,
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
     let v = p.value(0)?;
     p.skip_ws();
     if p.pos != p.bytes.len() {
@@ -303,7 +306,7 @@ fn escape_into(out: &mut String, s: &str) {
 fn newline(out: &mut String, indent: usize, level: usize) {
     if indent > 0 {
         out.push('\n');
-        out.extend(std::iter::repeat(' ').take(indent * level));
+        out.extend(std::iter::repeat_n(' ', indent * level));
     }
 }
 
@@ -356,12 +359,26 @@ fn write(out: &mut String, v: &Value, indent: usize, level: usize, depth: usize)
         Value::Dict(d) => {
             // insertion order, like Python's json.dumps
             let m = d.borrow();
-            write_entries(out, m.iter().map(|(k, v)| (k.as_str(), v)), m.len(), indent, level, depth)?;
+            write_entries(
+                out,
+                m.iter().map(|(k, v)| (k.as_str(), v)),
+                m.len(),
+                indent,
+                level,
+                depth,
+            )?;
         }
         Value::Object(o) => {
             let mut entries: Vec<(String, Value)> = o.fields().into_iter().collect();
             entries.sort_by(|a, b| a.0.cmp(&b.0));
-            write_entries(out, entries.iter().map(|(k, v)| (k.as_str(), v)), entries.len(), indent, level, depth)?;
+            write_entries(
+                out,
+                entries.iter().map(|(k, v)| (k.as_str(), v)),
+                entries.len(),
+                indent,
+                level,
+                depth,
+            )?;
         }
         Value::Set(s) => {
             let items: Vec<Value> = s.iter().map(|k| k.to_value()).collect();
@@ -373,7 +390,14 @@ fn write(out: &mut String, v: &Value, indent: usize, level: usize, depth: usize)
     Ok(())
 }
 
-fn write_entries<'a>(out: &mut String, entries: impl Iterator<Item = (&'a str, &'a Value)>, count: usize, indent: usize, level: usize, depth: usize) -> Result<(), String> {
+fn write_entries<'a>(
+    out: &mut String,
+    entries: impl Iterator<Item = (&'a str, &'a Value)>,
+    count: usize,
+    indent: usize,
+    level: usize,
+    depth: usize,
+) -> Result<(), String> {
     if count == 0 {
         out.push_str("{}");
         return Ok(());
@@ -407,7 +431,9 @@ pub fn stringify(v: &Value, indent: usize) -> Result<String, String> {
 pub fn builtin_parse(args: &[Value]) -> Result<Value, VmError> {
     match args {
         [Value::Str(text)] => parse(text).map_err(VmError::runtime_error),
-        _ => Err(VmError::runtime_error("json_parse() expects 1 string argument".to_string())),
+        _ => Err(VmError::runtime_error(
+            "json_parse() expects 1 string argument".to_string(),
+        )),
     }
 }
 
@@ -415,11 +441,17 @@ pub fn builtin_stringify(args: &[Value]) -> Result<Value, VmError> {
     let indent = match args.get(1) {
         None | Some(Value::Null) => 0,
         Some(Value::Number(n)) if *n >= 0.0 && *n <= 16.0 => *n as usize,
-        Some(_) => return Err(VmError::runtime_error("json_stringify() indent must be a number from 0 to 16".to_string())),
+        Some(_) => {
+            return Err(VmError::runtime_error(
+                "json_stringify() indent must be a number from 0 to 16".to_string(),
+            ))
+        }
     };
     match args.first() {
         Some(v) if args.len() <= 2 => stringify(v, indent).map(Value::str).map_err(VmError::runtime_error),
-        _ => Err(VmError::runtime_error("json_stringify() expects (value[, indent])".to_string())),
+        _ => Err(VmError::runtime_error(
+            "json_stringify() expects (value[, indent])".to_string(),
+        )),
     }
 }
 
@@ -441,7 +473,10 @@ mod tests {
 
     #[test]
     fn parses_nested_structures() {
-        assert_eq!(round(r#"{"a": 1, "b": [1, 2, {"c": null}], "d": "x"}"#), r#"{"a":1,"b":[1,2,{"c":null}],"d":"x"}"#);
+        assert_eq!(
+            round(r#"{"a": 1, "b": [1, 2, {"c": null}], "d": "x"}"#),
+            r#"{"a":1,"b":[1,2,{"c":null}],"d":"x"}"#
+        );
         assert_eq!(round("[]"), "[]");
         assert_eq!(round("{}"), "{}");
         assert_eq!(round(" [ true , false ] "), "[true,false]");
@@ -474,7 +509,10 @@ mod tests {
     #[test]
     fn pretty_printing() {
         let v = parse(r#"{"b":[1,2],"a":{}}"#).unwrap();
-        assert_eq!(stringify(&v, 2).unwrap(), "{\n  \"b\": [\n    1,\n    2\n  ],\n  \"a\": {}\n}");
+        assert_eq!(
+            stringify(&v, 2).unwrap(),
+            "{\n  \"b\": [\n    1,\n    2\n  ],\n  \"a\": {}\n}"
+        );
     }
 
     #[test]

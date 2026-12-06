@@ -12,7 +12,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             collect(&p, out);
-        } else if p.extension().map_or(false, |x| x == "killer") {
+        } else if p.extension().is_some_and(|x| x == "killer") {
             out.push(p);
         }
     }
@@ -49,7 +49,12 @@ fn formatting_is_idempotent_on_every_file() {
         }
         // comment-only and string content must survive: every non-whitespace character is kept
         let strip = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        assert_eq!(strip(&src), strip(&once), "non-whitespace content changed in {}", f.display());
+        assert_eq!(
+            strip(&src),
+            strip(&once),
+            "non-whitespace content changed in {}",
+            f.display()
+        );
     }
     assert!(bad.is_empty(), "not idempotent: {bad:?}");
 }
@@ -58,10 +63,19 @@ fn formatting_is_idempotent_on_every_file() {
 fn comments_and_strings_survive_byte_for_byte() {
     let src = "x = \"a   b  \"  # keep   this \n// and   this\n-- and  that\nfn f() {\n        y = 'it   is'\n  }\n";
     let out = format(src);
-    for needle in ["\"a   b  \"", "# keep   this", "// and   this", "-- and  that", "'it   is'"] {
+    for needle in [
+        "\"a   b  \"",
+        "# keep   this",
+        "// and   this",
+        "-- and  that",
+        "'it   is'",
+    ] {
         assert!(out.contains(needle), "{needle:?} lost in {out:?}");
     }
-    assert_eq!(out, "x = \"a   b  \"  # keep   this\n// and   this\n-- and  that\nfn f() {\n  y = 'it   is'\n}\n");
+    assert_eq!(
+        out,
+        "x = \"a   b  \"  # keep   this\n// and   this\n-- and  that\nfn f() {\n  y = 'it   is'\n}\n"
+    );
 }
 
 #[test]
@@ -153,9 +167,12 @@ fn formatted_programs_behave_identically() {
                     if !same(&orig, &new) {
                         // allow nondeterministic programs: the original must be stable on a rerun
                         match run(&f, &cwd) {
-                            Some(again) if same(&orig, &again) => {
-                                bad.push(format!("{}\n--- original ---\n{}\n--- formatted ---\n{}", f.display(), orig.1, new.1))
-                            }
+                            Some(again) if same(&orig, &again) => bad.push(format!(
+                                "{}\n--- original ---\n{}\n--- formatted ---\n{}",
+                                f.display(),
+                                orig.1,
+                                new.1
+                            )),
                             _ => {}
                         }
                     }

@@ -40,7 +40,10 @@ pub struct SsrRenderer {
 
 impl SsrRenderer {
     pub fn new(config: SsrConfig) -> Self {
-        SsrRenderer { config, next_hydration_id: 0 }
+        SsrRenderer {
+            config,
+            next_hydration_id: 0,
+        }
     }
 
     pub fn with_defaults() -> Self {
@@ -52,7 +55,9 @@ impl SsrRenderer {
         let body_html = self.render_widgets(widgets);
         let hydration_script = if self.config.hydration_markers {
             r#"<script>window.__KILLER_HYDRATED__=true;</script>"#
-        } else { "" };
+        } else {
+            ""
+        };
 
         format!(
             "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"{}\">\n<title>{}</title>\n{}</head>\n<body>\n<div id=\"killer-root\">\n{}</div>\n{}\n</body>\n</html>",
@@ -93,10 +98,14 @@ impl SsrRenderer {
     fn render_widget(&mut self, widget: &Widget) -> String {
         let h = self.hydration_attr();
         match widget {
-            Widget::Label { text, .. } =>
-                format!("<span{}>{}</span>", h, html_escape(text)),
+            Widget::Label { text, .. } => format!("<span{}>{}</span>", h, html_escape(text)),
 
-            Widget::Button { label, variant, disabled, .. } => {
+            Widget::Button {
+                label,
+                variant,
+                disabled,
+                ..
+            } => {
                 let cls = match variant {
                     super::patch::ButtonVariant::Primary => "k-btn k-btn-primary",
                     super::patch::ButtonVariant::Secondary => "k-btn k-btn-secondary",
@@ -108,7 +117,12 @@ impl SsrRenderer {
                 format!("<button class=\"{}\"{}{}>{}</button>", cls, dis, h, html_escape(label))
             }
 
-            Widget::TextInput { placeholder, value, input_type, .. } => {
+            Widget::TextInput {
+                placeholder,
+                value,
+                input_type,
+                ..
+            } => {
                 let it = match input_type {
                     super::patch::InputType::Text => "text",
                     super::patch::InputType::Password => "password",
@@ -118,77 +132,147 @@ impl SsrRenderer {
                     super::patch::InputType::Url => "url",
                     super::patch::InputType::Tel => "tel",
                 };
-                format!("<input type=\"{}\" placeholder=\"{}\" value=\"{}\"{}>",
-                    it, html_escape(placeholder), html_escape(value), h)
+                format!(
+                    "<input type=\"{}\" placeholder=\"{}\" value=\"{}\"{}>",
+                    it,
+                    html_escape(placeholder),
+                    html_escape(value),
+                    h
+                )
             }
 
-            Widget::TextArea { value, rows, .. } =>
-                format!("<textarea rows=\"{}\"{}>{}</textarea>", rows, h, html_escape(value)),
+            Widget::TextArea { value, rows, .. } => {
+                format!("<textarea rows=\"{}\"{}>{}</textarea>", rows, h, html_escape(value))
+            }
 
-            Widget::Checkbox { label, checked, .. } =>
-                format!("<label{}><input type=\"checkbox\"{}> {}</label>",
-                    h, if *checked { " checked" } else { "" }, html_escape(label)),
+            Widget::Checkbox { label, checked, .. } => format!(
+                "<label{}><input type=\"checkbox\"{}> {}</label>",
+                h,
+                if *checked { " checked" } else { "" },
+                html_escape(label)
+            ),
 
             Widget::Select { options, selected, .. } => {
                 let mut s = format!("<select{}>", h);
                 for opt in options {
-                    let sel = if selected.as_deref() == Some(&opt.value) { " selected" } else { "" };
-                    s.push_str(&format!("<option value=\"{}\"{}>{}</option>",
-                        html_escape(&opt.value), sel, html_escape(&opt.label)));
+                    let sel = if selected.as_deref() == Some(&opt.value) {
+                        " selected"
+                    } else {
+                        ""
+                    };
+                    s.push_str(&format!(
+                        "<option value=\"{}\"{}>{}</option>",
+                        html_escape(&opt.value),
+                        sel,
+                        html_escape(&opt.label)
+                    ));
                 }
                 s.push_str("</select>");
                 s
             }
 
-            Widget::RadioGroup { options, selected, label, .. } => {
+            Widget::RadioGroup {
+                options,
+                selected,
+                label,
+                ..
+            } => {
                 let mut s = format!("<fieldset{}><legend>{}</legend>", h, html_escape(label));
                 for opt in options {
-                    let chk = if selected.as_deref() == Some(opt) { " checked" } else { "" };
-                    s.push_str(&format!("<label><input type=\"radio\" value=\"{}\"{}> {}</label>",
-                        html_escape(opt), chk, html_escape(opt)));
+                    let chk = if selected.as_deref() == Some(opt) {
+                        " checked"
+                    } else {
+                        ""
+                    };
+                    s.push_str(&format!(
+                        "<label><input type=\"radio\" value=\"{}\"{}> {}</label>",
+                        html_escape(opt),
+                        chk,
+                        html_escape(opt)
+                    ));
                 }
                 s.push_str("</fieldset>");
                 s
             }
 
-            Widget::Image { src, alt, width, height, .. } =>
-                format!("<img src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\"{}>",
-                    html_escape(src), html_escape(alt), width, height, h),
+            Widget::Image {
+                src,
+                alt,
+                width,
+                height,
+                ..
+            } => format!(
+                "<img src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\"{}>",
+                html_escape(src),
+                html_escape(alt),
+                width,
+                height,
+                h
+            ),
 
-            Widget::Slider { min, max, value, .. } =>
-                format!("<input type=\"range\" min=\"{}\" max=\"{}\" value=\"{}\"{}>",
-                    min, max, value, h),
+            Widget::Slider { min, max, value, .. } => format!(
+                "<input type=\"range\" min=\"{}\" max=\"{}\" value=\"{}\"{}>",
+                min, max, value, h
+            ),
 
             Widget::Toggle { on, label, .. } => {
                 let checked = if *on { " checked" } else { "" };
-                format!("<label class=\"k-toggle\"{}><input type=\"checkbox\"{}> {}</label>",
-                    h, checked, html_escape(label))
+                format!(
+                    "<label class=\"k-toggle\"{}><input type=\"checkbox\"{}> {}</label>",
+                    h,
+                    checked,
+                    html_escape(label)
+                )
             }
 
-            Widget::ProgressBar { value, max, variant, .. } => {
+            Widget::ProgressBar {
+                value, max, variant, ..
+            } => {
                 let cls = format!("k-progress k-progress-{:?}", variant).to_lowercase();
                 let pct = if *max > 0.0 { (value / max * 100.0) as u32 } else { 0 };
-                format!("<div class=\"{}\"{}/><div class=\"k-progress-bar\" style=\"width:{}%\"></div></div>",
-                    cls, h, pct)
+                format!(
+                    "<div class=\"{}\"{}/><div class=\"k-progress-bar\" style=\"width:{}%\"></div></div>",
+                    cls, h, pct
+                )
             }
 
-            Widget::Spinner { size, .. } =>
-                format!("<div class=\"k-spinner\" style=\"width:{}px;height:{}px\"{}/></div>", size, size, h),
+            Widget::Spinner { size, .. } => format!(
+                "<div class=\"k-spinner\" style=\"width:{}px;height:{}px\"{}/></div>",
+                size, size, h
+            ),
 
-            Widget::Badge { text, color, .. } =>
-                format!("<span class=\"k-badge\" style=\"background:{}\"{}/>{}</span>",
-                    html_escape(color), h, html_escape(text)),
+            Widget::Badge { text, color, .. } => format!(
+                "<span class=\"k-badge\" style=\"background:{}\"{}/>{}</span>",
+                html_escape(color),
+                h,
+                html_escape(text)
+            ),
 
-            Widget::Alert { message, severity, dismissible, .. } => {
+            Widget::Alert {
+                message,
+                severity,
+                dismissible,
+                ..
+            } => {
                 let cls = format!("k-alert k-alert-{:?}", severity).to_lowercase();
                 let dismiss = if *dismissible { " data-dismissible" } else { "" };
-                format!("<div class=\"{}\" role=\"alert\"{}{}>{}</div>", cls, dismiss, h, html_escape(message))
+                format!(
+                    "<div class=\"{}\" role=\"alert\"{}{}>{}</div>",
+                    cls,
+                    dismiss,
+                    h,
+                    html_escape(message)
+                )
             }
 
             Widget::Tooltip { text, child, .. } => {
                 let child_html = self.render_widget(child);
-                format!("<span class=\"k-tooltip-wrapper\"{}>{}<span class=\"k-tooltip\">{}</span></span>",
-                    h, child_html, html_escape(text))
+                format!(
+                    "<span class=\"k-tooltip-wrapper\"{}>{}<span class=\"k-tooltip\">{}</span></span>",
+                    h,
+                    child_html,
+                    html_escape(text)
+                )
             }
 
             Widget::Divider { vertical, .. } => {
@@ -199,41 +283,55 @@ impl SsrRenderer {
                 }
             }
 
-            Widget::Spacer { size, .. } =>
-                format!("<div style=\"height:{}px\"{}/></div>", size, h),
+            Widget::Spacer { size, .. } => format!("<div style=\"height:{}px\"{}/></div>", size, h),
 
-            Widget::Card { title, children, elevated, .. } => {
+            Widget::Card {
+                title,
+                children,
+                elevated,
+                ..
+            } => {
                 let elev = if *elevated { " k-card-elevated" } else { "" };
                 let mut s = format!("<div class=\"k-card{}\"{}>", elev, h);
                 if let Some(t) = title {
                     s.push_str(&format!("<div class=\"k-card-header\">{}</div>", html_escape(t)));
                 }
                 s.push_str("<div class=\"k-card-body\">");
-                for child in children { s.push_str(&self.render_widget(child)); }
+                for child in children {
+                    s.push_str(&self.render_widget(child));
+                }
                 s.push_str("</div></div>");
                 s
             }
 
             Widget::Column { children, .. } => {
                 let mut s = format!("<div class=\"k-col\"{}>", h);
-                for child in children { s.push_str(&self.render_widget(child)); }
+                for child in children {
+                    s.push_str(&self.render_widget(child));
+                }
                 s.push_str("</div>");
                 s
             }
 
             Widget::Row { children, gap, .. } => {
                 let mut s = format!("<div class=\"k-row\" style=\"display:flex;gap:{}px\"{}>", gap, h);
-                for child in children { s.push_str(&self.render_widget(child)); }
+                for child in children {
+                    s.push_str(&self.render_widget(child));
+                }
                 s.push_str("</div>");
                 s
             }
 
-            Widget::Grid { children, columns, gap, .. } => {
+            Widget::Grid {
+                children, columns, gap, ..
+            } => {
                 let mut s = format!(
                     "<div class=\"k-grid\" style=\"display:grid;grid-template-columns:repeat({},1fr);gap:{}px\"{}>",
                     columns, gap, h
                 );
-                for child in children { s.push_str(&self.render_widget(child)); }
+                for child in children {
+                    s.push_str(&self.render_widget(child));
+                }
                 s.push_str("</div>");
                 s
             }
@@ -243,8 +341,11 @@ impl SsrRenderer {
                 s.push_str("<div class=\"k-tab-list\" role=\"tablist\">");
                 for (i, label) in labels.iter().enumerate() {
                     let active_cls = if i == *active { " k-tab-active" } else { "" };
-                    s.push_str(&format!("<button class=\"k-tab{}\" role=\"tab\">{}</button>",
-                        active_cls, html_escape(label)));
+                    s.push_str(&format!(
+                        "<button class=\"k-tab{}\" role=\"tab\">{}</button>",
+                        active_cls,
+                        html_escape(label)
+                    ));
                 }
                 s.push_str("</div></div>");
                 s
@@ -278,69 +379,119 @@ impl SsrRenderer {
                 s
             }
 
-            Widget::Dialog { title, children, open, .. } => {
+            Widget::Dialog {
+                title, children, open, ..
+            } => {
                 let open_attr = if *open { " open" } else { "" };
                 let mut s = format!("<dialog class=\"k-dialog\"{}{}>", open_attr, h);
                 s.push_str(&format!("<h2>{}</h2>", html_escape(title)));
-                for child in children { s.push_str(&self.render_widget(child)); }
+                for child in children {
+                    s.push_str(&self.render_widget(child));
+                }
                 s.push_str("</dialog>");
                 s
             }
 
             Widget::Snackbar { message, open, .. } => {
                 let vis = if *open { "" } else { " hidden" };
-                format!("<div class=\"k-snackbar\" role=\"status\"{}{}>{}</div>",
-                    vis, h, html_escape(message))
+                format!(
+                    "<div class=\"k-snackbar\" role=\"status\"{}{}>{}</div>",
+                    vis,
+                    h,
+                    html_escape(message)
+                )
             }
 
-            Widget::ScrollView { children, max_height, .. } => {
+            Widget::ScrollView {
+                children, max_height, ..
+            } => {
                 let mut s = format!(
                     "<div class=\"k-scroll\" style=\"overflow:auto;max-height:{}px\"{}>",
-                    max_height, h);
-                for child in children { s.push_str(&self.render_widget(child)); }
+                    max_height, h
+                );
+                for child in children {
+                    s.push_str(&self.render_widget(child));
+                }
                 s.push_str("</div>");
                 s
             }
 
             Widget::Form { children, .. } => {
                 let mut s = format!("<form class=\"k-form\"{}>", h);
-                for child in children { s.push_str(&self.render_widget(child)); }
+                for child in children {
+                    s.push_str(&self.render_widget(child));
+                }
                 s.push_str("</form>");
                 s
             }
 
-            Widget::DatePicker { value, label, .. } =>
-                format!("<label{}>{} <input type=\"date\" value=\"{}\"></label>",
-                    h, html_escape(label), html_escape(value)),
+            Widget::DatePicker { value, label, .. } => format!(
+                "<label{}>{} <input type=\"date\" value=\"{}\"></label>",
+                h,
+                html_escape(label),
+                html_escape(value)
+            ),
 
-            Widget::ColorPicker { value, label, .. } =>
-                format!("<label{}>{} <input type=\"color\" value=\"{}\"></label>",
-                    h, html_escape(label), html_escape(value)),
+            Widget::ColorPicker { value, label, .. } => format!(
+                "<label{}>{} <input type=\"color\" value=\"{}\"></label>",
+                h,
+                html_escape(label),
+                html_escape(value)
+            ),
 
-            Widget::FileUpload { accept, multiple, label, .. } => {
+            Widget::FileUpload {
+                accept,
+                multiple,
+                label,
+                ..
+            } => {
                 let mult = if *multiple { " multiple" } else { "" };
-                format!("<label{}>{} <input type=\"file\" accept=\"{}\"{}></label>",
-                    h, html_escape(label), html_escape(accept), mult)
+                format!(
+                    "<label{}>{} <input type=\"file\" accept=\"{}\"{}></label>",
+                    h,
+                    html_escape(label),
+                    html_escape(accept),
+                    mult
+                )
             }
 
             Widget::Avatar { text, src, size, .. } => {
                 if let Some(s) = src {
-                    format!("<img class=\"k-avatar\" src=\"{}\" alt=\"{}\" style=\"width:{}px;height:{}px\"{}>",
-                        html_escape(s), html_escape(text), size, size, h)
+                    format!(
+                        "<img class=\"k-avatar\" src=\"{}\" alt=\"{}\" style=\"width:{}px;height:{}px\"{}>",
+                        html_escape(s),
+                        html_escape(text),
+                        size,
+                        size,
+                        h
+                    )
                 } else {
-                    format!("<div class=\"k-avatar\" style=\"width:{}px;height:{}px\"{}>{}</div>",
-                        size, size, h, html_escape(text))
+                    format!(
+                        "<div class=\"k-avatar\" style=\"width:{}px;height:{}px\"{}>{}</div>",
+                        size,
+                        size,
+                        h,
+                        html_escape(text)
+                    )
                 }
             }
 
-            Widget::Canvas { width, height, .. } =>
-                format!("<canvas width=\"{}\" height=\"{}\"{}/></canvas>", width, height, h),
+            Widget::Canvas { width, height, .. } => {
+                format!("<canvas width=\"{}\" height=\"{}\"{}/></canvas>", width, height, h)
+            }
 
-            Widget::Icon { name, size, .. } =>
-                format!("<span class=\"k-icon\" data-icon=\"{}\" style=\"font-size:{}px\"{}/></span>",
-                    html_escape(name), size, h),
+            Widget::Icon { name, size, .. } => format!(
+                "<span class=\"k-icon\" data-icon=\"{}\" style=\"font-size:{}px\"{}/></span>",
+                html_escape(name),
+                size,
+                h
+            ),
 
-            Widget::Pagination { total_pages, current_page, .. } => {
+            Widget::Pagination {
+                total_pages,
+                current_page,
+                ..
+            } => {
                 let mut s = format!("<nav class=\"k-pagination\" aria-label=\"pagination\"{}>", h);
                 for p in 1..=*total_pages {
                     let cls = if p == *current_page { " k-page-active" } else { "" };
@@ -410,8 +561,11 @@ impl HeadManager {
     pub fn render(&self) -> String {
         let mut out = String::new();
         for (name, content) in &self.meta_tags {
-            out.push_str(&format!("<meta name=\"{}\" content=\"{}\">\n",
-                html_escape(name), html_escape(content)));
+            out.push_str(&format!(
+                "<meta name=\"{}\" content=\"{}\">\n",
+                html_escape(name),
+                html_escape(content)
+            ));
         }
         for attrs in &self.link_tags {
             out.push_str("<link");
@@ -452,7 +606,10 @@ impl StaticSiteGenerator {
     pub fn new() -> Self {
         StaticSiteGenerator {
             routes: Vec::new(),
-            config: SsrConfig { pretty: true, ..Default::default() },
+            config: SsrConfig {
+                pretty: true,
+                ..Default::default()
+            },
         }
     }
 
@@ -482,11 +639,15 @@ impl StaticSiteGenerator {
         pages
     }
 
-    pub fn route_count(&self) -> usize { self.routes.len() }
+    pub fn route_count(&self) -> usize {
+        self.routes.len()
+    }
 }
 
 impl Default for StaticSiteGenerator {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -509,15 +670,24 @@ pub fn streaming_render(title: &str, shell_widgets: &[Widget], content_widgets: 
         "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{}</title></head><body><div id=\"killer-root\">",
         html_escape(title)
     );
-    chunks.push(StreamingChunk { html: shell_html, is_shell: true });
+    chunks.push(StreamingChunk {
+        html: shell_html,
+        is_shell: true,
+    });
 
     // Chunk 2: Shell widgets (nav, sidebar, etc.)
     let shell_content = renderer.render_fragment(shell_widgets);
-    chunks.push(StreamingChunk { html: shell_content, is_shell: true });
+    chunks.push(StreamingChunk {
+        html: shell_content,
+        is_shell: true,
+    });
 
     // Chunk 3: Main content (rendered asynchronously)
     let main_content = renderer.render_fragment(content_widgets);
-    chunks.push(StreamingChunk { html: main_content, is_shell: false });
+    chunks.push(StreamingChunk {
+        html: main_content,
+        is_shell: false,
+    });
 
     // Chunk 4: Close
     chunks.push(StreamingChunk {
@@ -534,10 +704,10 @@ pub fn streaming_render(title: &str, shell_widgets: &[Widget], content_widgets: 
 
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
-     .replace('<', "&lt;")
-     .replace('>', "&gt;")
-     .replace('"', "&quot;")
-     .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -549,12 +719,17 @@ mod tests {
     use super::*;
     use crate::killer_ui::patch::*;
 
-    fn wid() -> WidgetId { String::new() }
+    fn wid() -> WidgetId {
+        String::new()
+    }
 
     #[test]
     fn ssr_label() {
         let mut r = SsrRenderer::with_defaults();
-        let html = r.render_fragment(&[Widget::Label { id: wid(), text: "Hello <World>".into() }]);
+        let html = r.render_fragment(&[Widget::Label {
+            id: wid(),
+            text: "Hello <World>".into(),
+        }]);
         assert!(html.contains("Hello &lt;World&gt;"));
         assert!(html.contains("data-kid="));
     }
@@ -593,10 +768,7 @@ mod tests {
         let html = r.render_fragment(&[Widget::Table {
             id: wid(),
             headers: vec!["Name".into(), "Age".into()],
-            rows: vec![
-                vec!["Alice".into(), "30".into()],
-                vec!["Bob".into(), "25".into()],
-            ],
+            rows: vec![vec!["Alice".into(), "30".into()], vec!["Bob".into(), "25".into()]],
             sortable: false,
         }]);
         assert!(html.contains("<table"));
@@ -607,9 +779,14 @@ mod tests {
     #[test]
     fn ssr_full_page() {
         let mut r = SsrRenderer::with_defaults();
-        let html = r.render_page("My App", &[
-            Widget::Label { id: wid(), text: "Welcome".into() },
-        ], "");
+        let html = r.render_page(
+            "My App",
+            &[Widget::Label {
+                id: wid(),
+                text: "Welcome".into(),
+            }],
+            "",
+        );
         assert!(html.starts_with("<!DOCTYPE html>"));
         assert!(html.contains("<title>My App</title>"));
         assert!(html.contains("killer-root"));
@@ -622,24 +799,33 @@ mod tests {
             hydration_markers: false,
             ..Default::default()
         });
-        let html = r.render_fragment(&[Widget::Label { id: wid(), text: "Plain".into() }]);
+        let html = r.render_fragment(&[Widget::Label {
+            id: wid(),
+            text: "Plain".into(),
+        }]);
         assert!(!html.contains("data-kid"));
     }
 
     #[test]
     fn ssr_nested_widgets() {
         let mut r = SsrRenderer::with_defaults();
-        let html = r.render_fragment(&[
-            Widget::Card {
-                id: wid(),
-                title: Some("My Card".into()),
-                children: vec![
-                    Widget::Label { id: wid(), text: "Inside card".into() },
-                    Widget::Button { id: wid(), label: "OK".into(), variant: ButtonVariant::Primary, disabled: false },
-                ],
-                elevated: false,
-            }
-        ]);
+        let html = r.render_fragment(&[Widget::Card {
+            id: wid(),
+            title: Some("My Card".into()),
+            children: vec![
+                Widget::Label {
+                    id: wid(),
+                    text: "Inside card".into(),
+                },
+                Widget::Button {
+                    id: wid(),
+                    label: "OK".into(),
+                    variant: ButtonVariant::Primary,
+                    disabled: false,
+                },
+            ],
+            elevated: false,
+        }]);
         assert!(html.contains("k-card"));
         assert!(html.contains("Inside card"));
         assert!(html.contains("OK"));
@@ -665,13 +851,19 @@ mod tests {
             .add_route(StaticRoute {
                 path: "/".into(),
                 title: "Home".into(),
-                widgets: vec![Widget::Label { id: wid(), text: "Welcome".into() }],
+                widgets: vec![Widget::Label {
+                    id: wid(),
+                    text: "Welcome".into(),
+                }],
                 head: HeadManager::new("Home"),
             })
             .add_route(StaticRoute {
                 path: "/about".into(),
                 title: "About".into(),
-                widgets: vec![Widget::Label { id: wid(), text: "About us".into() }],
+                widgets: vec![Widget::Label {
+                    id: wid(),
+                    text: "About us".into(),
+                }],
                 head: HeadManager::new("About"),
             });
         assert_eq!(ssg.route_count(), 2);
@@ -686,8 +878,14 @@ mod tests {
     fn streaming_ssr_chunks() {
         let chunks = streaming_render(
             "App",
-            &[Widget::Label { id: wid(), text: "Nav".into() }],
-            &[Widget::Label { id: wid(), text: "Content".into() }],
+            &[Widget::Label {
+                id: wid(),
+                text: "Nav".into(),
+            }],
+            &[Widget::Label {
+                id: wid(),
+                text: "Content".into(),
+            }],
         );
         assert_eq!(chunks.len(), 4);
         assert!(chunks[0].is_shell);
@@ -709,8 +907,14 @@ mod tests {
         let html = r.render_fragment(&[Widget::Grid {
             id: wid(),
             children: vec![
-                Widget::Label { id: wid(), text: "A".into() },
-                Widget::Label { id: wid(), text: "B".into() },
+                Widget::Label {
+                    id: wid(),
+                    text: "A".into(),
+                },
+                Widget::Label {
+                    id: wid(),
+                    text: "B".into(),
+                },
             ],
             columns: 3,
             gap: 16.0,
@@ -726,9 +930,18 @@ mod tests {
             id: wid(),
             label: "Color".into(),
             options: vec![
-                SelectOption { label: "Red".into(), value: "red".into() },
-                SelectOption { label: "Green".into(), value: "green".into() },
-                SelectOption { label: "Blue".into(), value: "blue".into() },
+                SelectOption {
+                    label: "Red".into(),
+                    value: "red".into(),
+                },
+                SelectOption {
+                    label: "Green".into(),
+                    value: "green".into(),
+                },
+                SelectOption {
+                    label: "Blue".into(),
+                    value: "blue".into(),
+                },
             ],
             selected: Some("green".into()),
         }]);
@@ -754,7 +967,10 @@ mod tests {
         let html = r.render_fragment(&[Widget::Dialog {
             id: wid(),
             title: "Confirm".into(),
-            children: vec![Widget::Label { id: wid(), text: "Are you sure?".into() }],
+            children: vec![Widget::Label {
+                id: wid(),
+                text: "Are you sure?".into(),
+            }],
             open: true,
         }]);
         assert!(html.contains("<dialog"));

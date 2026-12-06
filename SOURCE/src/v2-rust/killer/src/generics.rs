@@ -7,7 +7,6 @@
 /// - Generic traits: `trait Iterator<T> { fn next() -> T; }`
 /// - Type constraints: `fn process<T: Clone>(item: T) -> T`
 /// - Higher-kinded types: `Map<K, V>`
-
 use std::collections::HashMap;
 use std::fmt;
 
@@ -121,10 +120,7 @@ impl GenericFunction {
             })
             .collect();
 
-        let concrete_return = type_map
-            .get(&self.return_type)
-            .unwrap_or(&self.return_type)
-            .clone();
+        let concrete_return = type_map.get(&self.return_type).unwrap_or(&self.return_type).clone();
 
         Some(ConcreteFunction {
             name: self.name.clone(),
@@ -188,11 +184,7 @@ pub struct GenericStruct {
 }
 
 impl GenericStruct {
-    pub fn new(
-        name: impl Into<String>,
-        type_params: Vec<TypeParameter>,
-        fields: Vec<(String, String)>,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, type_params: Vec<TypeParameter>, fields: Vec<(String, String)>) -> Self {
         GenericStruct {
             name: name.into(),
             type_params,

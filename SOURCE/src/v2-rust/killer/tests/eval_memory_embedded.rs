@@ -15,13 +15,21 @@ use std::collections::HashMap;
 fn ev(name: &str, code: &str, mb: Option<i64>) -> Result<Value, String> {
     let mut args = vec![Value::Str(code.to_string().into()), Value::Null];
     if let Some(mb) = mb {
-        args.push(Value::Dict(SharedDict::new(HashMap::from([("max_memory_mb".to_string(), Value::Integer(mb))]))));
+        args.push(Value::Dict(SharedDict::new(HashMap::from([(
+            "max_memory_mb".to_string(),
+            Value::Integer(mb),
+        )]))));
     }
     BuiltinFunctions::call(name, &args).map_err(|e| format!("{e}"))
 }
 
 fn big<F: FnOnce() + Send + 'static>(f: F) {
-    std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(f).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
@@ -42,9 +50,15 @@ fn prechecks_still_stop_huge_requests() {
         }
         // under the fixed string limit but over a small cap: the pre-check refuses it
         let r = ev("eval", "len('a' * 100000000)", Some(16));
-        assert!(matches!(&r, Err(m) if m.contains("memory limit exceeded (16 MB)")), "{r:?}");
+        assert!(
+            matches!(&r, Err(m) if m.contains("memory limit exceeded (16 MB)")),
+            "{r:?}"
+        );
         let r = ev("eval", "len(range(30000000))", Some(8));
-        assert!(matches!(&r, Err(m) if m.contains("memory limit exceeded (8 MB)")), "{r:?}");
+        assert!(
+            matches!(&r, Err(m) if m.contains("memory limit exceeded (8 MB)")),
+            "{r:?}"
+        );
     });
 }
 
@@ -52,7 +66,10 @@ fn prechecks_still_stop_huge_requests() {
 fn doubling_list_is_stopped_by_prechecks_not_a_crash() {
     big(|| {
         let r = ev("exec", "x = [1, 2, 3]\nwhile true {\n  x = x + x\n}\n", Some(8));
-        assert!(matches!(&r, Err(m) if m.contains("memory limit exceeded (8 MB)")), "{r:?}");
+        assert!(
+            matches!(&r, Err(m) if m.contains("memory limit exceeded (8 MB)")),
+            "{r:?}"
+        );
         let r = ev("exec", "x = [1]\nwhile true {\n  x = x * 2\n}\n", Some(8));
         assert!(r.is_err(), "{r:?}");
     });
@@ -79,7 +96,11 @@ fn without_the_allocator_small_allocations_are_not_counted() {
     big(|| {
         // the periodic check has nothing to compare, so a loop of unchecked small allocations is bounded only by
         // the step budget; it must finish (or hit the step limit) and never claim the memory limit
-        let r = ev("exec", "x = []\ni = 0\nwhile i < 200000 {\n  x.push([i])\n  i = i + 1\n}\nlen(x)\n", Some(1));
+        let r = ev(
+            "exec",
+            "x = []\ni = 0\nwhile i < 200000 {\n  x.push([i])\n  i = i + 1\n}\nlen(x)\n",
+            Some(1),
+        );
         assert!(!matches!(&r, Err(m) if m.contains("memory limit")), "{r:?}");
     });
 }

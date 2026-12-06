@@ -41,7 +41,10 @@ pub struct GenId(Rc<GenToken>);
 impl GenId {
     /// A handle whose drop frees nothing (a copy that left the VM that owns the generator).
     pub fn detached_copy(&self) -> GenId {
-        GenId(Rc::new(GenToken { id: self.0.id.clone(), dead: Rc::new(RefCell::new(Vec::new())) }))
+        GenId(Rc::new(GenToken {
+            id: self.0.id.clone(),
+            dead: Rc::new(RefCell::new(Vec::new())),
+        }))
     }
 }
 
@@ -109,12 +112,19 @@ pub struct GeneratorManager {
 
 impl GeneratorManager {
     pub fn new() -> Self {
-        Self { slots: HashMap::new(), gen_counter: 0, dead: Rc::new(RefCell::new(Vec::new())) }
+        Self {
+            slots: HashMap::new(),
+            gen_counter: 0,
+            dead: Rc::new(RefCell::new(Vec::new())),
+        }
     }
 
     /// The value for generator `id`: dropping its last copy frees the generator.
     pub fn handle(&self, id: String) -> GenId {
-        GenId(Rc::new(GenToken { id, dead: Rc::clone(&self.dead) }))
+        GenId(Rc::new(GenToken {
+            id,
+            dead: Rc::clone(&self.dead),
+        }))
     }
 
     /// Free the generators nobody holds any more (called whenever a new one is created).
@@ -134,7 +144,14 @@ impl GeneratorManager {
         self.reap();
         let id = format!("gen_{}", self.gen_counter);
         self.gen_counter += 1;
-        self.slots.insert(id.clone(), GenSlot { native: None, frame: Some(frame), peeked: None });
+        self.slots.insert(
+            id.clone(),
+            GenSlot {
+                native: None,
+                frame: Some(frame),
+                peeked: None,
+            },
+        );
         id
     }
 
@@ -143,7 +160,14 @@ impl GeneratorManager {
         self.reap();
         let id = format!("gen_{}", self.gen_counter);
         self.gen_counter += 1;
-        self.slots.insert(id.clone(), GenSlot { native: Some(src), frame: None, peeked: None });
+        self.slots.insert(
+            id.clone(),
+            GenSlot {
+                native: Some(src),
+                frame: None,
+                peeked: None,
+            },
+        );
         id
     }
 
@@ -175,7 +199,7 @@ impl GeneratorManager {
     }
 
     pub fn has_peeked(&self, id: &str) -> bool {
-        self.slots.get(id).map_or(false, |s| s.peeked.is_some())
+        self.slots.get(id).is_some_and(|s| s.peeked.is_some())
     }
 
     /// Take the frame out to run it.
@@ -314,7 +338,11 @@ mod tests {
         drop(h);
         assert_eq!(gm.live_count_after_reap(), 1, "a copy of the handle is still alive");
         drop(h2);
-        assert_eq!(gm.live_count_after_reap(), 0, "the last copy is gone: the suspended frame must be freed");
+        assert_eq!(
+            gm.live_count_after_reap(),
+            0,
+            "the last copy is gone: the suspended frame must be freed"
+        );
         assert!(!gm.is_live(&id));
     }
 

@@ -18,7 +18,10 @@ pub enum ValidationRule {
     Pattern(String),
     Email,
     /// Custom validation via action tag (evaluated by builtin dispatcher).
-    Custom { action: String, message: String },
+    Custom {
+        action: String,
+        message: String,
+    },
 }
 
 /// A validation error for one field.
@@ -39,17 +42,45 @@ pub struct FieldValidator {
 
 impl FieldValidator {
     pub fn new(name: &str) -> Self {
-        Self { field_name: name.to_string(), rules: Vec::new(), label: None }
+        Self {
+            field_name: name.to_string(),
+            rules: Vec::new(),
+            label: None,
+        }
     }
 
-    pub fn required(mut self) -> Self { self.rules.push(ValidationRule::Required); self }
-    pub fn min_length(mut self, n: usize) -> Self { self.rules.push(ValidationRule::MinLength(n)); self }
-    pub fn max_length(mut self, n: usize) -> Self { self.rules.push(ValidationRule::MaxLength(n)); self }
-    pub fn min_value(mut self, v: f64) -> Self { self.rules.push(ValidationRule::MinValue(v)); self }
-    pub fn max_value(mut self, v: f64) -> Self { self.rules.push(ValidationRule::MaxValue(v)); self }
-    pub fn email(mut self) -> Self { self.rules.push(ValidationRule::Email); self }
-    pub fn pattern(mut self, p: &str) -> Self { self.rules.push(ValidationRule::Pattern(p.to_string())); self }
-    pub fn label(mut self, l: &str) -> Self { self.label = Some(l.to_string()); self }
+    pub fn required(mut self) -> Self {
+        self.rules.push(ValidationRule::Required);
+        self
+    }
+    pub fn min_length(mut self, n: usize) -> Self {
+        self.rules.push(ValidationRule::MinLength(n));
+        self
+    }
+    pub fn max_length(mut self, n: usize) -> Self {
+        self.rules.push(ValidationRule::MaxLength(n));
+        self
+    }
+    pub fn min_value(mut self, v: f64) -> Self {
+        self.rules.push(ValidationRule::MinValue(v));
+        self
+    }
+    pub fn max_value(mut self, v: f64) -> Self {
+        self.rules.push(ValidationRule::MaxValue(v));
+        self
+    }
+    pub fn email(mut self) -> Self {
+        self.rules.push(ValidationRule::Email);
+        self
+    }
+    pub fn pattern(mut self, p: &str) -> Self {
+        self.rules.push(ValidationRule::Pattern(p.to_string()));
+        self
+    }
+    pub fn label(mut self, l: &str) -> Self {
+        self.label = Some(l.to_string());
+        self
+    }
 
     /// Validate a single value. Returns errors (empty = valid).
     pub fn validate(&self, value: &str) -> Vec<ValidationError> {
@@ -59,32 +90,48 @@ impl FieldValidator {
         for rule in &self.rules {
             let err = match rule {
                 ValidationRule::Required => {
-                    if value.trim().is_empty() { Some((format!("{} is required", label), "required")) } else { None }
+                    if value.trim().is_empty() {
+                        Some((format!("{} is required", label), "required"))
+                    } else {
+                        None
+                    }
                 }
                 ValidationRule::MinLength(n) => {
-                    if value.len() < *n { Some((format!("{} must be at least {} characters", label, n), "min_length")) } else { None }
+                    if value.len() < *n {
+                        Some((format!("{} must be at least {} characters", label, n), "min_length"))
+                    } else {
+                        None
+                    }
                 }
                 ValidationRule::MaxLength(n) => {
-                    if value.len() > *n { Some((format!("{} must be at most {} characters", label, n), "max_length")) } else { None }
-                }
-                ValidationRule::MinValue(v) => {
-                    match value.parse::<f64>() {
-                        Ok(n) if n < *v => Some((format!("{} must be at least {}", label, v), "min_value")),
-                        Err(_) => Some((format!("{} must be a number", label), "min_value")),
-                        _ => None,
+                    if value.len() > *n {
+                        Some((format!("{} must be at most {} characters", label, n), "max_length"))
+                    } else {
+                        None
                     }
                 }
-                ValidationRule::MaxValue(v) => {
-                    match value.parse::<f64>() {
-                        Ok(n) if n > *v => Some((format!("{} must be at most {}", label, v), "max_value")),
-                        _ => None,
-                    }
-                }
+                ValidationRule::MinValue(v) => match value.parse::<f64>() {
+                    Ok(n) if n < *v => Some((format!("{} must be at least {}", label, v), "min_value")),
+                    Err(_) => Some((format!("{} must be a number", label), "min_value")),
+                    _ => None,
+                },
+                ValidationRule::MaxValue(v) => match value.parse::<f64>() {
+                    Ok(n) if n > *v => Some((format!("{} must be at most {}", label, v), "max_value")),
+                    _ => None,
+                },
                 ValidationRule::Email => {
-                    if !is_email_like(value) { Some((format!("{} must be a valid email", label), "email")) } else { None }
+                    if !is_email_like(value) {
+                        Some((format!("{} must be a valid email", label), "email"))
+                    } else {
+                        None
+                    }
                 }
                 ValidationRule::Pattern(p) => {
-                    if !simple_pattern_match(p, value) { Some((format!("{} format is invalid", label), "pattern")) } else { None }
+                    if !simple_pattern_match(p, value) {
+                        Some((format!("{} format is invalid", label), "pattern"))
+                    } else {
+                        None
+                    }
                 }
                 ValidationRule::Custom { message: _, .. } => {
                     // Custom rules are evaluated externally; pass through if action tag says "invalid"
@@ -92,7 +139,11 @@ impl FieldValidator {
                 }
             };
             if let Some((msg, rule_name)) = err {
-                errors.push(ValidationError { field: self.field_name.clone(), message: msg, rule: rule_name.to_string() });
+                errors.push(ValidationError {
+                    field: self.field_name.clone(),
+                    message: msg,
+                    rule: rule_name.to_string(),
+                });
             }
         }
         errors
@@ -108,9 +159,14 @@ pub struct FormValidator {
 }
 
 impl FormValidator {
-    pub fn new() -> Self { Self { fields: Vec::new() } }
+    pub fn new() -> Self {
+        Self { fields: Vec::new() }
+    }
 
-    pub fn add_field(mut self, fv: FieldValidator) -> Self { self.fields.push(fv); self }
+    pub fn add_field(mut self, fv: FieldValidator) -> Self {
+        self.fields.push(fv);
+        self
+    }
 
     /// Validate all fields. Returns field → errors map. Empty map = all valid.
     pub fn validate(&self, values: &HashMap<String, String>) -> HashMap<String, Vec<ValidationError>> {
@@ -132,21 +188,26 @@ impl FormValidator {
 
     /// Get first error per field (for display).
     pub fn first_errors(&self, values: &HashMap<String, String>) -> HashMap<String, String> {
-        self.validate(values).into_iter()
+        self.validate(values)
+            .into_iter()
             .filter_map(|(k, errs)| errs.into_iter().next().map(|e| (k, e.message)))
             .collect()
     }
 }
 
 impl Default for FormValidator {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 fn is_email_like(s: &str) -> bool {
     let parts: Vec<&str> = s.split('@').collect();
-    if parts.len() != 2 { return false; }
+    if parts.len() != 2 {
+        return false;
+    }
     let local = parts[0];
     let domain = parts[1];
     !local.is_empty() && domain.contains('.') && domain.len() > 2
@@ -154,7 +215,9 @@ fn is_email_like(s: &str) -> bool {
 
 /// Simple glob-like pattern match (supports `*` as wildcard).
 fn simple_pattern_match(pattern: &str, value: &str) -> bool {
-    if pattern.is_empty() { return true; }
+    if pattern.is_empty() {
+        return true;
+    }
     // Try anchored prefix/suffix matching
     if let Some(suffix) = pattern.strip_prefix('*') {
         value.ends_with(suffix)

@@ -1,37 +1,37 @@
-/// NaN-boxing for Killer VM hot-path scalar values.
-///
-/// A 64-bit IEEE 754 double has space in its NaN payload.
-/// We use the "NaN-tagging" trick used by LuaJIT, JavaScriptCore, etc.
-///
-/// Layout:
-///   Normal f64:    any value where bits [63..51] are NOT all set to NaN pattern
-///   NaN-tagged:    bits [63..51] = 0x7FF8 (quiet NaN marker)
-///                 bits [50..48] = 3-bit TYPE TAG
-///                 bits [47.. 0] = payload (48 bits)
-///
-/// Type tags:
-///   TAG_FLOAT  = 0  — not used (normal f64 is never a NaN-tagged value)
-///   TAG_BOOL   = 1  — payload: 0 = false, 1 = true
-///   TAG_NULL   = 2  — payload: 0
-///   TAG_TRIT   = 3  — payload: 0xFF = -1 (T_NEG), 0x00 = 0 (T_ZERO), 0x01 = 1 (T_POS)
-///   TAG_INT    = 4  — payload: i32 as two's complement in low 32 bits
-///   TAG_HEAP   = 5  — payload: index into heap (Arc<HeapValue>)
-///
-/// A value that is a real f64 (not NaN, or not our sentinel NaN) is stored directly.
-///
-/// Performance:
-///   copy:   8 bytes, stack-allocated (like f64 itself)
-///   clone:  memcpy 8 bytes — no heap allocation for scalars
-///   match:  bit-extract tag — 1-2 CPU instructions
+//! NaN-boxing for Killer VM hot-path scalar values.
+//!
+//! A 64-bit IEEE 754 double has space in its NaN payload.
+//! We use the "NaN-tagging" trick used by LuaJIT, JavaScriptCore, etc.
+//!
+//! Layout:
+//!   Normal f64:    any value where bits [63..51] are NOT all set to NaN pattern
+//!   NaN-tagged:    bits [63..51] = 0x7FF8 (quiet NaN marker)
+//!                 bits [50..48] = 3-bit TYPE TAG
+//!                 bits [47.. 0] = payload (48 bits)
+//!
+//! Type tags:
+//!   TAG_FLOAT  = 0  — not used (normal f64 is never a NaN-tagged value)
+//!   TAG_BOOL   = 1  — payload: 0 = false, 1 = true
+//!   TAG_NULL   = 2  — payload: 0
+//!   TAG_TRIT   = 3  — payload: 0xFF = -1 (T_NEG), 0x00 = 0 (T_ZERO), 0x01 = 1 (T_POS)
+//!   TAG_INT    = 4  — payload: i32 as two's complement in low 32 bits
+//!   TAG_HEAP   = 5  — payload: index into heap (Arc<HeapValue>)
+//!
+//! A value that is a real f64 (not NaN, or not our sentinel NaN) is stored directly.
+//!
+//! Performance:
+//!   copy:   8 bytes, stack-allocated (like f64 itself)
+//!   clone:  memcpy 8 bytes — no heap allocation for scalars
+//!   match:  bit-extract tag — 1-2 CPU instructions
 
-const NAN_MASK: u64  = 0x7FF8_0000_0000_0000; // quiet NaN mask
-const TAG_BITS: u64  = 0x0007_0000_0000_0000; // 3 tag bits at [50..48]
-const PAY_MASK: u64  = 0x0000_FFFF_FFFF_FFFF; // 48 payload bits
+const NAN_MASK: u64 = 0x7FF8_0000_0000_0000; // quiet NaN mask
+const TAG_BITS: u64 = 0x0007_0000_0000_0000; // 3 tag bits at [50..48]
+const PAY_MASK: u64 = 0x0000_FFFF_FFFF_FFFF; // 48 payload bits
 
-const TAG_BOOL: u64  = 1;
-const TAG_NULL: u64  = 2;
-const TAG_TRIT: u64  = 3;
-const TAG_INT:  u64  = 4;
+const TAG_BOOL: u64 = 1;
+const TAG_NULL: u64 = 2;
+const TAG_TRIT: u64 = 3;
+const TAG_INT: u64 = 4;
 
 /// A scalar value that fits in 8 bytes with zero heap allocation.
 #[derive(Copy, Clone, PartialEq)]
@@ -92,19 +92,29 @@ impl NanBox {
     // ---- type queries -------------------------------------------------------
 
     #[inline(always)]
-    pub fn is_number(self) -> bool { !self.is_tagged() }
+    pub fn is_number(self) -> bool {
+        !self.is_tagged()
+    }
 
     #[inline(always)]
-    pub fn is_bool(self) -> bool  { self.is_tagged() && self.tag() == TAG_BOOL }
+    pub fn is_bool(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_BOOL
+    }
 
     #[inline(always)]
-    pub fn is_null(self) -> bool  { self.is_tagged() && self.tag() == TAG_NULL }
+    pub fn is_null(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_NULL
+    }
 
     #[inline(always)]
-    pub fn is_trit(self) -> bool  { self.is_tagged() && self.tag() == TAG_TRIT }
+    pub fn is_trit(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_TRIT
+    }
 
     #[inline(always)]
-    pub fn is_int(self) -> bool   { self.is_tagged() && self.tag() == TAG_INT  }
+    pub fn is_int(self) -> bool {
+        self.is_tagged() && self.tag() == TAG_INT
+    }
 
     // ---- extractors ---------------------------------------------------------
 
@@ -238,23 +248,40 @@ impl NanBox {
 
     #[inline(always)]
     pub fn is_truthy(self) -> bool {
-        if self.is_number()  { return self.as_f64() != 0.0; }
-        if self.is_bool()    { return self.as_bool(); }
-        if self.is_null()    { return false; }
-        if self.is_trit()    { return self.as_trit() > 0; }
-        if self.is_int()     { return self.as_i32() != 0; }
+        if self.is_number() {
+            return self.as_f64() != 0.0;
+        }
+        if self.is_bool() {
+            return self.as_bool();
+        }
+        if self.is_null() {
+            return false;
+        }
+        if self.is_trit() {
+            return self.as_trit() > 0;
+        }
+        if self.is_int() {
+            return self.as_i32() != 0;
+        }
         true // heap types are truthy
     }
 }
 
 impl std::fmt::Debug for NanBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.is_number()     { write!(f, "NanBox(f64={})", self.as_f64()) }
-        else if self.is_bool()  { write!(f, "NanBox(bool={})", self.as_bool()) }
-        else if self.is_null()  { write!(f, "NanBox(null)") }
-        else if self.is_trit()  { write!(f, "NanBox(trit={})", self.as_trit()) }
-        else if self.is_int()   { write!(f, "NanBox(i32={})", self.as_i32()) }
-        else                    { write!(f, "NanBox(heap={:#018x})", self.0) }
+        if self.is_number() {
+            write!(f, "NanBox(f64={})", self.as_f64())
+        } else if self.is_bool() {
+            write!(f, "NanBox(bool={})", self.as_bool())
+        } else if self.is_null() {
+            write!(f, "NanBox(null)")
+        } else if self.is_trit() {
+            write!(f, "NanBox(trit={})", self.as_trit())
+        } else if self.is_int() {
+            write!(f, "NanBox(i32={})", self.as_i32())
+        } else {
+            write!(f, "NanBox(heap={:#018x})", self.0)
+        }
     }
 }
 
@@ -271,8 +298,8 @@ mod tests {
     fn test_round_trip() {
         assert_eq!(NanBox::from_f64(42.0).as_f64(), 42.0);
         assert_eq!(NanBox::from_f64(0.0).as_f64(), 0.0);
-        assert_eq!(NanBox::from_bool(true).as_bool(), true);
-        assert_eq!(NanBox::from_bool(false).as_bool(), false);
+        assert!(NanBox::from_bool(true).as_bool());
+        assert!(!NanBox::from_bool(false).as_bool());
         assert!(NanBox::null().is_null());
         assert_eq!(NanBox::from_trit(1).as_trit(), 1);
         assert_eq!(NanBox::from_trit(-1).as_trit(), -1);
@@ -296,7 +323,7 @@ mod tests {
         let a = NanBox::from_f64(3.0);
         let b = NanBox::from_f64(4.0);
         assert_eq!(a.try_add(b).unwrap().as_f64(), 7.0);
-        assert_eq!(a.try_lt(b).unwrap().as_bool(), true);
+        assert!(a.try_lt(b).unwrap().as_bool());
     }
 
     #[test]

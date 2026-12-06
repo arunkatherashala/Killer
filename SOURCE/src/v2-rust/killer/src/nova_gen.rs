@@ -33,11 +33,11 @@ pub fn encode_png(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.push(8);  // bit depth
-    ihdr.push(2);  // colour type: RGB
-    ihdr.push(0);  // compression method
-    ihdr.push(0);  // filter method
-    ihdr.push(0);  // interlace method
+    ihdr.push(8); // bit depth
+    ihdr.push(2); // colour type: RGB
+    ihdr.push(0); // compression method
+    ihdr.push(0); // filter method
+    ihdr.push(0); // interlace method
     write_chunk(&mut out, b"IHDR", &ihdr);
 
     // IDAT chunk: filter each row (None filter = 0x00), then zlib-deflate
@@ -94,11 +94,11 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
     // DEFLATE stored blocks (BTYPE=00), max 65535 bytes each
     let mut pos = 0;
     while pos < data.len() {
-        let end  = (pos + 65535).min(data.len());
+        let end = (pos + 65535).min(data.len());
         let bfin = if end == data.len() { 1u8 } else { 0u8 };
-        let len  = (end - pos) as u16;
+        let len = (end - pos) as u16;
         let nlen = !len;
-        out.push(bfin);             // BFINAL | BTYPE(00)
+        out.push(bfin); // BFINAL | BTYPE(00)
         out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(&nlen.to_le_bytes());
         out.extend_from_slice(&data[pos..end]);
@@ -109,7 +109,7 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
     let (mut s1, mut s2) = (1u32, 0u32);
     for &b in data {
         s1 = (s1 + b as u32) % 65521;
-        s2 = (s2 + s1)        % 65521;
+        s2 = (s2 + s1) % 65521;
     }
     out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
     out
@@ -121,15 +121,21 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
 
 struct Rng(u64);
 impl Rng {
-    fn new(seed: u64) -> Self { Rng(if seed == 0 { 0xDEAD_BEEF_CAFE_BABEu64 } else { seed }) }
+    fn new(seed: u64) -> Self {
+        Rng(if seed == 0 { 0xDEAD_BEEF_CAFE_BABEu64 } else { seed })
+    }
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn f(&mut self) -> f64 { (self.next() >> 11) as f64 / (1u64 << 53) as f64 }
-    fn range(&mut self, lo: f64, hi: f64) -> f64 { lo + self.f() * (hi - lo) }
+    fn f(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + self.f() * (hi - lo)
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -137,19 +143,30 @@ impl Rng {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn hash2(x: i32, y: i32) -> f64 {
-    let mut h = (x as u64).wrapping_mul(1_619).wrapping_add((y as u64).wrapping_mul(31_337));
-    h ^= h >> 16; h = h.wrapping_mul(0x45d9f3b); h ^= h >> 16;
+    let mut h = (x as u64)
+        .wrapping_mul(1_619)
+        .wrapping_add((y as u64).wrapping_mul(31_337));
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x45d9f3b);
+    h ^= h >> 16;
     (h & 0xFFFF) as f64 / 65535.0
 }
 
-fn smooth(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+fn smooth(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
 
 fn value_noise(x: f64, y: f64) -> f64 {
-    let xi = x.floor() as i32; let xf = x - x.floor();
-    let yi = y.floor() as i32; let yf = y - y.floor();
-    let v00 = hash2(xi, yi); let v10 = hash2(xi + 1, yi);
-    let v01 = hash2(xi, yi + 1); let v11 = hash2(xi + 1, yi + 1);
-    let sx = smooth(xf); let sy = smooth(yf);
+    let xi = x.floor() as i32;
+    let xf = x - x.floor();
+    let yi = y.floor() as i32;
+    let yf = y - y.floor();
+    let v00 = hash2(xi, yi);
+    let v10 = hash2(xi + 1, yi);
+    let v01 = hash2(xi, yi + 1);
+    let v11 = hash2(xi + 1, yi + 1);
+    let sx = smooth(xf);
+    let sy = smooth(yf);
     let a = v00 + sx * (v10 - v00);
     let b = v01 + sx * (v11 - v01);
     a + sy * (b - a)
@@ -160,8 +177,8 @@ fn fbm(x: f64, y: f64, octaves: u32) -> f64 {
     // Cap at 3 octaves for performance (128x128 @ 3 = ~50K hash calls total)
     let oct = octaves.min(3);
     for _ in 0..oct {
-        val  += amp * value_noise(x * freq, y * freq);
-        amp  *= 0.5;
+        val += amp * value_noise(x * freq, y * freq);
+        amp *= 0.5;
         freq *= 2.0;
     }
     val
@@ -171,7 +188,7 @@ fn fbm(x: f64, y: f64, octaves: u32) -> f64 {
 // Colour helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn lerp_col(a: (u8,u8,u8), b: (u8,u8,u8), t: f64) -> (u8,u8,u8) {
+fn lerp_col(a: (u8, u8, u8), b: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
     let t = t.clamp(0.0, 1.0);
     (
         (a.0 as f64 + (b.0 as f64 - a.0 as f64) * t) as u8,
@@ -180,7 +197,7 @@ fn lerp_col(a: (u8,u8,u8), b: (u8,u8,u8), t: f64) -> (u8,u8,u8) {
     )
 }
 
-fn add_col(a: (u8,u8,u8), b: (u8,u8,u8), w: f64) -> (u8,u8,u8) {
+fn add_col(a: (u8, u8, u8), b: (u8, u8, u8), w: f64) -> (u8, u8, u8) {
     (
         ((a.0 as f64 + b.0 as f64 * w).min(255.0)) as u8,
         ((a.1 as f64 + b.1 as f64 * w).min(255.0)) as u8,
@@ -188,16 +205,24 @@ fn add_col(a: (u8,u8,u8), b: (u8,u8,u8), w: f64) -> (u8,u8,u8) {
     )
 }
 
-fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8,u8,u8) {
+fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
     let h = h.rem_euclid(360.0);
     let c = v * s;
     let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
     let m = v - c;
     let (r, g, b) = match h as u32 / 60 {
-        0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x),
-        3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x),
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
     };
-    (((r+m)*255.0) as u8, ((g+m)*255.0) as u8, ((b+m)*255.0) as u8)
+    (
+        ((r + m) * 255.0) as u8,
+        ((g + m) * 255.0) as u8,
+        ((b + m) * 255.0) as u8,
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -207,14 +232,18 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8,u8,u8) {
 const W: u32 = 512;
 const H: u32 = 512;
 
-pub fn img_width() -> u32 { W }
-pub fn img_height() -> u32 { H }
+pub fn img_width() -> u32 {
+    W
+}
+pub fn img_height() -> u32 {
+    H
+}
 
 /// Nature: sky gradient + FBM terrain + sun glow
 fn scene_nature(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
-    let sun_x = rng.range(0.3, 0.7) as f64;
-    let horizon = rng.range(0.38, 0.52) as f64;
+    let sun_x = rng.range(0.3, 0.7);
+    let horizon = rng.range(0.38, 0.52);
     let time = rng.range(0.0, 1.0);
     // Sky colours: dawn/dusk/midday
     let (sky_top, sky_mid, sky_hor) = if time < 0.33 {
@@ -227,7 +256,7 @@ fn scene_nature(seed: u64) -> Vec<u8> {
         // Sunset — orange/purple
         ((20u8, 5u8, 40u8), (200u8, 70u8, 30u8), (255u8, 170u8, 80u8))
     };
-    let ground_col: (u8,u8,u8) = (
+    let ground_col: (u8, u8, u8) = (
         (30 + (rng.next() % 40) as u8),
         (80 + (rng.next() % 60) as u8),
         (20 + (rng.next() % 30) as u8),
@@ -235,10 +264,10 @@ fn scene_nature(seed: u64) -> Vec<u8> {
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
-        let yf  = y as f64 / H as f64;
+        let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             if yf < horizon {
                 // Sky
@@ -249,20 +278,21 @@ fn scene_nature(seed: u64) -> Vec<u8> {
                     lerp_col(sky_mid, sky_hor, (t - 0.5) * 2.0)
                 };
                 // Sun glow
-                let dx = xf - sun_x; let dy = yf - (horizon * 0.7);
-                let dist = (dx*dx + dy*dy).sqrt();
+                let dx = xf - sun_x;
+                let dy = yf - (horizon * 0.7);
+                let dist = (dx * dx + dy * dy).sqrt();
                 let glow = (1.0 - (dist / 0.35).min(1.0)).powf(2.5);
                 let col = add_col(col, (255, 240, 180), glow * 0.85);
                 // Clouds via FBM
                 let cloud = (fbm(xf * 4.0, yf * 3.0, 3) - 0.55).max(0.0) * 3.0;
                 let col = lerp_col(col, (240, 240, 255), cloud.min(1.0) * 0.7);
-                (px[i], px[i+1], px[i+2]) = col;
+                (px[i], px[i + 1], px[i + 2]) = col;
             } else {
                 // Ground with terrain noise
-                let tf  = (yf - horizon) / (1.0 - horizon);
-                let n   = fbm(xf * 3.0, tf * 2.0, 3);
+                let tf = (yf - horizon) / (1.0 - horizon);
+                let n = fbm(xf * 3.0, tf * 2.0, 3);
                 let col = lerp_col(ground_col, (20, 50, 10), n * 0.7 + tf * 0.3);
-                (px[i], px[i+1], px[i+2]) = col;
+                (px[i], px[i + 1], px[i + 2]) = col;
             }
         }
     }
@@ -282,7 +312,7 @@ fn scene_space(seed: u64) -> Vec<u8> {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             // Deep space bg
             let n1 = fbm(xf * 2.0 + 0.5, yf * 2.0, 2);
@@ -302,8 +332,9 @@ fn scene_space(seed: u64) -> Vec<u8> {
             };
 
             // Planet
-            let dx = xf - planet_x; let dy = yf - planet_y;
-            let dist = (dx*dx + dy*dy).sqrt();
+            let dx = xf - planet_x;
+            let dy = yf - planet_y;
+            let dist = (dx * dx + dy * dy).sqrt();
             let col = if dist < planet_r {
                 let t = dist / planet_r;
                 let surface = fbm(xf * 10.0, yf * 10.0, 4);
@@ -321,7 +352,7 @@ fn scene_space(seed: u64) -> Vec<u8> {
                 col
             };
 
-            (px[i], px[i+1], px[i+2]) = col;
+            (px[i], px[i + 1], px[i + 2]) = col;
         }
     }
     px
@@ -331,25 +362,34 @@ fn scene_space(seed: u64) -> Vec<u8> {
 fn scene_city(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
     let num_buildings = (rng.range(6.0, 14.0)) as u32;
-    struct Building { x: f64, w: f64, h: f64, col: (u8,u8,u8) }
-    let buildings: Vec<Building> = (0..num_buildings).map(|_| {
-        let hue = rng.range(0.0, 360.0);
-        Building {
-            x: rng.f(), w: rng.range(0.04, 0.14), h: rng.range(0.25, 0.75),
-            col: hsv_to_rgb(hue, 0.9, 0.9),
-        }
-    }).collect();
+    struct Building {
+        x: f64,
+        w: f64,
+        h: f64,
+        col: (u8, u8, u8),
+    }
+    let buildings: Vec<Building> = (0..num_buildings)
+        .map(|_| {
+            let hue = rng.range(0.0, 360.0);
+            Building {
+                x: rng.f(),
+                w: rng.range(0.04, 0.14),
+                h: rng.range(0.25, 0.75),
+                col: hsv_to_rgb(hue, 0.9, 0.9),
+            }
+        })
+        .collect();
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             // Night sky gradient
             let sky_n = fbm(xf * 3.0, yf * 1.5, 3);
-            let base  = lerp_col((5, 2, 20), (15, 8, 50), sky_n);
+            let base = lerp_col((5, 2, 20), (15, 8, 50), sky_n);
 
             // Neon light bloom from buildings
             let mut col = base;
@@ -369,12 +409,8 @@ fn scene_city(seed: u64) -> Vec<u8> {
                     // Building face with slight neon tint from windows
                     let win_n = value_noise(xf * 40.0, yf * 20.0);
                     let win_on = win_n > 0.7;
-                    let bface = lerp_col((8, 8, 18), (20, 15, 40), fbm(xf*8.0, yf*8.0, 2));
-                    col = if win_on {
-                        lerp_col(bface, b.col, 0.4)
-                    } else {
-                        bface
-                    };
+                    let bface = lerp_col((8, 8, 18), (20, 15, 40), fbm(xf * 8.0, yf * 8.0, 2));
+                    col = if win_on { lerp_col(bface, b.col, 0.4) } else { bface };
                 }
             }
 
@@ -384,14 +420,14 @@ fn scene_city(seed: u64) -> Vec<u8> {
                 let reflect_y = 2.0 * 0.85 - yf;
                 let ry = ((reflect_y * H as f64) as u32).min(H - 1);
                 let ri = (ry * W + x) as usize * 3;
-                let reflect = (px[ri], px[ri+1], px[ri+2]);
+                let reflect = (px[ri], px[ri + 1], px[ri + 2]);
                 // Ripple distortion
-                let rip = (value_noise(xf * 30.0, (1.0-yf) * 10.0) - 0.5) * 0.03;
+                let rip = (value_noise(xf * 30.0, (1.0 - yf) * 10.0) - 0.5) * 0.03;
                 let _ = rip;
                 col = lerp_col(col, lerp_col(reflect, (5, 5, 20), 0.3), rf * 0.7);
             }
 
-            (px[i], px[i+1], px[i+2]) = col;
+            (px[i], px[i + 1], px[i + 2]) = col;
         }
     }
     px
@@ -407,12 +443,12 @@ fn scene_fire(seed: u64) -> Vec<u8> {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             // Flame height FBM — rises from bottom
             let flame_n = fbm(xf * 2.5 + offset, (1.0 - yf) * 3.0 + offset * 0.5, 4);
-            let heat    = (flame_n * 1.8 - yf * 1.2).clamp(0.0, 1.0);
-            let embers  = fbm(xf * 8.0 + offset, yf * 8.0, 3);
+            let heat = (flame_n * 1.8 - yf * 1.2).clamp(0.0, 1.0);
+            let embers = fbm(xf * 8.0 + offset, yf * 8.0, 3);
 
             let col = if heat > 0.6 {
                 lerp_col((220, 180, 0), (255, 255, 200), (heat - 0.6) / 0.4)
@@ -424,9 +460,9 @@ fn scene_fire(seed: u64) -> Vec<u8> {
 
             // Ember sparks
             let spark = (embers - 0.8).max(0.0) / 0.2 * heat;
-            let col   = lerp_col(col, (255, 255, 255), spark * 0.7);
+            let col = lerp_col(col, (255, 255, 255), spark * 0.7);
 
-            (px[i], px[i+1], px[i+2]) = col;
+            (px[i], px[i + 1], px[i + 2]) = col;
         }
     }
     px
@@ -436,15 +472,15 @@ fn scene_fire(seed: u64) -> Vec<u8> {
 fn scene_ocean(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
     let horizon = rng.range(0.35, 0.45);
-    let sun_x   = rng.range(0.3, 0.7);
-    let time    = rng.range(0.0, 100.0);
+    let sun_x = rng.range(0.3, 0.7);
+    let time = rng.range(0.0, 100.0);
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             if yf < horizon {
                 // Sky
@@ -453,24 +489,24 @@ fn scene_ocean(seed: u64) -> Vec<u8> {
                 // Sun
                 let dx = xf - sun_x;
                 let dy = yf - horizon * 0.4;
-                let glow = (1.0 - ((dx*dx + dy*dy).sqrt() / 0.25).min(1.0)).powf(3.0);
+                let glow = (1.0 - ((dx * dx + dy * dy).sqrt() / 0.25).min(1.0)).powf(3.0);
                 let col = add_col(col, (255, 240, 180), glow * 0.9);
-                (px[i], px[i+1], px[i+2]) = col;
+                (px[i], px[i + 1], px[i + 2]) = col;
             } else {
                 // Ocean waves
                 let wf = (yf - horizon) / (1.0 - horizon);
                 let wave = fbm(xf * 4.0 + time * 0.1, wf * 3.0 + time * 0.05, 4);
                 let depth = lerp_col((0, 20, 80), (0, 80, 160), wf);
-                let col   = lerp_col(depth, (30, 120, 200), wave * 0.5);
+                let col = lerp_col(depth, (30, 120, 200), wave * 0.5);
                 // Sun path on water
                 let sun_path_dx = (xf - sun_x).abs();
-                let sun_refl    = (1.0 - (sun_path_dx / (0.25 + wf * 0.5)).min(1.0)).powf(4.0);
+                let sun_refl = (1.0 - (sun_path_dx / (0.25 + wf * 0.5)).min(1.0)).powf(4.0);
                 let col = add_col(col, (255, 240, 180), sun_refl * 0.5 * (1.0 - wf));
                 // Foam crests
                 let foam_n = value_noise(xf * 30.0, wf * 15.0 + time * 0.2);
-                let foam   = (foam_n - 0.75).max(0.0) / 0.25 * (1.0 - wf);
-                let col    = lerp_col(col, (220, 235, 255), foam * 0.9);
-                (px[i], px[i+1], px[i+2]) = col;
+                let foam = (foam_n - 0.75).max(0.0) / 0.25 * (1.0 - wf);
+                let col = lerp_col(col, (220, 235, 255), foam * 0.9);
+                (px[i], px[i + 1], px[i + 2]) = col;
             }
         }
     }
@@ -490,13 +526,13 @@ fn scene_fractal(seed: u64) -> Vec<u8> {
         let zy = (y as f64 / H as f64 - 0.5) / zoom + cy;
         for x in 0..W {
             let zx = (x as f64 / W as f64 - 0.5) * 1.5 / zoom + cx;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             let (mut re, mut im) = (0.0f64, 0.0f64);
             let mut iter = 0u32;
-            while iter < max_iter && re*re + im*im < 4.0 {
-                let new_re = re*re - im*im + zx;
-                im = 2.0*re*im + zy;
+            while iter < max_iter && re * re + im * im < 4.0 {
+                let new_re = re * re - im * im + zx;
+                im = 2.0 * re * im + zy;
                 re = new_re;
                 iter += 1;
             }
@@ -505,11 +541,11 @@ fn scene_fractal(seed: u64) -> Vec<u8> {
                 (0u8, 0u8, 0u8)
             } else {
                 // Smooth colouring
-                let smooth = iter as f64 + 1.0 - (re*re + im*im).ln().ln() / 2.0_f64.ln();
+                let smooth = iter as f64 + 1.0 - (re * re + im * im).ln().ln() / 2.0_f64.ln();
                 let hue = (smooth / max_iter as f64 * 360.0 + rng.range(0.0, 180.0)).rem_euclid(360.0);
                 hsv_to_rgb(hue, 0.85, if iter > max_iter / 2 { 0.9 } else { 0.6 })
             };
-            (px[i], px[i+1], px[i+2]) = col;
+            (px[i], px[i + 1], px[i + 2]) = col;
         }
     }
     px
@@ -522,16 +558,16 @@ fn scene_matrix(seed: u64) -> Vec<u8> {
     let num_cols = W / col_w;
 
     // Random head positions and speeds for each column
-    let heads: Vec<(f64, f64)> = (0..num_cols).map(|_| {
-        (rng.range(0.0, 1.0), rng.range(0.3, 1.2))
-    }).collect();
+    let heads: Vec<(f64, f64)> = (0..num_cols)
+        .map(|_| (rng.range(0.0, 1.0), rng.range(0.3, 1.2)))
+        .collect();
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
             let col_idx = (x / col_w) as usize;
 
             // Base: very dark green-tinted black
@@ -570,7 +606,7 @@ fn scene_matrix(seed: u64) -> Vec<u8> {
                     }
                 }
             }
-            (px[i], px[i+1], px[i+2]) = col;
+            (px[i], px[i + 1], px[i + 2]) = col;
         }
     }
     px
@@ -589,7 +625,7 @@ fn scene_abstract(seed: u64) -> Vec<u8> {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             let n1 = fbm(xf * scale1, yf * scale1, 4);
             let n2 = fbm(xf * scale2 + 5.0, yf * scale2 + 5.0, 3);
@@ -599,7 +635,7 @@ fn scene_abstract(seed: u64) -> Vec<u8> {
             let sat = 0.6 + n3 * 0.4;
             let val = 0.4 + n2 * 0.5 + n1 * 0.1;
 
-            (px[i], px[i+1], px[i+2]) = hsv_to_rgb(hue, sat.min(1.0), val.min(1.0));
+            (px[i], px[i + 1], px[i + 2]) = hsv_to_rgb(hue, sat.min(1.0), val.min(1.0));
         }
     }
     px
@@ -609,14 +645,14 @@ fn scene_abstract(seed: u64) -> Vec<u8> {
 fn scene_forest(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
     let mist_level = rng.range(0.5, 0.7);
-    let light_x    = rng.range(0.3, 0.7);
+    let light_x = rng.range(0.3, 0.7);
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             // Sky through canopy (top 40%)
             let n = fbm(xf * 3.5, yf * 2.0, 4);
@@ -649,17 +685,17 @@ fn scene_forest(seed: u64) -> Vec<u8> {
             };
 
             // God rays — diagonal light shafts
-            let ray_n  = value_noise(xf * 6.0 + yf * 2.0, yf * 0.5);
+            let ray_n = value_noise(xf * 6.0 + yf * 2.0, yf * 0.5);
             let ray_dx = (xf - light_x - yf * 0.3).abs();
-            let ray    = (1.0 - (ray_dx / 0.08).min(1.0)) * (1.0 - yf) * 0.4 * ray_n;
-            let col    = add_col(col, (200, 220, 150), ray);
+            let ray = (1.0 - (ray_dx / 0.08).min(1.0)) * (1.0 - yf) * 0.4 * ray_n;
+            let col = add_col(col, (200, 220, 150), ray);
 
             // Mist
             let mist_n = fbm(xf * 2.0, yf * 1.0 + 20.0, 3);
-            let mist   = ((mist_level - yf).max(0.0) / mist_level * mist_n).min(0.7);
-            let col    = lerp_col(col, (200, 220, 210), mist);
+            let mist = ((mist_level - yf).max(0.0) / mist_level * mist_n).min(0.7);
+            let col = lerp_col(col, (200, 220, 210), mist);
 
-            (px[i], px[i+1], px[i+2]) = col;
+            (px[i], px[i + 1], px[i + 2]) = col;
         }
     }
     px
@@ -669,14 +705,14 @@ fn scene_forest(seed: u64) -> Vec<u8> {
 fn scene_mountain(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
     let snow_line = rng.range(0.18, 0.32);
-    let horizon   = rng.range(0.5, 0.62);
+    let horizon = rng.range(0.5, 0.62);
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
         let yf = y as f64 / H as f64;
         for x in 0..W {
             let xf = x as f64 / W as f64;
-            let i  = (y * W + x) as usize * 3;
+            let i = (y * W + x) as usize * 3;
 
             // Sky
             let sky_col = lerp_col((60, 120, 220), (160, 200, 255), yf / horizon.min(1.0));
@@ -686,9 +722,9 @@ fn scene_mountain(seed: u64) -> Vec<u8> {
                 let n = fbm(xf * scale + ox, 0.5, 5);
                 horizon - n * amp
             };
-            let r1 = ridge(0.0,   2.0, 0.4); // far range
-            let r2 = ridge(5.0,   3.0, 0.35); // mid range
-            let r3 = ridge(12.0,  4.5, 0.28); // near range
+            let r1 = ridge(0.0, 2.0, 0.4); // far range
+            let r2 = ridge(5.0, 3.0, 0.35); // mid range
+            let r3 = ridge(12.0, 4.5, 0.28); // near range
 
             let col = if yf < r1 {
                 sky_col
@@ -701,22 +737,22 @@ fn scene_mountain(seed: u64) -> Vec<u8> {
             } else if yf < r3 {
                 // Mid mountains
                 let tf = (yf - r2) / (r3 - r2).max(0.001);
-                let n   = fbm(xf * 8.0, yf * 8.0, 3);
+                let n = fbm(xf * 8.0, yf * 8.0, 3);
                 let rock = lerp_col((70, 65, 60), (90, 85, 80), n);
                 let snow_t = ((snow_line + 0.1) - tf * 0.3).max(0.0).min(1.0);
                 lerp_col(rock, (245, 248, 255), snow_t)
             } else {
                 // Foreground — meadow/pine fade
-                let n  = fbm(xf * 4.0, yf * 3.0, 4);
+                let n = fbm(xf * 4.0, yf * 3.0, 4);
                 let tf = (yf - r3).max(0.0);
                 lerp_col((30, 80, 25), (50, 100, 40), n * 0.7 + tf * 0.3)
             };
 
             // Atmospheric haze
             let haze = (rng.range(0.0, 0.0) + 0.0) * 0.0; // distance-based haze placeholder
-            let _    = haze;
+            let _ = haze;
 
-            (px[i], px[i+1], px[i+2]) = col;
+            (px[i], px[i + 1], px[i + 2]) = col;
         }
     }
     px
@@ -726,7 +762,7 @@ fn scene_mountain(seed: u64) -> Vec<u8> {
 fn scene_wildlife(seed: u64, prompt: &str) -> Vec<u8> {
     let mut rng = Rng::new(seed);
     let horizon = 0.55;
-    let sun_x = rng.range(0.35, 0.65) as f64;
+    let sun_x = rng.range(0.35, 0.65);
     let sun_y = 0.35;
 
     // Determine silhouette shape from animal type
@@ -767,21 +803,17 @@ fn scene_wildlife(seed: u64, prompt: &str) -> Vec<u8> {
 
             // Neck (connecting body to head)
             let neck_w = head_r * 0.8;
-            let in_neck = has_long_neck
-                && (xf - neck_cx).abs() < neck_w
-                && yf > (body_cy + head_dy) && yf < body_cy;
-            let in_neck2 = !has_long_neck
-                && (xf - neck_cx).abs() < head_r * 1.2
-                && yf > head_cy && yf < body_cy;
+            let in_neck = has_long_neck && (xf - neck_cx).abs() < neck_w && yf > (body_cy + head_dy) && yf < body_cy;
+            let in_neck2 = !has_long_neck && (xf - neck_cx).abs() < head_r * 1.2 && yf > head_cy && yf < body_cy;
 
             // Legs (4 ellipses below body)
             let leg_w = body_w * 0.15;
-            let in_legs = yf > body_cy && yf < body_cy + leg_h && (
-                   (xf - (body_cx - body_w * 0.6)).abs() < leg_w
-                || (xf - (body_cx - body_w * 0.2)).abs() < leg_w
-                || (xf - (body_cx + body_w * 0.2)).abs() < leg_w
-                || (xf - (body_cx + body_w * 0.6)).abs() < leg_w
-            );
+            let in_legs = yf > body_cy
+                && yf < body_cy + leg_h
+                && ((xf - (body_cx - body_w * 0.6)).abs() < leg_w
+                    || (xf - (body_cx - body_w * 0.2)).abs() < leg_w
+                    || (xf - (body_cx + body_w * 0.2)).abs() < leg_w
+                    || (xf - (body_cx + body_w * 0.6)).abs() < leg_w);
 
             let in_silhouette = in_body || in_head || in_neck || in_neck2 || in_legs;
 
@@ -794,16 +826,17 @@ fn scene_wildlife(seed: u64, prompt: &str) -> Vec<u8> {
                     lerp_col((220, 80, 30), (255, 200, 100), (t - 0.4) / 0.6)
                 };
                 // Sun glow
-                let sdx = xf - sun_x; let sdy = yf - sun_y;
+                let sdx = xf - sun_x;
+                let sdy = yf - sun_y;
                 let dist = (sdx * sdx + sdy * sdy).sqrt();
                 let glow = (1.0 - (dist / 0.25).min(1.0)).powf(2.0);
                 let col = add_col(sky, (255, 240, 160), glow * 0.9);
 
                 if in_silhouette {
                     // Dark silhouette against bright sky
-                    (px[i], px[i+1], px[i+2]) = (15, 10, 8);
+                    (px[i], px[i + 1], px[i + 2]) = (15, 10, 8);
                 } else {
-                    (px[i], px[i+1], px[i+2]) = col;
+                    (px[i], px[i + 1], px[i + 2]) = col;
                 }
             } else {
                 // Ground — savanna grass
@@ -814,9 +847,9 @@ fn scene_wildlife(seed: u64, prompt: &str) -> Vec<u8> {
                 let col = lerp_col(grass_base, grass_dark, tf * 0.6 + n * 0.4);
 
                 if in_silhouette {
-                    (px[i], px[i+1], px[i+2]) = (15, 10, 8);
+                    (px[i], px[i + 1], px[i + 2]) = (15, 10, 8);
                 } else {
-                    (px[i], px[i+1], px[i+2]) = col;
+                    (px[i], px[i + 1], px[i + 2]) = col;
                 }
             }
         }
@@ -827,8 +860,8 @@ fn scene_wildlife(seed: u64, prompt: &str) -> Vec<u8> {
 /// Desert: sand dunes + warm sky + heat haze
 fn scene_desert(seed: u64) -> Vec<u8> {
     let mut rng = Rng::new(seed);
-    let sun_x = rng.range(0.3, 0.7) as f64;
-    let horizon = rng.range(0.42, 0.55) as f64;
+    let sun_x = rng.range(0.3, 0.7);
+    let horizon = rng.range(0.42, 0.55);
 
     let mut px = vec![0u8; (W * H * 3) as usize];
     for y in 0..H {
@@ -842,11 +875,12 @@ fn scene_desert(seed: u64) -> Vec<u8> {
                 let t = yf / horizon;
                 let sky = lerp_col((60, 120, 200), (240, 220, 180), t);
                 // Sun
-                let sdx = xf - sun_x; let sdy = yf - (horizon * 0.5);
+                let sdx = xf - sun_x;
+                let sdy = yf - (horizon * 0.5);
                 let dist = (sdx * sdx + sdy * sdy).sqrt();
                 let glow = (1.0 - (dist / 0.2).min(1.0)).powf(3.0);
                 let col = add_col(sky, (255, 250, 220), glow * 0.95);
-                (px[i], px[i+1], px[i+2]) = col;
+                (px[i], px[i + 1], px[i + 2]) = col;
             } else {
                 // Sand dunes with rolling noise
                 let tf = (yf - horizon) / (1.0 - horizon);
@@ -855,7 +889,7 @@ fn scene_desert(seed: u64) -> Vec<u8> {
                 let sand_light = (230, 200, 140);
                 let sand_shadow = (180, 140, 80);
                 let col = lerp_col(sand_light, sand_shadow, (tf * 0.4 + ridge + dune * 0.3).min(1.0));
-                (px[i], px[i+1], px[i+2]) = col;
+                (px[i], px[i + 1], px[i + 2]) = col;
             }
         }
     }
@@ -879,50 +913,125 @@ pub fn generate_native_image(prompt: &str) -> Vec<u8> {
     let p = prompt.to_lowercase();
     let seed = prompt_seed(&p);
 
-    let pixels = if p.contains("space") || p.contains("galaxy") || p.contains("star")
-              || p.contains("cosmos") || p.contains("nebula") || p.contains("universe")
-              || p.contains("planet") || p.contains("astronaut") {
+    let pixels = if p.contains("space")
+        || p.contains("galaxy")
+        || p.contains("star")
+        || p.contains("cosmos")
+        || p.contains("nebula")
+        || p.contains("universe")
+        || p.contains("planet")
+        || p.contains("astronaut")
+    {
         scene_space(seed)
-    } else if p.contains("city") || p.contains("neon") || p.contains("urban")
-           || p.contains("tokyo") || p.contains("cyber") || p.contains("night")
-           || p.contains("futuristic") || p.contains("skyscraper") {
+    } else if p.contains("city")
+        || p.contains("neon")
+        || p.contains("urban")
+        || p.contains("tokyo")
+        || p.contains("cyber")
+        || p.contains("night")
+        || p.contains("futuristic")
+        || p.contains("skyscraper")
+    {
         scene_city(seed)
-    } else if p.contains("fire") || p.contains("flame") || p.contains("lava")
-           || p.contains("volcano") || p.contains("blaze") || p.contains("burning") {
+    } else if p.contains("fire")
+        || p.contains("flame")
+        || p.contains("lava")
+        || p.contains("volcano")
+        || p.contains("blaze")
+        || p.contains("burning")
+    {
         scene_fire(seed)
-    } else if p.contains("ocean") || p.contains("sea") || p.contains("wave")
-           || p.contains("beach") || p.contains("coast") || p.contains("water") {
+    } else if p.contains("ocean")
+        || p.contains("sea")
+        || p.contains("wave")
+        || p.contains("beach")
+        || p.contains("coast")
+        || p.contains("water")
+    {
         scene_ocean(seed)
-    } else if p.contains("fractal") || p.contains("abstract") || p.contains("geometric")
-           || p.contains("pattern") || p.contains("mandelbrot") || p.contains("art") {
+    } else if p.contains("fractal")
+        || p.contains("abstract")
+        || p.contains("geometric")
+        || p.contains("pattern")
+        || p.contains("mandelbrot")
+        || p.contains("art")
+    {
         scene_fractal(seed)
-    } else if p.contains("code") || p.contains("matrix") || p.contains("hacker")
-           || p.contains("terminal") || p.contains("program") || p.contains("digital") {
+    } else if p.contains("code")
+        || p.contains("matrix")
+        || p.contains("hacker")
+        || p.contains("terminal")
+        || p.contains("program")
+        || p.contains("digital")
+    {
         scene_matrix(seed)
-    } else if p.contains("forest") || p.contains("jungle") || p.contains("tree")
-           || p.contains("woods") || p.contains("woodland") {
+    } else if p.contains("forest")
+        || p.contains("jungle")
+        || p.contains("tree")
+        || p.contains("woods")
+        || p.contains("woodland")
+    {
         scene_forest(seed)
-    } else if p.contains("mountain") || p.contains("peak") || p.contains("alpine")
-           || p.contains("himalaya") || p.contains("cliff") || p.contains("snow") {
+    } else if p.contains("mountain")
+        || p.contains("peak")
+        || p.contains("alpine")
+        || p.contains("himalaya")
+        || p.contains("cliff")
+        || p.contains("snow")
+    {
         scene_mountain(seed)
-    } else if p.contains("lion") || p.contains("elephant") || p.contains("tiger")
-           || p.contains("bear") || p.contains("wolf") || p.contains("deer")
-           || p.contains("horse") || p.contains("eagle") || p.contains("bird")
-           || p.contains("fish") || p.contains("shark") || p.contains("whale")
-           || p.contains("dog") || p.contains("cat") || p.contains("rabbit")
-           || p.contains("fox") || p.contains("snake") || p.contains("dragon")
-           || p.contains("animal") || p.contains("wildlife") || p.contains("safari")
-           || p.contains("zoo") || p.contains("pet") || p.contains("panda")
-           || p.contains("giraffe") || p.contains("zebra") || p.contains("monkey")
-           || p.contains("penguin") || p.contains("dolphin") || p.contains("butterfly") {
+    } else if p.contains("lion")
+        || p.contains("elephant")
+        || p.contains("tiger")
+        || p.contains("bear")
+        || p.contains("wolf")
+        || p.contains("deer")
+        || p.contains("horse")
+        || p.contains("eagle")
+        || p.contains("bird")
+        || p.contains("fish")
+        || p.contains("shark")
+        || p.contains("whale")
+        || p.contains("dog")
+        || p.contains("cat")
+        || p.contains("rabbit")
+        || p.contains("fox")
+        || p.contains("snake")
+        || p.contains("dragon")
+        || p.contains("animal")
+        || p.contains("wildlife")
+        || p.contains("safari")
+        || p.contains("zoo")
+        || p.contains("pet")
+        || p.contains("panda")
+        || p.contains("giraffe")
+        || p.contains("zebra")
+        || p.contains("monkey")
+        || p.contains("penguin")
+        || p.contains("dolphin")
+        || p.contains("butterfly")
+    {
         scene_wildlife(seed, &p)
-    } else if p.contains("desert") || p.contains("sahara") || p.contains("sand")
-           || p.contains("dune") || p.contains("cactus") || p.contains("arid") {
+    } else if p.contains("desert")
+        || p.contains("sahara")
+        || p.contains("sand")
+        || p.contains("dune")
+        || p.contains("cactus")
+        || p.contains("arid")
+    {
         scene_desert(seed)
-    } else if p.contains("nature") || p.contains("sunset") || p.contains("sunrise")
-           || p.contains("landscape") || p.contains("sky") || p.contains("cloud")
-           || p.contains("field") || p.contains("meadow") || p.contains("river")
-           || p.contains("natcher") || p.contains("natur") {
+    } else if p.contains("nature")
+        || p.contains("sunset")
+        || p.contains("sunrise")
+        || p.contains("landscape")
+        || p.contains("sky")
+        || p.contains("cloud")
+        || p.contains("field")
+        || p.contains("meadow")
+        || p.contains("river")
+        || p.contains("natcher")
+        || p.contains("natur")
+    {
         scene_nature(seed)
     } else {
         // Default: abstract gradient — always looks beautiful
@@ -935,50 +1044,125 @@ pub fn generate_native_image(prompt: &str) -> Vec<u8> {
 /// Generate raw RGB pixels for a given prompt + explicit seed (used by nova_video for animation frames)
 pub fn generate_native_image_with_seed(prompt: &str, seed: u64) -> Vec<u8> {
     let p = prompt.to_lowercase();
-    if p.contains("space") || p.contains("galaxy") || p.contains("star")
-    || p.contains("cosmos") || p.contains("nebula") || p.contains("universe")
-    || p.contains("planet") || p.contains("astronaut") {
+    if p.contains("space")
+        || p.contains("galaxy")
+        || p.contains("star")
+        || p.contains("cosmos")
+        || p.contains("nebula")
+        || p.contains("universe")
+        || p.contains("planet")
+        || p.contains("astronaut")
+    {
         scene_space(seed)
-    } else if p.contains("city") || p.contains("neon") || p.contains("urban")
-           || p.contains("tokyo") || p.contains("cyber") || p.contains("night")
-           || p.contains("futuristic") || p.contains("skyscraper") {
+    } else if p.contains("city")
+        || p.contains("neon")
+        || p.contains("urban")
+        || p.contains("tokyo")
+        || p.contains("cyber")
+        || p.contains("night")
+        || p.contains("futuristic")
+        || p.contains("skyscraper")
+    {
         scene_city(seed)
-    } else if p.contains("fire") || p.contains("flame") || p.contains("lava")
-           || p.contains("volcano") || p.contains("blaze") || p.contains("burning") {
+    } else if p.contains("fire")
+        || p.contains("flame")
+        || p.contains("lava")
+        || p.contains("volcano")
+        || p.contains("blaze")
+        || p.contains("burning")
+    {
         scene_fire(seed)
-    } else if p.contains("ocean") || p.contains("sea") || p.contains("wave")
-           || p.contains("beach") || p.contains("coast") || p.contains("water") {
+    } else if p.contains("ocean")
+        || p.contains("sea")
+        || p.contains("wave")
+        || p.contains("beach")
+        || p.contains("coast")
+        || p.contains("water")
+    {
         scene_ocean(seed)
-    } else if p.contains("fractal") || p.contains("abstract") || p.contains("geometric")
-           || p.contains("pattern") || p.contains("mandelbrot") || p.contains("art") {
+    } else if p.contains("fractal")
+        || p.contains("abstract")
+        || p.contains("geometric")
+        || p.contains("pattern")
+        || p.contains("mandelbrot")
+        || p.contains("art")
+    {
         scene_fractal(seed)
-    } else if p.contains("code") || p.contains("matrix") || p.contains("hacker")
-           || p.contains("terminal") || p.contains("program") || p.contains("digital") {
+    } else if p.contains("code")
+        || p.contains("matrix")
+        || p.contains("hacker")
+        || p.contains("terminal")
+        || p.contains("program")
+        || p.contains("digital")
+    {
         scene_matrix(seed)
-    } else if p.contains("forest") || p.contains("jungle") || p.contains("tree")
-           || p.contains("woods") || p.contains("woodland") {
+    } else if p.contains("forest")
+        || p.contains("jungle")
+        || p.contains("tree")
+        || p.contains("woods")
+        || p.contains("woodland")
+    {
         scene_forest(seed)
-    } else if p.contains("mountain") || p.contains("peak") || p.contains("alpine")
-           || p.contains("himalaya") || p.contains("cliff") || p.contains("snow") {
+    } else if p.contains("mountain")
+        || p.contains("peak")
+        || p.contains("alpine")
+        || p.contains("himalaya")
+        || p.contains("cliff")
+        || p.contains("snow")
+    {
         scene_mountain(seed)
-    } else if p.contains("lion") || p.contains("elephant") || p.contains("tiger")
-           || p.contains("bear") || p.contains("wolf") || p.contains("deer")
-           || p.contains("horse") || p.contains("eagle") || p.contains("bird")
-           || p.contains("fish") || p.contains("shark") || p.contains("whale")
-           || p.contains("dog") || p.contains("cat") || p.contains("rabbit")
-           || p.contains("fox") || p.contains("snake") || p.contains("dragon")
-           || p.contains("animal") || p.contains("wildlife") || p.contains("safari")
-           || p.contains("zoo") || p.contains("pet") || p.contains("panda")
-           || p.contains("giraffe") || p.contains("zebra") || p.contains("monkey")
-           || p.contains("penguin") || p.contains("dolphin") || p.contains("butterfly") {
+    } else if p.contains("lion")
+        || p.contains("elephant")
+        || p.contains("tiger")
+        || p.contains("bear")
+        || p.contains("wolf")
+        || p.contains("deer")
+        || p.contains("horse")
+        || p.contains("eagle")
+        || p.contains("bird")
+        || p.contains("fish")
+        || p.contains("shark")
+        || p.contains("whale")
+        || p.contains("dog")
+        || p.contains("cat")
+        || p.contains("rabbit")
+        || p.contains("fox")
+        || p.contains("snake")
+        || p.contains("dragon")
+        || p.contains("animal")
+        || p.contains("wildlife")
+        || p.contains("safari")
+        || p.contains("zoo")
+        || p.contains("pet")
+        || p.contains("panda")
+        || p.contains("giraffe")
+        || p.contains("zebra")
+        || p.contains("monkey")
+        || p.contains("penguin")
+        || p.contains("dolphin")
+        || p.contains("butterfly")
+    {
         scene_wildlife(seed, &p)
-    } else if p.contains("desert") || p.contains("sahara") || p.contains("sand")
-           || p.contains("dune") || p.contains("cactus") || p.contains("arid") {
+    } else if p.contains("desert")
+        || p.contains("sahara")
+        || p.contains("sand")
+        || p.contains("dune")
+        || p.contains("cactus")
+        || p.contains("arid")
+    {
         scene_desert(seed)
-    } else if p.contains("nature") || p.contains("sunset") || p.contains("sunrise")
-           || p.contains("landscape") || p.contains("sky") || p.contains("cloud")
-           || p.contains("field") || p.contains("meadow") || p.contains("river")
-           || p.contains("natcher") || p.contains("natur") {
+    } else if p.contains("nature")
+        || p.contains("sunset")
+        || p.contains("sunrise")
+        || p.contains("landscape")
+        || p.contains("sky")
+        || p.contains("cloud")
+        || p.contains("field")
+        || p.contains("meadow")
+        || p.contains("river")
+        || p.contains("natcher")
+        || p.contains("natur")
+    {
         scene_nature(seed)
     } else {
         scene_abstract(seed)
@@ -994,16 +1178,24 @@ pub fn generate_image_native(prompt: &str) -> String {
 
 fn base64_encode_bytes(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
         let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n  = (b0 << 16) | (b1 << 8) | b2;
+        let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(T[((n >> 18) & 63) as usize] as char);
         out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -1013,7 +1205,15 @@ mod b64_rfc4648_vectors {
     /// RFC 4648 section 10 test vectors, plus high bytes and padding, for this module's own encoder.
     #[test]
     fn encoder_matches_rfc_4648() {
-        for (plain, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
             assert_eq!(super::base64_encode_bytes(plain.as_bytes()), enc);
         }
         assert_eq!(super::base64_encode_bytes(&[0xfb, 0xff, 0xfe]), "+//+");
