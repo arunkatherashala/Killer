@@ -100,6 +100,59 @@ fn index_str(s: &crate::value::KStr, idx: f64) -> Value {
     s.char_str(u).map(Value::Str).unwrap_or(Value::Null)
 }
 
+/// `target[index] = value` in place for the shapes [`VirtualMachine::index_write_shape_ok`] accepts, with the
+/// generic `IndexWrite` semantics: an object field is set or added, a dict key is set (number keys as their
+/// decimal text), a list element is replaced when the index is in range (else nothing happens).
+#[inline]
+fn write_index_fast(target: &Value, index: &Value, value: Value) {
+    match (target, index) {
+        (Value::Object(o), Value::Str(k)) => o.set_field_k(k, value),
+        (Value::Dict(d), Value::Str(k)) => d.set_k(k, value),
+        (Value::Dict(d), Value::Number(n)) => {
+            let mut buf = [0u8; 24];
+            match int_key(*n, &mut buf) {
+                Some(key) => d.set(key, value),
+                None => {
+                    d.insert(n.to_string(), value);
+                }
+            }
+        }
+        (Value::Array(a), Value::Number(idx)) => {
+            let i = array_index(*idx, a.len());
+            if i < a.len() {
+                a.set(i, value);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Decimal text of `v` as an inline `KStr` (what `Value::Number(v as f64)` displays as for whole numbers).
+#[inline]
+fn int_text(v: i64) -> crate::value::KStr {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    let mut u = v.unsigned_abs();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    let mut out = [0u8; 21];
+    let mut len = 0;
+    if v < 0 {
+        out[0] = b'-';
+        len = 1;
+    }
+    let digits = &buf[i..];
+    out[len..len + digits.len()].copy_from_slice(digits);
+    len += digits.len();
+    crate::value::KStr::from(std::str::from_utf8(&out[..len]).unwrap_or("0"))
+}
+
 /// The decimal text of a whole number (what `n.to_string()` gives) written into `buf`, so number
 /// keys of dicts need no `String`. `None` for fractions, huge values and negative zero.
 fn int_key(n: f64, buf: &mut [u8; 24]) -> Option<&str> {
@@ -4077,6 +4130,21 @@ impl VirtualMachine {
                     self.stack.push_fast(result);
                 }
                 Instruction::IndexWrite(name) => {
+                    // `obj.f = v` / `d[k] = v` / `a[i] = v` on a variable: in place through the shared handle
+                    if self.fast_ic && self.stack.len() >= 2 && !self.is_special_load_name(name) {
+                        let n = self.stack.len();
+                        if let Some(target) = self.lookup(name) {
+                            if self.index_write_shape_ok(target, &self.stack[n - 2], program) {
+                                let value = self.stack.pop().unwrap_or(Value::Null);
+                                let index = self.stack.pop().unwrap_or(Value::Null);
+                                if let Some(target) = self.lookup(name) {
+                                    write_index_fast(target, &index, value);
+                                }
+                                self.ip += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let value = self.pop_value()?;
                     let index = crate::bigint_ops::demote_index(self.pop_value()?);
                     let object = self.load_var(name)?;
@@ -4131,6 +4199,21 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::IndexWriteSlot(slot) => {
+                    // the same on a slot (`this.f = v` in a method, a local dict or list)
+                    if self.fast_ic && self.stack.len() >= 2 {
+                        let (n, si) = (self.stack.len(), *slot as usize);
+                        if let Some(target) = self.locals_stack.last().and_then(|f| f.get(si)) {
+                            if self.index_write_shape_ok(target, &self.stack[n - 2], program) {
+                                let value = self.stack.pop().unwrap_or(Value::Null);
+                                let index = self.stack.pop().unwrap_or(Value::Null);
+                                if let Some(target) = self.locals_stack.last().and_then(|f| f.get(si)) {
+                                    write_index_fast(target, &index, value);
+                                }
+                                self.ip += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let value = self.pop_value()?;
                     let index = crate::bigint_ops::demote_index(self.pop_value()?);
                     let si = *slot as usize;
@@ -4218,6 +4301,19 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::CallBuiltin(name, arg_count) => {
+                    // `delete(d, "k")` on a dict: what the `delete` builtin does, without the name dispatch
+                    if self.fast_ic && *arg_count == 2 && name == "delete" {
+                        let n = self.stack.len();
+                        if n >= 2 {
+                            if let (Value::Dict(d), Value::Str(k)) = (&self.stack[n - 2], &self.stack[n - 1]) {
+                                let r = d.remove(k).unwrap_or(Value::Null);
+                                self.stack.truncate(n - 2);
+                                self.stack.push_fast(r);
+                                self.ip += 1;
+                                continue;
+                            }
+                        }
+                    }
                     let mut args = Vec::with_capacity(*arg_count);
                     for _ in 0..*arg_count {
                         args.push(self.pop_value()?);
@@ -5273,6 +5369,19 @@ impl VirtualMachine {
                 }
                 // Allocation-free paths for the very common 1- and 2-argument builtins.
                 Instruction::CallBuiltinId(id, 1) => {
+                    // `str(n)` of a whole number (keys like `"k" + str(i)`): the same text, written straight
+                    // into an inline string (no formatter, no heap `String`)
+                    if *id == 1 && self.fast_ic && crate::panic_guard::test_panic_site().is_none() {
+                        if let Some(top) = self.stack.last_mut() {
+                            if let Value::Number(n) = *top {
+                                if n.fract() == 0.0 && n.abs() < 9.0e18 {
+                                    *top = Value::Str(int_text(n as i64));
+                                    self.ip += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
                     let mut a = self.pop_value()?;
                     if matches!(a, Value::Generator(_)) && !matches!(*id, 0 | 1 | 3 | 49) {
                         self.drain_generators(std::slice::from_mut(&mut a), "builtin", program)?;
@@ -5591,7 +5700,12 @@ impl VirtualMachine {
                             _ => None,
                         };
                         if let Some((start, arity, this_slot)) = hit {
-                            let object = self.stack.remove(obj_at);
+                            // (`obj.m()`: the receiver is on top, no shifting)
+                            let object = if *arg_count == 0 {
+                                self.stack.pop().unwrap_or(Value::Null)
+                            } else {
+                                self.stack.remove(obj_at)
+                            };
                             self.check_call_depth()?;
                             self.call_stack.push(self.ip + 1);
                             self.push_call_scope();
@@ -8514,6 +8628,7 @@ impl VirtualMachine {
 
     /// The scope of a new call frame: lookups made inside the call stop here (then the global
     /// scope), they never reach the caller's scopes.
+    #[inline]
     fn push_call_scope(&mut self) {
         let mut scope = self.scope_pool.pop().unwrap_or_default();
         scope.frame = true;
@@ -8560,6 +8675,7 @@ impl VirtualMachine {
         }
     }
 
+    #[inline]
     fn pop_scope(&mut self) -> Result<(), VmError> {
         if self.scopes.len() <= 1 {
             return Err(VmError::runtime_error("Cannot exit root scope".to_string()));
@@ -8891,9 +9007,31 @@ impl VirtualMachine {
         Ok(false)
     }
 
+    /// `target[index] = v` can take [`write_index_fast`]: an object field with a string key whose class
+    /// defines no `set name(v)` accessor, a dict with a string or number key, a list with a number index.
+    /// Every other shape (setters, `__setitem__`, big-integer indexes, errors) takes the generic path.
+    #[inline]
+    fn index_write_shape_ok(&self, target: &Value, index: &Value, program: &Program) -> bool {
+        match (target, index) {
+            (Value::Object(_), Value::Str(k)) => self.property_method(target, "__set_", k, program).is_none(),
+            (Value::Dict(_), Value::Str(_) | Value::Number(_)) | (Value::Array(_), Value::Number(_)) => true,
+            _ => false,
+        }
+    }
+
     /// Start of the property method `prefix + name` (`__get_x` / `__set_x`) on the class of `v`. Cheap when the
     /// program defines no property methods at all (one cached flag), which is the common case.
+    #[inline]
     fn property_method(&self, v: &Value, prefix: &str, name: &str, program: &Program) -> Option<usize> {
+        let (len, any) = self.accessor_cache.get();
+        if len == program.method_bytecode.len() && !any {
+            return None;
+        }
+        self.property_method_slow(v, prefix, name, program)
+    }
+
+    #[inline(never)]
+    fn property_method_slow(&self, v: &Value, prefix: &str, name: &str, program: &Program) -> Option<usize> {
         let (len, any) = self.accessor_cache.get();
         let any = if len == program.method_bytecode.len() {
             any

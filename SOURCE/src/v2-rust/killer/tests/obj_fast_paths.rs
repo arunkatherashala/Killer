@@ -504,3 +504,74 @@ fn randomized_object_programs_match_without_fast_paths() {
         assert!(!out.contains("rror"), "round {round}: {out}\n{p}");
     }
 }
+
+#[test]
+fn in_place_index_writes_str_and_delete_keep_their_semantics() {
+    let src = r#"class S {
+  fn init() {
+    this.log = []
+    this.v = 0
+  }
+  set v2(x) {
+    push(this.log, x)
+    this.v = x * 2
+  }
+  fn __setitem__(k, x) {
+    push(this.log, str(k) + "=" + str(x))
+  }
+}
+fn local_writes() {
+  d = {}
+  a = [1, 2, 3]
+  o = new S()
+  for i in range(20) {
+    d["k" + str(i % 7)] = i
+    d[i % 3] = i
+    a[i % 3] = i
+    a[5] = 99
+    a[-1] = i
+    o.v = i
+    o.v2 = i
+    o[i % 2] = i
+  }
+  return [d, a, o.v, len(o.log)]
+}
+println(local_writes())
+gd = {}
+ga = [0, 0]
+go = new S()
+for i in range(10) {
+  gd["g" + str(i % 4)] = i
+  gd[2.5] = i
+  ga[i % 2] = i
+  go.v2 = i
+  go["w"] = i
+}
+println(gd)
+println(ga)
+println(go.v)
+println(len(go.log))
+println([str(0), str(-0), str(-12), str(1e18), str(2.5), str(-7.25), str(1e300), str(123456789012)])
+d = {"a": 1, "b": 2, "c": 3}
+println(delete(d, "b"))
+println(delete(d, "zz"))
+println(d)
+println(delete([10, 20, 30], 1))
+e = {}
+for i in range(20) {
+  e["x" + str(i)] = i
+}
+for i in range(0, 20, 3) {
+  delete(e, "x" + str(i))
+}
+println(len(e))
+println(e["x19"])
+println(e["x0"])
+"#;
+    let out = same(src);
+    assert!(out.contains("[0, 0, -12, 1000000000000000000, 2.5, -7.25"), "{out}");
+    assert!(
+        out.contains("[18, 19, 19], 38, 40]\n{g0: 8, 2.5: 9, g1: 9, g2: 6, g3: 7}\n[8, 9]\n18\n10\n"),
+        "{out}"
+    );
+}
