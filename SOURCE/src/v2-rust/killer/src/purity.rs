@@ -95,24 +95,46 @@ struct Body {
     self_calls: usize,
 }
 
+/// Names bound in the call's own scopes at one instruction (outermost block first): a `for` variable
+/// or a `StoreLocal`. A named read is pure only when the name is bound on every path to it.
+type Scopes = Vec<Vec<String>>;
+
 /// Walk every instruction reachable from `start` (following jumps, ending at `Ret` / `Throw`).
 fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> Body {
-    let mut seen: FastSet<usize> = FastSet::default();
-    let mut work = vec![start];
+    let mut states: FastMap<usize, Scopes> = FastMap::default();
+    let mut steps = 0usize;
+    let mut work: Vec<(usize, Scopes)> = vec![(start, vec![Vec::new()])];
     let mut callees: Vec<usize> = Vec::new();
-    let mut self_calls = 0usize;
+    let mut self_sites: FastSet<usize> = FastSet::default();
     let fail = |why: String| Body {
         impure: Some(why),
         callees: Vec::new(),
         self_calls: 0,
     };
-    while let Some(ip) = work.pop() {
-        if !seen.insert(ip) {
-            continue;
-        }
-        if seen.len() > MAX_BODY {
+    while let Some((ip, incoming)) = work.pop() {
+        steps += 1;
+        if steps > 4 * MAX_BODY {
             return fail("body too large to analyze".into());
         }
+        // join: a name stays bound only if it is bound on every incoming path
+        let mut st = match states.get(&ip) {
+            None => incoming,
+            Some(prev) => {
+                if prev.len() != incoming.len() {
+                    return fail("block scopes do not match across paths".into());
+                }
+                let joined: Scopes = prev
+                    .iter()
+                    .zip(incoming.iter())
+                    .map(|(a, b)| a.iter().filter(|n| b.contains(n)).cloned().collect())
+                    .collect();
+                if &joined == prev {
+                    continue;
+                }
+                joined
+            }
+        };
+        states.insert(ip, st.clone());
         let Some(ins) = code.get(ip) else {
             return fail("control flow leaves the program".into());
         };
@@ -159,17 +181,17 @@ fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> B
             | I::IndexRead
             | I::GetField(_) => {}
             I::Jump(t) => {
-                work.push(*t);
+                work.push((*t, st.clone()));
                 next = false;
             }
-            I::JumpIfFalse(t) | I::AndShort(t) | I::OrShort(t) | I::CoalesceShort(t) => work.push(*t),
+            I::JumpIfFalse(t) | I::AndShort(t) | I::OrShort(t) | I::CoalesceShort(t) => work.push((*t, st.clone())),
             I::Ret | I::Throw | I::Raise => next = false,
             I::Call { target, .. } | I::TailCall { target, .. } => {
                 if closures.contains(target) {
                     return fail("calls a closure".into());
                 }
                 if *target == start {
-                    self_calls += 1;
+                    self_sites.insert(ip); // a site may be visited more than once
                 }
                 callees.push(*target);
             }
@@ -189,9 +211,21 @@ fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> B
                 }
             }
             I::Load(n) | I::LoadField { name: n, .. } | I::LoadIndexStr { name: n, .. } => {
-                return fail(format!("reads variable `{n}` by name (global, captured or rebindable)"));
+                if !st.iter().any(|scope| scope.contains(n)) {
+                    return fail(format!("reads variable `{n}` by name (global, captured or rebindable)"));
+                }
             }
-            I::Store(n) | I::StoreLocal(n) | I::IndexWrite(n) | I::BoxVar(n) => {
+            I::StoreLocal(n) => {
+                if n == "args" || n == "this" {
+                    return fail(format!("writes `{n}`"));
+                }
+                if let Some(top) = st.last_mut() {
+                    if !top.contains(n) {
+                        top.push(n.clone());
+                    }
+                }
+            }
+            I::Store(n) | I::IndexWrite(n) | I::BoxVar(n) => {
                 return fail(format!("writes variable `{n}` by name"));
             }
             I::LoadOrBuiltin { name, .. } => return fail(format!("uses `{name}` as a value")),
@@ -209,15 +243,32 @@ fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> B
             I::TryEnter { .. } | I::TryBegin { .. } | I::TryExit | I::TryEnd | I::CatchEnter { .. } | I::FinallyEnter => {
                 return fail("uses try/catch".into())
             }
-            I::ForNext { .. } | I::RangeInit { .. } | I::EnterScope | I::ExitScope => {
-                return fail("has a loop or block that binds names".into())
+            I::ForNext { var, body, exit, .. } => {
+                // `for x in list` / `for i in range(..)`: binds `var` locally, then the body
+                let mut inner = st.clone();
+                if let Some(top) = inner.last_mut() {
+                    if !top.contains(var) {
+                        top.push(var.clone());
+                    }
+                }
+                work.push((*body, inner));
+                work.push((*exit, st.clone()));
+                next = false;
+            }
+            I::RangeInit { .. } => {}
+            I::EnterScope => st.push(Vec::new()),
+            I::ExitScope => {
+                if st.len() < 2 {
+                    return fail("leaves a scope it did not enter".into());
+                }
+                st.pop();
             }
             I::DebugLine(_) => return fail("debugger checkpoint".into()),
             I::Halt => return fail("reaches the end of the program".into()),
             other => return fail(format!("uses `{}`", short(other))),
         }
         if next {
-            work.push(ip + 1);
+            work.push((ip + 1, st));
         }
     }
     callees.sort_unstable();
@@ -225,7 +276,7 @@ fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> B
     Body {
         impure: None,
         callees,
-        self_calls,
+        self_calls: self_sites.len(),
     }
 }
 
@@ -682,6 +733,11 @@ impl MemoState {
             }
         }
         t
+    }
+
+    /// These caches belong to `program` (so the counters are its counters).
+    pub fn uid_matches(&self, program: &Program) -> bool {
+        self.uid == program.memo_uid
     }
 
     /// Cache `id` was switched off for a low hit rate.

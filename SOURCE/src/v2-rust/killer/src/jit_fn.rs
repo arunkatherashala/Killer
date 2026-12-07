@@ -79,6 +79,10 @@ pub struct FnJit {
     /// deeper than `MAX_DEPTH`, loop budget). Without it every level of a deep recursion re-ran
     /// `MAX_DEPTH` native frames before falling back, which made depth-10,000 recursion quadratic.
     cooldown: u32,
+    /// Starts of the program's cached pure functions (`Program::memo`, speed plan B1). A call to one
+    /// with all-number arguments is never compiled into native code: the interpreter must make it,
+    /// so that it is looked up in the cache (an array argument is never cached, so that call may be).
+    memo_targets: crate::fast_hash::FastSet<usize>,
 }
 
 impl FnJit {
@@ -95,11 +99,25 @@ impl FnJit {
             native_calls: 0,
             param_slots: false,
             cooldown: 0,
+            memo_targets: Default::default(),
         }
     }
 
     pub fn set_param_slots(&mut self, on: bool) {
         self.param_slots = on;
+    }
+
+    /// The cached functions of the program about to run (see `memo_targets`).
+    pub fn set_memo_targets(&mut self, targets: impl Iterator<Item = usize>) {
+        self.memo_targets = targets.collect();
+    }
+
+    /// The cache of the function at `target` was switched off: calls to it may be compiled again.
+    pub fn forget_memo_target(&mut self, target: usize) {
+        if self.memo_targets.remove(&target) {
+            self.failed.clear();
+            self.loopy.clear();
+        }
     }
 
     pub fn reset(&mut self) {
@@ -193,7 +211,7 @@ impl FnJit {
                 // called once); loop-free functions wait until they are hot.
                 let loopy = match self.loopy.get(&key) {
                     Some(l) => *l,
-                    None => match analyze(instrs, arities, key, self.param_slots) {
+                    None => match analyze(instrs, arities, key, self.param_slots, &self.memo_targets) {
                         Some(an) => {
                             let l = an.at.keys().any(|&i| {
                                 matches!(&instrs[i], Instruction::Jump(t) | Instruction::JumpIfFalse(t) if *t <= i)
@@ -287,7 +305,7 @@ impl FnJit {
     #[cfg(target_arch = "x86_64")]
     fn compile(&mut self, instrs: &[Instruction], arities: &HashMap<usize, usize>, root: Key) -> bool {
         let state_ptr = self.state.as_ptr() as usize;
-        let Some((code, thunk_off, writes, names)) = compile_group(instrs, arities, root, state_ptr, self.param_slots)
+        let Some((code, thunk_off, writes, names)) = compile_group(instrs, arities, root, state_ptr, self.param_slots, &self.memo_targets)
         else {
             return false;
         };
@@ -337,7 +355,13 @@ struct Analysis {
 }
 
 /// Abstract-interpret one function specialised for `mask`; `None` if anything is unsupported.
-fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps: bool) -> Option<Analysis> {
+fn analyze(
+    instrs: &[Instruction],
+    arities: &HashMap<usize, usize>,
+    key: Key,
+    ps: bool,
+    memo: &crate::fast_hash::FastSet<usize>,
+) -> Option<Analysis> {
     let (entry, mask) = key;
     let arity = *arities.get(&entry)?;
     if arity > MAX_ARGS {
@@ -732,6 +756,9 @@ fn analyze(instrs: &[Instruction], arities: &HashMap<usize, usize>, key: Key, ps
                             Ty::Bool | Ty::Rng => return None,
                         }
                     }
+                    if cmask == 0 && memo.contains(target) {
+                        return None; // a cached function: the interpreter looks the call up
+                    }
                     st.stack.truncate(l - argc);
                     st.stack.push(Ty::Num);
                     let ck = (*target, cmask);
@@ -831,6 +858,7 @@ fn compile_group(
     root: Key,
     state_ptr: usize,
     ps: bool,
+    memo: &crate::fast_hash::FastSet<usize>,
 ) -> Option<(Vec<u8>, usize, bool, Vec<String>)> {
     let mut asm = Asm { buf: Vec::new() };
     let mut all_names: Vec<String> = Vec::new();
@@ -842,7 +870,7 @@ fn compile_group(
     let mut any_writes = false;
 
     while let Some(fk) = pending.pop() {
-        let an = analyze(instrs, arities, fk, ps)?;
+        let an = analyze(instrs, arities, fk, ps, memo)?;
         any_writes |= an.writes;
         for n in &an.plain_stores {
             if !all_names.contains(n) {

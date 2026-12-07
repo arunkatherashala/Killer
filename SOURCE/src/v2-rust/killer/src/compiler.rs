@@ -8075,6 +8075,7 @@ pub const PURE_BUILTINS: &[&str] = &[
 ];
 
 const BUILTINS: &[&str] = &[
+    "memo_stats",
     "print",
     "println",
     "len",
