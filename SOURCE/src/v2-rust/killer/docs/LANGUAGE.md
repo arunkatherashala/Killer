@@ -2239,7 +2239,11 @@ println(build_rag_prompt("What is Killer?", ["Killer is a scripting language."])
 # expect: Answer:
 ```
 
-`examples/rag_demo.killer` combines all of this with `serve` into a small question-answering service.
+`examples/rag_demo.killer` combines all of this with `serve` into a small question-answering service. With
+`RAG_ASK="question|question"` it answers once and exits; with `EMBED_BASE` pointing at an OpenAI-compatible server
+(for example `bench/mock_embed_server.py`) it embeds through `llm_embed_batch` / `llm_embed` and answers through
+`llm_complete` with `cache: true`, so a second run is served from the AI cache without a request
+(`bench/rag_demo_bench.py` measures cold and warm runs against a Python twin).
 
 ## Number conversion and text formatting
 

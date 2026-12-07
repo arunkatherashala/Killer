@@ -13,8 +13,10 @@ were running. **No Linux, macOS or ARM numbers exist.** Do not extrapolate.
 * **Noise floor about +-10%** (+-8% on a quiet box in round 7). A change under that is called "noise" and was not kept
   unless it simplified the code. Several optimizations were tried and reverted for that reason (listed in RESULTS.md).
 * Both implementations must print identical output; the benchmark pairs are `bench/*.killer` and `bench/*.py`.
-* The only wall-clock ratio table (geometric mean 2.14 -> 1.81 versus CPython) predates rounds 2 to 7. A later loaded-box run in
-  round 3 gave a geometric mean of 1.52 over four closure/object/list benchmarks only. There is no full, current ratio table.
+* The current, full ratio table is cycles-based: "Final measurement after Phase 2-3" in RESULTS.md (24 pairs, process CPU
+  cycles, 9 alternating rounds; geometric mean Killer/Python 0.66, 0.85 without str_concat and memo_recursion, median
+  0.87; faster on 10 pairs, about equal on 11, slower on 3: closures, nested_data, obj_methods). The older wall-clock
+  table (geometric mean 2.14 -> 1.81) and the round 3 figure of 1.52 are superseded history.
 
 ## What is fast
 
@@ -28,6 +30,12 @@ were running. **No Linux, macOS or ARM numbers exist.** Do not extrapolate.
   near parity.
 
 ## What is slower than Python
+
+**Current (cycles, "Final measurement after Phase 2-3" in RESULTS.md, groups by the measured noise band):** slower are
+obj_methods 1.63, nested_data 1.49 and closures 1.29. About equal (within the spread of 1): list_comp 1.21,
+recursion_objects 1.11, dict_ops 1.10, try_catch 1.09, word_freq 1.05, split_join 1.01, json_bench 0.94, str_index 0.90,
+str_index_unicode 0.88. str_index_long (0.85), sorted_key (0.81) and list_ops (0.69) are faster. The table below is the
+old wall-clock history and no longer describes the current build.
 
 Ratio = Killer / CPython, from the last wall-clock table (so before rounds 2 to 7, which improved several CPU times):
 

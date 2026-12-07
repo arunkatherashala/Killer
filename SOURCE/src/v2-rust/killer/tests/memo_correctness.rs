@@ -712,3 +712,49 @@ println(f(4, "xy"))
 "#;
     assert_eq!(both(src), "32\n64");
 }
+
+#[test]
+fn memo_function_with_a_loop_is_computed_natively_on_a_miss_and_still_cached() {
+    // an `@memo` body the function JIT can compile: a miss runs it natively, the result is cached
+    let src = r#"
+@memo
+fn steps(n) {
+  x = n
+  c = 0
+  while x != 1 {
+    if x % 2 == 0 {
+      x = x / 2
+    } else {
+      x = 3 * x + 1
+    }
+    c = c + 1
+  }
+  return c
+}
+total = 0
+for i in range(3000) {
+  total = total + steps(i % 300 + 1)
+}
+println(total)
+println(steps(27))
+"#;
+    assert_eq!(both(src), format!("{}\n111", collatz_total()));
+    let stats = run_env(
+        &format!("{src}\ns = memo_stats(\"steps\")\nprintln(s[\"entries\"])\nprintln(s[\"hits\"] > 2000)\n"),
+        &[],
+    );
+    assert!(stats.ends_with("300\ntrue"), "{stats}");
+}
+
+/// Sum of the Collatz step counts of 1..=300, ten times (the loop above).
+fn collatz_total() -> String {
+    let steps = |mut x: u64| {
+        let mut c = 0;
+        while x != 1 {
+            x = if x.is_multiple_of(2) { x / 2 } else { 3 * x + 1 };
+            c += 1;
+        }
+        c
+    };
+    ((1..=300u64).map(steps).sum::<u64>() * 10).to_string()
+}

@@ -9,6 +9,65 @@ All notable changes to `killer-native` are documented here.
   `CARGO_PKG_VERSION`. The only test of it was behind the off-by-default `cli-e2e-tests` feature;
   `tests/killer_cli.rs` now checks it on every run.
 
+### Final measurement (Phase 2-3): cycles replace the wall-only headline numbers
+- bench/RESULTS.md "Final measurement after Phase 2-3": every benchmark pair re-measured in one run of
+  `bench/run.py -n 9 --warmup 1 --alternate` on the release build of this branch, in process cycles, with the Python
+  side's own spread per pair and groups by that noise band (faster 10, about equal 11, slower 3: closures,
+  nested_data, obj_methods). Geometric mean Killer/Python 0.66 over 24 pairs, 0.85 without str_concat and
+  memo_recursion, median 0.87. Old (64d536d) vs new binary: no benchmark more than 5% slower. The older wall-clock
+  tables and geometric means (2.14 -> 1.81, 0.94, 0.79) are marked superseded; README and docs/PERFORMANCE.md quote
+  the new table.
+- `bench/run.py --raw FILE` writes every single measurement as JSON. `bench/memo_curve.py`: fib(30/35/40) in Killer
+  with and without `KILLER_MEMO=0` against naive CPython and `functools.lru_cache` (memoization matches
+  `lru_cache`; it does not beat it: both are start-up plus a few dozen cached calls).
+
+### RAG demo: offline end to end, cold and warm (Phase 2-3)
+- `examples/rag_demo.killer` gained a one-shot mode (`RAG_ASK="q1|q2"`: answer, print, exit) and a remote mode
+  (`EMBED_BASE` = an OpenAI-compatible server): the chunks are embedded with one `llm_embed_batch`, each question
+  with `llm_embed`, and the answer comes from `llm_complete` with `cache: true`, so everything goes through the AI
+  cache and a second run sends no request. `RAG_TOP_K` is now honoured (it was documented but fixed at 2). The
+  corpus grew from 4 to 8 documents (16 chunks). The default stays fully offline (`mock_embed`, stub answer).
+- `bench/mock_embed_server.py` also serves a stub `/chat/completions` (answers with the first context passage) and
+  a `mock-embed-text-N` embedding model (letter/digit words without stop words, N dims) so retrieval in the demo
+  is meaningful; `mock-embed-64` is unchanged.
+- `bench/rag_demo.py` is the Python twin (urllib, the same chunking, cosine top-k, prompt and a SHA-256 disk cache)
+  and `bench/rag_demo_bench.py` runs both cold (fresh cache) and warm, alternating, against the mock server.
+- `tests/rag_demo.rs`: the offline mode retrieves the right chunks; the remote mode against a Killer mock server on
+  127.0.0.1 retrieves the right chunks cold and warm, misses 22 times cold and hits 22 times warm (no request).
+- Measured (release, 9 rounds, 20 ms server latency, 5 questions; medians): Killer cold 2.30 s wall, 1212 Mcyc in
+  the main process, 1.94 s CPU for the process tree (11 requests, each a `curl` process); warm 0.19 s, 364 Mcyc,
+  0.13 s. Python cold 0.82 s, 1482 Mcyc, 0.45 s; warm 0.29 s, 691 Mcyc, 0.20 s. The warm run is where Killer is
+  ahead (0.53x the cycles of Python); the cold run is slower than Python because every HTTP request starts a
+  `curl` process (about 0.17 s CPU each on this machine), which the main-process cycles do not include.
+
+### Speed plan Phase 2-3: memoization and the function JIT compose
+- A call that misses the cache of a memoized function (B1) now first tries the function JIT, as an uncached call
+  would. Before, every miss ran the body in the interpreter, so `@memo` on a function with a loop made its misses
+  slower than no cache at all. The JIT still never compiles a call *to* a cached function into native code (that
+  call must reach the cache), so tree-recursive functions are unchanged; the result of a native miss is cached as
+  usual. Test: `tests/memo_correctness.rs` (`@memo` Collatz function, memo on and off, cache entries and hits).
+- `map`, `filter`, `reduce` and `sorted(xs, key)` run a plain function value (no captures) through the function JIT
+  first, as a direct call and `parallel_map` do; before, every callback was interpreted. Closures, objects and
+  callbacks the JIT cannot compile take the old path. Test: `tests/callback_jit.rs` (results equal to direct calls,
+  string results, array arguments changed in place, a callback assigning an outer name, closures).
+  Speed (release, cycles, 9 alternating rounds, old = the memo commit): `map` over 8 tasks of 300k loop steps
+  (bench/parallel_map.killer with `map`) 1107 -> 454 Mcyc (0.41x); `map` over 2000 elements of 3000 / 300 loop
+  steps 2103 -> 715 (0.34x) / 408 -> 283 (0.69x); sorted_key 418 -> 381 (0.91x); vector_math 443 -> 406 (0.92x);
+  list_ops 749 -> 728, closures 724 -> 735 (noise).
+- Tried and reverted: an automatic parallel map (commit 9ef0560, reverted by the next commit). `map(list, f)` and a
+  top-level `[f(x) for x in list]` handed the rest of a long list of scalars to `parallel_map` workers when purity.rs
+  proved `f` pure and the first elements showed enough work; a failed worker run repeated on the calling thread, so
+  errors stayed the sequential ones, and `tests/auto_par.rs` (order, first error, globals, closures, print,
+  counters, list elements, tiny lists, all against `KILLER_NO_AUTO_PAR=1`) passed. It cut wall time (2000 x 30000
+  loop steps through `map` 2.14 -> 0.38 s, the same comprehension 2.06 -> 0.77 s, 2000 x 3000 steps 0.29 -> 0.16 s)
+  but not CPU cycles, which count every worker: 5955 -> 5814, 4745 -> 5487 and 799 -> 977 Mcyc (0.98x, 1.16x,
+  1.22x; 9 alternating rounds). This round ships only measured cycle gains, so it is not in. The commit can be
+  re-applied as is if wall time on idle cores becomes the goal.
+- Speed (release, process cycles, median of 9 alternating rounds, old = 64d536d): an `@memo` Collatz function over
+  300,000 calls with 20,000 distinct arguments 1294 -> 573 Mcyc (0.44x; `KILLER_MEMO=0`: 2001 Mcyc, Python
+  `functools.lru_cache`: 776 Mcyc); bench/memo_recursion 262 -> 242 Mcyc and recursion_pure 297 -> 296 Mcyc
+  (within noise: unchanged).
+
 ### Speed plan A3: loop variables in slots, cheaper numbers and text
 - **Loop and comprehension variables in frame slots**: a top-level `for x in ..` and a top-level comprehension
   stored `x` by name on every iteration (a hash store, plus a hash probe per read). The compiler now keeps it in a

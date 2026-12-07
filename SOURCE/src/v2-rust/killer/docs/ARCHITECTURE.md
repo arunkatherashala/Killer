@@ -124,6 +124,9 @@ fields as `FieldMap`, the dict index) have no switch.
   The object case is only taken when no `set f(v)` accessor exists (`property_method`, whose "the program
   has no accessors at all" flag is cached against `method_bytecode.len()`); setters, `__setitem__`,
   big-integer indexes and errors use the generic path.
+- **Callbacks through the function JIT** (Phase 2-3): `map`, `filter`, `reduce` and `sorted(xs, key)` call a plain
+  function value (no captures) with `call_value_fast`, which tries `FnJit::try_call` first exactly like a static
+  `Call` (same name-conflict check), then the nested interpreter. `parallel_map` workers did this already.
 - **Closures through the function JIT** (`CallDynamic` -> `FnJit::try_call_caps`): only for a function
   value whose captures are all read-only and slot-bound (or that has none), called with exactly its
   arity. Read-only captures are copied when the closure is created and never written back, so the values
@@ -153,7 +156,9 @@ target of `obj.m()` is determined by the receiver's class alone, and the only wa
 
 **Memoization (speed plan B1, [PURITY_RULES.md](PURITY_RULES.md)).** `Program::memo` lists the cached pure
 functions; the `Call` arm looks a static call of one up in the VM's `MemoState` (`memo_call`) before the
-function JIT. A miss enters the body with the call-stack entry marked `MEMO_CALL` (bit 61; `return_address`
+function JIT. A miss first tries `FnJit::try_call` on the cached function (its own calls to cached functions
+make it uncompilable, so tree recursion stays interpreted) and caches a native result through `begin` + `finish`;
+otherwise it enters the body with the call-stack entry marked `MEMO_CALL` (bit 61; `return_address`
 and `Ret` strip it with `SCOPELESS_CALL`), and `Ret` stores the result. **Rules:** anything that reads a
 call-stack entry as an address must strip both marks; a new instruction is impure for `purity::scan_body`
 until it is added there on purpose; `FnJit` must keep refusing all-number calls to `memo_targets`. The caches

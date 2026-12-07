@@ -8382,7 +8382,8 @@ impl VirtualMachine {
         }
     }
 
-    /// `map`, `filter`, `reduce` and `sorted` when given Killer function values.
+    /// `map`, `filter`, `reduce` and `sorted` when given Killer function values. A plain function value
+    /// (no captures) runs through the function JIT first (`call_value_fast`), like a direct call.
     fn call_builtin_with_callbacks(&mut self, id: u16, args: &[Value], program: &Program) -> Result<Value, VmError> {
         let array_arg = |what: &str| -> Result<crate::value::SharedArray, VmError> {
             match args.first() {
@@ -8400,8 +8401,9 @@ impl VirtualMachine {
                 let arr = array_arg("map")?;
                 let f = args.get(1).cloned().unwrap_or(Value::Null);
                 let mut out = Vec::with_capacity(arr.len());
+                // the function JIT first for a plain function value, as a direct call would
                 for item in arr.to_vec() {
-                    out.push(self.call_value_nested(&f, vec![item], program)?);
+                    out.push(self.call_value_fast(&f, vec![item], program)?);
                 }
                 Ok(Value::from(out))
             }
@@ -8411,7 +8413,7 @@ impl VirtualMachine {
                 let f = args.get(1).cloned().unwrap_or(Value::Null);
                 let mut out = Vec::new();
                 for item in arr.to_vec() {
-                    let keep = self.call_value_nested(&f, vec![item.clone()], program)?;
+                    let keep = self.call_value_fast(&f, vec![item.clone()], program)?;
                     if self.is_truthy(&keep) {
                         out.push(item);
                     }
@@ -8430,7 +8432,7 @@ impl VirtualMachine {
                     })?,
                 };
                 for item in items {
-                    acc = self.call_value_nested(&f, vec![acc, item], program)?;
+                    acc = self.call_value_fast(&f, vec![acc, item], program)?;
                 }
                 Ok(acc)
             }
@@ -8441,7 +8443,7 @@ impl VirtualMachine {
                 let reverse = args.get(2).is_some_and(|v| self.is_truthy(v));
                 let mut keyed: Vec<(Value, Value)> = Vec::new();
                 for item in arr.to_vec() {
-                    let key = self.call_value_nested(&f, vec![item.clone()], program)?;
+                    let key = self.call_value_fast(&f, vec![item.clone()], program)?;
                     keyed.push((key, item));
                 }
                 // all keys numbers (the common case): sort 16-byte (key, position) pairs instead of moving
@@ -8807,6 +8809,35 @@ impl VirtualMachine {
                 Ok(true)
             }
             Lookup::Miss(key) => {
+                // a miss first tries the function JIT, exactly like an uncached `Call` would: a cached
+                // function whose body the JIT can compile (no call to a cached function in it, so in
+                // practice an `@memo` function with a loop) computes the missing result natively
+                if argc <= 8
+                    && self.execution_budget.is_none()
+                    && crate::security::current_capabilities().allow_native_jit
+                {
+                    if let Some(r) = self.fn_jit.try_call(
+                        &program.instructions,
+                        &program.function_arities,
+                        target,
+                        &self.stack[base..],
+                        &|name: &str| {
+                            self.variable_cache.cache.get_index(name).is_some()
+                                || Self::lookup_in(&self.scopes, name).is_some()
+                        },
+                    ) {
+                        self.stack.truncate(base);
+                        let v = Value::Number(r);
+                        if let Some(m) = self.memo.as_mut() {
+                            let depth = self.call_stack.len() + 1;
+                            m.begin(depth, spec.id, key);
+                            m.finish(depth, &v);
+                        }
+                        self.stack.push_fast(v);
+                        self.ip += 1;
+                        return Ok(true);
+                    }
+                }
                 let expected_arity = program.function_arities.get(&target).copied().unwrap_or(argc);
                 self.check_call_depth()?;
                 let free = !self.uses_args && self.scope_free_call(program, target);

@@ -6,7 +6,9 @@
     KILLER_BIN=path/to/killer_super.exe python bench/mock_embed_server.py --bench
 
 POST /v1/embeddings answers {"data":[{"index":i,"embedding":[...]}]} after an artificial delay
-per request (default 20 ms, roughly a fast hosted embedding API). Vectors are a deterministic
+per request (default 20 ms, roughly a fast hosted embedding API). POST /v1/chat/completions is a
+stub LLM (same delay): it answers "Mock answer: " plus the first "[1] ..." context passage of the
+prompt (examples/rag_demo.killer, bench/rag_demo_bench.py). Vectors are a deterministic
 hashed bag of words (64 dims). GET /count returns the number of embedding requests served.
 --bench runs the Killer pipeline with a fresh temporary KILLER_CACHE_DIR (never ~/.killer/cache).
 Listens on 127.0.0.1 only.
@@ -16,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,11 +32,25 @@ CRATE = os.path.dirname(HERE)
 DIM = 64
 
 
-def embed(text):
-    v = [0.0] * DIM
-    for w in text.lower().split():
+# words the "mock-embed-text-*" models ignore (their vectors then follow the content words)
+STOP = set("a an and are as at be by can do does for from how i if in is it my of on or the then to "
+           "what when which with you your".split())
+
+
+def embed(text, model=""):
+    """Deterministic hashed bag of words. "mock-embed-64" (the default, used by ai_cache_rag): every
+    whitespace-separated word, 64 dims. "mock-embed-text-N": lower-case letter/digit words without
+    stop words and plural "s", N dims (examples/rag_demo.killer uses mock-embed-text-256)."""
+    dim = DIM
+    words = text.lower().split()
+    if model.startswith("mock-embed-text-"):
+        dim = int(model.rsplit("-", 1)[1])
+        words = [w[:-1] if len(w) > 3 and w.endswith("s") else w
+                 for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP]
+    v = [0.0] * dim
+    for w in words:
         h = int.from_bytes(hashlib.sha256(w.encode()).digest()[:8], "little")
-        v[h % DIM] += 1.0 if (h >> 63) == 0 else -1.0
+        v[h % dim] += 1.0 if (h >> 63) == 0 else -1.0
     n = sum(x * x for x in v) ** 0.5
     return [x / n for x in v] if n > 0 else v
 
@@ -70,6 +87,8 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(n) or b"{}")
         except ValueError:
             return self.reply(400, {"error": {"message": "bad json"}})
+        if self.path.endswith("/chat/completions"):
+            return self.chat(req)
         if not self.path.endswith("/embeddings"):
             return self.reply(404, {"error": {"message": "not found"}})
         inputs = req.get("input", [])
@@ -78,8 +97,22 @@ class Handler(BaseHTTPRequestHandler):
         with State.lock:
             State.count += 1
         time.sleep(State.latency)
-        data = [{"index": i, "embedding": embed(t)} for i, t in enumerate(inputs)]
+        data = [{"index": i, "embedding": embed(t, req.get("model", ""))} for i, t in enumerate(inputs)]
         self.reply(200, {"object": "list", "data": data, "model": req.get("model", "")})
+
+
+    def chat(self, req):
+        """Stub LLM: answers with the first context passage of a build_rag_prompt prompt."""
+        with State.lock:
+            State.count += 1
+        time.sleep(State.latency)
+        msgs = req.get("messages") or [{}]
+        prompt = msgs[-1].get("content") or ""
+        first = next((l[4:] for l in prompt.splitlines() if l.startswith("[1] ")), "I do not know.")
+        reply = {"object": "chat.completion", "model": req.get("model", ""),
+                 "choices": [{"index": 0, "finish_reason": "stop",
+                              "message": {"role": "assistant", "content": "Mock answer: " + first}}]}
+        self.reply(200, reply)
 
 
 def default_bin():

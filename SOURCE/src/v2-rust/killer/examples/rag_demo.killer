@@ -1,33 +1,74 @@
-# Offline RAG service in plain Killer.
+# Offline RAG service in plain Killer: chunk, embed, store, retrieve top-k, build the prompt, answer.
 #
-#   killer_super examples/rag_demo.killer --run
+#   killer_super examples/rag_demo.killer --run                  # HTTP service on port 8080
 #   curl -X POST http://127.0.0.1:8080/ask -d '{"question": "How do I reset my password?"}'
+#   RAG_ASK="How do I reset my password?|When does express delivery arrive?" killer_super examples/rag_demo.killer --run
 #
-# It chunks a small corpus, embeds every chunk with the deterministic offline mock_embed, keeps
-# the vectors in a vec store, and serves POST /ask: embed the question, retrieve the top-k
-# chunks, build a grounded prompt, and answer. The LLM call is stubbed (the answer is the best
-# chunk) unless OPENAI_API_KEY is set, in which case the prompt goes to the chat completions API.
+# It chunks a small help-desk corpus, embeds every chunk, keeps the vectors in a vec store and answers
+# a question: embed it, retrieve the top-k chunks (vec_search), build a grounded prompt
+# (build_rag_prompt) and answer it.
 #
-# Environment: RAG_PORT (default 8080), RAG_MAX_REQUESTS (stop after N requests; default: run
-# until killed), RAG_TOP_K (default 2).
-
-DIM = 256
+# Embeddings and answers:
+# - default: fully offline. Chunks are embedded with the deterministic mock_embed builtin and the LLM
+#   answer is a stub (the best chunk), or the OpenAI chat API when OPENAI_API_KEY is set.
+# - EMBED_BASE=http://127.0.0.1:PORT/v1 (an OpenAI-compatible server, for example the mock one in
+#   bench/mock_embed_server.py): chunks and questions go through llm_embed_batch / llm_embed and the
+#   answer through llm_complete with cache: true. Both go through the AI cache (src/ai_cache.rs,
+#   KILLER_CACHE_DIR), so a second run with the same corpus and questions sends no request at all.
+#   bench/rag_demo_bench.py measures the cold and the warm run against bench/rag_demo.py.
+#
+# Environment: RAG_ASK (questions separated by "|": answer them, print the result and exit instead
+# of serving), RAG_PORT (default 8080), RAG_MAX_REQUESTS (stop after N requests; default: run until
+# killed), RAG_TOP_K (default 2), EMBED_BASE, OPENAI_API_KEY.
 
 docs = [
   {"id": "accounts", "text": "To reset your password open the Settings page, choose Security and press the Reset password button. A reset link is then sent to your registered email address. The link expires after one hour."},
   {"id": "billing", "text": "Invoices are generated on the first day of every month. You can download past invoices as PDF files from the Billing page. Payments are accepted by credit card and bank transfer."},
   {"id": "shipping", "text": "Orders ship within two business days. Standard delivery takes five to seven days, express delivery takes two days. Tracking numbers are emailed as soon as the parcel leaves the warehouse."},
-  {"id": "privacy", "text": "We store personal data only as long as your account is active. You may request deletion of all your data at any time by contacting support. Backups are purged after thirty days."}
+  {"id": "privacy", "text": "We store personal data only as long as your account is active. You may request deletion of all your data at any time by contacting support. Backups are purged after thirty days."},
+  {"id": "returns", "text": "Unused items can be returned within thirty days of delivery. Print the prepaid return label from the Orders page and drop the parcel at any post office. Refunds reach your card within five business days."},
+  {"id": "security", "text": "Two-factor authentication adds a one-time code from an authenticator app to every sign-in. Turn it on under Settings, Security. Recovery codes let you sign in if you lose your phone."},
+  {"id": "plans", "text": "The Basic plan includes five projects and one gigabyte of storage. The Team plan adds shared workspaces, unlimited projects and priority support. You can switch plans at any time from the Billing page."},
+  {"id": "api", "text": "API keys are created on the Developer page. Every request must send the key in the Authorization header. Requests are limited to sixty per minute; a 429 status means you should wait and retry."}
 ]
 
-store = vec_new(DIM)
+base = env_get("EMBED_BASE")
+remote = base != null and base != ""
+eopts = {"provider": "openai_compatible", "base_url": base, "model": "mock-embed-text-256", "timeout": 30}
+copts = {"provider": "openai_compatible", "base_url": base, "model": "mock-chat", "timeout": 30, "cache": true}
+top_k = 2
+if env_get("RAG_TOP_K") != null {
+  top_k = int(env_get("RAG_TOP_K"))
+}
+
+fn embed_all(texts) {
+  if remote {
+    return llm_embed_batch(eopts, texts)
+  }
+  out = []
+  for t in texts {
+    push(out, mock_embed(t, 256))
+  }
+  return out
+}
+
+# index: every chunk of every document, embedded in one batch
+ids = []
+texts = []
+sources = []
 for d in docs {
-  chunks = chunk_text(d["text"], 120, 30)
   i = 0
-  for c in chunks {
-    vec_add(store, d["id"] + "#" + str(i), mock_embed(c, DIM), {"source": d["id"], "text": c})
+  for c in chunk_text(d["text"], 120, 30) {
+    push(ids, d["id"] + "#" + str(i))
+    push(texts, c)
+    push(sources, d["id"])
     i = i + 1
   }
+}
+vectors = embed_all(texts)
+store = vec_new(len(vectors[0]))
+for j in range(len(ids)) {
+  vec_add(store, ids[j], vectors[j], {"source": sources[j], "text": texts[j]})
 }
 
 fn ask_llm(prompt, key) {
@@ -44,20 +85,28 @@ fn ask_llm(prompt, key) {
 }
 
 fn answer(question, k) {
-  hits = vec_search(store, mock_embed(question, DIM), k)
+  qv = []
+  if remote {
+    qv = llm_embed(eopts, question)
+  } else {
+    qv = mock_embed(question, 256)
+  }
+  hits = vec_search(store, qv, k)
   prompt = build_rag_prompt(question, hits)
   key = env_get("OPENAI_API_KEY")
   text = ""
-  if key == null or key == "" {
+  if remote {
+    text = llm_complete(copts, prompt)
+  } else if key == null or key == "" {
     text = "(stub, no OPENAI_API_KEY) " + hits[0]["meta"]["text"]
   } else {
     text = ask_llm(prompt, key)
   }
-  sources = []
+  found = []
   for h in hits {
-    push(sources, {"id": h["id"], "score": round(h["score"] * 10000) / 10000, "text": h["meta"]["text"]})
+    push(found, {"id": h["id"], "score": round(h["score"] * 10000) / 10000, "text": h["meta"]["text"]})
   }
-  return {"answer": text, "sources": sources, "prompt_tokens": count_tokens(prompt)}
+  return {"answer": text, "sources": found, "prompt_tokens": count_tokens(prompt)}
 }
 
 fn handle(req) {
@@ -69,21 +118,41 @@ fn handle(req) {
     if body["question"] == null {
       return {"status": 400, "body": {"error": "missing question"}}
     }
-    return answer(body["question"], 2)
+    return answer(body["question"], top_k)
   }
   return {"status": 404, "body": {"error": "not found"}}
 }
 
-port = env_get("RAG_PORT")
-if port == null {
-  port = 8080
+questions = env_get("RAG_ASK")
+if questions != null and questions != "" {
+  # one-shot mode: answer, print, exit
+  println("chunks: " + str(vec_len(store)))
+  for q in split(questions, "|") {
+    r = answer(q, top_k)
+    ids_found = []
+    for s in r["sources"] {
+      push(ids_found, s["id"])
+    }
+    println("Q: " + q)
+    println("top: " + join(ids_found, ", "))
+    println("A: " + r["answer"])
+  }
+  if remote {
+    st = ai_cache_stats()
+    println("ai cache: hits " + str(st["hits"]) + ", misses " + str(st["misses"]))
+  }
 } else {
-  port = int(port)
+  port = env_get("RAG_PORT")
+  if port == null {
+    port = 8080
+  } else {
+    port = int(port)
+  }
+  opts = {}
+  mx = env_get("RAG_MAX_REQUESTS")
+  if mx != null {
+    opts["max_requests"] = int(mx)
+  }
+  log_info("rag service ready", {"chunks": vec_len(store), "port": port})
+  serve(port, handle, opts)
 }
-opts = {}
-mx = env_get("RAG_MAX_REQUESTS")
-if mx != null {
-  opts["max_requests"] = int(mx)
-}
-log_info("rag service ready", {"chunks": vec_len(store), "port": port})
-serve(port, handle, opts)
