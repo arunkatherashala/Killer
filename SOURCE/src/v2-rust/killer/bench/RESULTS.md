@@ -707,3 +707,25 @@ Gates: `cargo test --lib --tests --no-fail-fast` 4378 passed, 0 failed, 13 ignor
 tests); purity_memo 22 passed / 2 ignored; parity 166/166 (debug build); `docs/check_examples.py` 77 examples,
 0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings`
 with default features and with `--no-default-features`.
+
+## sorted_key after A1 rechecked (#87, 2026-12-06)
+
+Fresh release builds of a226359 (old, before A1) and 119f084 (new), `--run`, alternating old/new, 1 warm-up each,
+medians; CPU from GetProcessTimes (15.6 ms ticks) and process cycles from QueryProcessCycleTime. 0-3 other
+cargo/rustc processes running.
+
+| program | rounds | wall old / new (ms) | CPU old / new (ms) | Mcycles old / new |
+|---|---|---|---|---|
+| sorted_key | 25 | 254 / 247 (0.97) | 156 / 125 | 508 / 462 (0.91) |
+| sorted_key | 21 | 251 / 249 (0.99) | 156 / 141 | 497 / 447 (0.90) |
+| sorted_key | 21 | 349 / 284 (0.81) | 125 / 125 | 462 / 410 (0.89) |
+| sorted_key | 31 | 265 / 250 (0.94) | 141 / 125 | 466 / 404 (0.87) |
+| sorted_key, KILLER_NO_IC=1 | 21 | 310 / 276 (0.89) | 156 / 125 | 498 / 438 (0.88) |
+| + second sorted() call | 31 | 398 / 394 (0.99) | 234 / 203 | 777 / 663 (0.85) |
+| + map() before the sort | 31 | 335 / 333 (0.99) | 203 / 172 | 646 / 577 (0.89) |
+| println(1) | 31 | 214 / 190 | 31 / 47 | 144 / 143 (1.00) |
+
+In-script `time_ms()`: list build 25-30 ms both, keyed sort 70-97 ms old -> 54-66 ms new. With start-up
+subtracted, the sorted_key work went from about 320-360 to 260-300 Mcycles (about 15-19% less). The earlier
+1.17-1.21 wall reading (above) is not reproducible: start-up alone varies 0.1-1.4 s wall at about 0.05 s CPU on
+this machine, so whole-process wall sets of a 0.1 s program are dominated by launch noise. No code change; #87 closed.
