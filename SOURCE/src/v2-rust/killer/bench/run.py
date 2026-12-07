@@ -7,6 +7,11 @@
 
 For every NAME there is bench/NAME.killer and bench/NAME.py. Both must print identical stdout,
 otherwise the row is flagged MISMATCH. Wall time includes process start-up for both sides.
+
+Also measured per run: CPU time of the child (user + system) and, on Windows, its CPU cycles
+(QueryProcessCycleTime). On a busy machine process launch can cost far more wall time than CPU
+(#87: 0.1-1.4 s wall for ~0.05 s CPU), so compare the CPU / cycle ratios when wall times are noisy.
+Windows CPU time moves in 15.6 ms steps; the cycle count is the fine-grained one.
 """
 
 import argparse
@@ -15,6 +20,34 @@ import statistics
 import subprocess
 import sys
 import time
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    _k32.QueryProcessCycleTime.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_ulonglong)]
+
+    def _child_usage(proc):
+        """(cpu seconds, cycles) of an exited child; its handle stays open until the Popen is dropped."""
+        h = wintypes.HANDLE(int(proc._handle))
+        c, e, k, u = (wintypes.FILETIME() for _ in range(4))
+        cpu = cycles = None
+        if _k32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u)):
+            ft = lambda f: (f.dwHighDateTime << 32 | f.dwLowDateTime) / 1e7
+            cpu = ft(k) + ft(u)
+        n = ctypes.c_ulonglong()
+        if _k32.QueryProcessCycleTime(h, ctypes.byref(n)):
+            cycles = n.value
+        return cpu, cycles
+
+else:
+    import resource
+
+    def _children_cpu():
+        r = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return r.ru_utime + r.ru_stime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CRATE = os.path.dirname(HERE)
@@ -29,12 +62,32 @@ def default_bin():
 
 
 def run(cmd, cwd):
-    t = time.perf_counter()
+    """(wall s, stdout, returncode, stderr, cpu s or None, cycles or None)"""
     env = dict(os.environ, PYTHONIOENCODING="utf-8")  # CPython's stdout must not use the Windows code page
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=300, env=env)
+    before = None if os.name == "nt" else _children_cpu()
+    t = time.perf_counter()
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    try:
+        so, se = proc.communicate(timeout=300)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        so, se = proc.communicate()
     dt = time.perf_counter() - t
-    out = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n").strip()
-    return dt, out, r.returncode, r.stderr.decode("utf-8", "replace")
+    if os.name == "nt":
+        cpu, cycles = _child_usage(proc)
+    else:
+        cpu, cycles = _children_cpu() - before, None
+    out = so.decode("utf-8", "replace").replace("\r\n", "\n").strip()
+    return dt, out, proc.returncode, se.decode("utf-8", "replace"), cpu, cycles
+
+
+def _median(xs):
+    xs = [x for x in xs if x is not None]
+    return statistics.median(xs) if xs else None
+
+
+def _ratio(a, b):
+    return a / b if a is not None and b else None
 
 
 def main():
@@ -57,6 +110,7 @@ def main():
         kfile = os.path.join(HERE, name + ".killer")
         pfile = os.path.join(HERE, name + ".py")
         kt, pt = [], []
+        kc, pc, ky, py = [], [], [], []
         kout = pout = None
         status = "ok"
         for _ in range(args.warmup):
@@ -68,27 +122,34 @@ def main():
                 sides.reverse()
             for side in sides:
                 if side == "k":
-                    dt, out, rc, err = run([args.bin, kfile, "--run"], HERE)
+                    dt, out, rc, err, cpu, cyc = run([args.bin, kfile, "--run"], HERE)
                     if rc != 0 or "ERROR" in err:
                         status = "KILLER-FAIL: " + (err.strip().splitlines() or ["rc=%d" % rc])[0][:70]
                     kt.append(dt)
+                    kc.append(cpu)
+                    ky.append(cyc)
                     kout = out
                 else:
-                    dt, out, rc, err = run([sys.executable, pfile], HERE)
+                    dt, out, rc, err, cpu, cyc = run([sys.executable, pfile], HERE)
                     if rc != 0:
                         status = "PY-FAIL"
                     pt.append(dt)
+                    pc.append(cpu)
+                    py.append(cyc)
                     pout = out
         if status == "ok" and kout != pout:
             status = "MISMATCH"
         km, pm = statistics.median(kt), statistics.median(pt)
-        rows.append((name, km, pm, km / pm, status))
+        cpu_r = _ratio(_median(kc), _median(pc))
+        cyc_r = _ratio(_median(ky), _median(py))
+        rows.append((name, km, pm, km / pm, status, cpu_r, cyc_r))
         print("  done %-18s killer %.3fs python %.3fs %s" % (name, km, pm, status), file=sys.stderr)
 
+    fmt = lambda r: "%.2f" % r if r is not None else "-"
     print()
-    print("| Benchmark | Killer (s) | Python (s) | Killer/Python | Verdict |")
-    print("|-----------|-----------:|-----------:|--------------:|---------|")
-    for name, km, pm, ratio, status in sorted(rows, key=lambda r: -r[3]):
+    print("| Benchmark | Killer (s) | Python (s) | Killer/Python wall | CPU | cycles | Verdict |")
+    print("|-----------|-----------:|-----------:|-------------------:|----:|-------:|---------|")
+    for name, km, pm, ratio, status, cpu_r, cyc_r in sorted(rows, key=lambda r: -r[3]):
         if status != "ok":
             verdict = status
         elif ratio < 0.95:
@@ -97,10 +158,13 @@ def main():
             verdict = "Killer %.1fx slower" % ratio
         else:
             verdict = "level"
-        print("| %s | %.3f | %.3f | %.2f | %s |" % (name, km, pm, ratio, verdict))
-    geo = statistics.geometric_mean([r[3] for r in rows]) if rows else 0
+        print("| %s | %.3f | %.3f | %.2f | %s | %s | %s |" % (name, km, pm, ratio, fmt(cpu_r), fmt(cyc_r), verdict))
     print()
-    print("Geometric mean Killer/Python: %.2f (lower is better; >1 means Killer slower)" % geo)
+    for label, idx in (("wall", 3), ("CPU", 5), ("cycles", 6)):
+        vals = [r[idx] for r in rows if r[idx]]
+        if vals and len(vals) == len(rows):
+            print("Geometric mean Killer/Python (%s): %.2f" % (label, statistics.geometric_mean(vals)))
+    print("(lower is better; >1 means Killer slower; the verdict uses wall time)")
     return 1 if any(r[4] != "ok" for r in rows) else 0
 
 
