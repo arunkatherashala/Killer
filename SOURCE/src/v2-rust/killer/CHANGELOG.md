@@ -4,6 +4,11 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- `killer_super --version` / `--help` printed a stale `v4.0.0`; they now print the crate version (1.0.0) from
+  `CARGO_PKG_VERSION`. The only test of it was behind the off-by-default `cli-e2e-tests` feature;
+  `tests/killer_cli.rs` now checks it on every run.
+
 ### Automatic memoization of pure functions (speed plan B1)
 - **Purity analysis** (`src/purity.rs`) on the final bytecode: a function is pure when every reachable
   instruction is on an allowlist (slots, arithmetic, jumps, `for` loops, static calls of pure functions, builtins

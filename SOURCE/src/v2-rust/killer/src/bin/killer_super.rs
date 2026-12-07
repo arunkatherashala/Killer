@@ -10,9 +10,9 @@ use std::time::Instant;
 // Same compiler API as the `killer_super` module in this crate (crate name: killer_native)
 use killer_native::{CompilerMode, KillerSuper, KillerSuperConfig, OptimizationLevel, TargetArch};
 
-const VERSION: &str = "4.0.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = r#"
-Killer Super Compiler v4.0.0 - Production-Grade Language Compiler
+Killer Super Compiler v{version} - Production-Grade Language Compiler
 -------------------------------------------------------------------------------
 
 USAGE:
@@ -254,7 +254,7 @@ fn real_main() {
         Ok(args) => args,
         Err(e) => {
             eprintln!("ERROR: {}", e);
-            eprintln!("{}", USAGE);
+            eprintln!("{}", USAGE.replace("{version}", VERSION));
             process::exit(1);
         }
     };
@@ -2369,7 +2369,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
 
         match arg.as_str() {
             "-h" | "--help" => {
-                println!("{}", USAGE);
+                println!("{}", USAGE.replace("{version}", VERSION));
                 process::exit(0);
             }
             "-v" | "--version" => {
@@ -2497,7 +2497,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
 
 fn print_header(args: &CliArgs) {
     println!("+===============================================================+");
-    println!("|         KILLER SUPER v4.0.0 - PRODUCTION COMPILER             |");
+    println!("|{:^63}|", format!("KILLER SUPER v{} - PRODUCTION COMPILER", VERSION));
     println!("+===============================================================+");
     println!();
     println!("Configuration:");

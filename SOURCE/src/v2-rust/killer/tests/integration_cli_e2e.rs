@@ -27,7 +27,10 @@ fn test_cli_version() {
 
     assert!(output.status.success(), "Version command failed");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("4.0.0"), "Version output incorrect");
+    assert!(
+        stdout.contains(env!("CARGO_PKG_VERSION")),
+        "Version output incorrect: {stdout}"
+    );
 }
 
 #[test]

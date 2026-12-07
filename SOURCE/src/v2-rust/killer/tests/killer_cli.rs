@@ -59,6 +59,26 @@ fn version_and_help() {
 }
 
 #[test]
+fn killer_super_reports_the_crate_version() {
+    // killer_super ships in the release archives next to killer; it once printed a stale "v4.0.0"
+    let exe = env!("CARGO_BIN_EXE_killer_super");
+    let want = format!("v{}", env!("CARGO_PKG_VERSION"));
+    for args in [&["--version"][..], &["--help"][..]] {
+        let out = std::process::Command::new(exe).args(args).output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(text.contains(&want), "killer_super {args:?} lacks {want}: {text}");
+        assert!(
+            !text.contains("4.0.0"),
+            "stale version in killer_super {args:?}: {text}"
+        );
+    }
+}
+
+#[test]
 fn run_program_and_errors() {
     let d = Dir::new();
     d.write("hello.killer", "print(\"hi \" + str(1 + 2))\n");
