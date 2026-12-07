@@ -461,18 +461,16 @@ pub fn assign_memo(program: &mut Program) {
         return;
     }
     let reports = analyze(program);
-    let mut id = 0u32;
-    for r in reports.into_iter().filter(|r| r.memo) {
+    for (id, r) in reports.into_iter().filter(|r| r.memo).enumerate() {
         program.memo.insert(
             r.start,
             MemoSpec {
-                id,
+                id: id as u32,
                 arity: r.arity,
                 explicit: r.annotation == Some(Annotation::Memo),
                 name: r.name,
             },
         );
-        id += 1;
     }
 }
 
