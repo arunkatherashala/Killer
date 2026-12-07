@@ -196,6 +196,39 @@ fn wait_ready(port: u16) {
     }
 }
 
+/// Start the script `make(port)` on a free port and wait until it answers `GET /ping`. If the child exits first
+/// (for example another process took the port between `free_port` and the server's bind, seen on macOS CI), retry
+/// on a new port; after 5 attempts panic with the child's output instead of waiting out a silent 120 s timeout.
+fn start_ready(make: impl Fn(u16) -> String) -> (Server, u16) {
+    let mut last = String::new();
+    for _ in 0..5 {
+        let port = free_port();
+        let mut srv = start(&make(port));
+        let started = Instant::now();
+        loop {
+            if get(port, "/ping", 30).0 == 200 {
+                return (srv, port);
+            }
+            if let Some(status) = srv.child.as_mut().unwrap().try_wait().unwrap() {
+                let child = srv.child.take().unwrap();
+                let o = common::proc::wait_output(child, Duration::from_secs(30));
+                last = format!(
+                    "port {port}: exited with {status}: {}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "server never came up on port {port} (still running)"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    panic!("server did not start in 5 attempts; last: {last}");
+}
+
 #[test]
 fn twenty_slow_clients_do_not_block_a_fast_client() {
     let port = free_port();
@@ -787,16 +820,16 @@ println("served", n)
 fn back_to_back_requests_are_not_delayed_by_the_accept_poll() {
     // one client sending requests one after another: each connection waited in the backlog for the
     // accept loop's 2 ms poll sleep (2-3.5 ms on Windows) before it was even read
-    let port = free_port();
-    let srv = start(&format!(
-        r#"fn h(req) {{
+    let (srv, port) = start_ready(|port| {
+        format!(
+            r#"fn h(req) {{
   return "ok"
 }}
 n = serve({port}, h, {{"workers": 2, "max_requests": 1000}})
 println("served", n)
 "#
-    ));
-    wait_ready(port);
+        )
+    });
     // time from sending the request on an open connection to the full reply (the TCP connect itself
     // is slow on some Windows machines, about 2.5 ms on loopback, and is not the server's doing)
     let nl = crlf();
