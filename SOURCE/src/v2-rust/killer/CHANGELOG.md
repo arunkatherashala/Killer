@@ -9,6 +9,17 @@ All notable changes to `killer-native` are documented here.
   `CARGO_PKG_VERSION`. The only test of it was behind the off-by-default `cli-e2e-tests` feature;
   `tests/killer_cli.rs` now checks it on every run.
 
+### Speed plan Phase 2-3: memoization and the function JIT compose
+- A call that misses the cache of a memoized function (B1) now first tries the function JIT, as an uncached call
+  would. Before, every miss ran the body in the interpreter, so `@memo` on a function with a loop made its misses
+  slower than no cache at all. The JIT still never compiles a call *to* a cached function into native code (that
+  call must reach the cache), so tree-recursive functions are unchanged; the result of a native miss is cached as
+  usual. Test: `tests/memo_correctness.rs` (`@memo` Collatz function, memo on and off, cache entries and hits).
+- Speed (release, process cycles, median of 9 alternating rounds, old = 64d536d): an `@memo` Collatz function over
+  300,000 calls with 20,000 distinct arguments 1294 -> 573 Mcyc (0.44x; `KILLER_MEMO=0`: 2001 Mcyc, Python
+  `functools.lru_cache`: 776 Mcyc); bench/memo_recursion 262 -> 242 Mcyc and recursion_pure 297 -> 296 Mcyc
+  (within noise: unchanged).
+
 ### Speed plan A3: loop variables in slots, cheaper numbers and text
 - **Loop and comprehension variables in frame slots**: a top-level `for x in ..` and a top-level comprehension
   stored `x` by name on every iteration (a hash store, plus a hash probe per read). The compiler now keeps it in a

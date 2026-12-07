@@ -114,6 +114,9 @@ function that is never called twice with the same arguments only slows it down.
   cached function with all-number arguments (`memo_targets`), so such calls stay in the interpreter where the
   cache is; a call with an array argument (never cached) may still run natively, as before. Both paths
   compute the same value (the function is pure), so they cannot give different answers.
+  A **miss** tries the JIT on the cached function itself before entering its body (Phase 2-3): when the body
+  compiles (it calls no cached function, so in practice an `@memo` function with a loop), the native result is
+  stored in the cache like an interpreted one. Before, every miss was interpreted.
 - **Threads:** **Deviation:** the caches belong to the VM (`VirtualMachine::memo`) instead of a `thread_local!`.
   A VM never crosses threads, so nothing is shared, and a VM-owned cache can be reset with the program: it is
   keyed by `Program::memo_uid` and cleared by `run`, `prepare_task_jit` and `reset_for_reuse`, so a pooled task

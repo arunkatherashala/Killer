@@ -8807,6 +8807,35 @@ impl VirtualMachine {
                 Ok(true)
             }
             Lookup::Miss(key) => {
+                // a miss first tries the function JIT, exactly like an uncached `Call` would: a cached
+                // function whose body the JIT can compile (no call to a cached function in it, so in
+                // practice an `@memo` function with a loop) computes the missing result natively
+                if argc <= 8
+                    && self.execution_budget.is_none()
+                    && crate::security::current_capabilities().allow_native_jit
+                {
+                    if let Some(r) = self.fn_jit.try_call(
+                        &program.instructions,
+                        &program.function_arities,
+                        target,
+                        &self.stack[base..],
+                        &|name: &str| {
+                            self.variable_cache.cache.get_index(name).is_some()
+                                || Self::lookup_in(&self.scopes, name).is_some()
+                        },
+                    ) {
+                        self.stack.truncate(base);
+                        let v = Value::Number(r);
+                        if let Some(m) = self.memo.as_mut() {
+                            let depth = self.call_stack.len() + 1;
+                            m.begin(depth, spec.id, key);
+                            m.finish(depth, &v);
+                        }
+                        self.stack.push_fast(v);
+                        self.ip += 1;
+                        return Ok(true);
+                    }
+                }
                 let expected_arity = program.function_arities.get(&target).copied().unwrap_or(argc);
                 self.check_call_depth()?;
                 let free = !self.uses_args && self.scope_free_call(program, target);

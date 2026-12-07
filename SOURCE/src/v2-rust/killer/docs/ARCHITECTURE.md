@@ -153,7 +153,9 @@ target of `obj.m()` is determined by the receiver's class alone, and the only wa
 
 **Memoization (speed plan B1, [PURITY_RULES.md](PURITY_RULES.md)).** `Program::memo` lists the cached pure
 functions; the `Call` arm looks a static call of one up in the VM's `MemoState` (`memo_call`) before the
-function JIT. A miss enters the body with the call-stack entry marked `MEMO_CALL` (bit 61; `return_address`
+function JIT. A miss first tries `FnJit::try_call` on the cached function (its own calls to cached functions
+make it uncompilable, so tree recursion stays interpreted) and caches a native result through `begin` + `finish`;
+otherwise it enters the body with the call-stack entry marked `MEMO_CALL` (bit 61; `return_address`
 and `Ret` strip it with `SCOPELESS_CALL`), and `Ret` stores the result. **Rules:** anything that reads a
 call-stack entry as an address must strip both marks; a new instruction is impure for `purity::scan_body`
 until it is added there on purpose; `FnJit` must keep refusing all-number calls to `memo_targets`. The caches
