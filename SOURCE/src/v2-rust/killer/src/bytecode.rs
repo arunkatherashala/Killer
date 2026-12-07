@@ -395,6 +395,24 @@ pub enum Instruction {
         slot: u16,
         key: String,
     },
+    /// `LoadSlot(slot); ConstNum(k); <op>` with `op` = `Add` / `Sub` / `Mul` / `Mod` (speed plan
+    /// A3): a number in the slot gives the result of the three at once; anything else is a plain
+    /// `LoadSlot`. Never placed where the third instruction is followed by `StoreSlot(slot)` (the
+    /// loop recognizers of `jit_x86` read that shape). `KILLER_NO_A3=1` leaves it out.
+    LoadSlotConstOp {
+        slot: u16,
+        k: f64,
+        op: SlotOp,
+    },
+}
+
+/// The arithmetic of [`Instruction::LoadSlotConstOp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotOp {
+    Add,
+    Sub,
+    Mul,
+    Mod,
 }
 
 #[derive(Debug, Clone)]

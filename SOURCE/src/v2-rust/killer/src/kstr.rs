@@ -556,7 +556,17 @@ mod tests {
 
     #[test]
     fn concat_matches_format_at_every_length() {
-        let parts = ["", "a", "é", "word", "1234567890", "ünïcödé-ñ", &"x".repeat(21), &"y".repeat(22), &"z".repeat(40)];
+        let parts = [
+            "",
+            "a",
+            "é",
+            "word",
+            "1234567890",
+            "ünïcödé-ñ",
+            &"x".repeat(21),
+            &"y".repeat(22),
+            &"z".repeat(40),
+        ];
         for a in parts {
             for b in parts {
                 let (ka, kb) = (KStr::from(a), KStr::from(b));

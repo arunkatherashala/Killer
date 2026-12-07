@@ -450,8 +450,25 @@ fn loop_slots_allowed(lines: &[(usize, String)]) -> bool {
         return false;
     }
     const DYNAMIC: &[&str] = &[
-        "eval", "exec", "locals", "globals", "vars", "debug", "debugger", "__dl", "live", "import", "require",
-        "include", "use", "from", "global", "nonlocal", "del", "delete_var", "unset",
+        "eval",
+        "exec",
+        "locals",
+        "globals",
+        "vars",
+        "debug",
+        "debugger",
+        "__dl",
+        "live",
+        "import",
+        "require",
+        "include",
+        "use",
+        "from",
+        "global",
+        "nonlocal",
+        "del",
+        "delete_var",
+        "unset",
     ];
     for (_, line) in lines {
         if line.contains("@-") || line.contains("@ -") {
@@ -506,11 +523,9 @@ fn comp_var_slot_ok(var: &str, state: &CompilerState, context: &CompileContext) 
 /// Slot `slot` (made by a top-level slot loop variable) was also assigned by a plain assignment:
 /// some `StoreSlot(slot)` is not the generic-path store of a `ForNextSlot`.
 fn plain_assigned(state: &CompilerState, slot: u16) -> bool {
-    state
-        .instructions
-        .iter()
-        .enumerate()
-        .any(|(i, ins)| matches!(ins, Instruction::StoreSlot(s) if *s == slot) && !state.loop_fallback_stores.contains(&i))
+    state.instructions.iter().enumerate().any(|(i, ins)| {
+        matches!(ins, Instruction::StoreSlot(s) if *s == slot) && !state.loop_fallback_stores.contains(&i)
+    })
 }
 
 /// Some instruction already compiled reads, writes or captures the variable `name` by name (code
@@ -630,6 +645,7 @@ fn scope_free(ins: &Instruction) -> bool {
             | I::AppendSlot(_)
             | I::LoadSlotField { .. }
             | I::LoadSlotIndexStr { .. }
+            | I::LoadSlotConstOp { .. }
             | I::AddSlotConst(..)
             | I::SubSlotConst(..)
             | I::LtSlotConst(..)

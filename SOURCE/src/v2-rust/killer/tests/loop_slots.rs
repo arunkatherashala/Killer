@@ -1,6 +1,6 @@
 //! Differential tests for the speed plan A3 paths: top-level `for` variables in frame slots
-//! (`ForNextSlot`, switch `KILLER_NO_LOOP_SLOTS=1`) and the A3 superinstructions (switch
-//! `KILLER_NO_A3=1`). Every program runs with the paths on, with each switch, and with
+//! (`ForNextSlot`, switch `KILLER_NO_LOOP_SLOTS=1`), the `slot op constant` shortcut (switch
+//! `KILLER_NO_A3=1`) and the cheaper number / text paths. Every program runs with the paths on, with each switch, and with
 //! `KILLER_NO_IC=1`, and must print exactly the same, errors included; programs with a known
 //! answer also pin it. The cases follow the rules in docs/ARCHITECTURE.md ("Inline caches and fast
 //! paths": loop variables in slots).
@@ -382,4 +382,246 @@ fn show() {
 println(show())
 "#;
     same(src);
+}
+
+#[test]
+fn small_methods_in_every_fallback_case() {
+    // small methods in loops of slot variables: missing fields, text, non-number arithmetic, errors,
+    // big numbers, too few / too many constructor arguments
+    let src = r#"class Counter {
+  fn init(step) {
+    this.n = 0
+    this.step = step
+  }
+  fn inc() {
+    this.n = this.n + this.step
+  }
+  fn get() {
+    return this.n
+  }
+  fn twice() {
+    return this.n * 2 - 1
+  }
+  fn bump(k) {
+    this.extra = this.extra + k
+  }
+}
+c = new Counter(3)
+for i in range(5) {
+  c.inc()
+}
+println(c.get())
+println(c.twice())
+try {
+  c.bump(1)
+} catch e {
+  println("bump failed: " + str(e))
+}
+c.extra = 10
+c.bump(5)
+println(c.extra)
+t = new Counter("ab")
+try {
+  t.inc()
+} catch e {
+  println("inc failed")
+}
+t.n = "x"
+t.inc()
+println(t.get())
+big = new Counter(4503599627370496)
+big.inc()
+big.inc()
+big.inc()
+println(big.get())
+few = new Counter()
+println(few.step)
+many = new Counter(1, 2, 3)
+many.inc()
+println(many.get())
+"#;
+    same(src);
+}
+
+#[test]
+fn methods_with_inheritance_setters_and_polymorphic_sites() {
+    let src = r#"class A {
+  fn init(v) {
+    this.v = v
+  }
+  fn val() {
+    return this.v
+  }
+}
+class B extends A {
+  fn val() {
+    return this.v * 10
+  }
+}
+class C extends A {
+  fn init(v) {
+    super.init(v + 1)
+  }
+}
+class S {
+  fn init() {
+    this.raw = 1
+  }
+  set raw(x) {
+    this.seen = x
+  }
+  fn put(x) {
+    this.raw = x
+  }
+}
+xs = [new A(1), new B(2), new C(3), new A(4)]
+tot = 0
+for x in xs {
+  tot = tot + x.val()
+}
+println(tot)
+s = new S()
+s.put(7)
+println(s.seen)
+class D {
+  fn init() {
+    this.f = fn(q) { return q + 1 }
+  }
+  fn g() {
+    return this.f
+  }
+}
+d = new D()
+println(d.g()(41))
+"#;
+    same(src);
+}
+
+#[test]
+fn methods_called_from_closures_generators_tasks_and_handlers() {
+    let src = r#"class P {
+  fn init(x) {
+    this.x = x
+  }
+  fn sq() {
+    return this.x * this.x
+  }
+}
+ps = [new P(1), new P(2), new P(3)]
+fn total(list) {
+  s = 0
+  for p in list {
+    s = s + p.sq()
+  }
+  return s
+}
+println(total(ps))
+k = 0
+f = fn() {
+  k = k + ps[1].sq()
+  return k
+}
+println(f())
+println(f())
+fn gen(list) {
+  for p in list {
+    yield p.sq()
+  }
+}
+for v in gen(ps) {
+  println(v)
+}
+fn work(n) {
+  return new P(n).sq()
+}
+println(parallel_map(work, [4, 5, 6]))
+fut = async_spawn(fn() { return new P(9).sq() })
+println(async_await(fut))
+try {
+  q = new P(null)
+  println(q.sq())
+} catch e {
+  println("caught: " + str(e))
+}
+"#;
+    same(src);
+}
+
+#[test]
+fn slot_constant_arithmetic_text_and_dict_literals() {
+    // `slot op k` shortcuts, integer modulo, text concatenation, K-strings and dict literals
+    let src = r#"vals = [0, 1, -1, 7, -7, 10, 2.5, -2.5, 4294967296, 9007199254740991, 1e300]
+for v in vals {
+  println([v % 3, v % -3, v * 2, v + 1, v - 1, v % 2.5])
+}
+x = 12345
+for i in range(5) {
+  x = (x * 1664525 + 1013904223) % 4294967296
+  println(x)
+}
+s = "a"
+for i in range(30) {
+  s = s + str(i % 10)
+}
+println(s)
+println(len(s))
+name = "wörld"
+for i in range(3) {
+  println(K"héllo {name} #{i}")
+  println(K"{i}-suffix-that-is-long-enough-to-spill-past-sixty-four-bytes-of-inline-text")
+}
+d = {"a": 1, "b": 2, "a": 3}
+println(d)
+println(len(keys(d)))
+e = {1: "x", 2.5: "y"}
+println(e)
+y = "t"
+println(y * 3)
+println(3 * [1, 2])
+try {
+  println(5 % 0)
+} catch err {
+  println("mod zero")
+}
+z = null
+try {
+  println(z * 2)
+} catch err {
+  println("null times")
+}
+"#;
+    same(src);
+}
+
+#[test]
+fn slot_constant_shortcut_inside_jit_compiled_and_memoized_functions() {
+    // numeric functions with `n - 1`, `x * 3 + 1`, `v % 7` are compiled natively and/or cached;
+    // the shortcut must leave both the native code and the cache keys unchanged
+    let src = r#"fn fib(n) {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+fn step(x) {
+  return x * 3 + 1
+}
+fn mix(v) {
+  t = v % 7
+  return t * t - 2
+}
+s = 0
+for i in range(2000) {
+  s = s + step(i) + mix(i)
+}
+println(s)
+println(fib(24))
+println(memo_stats("fib")["memoized"])
+"#;
+    let out = same(src);
+    let off = run_with(src, &[("KILLER_MEMO", "0")]);
+    assert_eq!(
+        out.lines().take(2).collect::<Vec<_>>(),
+        off.lines().take(2).collect::<Vec<_>>()
+    );
 }

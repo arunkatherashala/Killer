@@ -193,6 +193,22 @@ slot) when nothing can tell the difference:
   `ForNext`. `KILLER_NO_LOOP_SLOTS=1` turns it off; `tests/loop_slots.rs` runs every program with
   and without it.
 
+### Slot-constant shortcuts and cheaper numbers and text (speed plan A3)
+
+- **`LoadSlotConstOp`** (optimizer, `add_lookahead_shortcuts`): `LoadSlot(s); ConstNum(k); op`
+  for `op` in `+ - * %` gets a look-ahead shortcut in front of the unchanged sequence; a number in
+  the slot gives the result at once (same functions as the operators: `bigint_ops::add/sub/mul`,
+  `floor_mod`, a zero divisor takes the ordinary path). Not placed when the next instruction stores
+  back to the same slot (the `jit_x86` loop recognizers read `LoadSlot; ConstNum; Mul; StoreSlot`).
+  The function JIT and the purity scan treat it as the `LoadSlot` it replaced. `KILLER_NO_A3=1`
+  leaves it out.
+- **Numbers**: `floor_mod` computes whole numbers below 2^53 with an integer remainder (the same
+  value as the float formula, which called `fmod`); `Mod` and `Mul` on two numbers go first, before
+  the operator-overloading and text checks they used to pass.
+- **Text**: `text + text` builds one exactly sized string (inline when it fits in a `KStr`) instead
+  of going through `format!`; the K-string fusions (`PrefixStrSlot`, ...) build short results on
+  the stack (`TextBuf`); dict literals size their entries once.
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,

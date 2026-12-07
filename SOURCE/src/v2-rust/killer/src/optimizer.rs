@@ -97,6 +97,19 @@ fn add_lookahead_shortcuts(mut code: Vec<Instruction>) -> Vec<Instruction> {
                     key: k.clone().into_string(),
                 })
             }
+            (Instruction::LoadSlot(s), Instruction::ConstNum(k), op) if a3_shortcuts() => {
+                let op = match op {
+                    Instruction::Add => Some(crate::bytecode::SlotOp::Add),
+                    Instruction::Sub => Some(crate::bytecode::SlotOp::Sub),
+                    Instruction::Mul => Some(crate::bytecode::SlotOp::Mul),
+                    Instruction::Mod => Some(crate::bytecode::SlotOp::Mod),
+                    _ => None,
+                };
+                // `acc = acc * k` stays as it is: jit_x86 recognizes that loop body by its shape
+                let stores_back = matches!(code.get(i + 3), Some(Instruction::StoreSlot(t)) if t == s);
+                op.filter(|_| !stores_back)
+                    .map(|op| Instruction::LoadSlotConstOp { slot: *s, k: *k, op })
+            }
             _ => None,
         };
         if let Some(r) = replacement {
@@ -104,6 +117,12 @@ fn add_lookahead_shortcuts(mut code: Vec<Instruction>) -> Vec<Instruction> {
         }
     }
     code
+}
+
+/// The speed plan A3 shortcuts (`LoadSlotConstOp`), unless `KILLER_NO_A3` is set.
+pub(crate) fn a3_shortcuts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_A3").is_none())
 }
 
 /// Delete every `Nop`. A jump to a deleted instruction lands on the next one that stays.

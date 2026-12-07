@@ -1793,8 +1793,12 @@ impl VirtualMachine {
                     }
                     frame[idx] = value;
                 }
-                Instruction::ForNext { iter, idx, body, exit, .. }
-                | Instruction::ForNextSlot { iter, idx, body, exit, .. } => {
+                Instruction::ForNext {
+                    iter, idx, body, exit, ..
+                }
+                | Instruction::ForNextSlot {
+                    iter, idx, body, exit, ..
+                } => {
                     // the loop variable: a named binding, or a frame slot (`ForNextSlot`, speed plan A3)
                     let (var, var_slot) = match instruction {
                         Instruction::ForNext { var, .. } => (var.as_str(), None),
@@ -1959,7 +1963,8 @@ impl VirtualMachine {
                 }
                 Instruction::LoadSlot(slot)
                 | Instruction::LoadSlotField { slot, .. }
-                | Instruction::LoadSlotIndexStr { slot, .. } => {
+                | Instruction::LoadSlotIndexStr { slot, .. }
+                | Instruction::LoadSlotConstOp { slot, .. } => {
                     let idx = *slot as usize;
                     let frame = self
                         .locals_stack
@@ -1975,6 +1980,25 @@ impl VirtualMachine {
                                         self.ip += 3;
                                         continue;
                                     }
+                                }
+                            }
+                        }
+                        Instruction::LoadSlotConstOp { k, op, .. } => {
+                            // `slot <op> k` on a number: the same values as `ConstNum; Add/Sub/Mul/Mod`
+                            if let Some(Value::Number(a)) = frame.get(idx) {
+                                use crate::bytecode::SlotOp;
+                                let (a, b) = (*a, *k);
+                                let r = match op {
+                                    SlotOp::Add => Some(crate::bigint_ops::add(a, b)),
+                                    SlotOp::Sub => Some(crate::bigint_ops::sub(a, b)),
+                                    SlotOp::Mul => Some(crate::bigint_ops::mul(a, b)),
+                                    SlotOp::Mod if b != 0.0 => Some(Value::Number(crate::bigint_ops::floor_mod(a, b))),
+                                    SlotOp::Mod => None,
+                                };
+                                if let Some(r) = r {
+                                    self.stack.push_fast(r);
+                                    self.ip += 3;
+                                    continue;
                                 }
                             }
                         }
@@ -2591,7 +2615,9 @@ impl VirtualMachine {
                 Instruction::Mod => {
                     // number % non-zero number (zero takes the error path below)
                     if matches!(self.stack.last(), Some(Value::Number(r)) if *r != 0.0)
-                        && number_binop(&mut self.stack, |a, b| Value::Number(crate::bigint_ops::floor_mod(a, b)))
+                        && number_binop(&mut self.stack, |a, b| {
+                            Value::Number(crate::bigint_ops::floor_mod(a, b))
+                        })
                     {
                         self.ip += 1;
                         continue;

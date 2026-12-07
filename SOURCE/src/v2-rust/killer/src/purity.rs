@@ -204,7 +204,8 @@ fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> B
             | I::PrefixSlotSuffix { .. }
             | I::IndexWriteSlot(_)
             | I::LoadSlotField { .. }
-            | I::LoadSlotIndexStr { .. } => {}
+            | I::LoadSlotIndexStr { .. }
+            | I::LoadSlotConstOp { .. } => {}
             I::Add
             | I::Sub
             | I::Mul
