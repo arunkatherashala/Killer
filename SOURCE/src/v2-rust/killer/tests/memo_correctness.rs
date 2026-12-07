@@ -751,7 +751,7 @@ fn collatz_total() -> String {
     let steps = |mut x: u64| {
         let mut c = 0;
         while x != 1 {
-            x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 };
+            x = if x.is_multiple_of(2) { x / 2 } else { 3 * x + 1 };
             c += 1;
         }
         c
