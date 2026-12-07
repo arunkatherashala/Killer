@@ -96,7 +96,7 @@ DESC = {
     "pvariance": "population variance", "pstdev": "population standard deviation",
     "env": "read an environment variable (null if unset)", "args": "list of command-line arguments", "cli_args": "list of command-line arguments",
     "exit": "exit the process with a status code", "process_exit": "exit the process", "env_get": "read an environment variable", "env_set": "set an environment variable",
-    "gc_stats": "garbage-collector statistics", "jit_stats": "JIT statistics", "instanceof": "instanceof(obj, Class)",
+    "gc_stats": "garbage-collector statistics", "jit_stats": "JIT statistics", "memo_stats": "memoization cache counters (memo_stats() or memo_stats(\"fn\"))", "instanceof": "instanceof(obj, Class)",
     "dict_from_pairs": "build a dict from [key, value] pairs", "map": "map(list, fn): apply a function to every item",
     "filter": "filter(list, fn): keep items for which fn is truthy", "reduce": "reduce(list, fn, initial): fold a list",
     "hash_map_new": "create a hash map", "hash_map_insert": "insert into a hash map", "hash_map_get": "look up in a hash map",
@@ -258,7 +258,7 @@ NAMES_BY_GROUP = {
     "Regex and database": "regex_match regex_find regex_find_all regex_replace regex_split regex_test db_open db_get db_set db_delete db_keys db_keys_prefix db_count db_close db_drop".split(),
     "Uncertain values": "uncertain gauss unc_value unc_margin unc_lo unc_hi unc_sigma prob_gt prob_lt".split(),
     "Core": "print println type type_of to_string to_int to_float to_integer str int float bool String Number Boolean assert assert_eq assert_ne assert_true "
-            "assert_false assert_contains assert_nil instanceof gc_stats jit_stats help help_search help_list T_POS T_NEG T_ZERO".split(),
+            "assert_false assert_contains assert_nil instanceof gc_stats jit_stats memo_stats help help_search help_list T_POS T_NEG T_ZERO".split(),
 }
 
 

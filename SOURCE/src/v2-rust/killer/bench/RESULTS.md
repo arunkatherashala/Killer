@@ -729,3 +729,44 @@ In-script `time_ms()`: list build 25-30 ms both, keyed sort 70-97 ms old -> 54-6
 subtracted, the sorted_key work went from about 320-360 to 260-300 Mcycles (about 15-19% less). The earlier
 1.17-1.21 wall reading (above) is not reproducible: start-up alone varies 0.1-1.4 s wall at about 0.05 s CPU on
 this machine, so whole-process wall sets of a 0.1 s program are dominated by launch noise. No code change; #87 closed.
+
+
+## Round B1: automatic memoization of pure functions (speed plan B1)
+
+Release builds on Windows x86-64, old = 119f084 (before B1), new = this branch. Every config alternated per
+round (old / new / new with KILLER_MEMO=0, reversed every other round), one warm-up run each, median of 9.
+Machine had 25-55% background load and process launch costs 0.1-1.4 s of wall time (#87), so the
+conclusions use the child's CPU cycles (QueryProcessCycleTime); wall and CPU are shown for reference.
+Gcyc = 10^9 cycles.
+
+memo_recursion (fib(32), paths(12,12), parts(60,60); naive code on both sides):
+
+| run                     | wall s | CPU s | Gcyc  |
+|-------------------------|--------|-------|-------|
+| Killer old              | 0.199  | 0.172 | 0.578 |
+| Killer new (memo on)    | 0.098  | 0.062 | 0.197 |
+| Killer new, KILLER_MEMO=0 | 0.226 | 0.188 | 0.577 |
+| Python naive            | 1.085  | 0.875 | 3.039 |
+| Python functools.lru_cache | 0.063 | 0.047 | 0.183 |
+
+The old binary was already fast here because the function JIT runs these numeric recursions natively; with
+the cache the work becomes linear and what is left is mostly process start-up (0.197 Gcyc, of which start-up
+is ~0.15). fib(35) (b_fib35.killer): old 0.649 Gcyc, new 0.182, KILLER_MEMO=0 0.627 (3.6x fewer cycles).
+lru_cache is the fair manual Python equivalent; Killer without any annotation is at the same level.
+
+No-slowdown set (Gcyc, old / new / new KILLER_MEMO=0): fib(30) 0.259 / 0.218 / 0.252; 10M loop
+1.436 / 1.404 / 1.412; vector_math 0.391 / 0.400 / 0.386; parallel_map 0.545 / 0.475 / 0.626;
+obj_methods 0.803 / 0.836 / 0.821; closures 0.684 / 0.676 / 0.670. Whole bench suite (22 pairs) all within
++-5% of old in cycles, every output identical across the three configs: dict_ops 0.923 / 0.903 / 0.934,
+json_bench 0.467 / 0.452 / 0.468, list_comp 0.775 / 0.792 / 0.779, list_ops 0.692 / 0.684 / 0.691,
+nested_data 0.889 / 0.840 / 0.860, parallel_spawn 0.508 / 0.465 / 0.464, parallel_work 0.448 / 0.442 / 0.458,
+rag_pipeline 0.282 / 0.289 / 0.301, recursion_global 0.198 / 0.183 / 0.186, recursion_objects 0.758 / 0.766 /
+0.771, recursion_pure 0.171 / 0.135 / 0.174, sorted_key 0.386 / 0.389 / 0.380, split_join 0.467 / 0.471 /
+0.466, str_concat 0.203 / 0.197 / 0.206, str_index 0.235 / 0.220 / 0.231, str_index_long 0.205 / 0.204 /
+0.211, str_index_unicode 0.160 / 0.179 / 0.177, try_catch 0.306 / 0.307 / 0.300, word_freq 0.720 / 0.747 / 0.736.
+
+Per-call overhead on calls that are not cached: a program with no cached function pays one length test per
+static call and one bit test per return. 3M calls of `inc(x)` (JIT): 1.162 / 1.128 / 1.091 Gcyc; 1.5M
+interpreted calls `tag(s, n)`: 0.695 / 0.714 / 0.703 (within noise, ~0). In a program that also has a cached
+function every other static call does one hash probe of `Program::memo`: the same 1.5M calls next to a
+cached `fib` measured 0.684 / 0.719 / 0.699 Gcyc, i.e. at most ~20 cycles per call (+5%, at the noise level).

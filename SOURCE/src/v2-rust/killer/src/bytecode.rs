@@ -424,6 +424,13 @@ pub struct Program {
     /// that binds nothing by name needs no call scope: the VM skips pushing it and marks the call
     /// stack entry (`SCOPELESS_CALL` in vm.rs) so that `Ret` does not pop one.
     pub scopeless: crate::fast_hash::FastSet<usize>,
+    /// Functions whose results are cached, by first instruction (`purity::assign_memo`, speed plan B1).
+    /// Empty unless the text compiler found a pure function to cache and `KILLER_MEMO` is not `0`.
+    pub memo: crate::fast_hash::FastMap<usize, crate::purity::MemoSpec>,
+    /// `@memo` / `@nomemo` marks of the source, by function start.
+    pub memo_marks: std::collections::HashMap<usize, crate::purity::Annotation>,
+    /// Identifies this compiled program for the memo caches of a VM (unique per compilation).
+    pub memo_uid: u64,
 }
 
 impl Program {
@@ -780,6 +787,9 @@ impl Program {
             slot_names: Vec::new(),
             this_slots: Default::default(),
             scopeless: Default::default(),
+            memo: Default::default(),
+            memo_marks: Default::default(),
+            memo_uid: 0,
         })
     }
 }

@@ -440,13 +440,16 @@ const NESTED_RETURN: usize = usize::MAX;
 /// Marks a call-stack entry of a call that pushed no call scope (`Program::scopeless`): `Ret` then pops
 /// none. Return addresses stay far below this bit; `NESTED_RETURN` is checked first.
 const SCOPELESS_CALL: usize = 1 << 62;
+/// Marks a call-stack entry of a cached function's call that missed the cache (speed plan B1): `Ret`
+/// stores the result (`purity::MemoState::finish`).
+const MEMO_CALL: usize = 1 << 61;
 
-/// The return address of a call-stack entry (without the `SCOPELESS_CALL` mark).
+/// The return address of a call-stack entry (without the `SCOPELESS_CALL` / `MEMO_CALL` marks).
 pub(crate) fn return_address(entry: usize) -> usize {
     if entry == NESTED_RETURN {
         entry
     } else {
-        entry & !SCOPELESS_CALL
+        entry & !(SCOPELESS_CALL | MEMO_CALL)
     }
 }
 
@@ -598,6 +601,8 @@ pub struct VirtualMachine {
     /// (address and length of its code); rebuilt when a different program calls (`scope_free_call`).
     scope_free_key: (usize, usize),
     scope_free_at: Vec<bool>,
+    /// Result caches of the program's pure functions (`Program::memo`); made on the first cached call.
+    memo: Option<Box<crate::purity::MemoState>>,
     /// Emptied scope tables kept for reuse by `push_scope` (one is created per call).
     scope_pool: Vec<Scope>,
     /// Key strings recycled from popped scope tables (a call binds the same few names each time).
@@ -675,6 +680,7 @@ impl Default for VirtualMachine {
             fast_ic: fast_ic_enabled(),
             scope_free_key: (0, 0),
             scope_free_at: Vec::new(),
+            memo: None,
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -1026,6 +1032,7 @@ impl VirtualMachine {
             fast_ic: fast_ic_enabled(),
             scope_free_key: (0, 0),
             scope_free_at: Vec::new(),
+            memo: None,
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -1054,6 +1061,9 @@ impl VirtualMachine {
         self.gen_yielded = None;
         self.generator_manager = GeneratorManager::default();
         self.native_depth = 0;
+        if let Some(m) = self.memo.as_mut() {
+            m.reset();
+        }
     }
 
     // ========== REPL / Diagnostics ========================================
@@ -1295,6 +1305,10 @@ impl VirtualMachine {
             });
         self.fn_jit.reset();
         self.fn_jit.set_param_slots(program.param_slots);
+        self.fn_jit.set_memo_targets(program.memo.keys().copied());
+        if let Some(m) = self.memo.as_mut() {
+            m.reset();
+        }
         self.method_names = program.method_bytecode.keys().map(|(_, m)| m.clone()).collect();
         self.ip = 0;
         self.stack.clear();
@@ -3892,6 +3906,16 @@ impl VirtualMachine {
                 Instruction::Call { target, arg_count } => {
                     self.ensure_jump_target(program, *target)?;
 
+                    // a cached pure function (speed plan B1): a hit pushes the result, a miss enters
+                    // the body in the interpreter with the call marked `MEMO_CALL`
+                    if !program.memo.is_empty() && !self.profiling {
+                        if let Some(spec) = program.memo.get(target) {
+                            if self.memo_call(program, spec, *target, *arg_count)? {
+                                continue;
+                            }
+                        }
+                    }
+
                     if *arg_count <= 8
                         && self.stack.len() >= *arg_count
                         && self.execution_budget.is_none()
@@ -4084,7 +4108,13 @@ impl VirtualMachine {
                         // return value is left on top of the stack for the caller
                         return Ok(());
                     }
-                    let return_ip = return_ip & !SCOPELESS_CALL;
+                    if return_ip & MEMO_CALL != 0 {
+                        // a cached function's body finished: remember its result
+                        if let (Some(m), Some(v)) = (self.memo.as_mut(), self.stack.last()) {
+                            m.finish(self.call_stack.len() + 1, v);
+                        }
+                    }
+                    let return_ip = return_ip & !(SCOPELESS_CALL | MEMO_CALL);
                     self.ensure_jump_target(program, return_ip)?;
                     self.ip = return_ip;
                     continue;
@@ -4509,6 +4539,12 @@ impl VirtualMachine {
                                 *a = Value::Str((self.display_value(a, program)?).into());
                             }
                         }
+                    }
+                    if name == "memo_stats" {
+                        let r = self.memo_stats(program, args.first());
+                        self.stack.push_fast(r);
+                        self.ip += 1;
+                        continue;
                     }
                     if name == "jit_stats" {
                         let (compiled, threshold) = self.jit_stats();
@@ -8116,6 +8152,10 @@ impl VirtualMachine {
         self.scope_free_key = (0, 0);
         self.fn_jit.reset();
         self.fn_jit.set_param_slots(program.param_slots);
+        self.fn_jit.set_memo_targets(program.memo.keys().copied());
+        if let Some(m) = self.memo.as_mut() {
+            m.reset();
+        }
     }
 
     /// Like [`call_value_nested`](Self::call_value_nested), but a plain function value (no
@@ -8605,6 +8645,102 @@ impl VirtualMachine {
         }
         for index in n..arity {
             self.store_arg(index, Value::Null);
+        }
+    }
+
+    /// `memo_stats()` / `memo_stats("name")`: counters of the result caches of this VM (speed plan B1).
+    fn memo_stats(&self, program: &Program, which: Option<&Value>) -> Value {
+        let spec = match which {
+            Some(Value::Str(n)) => {
+                let found = program.memo.values().find(|s| s.name == n.as_str());
+                if found.is_none() {
+                    let mut d = std::collections::HashMap::new();
+                    d.insert("memoized".to_string(), Value::Bool(false));
+                    d.insert("hits".to_string(), Value::Number(0.0));
+                    d.insert("misses".to_string(), Value::Number(0.0));
+                    d.insert("entries".to_string(), Value::Number(0.0));
+                    return Value::Dict(crate::value::SharedDict::new(d));
+                }
+                found
+            }
+            _ => None,
+        };
+        let (hits, misses, entries) = match &self.memo {
+            Some(m) if m.uid_matches(program) => m.stats(spec.map(|s| s.id)),
+            _ => (0, 0, 0),
+        };
+        let mut d = std::collections::HashMap::new();
+        d.insert("enabled".to_string(), Value::Bool(crate::purity::memo_enabled()));
+        d.insert("hits".to_string(), Value::Number(hits as f64));
+        d.insert("misses".to_string(), Value::Number(misses as f64));
+        d.insert("entries".to_string(), Value::Number(entries as f64));
+        d.insert(
+            "max_entries".to_string(),
+            Value::Number(crate::purity::max_entries() as f64),
+        );
+        match spec {
+            Some(s) => {
+                let off = self
+                    .memo
+                    .as_ref()
+                    .is_some_and(|m| m.uid_matches(program) && m.is_off(s.id));
+                d.insert("memoized".to_string(), Value::Bool(!off));
+            }
+            None => {
+                d.insert("functions".to_string(), Value::Number(program.memo.len() as f64));
+                d.insert("bytes".to_string(), Value::Number(crate::purity::bytes_in_use() as f64));
+            }
+        }
+        Value::Dict(crate::value::SharedDict::new(d))
+    }
+
+    /// A static call of a cached pure function (`Program::memo`) with `argc` arguments on the stack.
+    /// `true`: handled (hit: the result replaced the arguments; miss: the body was entered with the
+    /// call-stack entry marked `MEMO_CALL`, bypassing the function JIT so nested calls are cached
+    /// too). `false`: run the call as usual (an argument is not a scalar, or the cache is off).
+    #[inline(never)]
+    fn memo_call(
+        &mut self,
+        program: &Program,
+        spec: &crate::purity::MemoSpec,
+        target: usize,
+        argc: usize,
+    ) -> Result<bool, VmError> {
+        use crate::purity::Lookup;
+        if self.stack.len() < argc {
+            return Ok(false);
+        }
+        let base = self.stack.len() - argc;
+        let state = self.memo.get_or_insert_with(Default::default);
+        match state.lookup(program, spec, &self.stack[base..]) {
+            Lookup::Hit(v) => {
+                self.stack.truncate(base);
+                self.stack.push_fast(v);
+                self.ip += 1;
+                Ok(true)
+            }
+            Lookup::Miss(key) => {
+                let expected_arity = program.function_arities.get(&target).copied().unwrap_or(argc);
+                self.check_call_depth()?;
+                let free = !self.uses_args && self.scope_free_call(program, target);
+                self.enter_call(self.ip + 1, free);
+                if let Some(top) = self.call_stack.last_mut() {
+                    *top |= MEMO_CALL;
+                }
+                let depth = self.call_stack.len();
+                if let Some(m) = self.memo.as_mut() {
+                    m.begin(depth, spec.id, key);
+                }
+                self.bind_call_args(argc, expected_arity, self.uses_args, program.param_slots);
+                self.ip = target;
+                Ok(true)
+            }
+            Lookup::TurnedOff => {
+                // low hit rate: the function may be compiled natively again
+                self.fn_jit.forget_memo_target(target);
+                Ok(false)
+            }
+            Lookup::Skip => Ok(false),
         }
     }
 

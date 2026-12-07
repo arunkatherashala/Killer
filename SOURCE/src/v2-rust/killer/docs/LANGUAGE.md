@@ -933,6 +933,53 @@ println(parse_int("42") + 1)
 # expect: 43
 ```
 
+### Memoization: `@memo`, `@nomemo`
+
+A function is **pure** when its result depends only on its arguments and it changes nothing outside its own
+call: it reads no global or captured variable, calls only pure builtins (`len`, `str`, `sqrt`, `split`, ...;
+never `print`, `random`, time, files, network) and other pure functions, makes no method call on an object,
+and spawns, awaits and yields nothing. A pure function that calls itself at least twice (`fib`, grid paths,
+partitions) has its results cached automatically, so the naive exponential version runs in polynomial
+time. `@memo` before `fn` caches any pure function; `@nomemo` never caches one. Both are compiler
+annotations, not decorators (a function named `memo` is not called). `@memo` on an impure function is
+ignored: the cache never changes what a program prints.
+
+Only calls whose arguments are all numbers, strings, booleans, `null` or big integers are cached (numbers by
+bit pattern, so `0.0` and `-0.0` differ; `1` and `true` differ; a NaN argument is not cached), and only
+results of those kinds are stored. A call that raises is never cached: the next call runs again. Each
+function keeps at most 100,000 entries (`KILLER_MEMO_MAX_ENTRIES`) and all caches together at most 64 MB
+(`KILLER_MEMO_MAX_MB`); `KILLER_MEMO=0` turns caching off. `memo_stats()` and `memo_stats("name")` return
+the counters (`hits`, `misses`, `entries`, `memoized`), and `killer --explain-purity file.killer` prints the
+verdict for every function with the reason for each impure one. Details: [PURITY_RULES.md](PURITY_RULES.md).
+
+```killer
+fn fib(n) {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+@memo
+fn sq(x) {
+  return x * x
+}
+@nomemo
+fn slow(n) {
+  if n < 2 {
+    return n
+  }
+  return slow(n - 1) + slow(n - 2)
+}
+println(fib(30))
+println(sq(9) + sq(9))
+println(slow(15))
+println(memo_stats("slow")["memoized"])
+# expect: 832040
+# expect: 162
+# expect: 610
+# expect: false
+```
+
 ## Classes
 
 ```killer

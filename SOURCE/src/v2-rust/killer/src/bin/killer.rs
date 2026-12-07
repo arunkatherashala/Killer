@@ -8,6 +8,7 @@
 //! killer test [filter]          run tests
 //! killer repl                   interactive prompt
 //! killer lsp                    language server over stdio
+//! killer --explain-purity <file>  purity verdict of every function (memoization)
 //! killer --version
 //! ```
 //!
@@ -105,7 +106,10 @@ fn print_help() {
     for (name, help, _) in COMMANDS {
         println!("    {name:<8} {help}");
     }
-    println!("\nOPTIONS:\n    -V, --version   print the version\n    -h, --help      print this help");
+    println!(
+        "\nOPTIONS:\n    -V, --version   print the version\n    -h, --help      print this help
+    --explain-purity <file.killer>  which functions are pure and memoized, and why"
+    );
 }
 
 /// Dispatch `args` (without the program name); returns the exit code.
@@ -115,6 +119,7 @@ fn dispatch(args: &[String]) -> i32 {
             print_help();
             0
         }
+        Some("--explain-purity") => cli_tools::cmd_explain_purity(&args[1..]),
         Some("-V") | Some("--version") | Some("version") => {
             println!("{}", version_line());
             0

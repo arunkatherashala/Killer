@@ -281,6 +281,7 @@ pub mod pkg_registry; // file / HTTP package registries
 pub mod pkg_resolve; // dependency resolution with conflict diagnostics
 pub mod pkg_toml; // TOML subset for killer.toml / killer.lock
 pub mod profile_cli; // `killer profile` / `killer_super --profile`
+pub mod purity; // purity analysis and bounded automatic memoization (speed plan B1)
 pub mod rag_builtins; // chunk_text, chunk_by_sentence, count_tokens, build_rag_prompt
 pub mod sourcemap; // per-line origin tracking across the source-rewriting passes
 pub mod sql_engine; // sql_open / sql_exec / sql_query / sql_close

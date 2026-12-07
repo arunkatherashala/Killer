@@ -69,6 +69,40 @@ pub fn cmd_run(args: &[String]) -> i32 {
     }
 }
 
+/// `killer --explain-purity <file.killer> [--bytecode]`: the purity verdict of every function (speed
+/// plan B1, docs/PURITY_RULES.md), with the reason for every impure one; `--bytecode` also lists the
+/// compiled instructions. Nothing is run.
+pub fn cmd_explain_purity(args: &[String]) -> i32 {
+    let bytecode = args.iter().any(|a| a == "--bytecode");
+    let Some(path) = args.iter().find(|a| !a.starts_with("--")) else {
+        eprintln!("usage: killer --explain-purity <file.killer> [--bytecode]");
+        return 2;
+    };
+    let source = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("killer: cannot read {path}: {e}");
+            return 1;
+        }
+    };
+    prepare_script(Path::new(path));
+    match crate::compiler::compile_killer_subset(&source) {
+        Ok(program) => {
+            print!("{}", crate::purity::explain(&program));
+            if bytecode {
+                for (i, ins) in program.instructions.iter().enumerate() {
+                    println!("{i:5} {ins:?}");
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {e}");
+            1
+        }
+    }
+}
+
 /// `killer fmt [--check] <files or dirs...>`.
 pub fn cmd_fmt(args: &[String]) -> i32 {
     let mut check = false;

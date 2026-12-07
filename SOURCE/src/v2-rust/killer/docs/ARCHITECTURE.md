@@ -151,6 +151,14 @@ For a purity / memoization pass (speed plan B1): because method dispatch is stat
 target of `obj.m()` is determined by the receiver's class alone, and the only ways a method body can read
 `this` by name are the ones that disable the slot rewrite above.
 
+**Memoization (speed plan B1, [PURITY_RULES.md](PURITY_RULES.md)).** `Program::memo` lists the cached pure
+functions; the `Call` arm looks a static call of one up in the VM's `MemoState` (`memo_call`) before the
+function JIT. A miss enters the body with the call-stack entry marked `MEMO_CALL` (bit 61; `return_address`
+and `Ret` strip it with `SCOPELESS_CALL`), and `Ret` stores the result. **Rules:** anything that reads a
+call-stack entry as an address must strip both marks; a new instruction is impure for `purity::scan_body`
+until it is added there on purpose; `FnJit` must keep refusing all-number calls to `memo_targets`. The caches
+are reset by `run`, `prepare_task_jit` and `reset_for_reuse` and keyed by `Program::memo_uid`.
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,

@@ -4,6 +4,30 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Automatic memoization of pure functions (speed plan B1)
+- **Purity analysis** (`src/purity.rs`) on the final bytecode: a function is pure when every reachable
+  instruction is on an allowlist (slots, arithmetic, jumps, `for` loops, static calls of pure functions, builtins
+  in `PURE_BUILTINS`, built-in string / list / dict methods); any named read of a variable not bound locally on
+  every path, any named store, I/O, time, random, closures, method calls on objects, try, spawn/await, generators
+  and every unclassified instruction make it impure. Callee purity is a greatest fixpoint (recursion passes).
+- **Cache**: pure functions that call themselves at least twice (`fib`, grid paths, partitions) are cached
+  automatically; `@memo` caches any pure function, `@nomemo` none (compiler annotations, never decorators).
+  Keys are the scalar arguments (numbers by bit pattern, NaN never cached, `1` and `true` distinct, strings,
+  nil, BigInts); only scalar results are stored; errors are never cached. Per-function cap 100,000 entries
+  (two-generation LRU, `KILLER_MEMO_MAX_ENTRIES`), process budget 64 MB (`KILLER_MEMO_MAX_MB`), automatic caches
+  with a hit rate under 1/8 switch themselves off, `KILLER_MEMO=0` turns it all off. Caches belong to the VM
+  (one per thread; reset per program, task and `parallel_map` worker).
+- Interpreter hook: static `Call` of a cached function (one `is_empty` test for programs without any) and the
+  `MEMO_CALL` call-stack mark checked by `Ret`; the function JIT does not compile all-number calls to a cached
+  function, so they reach the cache.
+- `killer --explain-purity file.killer [--bytecode]` prints the verdict and the reason for every function;
+  `memo_stats()` / `memo_stats("name")` report hits, misses and entries.
+- Tests: `tests/purity_memo.rs` (24, the two B1 tests enabled), `tests/memo_correctness.rs` (every program run
+  with and without the cache: rebound globals, defaults, varargs, mutual recursion, strings, -0.0 / NaN / BigInt /
+  bool keys, nested caches, exceptions, returned lists, `parallel_map` / `async_spawn`, `KILLER_NO_IC`, 40 random
+  programs). Benchmark `bench/memo_recursion` (see bench/RESULTS.md). Docs: PURITY_RULES.md (implemented, with
+  deviations), LANGUAGE.md, OPERATIONS.md.
+
 ### Ghost VM: crash-safe checkpoints and a clock capsule that survives power loss
 - **Recovery files are now crash-safe** (`src/ghost_checkpoint.rs`, `ghost_vm::checkpoint`). `save_recovery` used
   `std::fs::write`, so a power cut mid-write left a torn file, and a damaged file was resumed as garbage. New format
