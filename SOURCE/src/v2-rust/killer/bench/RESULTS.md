@@ -1020,5 +1020,10 @@ CPU each here), which the main-process cycles do not include but the process-tre
 
 ### Gates for this branch
 
-See CHANGELOG "Speed plan Phase 2-3" and the hand-off report: test suite, parity (default, `KILLER_MEMO=0`,
-`KILLER_NO_IC=1`, `KILLER_NO_AUTO_PAR=1`), docs/check_examples.py, docs/check_links.py, fmt and clippy.
+`cargo test --lib --tests --no-fail-fast` 4453 passed, 0 failed (base 64d536d: 4448; new: tests/callback_jit.rs 2,
+tests/rag_demo.rs 2, one memo test). An earlier full run during a release build had 2 timing failures in
+tests/robustness.rs (a compile-time limit and a 120 s hang guard); that file alone then passed 27/27. Parity with
+the debug build 166/166 by default, with `KILLER_MEMO=0`, with `KILLER_NO_IC=1` and with `KILLER_NO_AUTO_PAR=1`
+(the switch no longer exists after the revert, so that run equals the default). `docs/check_examples.py` 78
+examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked --
+-D warnings` with default features and with `--no-default-features`.
