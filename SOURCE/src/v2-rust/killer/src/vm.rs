@@ -1775,13 +1775,14 @@ impl VirtualMachine {
                     }
                     frame[idx] = value;
                 }
-                Instruction::ForNext {
-                    iter,
-                    idx,
-                    var,
-                    body,
-                    exit,
-                } => {
+                Instruction::ForNext { iter, idx, body, exit, .. }
+                | Instruction::ForNextSlot { iter, idx, body, exit, .. } => {
+                    // the loop variable: a named binding, or a frame slot (`ForNextSlot`, speed plan A3)
+                    let (var, var_slot) = match instruction {
+                        Instruction::ForNext { var, .. } => (var.as_str(), None),
+                        Instruction::ForNextSlot { var, .. } => ("", Some(*var as usize)),
+                        _ => ("", None),
+                    };
                     let (iter_i, idx_i) = (*iter as usize, *idx as usize);
                     // 0 = element ready, 1 = finished, 2 = not an array (generic path)
                     let mut outcome = 2u8;
@@ -1820,6 +1821,14 @@ impl VirtualMachine {
                                     Some(k) => Value::Integer(k),
                                     None => Value::Number(next_idx),
                                 };
+                                if let Some(vs) = var_slot {
+                                    if vs >= frame.len() {
+                                        frame.resize(vs + 1, Value::Unbound);
+                                    }
+                                    frame[vs] = elem;
+                                    self.ip = *body;
+                                    continue;
+                                }
                             }
                             self.store_local(var, elem);
                             self.ip = *body;
@@ -1870,7 +1879,10 @@ impl VirtualMachine {
                             if let Some(id) = gen_id {
                                 match self.gen_next(&id, program)? {
                                     Some(v) => {
-                                        self.store_local(var, v);
+                                        match var_slot {
+                                            Some(vs) => self.store_frame_slot(vs, v),
+                                            None => self.store_local(var, v),
+                                        }
                                         self.ip = *body;
                                     }
                                     None => self.ip = *exit,
@@ -8812,6 +8824,16 @@ impl VirtualMachine {
                 .filter(|(&s, _)| s <= ip)
                 .max_by_key(|(&s, _)| s)
                 .is_some_and(|(s, &a)| a == slot && program.this_in_slot(*s))
+    }
+
+    /// Store into slot `slot` of the current locals frame (growing it when needed).
+    fn store_frame_slot(&mut self, slot: usize, value: Value) {
+        if let Some(frame) = self.locals_stack.last_mut() {
+            if slot >= frame.len() {
+                frame.resize(slot + 1, Value::Unbound);
+            }
+            frame[slot] = value;
+        }
     }
 
     /// A locals frame for a new call, recycled from the pool when possible.

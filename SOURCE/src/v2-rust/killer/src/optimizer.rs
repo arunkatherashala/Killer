@@ -181,7 +181,7 @@ fn visit_code_addresses(code: &mut [Instruction], f: &mut dyn FnMut(&mut usize))
             Instruction::Call { target, .. }
             | Instruction::TailCall { target, .. }
             | Instruction::SpawnCallDirect { target, .. } => *target = m(*target),
-            Instruction::ForNext { body, exit, .. } => {
+            Instruction::ForNext { body, exit, .. } | Instruction::ForNextSlot { body, exit, .. } => {
                 *body = m(*body);
                 *exit = m(*exit);
             }
@@ -370,6 +370,10 @@ fn slot_read_set(instructions: &[Instruction]) -> HashSet<u16> {
             }
             Instruction::IndexWriteSlot(i) => {
                 s.insert(*i);
+            }
+            Instruction::ForNext { iter, idx, .. } | Instruction::ForNextSlot { iter, idx, .. } => {
+                s.insert(*iter);
+                s.insert(*idx);
             }
             Instruction::LoadSlotField { slot, .. } | Instruction::LoadSlotIndexStr { slot, .. } => {
                 s.insert(*slot);

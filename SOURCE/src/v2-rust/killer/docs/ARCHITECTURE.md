@@ -159,6 +159,40 @@ call-stack entry as an address must strip both marks; a new instruction is impur
 until it is added there on purpose; `FnJit` must keep refusing all-number calls to `memo_targets`. The caches
 are reset by `run`, `prepare_task_jit` and `reset_for_reuse` and keyed by `Program::memo_uid`.
 
+### Loop variables in frame slots (speed plan A3)
+
+A top-level `for x in ...` (and a comprehension) used to store `x` by name on every iteration (a hash store, and a hash
+probe for every read in the body). The text compiler now gives it a frame slot of frame 0 and emits
+`ForNextSlot { iter, idx, var, .. }` (same iteration rules as `ForNext`; its generic path stores the
+slot) when nothing can tell the difference:
+
+- **Only at top level**, and only for a plain name that is not a named top-level variable
+  (`scan_globals`, `let`, `global`), not boxed, and not mentioned by name in code compiled before
+  the loop (a read earlier in an enclosing loop body must keep finding the named binding).
+- **No function, method or closure body reads it by name.** `compile_normalized` compiles, scans
+  every function and method body (`fn_ranges`) for a named access to a slotted loop variable
+  (`mentions_name`: loads, stores, field / index shortcuts, captures, `ListComp` source text) and
+  compiles again with those names kept named (at most three rounds, then none is slotted). A
+  function's own parameter or local of the same name is a slot and does not count.
+- **No dynamic name access in the program**: `eval`, `exec`, `locals`, `globals`, `vars`, the
+  debugger (`__dl` checkpoints, so `killer debug` / DAP programs never use it), `live`, history
+  reads (`x@-1`), imports, `global` / `nonlocal` / `del` (`loop_slots_allowed`, a word check over
+  the whole text). The REPL compiles each line on its own and asks for named loop variables
+  (`set_named_loop_vars`), because a later line must see the loop variable of an earlier one.
+- **Block scoping is kept.** A loop inside a block that has a runtime scope (an `if`, `while`,
+  `try` or loop body) used to bind its variable in that block's scope: such a new name is handled
+  like a `let` (it leaves `slot_map` when the block ends, so later reads are named again and fail
+  or find the global exactly as before), and it shadows an outer slot loop variable of the same
+  name. A slot made by a plain assignment (`x = ..`) is written through, as the old code did.
+- **Comprehension variables** (`[e for x in xs if c]`, single-name clauses) at top level get a
+  hidden slot the same way (`comp_var_slot_ok`). Their named variable used to stay visible after the
+  comprehension, so the first compile also bans every such name that any instruction of the program
+  mentions by name; then nothing can observe the difference.
+- `ForNextSlot` is `scope_neutral`, so a loop body that only nests slot loops loses its per-iteration
+  scope. Generators, `__iter__` objects, dicts, sets and strings take the same generic path as
+  `ForNext`. `KILLER_NO_LOOP_SLOTS=1` turns it off; `tests/loop_slots.rs` runs every program with
+  and without it.
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,

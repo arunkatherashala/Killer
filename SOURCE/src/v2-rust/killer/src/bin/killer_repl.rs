@@ -29,6 +29,7 @@ fn main() {
     let stdin = io::stdin();
     let mut vm = VirtualMachine::default();
     vm.repl_mode = true; // preserve variables between lines
+    killer_native::compiler::set_named_loop_vars(true);
 
     let mut history: Vec<String> = Vec::new();
 

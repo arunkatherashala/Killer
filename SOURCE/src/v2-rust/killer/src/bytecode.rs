@@ -49,6 +49,17 @@ pub enum Instruction {
         body: usize,
         exit: usize,
     },
+    /// [`Instruction::ForNext`] whose loop variable is the frame slot `var` instead of a named
+    /// binding (speed plan A3). The compiler only emits it for a top-level `for` whose variable no
+    /// function, method or closure mentions and only in programs without dynamic name access (see
+    /// `loop_var_slot_ok` in compiler.rs); `KILLER_NO_LOOP_SLOTS=1` turns it off.
+    ForNextSlot {
+        iter: u16,
+        idx: u16,
+        var: u16,
+        body: usize,
+        exit: usize,
+    },
     LoadSlot(u16),
     // Fused OPTIMIZED instructions for common patterns:
     //   AddSlotConst(slot, n)  = LoadSlot + ConstNum + Add + StoreSlot
