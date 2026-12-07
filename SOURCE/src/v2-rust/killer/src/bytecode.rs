@@ -331,15 +331,6 @@ pub enum Instruction {
         iterable_src: String,
         cond_src: Option<String>,
     },
-    /// Placed in front of the `ForNextSlot` of a top-level `[f(x) for x in xs]` (one clause, no
-    /// filter, the element a call of a named function with the loop variable). When the list is
-    /// long, holds only scalars and `f` is pure, it may compute the results on `parallel_map`
-    /// workers (automatic parallel map, Phase 2-3): it stores the list in slot `result` and jumps
-    /// to the loop's exit, or stores the results of the elements it ran itself and moves the
-    /// loop's index past them. In every other case it does nothing.
-    ParMapHint {
-        result: u16,
-    },
     /// `a ?? b` — null coalescing: if top-of-stack is null, replace with right-hand side
     /// Pops left; if null pushes right, else pushes left
     NullCoalesce,

@@ -678,9 +678,6 @@ pub struct VirtualMachine {
     scope_free_at: Vec<bool>,
     /// Result caches of the program's pure functions (`Program::memo`); made on the first cached call.
     memo: Option<Box<crate::purity::MemoState>>,
-    /// Pure functions of the program last asked about (key: address and length of its code), with
-    /// their parameter names; computed on the first automatic parallel map candidate (Phase 2-3).
-    pure_fns: Option<((usize, usize), crate::fast_hash::FastMap<usize, std::rc::Rc<[String]>>)>,
     /// Emptied scope tables kept for reuse by `push_scope` (one is created per call).
     scope_pool: Vec<Scope>,
     /// Key strings recycled from popped scope tables (a call binds the same few names each time).
@@ -759,7 +756,6 @@ impl Default for VirtualMachine {
             scope_free_key: (0, 0),
             scope_free_at: Vec::new(),
             memo: None,
-            pure_fns: None,
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -1112,7 +1108,6 @@ impl VirtualMachine {
             scope_free_key: (0, 0),
             scope_free_at: Vec::new(),
             memo: None,
-            pure_fns: None,
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
             accessor_cache: std::cell::Cell::new((usize::MAX, false)),
             repl_mode: false,
@@ -7865,11 +7860,6 @@ impl VirtualMachine {
                     }
                     self.stack.push_fast(Value::from(result));
                 }
-                Instruction::ParMapHint { result } => {
-                    if crate::parallel_map::auto_par_enabled() && self.par_map_hint(program, *result)? {
-                        continue;
-                    }
-                }
                 Instruction::NullCoalesce => {
                     // Stack: left, right — pop both; if left is null push right, else push left
                     let right = self.stack.pop().unwrap_or(Value::Null);
@@ -8410,15 +8400,9 @@ impl VirtualMachine {
                 // map(array, f)
                 let arr = array_arg("map")?;
                 let f = args.get(1).cloned().unwrap_or(Value::Null);
-                let items = arr.to_vec();
-                // a long list of scalars and a pure function: may finish on parallel_map workers
-                let mut out = if crate::parallel_map::auto_eligible(self, &f, &items, program) {
-                    crate::parallel_map::auto_map(self, &f, &items, program, usize::MAX)?
-                } else {
-                    Vec::with_capacity(items.len())
-                };
+                let mut out = Vec::with_capacity(arr.len());
                 // the function JIT first for a plain function value, as a direct call would
-                for item in items.into_iter().skip(out.len()) {
+                for item in arr.to_vec() {
                     out.push(self.call_value_fast(&f, vec![item], program)?);
                 }
                 Ok(Value::from(out))
@@ -8797,113 +8781,6 @@ impl VirtualMachine {
             }
         }
         Value::Dict(crate::value::SharedDict::new(d))
-    }
-    /// `ParMapHint` at `self.ip` (see the instruction): `true` when it moved `self.ip` itself.
-    fn par_map_hint(&mut self, program: &Program, result: u16) -> Result<bool, VmError> {
-        use crate::parallel_map::{auto_eligible, auto_map, AUTO_MIN_ITEMS};
-        /// Elements the hint runs itself, at most, before leaving the rest to the loop.
-        const PROBE: usize = 64;
-        let code = &program.instructions;
-        let Some(Instruction::ForNextSlot {
-            iter,
-            idx,
-            var,
-            body,
-            exit,
-            ..
-        }) = code.get(self.ip + 1)
-        else {
-            return Ok(false);
-        };
-        let (iter, idx, body, exit) = (*iter as usize, *idx as usize, *body, *exit);
-        let push_id = crate::builtin::builtin_name_to_id("push");
-        let is_push = |ins: Option<&Instruction>| match ins {
-            Some(Instruction::CallBuiltin(name, 2)) => name == "push",
-            Some(Instruction::CallBuiltinId(id, 2)) => Some(*id) == push_id,
-            _ => false,
-        };
-        let target = match (code.get(body + 1), code.get(body + 2)) {
-            (Some(Instruction::LoadSlot(v)), Some(Instruction::Call { target, arg_count: 1 }))
-                if v == var
-                    && is_push(code.get(body + 3))
-                    && matches!(code.get(body), Some(Instruction::LoadSlot(r)) if *r == result) =>
-            {
-                *target
-            }
-            _ => return Ok(false),
-        };
-        // the list: an array from its first element, or a counted `range` (`RangeInit`)
-        let (len, range_start) = match self.locals_stack.last().map(|f| (f.get(idx), f.get(iter))) {
-            Some((Some(Value::Number(i)), Some(Value::Array(a)))) if *i == 0.0 => (a.len(), None),
-            Some((Some(Value::Integer(s)), Some(Value::Integer(e)))) => ((*e - *s).max(0) as usize, Some(*s)),
-            _ => return Ok(false),
-        };
-        if !(AUTO_MIN_ITEMS..=crate::builtin::MAX_RANGE_LEN).contains(&len) {
-            return Ok(false);
-        }
-        let Some(params) = self.pure_function_params(program, target) else {
-            return Ok(false);
-        };
-        let items: Vec<Value> = match (range_start, self.locals_stack.last().and_then(|f| f.get(iter))) {
-            (Some(s), _) => (s..s + len as i64).map(|k| Value::Number(k as f64)).collect(),
-            (None, Some(Value::Array(a))) => a.to_vec(),
-            _ => return Ok(false),
-        };
-        let f = Value::Function {
-            params,
-            bytecode_start: target,
-            captured: Default::default(),
-        };
-        if !auto_eligible(self, &f, &items, program) {
-            return Ok(false);
-        }
-        let out = match auto_map(self, &f, &items, program, PROBE) {
-            Ok(out) => out,
-            Err(_) => {
-                // the loop runs the list again from the start and raises the error itself, in
-                // the place and with the message it always has (a pure function repeats it)
-                self.pending_throw = None;
-                return Ok(false);
-            }
-        };
-        let done = out.len();
-        let Some(frame) = self.locals_stack.last_mut() else {
-            return Ok(false);
-        };
-        let r = result as usize;
-        if frame.len() <= r {
-            frame.resize(r + 1, Value::Unbound);
-        }
-        frame[r] = Value::from(out);
-        if done >= len {
-            self.ip = exit;
-        } else {
-            frame[idx] = match range_start {
-                Some(s) => Value::Integer(s + done as i64),
-                None => Value::Number(done as f64),
-            };
-            self.ip += 1;
-        }
-        Ok(true)
-    }
-
-    /// Parameter names of the function at `start` when purity.rs proves it pure, else `None`. The
-    /// names are the positional `argN` every named function value gets (see `run`). Analysed once
-    /// per program.
-    pub(crate) fn pure_function_params(&mut self, program: &Program, start: usize) -> Option<std::rc::Rc<[String]>> {
-        let key = (program.instructions.as_ptr() as usize, program.instructions.len());
-        if self.pure_fns.as_ref().is_none_or(|(k, _)| *k != key) {
-            let map = crate::purity::analyze(program)
-                .into_iter()
-                .filter(|r| r.impure.is_none())
-                .map(|r| {
-                    let params: Vec<String> = (0..r.arity).map(|i| format!("arg{i}")).collect();
-                    (r.start, std::rc::Rc::<[String]>::from(params))
-                })
-                .collect();
-            self.pure_fns = Some((key, map));
-        }
-        self.pure_fns.as_ref().and_then(|(_, m)| m.get(&start).cloned())
     }
 
     /// A static call of a cached pure function (`Program::memo`) with `argc` arguments on the stack.

@@ -164,14 +164,6 @@ byte budget of all caches of the process together; `KILLER_MEMO_MAX_ENTRIES` (de
 function's cache. `killer --explain-purity file.killer` prints which functions are pure and cached, and why not. See
 [PURITY_RULES.md](PURITY_RULES.md).
 
-### Automatic parallel map (speed plan Phase 2-3)
-
-`map(list, f)` and a top-level `[f(x) for x in list]` hand the rest of a long list of scalars to
-`parallel_map` workers when `f` is proven pure and the first elements show that the work pays for the threads
-(see [LANGUAGE.md](LANGUAGE.md#parallel_map-one-function-over-a-list-on-all-cores)). Outputs are identical either
-way. `KILLER_NO_AUTO_PAR=1` (any value but empty or `0`) turns it off; `KILLER_AUTO_PAR_TRACE=1` prints one
-`[auto-par]` line on stderr per parallel run; `KILLER_THREADS` caps the workers as for `parallel_map`.
-
 ### Compiler switches (debugging only, any value sets them)
 
 `KILLER_NO_FUSION`, `KILLER_NO_PARAM_SLOTS`, `KILLER_NO_RO_CAPTURES`, `KILLER_NO_CAP_SLOTS`, `KILLER_NO_IC`, `KILLER_NO_LOOP_SLOTS`, `KILLER_NO_A3`. They turn optimizations off to bisect a miscompile; not for production. `KILLER_NO_LOOP_SLOTS` keeps every top-level `for` variable a named variable (speed plan A3 puts the ones no function can see into frame slots; see [ARCHITECTURE.md](ARCHITECTURE.md#loop-variables-in-frame-slots-speed-plan-a3)). `KILLER_NO_A3` leaves out the speed plan A3 `slot op constant` instruction shortcut (see [ARCHITECTURE.md](ARCHITECTURE.md#slot-constant-shortcuts-and-cheaper-numbers-and-text-speed-plan-a3)). `KILLER_NO_IC` turns off the object / method / dict / closure fast paths of speed plan A1 (the `this` slot rewrite, calls without a call scope, the method-name early-out, in-place index writes, closures through the function JIT, the `str(n)` and `delete` shortcuts; see [ARCHITECTURE.md](ARCHITECTURE.md#inline-caches-and-fast-paths-speed-plan-a1)).

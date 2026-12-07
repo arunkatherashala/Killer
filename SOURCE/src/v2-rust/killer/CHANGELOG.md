@@ -23,6 +23,15 @@ All notable changes to `killer-native` are documented here.
   (bench/parallel_map.killer with `map`) 1107 -> 454 Mcyc (0.41x); `map` over 2000 elements of 3000 / 300 loop
   steps 2103 -> 715 (0.34x) / 408 -> 283 (0.69x); sorted_key 418 -> 381 (0.91x); vector_math 443 -> 406 (0.92x);
   list_ops 749 -> 728, closures 724 -> 735 (noise).
+- Tried and reverted: an automatic parallel map (commit 9ef0560, reverted by the next commit). `map(list, f)` and a
+  top-level `[f(x) for x in list]` handed the rest of a long list of scalars to `parallel_map` workers when purity.rs
+  proved `f` pure and the first elements showed enough work; a failed worker run repeated on the calling thread, so
+  errors stayed the sequential ones, and `tests/auto_par.rs` (order, first error, globals, closures, print,
+  counters, list elements, tiny lists, all against `KILLER_NO_AUTO_PAR=1`) passed. It cut wall time (2000 x 30000
+  loop steps through `map` 2.14 -> 0.38 s, the same comprehension 2.06 -> 0.77 s, 2000 x 3000 steps 0.29 -> 0.16 s)
+  but not CPU cycles, which count every worker: 5955 -> 5814, 4745 -> 5487 and 799 -> 977 Mcyc (0.98x, 1.16x,
+  1.22x; 9 alternating rounds). This round ships only measured cycle gains, so it is not in. The commit can be
+  re-applied as is if wall time on idle cores becomes the goal.
 - Speed (release, process cycles, median of 9 alternating rounds, old = 64d536d): an `@memo` Collatz function over
   300,000 calls with 20,000 distinct arguments 1294 -> 573 Mcyc (0.44x; `KILLER_MEMO=0`: 2001 Mcyc, Python
   `functools.lru_cache`: 776 Mcyc); bench/memo_recursion 262 -> 242 Mcyc and recursion_pure 297 -> 296 Mcyc
