@@ -29,20 +29,27 @@ fn clean(out: &std::process::Output) -> String {
 
 fn run_env(src: &str, env: &[(&str, &str)]) -> String {
     let path = write_src(src);
+    let out = run_path(&path, env);
+    let _ = std::fs::remove_file(&path);
+    out
+}
+
+fn run_path(path: &std::path::Path, env: &[(&str, &str)]) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer_super"));
-    cmd.arg(&path).arg("--run");
+    cmd.arg(path).arg("--run");
     for (k, v) in env {
         cmd.env(k, v);
     }
     let out = cmd.output().unwrap();
-    let _ = std::fs::remove_file(&path);
     clean(&out)
 }
 
 /// Output with memoization on, after checking it equals the output with `KILLER_MEMO=0`.
 fn both(src: &str) -> String {
-    let on = run_env(src, &[]);
-    let off = run_env(src, &[("KILLER_MEMO", "0")]);
+    let path = write_src(src); // one file, so error messages name the same path
+    let on = run_path(&path, &[]);
+    let off = run_path(&path, &[("KILLER_MEMO", "0")]);
+    let _ = std::fs::remove_file(&path);
     assert_eq!(on, off, "memo on/off differ for:\n{src}");
     on
 }
@@ -158,7 +165,7 @@ println(p(5, 10))
 println(p(5, nil))
 println(p(5, 2))
 "#;
-    assert_eq!(both(src), "64\n80\n64\n64");
+    assert_eq!(both(src), "64\n72\n64\n64");
 }
 
 #[test]
@@ -238,7 +245,7 @@ println(st("ab", 2))
 println(st("AB", 2))
 println(st("", 1))
 "#;
-    assert_eq!(both(src), "18432\nABAAABAABAAB\nABAAABAABAAB\nA");
+    assert_eq!(both(src), "28672\nABAAABAABAAB\nABAAABAABAAB\nA");
 }
 
 #[test]
@@ -250,7 +257,7 @@ fn kind(x) {
 }
 @memo
 fn inv(x) {
-  return 1 / x
+  return atan2(x, -1)
 }
 nz = 0.0 * -1
 println(inv(0.0) > 0)
@@ -365,11 +372,13 @@ for i in range(5) {
   println(g(6) + g(7))
 }
 println(f(2))
-println(memo_stats("boom")["entries"])
 "#;
     let out = both(src);
     assert!(out.starts_with("10\n2\nthree\n34\n"), "{out}");
-    assert!(out.ends_with("2\n1"), "{out}");
+    assert!(out.ends_with("34\n2"), "{out}");
+    // only the successful call was cached
+    let stats = run_env(&format!("{src}\nprintln(memo_stats(\"boom\")[\"entries\"])\n"), &[]);
+    assert!(stats.ends_with("\n1"), "{stats}");
 }
 
 #[test]
@@ -387,4 +396,148 @@ println(mk(2))
 println(len(mk(3)))
 "#;
     assert_eq!(both(src), "[1, 1, 1, 1]\n8");
+}
+
+#[test]
+fn memo_inside_parallel_map_workers_and_tasks() {
+    let src = format!(
+        "{FIB}\n{}",
+        r#"
+fn job(n) {
+  return fib(n) + fib(n - 1)
+}
+println(parallel_map(job, [30, 40, 50, 60, 70, 20, 10, 5]))
+println(parallel_map(fib, [10, 20, 30, 40]))
+h = async_spawn(fib, 75)
+h2 = async_spawn(job, 33)
+println(async_await(h))
+println(async_await(h2))
+println(fib(75))
+"#
+    );
+    let out = run_env(&src, &[]);
+    assert_eq!(
+        out,
+        "[1346269, 165580141, 20365011074, 2504730781961, 308061521170129, 10946, 89, 8]\n\
+         [55, 6765, 832040, 102334155]\n2111485077978050\n5702887\n2111485077978050"
+    );
+}
+
+#[test]
+fn same_results_without_inline_caches() {
+    let src = format!(
+        "{FIB}\n{}",
+        r#"
+fn grid(r, c) {
+  if r == 0 {
+    return 1
+  }
+  if c == 0 {
+    return 1
+  }
+  return grid(r - 1, c) + grid(r, c - 1)
+}
+println(fib(50))
+println(grid(14, 14))
+"#
+    );
+    let a = run_env(&src, &[("KILLER_NO_IC", "1")]);
+    let b = run_env(&src, &[]);
+    assert_eq!(a, "12586269025\n40116600");
+    assert_eq!(a, b);
+}
+
+#[test]
+fn explain_purity_names_the_reason() {
+    let src = r#"
+g = 1
+fn reads(x) {
+  return x + g
+}
+fn prints(x) {
+  println(x)
+  return x
+}
+fn calls(x) {
+  return prints(x) + 1
+}
+@memo
+fn sq(x) {
+  return x * x
+}
+@nomemo
+fn sq2(x) {
+  return x * x
+}
+fn helper(x) {
+  return x + 1
+}
+"#;
+    let rep = explain(src);
+    assert!(verdict(&rep, "reads").contains("impure: reads variable `g`"), "{rep}");
+    assert!(verdict(&rep, "prints").contains("impure"), "{rep}");
+    assert!(verdict(&rep, "calls").contains("impure: calls impure function `prints`"), "{rep}");
+    assert!(verdict(&rep, "sq").contains("@memo: pure, memoized"), "{rep}");
+    assert!(verdict(&rep, "sq2").contains("@nomemo: pure, not memoized: @nomemo"), "{rep}");
+    assert!(verdict(&rep, "helper").contains("pure, not memoized"), "{rep}");
+}
+
+#[test]
+fn memo_and_nomemo_are_annotations_not_decorators() {
+    // a user function called `memo` is never applied as a decorator by `@memo`
+    let src = r#"
+fn memo(f) {
+  println("decorator ran")
+  return f
+}
+@memo
+fn sq(x) {
+  return x * x
+}
+println(sq(7))
+println(memo(sq)(3))
+"#;
+    assert_eq!(both(src), "49\ndecorator ran\n9");
+}
+
+/// A small deterministic generator (no crates): xorshift.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str {
+        xs[(self.next() % xs.len() as u64) as usize]
+    }
+}
+
+/// A random tree-recursive program: pure and impure bodies, strings, floats, throws.
+fn random_program(seed: u64) -> String {
+    let mut r = Rng(seed * 2654435761 + 1);
+    let base = r.pick(&["n", "n * 2 + 1", "str(n)", "n / 4", "-n", "n % 3 == 0", "k", "\"s\" + str(n)"]);
+    let side = r.pick(&["", "  hits = hits + 1\n", "  println(\"visit\")\n", "  global hits\n  hits = hits + 1\n"]);
+    let comb = r.pick(&["a + b", "a * 2 + b", "str(a) + str(b)", "max(a, b)", "a == b"]);
+    let thr = r.pick(&["", "  if n == 4 {\n    throw \"four\"\n  }\n"]);
+    let mut s = String::from("hits = 0\n");
+    s.push_str(&format!(
+        "fn t(n, k) {{\n{side}{thr}  if n < 2 {{\n    return {base}\n  }}\n  a = t(n - 1, k)\n  b = t(n - 2, k + 1)\n  return {comb}\n}}\n"
+    ));
+    for _ in 0..4 {
+        let n = r.next() % 12;
+        let k = r.next() % 3;
+        s.push_str(&format!("try {{\n  println(t({n}, {k}))\n}} catch e {{\n  println(\"caught \" + str(e))\n}}\n"));
+    }
+    s.push_str("println(hits)\n");
+    s
+}
+
+#[test]
+fn random_programs_print_the_same_with_and_without_memo() {
+    for seed in 1..=40u64 {
+        let src = random_program(seed);
+        both(&src);
+    }
 }

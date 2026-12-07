@@ -156,6 +156,14 @@ rename writes; a damaged entry is a miss and is deleted). `ai_cache_stats()`, `a
 `ai_cache_clear()` inspect and manage it from Killer; deleting the directory is also safe. See `docs/LANGUAGE.md`,
 "One-shot completions and the AI cache".
 
+### Memoization of pure functions (speed plan B1)
+
+`KILLER_MEMO=0` (also `off` / `false`) turns the result cache of pure functions off for the whole process (an
+escape hatch and for A/B benchmarks; outputs are identical either way). `KILLER_MEMO_MAX_MB` (default 64) is the
+byte budget of all caches of the process together; `KILLER_MEMO_MAX_ENTRIES` (default 100000) the entry cap of one
+function's cache. `killer --explain-purity file.killer` prints which functions are pure and cached, and why not. See
+[PURITY_RULES.md](PURITY_RULES.md).
+
 ### Compiler switches (debugging only, any value sets them)
 
 `KILLER_NO_FUSION`, `KILLER_NO_PARAM_SLOTS`, `KILLER_NO_RO_CAPTURES`, `KILLER_NO_CAP_SLOTS`, `KILLER_NO_IC`. They turn optimizations off to bisect a miscompile; not for production. `KILLER_NO_IC` turns off the object / method / dict / closure fast paths of speed plan A1 (the `this` slot rewrite, calls without a call scope, the method-name early-out, in-place index writes, closures through the function JIT, the `str(n)` and `delete` shortcuts; see [ARCHITECTURE.md](ARCHITECTURE.md#inline-caches-and-fast-paths-speed-plan-a1)).

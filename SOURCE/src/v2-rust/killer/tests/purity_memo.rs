@@ -558,20 +558,93 @@ println(r)
 
 // ---------------------------------------------------------------- enabled by B1
 
-#[test]
-#[ignore = "enabled by B1: automatic memoization does not exist yet"]
-fn memo_cache_is_bounded() {
-    // enabled by B1: a pure function called with very many distinct arguments must not grow the
-    // memo cache without limit. Expected: calling `fn sq(x) { return x * x }` with 2,000,000
-    // distinct x values finishes, prints the right sum, and the process memory stays bounded
-    // (the cache evicts; e.g. a jit_stats()/memo_stats() counter reports size <= the configured cap).
+fn run_env(src: &str, env: &[(&str, &str)]) -> String {
+    let path = std::env::temp_dir().join(format!(
+        "killer_pm_{}_{}.killer",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&path, src).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer_super"));
+    cmd.arg(&path).arg("--run");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .replace("\r\n", "\n")
+    .trim()
+    .to_string()
 }
 
 #[test]
-#[ignore = "enabled by B1: @nomemo does not exist yet"]
+fn memo_cache_is_bounded() {
+    // a pure function called with very many distinct arguments must not grow the memo cache
+    // without limit: the cache evicts, so its entry count stays at or under the cap
+    let src = r#"
+@memo
+fn sq(x) {
+  return x * x
+}
+t = 0
+i = 0
+while i < 2000000 {
+  t = t + sq(i % 300000) % 7
+  i = i + 1
+}
+println(t)
+s = memo_stats("sq")
+println(s["entries"] <= s["max_entries"])
+println(s["entries"] > 0)
+println(s["misses"] >= 300000)
+println(s["max_entries"])
+"#;
+    // sum over 2,000,000 values of (i mod 300,000)^2 mod 7
+    let per_cycle: u128 = (0..300_000u128).map(|x| x * x % 7).sum();
+    let tail: u128 = (0..(2_000_000u128 % 300_000)).map(|x| x * x % 7).sum();
+    let expected = per_cycle * (2_000_000 / 300_000) + tail;
+    let out = run(src);
+    assert_eq!(out, format!("{expected}\ntrue\ntrue\ntrue\n100000"));
+    // a smaller cap (and a smaller process budget) is respected too
+    let out = run_env(src, &[("KILLER_MEMO_MAX_ENTRIES", "1000"), ("KILLER_MEMO_MAX_MB", "1")]);
+    assert_eq!(out, format!("{expected}\ntrue\ntrue\ntrue\n1000"));
+}
+
+#[test]
 fn nomemo_opt_out() {
-    // enabled by B1: `@nomemo fn f(x) { ... }` must never be memoized even if it is pure. Expected:
-    // a pure-but-slow function marked @nomemo, called twice with the same argument, executes its
-    // body both times (observable through a memo/call counter in the stats builtin), while the same
-    // function without @nomemo is served from the cache on the second call. Results are identical.
+    // `@nomemo fn f(x) { ... }` is never memoized even if it is pure: called twice with the same
+    // argument it runs its body both times (no hits), while the same function without @nomemo is
+    // served from the cache on the second call. Results are identical.
+    let src = r#"
+fn slow(n) {
+  if n < 2 {
+    return n
+  }
+  return slow(n - 1) + slow(n - 2)
+}
+@nomemo
+fn slow_nm(n) {
+  if n < 2 {
+    return n
+  }
+  return slow_nm(n - 1) + slow_nm(n - 2)
+}
+println(slow(18))
+println(slow(18))
+println(slow_nm(18))
+println(slow_nm(18))
+a = memo_stats("slow")
+b = memo_stats("slow_nm")
+println(a["memoized"])
+println(a["hits"] > 0)
+println(b["memoized"])
+println(b["hits"])
+println(b["misses"])
+"#;
+    assert_eq!(run(src), "2584\n2584\n2584\n2584\ntrue\ntrue\nfalse\n0\n0");
 }

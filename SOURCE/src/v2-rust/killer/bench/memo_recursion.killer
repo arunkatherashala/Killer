@@ -1,0 +1,32 @@
+// Naive tree recursion, the shape automatic memoization (speed plan B1) targets. These functions are
+// pure and call themselves twice, so Killer caches their results by itself (docs/PURITY_RULES.md);
+// with KILLER_MEMO=0 every call recomputes, like the naive Python side. Python's fair manual
+// equivalent is functools.lru_cache (`python memo_recursion.py --lru`).
+fn fib(n) {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+fn paths(r, c) {
+  if r == 0 {
+    return 1
+  }
+  if c == 0 {
+    return 1
+  }
+  return paths(r - 1, c) + paths(r, c - 1)
+}
+// partitions of n into parts of size at most k
+fn parts(n, k) {
+  if n == 0 {
+    return 1
+  }
+  if n < 0 or k == 0 {
+    return 0
+  }
+  return parts(n - k, k) + parts(n, k - 1)
+}
+println(fib(32))
+println(paths(12, 12))
+println(parts(60, 60))
