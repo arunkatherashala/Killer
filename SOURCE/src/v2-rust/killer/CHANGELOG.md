@@ -15,6 +15,14 @@ All notable changes to `killer-native` are documented here.
   slower than no cache at all. The JIT still never compiles a call *to* a cached function into native code (that
   call must reach the cache), so tree-recursive functions are unchanged; the result of a native miss is cached as
   usual. Test: `tests/memo_correctness.rs` (`@memo` Collatz function, memo on and off, cache entries and hits).
+- `map`, `filter`, `reduce` and `sorted(xs, key)` run a plain function value (no captures) through the function JIT
+  first, as a direct call and `parallel_map` do; before, every callback was interpreted. Closures, objects and
+  callbacks the JIT cannot compile take the old path. Test: `tests/callback_jit.rs` (results equal to direct calls,
+  string results, array arguments changed in place, a callback assigning an outer name, closures).
+  Speed (release, cycles, 9 alternating rounds, old = the memo commit): `map` over 8 tasks of 300k loop steps
+  (bench/parallel_map.killer with `map`) 1107 -> 454 Mcyc (0.41x); `map` over 2000 elements of 3000 / 300 loop
+  steps 2103 -> 715 (0.34x) / 408 -> 283 (0.69x); sorted_key 418 -> 381 (0.91x); vector_math 443 -> 406 (0.92x);
+  list_ops 749 -> 728, closures 724 -> 735 (noise).
 - Speed (release, process cycles, median of 9 alternating rounds, old = 64d536d): an `@memo` Collatz function over
   300,000 calls with 20,000 distinct arguments 1294 -> 573 Mcyc (0.44x; `KILLER_MEMO=0`: 2001 Mcyc, Python
   `functools.lru_cache`: 776 Mcyc); bench/memo_recursion 262 -> 242 Mcyc and recursion_pure 297 -> 296 Mcyc

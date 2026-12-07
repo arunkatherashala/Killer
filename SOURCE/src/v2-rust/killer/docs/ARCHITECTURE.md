@@ -124,6 +124,9 @@ fields as `FieldMap`, the dict index) have no switch.
   The object case is only taken when no `set f(v)` accessor exists (`property_method`, whose "the program
   has no accessors at all" flag is cached against `method_bytecode.len()`); setters, `__setitem__`,
   big-integer indexes and errors use the generic path.
+- **Callbacks through the function JIT** (Phase 2-3): `map`, `filter`, `reduce` and `sorted(xs, key)` call a plain
+  function value (no captures) with `call_value_fast`, which tries `FnJit::try_call` first exactly like a static
+  `Call` (same name-conflict check), then the nested interpreter. `parallel_map` workers did this already.
 - **Closures through the function JIT** (`CallDynamic` -> `FnJit::try_call_caps`): only for a function
   value whose captures are all read-only and slot-bound (or that has none), called with exactly its
   arity. Read-only captures are copied when the closure is created and never written back, so the values

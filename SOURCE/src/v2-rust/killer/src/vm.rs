@@ -8382,7 +8382,8 @@ impl VirtualMachine {
         }
     }
 
-    /// `map`, `filter`, `reduce` and `sorted` when given Killer function values.
+    /// `map`, `filter`, `reduce` and `sorted` when given Killer function values. A plain function value
+    /// (no captures) runs through the function JIT first (`call_value_fast`), like a direct call.
     fn call_builtin_with_callbacks(&mut self, id: u16, args: &[Value], program: &Program) -> Result<Value, VmError> {
         let array_arg = |what: &str| -> Result<crate::value::SharedArray, VmError> {
             match args.first() {
@@ -8400,8 +8401,9 @@ impl VirtualMachine {
                 let arr = array_arg("map")?;
                 let f = args.get(1).cloned().unwrap_or(Value::Null);
                 let mut out = Vec::with_capacity(arr.len());
+                // the function JIT first for a plain function value, as a direct call would
                 for item in arr.to_vec() {
-                    out.push(self.call_value_nested(&f, vec![item], program)?);
+                    out.push(self.call_value_fast(&f, vec![item], program)?);
                 }
                 Ok(Value::from(out))
             }
@@ -8411,7 +8413,7 @@ impl VirtualMachine {
                 let f = args.get(1).cloned().unwrap_or(Value::Null);
                 let mut out = Vec::new();
                 for item in arr.to_vec() {
-                    let keep = self.call_value_nested(&f, vec![item.clone()], program)?;
+                    let keep = self.call_value_fast(&f, vec![item.clone()], program)?;
                     if self.is_truthy(&keep) {
                         out.push(item);
                     }
@@ -8430,7 +8432,7 @@ impl VirtualMachine {
                     })?,
                 };
                 for item in items {
-                    acc = self.call_value_nested(&f, vec![acc, item], program)?;
+                    acc = self.call_value_fast(&f, vec![acc, item], program)?;
                 }
                 Ok(acc)
             }
@@ -8441,7 +8443,7 @@ impl VirtualMachine {
                 let reverse = args.get(2).is_some_and(|v| self.is_truthy(v));
                 let mut keyed: Vec<(Value, Value)> = Vec::new();
                 for item in arr.to_vec() {
-                    let key = self.call_value_nested(&f, vec![item.clone()], program)?;
+                    let key = self.call_value_fast(&f, vec![item.clone()], program)?;
                     keyed.push((key, item));
                 }
                 // all keys numbers (the common case): sort 16-byte (key, position) pairs instead of moving
