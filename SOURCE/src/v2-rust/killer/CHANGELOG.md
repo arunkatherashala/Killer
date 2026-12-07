@@ -9,6 +9,25 @@ All notable changes to `killer-native` are documented here.
   `CARGO_PKG_VERSION`. The only test of it was behind the off-by-default `cli-e2e-tests` feature;
   `tests/killer_cli.rs` now checks it on every run.
 
+### RAG demo: offline end to end, cold and warm (Phase 2-3)
+- `examples/rag_demo.killer` gained a one-shot mode (`RAG_ASK="q1|q2"`: answer, print, exit) and a remote mode
+  (`EMBED_BASE` = an OpenAI-compatible server): the chunks are embedded with one `llm_embed_batch`, each question
+  with `llm_embed`, and the answer comes from `llm_complete` with `cache: true`, so everything goes through the AI
+  cache and a second run sends no request. `RAG_TOP_K` is now honoured (it was documented but fixed at 2). The
+  corpus grew from 4 to 8 documents (16 chunks). The default stays fully offline (`mock_embed`, stub answer).
+- `bench/mock_embed_server.py` also serves a stub `/chat/completions` (answers with the first context passage) and
+  a `mock-embed-text-N` embedding model (letter/digit words without stop words, N dims) so retrieval in the demo
+  is meaningful; `mock-embed-64` is unchanged.
+- `bench/rag_demo.py` is the Python twin (urllib, the same chunking, cosine top-k, prompt and a SHA-256 disk cache)
+  and `bench/rag_demo_bench.py` runs both cold (fresh cache) and warm, alternating, against the mock server.
+- `tests/rag_demo.rs`: the offline mode retrieves the right chunks; the remote mode against a Killer mock server on
+  127.0.0.1 retrieves the right chunks cold and warm, misses 22 times cold and hits 22 times warm (no request).
+- Measured (release, 9 rounds, 20 ms server latency, 5 questions; medians): Killer cold 2.30 s wall, 1212 Mcyc in
+  the main process, 1.94 s CPU for the process tree (11 requests, each a `curl` process); warm 0.19 s, 364 Mcyc,
+  0.13 s. Python cold 0.82 s, 1482 Mcyc, 0.45 s; warm 0.29 s, 691 Mcyc, 0.20 s. The warm run is where Killer is
+  ahead (0.53x the cycles of Python); the cold run is slower than Python because every HTTP request starts a
+  `curl` process (about 0.17 s CPU each on this machine), which the main-process cycles do not include.
+
 ### Speed plan Phase 2-3: memoization and the function JIT compose
 - A call that misses the cache of a memoized function (B1) now first tries the function JIT, as an uncached call
   would. Before, every miss ran the body in the interpreter, so `@memo` on a function with a loop made its misses
