@@ -127,6 +127,14 @@ fields as `FieldMap`, the dict index) have no switch.
 - **Callbacks through the function JIT** (Phase 2-3): `map`, `filter`, `reduce` and `sorted(xs, key)` call a plain
   function value (no captures) with `call_value_fast`, which tries `FnJit::try_call` first exactly like a static
   `Call` (same name-conflict check), then the nested interpreter. `parallel_map` workers did this already.
+- **Automatic parallel map** (Phase 2-3, `parallel_map::auto_eligible` / `auto_map`): `map(list, f)`, and a
+  top-level `[f(x) for x in xs]` through `Instruction::ParMapHint` (emitted in front of the comprehension's
+  `ForNextSlot`; at run time it checks the loop body is `LoadSlot(result); LoadSlot(var); Call{f, 1}; push`),
+  hand the rest of a list of scalars to `collect_parallel` when `f` is pure (`VirtualMachine::pure_function_params`,
+  `purity::analyze` once per program) and the elements already run cost enough. A failed worker run is
+  repeated on the calling thread (the comprehension discards its probe results and runs its loop from the
+  start), so errors are the sequential ones. **Rule:** the hint must keep doing nothing for any loop body
+  it does not recognise. `KILLER_NO_AUTO_PAR=1` turns it off.
 - **Closures through the function JIT** (`CallDynamic` -> `FnJit::try_call_caps`): only for a function
   value whose captures are all read-only and slot-bound (or that has none), called with exactly its
   arity. Read-only captures are copied when the closure is created and never written back, so the values

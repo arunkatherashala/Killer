@@ -129,6 +129,43 @@ fn run_parallel(
     workers: usize,
     program: &Program,
 ) -> Result<Value, VmError> {
+    match collect_parallel(vm, f, items, workers, program) {
+        Ok(out) => Ok(Value::from(out)),
+        Err(Failure::NoThreads(items)) => {
+            // no thread could be started: same result on the calling thread
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(vm.call_value_fast(f, vec![item], program)?);
+            }
+            Ok(Value::from(out))
+        }
+        Err(Failure::Thrown(thrown)) => {
+            let message = format!("{}", thrown);
+            vm.set_pending_throw(thrown);
+            err(message)
+        }
+        Err(Failure::Lost(why)) => err(format!("parallel_map(): {}", why)),
+    }
+}
+
+/// Why a worker run produced no list.
+enum Failure {
+    /// No worker thread could be started; the elements are handed back.
+    NoThreads(Vec<Value>),
+    /// The element with the lowest failing index threw this value.
+    Thrown(Value),
+    /// A worker died without reporting (it never should: panics in `f` are caught per element).
+    Lost(&'static str),
+}
+
+/// Run `f` over `items` on `workers` threads and return the results in input order.
+fn collect_parallel(
+    vm: &mut VirtualMachine,
+    f: &Value,
+    items: Vec<Value>,
+    workers: usize,
+    program: &Program,
+) -> Result<Vec<Value>, Failure> {
     let n = items.len();
     let shared = Arc::new(Shared {
         items: Mutex::new(items.iter().map(|v| Some(v.detached())).collect()),
@@ -154,12 +191,7 @@ fn run_parallel(
         }
     }
     if handles.is_empty() {
-        // no thread could be started: same result on the calling thread
-        let mut out = Vec::with_capacity(n);
-        for item in items {
-            out.push(vm.call_value_fast(f, vec![item], program)?);
-        }
-        return Ok(Value::from(out));
+        return Err(Failure::NoThreads(items));
     }
     drop(items);
     let mut panicked = false;
@@ -173,25 +205,18 @@ fn run_parallel(
     let mut out = Vec::with_capacity(n);
     for slot in slots {
         match slot {
-            Some(Value::TaskError(thrown)) => {
-                let message = format!("{}", thrown);
-                vm.set_pending_throw(*thrown);
-                return err(message);
-            }
+            Some(Value::TaskError(thrown)) => return Err(Failure::Thrown(*thrown)),
             Some(v) => out.push(v),
             None => {
-                // only reachable when a worker thread died without reporting (it never should:
-                // panics in `f` are caught per element)
-                let why = if panicked {
+                return Err(Failure::Lost(if panicked {
                     "a worker thread panicked"
                 } else {
                     "an element was not processed"
-                };
-                return err(format!("parallel_map(): {}", why));
+                }))
             }
         }
     }
-    Ok(Value::from(out))
+    Ok(out)
 }
 
 /// Body of one worker thread: claim indexes until the list is done or an element failed.
@@ -228,4 +253,129 @@ fn worker_loop(child: &mut VirtualMachine, program: &Program, func: &Value, shar
         }
     }
     lock(&shared.results).extend(local);
+}
+
+// ---- automatic parallel map (speed plan Phase 2-3) -------------------------------------------
+//
+// `map(list, f)` and `[f(x) for x in list]` hand the rest of a long list to `parallel_map` workers
+// when all of this holds: `KILLER_NO_AUTO_PAR` is not set, `f` is a plain function (no captures)
+// that purity.rs proves pure (docs/PURITY_RULES.md: no global, no I/O, no outside state), every
+// element is a scalar (number, string, bool, null: nothing a worker could change in place), the
+// list has at least [`AUTO_MIN_ITEMS`] elements, and the elements already run on this thread show
+// that the rest is worth it (at least [`AUTO_MIN_ITEM_NS`] per element and [`AUTO_MIN_REST_NS`] in
+// total). The first elements always run here, in order, as the probe. When a worker run fails in
+// any way the rest runs here again from where the probe stopped, so the first error is raised by
+// the same element with the same message as in a sequential run (a pure function gives the same
+// result every time). `KILLER_AUTO_PAR_TRACE=1` prints one `[auto-par]` line per parallel run on
+// stderr.
+
+/// Lists shorter than this never go to workers.
+pub const AUTO_MIN_ITEMS: usize = 4;
+/// Measured cost per element (on this thread) below which workers do not pay.
+pub const AUTO_MIN_ITEM_NS: u128 = 20_000;
+/// Estimated time of the rest of the list below which workers do not pay (thread start, snapshot).
+pub const AUTO_MIN_REST_NS: u128 = 2_000_000;
+
+/// `KILLER_NO_AUTO_PAR=1` (any value but empty or `0`) turns the automatic parallel map off.
+pub fn auto_par_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("KILLER_NO_AUTO_PAR") {
+        Ok(v) => v.is_empty() || v == "0",
+        Err(_) => true,
+    })
+}
+
+fn auto_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_AUTO_PAR_TRACE").is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+fn is_scalar(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Number(_) | Value::Integer(_) | Value::Str(_) | Value::Bool(_) | Value::Null
+    )
+}
+
+/// May `f` over `items` go to workers at all? Cheap checks first; the purity verdict is computed
+/// once per program.
+pub(crate) fn auto_eligible(vm: &mut VirtualMachine, f: &Value, items: &[Value], program: &Program) -> bool {
+    if items.len() < AUTO_MIN_ITEMS || !auto_par_enabled() || IN_WORKER.with(|w| w.get()) {
+        return false;
+    }
+    let Value::Function {
+        bytecode_start,
+        captured,
+        ..
+    } = f
+    else {
+        return false;
+    };
+    captured.is_empty()
+        && items.iter().all(is_scalar)
+        && worker_count() > 1
+        && vm.can_start_workers()
+        && vm.pure_function_params(program, *bytecode_start).is_some()
+}
+
+/// Run `f` on `items` in order on this thread, and once the elements run so far show that the rest
+/// pays for workers, finish the list on workers. Stops after `limit` elements when it has not gone
+/// parallel by then (the caller runs the rest its own way); otherwise returns every result.
+/// Call only after [`auto_eligible`].
+pub(crate) fn auto_map(
+    vm: &mut VirtualMachine,
+    f: &Value,
+    items: &[Value],
+    program: &Program,
+    limit: usize,
+) -> Result<Vec<Value>, VmError> {
+    let n = items.len();
+    let mut out = Vec::with_capacity(n);
+    // the first element pays one-time costs (JIT compilation): the clock starts after it, and
+    // the cost per element is measured over the 1, 2, 4, ... elements after it
+    let mut started = std::time::Instant::now();
+    let mut check = 1usize;
+    while out.len() < n.min(limit) {
+        out.push(vm.call_value_fast(f, vec![items[out.len()].clone()], program)?);
+        let done = out.len();
+        if done == 1 {
+            started = std::time::Instant::now();
+            continue;
+        }
+        let measured = done - 1;
+        if measured != check {
+            continue;
+        }
+        check = check.saturating_mul(2);
+        let rest = n - done;
+        let per = started.elapsed().as_nanos() / measured as u128;
+        if rest < 2 || per < AUTO_MIN_ITEM_NS || per * (rest as u128) < AUTO_MIN_REST_NS {
+            continue;
+        }
+        let workers = worker_count().min(rest);
+        if workers <= 1 {
+            continue;
+        }
+        match collect_parallel(vm, f, items[done..].to_vec(), workers, program) {
+            Ok(rest_values) => {
+                if auto_trace() {
+                    eprintln!("[auto-par] {} of {} elements on {} workers", rest, n, workers);
+                }
+                out.extend(rest_values);
+                return Ok(out);
+            }
+            // an element failed (or no thread started): the rest runs here, so the error (if
+            // any) comes from the same element as in a sequential run
+            Err(_) => {
+                if auto_trace() {
+                    eprintln!(
+                        "[auto-par] {} of {} elements on workers failed; running them here",
+                        rest, n
+                    );
+                }
+                check = usize::MAX;
+            }
+        }
+    }
+    Ok(out)
 }

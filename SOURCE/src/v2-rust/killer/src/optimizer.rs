@@ -390,6 +390,9 @@ fn slot_read_set(instructions: &[Instruction]) -> HashSet<u16> {
             Instruction::IndexWriteSlot(i) => {
                 s.insert(*i);
             }
+            Instruction::ParMapHint { result } => {
+                s.insert(*result);
+            }
             Instruction::ForNext { iter, idx, .. } | Instruction::ForNextSlot { iter, idx, .. } => {
                 s.insert(*iter);
                 s.insert(*idx);

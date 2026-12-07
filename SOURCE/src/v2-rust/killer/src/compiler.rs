@@ -5977,6 +5977,17 @@ fn parse_comprehension_clauses(inner: &str) -> Option<(String, Vec<CompClause>)>
 /// `[element for names in iterable if condition ...]` compiled to ordinary inline loops, so the
 /// iterables, element and conditions can use local variables, slots and parameters.
 /// Names may destructure (`for a, b in pairs`); several `for` clauses nest left to right.
+/// `element` is `name(var)`: a call of a plain function name with the loop variable as its only argument.
+fn is_single_call_of(element: &str, var: &str) -> bool {
+    let e = element.trim();
+    let Some(open) = e.find('(') else { return false };
+    let name = e[..open].trim();
+    let Some(arg) = e[open + 1..].strip_suffix(')') else {
+        return false;
+    };
+    is_valid_name(name) && arg.trim() == var
+}
+
 fn compile_list_comprehension(
     element: &str,
     clauses: &[CompClause],
@@ -6039,6 +6050,14 @@ fn compile_list_comprehension(
         } else {
             None
         };
+        // `[f(x) for x in xs]`: the VM may run it as an automatic parallel map (Phase 2-3)
+        if var_slot.is_some()
+            && clauses.len() == 1
+            && clause.conditions.is_empty()
+            && is_single_call_of(element, &first)
+        {
+            state.instructions.push(Instruction::ParMapHint { result });
+        }
         let loop_start = state.instructions.len();
         state.instructions.push(match var_slot {
             Some(var) => Instruction::ForNextSlot {
