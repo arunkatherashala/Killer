@@ -113,6 +113,25 @@ impl KStr {
         }
     }
 
+    /// `a + b` as one new string: inline (no allocation) when it fits, otherwise a single buffer of
+    /// exactly the right size (`format!` grew a `String` and then copied short results inline).
+    #[inline]
+    pub fn concat(a: &KStr, b: &KStr) -> KStr {
+        let (x, y) = (a.as_str(), b.as_str());
+        let n = x.len() + y.len();
+        if n <= INLINE {
+            let mut buf = [0u8; INLINE];
+            buf[..x.len()].copy_from_slice(x.as_bytes());
+            buf[x.len()..n].copy_from_slice(y.as_bytes());
+            return KStr(Repr::Inline(n as u8, buf));
+        }
+        let mut s = String::with_capacity(n);
+        s.push_str(x);
+        s.push_str(y);
+        let chars = a.char_len() + b.char_len();
+        KStr(Repr::Heap(Arc::new(Inner::new(s, chars))))
+    }
+
     /// The one-character string `c` (never allocates).
     #[inline]
     pub fn from_char(c: char) -> KStr {
@@ -534,6 +553,35 @@ impl std::ops::Add<&str> for KStr {
 #[cfg(test)]
 mod tests {
     use super::KStr;
+
+    #[test]
+    fn concat_matches_format_at_every_length() {
+        let parts = [
+            "",
+            "a",
+            "é",
+            "word",
+            "1234567890",
+            "ünïcödé-ñ",
+            &"x".repeat(21),
+            &"y".repeat(22),
+            &"z".repeat(40),
+        ];
+        for a in parts {
+            for b in parts {
+                let (ka, kb) = (KStr::from(a), KStr::from(b));
+                let c = KStr::concat(&ka, &kb);
+                let want = format!("{a}{b}");
+                assert_eq!(c.as_str(), want);
+                assert_eq!(c.char_len(), want.chars().count());
+                assert_eq!(c, KStr::from(want.as_str()));
+                // appending to the result still works (heap results have exactly their length)
+                let mut d = c.clone();
+                d.push_str("!");
+                assert_eq!(d.as_str(), format!("{want}!"));
+            }
+        }
+    }
 
     #[test]
     fn inline_and_heap() {

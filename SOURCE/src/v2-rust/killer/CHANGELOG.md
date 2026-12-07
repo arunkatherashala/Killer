@@ -9,6 +9,41 @@ All notable changes to `killer-native` are documented here.
   `CARGO_PKG_VERSION`. The only test of it was behind the off-by-default `cli-e2e-tests` feature;
   `tests/killer_cli.rs` now checks it on every run.
 
+### Speed plan A3: loop variables in slots, cheaper numbers and text
+- **Loop and comprehension variables in frame slots**: a top-level `for x in ..` and a top-level comprehension
+  stored `x` by name on every iteration (a hash store, plus a hash probe per read). The compiler now keeps it in a
+  frame slot (`ForNextSlot`) when nothing can tell the difference: no function, method or closure body reads the
+  name by name (checked after a first compile; such names are compiled again by name), the program has no dynamic
+  name access (`eval`, `exec`, `locals`, `globals`, `vars`, the debugger, `live`, `x@-1`, imports, `global`,
+  `nonlocal`, `del`), the name is not read by name earlier, and block scoping stays as it was (a name new inside a
+  scoped block goes out of scope with it and shadows an outer loop variable, as the named one did). The REPL keeps
+  named loop variables (each line is compiled on its own). `KILLER_NO_LOOP_SLOTS=1` turns it off.
+- **Numbers**: `%` on whole numbers below 2^53 uses an integer remainder (the same value; the float formula called
+  `fmod`), and `%` / `*` on two numbers are tried before the operator-overloading and text checks.
+- **Text**: `text + text` builds one exactly sized string (inline when short) instead of going through `format!`;
+  K-string fusions build short results on the stack; dict literals size their storage once.
+- **`slot op number`**: `LoadSlot; ConstNum; Add/Sub/Mul/Mod` gets a look-ahead shortcut (`LoadSlotConstOp`) that
+  computes a number result in one dispatch; the function JIT and the purity scan treat it as the `LoadSlot` it
+  replaced. `KILLER_NO_A3=1` leaves it out.
+- Tried and reverted: running small straight-line methods without a call frame (an inline executor that
+  materialized the frame at the first slow case). Dispatches per `c.inc()` went from 12 to 5, but the cycles did not
+  go down (1.02-1.06x): the work inside the instructions, not the call frame, dominates.
+- Tests: `tests/loop_slots.rs` runs every program with the paths on, with `KILLER_NO_LOOP_SLOTS`, `KILLER_NO_A3`,
+  `KILLER_NO_IC` and both switches (iterables of every kind, functions and methods reading the loop variable by
+  name, closures and nested functions in loops, block scoping, earlier named reads, break / continue / nested loops,
+  exceptions, generators, `__iter__` objects, comprehensions in loops and comprehension variables read later,
+  `parallel_map` / `async_spawn`, `eval`, debugger builds, small methods in every fallback case, inheritance,
+  setters, polymorphic sites, number and text edge cases, JIT-compiled and memoized functions); unit tests compare
+  `floor_mod` with the float formula and `KStr::concat` with `format!`.
+- Speed (release, process CPU cycles including about 140 Mcyc start-up, new/old, old = 9572a12, 9 alternating rounds on
+  a loaded machine; see bench/RESULTS.md "A3"): dict_ops 0.79, str_index 0.82, word_freq 0.82, list_comp 0.85,
+  str_concat 0.86, split_join 0.87, 10M top-level `for` 0.89, try_catch 0.90, nested_data 0.90, sorted_key 0.91,
+  list_ops 0.91, recursion_objects 0.96, closures 0.97, obj_methods 0.95 (min 1.00); fib(30), memo_recursion,
+  vector_math, parallel_map, the `while` loop and start-up unchanged. Killer/Python in cycles: list_comp 1.50 -> 1.19,
+  dict_ops 1.36 -> 1.17, word_freq 1.25 -> 1.08, split_join 1.26 -> 1.11, sorted_key 1.15 -> 0.94, str_index 1.15 ->
+  0.99, try_catch 1.06 -> 1.00; obj_methods (1.6-1.7), nested_data (1.56), closures (1.3-1.4) and recursion_objects
+  (1.26) are still slower than Python.
+
 ### Automatic memoization of pure functions (speed plan B1)
 - **Purity analysis** (`src/purity.rs`) on the final bytecode: a function is pure when every reachable
   instruction is on an allowlist (slots, arithmetic, jumps, `for` loops, static calls of pure functions, builtins

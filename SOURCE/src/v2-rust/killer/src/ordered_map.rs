@@ -253,6 +253,11 @@ impl<V> OrderedMap<V> {
     }
 
     pub fn extend<K: Into<KStr>, I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+        let iter = iter.into_iter();
+        // a small map's entries are its only storage: size them once (a `{..}` literal grew 0-1-2-4)
+        if !self.indexed {
+            self.entries.reserve(iter.size_hint().0.min(SMALL));
+        }
         for (k, v) in iter {
             self.insert(k, v);
         }

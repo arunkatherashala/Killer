@@ -49,6 +49,17 @@ pub enum Instruction {
         body: usize,
         exit: usize,
     },
+    /// [`Instruction::ForNext`] whose loop variable is the frame slot `var` instead of a named
+    /// binding (speed plan A3). The compiler only emits it for a top-level `for` whose variable no
+    /// function, method or closure mentions and only in programs without dynamic name access (see
+    /// `loop_var_slot_ok` in compiler.rs); `KILLER_NO_LOOP_SLOTS=1` turns it off.
+    ForNextSlot {
+        iter: u16,
+        idx: u16,
+        var: u16,
+        body: usize,
+        exit: usize,
+    },
     LoadSlot(u16),
     // Fused OPTIMIZED instructions for common patterns:
     //   AddSlotConst(slot, n)  = LoadSlot + ConstNum + Add + StoreSlot
@@ -384,6 +395,24 @@ pub enum Instruction {
         slot: u16,
         key: String,
     },
+    /// `LoadSlot(slot); ConstNum(k); <op>` with `op` = `Add` / `Sub` / `Mul` / `Mod` (speed plan
+    /// A3): a number in the slot gives the result of the three at once; anything else is a plain
+    /// `LoadSlot`. Never placed where the third instruction is followed by `StoreSlot(slot)` (the
+    /// loop recognizers of `jit_x86` read that shape). `KILLER_NO_A3=1` leaves it out.
+    LoadSlotConstOp {
+        slot: u16,
+        k: f64,
+        op: SlotOp,
+    },
+}
+
+/// The arithmetic of [`Instruction::LoadSlotConstOp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotOp {
+    Add,
+    Sub,
+    Mul,
+    Mod,
 }
 
 #[derive(Debug, Clone)]

@@ -518,7 +518,9 @@ fn analyze(
                         }
                     }
                 }
-                Instruction::LoadSlot(s) => {
+                // a look-ahead shortcut runs here as the `LoadSlot` it replaced (the `ConstNum` and the
+                // operator after it are still in the code)
+                Instruction::LoadSlot(s) | Instruction::LoadSlotConstOp { slot: s, .. } => {
                     let ty = sty(&st, *s as usize)?;
                     st.stack.push(ty);
                 }
@@ -956,7 +958,7 @@ fn compile_group(
                     asm.b(&[0x8F, 0x85]); // pop qword [rbp+disp32]
                     asm.b(&named_disp(name)?);
                 }
-                Instruction::LoadSlot(s) => {
+                Instruction::LoadSlot(s) | Instruction::LoadSlotConstOp { slot: s, .. } => {
                     asm.b(&[0xFF, 0xB5]);
                     asm.b(&sdisp(*s));
                 }

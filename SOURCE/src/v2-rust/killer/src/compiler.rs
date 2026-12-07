@@ -299,6 +299,21 @@ struct CompilerState {
     /// Top-level variables that functions mention: stored by name so functions can see them
     /// (see `scan_globals`).
     global_vars: std::collections::HashSet<String>,
+    /// Loop variable names that must stay named: some function body reads them by name (found by a
+    /// first compile, see `compile_normalized`).
+    banned_loop_vars: std::collections::HashSet<String>,
+    /// Names of the top-level loop variables compiled into slots.
+    loop_slotted: std::collections::HashSet<String>,
+    /// Names of the top-level comprehension variables compiled into slots.
+    comp_slotted: std::collections::HashSet<String>,
+    /// `[start, end)` of every function and method body.
+    fn_ranges: Vec<(usize, usize)>,
+    /// Top-level `for` variables may live in frame slots (`ForNextSlot`, see `loop_var_slot_ok`).
+    loop_slots: bool,
+    /// Names whose slot was made by a top-level (unscoped) slot loop variable -> that slot.
+    loop_origin: HashMap<String, u16>,
+    /// Indexes of the generic-path `StoreSlot`s of slot loop variables (see `plain_assigned`).
+    loop_fallback_stores: HashSet<usize>,
     /// Functions rebound by a decorator: calls go through the variable, not the original code.
     decorated: std::collections::HashSet<String>,
     /// `@memo` / `@nomemo` before a `fn` (function start before optimization -> mark).
@@ -390,6 +405,8 @@ fn scope_neutral(ins: &Instruction) -> bool {
         | I::ExitScope
         | I::Nop
         | I::NullCoalesce => true,
+        // a slot loop variable binds no name (its generic path stores the slot, see `ForNextSlot`)
+        I::ForNextSlot { .. } | I::RangeInit { .. } | I::AddSlotConst(..) | I::CallBuiltinId(..) => true,
         // `Math[k] = v` and friends bind a variable (see the VM's `IndexWrite`)
         I::IndexWrite(name) => !matches!(name.as_str(), "Math" | "Physics" | "Array"),
         // builtins never touch the scopes, except the debugger checkpoint
@@ -411,6 +428,138 @@ fn param_slots_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_PARAM_SLOTS").is_none())
 }
+thread_local! {
+    /// Set by the REPL: every line is compiled on its own and only named variables outlive it.
+    static NAMED_LOOP_VARS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Compile top-level `for` variables by name on this thread (the REPL: a later line must still see
+/// the loop variable of an earlier one).
+pub fn set_named_loop_vars(on: bool) {
+    NAMED_LOOP_VARS.with(|c| c.set(on));
+}
+
+/// Top-level `for` variables may live in frame slots (`Instruction::ForNextSlot`), unless
+/// `KILLER_NO_LOOP_SLOTS` is set (tests/loop_slots.rs runs every program both ways), the REPL
+/// asked for names, or the program can reach variables by name at run time: `eval` / `exec`,
+/// `locals` / `globals` / `vars`, the debugger, `live` variables, history reads (`x@-1`) and
+/// imports or `global` / `nonlocal` declarations.
+fn loop_slots_allowed(lines: &[(usize, String)]) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("KILLER_NO_LOOP_SLOTS").is_none()) || NAMED_LOOP_VARS.with(|c| c.get()) {
+        return false;
+    }
+    const DYNAMIC: &[&str] = &[
+        "eval",
+        "exec",
+        "locals",
+        "globals",
+        "vars",
+        "debug",
+        "debugger",
+        "__dl",
+        "live",
+        "import",
+        "require",
+        "include",
+        "use",
+        "from",
+        "global",
+        "nonlocal",
+        "del",
+        "delete_var",
+        "unset",
+    ];
+    for (_, line) in lines {
+        if line.contains("@-") || line.contains("@ -") {
+            return false;
+        }
+        let mut word = String::new();
+        for c in line.chars().chain(std::iter::once(' ')) {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+            } else {
+                if DYNAMIC.contains(&word.as_str()) {
+                    return false;
+                }
+                word.clear();
+            }
+        }
+    }
+    true
+}
+
+/// A `for` loop variable that can be a frame slot: top level only (a function's own loop variables
+/// stay named), a plain name that no function / method / closure body reads by name (so no call
+/// made from the loop can see it; `banned_loop_vars`), not a named top-level variable already.
+fn loop_var_slot_ok(var: &str, state: &CompilerState, context: &CompileContext) -> bool {
+    state.loop_slots
+        && !context.in_function
+        && is_valid_name(var)
+        && !var.starts_with("__")
+        && !state.banned_loop_vars.contains(var)
+        && !state.global_vars.contains(var)
+        && !state.known_top_level_vars.contains(var)
+        && !context.global_decls.contains(var)
+        && !context.closure.boxed.contains_key(var)
+        && (context.slot_map.contains_key(var) || !mentions_name(&state.instructions, var))
+}
+
+/// A comprehension variable that can be a hidden frame slot (speed plan A3): top level, a single
+/// plain name, and (checked after a first compile, `banned_loop_vars`) no instruction anywhere in the
+/// program names it, because the named variable used to stay visible after the comprehension.
+fn comp_var_slot_ok(var: &str, state: &CompilerState, context: &CompileContext) -> bool {
+    state.loop_slots
+        && !context.in_function
+        && is_valid_name(var)
+        && !var.starts_with("__")
+        && !state.banned_loop_vars.contains(var)
+        && !state.global_vars.contains(var)
+        && !state.known_top_level_vars.contains(var)
+        && !context.global_decls.contains(var)
+        && !context.closure.boxed.contains_key(var)
+}
+
+/// Slot `slot` (made by a top-level slot loop variable) was also assigned by a plain assignment:
+/// some `StoreSlot(slot)` is not the generic-path store of a `ForNextSlot`.
+fn plain_assigned(state: &CompilerState, slot: u16) -> bool {
+    state.instructions.iter().enumerate().any(|(i, ins)| {
+        matches!(ins, Instruction::StoreSlot(s) if *s == slot) && !state.loop_fallback_stores.contains(&i)
+    })
+}
+
+/// Some instruction already compiled reads, writes or captures the variable `name` by name (code
+/// before a loop, or earlier in a loop body that runs again: it must keep seeing the named binding).
+fn mentions_name(code: &[Instruction], name: &str) -> bool {
+    use Instruction as I;
+    code.iter().any(|ins| match ins {
+        I::Load(n)
+        | I::Store(n)
+        | I::StoreLocal(n)
+        | I::BoxVar(n)
+        | I::IndexWrite(n)
+        | I::LoadField { name: n, .. }
+        | I::LoadIndexStr { name: n, .. }
+        | I::LoadOrBuiltin { name: n, .. }
+        | I::LoadHistory { name: n, .. } => n == name,
+        I::ForNext { var, .. } => var == name,
+        I::ConstFunc { captured_names, .. } => captured_names.iter().any(|c| c == name),
+        I::CallMethod { object_name, .. } => object_name == name,
+        // evaluated from source text at run time
+        I::ListComp {
+            expr_src,
+            iterable_src,
+            cond_src,
+            ..
+        } => [Some(expr_src), Some(iterable_src), cond_src.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|t| t.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == name)),
+        I::RegisterLive { deps, .. } => deps.iter().any(|d| d == name),
+        _ => false,
+    })
+}
+
 /// Closures whose body never assigns a captured name skip the write-back at `Ret`, unless
 /// `KILLER_NO_RO_CAPTURES` is set (tests/capture_diff.rs runs every program both ways).
 fn ro_captures_enabled() -> bool {
@@ -496,6 +645,7 @@ fn scope_free(ins: &Instruction) -> bool {
             | I::AppendSlot(_)
             | I::LoadSlotField { .. }
             | I::LoadSlotIndexStr { .. }
+            | I::LoadSlotConstOp { .. }
             | I::AddSlotConst(..)
             | I::SubSlotConst(..)
             | I::LtSlotConst(..)
@@ -860,15 +1010,50 @@ fn remap_error(error: VmError, map: &crate::sourcemap::SourceMap) -> VmError {
 
 /// Compile the normalized lines (`(line number in the rewritten text, statement)`).
 fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceMap) -> Result<Program, VmError> {
-    let mut state = CompilerState {
-        param_slots: param_slots_enabled(),
-        global_vars: scan_globals(lines),
-        signatures: scan_signatures(lines),
-        ..Default::default()
+    let global_vars = scan_globals(lines);
+    let mut banned = std::collections::HashSet::new();
+    let mut loop_slots = loop_slots_allowed(lines);
+    // Top-level loop variables go to frame slots unless a function or method body reads the name by
+    // name (it would read the global): such names are found after a compile and the program is
+    // compiled again with them named (a few rounds at most; then no loop variable is slotted).
+    let mut round = 0;
+    let mut state = loop {
+        let mut state = CompilerState {
+            param_slots: param_slots_enabled(),
+            global_vars: global_vars.clone(),
+            loop_slots: loop_slots && round < 3,
+            banned_loop_vars: banned.clone(),
+            signatures: scan_signatures(lines),
+            ..Default::default()
+        };
+        let mut cursor = 0usize;
+        let mut context = CompileContext::default();
+        compile_block(lines, &mut cursor, &mut state, &mut context, false, false)?;
+        let read_by_functions: Vec<String> = state
+            .loop_slotted
+            .iter()
+            .filter(|n| {
+                state
+                    .fn_ranges
+                    .iter()
+                    .any(|&(a, b)| mentions_name(&state.instructions[a.min(b)..b.min(state.instructions.len())], n))
+            })
+            .cloned()
+            .chain(
+                state
+                    .comp_slotted
+                    .iter()
+                    .filter(|n| mentions_name(&state.instructions, n))
+                    .cloned(),
+            )
+            .collect();
+        if read_by_functions.is_empty() || !state.loop_slots {
+            break state;
+        }
+        banned.extend(read_by_functions);
+        loop_slots = state.loop_slots;
+        round += 1;
     };
-    let mut cursor = 0usize;
-    let mut context = CompileContext::default();
-    compile_block(lines, &mut cursor, &mut state, &mut context, false, false)?;
 
     // Auto-invoke `main()` if it was defined and nothing in the top-level code
     // already called it explicitly.  This matches the common pattern of Killer
@@ -3922,15 +4107,56 @@ fn compile_for_each_line_statement(
     state.instructions.push(Instruction::ConstNum(0.0));
     state.instructions.push(Instruction::StoreSlot(idx_slot));
 
+    // A top-level loop variable nothing else can see by name lives in a frame slot (speed plan A3):
+    // the same slot as an earlier plain assignment of that name, or a new function-scoped one.
+    // A new name bound inside a block that has a runtime scope was block-scoped as a named variable
+    // (gone after the block): it goes out of scope with the block, like a `let`.
+    // Inside such a block a named loop variable also shadowed an outer loop variable of the same
+    // name; it only wrote through to a slot made by a plain assignment (`x = ..`).
+    let var_slot = if loop_var_slot_ok(var_name, state, context) {
+        state.loop_slotted.insert(var_name.to_string());
+        let existing = context.slot_map.get(var_name).copied();
+        let shadow = context.runtime_scope_depth > 0
+            && match existing {
+                None => true,
+                Some(s) => state.loop_origin.get(var_name) == Some(&s) && !plain_assigned(state, s),
+            };
+        Some(match existing {
+            Some(s) if !shadow => s,
+            _ => {
+                let s = context.next_slot;
+                context.next_slot = s.saturating_add(1);
+                context.slot_map.insert(var_name.to_string(), s);
+                if shadow {
+                    context.let_new.push(var_name.to_string());
+                } else {
+                    state.loop_origin.insert(var_name.to_string(), s);
+                }
+                s
+            }
+        })
+    } else {
+        None
+    };
+
     // `continue` jumps here, so the step must advance the index itself.
     let loop_start = state.instructions.len();
     let for_next_idx = loop_start;
-    state.instructions.push(Instruction::ForNext {
-        iter: iter_slot,
-        idx: idx_slot,
-        var: var_name.to_string(),
-        body: usize::MAX,
-        exit: usize::MAX,
+    state.instructions.push(match var_slot {
+        Some(var) => Instruction::ForNextSlot {
+            iter: iter_slot,
+            idx: idx_slot,
+            var,
+            body: usize::MAX,
+            exit: usize::MAX,
+        },
+        None => Instruction::ForNext {
+            iter: iter_slot,
+            idx: idx_slot,
+            var: var_name.to_string(),
+            body: usize::MAX,
+            exit: usize::MAX,
+        },
     });
 
     // Generic path (non-array iterables): while idx < len(iter) { var = iter[idx]; idx += 1 }
@@ -3943,7 +4169,13 @@ fn compile_for_each_line_statement(
     state.instructions.push(Instruction::LoadSlot(iter_slot));
     state.instructions.push(Instruction::LoadSlot(idx_slot));
     state.instructions.push(Instruction::IndexRead);
-    state.instructions.push(Instruction::StoreLocal(var_name.to_string()));
+    if var_slot.is_some() {
+        state.loop_fallback_stores.insert(state.instructions.len());
+    }
+    state.instructions.push(match var_slot {
+        Some(s) => Instruction::StoreSlot(s),
+        None => Instruction::StoreLocal(var_name.to_string()),
+    });
     state.instructions.push(Instruction::LoadSlot(idx_slot));
     state.instructions.push(Instruction::ConstNum(1.0));
     state.instructions.push(Instruction::Add);
@@ -3954,7 +4186,9 @@ fn compile_for_each_line_statement(
     // The loop variable is stored by name each iteration. A variable that already lives in a slot
     // (or is a parameter) is read through that slot, so copy the new value over it: the loop then
     // rebinds it whatever it was bound to before, and keeps its last value afterwards.
-    if let Some(&slot) = context.slot_map.get(var_name) {
+    if var_slot.is_some() {
+        // stored straight into its slot by `ForNextSlot`
+    } else if let Some(&slot) = context.slot_map.get(var_name) {
         state.instructions.push(Instruction::Load(var_name.to_string()));
         state.instructions.push(Instruction::StoreSlot(slot));
     } else if let Some(&index) = context.params.get(var_name) {
@@ -3969,15 +4203,21 @@ fn compile_for_each_line_statement(
     });
 
     // body
-    state.named_locals.push(var_name.to_string());
+    if var_slot.is_none() {
+        state.named_locals.push(var_name.to_string());
+    }
     let body_result = compile_block(lines, cursor, state, context, true, true);
-    state.named_locals.pop();
+    if var_slot.is_none() {
+        state.named_locals.pop();
+    }
     body_result?;
 
     state.instructions.push(Instruction::Jump(loop_start));
     let loop_end = state.instructions.len();
     state.instructions[jump_false_idx] = Instruction::JumpIfFalse(loop_end);
-    if let Instruction::ForNext { body, exit, .. } = &mut state.instructions[for_next_idx] {
+    if let Instruction::ForNext { body, exit, .. } | Instruction::ForNextSlot { body, exit, .. } =
+        &mut state.instructions[for_next_idx]
+    {
         *body = body_start;
         *exit = loop_end;
     }
@@ -5759,6 +5999,15 @@ fn compile_list_comprehension(
 
     // names introduced by earlier clauses are hidden from outer slots in later ones
     let mut hidden: Vec<String> = Vec::new();
+    // clause variables kept in hidden frame slots (speed plan A3, see `comp_var_slot_ok`)
+    let mut slotted: Vec<(String, u16)> = Vec::new();
+    let scope_with = |hidden: &[String], slotted: &[(String, u16)]| {
+        let mut scope = shadowed_context(context, hidden);
+        for (n, s) in slotted {
+            scope.slot_map.insert(n.clone(), *s);
+        }
+        scope
+    };
     // per clause: loop start (ForNext), index of its generic-path exit jump, its filter jumps
     let mut frames: Vec<(usize, usize, Vec<usize>)> = Vec::new();
     for (level, clause) in clauses.iter().enumerate() {
@@ -5769,7 +6018,7 @@ fn compile_list_comprehension(
                 line_no, clause.names
             )));
         }
-        let scope = shadowed_context(context, &hidden);
+        let scope = scope_with(&hidden, &slotted);
         let iter_slot = take_slot(state);
         let idx_slot = take_slot(state);
         // the element of a destructuring clause is staged in a named temporary
@@ -5784,13 +6033,28 @@ fn compile_list_comprehension(
         state.instructions.push(Instruction::ConstNum(0.0));
         state.instructions.push(Instruction::StoreSlot(idx_slot));
 
+        let var_slot = if vars.len() == 1 && comp_var_slot_ok(&first, state, context) {
+            state.comp_slotted.insert(first.clone());
+            Some(take_slot(state))
+        } else {
+            None
+        };
         let loop_start = state.instructions.len();
-        state.instructions.push(Instruction::ForNext {
-            iter: iter_slot,
-            idx: idx_slot,
-            var: first.clone(),
-            body: usize::MAX,
-            exit: usize::MAX,
+        state.instructions.push(match var_slot {
+            Some(var) => Instruction::ForNextSlot {
+                iter: iter_slot,
+                idx: idx_slot,
+                var,
+                body: usize::MAX,
+                exit: usize::MAX,
+            },
+            None => Instruction::ForNext {
+                iter: iter_slot,
+                idx: idx_slot,
+                var: first.clone(),
+                body: usize::MAX,
+                exit: usize::MAX,
+            },
         });
         // generic path (dict / set / other iterables): idx < len(iter), var = iter[idx], idx += 1
         state.instructions.push(Instruction::LoadSlot(idx_slot));
@@ -5802,13 +6066,18 @@ fn compile_list_comprehension(
         state.instructions.push(Instruction::LoadSlot(iter_slot));
         state.instructions.push(Instruction::LoadSlot(idx_slot));
         state.instructions.push(Instruction::IndexRead);
-        state.instructions.push(Instruction::StoreLocal(first.clone()));
+        state.instructions.push(match var_slot {
+            Some(s) => Instruction::StoreSlot(s),
+            None => Instruction::StoreLocal(first.clone()),
+        });
         state.instructions.push(Instruction::LoadSlot(idx_slot));
         state.instructions.push(Instruction::ConstNum(1.0));
         state.instructions.push(Instruction::Add);
         state.instructions.push(Instruction::StoreSlot(idx_slot));
         let body_start = state.instructions.len();
-        if let Instruction::ForNext { body, .. } = &mut state.instructions[loop_start] {
+        if let Instruction::ForNext { body, .. } | Instruction::ForNextSlot { body, .. } =
+            &mut state.instructions[loop_start]
+        {
             *body = body_start;
         }
         if vars.len() != 1 {
@@ -5819,11 +6088,14 @@ fn compile_list_comprehension(
                 state.instructions.push(Instruction::StoreLocal(name.clone()));
             }
         }
-        state.named_locals.extend(vars.iter().cloned());
+        match var_slot {
+            Some(s) => slotted.push((first.clone(), s)),
+            None => state.named_locals.extend(vars.iter().cloned()),
+        }
         hidden.extend(vars);
 
         // this clause's filters: a failing filter skips to this level's "next element"
-        let scope = shadowed_context(context, &hidden);
+        let scope = scope_with(&hidden, &slotted);
         let mut filter_jumps = Vec::new();
         for cond in &clause.conditions {
             compile_expr_str(cond, line_no, state, &scope)?;
@@ -5833,7 +6105,7 @@ fn compile_list_comprehension(
         frames.push((loop_start, exit_jump, filter_jumps));
     }
 
-    let scope = shadowed_context(context, &hidden);
+    let scope = scope_with(&hidden, &slotted);
     state.instructions.push(Instruction::LoadSlot(result));
     compile_expr_str(element, line_no, state, &scope)?;
     state.instructions.push(Instruction::CallBuiltin("push".to_string(), 2));
@@ -5844,7 +6116,9 @@ fn compile_list_comprehension(
         state.instructions.push(Instruction::Jump(*loop_start));
         let end = state.instructions.len();
         state.instructions[*exit_jump] = Instruction::JumpIfFalse(end);
-        if let Instruction::ForNext { exit, .. } = &mut state.instructions[*loop_start] {
+        if let Instruction::ForNext { exit, .. } | Instruction::ForNextSlot { exit, .. } =
+            &mut state.instructions[*loop_start]
+        {
             *exit = end;
         }
     }
@@ -7160,6 +7434,7 @@ fn compile_fn_definition(
     // a second time, in the enclosing frame, while the closure was being created
     state.line_marks.push((after_fn, line_no));
     let cap_names: Vec<String> = slot_caps.iter().map(|(n, _, _)| n.clone()).collect();
+    state.fn_ranges.push((fn_start, after_fn));
     record_slot_names(state, fn_start, after_fn, &param_list, &cap_names, &fn_context);
 
     if is_closure {
@@ -7411,6 +7686,7 @@ fn compile_class_definition(
             }
             let this_name = ["this".to_string()];
             let slot_caps: &[String] = if this_slot { &this_name } else { &[] };
+            state.fn_ranges.push((method_start, method_end));
             record_slot_names(state, method_start, method_end, &params, slot_caps, &method_context);
 
             method_info.push((method_name, params));

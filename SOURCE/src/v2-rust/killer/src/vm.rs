@@ -127,6 +127,81 @@ fn write_index_fast(target: &Value, index: &Value, value: Value) {
     }
 }
 
+/// Text of up to 64 bytes built on the stack, spilling to a `String` beyond that.
+struct TextBuf {
+    buf: [u8; 64],
+    len: usize,
+    spill: Option<String>,
+}
+
+impl TextBuf {
+    #[inline]
+    fn new() -> Self {
+        TextBuf {
+            buf: [0u8; 64],
+            len: 0,
+            spill: None,
+        }
+    }
+    #[inline]
+    fn push(&mut self, t: &str) {
+        if let Some(s) = self.spill.as_mut() {
+            s.push_str(t);
+        } else if self.len + t.len() <= self.buf.len() {
+            self.buf[self.len..self.len + t.len()].copy_from_slice(t.as_bytes());
+            self.len += t.len();
+        } else {
+            let mut s = String::with_capacity(self.len + t.len() + 16);
+            s.push_str(self.short());
+            s.push_str(t);
+            self.spill = Some(s);
+        }
+    }
+    /// The bytes written so far (whole `&str`s only, so always valid UTF-8).
+    #[inline]
+    fn short(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or_default()
+    }
+    #[inline]
+    fn into_kstr(self) -> crate::value::KStr {
+        match self.spill {
+            Some(s) => s.into(),
+            None => self.short().into(),
+        }
+    }
+}
+
+impl std::fmt::Write for TextBuf {
+    #[inline]
+    fn write_str(&mut self, t: &str) -> std::fmt::Result {
+        self.push(t);
+        Ok(())
+    }
+}
+
+/// `pre + text(val) + suf` for the fused K-string instructions: a whole number is written as an
+/// integer, text as is, everything else as it prints.
+fn slot_text(pre: &str, val: &Value, suf: &str) -> crate::value::KStr {
+    let mut s = TextBuf::new();
+    s.push(pre);
+    match val {
+        Value::Number(n) => {
+            if n.fract() == 0.0 {
+                let _ = write!(s, "{}", *n as i64);
+            } else {
+                let _ = write!(s, "{n}");
+            }
+        }
+        Value::Str(v) => s.push(v),
+        Value::Bool(b) => {
+            let _ = write!(s, "{b}");
+        }
+        other => s.push(&other.to_string()),
+    }
+    s.push(suf);
+    s.into_kstr()
+}
+
 /// Decimal text of `v` as an inline `KStr` (what `Value::Number(v as f64)` displays as for whole numbers).
 #[inline]
 fn int_text(v: i64) -> crate::value::KStr {
@@ -1571,81 +1646,24 @@ impl VirtualMachine {
                     }
                     self.stack.push_fast(Value::Str(value.clone()))
                 }
-                // Fused K-string: K"prefix{slot}" — 1 alloc instead of 3
-                Instruction::PrefixStrSlot { slot, pre } => {
+                // Fused K-strings: K"prefix{slot}", K"{slot}suffix", K"prefix{slot}suffix" (built on the
+                // stack: short results never touch the heap)
+                Instruction::PrefixStrSlot { slot, .. }
+                | Instruction::SlotStrSuffix { slot, .. }
+                | Instruction::PrefixSlotSuffix { slot, .. } => {
+                    let (pre, suf) = match instruction {
+                        Instruction::PrefixStrSlot { pre, .. } => (pre.as_str(), ""),
+                        Instruction::SlotStrSuffix { suf, .. } => ("", suf.as_str()),
+                        Instruction::PrefixSlotSuffix { pre, suf, .. } => (pre.as_str(), suf.as_str()),
+                        _ => ("", ""),
+                    };
                     let frame = self
                         .locals_stack
                         .last()
                         .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     let val = frame.get(*slot as usize).unwrap_or(&Value::Null);
-                    let mut s = String::with_capacity(pre.len() + 24);
-                    s.push_str(pre);
-                    match val {
-                        Value::Number(n) => {
-                            if n.fract() == 0.0 {
-                                let _ = write!(s, "{}", *n as i64);
-                            } else {
-                                let _ = write!(s, "{n}");
-                            }
-                        }
-                        Value::Str(v) => s.push_str(v),
-                        Value::Bool(b) => {
-                            let _ = write!(s, "{b}");
-                        }
-                        other => s.push_str(&other.to_string()),
-                    }
-                    self.stack.push_fast(Value::Str(s.into()));
-                }
-                // Fused K-string: K"{slot}suffix" — 1 alloc instead of 3
-                Instruction::SlotStrSuffix { slot, suf } => {
-                    let frame = self
-                        .locals_stack
-                        .last()
-                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    let val = frame.get(*slot as usize).unwrap_or(&Value::Null);
-                    let mut s = String::with_capacity(suf.len() + 24);
-                    match val {
-                        Value::Number(n) => {
-                            if n.fract() == 0.0 {
-                                let _ = write!(s, "{}", *n as i64);
-                            } else {
-                                let _ = write!(s, "{n}");
-                            }
-                        }
-                        Value::Str(v) => s.push_str(v),
-                        Value::Bool(b) => {
-                            let _ = write!(s, "{b}");
-                        }
-                        other => s.push_str(&other.to_string()),
-                    }
-                    s.push_str(suf);
-                    self.stack.push_fast(Value::Str(s.into()));
-                }
-                // Fused K-string: K"prefix{slot}suffix" — 1 alloc instead of 4+
-                Instruction::PrefixSlotSuffix { slot, pre, suf } => {
-                    let frame = self
-                        .locals_stack
-                        .last()
-                        .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
-                    let val = frame.get(*slot as usize).unwrap_or(&Value::Null);
-                    let mut s = String::with_capacity(pre.len() + suf.len() + 24);
-                    s.push_str(pre);
-                    match val {
-                        Value::Number(n) => {
-                            if n.fract() == 0.0 {
-                                let _ = write!(s, "{}", *n as i64);
-                            } else {
-                                let _ = write!(s, "{n}");
-                            }
-                        }
-                        Value::Str(v) => s.push_str(v),
-                        Value::Bool(b) => {
-                            let _ = write!(s, "{b}");
-                        }
-                        other => s.push_str(&other.to_string()),
-                    }
-                    s.push_str(suf);
-                    self.stack.push_fast(Value::Str(s.into()));
+                    let text = slot_text(pre, val, suf);
+                    self.stack.push_fast(Value::Str(text));
                 }
                 Instruction::ConstNum(value) => self.stack.push_fast(Value::Number(*value)),
                 Instruction::ConstBool(value) => self.stack.push_fast(Value::Bool(*value)),
@@ -1776,12 +1794,17 @@ impl VirtualMachine {
                     frame[idx] = value;
                 }
                 Instruction::ForNext {
-                    iter,
-                    idx,
-                    var,
-                    body,
-                    exit,
+                    iter, idx, body, exit, ..
+                }
+                | Instruction::ForNextSlot {
+                    iter, idx, body, exit, ..
                 } => {
+                    // the loop variable: a named binding, or a frame slot (`ForNextSlot`, speed plan A3)
+                    let (var, var_slot) = match instruction {
+                        Instruction::ForNext { var, .. } => (var.as_str(), None),
+                        Instruction::ForNextSlot { var, .. } => ("", Some(*var as usize)),
+                        _ => ("", None),
+                    };
                     let (iter_i, idx_i) = (*iter as usize, *idx as usize);
                     // 0 = element ready, 1 = finished, 2 = not an array (generic path)
                     let mut outcome = 2u8;
@@ -1820,6 +1843,14 @@ impl VirtualMachine {
                                     Some(k) => Value::Integer(k),
                                     None => Value::Number(next_idx),
                                 };
+                                if let Some(vs) = var_slot {
+                                    if vs >= frame.len() {
+                                        frame.resize(vs + 1, Value::Unbound);
+                                    }
+                                    frame[vs] = elem;
+                                    self.ip = *body;
+                                    continue;
+                                }
                             }
                             self.store_local(var, elem);
                             self.ip = *body;
@@ -1870,7 +1901,10 @@ impl VirtualMachine {
                             if let Some(id) = gen_id {
                                 match self.gen_next(&id, program)? {
                                     Some(v) => {
-                                        self.store_local(var, v);
+                                        match var_slot {
+                                            Some(vs) => self.store_frame_slot(vs, v),
+                                            None => self.store_local(var, v),
+                                        }
                                         self.ip = *body;
                                     }
                                     None => self.ip = *exit,
@@ -1929,7 +1963,8 @@ impl VirtualMachine {
                 }
                 Instruction::LoadSlot(slot)
                 | Instruction::LoadSlotField { slot, .. }
-                | Instruction::LoadSlotIndexStr { slot, .. } => {
+                | Instruction::LoadSlotIndexStr { slot, .. }
+                | Instruction::LoadSlotConstOp { slot, .. } => {
                     let idx = *slot as usize;
                     let frame = self
                         .locals_stack
@@ -1945,6 +1980,25 @@ impl VirtualMachine {
                                         self.ip += 3;
                                         continue;
                                     }
+                                }
+                            }
+                        }
+                        Instruction::LoadSlotConstOp { k, op, .. } => {
+                            // `slot <op> k` on a number: the same values as `ConstNum; Add/Sub/Mul/Mod`
+                            if let Some(Value::Number(a)) = frame.get(idx) {
+                                use crate::bytecode::SlotOp;
+                                let (a, b) = (*a, *k);
+                                let r = match op {
+                                    SlotOp::Add => Some(crate::bigint_ops::add(a, b)),
+                                    SlotOp::Sub => Some(crate::bigint_ops::sub(a, b)),
+                                    SlotOp::Mul => Some(crate::bigint_ops::mul(a, b)),
+                                    SlotOp::Mod if b != 0.0 => Some(Value::Number(crate::bigint_ops::floor_mod(a, b))),
+                                    SlotOp::Mod => None,
+                                };
+                                if let Some(r) = r {
+                                    self.stack.push_fast(r);
+                                    self.ip += 3;
+                                    continue;
                                 }
                             }
                         }
@@ -2169,6 +2223,21 @@ impl VirtualMachine {
                         self.ip += 1;
                         continue;
                     }
+                    // text + text: one exactly sized string, inline when short (the generic path below
+                    // gives the same result through `format!`)
+                    let n = self.stack.len();
+                    if n >= 2 {
+                        if let (Value::Str(l), Value::Str(r)) = (&self.stack[n - 2], &self.stack[n - 1]) {
+                            check_string_size(l.len() + r.len())?;
+                            let joined = crate::value::KStr::concat(l, r);
+                            self.stack.pop();
+                            if let Some(top) = self.stack.last_mut() {
+                                *top = Value::Str(joined);
+                            }
+                            self.ip += 1;
+                            continue;
+                        }
+                    }
                     if self.objects_on_stack_top() && self.object_binop("add", program)? {
                         self.ip += 1;
                         continue;
@@ -2356,6 +2425,11 @@ impl VirtualMachine {
                     } // close else block for Integer/Pointer fast path
                 }
                 Instruction::Mul => {
+                    // number * number: the value the numeric fall-back below computes
+                    if number_binop(&mut self.stack, crate::bigint_ops::mul) {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() && self.object_binop("mul", program)? {
                         self.ip += 1;
                         continue;
@@ -2539,6 +2613,15 @@ impl VirtualMachine {
                     self.stack.push(Value::Number((lhs_num / rhs_num).floor()));
                 }
                 Instruction::Mod => {
+                    // number % non-zero number (zero takes the error path below)
+                    if matches!(self.stack.last(), Some(Value::Number(r)) if *r != 0.0)
+                        && number_binop(&mut self.stack, |a, b| {
+                            Value::Number(crate::bigint_ops::floor_mod(a, b))
+                        })
+                    {
+                        self.ip += 1;
+                        continue;
+                    }
                     if self.objects_on_stack_top() && self.object_binop("mod", program)? {
                         self.ip += 1;
                         continue;
@@ -4176,10 +4259,14 @@ impl VirtualMachine {
                 }
                 Instruction::BuildDict(count) => {
                     // pairs were pushed in source order; keep that order (a repeated key: last wins)
+                    let n = count.saturating_mul(2);
+                    if self.stack.len() < n {
+                        return Err(VmError::runtime_error("Stack underflow".to_string()));
+                    }
+                    let at = self.stack.len() - n;
+                    let mut items = self.stack.drain(at..);
                     let mut pairs = Vec::with_capacity(*count);
-                    for _ in 0..*count {
-                        let value = self.pop_value()?;
-                        let key_val = self.pop_value()?;
+                    while let (Some(key_val), Some(value)) = (items.next(), items.next()) {
                         let key: crate::value::KStr = match key_val {
                             Value::Str(k) => k,
                             Value::Number(n) => n.to_string().into(),
@@ -4187,7 +4274,7 @@ impl VirtualMachine {
                         };
                         pairs.push((key, value));
                     }
-                    pairs.reverse();
+                    drop(items);
                     self.stack
                         .push_fast(Value::Dict(crate::value::SharedDict::from_pairs(pairs)));
                 }
@@ -8812,6 +8899,16 @@ impl VirtualMachine {
                 .filter(|(&s, _)| s <= ip)
                 .max_by_key(|(&s, _)| s)
                 .is_some_and(|(s, &a)| a == slot && program.this_in_slot(*s))
+    }
+
+    /// Store into slot `slot` of the current locals frame (growing it when needed).
+    fn store_frame_slot(&mut self, slot: usize, value: Value) {
+        if let Some(frame) = self.locals_stack.last_mut() {
+            if slot >= frame.len() {
+                frame.resize(slot + 1, Value::Unbound);
+            }
+            frame[slot] = value;
+        }
     }
 
     /// A locals frame for a new call, recycled from the pool when possible.

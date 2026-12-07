@@ -248,6 +248,8 @@ pub fn cmd_repl(_args: &[String]) -> i32 {
     let mut reader = stdin.lock();
     let mut vm = crate::vm::VirtualMachine::default();
     vm.repl_mode = true;
+    // each line is compiled on its own: a loop variable must stay a named variable to outlive it
+    crate::compiler::set_named_loop_vars(true);
     loop {
         print!("killer> ");
         std::io::stdout().flush().ok();
