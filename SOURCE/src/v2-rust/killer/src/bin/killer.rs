@@ -106,8 +106,10 @@ fn print_help() {
     for (name, help, _) in COMMANDS {
         println!("    {name:<8} {help}");
     }
-    println!("\nOPTIONS:\n    -V, --version   print the version\n    -h, --help      print this help
-    --explain-purity <file.killer>  which functions are pure and memoized, and why");
+    println!(
+        "\nOPTIONS:\n    -V, --version   print the version\n    -h, --help      print this help
+    --explain-purity <file.killer>  which functions are pure and memoized, and why"
+    );
 }
 
 /// Dispatch `args` (without the program name); returns the exit code.

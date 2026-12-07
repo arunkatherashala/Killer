@@ -305,7 +305,8 @@ impl FnJit {
     #[cfg(target_arch = "x86_64")]
     fn compile(&mut self, instrs: &[Instruction], arities: &HashMap<usize, usize>, root: Key) -> bool {
         let state_ptr = self.state.as_ptr() as usize;
-        let Some((code, thunk_off, writes, names)) = compile_group(instrs, arities, root, state_ptr, self.param_slots, &self.memo_targets)
+        let Some((code, thunk_off, writes, names)) =
+            compile_group(instrs, arities, root, state_ptr, self.param_slots, &self.memo_targets)
         else {
             return false;
         };

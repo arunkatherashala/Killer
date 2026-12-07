@@ -271,7 +271,6 @@ pub mod net_sock; // real TCP / UDP / WebSocket sockets
 pub mod net_tls_server; // TLS listener side (openssl s_server per connection)
 pub mod ordered_map; // insertion-ordered map behind dictionaries
 pub mod package_manager; // semver versions/requirements and in-memory registry model
-pub mod purity; // purity analysis and bounded automatic memoization (speed plan B1)
 pub mod parallel_map; // parallel_map(f, list): run a function over a list on all cores
 pub mod pg_client; // pg_connect / pg_query / pg_exec / pg_close (PostgreSQL wire protocol v3)
 pub mod pkg_cli; // killer_pkg subcommands (new, add, install, publish, ...)
@@ -282,6 +281,7 @@ pub mod pkg_registry; // file / HTTP package registries
 pub mod pkg_resolve; // dependency resolution with conflict diagnostics
 pub mod pkg_toml; // TOML subset for killer.toml / killer.lock
 pub mod profile_cli; // `killer profile` / `killer_super --profile`
+pub mod purity; // purity analysis and bounded automatic memoization (speed plan B1)
 pub mod rag_builtins; // chunk_text, chunk_by_sentence, count_tokens, build_rag_prompt
 pub mod sourcemap; // per-line origin tracking across the source-rewriting passes
 pub mod sql_engine; // sql_open / sql_exec / sql_query / sql_close

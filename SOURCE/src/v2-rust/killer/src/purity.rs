@@ -25,11 +25,50 @@ pub use crate::compiler::PURE_BUILTINS;
 /// a user class can exist (arguments are scalars and no pure instruction creates one), so these only
 /// reach the built-in string, list and dict methods.
 const PURE_METHODS: &[&str] = &[
-    "upper", "lower", "trim", "strip", "lstrip", "rstrip", "split", "join", "replace", "contains",
-    "starts_with", "ends_with", "startsWith", "endsWith", "len", "length", "size", "index_of",
-    "indexOf", "find", "rfind", "slice", "substring", "substr", "charAt", "keys", "values", "push",
-    "append", "pop", "get", "has", "includes", "reverse", "count", "repeat", "isdigit", "isalpha",
-    "isalnum", "isspace", "isupper", "islower", "capitalize", "title",
+    "upper",
+    "lower",
+    "trim",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "split",
+    "join",
+    "replace",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "startsWith",
+    "endsWith",
+    "len",
+    "length",
+    "size",
+    "index_of",
+    "indexOf",
+    "find",
+    "rfind",
+    "slice",
+    "substring",
+    "substr",
+    "charAt",
+    "keys",
+    "values",
+    "push",
+    "append",
+    "pop",
+    "get",
+    "has",
+    "includes",
+    "reverse",
+    "count",
+    "repeat",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isspace",
+    "isupper",
+    "islower",
+    "capitalize",
+    "title",
 ];
 
 /// Largest body (reachable instructions) the analysis looks at; bigger functions are impure.
@@ -75,11 +114,19 @@ pub struct FnReport {
 /// `KILLER_MEMO=0` turns caching off for the whole process.
 pub fn memo_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !matches!(std::env::var("KILLER_MEMO").as_deref(), Ok("0") | Ok("off") | Ok("false")))
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("KILLER_MEMO").as_deref(),
+            Ok("0") | Ok("off") | Ok("false")
+        )
+    })
 }
 
 fn builtin_name(id: u16) -> Option<&'static str> {
-    crate::builtin::BUILTIN_ID_TABLE.iter().find(|(_, i)| *i == id).map(|(n, _)| *n)
+    crate::builtin::BUILTIN_ID_TABLE
+        .iter()
+        .find(|(_, i)| *i == id)
+        .map(|(n, _)| *n)
 }
 
 fn short(i: &Instruction) -> String {
@@ -240,9 +287,12 @@ fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> B
                 return fail("spawns or awaits a task".into())
             }
             I::Yield | I::MakeGenerator => return fail("is a generator".into()),
-            I::TryEnter { .. } | I::TryBegin { .. } | I::TryExit | I::TryEnd | I::CatchEnter { .. } | I::FinallyEnter => {
-                return fail("uses try/catch".into())
-            }
+            I::TryEnter { .. }
+            | I::TryBegin { .. }
+            | I::TryExit
+            | I::TryEnd
+            | I::CatchEnter { .. }
+            | I::FinallyEnter => return fail("uses try/catch".into()),
             I::ForNext { var, body, exit, .. } => {
                 // `for x in list` / `for i in range(..)`: binds `var` locally, then the body
                 let mut inner = st.clone();
@@ -711,7 +761,9 @@ impl MemoState {
             self.pending.pop();
         }
         if self.pending.last().is_some_and(|p| p.0 == depth) {
-            let (_, id, key) = self.pending.pop().expect("checked");
+            let Some((_, id, key)) = self.pending.pop() else {
+                return;
+            };
             if cacheable_result(result) {
                 if let Some(f) = self.fns.get_mut(id as usize) {
                     if !f.off {
@@ -743,5 +795,59 @@ impl MemoState {
     /// Cache `id` was switched off for a low hit rate.
     pub fn is_off(&self, id: u32) -> bool {
         self.fns.get(id as usize).is_some_and(|f| f.off)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verdict_of_builtin_call(ins: Instruction) -> Option<String> {
+        let code = vec![ins, Instruction::Ret];
+        scan_body(&code, 0, &FastSet::default()).impure
+    }
+
+    /// Allowlist default: every builtin the compiler knows is either on `PURE_BUILTINS` or makes its
+    /// caller impure, both by name and by id, so a builtin added later is never pure by accident.
+    #[test]
+    fn every_builtin_is_pure_only_when_allowlisted() {
+        for name in crate::compiler::BUILTINS {
+            let v = verdict_of_builtin_call(Instruction::CallBuiltin(name.to_string(), 1));
+            assert_eq!(v.is_none(), PURE_BUILTINS.contains(name), "builtin `{name}`: {v:?}");
+        }
+        for (name, id) in crate::builtin::BUILTIN_ID_TABLE {
+            let v = verdict_of_builtin_call(Instruction::CallBuiltinId(*id, 1));
+            // an id may be shared by aliases; the first name decides, and it must be allowlisted to pass
+            let first = builtin_name(*id).unwrap_or(name);
+            assert_eq!(
+                v.is_none(),
+                PURE_BUILTINS.contains(&first),
+                "builtin #{id} `{first}`: {v:?}"
+            );
+        }
+        // an unknown name or id is impure
+        assert!(verdict_of_builtin_call(Instruction::CallBuiltin("not_a_builtin_yet".into(), 0)).is_some());
+        assert!(verdict_of_builtin_call(Instruction::CallBuiltinId(60_000, 0)).is_some());
+        // no typo on the allowlist: each entry is a real builtin
+        for name in PURE_BUILTINS {
+            assert!(crate::compiler::BUILTINS.contains(name), "`{name}` is not a builtin");
+        }
+        for bad in [
+            "print", "println", "random", "time_ms", "readFile", "env_get", "eval", "http_get", "sleep",
+        ] {
+            assert!(!PURE_BUILTINS.contains(&bad), "`{bad}` must not be pure");
+        }
+    }
+
+    #[test]
+    fn keys_distinguish_scalars_and_skip_containers() {
+        let k = |v: Value| MemoKey::of(&[v], 1);
+        assert_ne!(k(Value::Number(0.0)), k(Value::Number(-0.0)));
+        assert_ne!(k(Value::Number(1.0)), k(Value::Bool(true)));
+        assert_ne!(k(Value::Number(0.0)), k(Value::Null));
+        assert!(k(Value::Number(f64::NAN)).is_none());
+        assert!(k(Value::from(vec![Value::Number(1.0)])).is_none());
+        assert_eq!(MemoKey::of(&[], 1), k(Value::Null)); // a missing argument is bound as null
+        assert!(MemoKey::of(&[], MAX_KEY + 1).is_none());
     }
 }

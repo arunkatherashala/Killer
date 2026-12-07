@@ -8674,10 +8674,16 @@ impl VirtualMachine {
         d.insert("hits".to_string(), Value::Number(hits as f64));
         d.insert("misses".to_string(), Value::Number(misses as f64));
         d.insert("entries".to_string(), Value::Number(entries as f64));
-        d.insert("max_entries".to_string(), Value::Number(crate::purity::max_entries() as f64));
+        d.insert(
+            "max_entries".to_string(),
+            Value::Number(crate::purity::max_entries() as f64),
+        );
         match spec {
             Some(s) => {
-                let off = self.memo.as_ref().is_some_and(|m| m.uid_matches(program) && m.is_off(s.id));
+                let off = self
+                    .memo
+                    .as_ref()
+                    .is_some_and(|m| m.uid_matches(program) && m.is_off(s.id));
                 d.insert("memoized".to_string(), Value::Bool(!off));
             }
             None => {

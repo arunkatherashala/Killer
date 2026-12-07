@@ -476,9 +476,15 @@ fn helper(x) {
     let rep = explain(src);
     assert!(verdict(&rep, "reads").contains("impure: reads variable `g`"), "{rep}");
     assert!(verdict(&rep, "prints").contains("impure"), "{rep}");
-    assert!(verdict(&rep, "calls").contains("impure: calls impure function `prints`"), "{rep}");
+    assert!(
+        verdict(&rep, "calls").contains("impure: calls impure function `prints`"),
+        "{rep}"
+    );
     assert!(verdict(&rep, "sq").contains("@memo: pure, memoized"), "{rep}");
-    assert!(verdict(&rep, "sq2").contains("@nomemo: pure, not memoized: @nomemo"), "{rep}");
+    assert!(
+        verdict(&rep, "sq2").contains("@nomemo: pure, not memoized: @nomemo"),
+        "{rep}"
+    );
     assert!(verdict(&rep, "helper").contains("pure, not memoized"), "{rep}");
 }
 
@@ -517,8 +523,22 @@ impl Rng {
 /// A random tree-recursive program: pure and impure bodies, strings, floats, throws.
 fn random_program(seed: u64) -> String {
     let mut r = Rng(seed * 2654435761 + 1);
-    let base = r.pick(&["n", "n * 2 + 1", "str(n)", "n / 4", "-n", "n % 3 == 0", "k", "\"s\" + str(n)"]);
-    let side = r.pick(&["", "  hits = hits + 1\n", "  println(\"visit\")\n", "  global hits\n  hits = hits + 1\n"]);
+    let base = r.pick(&[
+        "n",
+        "n * 2 + 1",
+        "str(n)",
+        "n / 4",
+        "-n",
+        "n % 3 == 0",
+        "k",
+        "\"s\" + str(n)",
+    ]);
+    let side = r.pick(&[
+        "",
+        "  hits = hits + 1\n",
+        "  println(\"visit\")\n",
+        "  global hits\n  hits = hits + 1\n",
+    ]);
     let comb = r.pick(&["a + b", "a * 2 + b", "str(a) + str(b)", "max(a, b)", "a == b"]);
     let thr = r.pick(&["", "  if n == 4 {\n    throw \"four\"\n  }\n"]);
     let mut s = String::from("hits = 0\n");
@@ -528,7 +548,9 @@ fn random_program(seed: u64) -> String {
     for _ in 0..4 {
         let n = r.next() % 12;
         let k = r.next() % 3;
-        s.push_str(&format!("try {{\n  println(t({n}, {k}))\n}} catch e {{\n  println(\"caught \" + str(e))\n}}\n"));
+        s.push_str(&format!(
+            "try {{\n  println(t({n}, {k}))\n}} catch e {{\n  println(\"caught \" + str(e))\n}}\n"
+        ));
     }
     s.push_str("println(hits)\n");
     s
@@ -540,4 +562,60 @@ fn random_programs_print_the_same_with_and_without_memo() {
         let src = random_program(seed);
         both(&src);
     }
+}
+
+#[test]
+fn a_builtin_not_on_the_allowlist_makes_the_function_impure() {
+    // env_get is deterministic within one run, but it is not on PURE_BUILTINS: never cached
+    let src = r#"
+fn f(n) {
+  if n < 1 {
+    return env_get("KILLER_MC_PROBE")
+  }
+  return f(n - 1) + f(n - 1)
+}
+println(f(3))
+println(f(3))
+s = memo_stats("f")
+println(s["memoized"])
+println(s["hits"])
+println(memo_stats()["functions"])
+"#;
+    let out = run_env(src, &[("KILLER_MC_PROBE", "x")]);
+    assert_eq!(out, "xxxxxxxx\nxxxxxxxx\nfalse\n0\n0");
+    assert!(verdict(&explain(src), "f").contains("impure: calls builtin `env_get`"));
+}
+
+#[test]
+fn pure_functions_that_are_not_tree_recursive_are_not_auto_memoized() {
+    let src = r#"
+fn down(n) {
+  if n < 1 {
+    return 0
+  }
+  return 1 + down(n - 1)
+}
+fn sq(x) {
+  return x * x
+}
+t = 0
+for i in range(50) {
+  t = t + down(20) + sq(7)
+}
+println(t)
+println(memo_stats("down")["memoized"])
+println(memo_stats("sq")["memoized"])
+println(memo_stats()["functions"])
+println(memo_stats()["entries"])
+"#;
+    assert_eq!(both(src), "3450\nfalse\nfalse\n0\n0");
+    let rep = explain(src);
+    assert!(
+        verdict(&rep, "down").contains("pure, not memoized: not tree-recursive"),
+        "{rep}"
+    );
+    assert!(
+        verdict(&rep, "sq").contains("pure, not memoized: not tree-recursive"),
+        "{rep}"
+    );
 }
