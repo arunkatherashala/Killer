@@ -325,6 +325,16 @@ pub fn arith(op: Op, lhs: &Value, rhs: &Value) -> Result<Value, String> {
 /// result is always `+0.0` (never `-0.0`), so it prints as `0`. The caller handles a zero divisor.
 #[inline]
 pub fn floor_mod(a: f64, b: f64) -> f64 {
+    // whole numbers below 2^53 are exact as integers: an integer remainder gives the same value
+    // and costs a fraction of `fmod` (a library call)
+    if a.abs() < 9.0e15 && b.abs() < 9.0e15 && b != 0.0 {
+        let (ai, bi) = (a as i64, b as i64);
+        if ai as f64 == a && bi as f64 == b {
+            let r = ai % bi;
+            let r = if r != 0 && ((r < 0) != (bi < 0)) { r + bi } else { r };
+            return r as f64;
+        }
+    }
     let r = a % b + 0.0; // + 0.0 turns -0.0 into +0.0 (NaN stays NaN)
     if r != 0.0 && (r < 0.0) != (b < 0.0) {
         r + b
@@ -670,6 +680,50 @@ mod huge_div_tests {
         match v {
             Value::Number(n) => assert!((n - 10.0).abs() < 1e-9),
             o => panic!("{:?}", o),
+        }
+    }
+}
+
+#[cfg(test)]
+mod floor_mod_tests {
+    /// The formula `floor_mod` used before its integer path (speed plan A3).
+    fn reference(a: f64, b: f64) -> f64 {
+        let r = a % b + 0.0;
+        if r != 0.0 && (r < 0.0) != (b < 0.0) {
+            r + b
+        } else {
+            r
+        }
+    }
+
+    #[test]
+    fn integer_path_matches_the_float_formula() {
+        let vals = [
+            0.0, -0.0, 1.0, -1.0, 2.0, 3.0, -3.0, 7.0, -7.0, 10.0, 97.0, 5000.0, 4294967296.0, 1013904223.0,
+            -123456789.0, 9.0e15 - 1.0, -(9.0e15 - 1.0), 9.0e15, 1e16, 0.5, -2.5, 1e-300, f64::INFINITY,
+            f64::NEG_INFINITY, f64::NAN, 2f64.powi(53), -(2f64.powi(53)) + 1.0,
+        ];
+        for &a in &vals {
+            for &b in &vals {
+                if b == 0.0 {
+                    continue;
+                }
+                let (got, want) = (super::floor_mod(a, b), reference(a, b));
+                assert!(
+                    got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                    "{a} % {b}: {got} vs {want}"
+                );
+            }
+        }
+        // a seeded sweep over whole numbers of both signs
+        let mut x: u64 = 12345;
+        for _ in 0..20000 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let a = ((x >> 11) % 2_000_000_000) as f64 - 1e9;
+            let b = ((x >> 40) % 2001) as f64 - 1000.0;
+            if b != 0.0 {
+                assert_eq!(super::floor_mod(a, b).to_bits(), reference(a, b).to_bits(), "{a} % {b}");
+            }
         }
     }
 }
