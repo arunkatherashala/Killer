@@ -970,11 +970,11 @@ fn slow(n) {
   }
   return slow(n - 1) + slow(n - 2)
 }
-println(fib(80))
+println(fib(30))
 println(sq(9) + sq(9))
 println(slow(15))
 println(memo_stats("slow")["memoized"])
-# expect: 23416728348467685
+# expect: 832040
 # expect: 162
 # expect: 610
 # expect: false
