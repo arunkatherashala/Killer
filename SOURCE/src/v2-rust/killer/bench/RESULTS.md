@@ -770,3 +770,118 @@ static call and one bit test per return. 3M calls of `inc(x)` (JIT): 1.162 / 1.1
 interpreted calls `tag(s, n)`: 0.695 / 0.714 / 0.703 (within noise, ~0). In a program that also has a cached
 function every other static call does one hash probe of `Program::memo`: the same 1.5M calls next to a
 cached `fib` measured 0.684 / 0.719 / 0.699 Gcyc, i.e. at most ~20 cycles per call (+5%, at the noise level).
+
+
+## A3: loop variables in slots, cheaper numbers and text (speed plan A3, 2026-12-07)
+
+Release `killer_super`, old = 9572a12 (feature/assistant-ki after B1), new = branch wt-a3. Every number is the
+child's CPU cycles (QueryProcessCycleTime, Mcyc = 10^6 cycles) including process start-up (`println(1)`:
+about 140 Mcyc), old and new alternating per round, one warm-up run each, median of 9-15 rounds; min shown where
+the medians were noisy. The machine carried heavy background load (other builds and agents) throughout; repeat
+sets of the same binary pair moved by up to +-6%, so only differences beyond that are claimed.
+
+Cycle re-measurement before any change (`bench/run.py -n 9 --warmup 1 --alternate`, old binary, Killer/Python
+cycles): obj_methods 1.58, nested_data 1.58, list_comp 1.50, dict_ops 1.36, closures 1.30, recursion_objects
+1.28, split_join 1.26, word_freq 1.25, sorted_key 1.15, str_index 1.15, try_catch 1.06; every other benchmark
+was already below 1 (geometric mean over the 24 pairs 0.71). Start-up is not the problem: `killer_super
+--version` costs 139 Mcyc, `python -c pass` 169 Mcyc.
+
+How the time was found (profile first):
+* a temporary rdtsc-per-dispatch histogram (per instruction kind and per instruction index, behind an
+  environment variable; never committed) on the release build;
+* the bytecode of every target (`killer --explain-purity file --bytecode`) to count dispatches per source-level
+  operation;
+* micro-programs (3M `c.inc()`, 10M top-level `for`, an `exit(0)` variant of nested_data to measure teardown).
+
+Findings (old binary):
+* every top-level `for` stored its variable by name per iteration (`StoreLocal` / `ForNext` -> hash store) and
+  every read in the body was a hash probe (`Load`); names also blocked the K-string and `slot op const` fusions
+  (`"key" + str(i)` stayed 4 dispatches). Comprehension variables likewise (list_comp: `Load` 16% and `ForNext`
+  12% of the loop).
+* `%` on numbers called `fmod` (about 100 cycles per `Mod` in nested_data / word_freq) and passed object, text
+  and big-integer checks before the number case; `*` too.
+* `text + text` went through `format!` (heap `String`, then copied into an inline `KStr`); the K-string fusions
+  allocated a `String` for short results; `BuildDict(4)` cost about 2000 cycles (pairs popped one by one, the
+  entry vector grown 0-1-2-4).
+* obj_methods: 12 dispatches per `c.inc()`; `CallMethodDynamic` (IC hit) about 125 cycles, `IndexWriteSlot`
+  (`this.n = ..`) 110, each `this.x` read 80, `Ret` 65 (profiler cycles, about 40 of them profiler overhead).
+* teardown (freeing 100k dicts at exit) is about 100 Mcyc of nested_data's 880; not changed (destructors of
+  sockets, files and transactions must still run).
+
+Commits, each measured against the previous one (Mcyc new/old, median / min, 11 rounds):
+
+| Commit | Change | Effect |
+|--------|--------|--------|
+| 3459c07 | top-level loop and comprehension variables in frame slots (`ForNextSlot`) | dict_ops 0.79 / 0.80, nested_data 0.94 / 0.95, list_comp 0.94 / 0.96; rest within noise |
+| 6e64a3a | integer `floor_mod`, number `%` / `*` first, `KStr::concat`, K-strings on the stack, dict literals | word_freq 0.85 / 0.86, split_join 0.91 / 0.93, list_comp 0.93 / 0.95; rest within noise |
+| 4eb41e0 | `LoadSlotConstOp` (`slot op number` in one dispatch) | list_comp 0.92 / 0.97, word_freq 0.99 / 0.87, dict_ops 0.98 / 0.94; rest within noise |
+
+Tried and reverted: small straight-line methods run without a call frame (an inline executor from the method
+inline cache and `new C(..)`, materializing the frame at the first slow case). It ran (dispatches per `c.inc()`
+12 -> 5) but cost 1.02-1.06x the cycles of the ordinary call (obj_methods, 3M `c.inc()`): the work inside the
+instructions (field lookups through `RefCell` / `FieldMap`, `Value` clones and drops) dominates, not the frame.
+
+Final old (9572a12) / new (4eb41e0), whole suite plus the no-slowdown set, 9 alternating rounds:
+
+| program | old Mcyc | new Mcyc | new/old | old min | new min | min ratio |
+|---------|---------:|---------:|--------:|--------:|--------:|----------:|
+| closures | 723.9 | 698.3 | 0.965 | 650.2 | 646.4 | 0.994 |
+| dict_ops | 883.6 | 693.3 | 0.785 | 841.3 | 649.4 | 0.772 |
+| json_bench | 454.0 | 451.0 | 0.993 | 432.7 | 422.7 | 0.977 |
+| list_comp | 760.5 | 643.4 | 0.846 | 746.2 | 634.9 | 0.851 |
+| list_ops | 727.0 | 659.9 | 0.908 | 666.8 | 606.5 | 0.909 |
+| memo_recursion | 163.9 | 165.7 | 1.011 | 139.9 | 141.8 | 1.014 |
+| nested_data | 851.6 | 766.1 | 0.900 | 830.4 | 750.6 | 0.904 |
+| obj_methods | 841.5 | 798.1 | 0.948 | 779.5 | 782.5 | 1.004 |
+| parallel_map | 578.6 | 569.3 | 0.984 | 508.3 | 498.0 | 0.980 |
+| parallel_spawn | 773.2 | 853.3 | 1.104 | 565.6 | 560.4 | 0.991 |
+| parallel_work | 428.7 | 470.0 | 1.096 | 415.7 | 417.2 | 1.004 |
+| rag_pipeline | 293.5 | 282.7 | 0.963 | 278.6 | 258.8 | 0.929 |
+| recursion_global | 204.7 | 197.7 | 0.966 | 157.2 | 161.1 | 1.025 |
+| recursion_objects | 756.8 | 724.1 | 0.957 | 720.3 | 699.2 | 0.971 |
+| recursion_pure | 183.6 | 172.4 | 0.939 | 138.0 | 140.6 | 1.019 |
+| sorted_key | 492.6 | 446.8 | 0.907 | 457.3 | 429.4 | 0.939 |
+| split_join | 490.9 | 427.8 | 0.872 | 448.9 | 398.5 | 0.888 |
+| str_concat | 252.8 | 216.5 | 0.856 | 207.9 | 198.4 | 0.954 |
+| str_index | 261.3 | 212.9 | 0.815 | 225.3 | 179.0 | 0.795 |
+| str_index_long | 198.8 | 197.1 | 0.991 | 195.2 | 192.0 | 0.983 |
+| str_index_unicode | 175.7 | 166.5 | 0.947 | 157.3 | 151.5 | 0.963 |
+| try_catch | 337.3 | 302.4 | 0.896 | 300.8 | 276.4 | 0.919 |
+| vector_math | 424.9 | 407.7 | 0.960 | 398.0 | 373.0 | 0.937 |
+| word_freq | 708.1 | 583.4 | 0.824 | 682.5 | 548.5 | 0.804 |
+| fib(30) (fib30.killer) | 182.3 | 192.1 | 1.053 | 161.7 | 168.6 | 1.042 |
+| 10M top-level for (s = s + i) | 1629.1 | 1443.1 | 0.886 | 1575.4 | 1401.2 | 0.889 |
+| 10M top-level while | 2226.8 | 2386.9 | 1.072 | 2179.0 | 2108.5 | 0.968 |
+| println(1) (start-up) | 186.4 | 176.4 | 0.946 | 139.0 | 138.1 | 0.994 |
+| fib(30) KILLER_MEMO=0 | 249.7 | 236.2 | 0.946 | 201.4 | 207.1 | 1.028 |
+| memo_recursion KILLER_MEMO=0 | 480.2 | 490.8 | 1.022 | 462.4 | 461.7 | 0.999 |
+
+fib(30) and the 10M `while` loop were re-run with 15 rounds: fib30.killer 187.7 / 197.3 median but 165.1 /
+145.9 min (it is start-up plus a memoized call: noise), while10m 2150 / 2143 (1.00). parallel_spawn and
+parallel_work showed 1.10 in medians and 0.99 / 1.00 in mins (thread scheduling on the loaded machine). Every
+program printed the same output with both binaries. memo_recursion, vector_math, parallel_map and fib(30)
+without the cache are unchanged; the 10M top-level `for` loop is 0.89 (its variable is a slot now).
+
+Killer/Python after A3 (`bench/run.py -n 9 --warmup 1 --alternate --bin <new>`, cycles; before in parentheses,
+same method on the old binary earlier the same day): obj_methods 1.70 (1.58), nested_data 1.56 (1.58), closures
+1.38 (1.30), recursion_objects 1.26 (1.28), list_comp 1.19 (1.50), dict_ops 1.17 (1.36), split_join 1.11 (1.26),
+word_freq 1.08 (1.25), try_catch 1.00 (1.06), str_index 0.99 (1.15), sorted_key 0.94 (1.15); geometric mean over
+the 24 pairs 0.66 (0.71). The Python side of a pair moves by 10-20% between sets on this machine, so single
+ratios are rough; the old/new table above is the reliable comparison. Below 1 now: try_catch (level),
+str_index, sorted_key. Still above 1: obj_methods, nested_data, closures, recursion_objects, list_comp,
+dict_ops, split_join, word_freq.
+
+What is left (measured, not done): the remaining cost is the work per instruction more than the number of
+dispatches or call frames (the frameless method experiment above removed 7 of 12 dispatches per `c.inc()` and
+saved nothing). Next steps that the profile supports: cheaper field access (a per-call-site slot index into
+`FieldMap` instead of a name scan plus the method-name hash per `this.x`), cheaper `Value` clone / drop for
+`Rc` handles, allocation of dicts / lists / strings (BuildDict and BuildArray are still 1000-2000 cycles), and
+teardown at exit (about 100 Mcyc for nested_data's 100k dicts). Function-body loop variables are still named
+(they would need `ForNextSlot` support in the function JIT and the purity scan).
+
+Gates: `cargo test --lib --tests --no-fail-fast` 4442 passed, 1 failed, 11 ignored on the first run (the failure
+was a wrong pinned expectation in the new tests/loop_slots.rs, fixed; that file then 18 passed); parity 166/166
+with the debug build by default, with `KILLER_MEMO=0`, with `KILLER_NO_IC=1` and with `KILLER_NO_LOOP_SLOTS=1
+KILLER_NO_A3=1`; `docs/check_examples.py` 78 examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt
+--check`; `cargo clippy --all-targets --locked -- -D warnings` with default features and with
+`--no-default-features`.

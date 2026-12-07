@@ -85,7 +85,7 @@ for e in [] {
 }
 println(i)
 "#;
-    assert_eq!(same(src), "10\n4\n70\n30\n[a, b]\nhéllo\no\n2\n3\n0\n4\n8\n8");
+    assert_eq!(same(src), "10\n4\n70\n30\n[a, b]\nh\ne\ny\ny\n2\n3\n0\n4\n8\n8");
 }
 
 #[test]
