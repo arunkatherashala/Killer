@@ -9,6 +9,18 @@ All notable changes to `killer-native` are documented here.
   `CARGO_PKG_VERSION`. The only test of it was behind the off-by-default `cli-e2e-tests` feature;
   `tests/killer_cli.rs` now checks it on every run.
 
+### Final measurement (Phase 2-3): cycles replace the wall-only headline numbers
+- bench/RESULTS.md "Final measurement after Phase 2-3": every benchmark pair re-measured in one run of
+  `bench/run.py -n 9 --warmup 1 --alternate` on the release build of this branch, in process cycles, with the Python
+  side's own spread per pair and groups by that noise band (faster 10, about equal 11, slower 3: closures,
+  nested_data, obj_methods). Geometric mean Killer/Python 0.66 over 24 pairs, 0.85 without str_concat and
+  memo_recursion, median 0.87. Old (64d536d) vs new binary: no benchmark more than 5% slower. The older wall-clock
+  tables and geometric means (2.14 -> 1.81, 0.94, 0.79) are marked superseded; README and docs/PERFORMANCE.md quote
+  the new table.
+- `bench/run.py --raw FILE` writes every single measurement as JSON. `bench/memo_curve.py`: fib(30/35/40) in Killer
+  with and without `KILLER_MEMO=0` against naive CPython and `functools.lru_cache` (memoization matches
+  `lru_cache`; it does not beat it: both are start-up plus a few dozen cached calls).
+
 ### RAG demo: offline end to end, cold and warm (Phase 2-3)
 - `examples/rag_demo.killer` gained a one-shot mode (`RAG_ASK="q1|q2"`: answer, print, exit) and a remote mode
   (`EMBED_BASE` = an OpenAI-compatible server): the chunks are embedded with one `llm_embed_batch`, each question

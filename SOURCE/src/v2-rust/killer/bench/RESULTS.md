@@ -1,5 +1,8 @@
 # Non-numeric benchmarks: Killer vs CPython
 
+> **Superseded.** The wall-clock tables and geometric means in this file are history; the current numbers are
+> the cycles-based table in "Final measurement after Phase 2-3" at the end.
+
 Run with `python bench/run.py` (median wall time, includes process start-up; both sides must print
 identical output). Windows 11, CPython 3.12, Killer release build (LTO). The machine was shared with
 other builds during measurement, so absolute seconds are inflated and noisy: read the ratios, and
@@ -38,9 +41,11 @@ Numeric JIT is unaffected: `fib(32)` 0.109 s -> 0.094 s, 5M-iteration top-level 
 (CPU time, before -> after).
 
 ## Where Killer is faster
+(Superseded: from the first wall-clock table; see "Final measurement after Phase 2-3".)
 String building by repeated concatenation, large `sorted`/list operations (level), word counting.
 
 ## Where Killer is still slower (largest first)
+(Superseded: from the first wall-clock table; see "Final measurement after Phase 2-3".)
 1. **List comprehensions (about 6x when measured; partly addressed in Round 2: -19% CPU).** Before Round 2 comprehensions compiled to an inline loop whose temporaries are
    named variables (`Load`/`Store` by name through the scope chain), not frame slots, about 17
    instructions per element. The fix is in the compiler (allocate slots for the temporaries, or emit a
@@ -554,6 +559,8 @@ here and far more on long-running work.
 
 ## Phase 0 baseline (2026-12-06)
 
+(Superseded: the geometric means below are wall-clock; see "Final measurement after Phase 2-3".)
+
 Before/after reference for the speed plan (A1 JIT for objects/dicts/closures, A2 SIMD vector builtins
 and parallel_map, B1 automatic memoization, B2 embedding cache and incremental RAG). Five new
 benchmarks (recursion_pure, vector_math, parallel_work, parallel_spawn, rag_pipeline) plus the
@@ -563,6 +570,8 @@ mean Killer/Python: 0.56 on the new benchmarks, 1.10 on the existing ones, 0.94 
 Full table, conditions and findings (async_spawn tasks run without the JIT): see
 [phase0_baseline.md](phase0_baseline.md).
 ## A2: SIMD vector builtins, parallel_map, JIT on task threads (2026-12-06)
+
+(Superseded: the Killer/Python geometric mean in this section is wall-clock; see "Final measurement after Phase 2-3".)
 
 Old = release build of 488323b, new = branch wt-simd (same flags: opt-level 3, fat LTO, cgu 1).
 Machine heavily loaded during these runs (absolute times about 1.5-2x the Phase 0 table);
@@ -885,3 +894,131 @@ with the debug build by default, with `KILLER_MEMO=0`, with `KILLER_NO_IC=1` and
 KILLER_NO_A3=1`; `docs/check_examples.py` 78 examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt
 --check`; `cargo clippy --all-targets --locked -- -D warnings` with default features and with
 `--no-default-features`.
+
+## Final measurement after Phase 2-3 (cycles, 2026-12-07)
+
+This section replaces the wall-only headline numbers further up (the 2.14 -> 1.81 table, the Phase 0 "0.94
+overall" and the A2 "0.79" geometric means): those were wall-clock ratios on a loaded machine and are kept
+only as history.
+
+Binary: release `killer_super` of branch wt-p23 at b383e0e (Phase 2-3: memo misses through the function JIT,
+callbacks of `map` / `filter` / `reduce` / `sorted` through the function JIT; the automatic parallel map was
+measured and reverted, see below). One run of `python bench/run.py -n 9 --warmup 1 --alternate --raw ...`:
+9 rounds per pair, one warm-up each, Python first on every other round. Every number is the median of the
+child's CPU cycles (QueryProcessCycleTime, Mcyc = 10^6 cycles), process start-up included (`println(1)` is
+about 140 Mcyc for Killer, `python -c pass` about 170 Mcyc). All 24 pairs printed identical output.
+
+**Noise.** The machine ran other builds and agents during the run. The "Python spread" column is
+(max - min) / median of the Python side over the 9 rounds: median 16%, range 5% to 79% (str_concat; 33%
+try_catch, 32% word_freq). A ratio is put in a group only against its own spread, with a floor of 10%:
+"faster" = below 1 by more than the spread, "slower" = above 1 by more than the spread, "about equal" =
+within the spread of 1. So 1.05-1.21 here is "about equal", not "slower". Treat single ratios as +-10-20%.
+
+| Benchmark | Killer Mcyc | Python Mcyc | Killer/Python cycles | Python spread | group | wall ratio (for reference) |
+|-----------|------------:|------------:|---------------------:|--------------:|-------|---------------------------:|
+| str_concat | 388 | 10961 | 0.04 | 79% | faster | 0.06 |
+| memo_recursion | 286 | 5407 | 0.05 | 13% | faster | 0.07 |
+| recursion_pure | 295 | 924 | 0.32 | 16% | faster | 0.39 |
+| rag_pipeline | 559 | 1478 | 0.38 | 13% | faster | 0.41 |
+| vector_math | 640 | 1539 | 0.42 | 26% | faster | 0.41 |
+| parallel_spawn | 945 | 1624 | 0.58 | 12% | faster | 0.34 |
+| parallel_work | 909 | 1447 | 0.63 | 16% | faster | 0.67 |
+| list_ops | 1098 | 1588 | 0.69 | 10% | faster | 0.73 |
+| sorted_key | 562 | 697 | 0.81 | 9% | faster | 0.89 |
+| parallel_map | 950 | 1139 | 0.83 | 23% | about equal | 0.22 |
+| str_index_long | 372 | 439 | 0.85 | 13% | faster | 1.03 |
+| recursion_global | 300 | 346 | 0.87 | 25% | about equal | 1.09 |
+| str_index_unicode | 311 | 355 | 0.88 | 19% | about equal | 0.78 |
+| str_index | 383 | 423 | 0.90 | 19% | about equal | 1.06 |
+| json_bench | 813 | 868 | 0.94 | 7% | about equal | 1.19 |
+| split_join | 692 | 683 | 1.01 | 12% | about equal | 1.08 |
+| word_freq | 1040 | 993 | 1.05 | 32% | about equal | 1.32 |
+| try_catch | 541 | 494 | 1.09 | 33% | about equal | 1.12 |
+| dict_ops | 1433 | 1302 | 1.10 | 17% | about equal | 1.16 |
+| recursion_objects | 1280 | 1153 | 1.11 | 27% | about equal | 1.23 |
+| list_comp | 1224 | 1014 | 1.21 | 25% | about equal | 1.15 |
+| closures | 1167 | 906 | 1.29 | 10% | slower | 1.37 |
+| nested_data | 1315 | 883 | 1.49 | 11% | slower | 1.51 |
+| obj_methods | 1441 | 884 | 1.63 | 5% | slower | 1.61 |
+
+Geometric mean Killer/Python (cycles):
+
+* over all 24 pairs: **0.66**; median ratio **0.87**;
+* without the outlier wins below 0.2 (str_concat 0.04, memo_recursion 0.05; both are algorithmic, not
+  interpreter speed: CPython's `t = t + a + b` is quadratic, and memo_recursion is cached by B1): **0.85**
+  over 22 pairs;
+* also without vector_math and parallel_map (SIMD builtins and threads): 0.88 over 20 pairs, median 0.92.
+
+Groups (by the noise band above):
+
+* **faster** (10): str_concat, memo_recursion, recursion_pure, rag_pipeline, vector_math, parallel_spawn,
+  parallel_work, list_ops, sorted_key, str_index_long;
+* **about equal** (11): parallel_map, recursion_global, str_index_unicode, str_index, json_bench, split_join,
+  word_freq, try_catch, dict_ops, recursion_objects, list_comp;
+* **slower** (3): closures 1.29, nested_data 1.49, obj_methods 1.63.
+
+parallel_map is "about equal" in cycles (0.83, spread 23%) while its wall ratio is 0.22: cycles add up the
+work of every thread, wall time does not. The wall column is only for reference.
+
+**Old vs new binary, every benchmark** (old = 64d536d, the base of this branch; new = b383e0e; `cmp`
+alternating per round, 9 rounds, median cycles): closures 0.99, dict_ops 0.99, json_bench 1.03, list_comp
+1.01, list_ops 0.95, memo_recursion 1.05, nested_data 0.97, obj_methods 1.02, parallel_map 1.04,
+parallel_spawn 1.02, parallel_work 1.00, rag_pipeline 1.03, recursion_global 1.01, recursion_objects 1.01,
+recursion_pure 1.04, sorted_key 0.90, split_join 0.99, str_concat 1.04, str_index 0.97, str_index_long 1.03,
+str_index_unicode 1.03, try_catch 0.97, vector_math 0.93, word_freq 1.02. None is more than 5% slower; the
+spread of single sides in that run was 6-44%, so everything between 0.95 and 1.05 is noise. Outside the
+suite: an `@memo` Collatz function (300,000 calls, 20,000 distinct arguments) 0.40x, `map` over 8 tasks of
+300k loop steps 0.42x, `map` over 2000 elements of 3000 loop steps 0.37x.
+
+### Phase 2-3 commits, each against the one before (release, cycles, 9 alternating rounds)
+
+| Commit | Change | Measured |
+|--------|--------|----------|
+| c407354 | a memo miss tries the function JIT before interpreting the body | `@memo` Collatz 1294 -> 573 Mcyc (0.44x); memo_recursion 262 -> 242, recursion_pure 297 -> 296 (noise) |
+| 4c10910 | `map` / `filter` / `reduce` / `sorted(key)` callbacks through the function JIT (`call_value_fast`) | `map` over 8 x 300k steps 1107 -> 454 (0.41x); 2000 x 3000 steps 2103 -> 715 (0.34x); 2000 x 300 steps 408 -> 283 (0.69x); sorted_key 418 -> 381 (0.91x); vector_math 443 -> 406 (0.92x); list_ops, closures noise |
+| 9ef0560, reverted by 46bec28 | automatic parallel map (`map(list, f)` and `[f(x) for x in list]` for pure `f` over scalars) | wall 2.14 -> 0.38 s, 2.06 -> 0.77 s, 0.29 -> 0.16 s, but cycles 5955 -> 5814, 4745 -> 5487, 799 -> 977 (0.98x, 1.16x, 1.22x): no cycle gain, so not shipped |
+
+The automatic parallel map was complete and tested (tests/auto_par.rs in 9ef0560: order, first error with
+the same element and message, a global reassigned before the map, a closure capturing a list, print and
+counter functions, list elements, empty and tiny lists, all compared with `KILLER_NO_AUTO_PAR=1`). Threads
+lower latency on idle cores; they never lower the total cycles, and this round only ships cycle gains.
+
+### Memoization curve: naive fib(n)
+
+`python bench/memo_curve.py -n 5` (median cycles and wall, 5 rounds, 3 for naive Python fib(40); the same
+Killer source with and without `KILLER_MEMO=0`; every variant printed the same number):
+
+| n | Killer, memo (default) | Killer, `KILLER_MEMO=0` | Python naive | Python `functools.lru_cache` |
+|---|-----------------------:|------------------------:|-------------:|-----------------------------:|
+| 30 | 275 Mcyc, 0.24 s | 323 Mcyc, 0.20 s | 724 Mcyc, 0.32 s | 370 Mcyc, 0.17 s |
+| 35 | 265 Mcyc, 0.15 s | 807 Mcyc, 0.35 s | 4353 Mcyc, 1.56 s | 326 Mcyc, 0.11 s |
+| 40 | 243 Mcyc, 0.10 s | 5703 Mcyc, 1.93 s | 43297 Mcyc, 15.1 s | 327 Mcyc, 0.12 s |
+
+What this shows, plainly: automatic memoization **matches** `functools.lru_cache`; it does not beat it.
+With a cache, fib(n) is n cached calls, so both columns are process start-up plus almost nothing (Killer
+starts in about 140 Mcyc, CPython in about 170 Mcyc; that difference is the whole gap). The win is that
+Killer needs no decorator: the naive source gets the cached behaviour by itself. Without the cache Killer's
+naive fib runs through the function JIT (5.7 Gcyc for fib(40) against 43.3 Gcyc for naive CPython); that is a
+different feature and its ratio must not be multiplied with the cache's.
+
+### RAG demo, cold and warm
+
+`python bench/rag_demo_bench.py -n 9` (examples/rag_demo.killer in `RAG_ASK` mode against bench/rag_demo.py;
+mock OpenAI-compatible server with 20 ms latency per request; 16 chunks, 5 questions; cold = empty cache
+directory, warm = second run on it; medians; both sides printed the same retrieved chunks and answers):
+
+| side | run | requests | wall s | main-process Mcyc | CPU s of the process tree | processes |
+|------|-----|---------:|-------:|------------------:|--------------------------:|----------:|
+| Killer | cold | 11 | 2.23 | 1124 | 1.91 | 12 |
+| Killer | warm | 0 | 0.17 | 367 | 0.13 | 1 |
+| Python | cold | 11 | 0.79 | 1521 | 0.50 | 1 |
+| Python | warm | 0 | 0.27 | 805 | 0.25 | 1 |
+
+Warm, Killer uses 0.46x the cycles of Python and the AI cache removes every request (13x less wall time
+than its own cold run). Cold, Killer is slower: each HTTP request starts a `curl` process (about 0.17 s of
+CPU each here), which the main-process cycles do not include but the process-tree CPU does.
+
+### Gates for this branch
+
+See CHANGELOG "Speed plan Phase 2-3" and the hand-off report: test suite, parity (default, `KILLER_MEMO=0`,
+`KILLER_NO_IC=1`, `KILLER_NO_AUTO_PAR=1`), docs/check_examples.py, docs/check_links.py, fmt and clippy.

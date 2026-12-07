@@ -3,6 +3,7 @@
     python bench/run.py                 # all benchmarks, 5 runs each, median wall time
     python bench/run.py -n 3 str_ dict  # only benchmarks whose name contains str_ or dict
     python bench/run.py -n 9 --warmup 1 --alternate   # the Phase 0 baseline method (phase0_baseline.md)
+    python bench/run.py -n 9 --warmup 1 --alternate --raw out.json   # plus every single measurement
     KILLER_BIN=path/to/killer_super.exe python bench/run.py
 
 For every NAME there is bench/NAME.killer and bench/NAME.py. Both must print identical stdout,
@@ -97,6 +98,7 @@ def main():
     ap.add_argument("--bin", default=os.environ.get("KILLER_BIN") or default_bin())
     ap.add_argument("--warmup", type=int, default=0, help="untimed runs of each side before timing")
     ap.add_argument("--alternate", action="store_true", help="run Python first on every other round")
+    ap.add_argument("--raw", help="also write every measurement (per run: wall, CPU, cycles) to this JSON file")
     args = ap.parse_args()
 
     names = sorted(f[:-7] for f in os.listdir(HERE) if f.endswith(".killer"))
@@ -106,6 +108,7 @@ def main():
         names = [n for n in names if any(f in n for f in args.filters)]
 
     rows = []
+    raw = {}
     for name in names:
         kfile = os.path.join(HERE, name + ".killer")
         pfile = os.path.join(HERE, name + ".py")
@@ -143,6 +146,8 @@ def main():
         cpu_r = _ratio(_median(kc), _median(pc))
         cyc_r = _ratio(_median(ky), _median(py))
         rows.append((name, km, pm, km / pm, status, cpu_r, cyc_r))
+        raw[name] = {"status": status, "killer": {"wall": kt, "cpu": kc, "cycles": ky},
+                     "python": {"wall": pt, "cpu": pc, "cycles": py}}
         print("  done %-18s killer %.3fs python %.3fs %s" % (name, km, pm, status), file=sys.stderr)
 
     fmt = lambda r: "%.2f" % r if r is not None else "-"
@@ -165,6 +170,11 @@ def main():
         if vals and len(vals) == len(rows):
             print("Geometric mean Killer/Python (%s): %.2f" % (label, statistics.geometric_mean(vals)))
     print("(lower is better; >1 means Killer slower; the verdict uses wall time)")
+    if args.raw:
+        import json
+
+        with open(args.raw, "w") as f:
+            json.dump({"bin": args.bin, "runs": args.runs, "benchmarks": raw}, f, indent=1)
     return 1 if any(r[4] != "ok" for r in rows) else 0
 
 

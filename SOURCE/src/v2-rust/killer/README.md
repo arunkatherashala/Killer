@@ -128,11 +128,13 @@ Details, file by file, in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 Killer has two execution tiers: a bytecode interpreter for everything, and a built-in x86-64 JIT for pure
 numeric functions and loops (anything it cannot prove safe runs in the interpreter; on other CPU
-architectures the JIT is disabled). Measurements against CPython (non-numeric workloads, geometric-mean
-time ratio 2.14 -> 1.81 after the first optimization round, plus CPU-time before/after for a second round)
-are in [`bench/RESULTS.md`](bench/RESULTS.md); reproduce with `python bench/run.py` (set `KILLER_BIN`).
-That file also lists where Killer is still slower than CPython (comprehensions, method calls, string
-indexing). No other performance claim is made here.
+architectures the JIT is disabled). The current comparison with CPython 3.12 is the cycles table in
+[`bench/RESULTS.md`](bench/RESULTS.md) ("Final measurement after Phase 2-3": 24 benchmark pairs, process CPU
+cycles, 9 alternating rounds, one Windows machine under load; Python's own runs vary 10-20% there). By that
+table's noise bands Killer is faster on 10 pairs, about equal on 11 and slower on 3 (closures 1.29x,
+nested_data 1.49x, obj_methods 1.63x); the geometric mean of Killer/Python cycles is 0.66 over all pairs and
+0.85 without the two algorithmic outliers (str_concat, memo_recursion), median 0.87. Reproduce with
+`python bench/run.py -n 9 --warmup 1 --alternate` (set `KILLER_BIN`). No other performance claim is made here.
 
 ## Calling C libraries (FFI)
 

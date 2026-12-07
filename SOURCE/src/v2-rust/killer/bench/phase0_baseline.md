@@ -90,6 +90,9 @@ What each one does and which phase it is the baseline for:
 
 Geometric mean over all 22 benchmarks: 0.94. Ratio above 1 means Killer is slower.
 
+(Superseded: these are wall-clock ratios; the current cycles-based table is "Final measurement after Phase 2-3"
+in [RESULTS.md](RESULTS.md).)
+
 The A1 targets are the top of this table: `obj_methods`, `recursion_objects`, `nested_data`,
 `dict_ops` and `closures` are 1.6-2.4x slower than CPython.
 
