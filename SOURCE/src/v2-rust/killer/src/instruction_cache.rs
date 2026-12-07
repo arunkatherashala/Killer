@@ -163,6 +163,9 @@ mod tests {
             slot_names: Vec::new(),
             this_slots: Default::default(),
             scopeless: Default::default(),
+            memo: Default::default(),
+            memo_marks: Default::default(),
+            memo_uid: 0,
         };
 
         let cache = InstructionCache::new(&program);
@@ -188,6 +191,9 @@ mod tests {
             slot_names: Vec::new(),
             this_slots: Default::default(),
             scopeless: Default::default(),
+            memo: Default::default(),
+            memo_marks: Default::default(),
+            memo_uid: 0,
         };
 
         let mut cache = InstructionCache::new(&program);

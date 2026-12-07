@@ -301,6 +301,8 @@ struct CompilerState {
     global_vars: std::collections::HashSet<String>,
     /// Functions rebound by a decorator: calls go through the variable, not the original code.
     decorated: std::collections::HashSet<String>,
+    /// `@memo` / `@nomemo` before a `fn` (function start before optimization -> mark).
+    memo_marks: Vec<(usize, crate::purity::Annotation)>,
     /// Parameter names of every `fn` in the file (pre-scanned), for keyword arguments.
     signatures: HashMap<String, Vec<String>>,
     /// `static fn` methods: (class, method) -> (bytecode start, arity)
@@ -977,7 +979,13 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
     }
 
     let scopeless = scopeless_bodies(&optimized, &slot_names, &function_arities);
-    Ok(Program {
+    let memo_marks = state
+        .memo_marks
+        .iter()
+        .map(|(old_ip, a)| (old_to_new[(*old_ip).min(n_old)], *a))
+        .collect();
+    static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mut program = Program {
         instructions: optimized,
         function_arities,
         function_names,
@@ -989,7 +997,13 @@ fn compile_normalized(lines: &[(usize, String)], map: &crate::sourcemap::SourceM
         param_slots,
         slot_names,
         this_slots,
-    })
+        memo: Default::default(),
+        memo_marks,
+        memo_uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    };
+    // speed plan B1: cache the results of pure tree-recursive / `@memo` functions
+    crate::purity::assign_memo(&mut program);
+    Ok(program)
 }
 
 /// Compile AST statements to bytecode
@@ -1186,6 +1200,9 @@ pub fn compile_statements(statements: &[crate::ast::Stmt]) -> Result<Program, Vm
         slot_names: Vec::new(),
         this_slots: Default::default(),
         scopeless: Default::default(),
+        memo: Default::default(),
+        memo_marks: Default::default(),
+        memo_uid: 0,
     })
 }
 
@@ -3031,6 +3048,8 @@ fn compile_block(
 
     // Pending decorators collected before the next fn definition
     let mut pending_decorators: Vec<String> = Vec::new();
+    // `@memo` / `@nomemo` seen before the next fn definition
+    let mut pending_memo: Option<crate::purity::Annotation> = None;
 
     while *cursor < lines.len() {
         let (line_no, raw_line) = &lines[*cursor];
@@ -3077,6 +3096,17 @@ fn compile_block(
 
         state.line_marks.push((state.instructions.len(), line_no));
 
+        // `@memo` / `@nomemo`: compiler annotations for the next fn (speed plan B1), never decorators
+        if line == "@memo" || line == "@nomemo" {
+            pending_memo = Some(if line == "@memo" {
+                crate::purity::Annotation::Memo
+            } else {
+                crate::purity::Annotation::NoMemo
+            });
+            *cursor += 1;
+            continue;
+        }
+
         // @decorator — collect for the next fn definition
         if line.starts_with('@') && !line.starts_with("@lang{") {
             let decorator = line[1..].trim().to_string();
@@ -3094,6 +3124,7 @@ fn compile_block(
         {
             // Extract function name before compiling
             let fn_name = extract_fn_name(line);
+            let def_at = state.instructions.len();
             compile_fn_definition(lines, cursor, state, Some(&mut *context)).map_err(|e| {
                 let msg = e.to_string();
                 if msg.starts_with("Line ") {
@@ -3102,6 +3133,12 @@ fn compile_block(
                     VmError::parse_error_simple(format!("Line {}: {}", line_no, msg))
                 }
             })?;
+            // the definition starts with the `Jump` over its body; the body follows it
+            if let Some(mark) = pending_memo.take() {
+                if matches!(state.instructions.get(def_at), Some(Instruction::Jump(_))) {
+                    state.memo_marks.push((def_at + 1, mark));
+                }
+            }
             // Apply pending decorators: fn_name = decorator(fn_name) for each
             if !pending_decorators.is_empty() {
                 for decorator in pending_decorators.drain(..).rev() {
@@ -8017,6 +8054,25 @@ fn emit_spawn_call(
     }
     Ok(())
 }
+
+/// Builtins a pure function may call (speed plan B1, see `purity.rs` and docs/PURITY_RULES.md): the
+/// result depends only on the arguments and nothing outside them changes. Allowlist: a builtin that is
+/// not here (every I/O, time, random, environment, LLM, database builtin and anything added later)
+/// makes its caller impure.
+pub const PURE_BUILTINS: &[&str] = &[
+    "len", "length", "contains", "index_of", "get", "copy", "reversed", "range", "type_of", "to_string",
+    "to_int", "to_float", "keys", "values", "join", "split", "trim", "replace", "upper", "lower",
+    "starts_with", "ends_with", "substr", "parse_int", "parse_float", "abs", "floor", "ceil", "round",
+    "sqrt", "pow", "sin", "cos", "tan", "bit_and", "bit_or", "bit_xor", "bit_shl", "bit_shr", "bit_not",
+    "min", "max", "concat", "str", "int", "float", "bool", "type", "isNaN", "isFinite", "substring",
+    "indexOf", "repeat", "charAt", "charCodeAt", "slice", "includes", "sorted", "sum", "all", "any", "ord",
+    "chr", "pad_left", "pad_right", "strip", "lstrip", "rstrip", "startsWith", "endsWith", "log", "log2",
+    "log10", "exp", "cbrt", "trunc", "sign", "atan2", "hypot", "asin", "acos", "atan", "sinh", "cosh",
+    "tanh", "degrees", "radians", "big", "factorial", "divmod", "idiv", "powmod", "isqrt", "bit_length",
+    "gcd", "lcm", "hex", "bin", "oct", "capitalize", "title", "swapcase", "center", "zfill", "isdigit",
+    "isalpha", "isalnum", "isspace", "isupper", "islower", "find", "rfind", "count", "mod", "rem", "push",
+    "pop", "insert", "sort", "reverse",
+];
 
 const BUILTINS: &[&str] = &[
     "print",
