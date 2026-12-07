@@ -739,7 +739,10 @@ println(total)
 println(steps(27))
 "#;
     assert_eq!(both(src), format!("{}\n111", collatz_total()));
-    let stats = run_env(&format!("{src}\ns = memo_stats(\"steps\")\nprintln(s[\"entries\"])\nprintln(s[\"hits\"] > 2000)\n"), &[]);
+    let stats = run_env(
+        &format!("{src}\ns = memo_stats(\"steps\")\nprintln(s[\"entries\"])\nprintln(s[\"hits\"] > 2000)\n"),
+        &[],
+    );
     assert!(stats.ends_with("300\ntrue"), "{stats}");
 }
 
