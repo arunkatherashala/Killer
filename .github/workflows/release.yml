@@ -95,6 +95,10 @@ jobs:
           [ "$out" = "hello from killer" ]
           crate="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
           "$bin" --version | grep -F "$crate"
+          # killer_super ships in the same archive; v1.0.0-rc.1 went out with it printing a stale v4.0.0
+          super="target/${{ matrix.rust-target }}/release/killer_super"
+          "$super" --version
+          "$super" --version | grep -F "v$crate"
 
       # The header promises a dry run that tests, so run the library tests here (not on the cross-compiled macos-x64).
       - name: Unit tests

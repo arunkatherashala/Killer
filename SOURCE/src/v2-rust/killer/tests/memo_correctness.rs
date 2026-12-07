@@ -619,3 +619,96 @@ println(memo_stats()["entries"])
         "{rep}"
     );
 }
+
+// --- Lead review checks (2026-12-07), kept as regression tests -------------------------------------------------
+// Each is a tree recursion (the auto-memo shape) that must NOT be cached, or must stay correct when it is.
+
+#[test]
+fn tree_recursion_reading_a_reassigned_global_scalar_sees_the_new_value() {
+    let src = r#"
+k = 1
+fn f(n) {
+  if n < 2 {
+    return n * k
+  }
+  return f(n - 1) + f(n - 2)
+}
+println(f(15))
+k = 2
+println(f(15))
+"#;
+    assert_eq!(both(src), "610\n1220");
+    assert!(verdict(&explain(src), "f").contains("impure"));
+}
+
+#[test]
+fn tree_recursion_reading_a_mutated_global_list_sees_the_new_length() {
+    let src = r#"
+data = [1, 2, 3]
+fn f(n) {
+  if n < 1 {
+    return len(data)
+  }
+  return f(n - 1) + f(n - 1)
+}
+println(f(5))
+data.push(4)
+println(f(5))
+"#;
+    assert_eq!(both(src), "96\n128");
+    assert!(verdict(&explain(src), "f").contains("impure"));
+}
+
+#[test]
+fn tree_recursion_calling_a_printing_function_prints_every_time() {
+    let src = r#"
+fn noisy(x) {
+  println("side")
+  return x
+}
+fn f(n) {
+  if n < 1 {
+    return noisy(1)
+  }
+  return f(n - 1) + f(n - 1)
+}
+println(f(2))
+println(f(2))
+"#;
+    assert_eq!(both(src), "side\nside\nside\nside\n4\nside\nside\nside\nside\n4");
+    assert!(verdict(&explain(src), "f").contains("impure"));
+}
+
+#[test]
+fn mutating_a_list_returned_by_a_tree_recursion_does_not_change_later_results() {
+    let src = r#"
+fn f(n) {
+  if n < 2 {
+    return [n]
+  }
+  let a = f(n - 1)
+  let b = f(n - 2)
+  return [a[0] + b[0]]
+}
+let r = f(10)
+println(r[0])
+r[0] = 999
+println(f(10)[0])
+"#;
+    assert_eq!(both(src), "55\n55");
+}
+
+#[test]
+fn tree_recursion_with_string_arguments_keys_on_the_string() {
+    let src = r#"
+fn f(n, s) {
+  if n < 1 {
+    return len(s)
+  }
+  return f(n - 1, s + "a") + f(n - 1, s)
+}
+println(f(4, ""))
+println(f(4, "xy"))
+"#;
+    assert_eq!(both(src), "32\n64");
+}
