@@ -7070,7 +7070,7 @@ pub fn khlm_run_pipeline(model_path: &str, question: &str, pipeline: &str) -> St
                 format!(
                     "{}\n\n[Web context: {}]",
                     rlm_answer,
-                    &web.chars().take(300).collect::<String>()
+                    web.chars().take(300).collect::<String>()
                 )
             } else if rlm_answer.len() > 30 {
                 rlm_answer

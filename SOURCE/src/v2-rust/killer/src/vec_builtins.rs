@@ -338,10 +338,7 @@ fn deserialize(bytes: &[u8]) -> Result<Store, String> {
         let ml = r.u32()? as usize;
         let meta = String::from_utf8(r.take(ml)?.to_vec()).map_err(|_| "metadata is not UTF-8".to_string())?;
         let raw = r.take(dim.checked_mul(4).ok_or("bad dimension")?)?;
-        let vec: Vec<f32> = raw
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-            .collect();
+        let vec: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         if store.index.insert(id.clone(), store.entries.len()).is_some() {
             return Err("duplicate id in file".to_string());
         }
