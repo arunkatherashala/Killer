@@ -270,9 +270,7 @@ impl GhostHost for CliHost {
                 if addr.saturating_add(len) > capsule.ram.len() {
                     capsule.stack.push(0);
                 } else {
-                    for i in addr..addr + len {
-                        capsule.ram[i] = capsule.ram[i].to_ascii_lowercase();
-                    }
+                    capsule.ram[addr..addr + len].make_ascii_lowercase();
                     capsule.stack.push(len as i64);
                 }
                 Ok(true)
