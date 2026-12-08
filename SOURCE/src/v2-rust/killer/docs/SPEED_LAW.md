@@ -7,6 +7,8 @@ Concept by Sai Arun Kumar Katherashala, creator of Killer.
 Most languages make code faster by making each step faster. The Killer idea is that speed should
 **compound**: every stage multiplies the one before it instead of adding to it.
 
+**Hypothesis, not yet demonstrated:**
+
 ```
 1x -> 5x -> 25x -> 125x -> 625x -> 3125x
 ```
@@ -72,7 +74,9 @@ outliers. Source: [`bench/RESULTS.md`](../bench/RESULTS.md), "Final measurement 
 
 ## Where compounding really happens
 
-The 5x ladder appears when one program uses every lever at once:
+The hypothesis is that the ladder appears when one program uses every lever at once. No program has
+shown this yet: the best measured same-program combination is memo + JIT at about 2.3x (0.44x of the
+cycles), far from 5x per stage. The levers a program would combine:
 
 ```
 less work  : memo / cache skips repeated work           (B1, B2)
@@ -84,8 +88,8 @@ Measured so far:
 
 | Combination | Result |
 |---|---|
-| Memo + JIT (Phase 2-3) | Real gain of 0.44x. |
-| AI cache + RAG pipeline (B2, Phase 2-3) | Real gain of 0.46x of Python's cycles warm. |
+| Memo + JIT (Phase 2-3) | 0.44x of the cycles (about 2.3x faster), same program before and after. |
+| AI cache + RAG pipeline (B2, Phase 2-3) | Warm run uses 0.46x of Python's cycles (about 2.2x fewer); a Killer vs Python comparison, not a before/after. |
 | Auto-parallel map of pure functions | 2.14 -> 0.38 s wall time, but more cycles. Not shipped (#93). |
 
 ## Next steps
