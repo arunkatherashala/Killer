@@ -1027,3 +1027,166 @@ the debug build 166/166 by default, with `KILLER_MEMO=0`, with `KILLER_NO_IC=1` 
 (the switch no longer exists after the revert, so that run equals the default). `docs/check_examples.py` 78
 examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked --
 -D warnings` with default features and with `--no-default-features`.
+
+## #91: the three benchmarks slower than CPython (obj_methods, nested_data, closures; cycles, 2026-12-07)
+
+Release `killer_super`, old = 9052db9 (feature/assistant-ki), new = branch wt-slow3. Every number is the
+child's CPU cycles (QueryProcessCycleTime, Mcyc = 10^6 cycles) including process start-up, old and new
+alternating per round after one warm-up run each, median and min. The machine carried heavy background load
+(other builds and agents; `println(1)` cost 290-510 Mcyc instead of the usual 140), so repeated sets of the
+same binary pair moved by 5-10%; only differences that repeat are claimed.
+
+How the time was found (profile first, nothing of it committed):
+* a temporary rdtsc histogram per dispatched instruction (per instruction index, about 50 cycles of
+  overhead per dispatch, subtracted below) plus rdtsc marks inside single instructions;
+* micro-programs: 3M `c.inc()`, 3M `x = c.get()`, 300k `new Counter(i)`, 100k record rows with and
+  without `exit(0)`, 3M closure calls, 1M `compose` calls, list / dict literals in a loop kept or dropped;
+* a stand-alone Rust program timing `HeapAlloc` / `HeapFree` and a bump allocator on this machine.
+
+Findings (old binary):
+* obj_methods, `c.inc()` (12 dispatches, about 470 cycles net): `CallMethodDynamic` 110 (the inline cache
+  is a hash map keyed by instruction index, hashed with byte-wise FNV: eight dependent multiplies),
+  `IndexWriteSlot` 90, each `this.x` read 50-60 (the field name hashed into the method-name set on every
+  read), `Ret` 38. `new Counter(i)` about 3000 cycles: the object box and its field vector about 300
+  each, mostly fresh-memory page faults (about 1 cycle per new byte here).
+* nested_data: freeing the rows at exit about 230 Mcyc of the 860 that building 100k rows costs (the same
+  program with and without `exit(0)`, 5 rounds); three cycle collections about 39 Mcyc each (15% of the run): the collector walked 1.75x the
+  containers of a program that only builds data; `BuildDict(4)` about 2400 cycles, of which about 1400
+  allocation (`HeapAlloc` + `HeapFree` cost about 200 cycles a pair even when memory is reused).
+* closures: a call through the function JIT about 180 cycles, of which about 90 were two probes of the
+  compiled-unit map (FNV over a `(usize, u8)` key, `contains_key` then `get`).
+
+Commits, each measured against the one before (Mcyc new/old, median / min):
+
+| Commit | Change | Measured |
+|--------|--------|----------|
+| 0232b7d | a command-line run leaves its values to the OS at exit (`KILLER_NO_FAST_EXIT=1` frees them) | 9 rounds: nested_data 0.917 / 0.904, obj_methods 0.942 / 0.928, closures 1.051 / 0.998 (noise), 100k-row build 0.813 / 0.807 |
+| aafb245 | function JIT: two most recently run units without hash probes (`KILLER_NO_JIT_HOT=1`) | 11 rounds: closures 0.932 / 0.917, 3M closure calls 0.895 / 0.885, 1M compose calls 0.903 / 0.925, vector_math 1.019 / 0.946, recursion_pure 1.014 / 0.971 |
+| b4252eb | `FastMap` / `FastSet`: integer keys in one multiply | 11 rounds: obj_methods 0.981 / 0.977, closures 0.930 / 0.948, recursion_objects 0.937 / 0.963; 15 rounds: 3M `c.inc()` 0.930 / 0.943, memo_recursion 0.952 / 0.969, fib30 0.950 / 1.071 |
+| c1d3360 | field reads: "is it a method name" once per instruction; in-place field overwrite (`KILLER_NO_FIELD_FLAGS=1`) | 13 rounds: 3M `c.inc()` 0.873 / 0.890, obj_methods 0.960 / 0.964, recursion_objects 0.956 / 1.014, 3M `c.get()` 0.954 / 0.998 |
+| c37b247 | cycle collector waits for 2x the live containers (`KILLER_NO_GC_PACE=1`) | 11 rounds: nested_data 0.965 / 0.961, recursion_objects 0.946 / 0.963, obj_methods 1.051 / 0.989, list_comp 1.009 / 1.030, dict_ops 1.000 / 0.974; 15 rounds: nested_data 0.965 / 0.940, recursion_objects 0.952 / 0.953 |
+| e7e620d | integer hash: fold a 128-bit product (the one-multiply mix left the table index depending only on the low input bits; its own unit test caught it); exit switch renamed `KILLER_NO_FAST_EXIT` | 11 rounds against c37b247: memo_recursion 1.035 / 1.023, 3M `c.inc()` 1.024 / 0.991, closures 1.011 / 1.030, obj_methods 1.019 / 0.954 (noise) |
+| ea89429 | tests only: buffered `db_*` database closed and left open, sockets closed and left open, `__del__` objects, `kore_txn_*` unreachable from scripts | - |
+
+Tried and reverted: a size-class allocator in front of the system allocator as the global allocator of
+the binaries (per-thread free lists, a shared pool, 64 KB chunks). Against 0232b7d, 9 rounds: nested_data
+1.012 / 0.902, obj_methods 1.043 / 1.008, closures 1.051 / 1.064, recursion_objects 0.990 / 0.993,
+dict_ops 1.019 / 0.990; only allocation that reuses memory got faster (a 2-element list in a loop
+0.809 / 0.799, a 4-key dict literal 0.795 / 0.822, kept dicts 0.864 / 0.904, 300k kept objects
+1.022 / 1.024). Building data that stays alive is bound by fresh-memory page faults, not by `HeapAlloc`,
+so a global allocator (a risk for every thread and every program) bought nothing for the three targets.
+
+Final old (9052db9) / new (e7e620d, the code of ea89429), whole suite plus the no-slowdown set, 9 alternating
+rounds (Mcyc, median and min):
+
+| program | old med | new med | new/old | old min | new min | min ratio |
+|---------|--------:|--------:|--------:|--------:|--------:|----------:|
+| closures | 1514.8 | 1305.7 | 0.862 | 1084.6 | 1012.5 | 0.934 |
+| dict_ops | 1466.6 | 1471.6 | 1.003 | 1352.0 | 1150.6 | 0.851 |
+| json_bench | 819.4 | 834.3 | 1.018 | 727.1 | 755.3 | 1.039 |
+| list_comp | 1194.0 | 1259.9 | 1.055 | 953.3 | 996.5 | 1.045 |
+| list_ops | 1129.9 | 1032.8 | 0.914 | 949.3 | 953.5 | 1.004 |
+| memo_recursion | 388.4 | 393.3 | 1.013 | 367.4 | 329.4 | 0.896 |
+| nested_data | 1396.1 | 1179.2 | 0.845 | 1254.5 | 1001.4 | 0.798 |
+| obj_methods | 1509.1 | 1239.6 | 0.821 | 1309.2 | 1158.6 | 0.885 |
+| parallel_map | 1166.5 | 1046.4 | 0.897 | 770.9 | 731.3 | 0.949 |
+| parallel_spawn | 1130.7 | 1191.9 | 1.054 | 1065.8 | 1023.7 | 0.960 |
+| parallel_work | 891.3 | 904.9 | 1.015 | 679.9 | 719.4 | 1.058 |
+| rag_pipeline | 526.9 | 591.3 | 1.122 | 496.9 | 489.1 | 0.984 |
+| recursion_global | 364.4 | 359.7 | 0.987 | 311.5 | 342.0 | 1.098 |
+| recursion_objects | 1203.5 | 1040.2 | 0.864 | 1087.3 | 862.5 | 0.793 |
+| recursion_pure | 314.0 | 334.7 | 1.066 | 285.7 | 286.5 | 1.003 |
+| sorted_key | 601.4 | 579.5 | 0.964 | 502.9 | 512.3 | 1.019 |
+| split_join | 693.9 | 699.6 | 1.008 | 641.5 | 646.0 | 1.007 |
+| str_concat | 502.7 | 527.4 | 1.049 | 402.3 | 449.7 | 1.118 |
+| str_index | 482.7 | 491.4 | 1.018 | 389.4 | 402.4 | 1.033 |
+| str_index_long | 474.7 | 522.8 | 1.101 | 415.9 | 431.4 | 1.037 |
+| str_index_unicode | 418.0 | 413.3 | 0.989 | 243.4 | 244.3 | 1.004 |
+| try_catch | 591.7 | 602.9 | 1.019 | 585.3 | 448.4 | 0.766 |
+| vector_math | 837.0 | 768.4 | 0.918 | 614.0 | 688.2 | 1.121 |
+| word_freq | 1025.5 | 1189.7 | 1.160 | 855.2 | 871.5 | 1.019 |
+| fib30 | 261.2 | 238.0 | 0.911 | 215.2 | 197.4 | 0.917 |
+| while10m | 3488.2 | 3579.9 | 1.026 | 3075.1 | 2921.2 | 0.950 |
+| p1 | 351.1 | 338.4 | 0.964 | 293.3 | 299.7 | 1.022 |
+
+`fib30` / `while10m` / `p1` are fib(30) (memoized by default), a 10M top-level `while` loop and `println(1)`
+(start-up). With `KILLER_MEMO=0`: fib(30) 379.9 -> 323.3 (0.851 / 0.947), memo_recursion 820.2 -> 841.6
+(1.026 / 1.048). Every program printed the same output with both binaries.
+
+Rows above 1.05 in that set were re-run with 15 rounds (same binary pair):
+
+| program | old med | new med | new/old | old min | new min | min ratio |
+|---------|--------:|--------:|--------:|--------:|--------:|----------:|
+| list_comp | 1564.3 | 1320.8 | 0.844 | 1197.3 | 1076.0 | 0.899 |
+| rag_pipeline | 751.5 | 748.6 | 0.996 | 659.2 | 676.1 | 1.026 |
+| recursion_pure | 412.0 | 398.6 | 0.967 | 359.4 | 333.3 | 0.927 |
+| str_index_long | 545.0 | 542.4 | 0.995 | 478.7 | 485.4 | 1.014 |
+| word_freq | 1435.4 | 1400.4 | 0.976 | 1266.0 | 1230.9 | 0.972 |
+| str_concat | 518.6 | 531.0 | 1.024 | 447.6 | 419.0 | 0.936 |
+| parallel_spawn | 1467.8 | 1457.2 | 0.993 | 1157.0 | 1160.7 | 1.003 |
+| vector_math | 941.8 | 946.5 | 1.005 | 823.9 | 781.5 | 0.949 |
+
+None is more than 5% slower in the re-run; the single sets move by 5-15% on this machine (an earlier 9-round
+set of base vs #91 (5) had list_comp 0.959, word_freq 1.026, str_index_long 1.009, rag_pipeline 0.957).
+
+sorted_key is layout-sensitive, not slower: in one 9-round set it was 1.239 / 1.308, and the bisection put
+the step at 0232b7d, whose code it never runs. The same binary changes by 25-30% when one more environment
+variable is set: `sk_key_exit` (the sort with `exit(0)`, so the exit path is not even reached) costs base
+640 -> 844 Mcyc with `KILLER_DUMMY_XYZ=1`, 0232b7d 949 -> 701 and c37b247 850 -> 664. With the dummy variable
+set on both sides, sorted_key base vs c37b247 is 0.757 / 0.769 (0.715 / 0.722 with a longer value); base vs
+e7e620d 1.093 / 1.094 in a later set, and 0.964 / 1.019 without it in the final table. The A1 section above
+already reported this benchmark moving 1.17-1.21 with program shape.
+
+Killer/Python after #91 (`bench/run.py -n 9 --warmup 1 --alternate --bin <e7e620d>`, cycles, Python spread =
+(max - min) / median of the Python side, group by the noise band of the Phase 2-3 section with a 10% floor):
+
+| Benchmark | Killer Mcyc | Python Mcyc | Killer/Python | Python spread | Killer spread | group |
+|-----------|------------:|------------:|--------------:|--------------:|--------------:|-------|
+| str_concat | 524 | 17871 | 0.03 | 27% | 18% | faster |
+| memo_recursion | 353 | 4952 | 0.07 | 39% | 31% | faster |
+| recursion_pure | 372 | 1228 | 0.30 | 15% | 21% | faster |
+| rag_pipeline | 708 | 1979 | 0.36 | 14% | 26% | faster |
+| vector_math | 936 | 2308 | 0.41 | 13% | 12% | faster |
+| parallel_work | 1077 | 1874 | 0.57 | 17% | 16% | faster |
+| parallel_spawn | 1246 | 2076 | 0.60 | 18% | 18% | faster |
+| sorted_key | 705 | 904 | 0.78 | 16% | 25% | faster |
+| list_ops | 1429 | 1818 | 0.79 | 38% | 46% | about equal |
+| str_index_long | 512 | 610 | 0.84 | 15% | 15% | faster |
+| str_index_unicode | 410 | 486 | 0.85 | 38% | 30% | about equal |
+| json_bench | 677 | 758 | 0.89 | 43% | 27% | about equal |
+| recursion_global | 428 | 478 | 0.90 | 26% | 22% | about equal |
+| split_join | 905 | 969 | 0.93 | 28% | 23% | about equal |
+| dict_ops | 1054 | 1087 | 0.97 | 43% | 41% | about equal |
+| parallel_map | 1266 | 1303 | 0.97 | 45% | 47% | about equal |
+| str_index | 506 | 518 | 0.98 | 21% | 17% | about equal |
+| recursion_objects | 1406 | 1422 | 0.99 | 39% | 16% | about equal |
+| word_freq | 1407 | 1390 | 1.01 | 20% | 21% | about equal |
+| try_catch | 692 | 654 | 1.06 | 8% | 24% | about equal |
+| list_comp | 1048 | 962 | 1.09 | 53% | 27% | about equal |
+| nested_data | 1329 | 1115 | 1.19 | 24% | 35% | about equal |
+| closures | 970 | 809 | 1.20 | 62% | 24% | about equal |
+| obj_methods | 1399 | 953 | 1.47 | 41% | 29% | slower |
+
+Geometric mean over the 24 pairs 0.64, median 0.90. This set ran on a machine loaded much more than the
+Phase 2-3 one (Python spreads 8-62%); two other sets gave, for the three targets: obj_methods 1.37 / 1.48,
+nested_data 1.20 / 1.15, closures 1.15 / 1.14 (3-benchmark run and full run of #91 (5)). Before #91 (Phase 2-3
+table): obj_methods 1.63, nested_data 1.49, closures 1.29. So: nested_data and closures are now about equal to
+CPython within the noise (1.14-1.20 against spreads of 14-62%); obj_methods is still slower (1.37-1.48).
+
+What is left (measured, not done):
+* obj_methods: `c.inc()` still costs about 400 cycles in 12 dispatches (the method call, the field write and
+  `Ret` are the biggest); `new Counter(i)` about 3000 cycles, mostly fresh-memory page faults for the object box
+  (about 120 bytes) and its field vector (288 bytes for two fields: entries are 72 bytes and the vector starts at
+  four). A smaller `Value` (48 bytes now) or field vectors sized per class would cut that; neither was done.
+* nested_data: `BuildDict(4)` about 1500 cycles of allocation plus page faults; the remaining collector work is
+  two walks of every container.
+* closures: `compose`'s `h(i)` still runs interpreted (its captures are functions, which the JIT does not take).
+* The frameless method executor of A3 was not retried.
+
+Gates: `cargo test --lib --tests --no-fail-fast` 4476 passed, 0 failed (after the last change; an earlier full
+run under heavy load had one timeout in tests/apps.rs, which passed 40/40 alone); parity 166/166 with the debug
+build by default, with `KILLER_MEMO=0`, `KILLER_NO_IC=1`, `KILLER_NO_LOOP_SLOTS=1 KILLER_NO_A3=1`,
+`KILLER_NO_JIT_HOT=1`, `KILLER_NO_FIELD_FLAGS=1`, `KILLER_NO_GC_PACE=1` and `KILLER_NO_FAST_EXIT=1`;
+`docs/check_examples.py` 78 examples, 0 failed (one run during the parity loop under load reported 2 failed;
+rerun alone 0 failed); `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked
+-- -D warnings` with default features and with `--no-default-features`.

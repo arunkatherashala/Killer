@@ -4,6 +4,30 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Faster objects, closures and record building (#91)
+- A command-line run (`killer_super --run`, `killer run`) no longer frees its values one by one at exit: after a
+  successful run the values the VM still holds and the compiled program are left to the operating system. No value
+  owns a file, socket or transaction (those live in registries keyed by number handles), so nothing observable
+  changes; `KILLER_NO_FAST_EXIT=1` frees everything as before. nested_data 0.92x, obj_methods 0.94x cycles.
+- The function JIT keeps its two most recently run compiled units (without named locals) and finds them without the
+  two hash probes per call: closures 0.93x, 3M closure calls 0.90x. `KILLER_NO_JIT_HOT=1` turns it off.
+- `FastMap` / `FastSet` hash integer keys with one multiply instead of eight byte steps (the method inline cache, the
+  JIT tables and the memo cache use them); string keys hash exactly as before. 3M `c.inc()` 0.93x, closures 0.93x.
+- The field-read shortcuts (`this.n`, `p.x`) decide once per instruction whether the field name is a method name
+  instead of hashing it on every read; an existing field is overwritten without copying its key. 3M `c.inc()`
+  0.87x, obj_methods 0.96x. `KILLER_NO_FIELD_FLAGS=1` turns it off.
+- The cycle collector waits for twice as many new containers as are live before the next collection (a program that
+  only builds data walked its containers 1.75 times, now once): nested_data and recursion_objects about 0.95x.
+  `KILLER_NO_GC_PACE=1` restores the old pace.
+- Tried and not shipped (no cycle gain on the three targets): a size-class allocator in front of the system
+  allocator (4-key dict literal in a loop 0.80x, but nested_data 1.01x / obj_methods 1.04x medians: building data
+  is bound by fresh-memory page faults, not by `HeapAlloc`).
+- Tests: tests/exit_teardown.rs, tests/jit_hot.rs, tests/field_flags.rs, tests/gc_pace.rs (each program with the path
+  on, with its switch, with `KILLER_NO_IC=1`); tests/obj_fast_paths.rs also runs with `KILLER_NO_FIELD_FLAGS=1`.
+  tests/exit_teardown.rs also covers buffered `db_*` databases, open and closed sockets and `__del__` objects.
+  bench/RESULTS.md section "#91": Killer/Python cycles obj_methods 1.37-1.48 (was 1.63, still slower),
+  nested_data 1.15-1.20 (1.49), closures 1.14-1.20 (1.29), the last two about equal within the noise.
+
 ### Fixed
 - `killer_super --version` / `--help` printed a stale `v4.0.0`; they now print the crate version (1.0.0) from
   `CARGO_PKG_VERSION`. The only test of it was behind the off-by-default `cli-e2e-tests` feature;

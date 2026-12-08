@@ -214,6 +214,35 @@ slot) when nothing can tell the difference:
   of going through `format!`; the K-string fusions (`PrefixStrSlot`, ...) build short results on
   the stack (`TextBuf`); dict literals size their entries once.
 
+### Calls, field reads, collection pace and exit (#91)
+
+- **Exit without freeing** (`run_killer_source_exiting`, used by `killer_super --run` and `killer run`):
+  after a successful run the values the VM still holds (globals, frame slots, the operand stack) and
+  the compiled program are leaked instead of freed one by one; the process exits right after. The VM
+  itself is still dropped. This is safe because no `Value` owns an operating-system resource: sockets,
+  files, database connections and transactions live in registries keyed by number or name handles
+  (`net_sock`, `pg_client`, `txn_registry`, the `db_*` key-value store in `production`), which this does
+  not touch, and Killer objects have no destructor hook (`__del__` is an ordinary method). tests/exit_teardown.rs
+  runs buffered databases, open and closed sockets, files and `__del__` objects with and without the switch. **Rule:** a new `Value` variant that owns a
+  resource with a destructor that must run (a flush, a rollback, a temporary file) breaks this; it
+  must instead live in a registry, or `leak_values_for_exit` must check for it. Never call the
+  `_exiting` entry point from a process that keeps running. `KILLER_NO_FAST_EXIT=1` frees everything.
+- **Recently run JIT units** (`FnJit::hot`): the two most recently run compiled units without named
+  locals (so without the per-call outer-name conflict test) are found by comparing their key instead of
+  two probes of the `compiled` map. Emptied whenever `compiled` is (`reset`, `set_memo_targets`).
+  `KILLER_NO_JIT_HOT=1` turns it off.
+- **Integer hashing** (`fast_hash`): `FastMap` / `FastSet` hash integer keys (instruction indexes,
+  function starts, memo key words) with one multiply plus a fold of the high half; byte input (every
+  string key) is plain FNV-1a as before, so string-keyed maps keep their iteration order.
+- **Field answers per instruction** (`field_not_method`): whether the field name of a `GetField` /
+  `LoadField` / `LoadSlotField` shortcut is a method name is fixed per program, so it is worked out
+  once per instruction (`field_flags`, keyed by the program like `scope_free_at`, reset by `run`
+  together with `method_names`). `KILLER_NO_FIELD_FLAGS=1` asks `method_names` every time.
+- **Collection pace**: after a cycle collection the next one waits for twice as many new containers as
+  are live (it was once as many), so a program that only builds data walks its containers about once
+  instead of 1.75 times; cyclic garbage waits at most twice as long. `KILLER_NO_GC_PACE=1` restores
+  the old pace.
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,
