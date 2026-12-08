@@ -262,14 +262,7 @@ pub fn decode_checkpoint(bytes: &[u8], key: Option<&[u8]>) -> Result<CheckpointS
         return Err(CheckpointError::Corrupt("stack too large".into()));
     }
     let raw = r.take(n * 8, "stack")?;
-    let stack = raw
-        .chunks_exact(8)
-        .map(|c| {
-            let mut a = [0u8; 8];
-            a.copy_from_slice(c);
-            i64::from_le_bytes(a)
-        })
-        .collect();
+    let stack = raw.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect();
     let rl = r.u32("ram length")? as usize;
     if rl > MAX_RAM {
         return Err(CheckpointError::Corrupt("ram too large".into()));
@@ -322,11 +315,12 @@ fn decode_legacy(bytes: &[u8], c: &Capsule) -> Result<CheckpointState, Checkpoin
     if n > MAX_STACK {
         return Err(CheckpointError::Corrupt("stack too large".into()));
     }
-    let stack = r.take(n * 8, "stack")?.chunks_exact(8).map(|x| {
-        let mut a = [0u8; 8];
-        a.copy_from_slice(x);
-        i64::from_le_bytes(a)
-    });
+    let stack = r
+        .take(n * 8, "stack")?
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|x| i64::from_le_bytes(*x));
     let stack: Vec<i64> = stack.collect();
     let rl = r.u32("ram length")? as usize;
     let ram = r.take(rl, "ram")?.to_vec();

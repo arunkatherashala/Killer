@@ -319,11 +319,7 @@ pub fn bytes_to_f64s(b: &[u8]) -> Option<Vec<f64>> {
     if !b.len().is_multiple_of(8) {
         return None;
     }
-    Some(
-        b.chunks_exact(8)
-            .map(|c| f64::from_le_bytes(c.try_into().unwrap_or([0; 8])))
-            .collect(),
-    )
+    Some(b.as_chunks::<8>().0.iter().map(|c| f64::from_le_bytes(*c)).collect())
 }
 
 // --- lookups and writes --------------------------------------------------------------------------
