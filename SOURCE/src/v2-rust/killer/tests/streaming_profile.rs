@@ -114,13 +114,28 @@ try {
 
 // ---------------------------------------------------------------- providers against fake servers
 
+/// Killer code for a client task started before `serve`: `wait_listening(port)` returns once the server answers
+/// `/healthz` (health probes do not count towards `max_requests`). Without it a stream client could connect before
+/// `serve` listens: on macOS and Linux the refused connect fails at once (Windows retries it for about 2 s), the
+/// stream has no retries, and `serve(.., {max_requests: 1})` would wait for a request that never comes, printing
+/// nothing. That is the cause of the hangs on macOS (83cc30a) and Linux (8342f88) (#95). `SERVE_OPTS` also stops such
+/// a server after 30 s without a connection, so a client that fails anyway ends the run with its error.
+const WAIT_LISTENING: &str = r#"
+fn wait_listening(port) {
+  http_request({"url": "http://127.0.0.1:" + str(port) + "/healthz", "retries": 8, "timeout": 5})
+}
+"#;
+const SERVE_OPTS: &str = r#""health": true, "idle_timeout": 30"#;
+
 /// A Killer server speaking each provider's streaming dialect, and a client on an async thread.
 fn provider_script(provider_opts: &str, server: &str) -> String {
     format!(
         r#"
 port = free_port()
 {server}
+{WAIT_LISTENING}
 fn client(port) {{
+  wait_listening(port)
   opts = {provider_opts}
   opts["base_url"] = "http://127.0.0.1:" + str(port) + "/v1"
   parts = []
@@ -130,7 +145,7 @@ fn client(port) {{
   return parts
 }}
 h = async_spawn(client, port)
-serve(port, api, {{"max_requests": 1}})
+serve(port, api, {{"max_requests": 1, {SERVE_OPTS}}})
 println(async_await(h))
 "#
     )
@@ -224,6 +239,7 @@ fn api(req) {
   return {"status": 401, "body": {"error": {"message": "Incorrect API key"}}}
 }
 fn client(port) {
+  wait_listening(port)
   try {
     for c in llm_stream({"provider": "compat", "base_url": "http://127.0.0.1:" + str(port) + "/v1"}, "x") {
       print(c)
@@ -234,10 +250,11 @@ fn client(port) {
   }
 }
 h = async_spawn(client, port)
-serve(port, api, {"max_requests": 1})
+serve(port, api, {"max_requests": 1, SERVE_OPTS})
 println(async_await(h))
-"#;
-    let out = run(src);
+"#
+    .replace("SERVE_OPTS", SERVE_OPTS);
+    let out = run(&(WAIT_LISTENING.to_string() + &src));
     assert!(out.contains("Incorrect API key"), "{}", out);
 }
 
@@ -259,16 +276,21 @@ fn api(req) {
   return {"stream": pieces()}
 }
 fn client(port) {
+  wait_listening(port)
   for c in llm_stream({"provider": "compat", "base_url": "http://127.0.0.1:" + str(port) + "/v1"}, "x") {
     println("C:" + c)
   }
   return 0
 }
 h = async_spawn(client, port)
-serve(port, api, {"max_requests": 1})
+serve(port, api, {"max_requests": 1, SERVE_OPTS})
 async_await(h)
-"#;
-    assert_eq!(run(src), "S:a\nC:a\nS:b\nC:b\nS:c\nC:c");
+"#
+    .replace("SERVE_OPTS", SERVE_OPTS);
+    assert_eq!(
+        run(&(WAIT_LISTENING.to_string() + &src)),
+        "S:a\nC:a\nS:b\nC:b\nS:c\nC:c"
+    );
 }
 
 // ---------------------------------------------------------------- SSE server side

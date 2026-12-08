@@ -307,8 +307,21 @@ pub struct Conn {
     idle_since: Instant,
     deadline: Instant,
     timeout: Duration,
+    /// longest wait for the next bytes (streams), within `deadline`
+    idle: Option<Duration>,
     /// any byte of the current response has arrived
     got_bytes: bool,
+}
+
+/// The message of an idle stream, in curl's words (`--speed-limit 1 --speed-time n`).
+fn too_slow(idle: Duration) -> io::Error {
+    io::Error::new(
+        ErrorKind::TimedOut,
+        format!(
+            "Operation too slow. Less than 1 bytes/sec transferred the last {} seconds",
+            idle.as_secs_f64().ceil().max(1.0) as u64
+        ),
+    )
 }
 
 /// The message of a timeout, in curl's words.
@@ -344,7 +357,10 @@ impl Conn {
     /// Read more bytes into the buffer; 0 at the end of the stream.
     fn fill(&mut self) -> io::Result<usize> {
         let left = self.remaining()?;
-        self.io.tcp().set_read_timeout(Some(left))?;
+        // a stream also has an idle limit: a server that sends nothing for that long fails the read before the
+        // whole-request deadline, so a stuck server cannot hold a client for all of `timeout`
+        let idle = self.idle.filter(|i| *i < left);
+        self.io.tcp().set_read_timeout(Some(idle.unwrap_or(left)))?;
         let mut tmp = [0u8; 16 * 1024];
         let r = match &mut self.io {
             Io::Plain(s) => s.read(&mut tmp),
@@ -358,7 +374,10 @@ impl Conn {
                 self.buf.extend_from_slice(&tmp[..n]);
                 Ok(n)
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Err(timed_out(self.timeout)),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Err(match idle {
+                Some(i) => too_slow(i),
+                None => timed_out(self.timeout),
+            }),
             // a TLS peer that closes without close_notify: the end of the stream
             Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(0),
             Err(e) => Err(e),
@@ -586,6 +605,7 @@ fn open(
         idle_since: Instant::now(),
         deadline,
         timeout,
+        idle: None,
         got_bytes: false,
     };
     if !u.https {
@@ -786,6 +806,15 @@ fn short(what: &str) -> io::Error {
     )
 }
 
+/// A broken chunk line is a short transfer; a timeout stays a timeout (its message names the limit).
+fn short_unless_timeout(e: io::Error, what: &str) -> io::Error {
+    if e.kind() == ErrorKind::TimedOut {
+        e
+    } else {
+        short(what)
+    }
+}
+
 impl Body {
     fn new(conn: Conn, h: &Head) -> Body {
         Body {
@@ -869,7 +898,7 @@ impl Read for Body {
                 }
                 Framing::Chunked => match self.chunk {
                     ChunkState::Size => {
-                        let l = conn.line(4096).map_err(|_| short("a chunk"))?;
+                        let l = conn.line(4096).map_err(|e| short_unless_timeout(e, "a chunk"))?;
                         let s = String::from_utf8_lossy(&l);
                         let hex = s.split(';').next().unwrap_or("").trim();
                         let n = u64::from_str_radix(hex, 16)
@@ -892,14 +921,14 @@ impl Read for Body {
                         }
                     }
                     ChunkState::DataEnd => {
-                        let l = conn.line(64).map_err(|_| short("a chunk"))?;
+                        let l = conn.line(64).map_err(|e| short_unless_timeout(e, "a chunk"))?;
                         if l != b"\r\n" && l != b"\n" {
                             return Err(io::Error::new(ErrorKind::InvalidData, "chunk not followed by CRLF"));
                         }
                         self.chunk = ChunkState::Size;
                     }
                     ChunkState::Trailers => {
-                        let l = conn.line(8192).map_err(|_| short("the trailers"))?;
+                        let l = conn.line(8192).map_err(|e| short_unless_timeout(e, "the trailers"))?;
                         end = l == b"\r\n" || l == b"\n";
                     }
                 },
@@ -1008,6 +1037,10 @@ fn exchange(spec: &ReqSpec, u: &Url, dial: &Dial, proxy: &Option<Proxy>) -> Resu
         };
         conn.deadline = deadline;
         conn.timeout = timeout;
+        conn.idle = spec
+            .idle_s
+            .filter(|s| *s > 0.0)
+            .map(|s| Duration::from_secs_f64(s.max(0.01)));
         conn.got_bytes = false;
         let r = match conn.send(&req) {
             Ok(()) => read_head(&mut conn, spec.head).map_err(|e| io_fail(&e)),
@@ -1068,7 +1101,8 @@ pub fn fetch_once(spec: &ReqSpec, max_bytes: u64) -> Result<(u16, Vec<(String, S
 }
 
 /// Start a streaming request (llm_stream): the response body, read as it arrives. The status is not checked, as
-/// with curl without `-f`: an error body reaches the stream parser, which reports it.
+/// with curl without `-f`: an error body reaches the stream parser, which reports it. `spec.timeout_s` bounds the
+/// whole stream (curl `--max-time`); `spec.idle_s` bounds each wait for more bytes (curl `--speed-time`).
 pub fn open_stream(spec: &ReqSpec) -> Result<Body, String> {
     let (u, dial, proxy) = prepare(spec)?;
     exchange(spec, &u, &dial, &proxy).map(|(_, b)| b).map_err(|f| f.msg)

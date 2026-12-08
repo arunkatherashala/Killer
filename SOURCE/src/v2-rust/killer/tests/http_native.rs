@@ -827,3 +827,77 @@ fn killer_http_curl_gives_the_same_results() {
     assert!(native.contains("200 /get?x=1"), "{native} {e1}");
     assert_eq!(native, curl, "native:\n{native}\n{e1}\ncurl:\n{curl}\n{e2}");
 }
+
+// ------------------------------------------------------------------------------------------- #95: stream idle limit
+
+/// Sends the head and one event, then nothing for `stall_ms` (the connection stays open).
+fn stalling_sse_server(stall_ms: u64) -> Server {
+    Server::start(move |_, s, _| {
+        let _ =
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let ev = "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n";
+        let _ = s.write_all(format!("{:x}\r\n{}\r\n", ev.len(), ev).as_bytes());
+        let _ = s.flush();
+        std::thread::sleep(Duration::from_millis(stall_ms));
+        false
+    })
+}
+
+/// `bound_ms`: the native read fails after the 1 s limit; curl averages the rate over a window of a few seconds,
+/// so its `--speed-time 1` fires after about 7 s.
+fn stall_script(port: u16, bound_ms: u64) -> String {
+    format!(
+        "t = time_ms()\ngot = []\ntry {{\n  for c in llm_stream({{\"provider\": \"compat\", \"base_url\": \"http://127.0.0.1:{}/v1\", \"timeout\": 60, \"idle_timeout\": 1}}, \"x\") {{\n    push(got, c)\n  }}\n  println(\"no error\")\n}} catch e {{\n  println(got, str(e))\n}}\nprintln(time_ms() - t < {})\n",
+        port, bound_ms
+    )
+}
+
+#[test]
+fn a_stream_that_stalls_fails_at_the_idle_limit_not_the_whole_timeout() {
+    let srv = stalling_sse_server(15_000);
+    use killer_native::llm_stream::{build_plan, StreamSource};
+    use killer_native::value::{SharedDict, Value};
+    let base = format!("http://127.0.0.1:{}/v1", srv.port);
+    let o = SharedDict::from_pairs(vec![
+        ("provider".to_string(), Value::Str("openai_compatible".into())),
+        ("model".to_string(), Value::Str("m".into())),
+        ("base_url".to_string(), Value::Str(base.as_str().into())),
+        ("timeout".to_string(), Value::Number(60.0)),
+        ("idle_timeout".to_string(), Value::Number(1.0)),
+    ]);
+    let plan = build_plan(&o, &[("user".to_string(), "hi".to_string())]).unwrap();
+    let before = curl_spawns();
+    let t = Instant::now();
+    let mut src = StreamSource::start(plan).unwrap();
+    assert_eq!(src.next_chunk().unwrap().as_deref(), Some("one"));
+    let e = src.next_chunk().unwrap_err();
+    let took = t.elapsed();
+    assert!(e.contains("Operation too slow"), "{e}");
+    assert!(
+        took >= Duration::from_millis(900) && took < Duration::from_secs(5),
+        "failed after {took:?}"
+    );
+    assert_eq!(curl_spawns(), before, "a stream must not start curl");
+}
+
+#[test]
+fn the_idle_limit_is_the_same_through_the_script_and_with_killer_http_curl() {
+    let srv = stalling_sse_server(15_000);
+    let (_, out, err) = killer(&stall_script(srv.port, 5000), &[]);
+    assert!(
+        out.starts_with("[one] HTTP request failed: Operation too slow"),
+        "{out} {err}"
+    );
+    assert!(out.ends_with("true"), "{out} {err}");
+    if !have("curl") {
+        eprintln!("curl not found: skipping the curl half");
+        return;
+    }
+    let srv = stalling_sse_server(30_000);
+    let (_, out, err) = killer(&stall_script(srv.port, 20000), &[("KILLER_HTTP_CURL", "1")]);
+    assert!(
+        out.starts_with("[one] HTTP request failed:") && out.contains("Operation too slow"),
+        "{out} {err}"
+    );
+    assert!(out.ends_with("true"), "{out} {err}");
+}

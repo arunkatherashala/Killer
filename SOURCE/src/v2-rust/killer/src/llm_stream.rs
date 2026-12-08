@@ -11,8 +11,9 @@
 //! Options dict: `provider` ("openai" default, "openai_compatible"/"compat", "groq", "anthropic",
 //! "ollama", "mock"), `model`, `base_url`, `key` / `key_env` (see `embed_builtins::resolve_key`;
 //! provider default env var OPENAI_API_KEY / GROQ_API_KEY / ANTHROPIC_API_KEY), `system`,
-//! `max_tokens`, `temperature`, `timeout` (seconds for the whole stream, default 120),
-//! `insecure`, `allow_http`. `prompt` is a string or an array of `{role, content}` dicts.
+//! `max_tokens`, `temperature`, `timeout` (seconds for the whole stream, default 120, curl's `--max-time`),
+//! `idle_timeout` (seconds the stream may go without a byte, default 60, 0 = only `timeout`; curl's
+//! `--speed-limit 1 --speed-time`), `insecure`, `allow_http`. `prompt` is a string or an array of `{role, content}` dicts.
 //!
 //! Wire formats: OpenAI-compatible SSE (`data: {choices:[{delta:{content}}]}` ... `[DONE]`),
 //! Anthropic SSE (`event: content_block_delta` with `delta.text`, `message_stop`), Ollama NDJSON
@@ -363,6 +364,9 @@ pub fn build_plan_with(opts: &SharedDict, messages: &[(String, String)], stream:
     ));
     spec.body = Some(crate::json_lang::stringify(&body, 0)?);
     spec.timeout_s = opt_num(opts, "timeout").unwrap_or(120.0);
+    if stream {
+        spec.idle_s = Some(opt_num(opts, "idle_timeout").unwrap_or(DEFAULT_IDLE_S).max(0.0));
+    }
     spec.allow_private = true; // user-configured provider endpoint (local Ollama / gateway)
     spec.insecure = matches!(opts.get("insecure"), Some(Value::Bool(true)));
     spec.allow_http = matches!(opts.get("allow_http"), Some(Value::Bool(true)));
@@ -378,10 +382,26 @@ fn alias_key(opts: &SharedDict) -> SharedDict {
     SharedDict::from_pairs(pairs)
 }
 
-/// curl arguments for a stream: the standard hardened set minus `-i`, plus `-N` (no buffering).
+/// Default `idle_timeout` of a stream: a server silent this long (no event, no keep-alive) fails the stream.
+pub const DEFAULT_IDLE_S: f64 = 60.0;
+
+/// curl arguments for a stream: the standard hardened set minus `-i`, plus `-N` (no buffering) and the idle limit
+/// (`--speed-limit 1 --speed-time n`: less than 1 byte/s for n seconds ends the transfer, as the native read does).
 pub fn stream_argv(spec: &ReqSpec) -> Vec<String> {
     let mut a: Vec<String> = build_argv(spec).into_iter().filter(|x| x != "-i").collect();
     a.insert(0, "-N".to_string());
+    if let Some(i) = spec.idle_s.filter(|i| *i > 0.0) {
+        let secs = (i.ceil() as u64).max(1);
+        a.splice(
+            1..1,
+            [
+                "--speed-limit".into(),
+                "1".into(),
+                "--speed-time".into(),
+                secs.to_string(),
+            ],
+        );
+    }
     a
 }
 
@@ -939,6 +959,9 @@ mod tests {
             assert!(body.contains("\"stream\":true"), "{}", body);
             let argv = stream_argv(&p.spec).join(" ");
             assert!(argv.contains("-N") && !argv.contains(" -i"), "{}", argv);
+            // the curl fallback has the same idle limit as the native read
+            assert_eq!(p.spec.idle_s, Some(DEFAULT_IDLE_S));
+            assert!(argv.contains("--speed-limit 1 --speed-time 60 "), "{}", argv);
             for s in ["SK-SECRET", "SECRETPROMPT", p.spec.url.as_str()] {
                 assert!(!argv.contains(s), "{} leaked: {}", s, argv);
             }

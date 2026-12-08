@@ -2680,7 +2680,8 @@ model is still writing. `break` stops consuming; `gen_close(g)` also closes the 
 `llm_stream_cb(opts, prompt, fn)` calls `fn(chunk)` for every chunk (return `false` to stop) and
 returns the whole text. `opts`: `provider` (`openai` default, `openai_compatible`, `groq`,
 `anthropic`, `ollama`, `mock`), `model`, `base_url`, `key` or `key_env`, `system`, `max_tokens`,
-`temperature`, `timeout` (seconds for the whole stream, default 120). `prompt` is a string or an
+`temperature`, `timeout` (seconds for the whole stream, default 120), `idle_timeout` (seconds the
+stream may go without receiving a byte, default 60; `0` leaves only `timeout`). `prompt` is a string or an
 array of `{role, content}` dicts. Wire formats: OpenAI-compatible SSE (`data: {...}` ... `[DONE]`),
 Anthropic SSE (`content_block_delta`), Ollama NDJSON. Keys and prompts travel only on the connection
 (or on curl's stdin with `KILLER_HTTP_CURL=1`), never on a command line. `provider: "mock"` needs no network (`reply`, `chunks`, `delay_ms`, `fail_after`).

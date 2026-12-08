@@ -29,6 +29,8 @@ pub struct ReqSpec {
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
     pub timeout_s: f64,
+    /// streams: the longest wait for the next bytes (curl `--speed-limit 1 --speed-time`); `None` = only `timeout_s`
+    pub idle_s: Option<f64>,
     pub retries: u32,
     pub insecure: bool,
     pub allow_http: bool,
@@ -50,6 +52,7 @@ impl ReqSpec {
             headers: Vec::new(),
             body: None,
             timeout_s: 30.0,
+            idle_s: None,
             retries: 0,
             insecure: false,
             allow_http: false,

@@ -27,7 +27,11 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   `ALL_PROXY` (and the lower-case forms) with `http://[user:pw@]host[:port]` are used through CONNECT (https) or
   absolute-form requests (http); `NO_PROXY` takes names, `.suffix`, IPs and CIDR ranges; loopback targets never use a
   proxy. Timeouts are deadlines for the whole request (as `curl --max-time`), redirects are not followed (as before),
-  responses are uncompressed (`Accept-Encoding: identity`). `KILLER_HTTP_CURL=1` goes back to curl.
+  responses are uncompressed (`Accept-Encoding: identity`). `KILLER_HTTP_CURL=1` goes back to curl. A stream
+  (`llm_stream`) also has an idle limit (`idle_timeout`, default 60 s): a server that sends nothing for that long
+  fails the stream with `Operation too slow. Less than 1 bytes/sec transferred the last N seconds`; the curl path
+  gets the same limit as `--speed-limit 1 --speed-time N` (#95), which fires a few seconds later because curl
+  averages the rate (about 7 s for a 1 s limit).
 * Release profile unwinds on panic: a Rust panic in script work (a request handler, an LSP/DAP request, an MCP tool
   call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic on the HTTP
   server's own threads (accept loop, readers, rejecter, the metrics and health endpoints) is logged (`serve: internal
