@@ -9,6 +9,9 @@ All notable changes to `killer-native` are documented here.
   allocates 144 bytes for its fields instead of 288): 300k kept `new Counter(i)` 0.88-0.92x cycles (medians of two
   11-round sets), obj_methods 0.96-0.98x (within the noise). `KILLER_NO_FIELD_SIZING=1` turns it off. Test:
   tests/obj_sites.rs.
+- Tried and not shipped: the method inline cache as a table by instruction index instead of a hash map (3M `c.inc()`
+  0.99-1.00x, obj_methods 0.95-1.00x). Killer/Python cycles after #94: obj_methods 1.35, nested_data 1.27, closures
+  1.25, within the noise of the #91 sets; obj_methods is still slower. bench/RESULTS.md section "#94".
 
 ### Faster objects, closures and record building (#91)
 - A command-line run (`killer_super --run`, `killer run`) no longer frees its values one by one at exit: after a
