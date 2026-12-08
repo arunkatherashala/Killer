@@ -1190,3 +1190,55 @@ build by default, with `KILLER_MEMO=0`, `KILLER_NO_IC=1`, `KILLER_NO_LOOP_SLOTS=
 `docs/check_examples.py` 78 examples, 0 failed (one run during the parity loop under load reported 2 failed;
 rerun alone 0 failed); `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked
 -- -D warnings` with default features and with `--no-default-features`.
+
+## #80: vec_search with f32 SIMD kernels, cached norms, top-k heap, contiguous rows (2026-12-08)
+
+Method: `python bench/vec_search_bench.py --old OLD --new NEW --rounds 9` (release `killer_super`, both
+binaries alternate, old first on even rounds). Per round each binary runs the script with R searches and with
+0 searches; cycles per search = (cycles(R) - cycles(0)) / R from QueryProcessCycleTime (Mcyc = 10^6 cycles).
+R is calibrated per binary. Store: pseudo-random f32 in [-1, 1), metadata null, no filter, k = 10, one fixed
+query; both binaries returned the same top-10 ids in every case. The machine ran other agents' builds and
+HTTP benchmarks the whole time: spreads (max - min) / median are 7-89%, one case up to 264%.
+
+Step 1 (commit "#80 (1)": AVX2 + FMA kernel, norm cached per entry, bounded heap), old = c060916:
+
+| store | old Mcyc med (min) | new Mcyc med (min) | old/new med | old/new min |
+|---|---|---|---|---|
+| 10k x 384 | 31.1 (18.3) | 3.42 (3.06) | 9.1x | 6.0x |
+| 10k x 1536 | 129.8 (126.9) | 15.9 (14.8) | 8.2x | 8.6x |
+| 100k x 384 | 327.5 (171.9) | 45.1 (27.5) | 7.3x | 6.3x |
+| 100k x 1536 | 1363 (751) | 166.5 (91.4) | 8.2x | 8.2x |
+
+Step 1 with `KILLER_NO_SIMD_SEARCH=1` (scalar loops, still cached norms and the heap) vs old:
+10k x 384 36.3 -> 12.2 Mcyc (2.97x med, 3.16x min), 10k x 1536 138.9 -> 47.7 (2.91x med, 4.51x min).
+
+Step 2 (commit "#80 (2)": one contiguous `Vec<f32>` with stride dim instead of a `Vec<f32>` per entry), old =
+step 1:
+
+| store | step 1 Mcyc med (min) | step 2 Mcyc med (min) | med | min |
+|---|---|---|---|---|
+| 10k x 384 | 4.17 (3.70) | 3.54 (3.42) | 1.18x | 1.08x |
+| 10k x 1536 | 15.1 (12.3) | 13.3 (12.5) | 1.13x | 0.99x |
+| 100k x 384 | 39.6 (37.4) | 33.0 (29.3) | 1.20x | 1.27x |
+| 100k x 1536 | 150.5 (104.3) | 129.8 (33.6) | 1.16x | 3.10x (noise) |
+
+Final, c060916 vs step 2 (a debug test build was running during the last two cases):
+
+| store | old Mcyc med (min) | new Mcyc med (min) | old/new med | old/new min |
+|---|---|---|---|---|
+| 10k x 384 | 27.4 (18.9) | 2.50 (2.02) | 11.0x | 9.4x |
+| 10k x 1536 | 94.3 (82.5) | 10.8 (9.3) | 8.8x | 8.8x |
+| 100k x 384 | 199.9 (192.1) | 23.4 (18.9) | 8.6x | 10.2x |
+| 100k x 1536 | 1276 (1233) | 123.6 (119.1) | 10.3x | 10.4x |
+
+The last row is a separate run of that case alone (`--target 1.2e10`, spreads 7% / 13%); in the run with the
+test build it gave 1302 / 119 medians (11.0x) but a negative minimum, i.e. pure noise.
+
+Per entry the new search costs about 0.6 cycles per float at 10k x 384 (the store is 15 MB, more than the
+caches), so it is bound by memory bandwidth; a wider kernel would not help much. Not measured:
+`bench/vector_math` and `bench/rag_pipeline` do not use the vector store (they call the f64 `cosine` / `dot`
+/ `top_k` builtins, which #80 does not change); no Python + numpy comparison (numpy is not installed). Not
+tried: a metadata-filter fast path (`vec_search` with a filter still parses every entry's metadata JSON).
+NEON: compiled with `cargo check` and `cargo clippy --lib --tests` for `aarch64-unknown-linux-gnu`
+(`--no-default-features`: the default rustls build needs an aarch64 C compiler for its build script, which
+this machine does not have); not run on an ARM CPU here.
