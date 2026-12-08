@@ -1,5 +1,10 @@
 # Release notes (next release)
 
+## Known issue in earlier releases
+
+* **v1.0.0-rc.1:** `killer_super --version` reports 4.0.0 instead of 1.0.0. The `killer` binary reports the correct
+  version. Fixed in v1.0.0-rc.2, whose release smoke test checks both binaries.
+
 ## Security: read this before upgrading
 
 **Old encryption in the Rust crate was a fake. Treat anything it protected as unprotected.**
