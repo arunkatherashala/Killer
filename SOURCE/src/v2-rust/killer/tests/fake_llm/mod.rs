@@ -123,8 +123,20 @@ impl Fake {
     }
 }
 
-/// A 127.0.0.1 port nothing listens on (bound, then released).
+/// A 127.0.0.1 port nothing listens on.
+///
+/// Prefer a low port the OS never hands out for `bind(0)`, checked to refuse a connection right now.
+/// "Bind port 0, then release it" is not enough when tests run in parallel: Windows gives the same
+/// port to the next fake server, and the "refused" request then lands in another test's server and
+/// breaks both tests (seen on CI, killer-native test (windows-latest), ab5784e).
 pub fn closed_port() -> u16 {
+    for port in [1u16, 9, 13, 17, 19, 47, 61, 71, 87, 97] {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return port,
+            _ => continue,
+        }
+    }
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
