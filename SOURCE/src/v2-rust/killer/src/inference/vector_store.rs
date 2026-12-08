@@ -64,68 +64,39 @@ impl VectorStore {
         });
     }
 
+    /// Indices and cosine scores of the `top_k` best chunks, best first (see [`TopK`] for the order).
+    fn ranked(&self, query_embedding: &[f32], top_k: usize) -> Vec<(f32, usize)> {
+        let backend = crate::simd_ops::f32_backend();
+        let mut top = TopK::new(top_k, self.chunks.len());
+        for (i, c) in self.chunks.iter().enumerate() {
+            top.push(cosine_similarity_with(backend, &c.embedding, query_embedding), i);
+        }
+        top.into_sorted()
+    }
+
     /// Return the top-`k` most similar chunk texts for a query embedding.
     ///
     /// Assumes L2-normalized embeddings (cosine similarity = dot product).
     pub fn query(&self, query_embedding: &[f32], top_k: usize) -> Vec<&str> {
-        if self.chunks.is_empty() {
-            return Vec::new();
-        }
-
-        let mut scored: Vec<(f32, usize)> = self
-            .chunks
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (cosine_similarity(&c.embedding, query_embedding), i))
-            .collect();
-
-        // Sort descending by similarity score
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-
-        scored
-            .iter()
-            .take(top_k)
-            .map(|&(_, i)| self.chunks[i].text.as_str())
+        self.ranked(query_embedding, top_k)
+            .into_iter()
+            .map(|(_, i)| self.chunks[i].text.as_str())
             .collect()
     }
 
     /// Return top-k chunks as full `Chunk` structs (includes source metadata).
     pub fn query_chunks(&self, query_embedding: &[f32], top_k: usize) -> Vec<&Chunk> {
-        if self.chunks.is_empty() {
-            return Vec::new();
-        }
-
-        let mut scored: Vec<(f32, usize)> = self
-            .chunks
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (cosine_similarity(&c.embedding, query_embedding), i))
-            .collect();
-
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-
-        scored.iter().take(top_k).map(|&(_, i)| &self.chunks[i]).collect()
+        self.ranked(query_embedding, top_k)
+            .into_iter()
+            .map(|(_, i)| &self.chunks[i])
+            .collect()
     }
 
     /// Return top-k results with their similarity scores.
     pub fn query_scored(&self, query_embedding: &[f32], top_k: usize) -> Vec<(f32, &str)> {
-        if self.chunks.is_empty() {
-            return Vec::new();
-        }
-
-        let mut scored: Vec<(f32, usize)> = self
-            .chunks
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (cosine_similarity(&c.embedding, query_embedding), i))
-            .collect();
-
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-
-        scored
-            .iter()
-            .take(top_k)
-            .map(|&(score, i)| (score, self.chunks[i].text.as_str()))
+        self.ranked(query_embedding, top_k)
+            .into_iter()
+            .map(|(score, i)| (score, self.chunks[i].text.as_str()))
             .collect()
     }
 
@@ -153,34 +124,125 @@ impl Default for VectorStore {
 
 // --- Similarity metric --------------------------------------------------------
 
-/// Cosine similarity between two vectors.
+/// Cosine similarity between two vectors (over the shorter length).
 ///
 /// For L2-normalized vectors this reduces to a plain dot product — O(n), exact.
-/// Returns a value in [-1.0, 1.0].  Higher = more similar.
+/// Returns a value in [-1.0, 1.0].  Higher = more similar.  0 when either vector has (near) zero
+/// length. Uses the SIMD kernels of `simd_ops` (see `f32_backend`, switch `KILLER_NO_SIMD_SEARCH`).
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    cosine_similarity_with(crate::simd_ops::f32_backend(), a, b)
+}
+
+/// [`cosine_similarity`] with an explicit kernel set. With `F32Backend::Scalar` the result is
+/// bit-for-bit the pre-#80 loop.
+pub fn cosine_similarity_with(backend: crate::simd_ops::F32Backend, a: &[f32], b: &[f32]) -> f32 {
+    use crate::simd_ops::{dot_f32_with, norm_f32_with};
     let len = a.len().min(b.len());
     if len == 0 {
         return 0.0;
     }
+    let (a, b) = (&a[..len], &b[..len]);
+    cosine_from_parts(
+        dot_f32_with(backend, a, b),
+        norm_f32_with(backend, a),
+        norm_f32_with(backend, b),
+    )
+}
 
-    let dot: f32 = a[..len].iter().zip(&b[..len]).map(|(&ai, &bi)| ai * bi).sum();
-    let mag_a: f32 = a[..len].iter().map(|&v| v * v).sum::<f32>().sqrt();
-    let mag_b: f32 = b[..len].iter().map(|&v| v * v).sum::<f32>().sqrt();
-
-    if mag_a < 1e-8 || mag_b < 1e-8 {
+/// `dot / (norm_a * norm_b)`, or 0 when either norm is below 1e-8 (the rule of `cosine_similarity`).
+#[inline]
+pub fn cosine_from_parts(dot: f32, norm_a: f32, norm_b: f32) -> f32 {
+    if norm_a < 1e-8 || norm_b < 1e-8 {
         0.0
     } else {
-        dot / (mag_a * mag_b)
+        dot / (norm_a * norm_b)
     }
 }
 
-/// L2 distance between two vectors (Euclidean).  Lower = more similar.
+/// L2 distance between two vectors (Euclidean, over the shorter length).  Lower = more similar.
 pub fn l2_distance(a: &[f32], b: &[f32]) -> f32 {
-    a.iter()
-        .zip(b.iter())
-        .map(|(&ai, &bi)| (ai - bi).powi(2))
-        .sum::<f32>()
-        .sqrt()
+    crate::simd_ops::l2sq_f32(a, b).sqrt()
+}
+
+// --- Top-k selection ----------------------------------------------------------
+
+/// Bounded top-k selection over `(score, index)` pairs pushed in any order: O(n log k), one
+/// allocation of `min(k, n)` slots, no per-item allocation.
+///
+/// Order (the order `vec_search` has always used for numbers): higher score first; equal scores
+/// (including 0.0 and -0.0) keep the lower index first. NaN scores rank after every number, lower
+/// index first; before #80 a NaN score made the sort order undefined.
+pub struct TopK {
+    k: usize,
+    heap: std::collections::BinaryHeap<Ranked>,
+}
+
+/// Heap item; `Ord` puts the *worse* item last, so the max-heap's top is the worst one kept.
+#[derive(Clone, Copy, Debug)]
+struct Ranked {
+    score: f32,
+    idx: usize,
+}
+
+/// `Less` when `a` ranks before (is better than) `b`.
+#[inline]
+fn rank_cmp(a: &Ranked, b: &Ranked) -> std::cmp::Ordering {
+    use std::cmp::Ordering::*;
+    match (a.score.is_nan(), b.score.is_nan()) {
+        (false, false) => b.score.partial_cmp(&a.score).unwrap_or(Equal).then(a.idx.cmp(&b.idx)),
+        (true, true) => a.idx.cmp(&b.idx),
+        (true, false) => Greater,
+        (false, true) => Less,
+    }
+}
+
+impl PartialEq for Ranked {
+    fn eq(&self, other: &Self) -> bool {
+        rank_cmp(self, other).is_eq()
+    }
+}
+impl Eq for Ranked {}
+impl PartialOrd for Ranked {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Ranked {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        rank_cmp(self, other)
+    }
+}
+
+impl TopK {
+    /// Keep the best `k`; `n_hint` (the number of candidates) only bounds the allocation.
+    pub fn new(k: usize, n_hint: usize) -> Self {
+        TopK {
+            k,
+            heap: std::collections::BinaryHeap::with_capacity(k.min(n_hint)),
+        }
+    }
+
+    /// Offer one candidate.
+    #[inline]
+    pub fn push(&mut self, score: f32, idx: usize) {
+        let item = Ranked { score, idx };
+        if self.heap.len() < self.k {
+            self.heap.push(item);
+        } else if let Some(mut worst) = self.heap.peek_mut() {
+            if rank_cmp(&item, &worst).is_lt() {
+                *worst = item;
+            }
+        }
+    }
+
+    /// The kept `(score, index)` pairs, best first.
+    pub fn into_sorted(self) -> Vec<(f32, usize)> {
+        self.heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|r| (r.score, r.idx))
+            .collect()
+    }
 }
 
 // --- Document chunker ---------------------------------------------------------
