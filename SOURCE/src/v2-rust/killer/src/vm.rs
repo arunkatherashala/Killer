@@ -338,6 +338,13 @@ impl ValueStack for Vec<Value> {
 /// The A1 fast paths (method/field/dunder caches, see docs/ARCHITECTURE.md "Inline caches") are
 /// on unless `KILLER_NO_IC` is set. The switch exists for differential testing and for bisecting a
 /// report; read once per process.
+/// `KILLER_NO_GC_PACE=1`: the next cycle collection waits for as many new containers as are live
+/// (the pace before #91) instead of twice as many.
+fn gc_pace_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_GC_PACE").is_none())
+}
+
 /// `KILLER_NO_FIELD_FLAGS=1` turns off the per-instruction "field is not a method" answers of
 /// `VirtualMachine::field_not_method` (#91).
 fn field_flags_enabled() -> bool {
@@ -1625,9 +1632,12 @@ impl VirtualMachine {
                     crate::gc::gc_collect(std::iter::empty());
                     // Each collection walks every live array, so wait for at least as many new
                     // allocations as there are live arrays (amortised O(1) per allocation; a fixed
-                    // interval made building N nested lists quadratic).
+                    // interval made building N nested lists quadratic). Twice as many since #91: a
+                    // program that only builds data (100k records) walked 1.75x its containers in
+                    // three collections, now 1x in two; cyclic garbage waits at most twice as long.
                     let (tracked, now) = crate::gc::gc_stats();
-                    self.gc_alloc_epoch = now + crate::gc::GC_INTERVAL.max(tracked as u64);
+                    let pace = if gc_pace_enabled() { 2 } else { 1 };
+                    self.gc_alloc_epoch = now + crate::gc::GC_INTERVAL.max(pace * tracked as u64);
                 }
             }
 
