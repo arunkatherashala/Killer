@@ -1,6 +1,6 @@
 //! The exit fast path of a command-line run (#91, `run_killer_source_exiting`): after a successful
 //! run the values still held by the VM are not freed one by one. Nothing observable may change:
-//! every program here runs with the fast path, with `KILLER_FULL_TEARDOWN=1` (everything freed as
+//! every program here runs with the fast path, with `KILLER_NO_FAST_EXIT=1` (everything freed as
 //! before) and with `KILLER_NO_IC=1`, through both `killer_super --run` and `killer run`, and must
 //! print the same and leave the same files behind. Resources (files, transactions, sockets) live in
 //! registries keyed by number handles, not in values, so the programs below hold handles in big
@@ -56,7 +56,7 @@ fn run(bin: &str, src: &str, env: &[(&str, &str)]) -> (String, i32, Vec<(String,
         cmd.arg("run").arg(&prog);
     }
     cmd.current_dir(&dir);
-    for k in ["KILLER_FULL_TEARDOWN", "KILLER_NO_IC", "KILLER_MEMO"] {
+    for k in ["KILLER_NO_FAST_EXIT", "KILLER_NO_IC", "KILLER_MEMO"] {
         cmd.env_remove(k);
     }
     for (k, v) in env {
@@ -82,9 +82,9 @@ fn same(src: &str) -> (String, i32, Vec<(String, String)>) {
     for bin in bins {
         for env in [
             &[][..],
-            &[("KILLER_FULL_TEARDOWN", "1")][..],
+            &[("KILLER_NO_FAST_EXIT", "1")][..],
             &[("KILLER_NO_IC", "1")][..],
-            &[("KILLER_FULL_TEARDOWN", "1"), ("KILLER_NO_IC", "1")][..],
+            &[("KILLER_NO_FAST_EXIT", "1"), ("KILLER_NO_IC", "1")][..],
         ] {
             let other = run(bin, src, env);
             // `killer run` prefixes errors differently from `killer_super`; compare within a binary

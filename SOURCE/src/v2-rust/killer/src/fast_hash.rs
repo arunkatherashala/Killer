@@ -24,17 +24,18 @@ impl Hasher for FnvHasher {
         self.0 = h;
     }
 
-    // Whole integers (instruction indexes, function starts, cache-key words) in one multiply instead
-    // of eight byte steps: the method inline cache, the function JIT's tables and the memo cache
-    // probe these on every call (#91). The high half is folded down so keys that differ only in
-    // their high bits (aligned addresses) still spread over the low bits the table index uses.
-    // Byte input (`write`, and `write_u8`, which ends every string) is unchanged, so string-keyed
-    // maps hash and iterate exactly as before.
+    // Whole integers (instruction indexes, function starts, cache-key words) in one widening multiply
+    // instead of eight byte steps: the method inline cache, the function JIT's tables and the memo
+    // cache probe these on every call (#91). The two halves of the 128-bit product are folded
+    // together, so every input bit reaches both the low bits (the table index) and the top bits
+    // (the tag): keys that differ only in their high bits (number bit patterns, shifted values)
+    // spread as well as small counters. Byte input (`write`, and `write_u8`, which ends every
+    // string) is unchanged, so string-keyed maps hash and iterate exactly as before.
     #[inline]
     fn write_u64(&mut self, x: u64) {
         let seed = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
-        let h = (seed ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.0 = h ^ (h >> 32);
+        let m = ((seed ^ x) as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = (m as u64) ^ ((m >> 64) as u64);
     }
 
     #[inline]
@@ -85,6 +86,7 @@ mod integer_hash_tests {
         spread((0..1024u64).map(|i| 0x7ff6_1234_0000 + i * 16), 600); // aligned addresses
         spread((0..1024u64).map(|i| i << 40), 600); // only high bits differ
         spread((0..1024u64).map(|i| (i as f64).to_bits()), 600); // cached numbers
+        spread((0..1024u64).map(|i| (i as f64 * 0.5).to_bits()), 600);
     }
 
     #[test]

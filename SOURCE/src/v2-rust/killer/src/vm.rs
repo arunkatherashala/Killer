@@ -357,10 +357,10 @@ pub(crate) fn fast_ic_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
 }
 
-/// `KILLER_FULL_TEARDOWN=1` turns off the exit fast path of [`crate::run_killer_source_exiting`]
+/// `KILLER_NO_FAST_EXIT=1` turns off the exit fast path of [`crate::run_killer_source_exiting`]
 /// (the values of a finished command-line run are freed one by one, as before #91).
 pub fn exit_teardown_skip_enabled() -> bool {
-    std::env::var_os("KILLER_FULL_TEARDOWN").is_none()
+    std::env::var_os("KILLER_NO_FAST_EXIT").is_none()
 }
 
 /// Grows the operand stack for [`ValueStack::push_fast`]. `extern "C"` makes the call `nounwind` for LLVM, so a `push_fast` site needs no landing pad to

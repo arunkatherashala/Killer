@@ -450,7 +450,7 @@ pub fn run_killer_source(source: &str) -> std::result::Result<(), error::VmError
 /// record-building script (#91). Nothing observable is skipped: no `Value` owns an operating-system
 /// resource (sockets, files, database connections and transactions live in registries keyed by a
 /// number handle, which this does not touch), and the VM itself is still dropped normally.
-/// `KILLER_FULL_TEARDOWN=1` frees everything as before. Never call this from a process that goes on
+/// `KILLER_NO_FAST_EXIT=1` frees everything as before. Never call this from a process that goes on
 /// running (tests, servers, the REPL): the memory would stay allocated.
 pub fn run_killer_source_exiting(source: &str) -> std::result::Result<(), error::VmError> {
     panic_guard::catch_vm(|| {
