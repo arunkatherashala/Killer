@@ -1641,7 +1641,7 @@ not used) and checks that the certificate matches the host name. A `--no-default
 `openssl s_client` instead, which must be on the PATH and checks against the system trust store (or `ca_file`). A server that fails the check is dropped, so the first receive sees the
 connection closed; `tls_error(socket)` returns why (with `openssl`, what it said, for example `verify error:num=18:self-signed
 certificate`). The HTTP client
-(`http_get` and friends) already handles `https://` through `curl`.
+(`http_get` and friends) already handles `https://` (in-process through rustls; through `curl` with `KILLER_HTTP_CURL=1`).
 
 **TLS server.** `tls_listen("host:port", "cert.pem", "key.pem")` returns a listener (use port 0 and `sock_addr` for a free
 port); `tls_accept(listener[, ms])` returns an ordinary socket handle for each client, so `sock_send`, `sock_recv`,
@@ -2024,9 +2024,10 @@ Prometheus endpoint ([HTTP server: Prometheus metrics](#http-server-prometheus-m
 `http_delete`, `http_patch`, `http_head`, `http_get_json` and `http_download` are the other verbs.
 `http_request({method, url, headers, body, timeout, retries})` returns `{status, headers, body}`; a dict
 body is sent as JSON, and failures on connection errors or `5xx` are retried with exponential backoff.
-The client is a hardened wrapper around `curl` (which must be installed, especially for HTTPS): the URL,
-headers and body are passed on curl's **stdin**, never on its command line, so API keys do not show up
-in the process list; TLS certificates are verified by default (`insecure: true` opts out and prints a warning to stderr naming the host, once per request); plain `http://`
+The client is in-process (HTTP/1.1 with a keep-alive connection pool per host, TLS through rustls), so a
+request starts no process and API keys never show up in a process list; it honours `HTTPS_PROXY`,
+`HTTP_PROXY` and `NO_PROXY`. `KILLER_HTTP_CURL=1` (and a `--no-default-features` build) use `curl`
+instead, with the URL, headers and body on curl's **stdin**, never its command line. TLS certificates are verified by default (`insecure: true` opts out and prints a warning to stderr naming the host, once per request); plain `http://`
 is refused except for `localhost`, `127.0.0.1` and `::1` (or `allow_http: true`); header values with
 control characters are rejected; every request has a timeout. An SSRF guard refuses loopback and
 private-network addresses (`127.0.0.1`, `10.x`, `192.168.x`, ...) unless the request passes
@@ -2675,14 +2676,14 @@ println(s["hits"], s["misses"])
 
 `llm_stream(opts, prompt)` returns a lazy generator of text chunks (deltas): the request goes out
 when the first chunk is asked for and the reply is read as it arrives, so output shows up while the
-model is still writing. `break` stops consuming; `gen_close(g)` also kills the underlying `curl`.
+model is still writing. `break` stops consuming; `gen_close(g)` also closes the connection.
 `llm_stream_cb(opts, prompt, fn)` calls `fn(chunk)` for every chunk (return `false` to stop) and
 returns the whole text. `opts`: `provider` (`openai` default, `openai_compatible`, `groq`,
 `anthropic`, `ollama`, `mock`), `model`, `base_url`, `key` or `key_env`, `system`, `max_tokens`,
 `temperature`, `timeout` (seconds for the whole stream, default 120). `prompt` is a string or an
 array of `{role, content}` dicts. Wire formats: OpenAI-compatible SSE (`data: {...}` ... `[DONE]`),
-Anthropic SSE (`content_block_delta`), Ollama NDJSON. Keys and prompts travel on curl's stdin, never
-its command line. `provider: "mock"` needs no network (`reply`, `chunks`, `delay_ms`, `fail_after`).
+Anthropic SSE (`content_block_delta`), Ollama NDJSON. Keys and prompts travel only on the connection
+(or on curl's stdin with `KILLER_HTTP_CURL=1`), never on a command line. `provider: "mock"` needs no network (`reply`, `chunks`, `delay_ms`, `fail_after`).
 
 ```killer
 for chunk in llm_stream({"provider": "mock", "chunks": ["str", "eam", "ing"]}, "hi") {
@@ -2838,7 +2839,7 @@ Observed, not hypothetical:
 - `//` is a comment, so there is no integer-division operator (use `floor(a / b)` or `idiv`).
 - `len(s)` and `s[i]` on very long strings are O(n) per call.
 - `count_tokens` is an approximation, not a model tokenizer.
-- The HTTP server runs handlers on a fixed worker pool, each worker on its own copy of the globals (HTTPS is in-process through rustls; a `--no-default-features` build needs `openssl` and costs one child process per connection); the HTTP client needs `curl` for HTTPS.
+- The HTTP server runs handlers on a fixed worker pool, each worker on its own copy of the globals (HTTPS is in-process through rustls; a `--no-default-features` build needs `openssl` and costs one child process per connection); the HTTP client is in-process (it needs `curl` only with `KILLER_HTTP_CURL=1`, for `http_download`, or in a `--no-default-features` build).
 - The debugger shows one stack frame.
 - The x86-64 JIT only handles pure numeric functions; on other CPU architectures everything runs in the
   interpreter (same results, slower).

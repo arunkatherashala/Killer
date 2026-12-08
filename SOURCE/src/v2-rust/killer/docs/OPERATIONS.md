@@ -11,11 +11,23 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   `ring` crypto provider, which needs the platform C compiler that Rust's own linker setup already provides: MSVC
   build tools on Windows, `cc` on Linux and macOS; no cmake or nasm). `cargo build --release --bin killer
   --no-default-features` builds the old backend that runs `openssl` helper processes instead.
-* Run-time dependencies outside the binary: `curl` for every HTTP/HTTPS client call and LLM call, `git` for git
-  dependencies; only in a `--no-default-features` build: `openssl` for TLS sockets and the TLS server front and
-  PowerShell on Windows for the TLS server. Install and pin these on the host; point `KILLER_CURL` /
-  `KILLER_OPENSSL` at absolute paths. The default (`tls-rustls`) build trusts the Mozilla roots compiled
-  into it (webpki-roots), not the OS store: add a private or corporate CA with `{"ca_file": path}`.
+* Run-time dependencies outside the binary: `git` for git dependencies; `curl` only for `http_download`, the web
+  lookup helpers of `llm.rs`, image/vision calls, a `socks*://` or `https://` proxy setting, and with
+  `KILLER_HTTP_CURL=1`; only in a `--no-default-features` build: `curl` for every HTTP client and LLM call,
+  `openssl` for TLS sockets and the TLS server front and PowerShell on Windows for the TLS server. Install and pin
+  these on the host; point `KILLER_CURL` / `KILLER_OPENSSL` at absolute paths. TLS sockets in the default
+  (`tls-rustls`) build trust the Mozilla roots compiled into it (webpki-roots), not the OS store: add a private or
+  corporate CA with `{"ca_file": path}`. The in-process HTTP client (below) also trusts the OS store and
+  `CURL_CA_BUNDLE`.
+* HTTP client (`http_*`, `http_request`, `llm_complete`, `llm_embed`, `llm_embed_batch`, `llm_stream`; #79): in the
+  default build it is in-process (HTTP/1.1, rustls, a keep-alive pool of up to 4 idle connections per host, closed
+  after 30 s idle), so a loop of AI calls reuses one connection and starts no process. Trusted roots: webpki-roots,
+  the OS store (Windows ROOT store as schannel curl uses it; the system CA bundle on Unix) and the PEM file in
+  `CURL_CA_BUNDLE` or `SSL_CERT_FILE` (for a proxy that replaces certificates). `HTTPS_PROXY` / `HTTP_PROXY` /
+  `ALL_PROXY` (and the lower-case forms) with `http://[user:pw@]host[:port]` are used through CONNECT (https) or
+  absolute-form requests (http); `NO_PROXY` takes names, `.suffix`, IPs and CIDR ranges; loopback targets never use a
+  proxy. Timeouts are deadlines for the whole request (as `curl --max-time`), redirects are not followed (as before),
+  responses are uncompressed (`Accept-Encoding: identity`). `KILLER_HTTP_CURL=1` goes back to curl.
 * Release profile unwinds on panic: a Rust panic in script work (a request handler, an LSP/DAP request, an MCP tool
   call, a test) becomes an `internal error` for that piece of work and the process keeps running. A panic on the HTTP
   server's own threads (accept loop, readers, rejecter, the metrics and health endpoints) is logged (`serve: internal
@@ -45,6 +57,9 @@ Read in the source (`grep 'env::var("KILLER_'`) or by the installers. Booleans: 
 | `KILLER_ALLOW_METADATA_NET` | off | allow link-local and cloud-metadata addresses | exposes cloud credentials to any script or injected URL; almost never set |
 | `KILLER_TOOL_ALLOW` | unset (deny) | comma list of LLM tools enabled, or `*` | `*` lets a model call file/network tools |
 | `KILLER_OPENSSL`, `KILLER_CURL`, `KILLER_POWERSHELL` | PATH search, absolute only | absolute path of helper program | whoever sets these chooses the program run for TLS/HTTP |
+| `KILLER_HTTP_CURL` | off | send `http_*` / `http_request` / LLM / embedding / streaming requests through `curl` (config on stdin) instead of the in-process client (#79) | same checks either way (SSRF guard, scheme policy, TLS verification); the curl path costs a process start (about 220 ms on Windows) per request and uses curl's own trust store |
+| `CURL_CA_BUNDLE`, `SSL_CERT_FILE` | unset | extra PEM CA file trusted by the in-process HTTP client (curl reads them too) | adds trust anchors for every HTTPS request of the process; point it only at your proxy's CA |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | unset | proxy for the HTTP client (lower-case forms too, read first) | the proxy sees the target host names (and full plain-http requests); HTTPS stays end-to-end verified through CONNECT |
 | `KILLER_ALLOW_INSECURE_REGISTRY` | off | accept a non-loopback `http://` registry | checksums and publish tokens travel unauthenticated |
 | `KILLER_REQUIRE_PINS` | off | `killer install` refuses registry releases without a `[checksums]` pin | stricter, safer |
 | `KILLER_REGISTRY`, `KILLER_REGISTRY_TOKEN` | unset | registry URL and publish token | token is a secret; appears in the environment |

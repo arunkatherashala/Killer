@@ -324,6 +324,35 @@ Handlers live in `cli_tools.rs` (`run`, `fmt`, `lint`, `repl`), `testfw.rs` (`te
 `compile_killer_debug`), `pkg_*.rs` + `package_manager.rs` (manifest, lockfile, resolver, registry, CLI;
 `bin/killer_pkg.rs` calls `pkg_cli::run`), `limits.rs`, `closure_scan.rs`, `hints.rs`.
 
+## HTTP client (#79)
+
+Every HTTP client call (`http_*`, `http_request`, `llm_complete`, `llm_embed`, `llm_embed_batch`, the providers in
+`src/ai/`) goes through `http_req::exec`; `http_req::fetch_bytes` fetches images hop by hop; `llm_stream` reads a
+response as it arrives. All three run the same checks first: the scheme policy (`validate_url`), header validation
+and the SSRF guard (`check_target_dial`, which returns the addresses it checked as a `Dial`). Then, in the default
+`tls-rustls` build, `http_native` sends the request in-process; with `KILLER_HTTP_CURL=1`, without that feature,
+for `http_download` and for a `socks*://` / `https://` proxy setting, curl does (config on stdin, as before).
+
+- `src/http_native.rs`: URL and proxy parsing (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY`; loopback
+  never proxied), the connection (`TcpStream`, or `rustls::StreamOwned` over it), a pool of idle keep-alive
+  connections keyed by scheme, host, port, proxy and TLS settings (at most 4 per key, 30 s idle limit, a non-blocking
+  `peek` before reuse), request writing (Host, User-Agent `KillerLang/2.1`, `Accept-Encoding: identity`,
+  Content-Length; a caller's Content-Length / Transfer-Encoding / Connection headers are dropped so they cannot
+  desynchronise a kept connection) and response reading (1xx skipped; body by Content-Length, chunked, or to the end
+  of the connection, which is then not kept). A request on a pooled connection that fails before any response byte
+  is sent once more on a new connection; `exec`'s own retries (5xx, connection errors, backoff 200 ms doubling to
+  5 s) are unchanged. The timeout is one deadline for connect, TLS, send and receive, like `curl --max-time`.
+- `src/http_native_tls.rs`: the rustls client config, cached per (insecure, CA file): webpki-roots, the OS store
+  (Windows ROOT store through crypt32, the Unix system bundle file) and `CURL_CA_BUNDLE` / `SSL_CERT_FILE`;
+  `insecure: true` uses a verifier that accepts any certificate (handshake signatures still checked). Certificate
+  errors are reported as `SSL certificate problem: certificate verify failed: ...` and not retried.
+- What the curl path did and this one does the same way: redirects are returned, not followed (`fetch_bytes` follows
+  them itself, through the guard on every hop, and stops reading at its byte limit); an http:// request through a
+  proxy uses the absolute form, an https:// one a CONNECT tunnel with `Proxy-Authorization` from the proxy URL.
+- Tests: `tests/http_native.rs` (local servers on 127.0.0.1, a rustls server with an openssl-made test CA, a tiny
+  proxy; CLI runs for everything that needs environment variables) and the unit tests in `src/http_native.rs`.
+  `http_req::curl_spawns()` counts curl starts, so a test can show that a request started none.
+
 ## Test layout
 
 - Unit tests: `#[cfg(test)] mod tests` inside the module they test (about 2,000 in compiled code).
