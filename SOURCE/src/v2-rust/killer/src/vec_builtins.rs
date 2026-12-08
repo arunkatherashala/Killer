@@ -24,8 +24,7 @@ const MAX_DIM: usize = 65_536;
 
 struct Entry {
     id: String,
-    vec: Vec<f32>,
-    /// `norm_f32_with(store.backend, &vec)`, kept so a search computes one dot product per entry.
+    /// `norm_f32_with(store.backend, row)`, kept so a search computes one dot product per entry.
     norm: f32,
     meta: String, // JSON text
 }
@@ -33,6 +32,8 @@ struct Entry {
 struct Store {
     dim: usize,
     entries: Vec<Entry>,
+    /// The vectors, row `i` (of entry `i`) at `data[i * dim..(i + 1) * dim]`.
+    data: Vec<f32>,
     index: HashMap<String, usize>,
     /// Kernel set for norms and searches (`simd_ops::f32_backend()`; fixed per store so the cached
     /// norms and the search kernel always agree).
@@ -44,14 +45,39 @@ impl Store {
         Store {
             dim,
             entries: Vec::new(),
+            data: Vec::new(),
             index: HashMap::new(),
             backend,
         }
     }
 
-    fn entry(&self, id: String, vec: Vec<f32>, meta: String) -> Entry {
-        let norm = norm_f32_with(self.backend, &vec);
-        Entry { id, vec, norm, meta }
+    fn row(&self, i: usize) -> &[f32] {
+        &self.data[i * self.dim..(i + 1) * self.dim]
+    }
+
+    /// Append an entry (`vec.len() == dim`); the caller updates `index`.
+    fn push(&mut self, id: String, vec: &[f32], meta: String) {
+        let norm = norm_f32_with(self.backend, vec);
+        self.data.extend_from_slice(vec);
+        self.entries.push(Entry { id, norm, meta });
+    }
+
+    /// Overwrite entry `i` (`vec.len() == dim`).
+    fn set(&mut self, i: usize, id: String, vec: &[f32], meta: String) {
+        let norm = norm_f32_with(self.backend, vec);
+        let d = self.dim;
+        self.data[i * d..(i + 1) * d].copy_from_slice(vec);
+        self.entries[i] = Entry { id, norm, meta };
+    }
+
+    /// Remove entry `i` by moving the last one into its place (like `Vec::swap_remove`).
+    fn swap_remove(&mut self, i: usize) {
+        let (d, last) = (self.dim, self.entries.len() - 1);
+        if i != last {
+            self.data.copy_within(last * d..(last + 1) * d, i * d);
+        }
+        self.data.truncate(last * d);
+        self.entries.swap_remove(i);
     }
 
     /// The `k` best entries for `q` by cosine similarity, best first (order: see `TopK`), as
@@ -64,13 +90,13 @@ impl Store {
         let backend = self.backend;
         let qn = norm_f32_with(backend, q);
         let mut top = TopK::new(k, self.entries.len());
-        for (i, e) in self.entries.iter().enumerate() {
+        for (i, (e, row)) in self.entries.iter().zip(self.data.chunks_exact(self.dim)).enumerate() {
             if let Some(f) = filter {
                 if !matches_filter(&meta_to_value(&e.meta), f) {
                     continue;
                 }
             }
-            top.push(cosine_from_parts(dot_f32_with(backend, &e.vec, q), e.norm, qn), i);
+            top.push(cosine_from_parts(dot_f32_with(backend, row, q), e.norm, qn), i);
         }
         top.into_sorted()
     }
@@ -323,12 +349,12 @@ fn serialize(s: &Store) -> Vec<u8> {
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&(s.dim as u32).to_le_bytes());
     out.extend_from_slice(&(s.entries.len() as u64).to_le_bytes());
-    for e in &s.entries {
+    for (i, e) in s.entries.iter().enumerate() {
         out.extend_from_slice(&(e.id.len() as u32).to_le_bytes());
         out.extend_from_slice(e.id.as_bytes());
         out.extend_from_slice(&(e.meta.len() as u32).to_le_bytes());
         out.extend_from_slice(e.meta.as_bytes());
-        for x in &e.vec {
+        for x in s.row(i) {
             out.extend_from_slice(&x.to_le_bytes());
         }
     }
@@ -384,8 +410,7 @@ fn deserialize(bytes: &[u8]) -> Result<Store, String> {
         if store.index.insert(id.clone(), store.entries.len()).is_some() {
             return Err("duplicate id in file".to_string());
         }
-        let e = store.entry(id, vec, meta);
-        store.entries.push(e);
+        store.push(id, &vec, meta);
     }
     if r.pos != bytes.len() {
         return Err("trailing bytes after the last entry".to_string());
@@ -429,11 +454,10 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     ));
                 }
                 match s.index.get(&id) {
-                    Some(&i) => s.entries[i] = s.entry(id, vec, meta),
+                    Some(&i) => s.set(i, id, &vec, meta),
                     None => {
                         s.index.insert(id.clone(), s.entries.len());
-                        let e = s.entry(id, vec, meta);
-                        s.entries.push(e);
+                        s.push(id, &vec, meta);
                     }
                 }
                 Ok(Value::Number(s.entries.len() as f64))
@@ -487,7 +511,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                     Ok(match s.index.get(&id) {
                         Some(&i) => Value::Dict(SharedDict::from_pairs(vec![
                             ("id".to_string(), Value::Str(id.clone().into())),
-                            ("vector".to_string(), to_array(&s.entries[i].vec)),
+                            ("vector".to_string(), to_array(s.row(i))),
                             ("meta".to_string(), meta_to_value(&s.entries[i].meta)),
                         ])),
                         None => Value::Null,
@@ -502,7 +526,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
                 let id = id_string(id, "vec_delete")?;
                 with_store(sid, |s| match s.index.remove(&id) {
                     Some(i) => {
-                        s.entries.swap_remove(i);
+                        s.swap_remove(i);
                         if i < s.entries.len() {
                             let moved = s.entries[i].id.clone();
                             s.index.insert(moved, i);
@@ -521,6 +545,7 @@ pub fn call(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
         "vec_clear" => (|| match args {
             [h] => with_store(handle_id(h, "vec_clear")?, |s| {
                 s.entries.clear();
+                s.data.clear();
                 s.index.clear();
                 Ok(Value::Null)
             }),
@@ -699,9 +724,8 @@ mod tests {
     fn store_of(dim: usize, rows: &[Vec<f32>], backend: F32Backend) -> Store {
         let mut st = Store::new(dim, backend);
         for (i, r) in rows.iter().enumerate() {
-            let e = st.entry(format!("e{}", i), r.clone(), "null".to_string());
-            st.index.insert(e.id.clone(), i);
-            st.entries.push(e);
+            st.index.insert(format!("e{}", i), i);
+            st.push(format!("e{}", i), r, "null".to_string());
         }
         st
     }
@@ -882,6 +906,17 @@ mod tests {
         ok("vec_delete", &[loaded.clone(), Value::Str(best.clone())]);
         let after = search(&loaded);
         assert_eq!(after[..7], before[1..]);
+        // every row is still intact after the move (vec_get reads the stored bits)
+        for (i, r) in rows.iter().enumerate() {
+            let id = format!("r{}", i);
+            if Value::Str(id.clone().into()) == before[0].0 {
+                continue;
+            }
+            let Value::Dict(d) = ok("vec_get", &[loaded.clone(), s(&id)]) else {
+                panic!()
+            };
+            assert_eq!(d.get("vector").unwrap(), to_val(r), "{}", id);
+        }
         let Value::Str(second) = &before[1].0 else { panic!() };
         ok(
             "vec_add",

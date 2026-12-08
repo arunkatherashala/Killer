@@ -7,7 +7,7 @@ For every case a KVEC1 store file is written once (pseudo-random f32 in [-1, 1),
 then every round runs, for each binary in alternating order (old first on even rounds):
   * the script with R searches and the same script with 0 searches;
   * cycles per search = (cycles(R) - cycles(0)) / R  (process start, vec_load and the query
-    build cancel out).
+    build cancel out). R is calibrated per binary so its searches take about --target cycles.
 Cycles come from QueryProcessCycleTime (Windows only). Reports median and min per binary and the
 spread of the rounds. Before timing, both binaries print the top-10 ids of one query; they must agree.
 Extra environment for the new binary: --new-env KEY=VALUE (for example KILLER_NO_SIMD_SEARCH=1).
@@ -91,6 +91,7 @@ def main():
     ap.add_argument("--rounds", type=int, default=9)
     ap.add_argument("--data", default=os.path.join(os.environ.get("TEMP", "."), "killer_vec80"))
     ap.add_argument("--new-env", action="append", default=[])
+    ap.add_argument("--target", type=float, default=3e9, help="search cycles per timed run")
     ap.add_argument("cases", nargs="*", default=["10000x384", "10000x1536", "100000x384", "100000x1536"])
     a = ap.parse_args()
     os.makedirs(a.data, exist_ok=True)
@@ -104,25 +105,36 @@ def main():
         count, dim = (int(t) for t in case.split("x"))
         path = os.path.join(a.data, "s_%d_%d.kvec" % (count, dim))
         make_store(path, count, dim)
-        # about 2 G old-binary cycles of searching per run
-        reps = max(3, int(2.0e9 / (count * dim * 12)))
         show = write_script(a.data, path, dim, 0, 1)
         ids = {name: cycles_of([b, show, "--run"], env)[1] for name, b, env in bins}
         same = ids["old"] == ids["new"]
-        full = write_script(a.data, path, dim, reps, 0)
         empty = write_script(a.data, path, dim, 0, 0)
+        # calibrate: reps per binary so that its searches take about --target cycles per run
+        reps, full = {}, {}
+        for name, b, env in bins:
+            # grow the calibration run until the searches clearly stand out from start-up noise
+            r0 = max(2, int(2.0e8 / (count * dim)))
+            while True:
+                c = cycles_of([b, write_script(a.data, path, dim, r0, 0), "--run"], env)[0]
+                c0 = cycles_of([b, empty, "--run"], env)[0]
+                if c - c0 >= 1e9 or r0 >= 100000:
+                    break
+                r0 *= 4
+            per_call = max((c - c0) / r0, 1e4)
+            reps[name] = max(3, int(a.target / per_call))
+            full[name] = write_script(a.data, path, dim, reps[name], 0)
         per = {"old": [], "new": []}
         for r in range(a.rounds):
             order = bins if r % 2 == 0 else bins[::-1]
             for name, b, env in order:
-                c_full = cycles_of([b, full, "--run"], env)[0]
+                c_full = cycles_of([b, full[name], "--run"], env)[0]
                 c_empty = cycles_of([b, empty, "--run"], env)[0]
-                per[name].append((c_full - c_empty) / reps)
+                per[name].append((c_full - c_empty) / reps[name])
         o, n = per["old"], per["new"]
         mo, mn = statistics.median(o), statistics.median(n)
-        print("%-12s k=10 reps=%d ids_equal=%s  Mcyc/search old med %.2f min %.2f (spread %.0f%%) | "
+        print("%-12s k=10 reps=%d/%d ids_equal=%s  Mcyc/search old med %.2f min %.2f (spread %.0f%%) | "
               "new med %.2f min %.2f (spread %.0f%%) | old/new med %.2fx min %.2fx"
-              % (case, reps, same, mo / 1e6, min(o) / 1e6, 100 * (max(o) - min(o)) / mo,
+              % (case, reps["old"], reps["new"], same, mo / 1e6, min(o) / 1e6, 100 * (max(o) - min(o)) / mo,
                  mn / 1e6, min(n) / 1e6, 100 * (max(n) - min(n)) / mn, mo / mn, min(o) / min(n)))
         sys.stdout.flush()
         if not same:
