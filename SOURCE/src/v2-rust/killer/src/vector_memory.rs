@@ -320,7 +320,7 @@ pub fn auto_store_khlm_answer(operation: &str, lang: &str, query: &str, answer: 
         "khlm:{}:{}:{}",
         operation,
         lang,
-        &query.chars().take(40).collect::<String>().replace(' ', "_")
+        query.chars().take(40).collect::<String>().replace(' ', "_")
     );
     let combined = format!("{} {} {}", query, answer, lang);
     if let Ok(mut mem) = vmem().lock() {
