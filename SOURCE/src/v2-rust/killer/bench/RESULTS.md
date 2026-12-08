@@ -1242,3 +1242,93 @@ tried: a metadata-filter fast path (`vec_search` with a filter still parses ever
 NEON: compiled with `cargo check` and `cargo clippy --lib --tests` for `aarch64-unknown-linux-gnu`
 (`--no-default-features`: the default rustls build needs an aarch64 C compiler for its build script, which
 this machine does not have); not run on an ARM CPU here.
+## #94: obj_methods (cycles, 2026-12-08)
+
+Release `killer_super`, old = ab5784e, new = branch wt-obj94 (5b277fe). Child CPU cycles (QueryProcessCycleTime,
+Mcyc) including start-up, old and new alternating per round after one warm-up run each, median and min. The
+machine was shared with three other agents' builds and tests: an A/A set of one binary moved by up to 0.71-1.12
+in 3 rounds, and repeated 11-15 round sets of the same pair moved by 5-10%; only differences that repeat are
+claimed. Micro-programs: 3M `c.inc()` (m_inc), 300k kept `new Counter(i)` (m_new), 3M `c.nop()` (v_nop).
+
+Profile first (temporary rdtsc per dispatched instruction, about 85-100 cycles of overhead per dispatch, not
+committed): per `c.inc()` the method call (`CallMethodDynamic`) is the largest at about 150-200 cycles net,
+the field write (`IndexWriteSlot`) about 130, each `this.x` read about 50, `Ret` 20-90. Value sizes (`size_of`):
+`Value` 48, `KStr` 24, `Function` payload 40 (`Rc<[String]>` 16 + start 8 + `Captures` 16), `Signal` payload 40,
+object field entry 72, `ObjectInstance` 96.
+
+| Commit | Change | Measured |
+|--------|--------|----------|
+| 5b277fe | `new` sizes the field vector like the last object made by the same `new` (`KILLER_NO_FIELD_SIZING=1`) | same binary, switch off / on, 11 rounds: m_new 0.882 / 0.964 and 0.915 / 0.895; obj_methods 0.962 / 1.013 and 0.982 / 0.982 |
+
+Tried and reverted:
+* idea 1, the `CallMethodDynamic` cache as a table by instruction index with the class name compared as a fixed
+  inline array (no hash probe, no `memcmp` call), switch off / on, 11 rounds: m_inc 0.998 / 1.005 and
+  0.988 / 1.002, obj_methods 0.950 / 1.000 and 0.997 / 1.012, v_nop 0.936 / 0.949 (one set). No repeatable gain.
+* idea 1 for fields (a cached field position per instruction) was not built: a field read on a small object
+  is already a linear scan that finds `n` with one compare and `step` with a length mismatch plus one compare,
+  the same work a position check does, so there is nothing to save for obj_methods.
+* idea 2, a smaller `Value`: getting to 32 bytes needs both `Signal` and `Function` boxed (40-byte payloads);
+  boxing `Function` adds an allocation per closure created. Estimate from the measured field sizing (144 fewer
+  bytes per object gave about 9% on m_new): 32-byte values save 32 bytes of field entries and 16 of list slot per
+  two-field object, about a third of that, so about 3% on object creation and under 1% on obj_methods. Not done.
+* idea 4, nested_data dict keys in one buffer: its keys (`id`, `name`, `score`, `tags`) are inline `KStr`
+  (up to 22 bytes), so `BuildDict` allocates no key at all. Nothing to do.
+
+Final old (ab5784e) / new (5b277fe), 11 alternating rounds (Mcyc):
+
+| program | old med | new med | new/old | old min | new min | min ratio |
+|---------|--------:|--------:|--------:|--------:|--------:|----------:|
+| closures | 943.9 | 937.1 | 0.993 | 904.5 | 861.9 | 0.953 |
+| dict_ops | 1260.9 | 1251.7 | 0.993 | 1162.0 | 1145.6 | 0.986 |
+| json_bench | 637.2 | 637.7 | 1.001 | 586.7 | 599.4 | 1.022 |
+| list_comp | 1004.9 | 1011.8 | 1.007 | 952.9 | 925.9 | 0.972 |
+| list_ops | 965.0 | 967.7 | 1.003 | 947.1 | 913.3 | 0.964 |
+| memo_recursion | 240.8 | 244.5 | 1.016 | 229.9 | 234.0 | 1.018 |
+| nested_data | 1047.9 | 1023.2 | 0.976 | 983.4 | 975.3 | 0.992 |
+| obj_methods | 1091.4 | 1122.3 | 1.028 | 1000.1 | 1019.9 | 1.020 |
+| parallel_map | 822.8 | 758.9 | 0.922 | 693.1 | 692.6 | 0.999 |
+| parallel_spawn | 789.4 | 770.2 | 0.976 | 682.6 | 706.9 | 1.035 |
+| parallel_work | 716.6 | 764.4 | 1.067 | 643.8 | 635.3 | 0.987 |
+| rag_pipeline | 505.3 | 522.3 | 1.034 | 458.3 | 476.6 | 1.040 |
+| recursion_global | 259.0 | 246.6 | 0.952 | 230.7 | 225.1 | 0.976 |
+| recursion_objects | 974.4 | 941.2 | 0.966 | 942.8 | 912.2 | 0.968 |
+| recursion_pure | 235.0 | 229.7 | 0.977 | 206.3 | 208.4 | 1.010 |
+| sorted_key | 506.1 | 518.9 | 1.025 | 460.7 | 486.6 | 1.056 |
+| split_join | 632.5 | 639.1 | 1.010 | 591.8 | 602.2 | 1.018 |
+| str_concat | 309.3 | 317.6 | 1.027 | 284.8 | 280.0 | 0.983 |
+| str_index | 322.0 | 299.1 | 0.929 | 300.3 | 273.8 | 0.911 |
+| str_index_long | 335.5 | 337.8 | 1.007 | 283.8 | 293.4 | 1.034 |
+| str_index_unicode | 279.3 | 270.4 | 0.968 | 243.5 | 252.1 | 1.035 |
+| try_catch | 447.3 | 443.5 | 0.992 | 430.8 | 408.6 | 0.949 |
+| vector_math | 603.0 | 592.5 | 0.983 | 546.5 | 537.8 | 0.984 |
+| word_freq | 921.4 | 924.3 | 1.003 | 853.1 | 853.3 | 1.000 |
+| fib30 | 240.3 | 243.8 | 1.015 | 216.1 | 211.8 | 0.980 |
+| while10m | 4368.1 | 4306.5 | 0.986 | 3127.3 | 3080.2 | 0.985 |
+| p1 | 239.7 | 245.5 | 1.024 | 207.6 | 214.0 | 1.031 |
+| m_new | 934.7 | 878.1 | 0.940 | 750.3 | 683.8 | 0.911 |
+| m_inc | 1326.3 | 1350.3 | 1.018 | 1211.2 | 1271.3 | 1.050 |
+| fib30 (KILLER_MEMO=0) | 206.0 | 198.5 | 0.963 | 180.4 | 176.0 | 0.975 |
+| memo_recursion (KILLER_MEMO=0) | 672.1 | 614.4 | 0.914 | 522.4 | 543.6 | 1.041 |
+
+`fib30` / `while10m` / `p1`: fib(30) (memoized by default), a 10M top-level `while` loop, `println(1)` (start-up).
+Every program printed the same output with both binaries. Rows above 1.05 or touching objects re-run with 15
+rounds (same pair): obj_methods 0.949 / 0.941 and 0.985 / 0.942, parallel_work 0.847 / 0.954, sorted_key
+0.993 / 1.020, rag_pipeline 1.055 / 0.965, m_new 0.907 / 0.984, recursion_objects 0.882 / 1.009, m_inc 1.136 /
+1.059 and then 0.962 / 1.001 (m_inc runs one `new`: no code it runs changed; a layout and load effect).
+None is repeatably more than 5% slower.
+
+Killer/Python after #94 (`bench/run.py -n 9 --warmup 1 --alternate --bin <5b277fe>`, cycles, spread =
+(max - min) / median): obj_methods 1.35 (Python spread 14%, Killer 9%; min/min 1.42), nested_data 1.27 (21%,
+13%; 1.33), closures 1.25 (39%, 38%; 1.28). After #91 the same targets were obj_methods 1.37-1.48, nested_data
+1.15-1.20, closures 1.14-1.20 in three sets; these are within that noise. obj_methods is still slower than CPython.
+
+What is left: the method call and the field write (about 150-200 and 130 cycles each per `c.inc()`) are the
+interpreter's generic call and store paths, not a lookup that a cache can remove: a hidden-class layout (a shape id
+per object and fixed field slots) or a frame-light call for leaf methods would be the next step; the frameless
+executor of A3 was not retried.
+
+Gates: `cargo test --lib --tests --no-fail-fast` 4483 passed, 0 failed (4476 + the 7 of tests/obj_sites.rs);
+parity 166/166 with the debug build by default, `KILLER_MEMO=0`, `KILLER_NO_IC=1`, `KILLER_NO_LOOP_SLOTS=1
+KILLER_NO_A3=1`, `KILLER_NO_FIELD_FLAGS=1` and `KILLER_NO_FIELD_SIZING=1`; `docs/check_examples.py` 78
+examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked
+-- -D warnings` with default features and with `--no-default-features`.
