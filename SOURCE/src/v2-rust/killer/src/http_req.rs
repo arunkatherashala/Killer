@@ -1,8 +1,8 @@
 //! Hardened HTTP client core, shared by every `http_*` builtin and the AI calls (llm_*, embeddings, streaming).
 //!
 //! With the default `tls-rustls` feature a request is sent in-process by `http_native` (HTTP/1.1, keep-alive pool,
-//! rustls, proxies; #79). curl is used when `KILLER_HTTP_CURL=1`, without that feature, for `http_download`, and for a
-//! `socks*://` / `https://` proxy setting. Every check below runs first on both paths.
+//! rustls, proxies; #79; `http_download` too since #95). curl is used when `KILLER_HTTP_CURL=1`, without that feature,
+//! and for a `socks*://` / `https://` proxy setting. Every check below runs first on both paths.
 //!
 //! Security properties (all unit-tested):
 //! - secrets never reach a process command line: the native path starts no process; on the curl path URL, headers
@@ -722,6 +722,106 @@ pub fn fetch_bytes(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result
         }
         return Ok((status, body.to_vec()));
     }
+}
+
+static DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// A temporary file next to `dest` (same directory, so the final rename stays on one file system).
+fn download_temp(dest: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(dest);
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = format!(
+        ".{}.{}-{}.part",
+        name,
+        std::process::id(),
+        DOWNLOADS.fetch_add(1, Ordering::SeqCst)
+    );
+    match p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        Some(d) => d.join(tmp),
+        None => std::path::PathBuf::from(tmp),
+    }
+}
+
+/// One hop of [`download`] into `tmp`: (status, absolute redirect target if any, bytes written).
+fn download_hop(cur: &ReqSpec, tmp: &std::path::Path, max_bytes: u64) -> Result<(u16, Option<String>, u64), String> {
+    #[cfg(feature = "tls-rustls")]
+    if native(cur) {
+        let mut f = std::fs::File::create(tmp).map_err(|e| format!("cannot write the download: {}", e))?;
+        let (status, headers, n) = crate::http_native::download_once(cur, &mut f, max_bytes)?;
+        let loc = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.clone());
+        return Ok((status, loc.map(|l| resolve_location(&cur.url, &l)), n));
+    }
+    let mut hop = cur.clone();
+    hop.output = Some(tmp.to_string_lossy().into_owned());
+    let mut cfg = build_config(&hop)?;
+    cfg.push_str(&format!("max-filesize = {}\n", max_bytes));
+    cfg.push_str("write-out = \"%{http_code} %{redirect_url}\"\n");
+    let out = run_curl(&hop, &cfg).map_err(|(e, _)| {
+        if e.contains("(63)") {
+            format!("response larger than {} bytes", max_bytes) // curl: Maximum file size exceeded
+        } else {
+            e
+        }
+    })?;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let (code, loc) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+    let status: u16 = code.parse().map_err(|_| format!("bad status from curl: {}", code))?;
+    let n = std::fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    Ok((status, Some(loc.trim().to_string()).filter(|l| !l.is_empty()), n))
+}
+
+/// `http_download`: GET `spec.url` into the file `dest`. The body goes to a temporary file next to `dest`, which is
+/// renamed over `dest` only once the whole body has arrived, so a failed or refused download leaves `dest` as it was.
+/// Redirects are followed here, at most `max_redirects`, each hop through [`check_target`] (the SSRF guard) and
+/// [`validate_url`] before anything connects to it; more than `max_bytes` of body fails the download. In-process by
+/// `http_native` by default; curl with `KILLER_HTTP_CURL=1` (config on stdin, `max-filesize`). Returns the bytes
+/// written. As before, the status is not checked: an error page is saved like any body.
+pub fn download(spec: &ReqSpec, dest: &str, max_redirects: u32, max_bytes: u64) -> Result<u64, String> {
+    let mut cur = spec.clone();
+    cur.method = "GET".to_string();
+    cur.head = false;
+    cur.body = None;
+    cur.output = None;
+    validate_url(&cur.url, cur.allow_http)?;
+    warn_if_insecure(&cur);
+    let tmp = download_temp(dest);
+    let result = (|| {
+        let mut hops = 0u32;
+        loop {
+            let (status, loc, n) = download_hop(&cur, &tmp, max_bytes)?;
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if n > max_bytes {
+                    return Err(format!("response larger than {} bytes", max_bytes));
+                }
+                return Ok(n);
+            }
+            let Some(next) = loc else {
+                return Err(format!("HTTP {} redirect without a Location header", status));
+            };
+            if hops >= max_redirects {
+                return Err(format!("too many redirects (more than {})", max_redirects));
+            }
+            hops += 1;
+            if next.chars().any(|c| c.is_control()) {
+                return Err("redirect Location contains control characters".to_string());
+            }
+            cur.url = next;
+            check_target(&cur)?;
+            validate_url(&cur.url, cur.allow_http)?;
+        }
+    })();
+    let result = result.and_then(|n| {
+        std::fs::rename(&tmp, dest)
+            .map(|_| n)
+            .map_err(|e| format!("cannot move the download to {}: {}", dest, e))
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Execute a request with retries. Retries happen on connection errors and 5xx responses.

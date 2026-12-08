@@ -367,7 +367,10 @@ Every HTTP client call (`http_*`, `http_request`, `llm_complete`, `llm_embed`, `
 response as it arrives. All three run the same checks first: the scheme policy (`validate_url`), header validation
 and the SSRF guard (`check_target_dial`, which returns the addresses it checked as a `Dial`). Then, in the default
 `tls-rustls` build, `http_native` sends the request in-process; with `KILLER_HTTP_CURL=1`, without that feature,
-for `http_download` and for a `socks*://` / `https://` proxy setting, curl does (config on stdin, as before).
+and for a `socks*://` / `https://` proxy setting, curl does (config on stdin, as before). `http_req::download`
+(`http_download`, #95) follows redirects hop by hop like `fetch_bytes` and streams the body to a temporary file next
+to the destination (`.<name>.<pid>-<n>.part`), renamed over it only when complete; the curl fallback runs one curl
+per hop with `output`, `max-filesize` and `write-out` in its config.
 
 - `src/http_native.rs`: URL and proxy parsing (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY`; loopback
   never proxied), the connection (`TcpStream`, or `rustls::StreamOwned` over it), a pool of idle keep-alive

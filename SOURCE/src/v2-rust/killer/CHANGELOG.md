@@ -25,6 +25,19 @@ All notable changes to `killer-native` are documented here.
   `max_requests`), and those servers stop after 30 s without a connection (`idle_timeout`).
 - Tests: tests/http_native.rs (a server that sends the head and one event and stalls: the stream fails after the
   1 s idle limit, natively and with `KILLER_HTTP_CURL=1`), the argv unit test in src/llm_stream.rs.
+- **`http_download` is in-process** (`http_req::download`, `http_native::download_once`); `KILLER_HTTP_CURL=1` still
+  uses curl. It used to hand the URL to curl with `output = path`: no redirect was followed (the 3xx body was saved),
+  any size was accepted and curl wrote straight into the destination. Now, on both paths: the body goes to a
+  temporary file next to the destination and is renamed over it only when complete (a failed, refused or oversized
+  download leaves the destination as it was); up to 5 redirects are followed, each hop checked by the SSRF guard and
+  the scheme policy before anything connects to it (cross-host hops included); a body over 1 GiB fails with `response
+  larger than 1073741824 bytes` (a declared Content-Length is refused before the body is read; curl gets
+  `max-filesize`). Unchanged: the `Downloaded to: path` / `HTTP Error: ...` results, the destination check, the
+  timeout (default 120 s), and that an error status still saves its body.
+- Tests (tests/http_native.rs): a 5 MB body and a chunked one, no `.part` file left, no curl started; the size limit
+  with the old file kept; redirects followed, a redirect to 169.254.169.254 and a direct 10.x URL refused without a
+  connection, a redirect loop; the timeout; the builtin with curl unavailable, and the same output and files with
+  `KILLER_HTTP_CURL=1`.
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
   code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and

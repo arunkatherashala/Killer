@@ -2022,6 +2022,9 @@ Prometheus endpoint ([HTTP server: Prometheus metrics](#http-server-prometheus-m
 
 **Client.** `http_get(url[, headers, timeout])` returns the body text. `http_post`, `http_put`,
 `http_delete`, `http_patch`, `http_head`, `http_get_json` and `http_download` are the other verbs.
+`http_download(url, path[, headers, timeout])` writes the body to a temporary file next to `path` and
+renames it into place once complete (a failed download leaves `path` as it was); it follows up to 5
+redirects, each checked by the SSRF guard below, and refuses a body over 1 GiB.
 `http_request({method, url, headers, body, timeout, retries})` returns `{status, headers, body}`; a dict
 body is sent as JSON, and failures on connection errors or `5xx` are retried with exponential backoff.
 The client is in-process (HTTP/1.1 with a keep-alive connection pool per host, TLS through rustls), so a
@@ -2840,7 +2843,7 @@ Observed, not hypothetical:
 - `//` is a comment, so there is no integer-division operator (use `floor(a / b)` or `idiv`).
 - `len(s)` and `s[i]` on very long strings are O(n) per call.
 - `count_tokens` is an approximation, not a model tokenizer.
-- The HTTP server runs handlers on a fixed worker pool, each worker on its own copy of the globals (HTTPS is in-process through rustls; a `--no-default-features` build needs `openssl` and costs one child process per connection); the HTTP client is in-process (it needs `curl` only with `KILLER_HTTP_CURL=1`, for `http_download`, or in a `--no-default-features` build).
+- The HTTP server runs handlers on a fixed worker pool, each worker on its own copy of the globals (HTTPS is in-process through rustls; a `--no-default-features` build needs `openssl` and costs one child process per connection); the HTTP client is in-process (it needs `curl` only with `KILLER_HTTP_CURL=1` or in a `--no-default-features` build).
 - The debugger shows one stack frame.
 - The x86-64 JIT only handles pure numeric functions; on other CPU architectures everything runs in the
   interpreter (same results, slower).

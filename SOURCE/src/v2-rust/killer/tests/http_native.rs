@@ -901,3 +901,223 @@ fn the_idle_limit_is_the_same_through_the_script_and_with_killer_http_curl() {
     );
     assert!(out.ends_with("true"), "{out} {err}");
 }
+
+// ------------------------------------------------------------------------------------------- #95: http_download
+
+const BIG: usize = 5 * 1024 * 1024;
+
+fn big_body() -> Vec<u8> {
+    (0..BIG).map(|i| (i % 251) as u8).collect()
+}
+
+/// Routes for the download tests (see each arm).
+fn file_server() -> Server {
+    let big = Arc::new(big_body());
+    let srv_port = Arc::new(Mutex::new(0u16));
+    let p2 = srv_port.clone();
+    let srv = Server::start(move |r, s, _| {
+        let port = *p2.lock().unwrap();
+        match r.path() {
+            "/big" => reply(s, "200 OK", "Content-Type: application/octet-stream\r\n", &big),
+            "/chunked" => {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+                for _ in 0..3 {
+                    let _ = s.write_all(format!("{:x}\r\n{}\r\n", 1000, "c".repeat(1000)).as_bytes());
+                }
+                let _ = s.write_all(b"0\r\n\r\n");
+            }
+            "/r1" => reply(s, "302 Found", "Location: /r2\r\n", b"moved"),
+            "/r2" => reply(
+                s,
+                "301 Moved Permanently",
+                &format!("Location: http://127.0.0.1:{}/file\r\n", port),
+                b"",
+            ),
+            "/file" => reply(s, "200 OK", "", b"hello file"),
+            "/meta" => reply(
+                s,
+                "302 Found",
+                "Location: http://169.254.169.254/latest/meta-data/\r\n",
+                b"",
+            ),
+            "/loop" => reply(s, "302 Found", "Location: /loop\r\n", b""),
+            "/stall" => {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc");
+                let _ = s.flush();
+                std::thread::sleep(Duration::from_secs(6));
+                return false;
+            }
+            "/huge" => {
+                // claims 2 GiB, more than http_download's 1 GiB limit
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2147483648\r\n\r\nxyz");
+                return false;
+            }
+            _ => reply(s, "404 Not Found", "", b"no such file"),
+        }
+        true
+    });
+    *srv_port.lock().unwrap() = srv.port;
+    srv
+}
+
+fn part_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".part"))
+        .collect()
+}
+
+use killer_native::http_req::download;
+
+#[test]
+fn download_writes_a_temp_file_and_renames_it_without_starting_curl() {
+    let srv = file_server();
+    let d = temp_dir("dl");
+    let dest = d.0.join("out.bin");
+    std::fs::write(&dest, b"old").unwrap();
+    let before = curl_spawns();
+    let n = download(&spec("GET", &srv.url("/big")), &dest.to_string_lossy(), 5, 1 << 30).unwrap();
+    assert_eq!(n as usize, BIG);
+    assert!(
+        std::fs::read(&dest).unwrap() == big_body(),
+        "the file differs from the body"
+    );
+    let n = download(&spec("GET", &srv.url("/chunked")), &dest.to_string_lossy(), 5, 1 << 30).unwrap();
+    assert_eq!((n, std::fs::read(&dest).unwrap().len()), (3000, 3000));
+    assert!(part_files(&d.0).is_empty(), "{:?}", part_files(&d.0));
+    assert_eq!(curl_spawns(), before, "no curl process may be started");
+}
+
+#[test]
+fn download_size_limit_leaves_the_destination_untouched() {
+    let srv = file_server();
+    let d = temp_dir("dlmax");
+    let dest = d.0.join("out.bin");
+    let dest_s = dest.to_string_lossy().to_string();
+    std::fs::write(&dest, b"old").unwrap();
+    // declared too large: refused before the body is read
+    let e = download(&spec("GET", &srv.url("/big")), &dest_s, 5, 1000).unwrap_err();
+    assert_eq!(e, "response larger than 1000 bytes");
+    // chunked: refused once the count passes the limit
+    let e = download(&spec("GET", &srv.url("/chunked")), &dest_s, 5, 1500).unwrap_err();
+    assert_eq!(e, "response larger than 1500 bytes");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+    assert!(part_files(&d.0).is_empty(), "{:?}", part_files(&d.0));
+}
+
+#[test]
+fn download_follows_redirects_through_the_ssrf_guard() {
+    let srv = file_server();
+    let d = temp_dir("dlr");
+    let dest = d.0.join("f.txt");
+    let dest_s = dest.to_string_lossy().to_string();
+    download(&spec("GET", &srv.url("/r1")), &dest_s, 5, 1 << 20).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"hello file");
+    let seen = srv.count();
+    // to the metadata address: refused before anything connects to it (allow_private does not unlock it)
+    let e = download(&spec("GET", &srv.url("/meta")), &dest_s, 5, 1 << 20).unwrap_err();
+    assert!(e.contains("169.254.169.254") && e.contains("blocked (SSRF)"), "{e}");
+    assert_eq!(srv.count(), seen + 1);
+    let e = download(&spec("GET", &srv.url("/loop")), &dest_s, 5, 1 << 20).unwrap_err();
+    assert_eq!(e, "too many redirects (more than 5)");
+    // a private address without allow_private (and without KILLER_ALLOW_PRIVATE_NET)
+    let mut s = spec("GET", "http://10.255.255.1/x");
+    s.allow_private = false;
+    s.allow_http = true;
+    let t = Instant::now();
+    let e = download(&s, &dest_s, 5, 1 << 20).unwrap_err();
+    assert!(e.contains("10.255.255.1") && e.contains("blocked (SSRF)"), "{e}");
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "it tried to connect: {:?}",
+        t.elapsed()
+    );
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        b"hello file",
+        "a failed download changed the file"
+    );
+    assert!(part_files(&d.0).is_empty(), "{:?}", part_files(&d.0));
+}
+
+#[test]
+fn download_timeout_is_a_deadline() {
+    let srv = file_server();
+    let d = temp_dir("dlt");
+    let dest = d.0.join("f.txt");
+    let mut s = spec("GET", &srv.url("/stall"));
+    s.timeout_s = 1.0;
+    let t = Instant::now();
+    let e = download(&s, &dest.to_string_lossy(), 5, 1 << 20).unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    assert!(!dest.exists() && part_files(&d.0).is_empty());
+}
+
+fn download_script(base: &str, dir: &str) -> String {
+    let mut s = String::new();
+    for (path, file) in [
+        ("/big", "big.bin"),
+        ("/huge", "huge.bin"),
+        ("/meta", "meta.bin"),
+        ("/r1", "r.txt"),
+        ("/missing", "404.txt"),
+    ] {
+        s.push_str(&format!("println(http_download(\"{base}{path}\", \"{dir}/{file}\"))\n"));
+    }
+    s.push_str(&format!(
+        "r = http_download(\"{base}/stall\", \"{dir}/stall.txt\", 1)\nprintln(contains(r, \"timed out\"))\n"
+    ));
+    s
+}
+
+#[test]
+fn http_download_is_in_process_and_killer_http_curl_gives_the_same_results() {
+    let srv = file_server();
+    let base = format!("http://127.0.0.1:{}", srv.port);
+    let run = |env: &[(&str, &str)]| {
+        let d = temp_dir("dlcli");
+        let dir = d.0.to_string_lossy().replace('\\', "/");
+        let (_, out, err) = killer(&download_script(&base, &dir), env);
+        let files: Vec<(String, Vec<u8>)> = ["big.bin", "huge.bin", "meta.bin", "r.txt", "404.txt", "stall.txt"]
+            .iter()
+            .map(|f| (f.to_string(), std::fs::read(d.0.join(f)).unwrap_or_default()))
+            .collect();
+        (out.replace(&dir, "D"), err, files, part_files(&d.0))
+    };
+    let nocurl = std::env::temp_dir().join("killer_no_such_curl_95.exe");
+    let nocurl = nocurl.to_string_lossy().to_string();
+    // curl made unavailable: still works, so nothing was started
+    let (native, err, files, parts) = run(&[("KILLER_CURL", &nocurl)]);
+    assert_eq!(
+        native,
+        "Downloaded to: D/big.bin\n\
+         HTTP Error: response larger than 1073741824 bytes\n\
+         HTTP Error: Security: 169.254.169.254 is a link-local / cloud-metadata address and is blocked (SSRF). Set KILLER_ALLOW_METADATA_NET=1 only if you really mean it.\n\
+         Downloaded to: D/r.txt\n\
+         Downloaded to: D/404.txt\n\
+         true",
+        "{err}"
+    );
+    assert!(files[0].1 == big_body(), "big.bin differs");
+    assert_eq!(files[3].1, b"hello file");
+    assert_eq!(
+        files[4].1, b"no such file",
+        "as before, an error page is saved like any body"
+    );
+    assert!(files[1].1.is_empty() && files[2].1.is_empty() && files[5].1.is_empty());
+    assert!(parts.is_empty(), "{parts:?}");
+    // the switch really selects curl: the same run now fails for want of it
+    let (out, _, _, _) = run(&[("KILLER_CURL", &nocurl), ("KILLER_HTTP_CURL", "1")]);
+    assert!(out.starts_with("HTTP Error: curl"), "{out}");
+    if !have("curl") {
+        eprintln!("curl not found: skipping the curl comparison");
+        return;
+    }
+    let (curl, err, cfiles, parts) = run(&[("KILLER_HTTP_CURL", "1")]);
+    assert_eq!(native, curl, "native:\n{native}\ncurl:\n{curl}\n{err}");
+    assert!(files == cfiles, "the files differ between the two paths");
+    assert!(parts.is_empty(), "{parts:?}");
+}

@@ -97,7 +97,7 @@ The row-by-row history is in the root `tracker.csv`; the Python comparison is in
 1. WebAssembly for dicts, sets, lambdas and lists of strings.
 2. Native GUI widgets beyond the vertical stack; SQL RIGHT/FULL joins, UNION and window functions.
 3. Live LLM provider tests (need an API key) and a run of the release workflow (needs a tag).
-4. An HTTP client stack inside Killer: the default build has an in-process HTTP/1.1 client (#79) but no HTTP/2, no response decompression, and no SOCKS or HTTPS proxies (those settings fall back to `curl`); `http_download` and a `--no-default-features` build still need `curl` (and the latter the system `openssl`).
+4. An HTTP client stack inside Killer: the default build has an in-process HTTP/1.1 client (#79) but no HTTP/2, no response decompression, and no SOCKS or HTTPS proxies (those settings fall back to `curl`); a `--no-default-features` build still needs `curl` (and the latter the system `openssl`).
 5. Database drivers for MongoDB, MySQL and others (PostgreSQL has a minimal plaintext client, see above), TLS to PostgreSQL; Kafka, Spark; a message queue (archived 7-21 line stubs, see STATUS.md).
 6. Observability: OpenTelemetry and distributed tracing exporters (Prometheus metrics are built).
 7. Authentication standards: JWT with ES512 (HS256/HS384/HS512 are built; RS*, PS*, ES256, ES384 and EdDSA with `--features jwt-pubkey`), JWE, JWKS fetching, OAuth2, OIDC, RBAC/ABAC (archived stubs only).
