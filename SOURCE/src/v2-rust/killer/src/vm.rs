@@ -338,6 +338,13 @@ impl ValueStack for Vec<Value> {
 /// The A1 fast paths (method/field/dunder caches, see docs/ARCHITECTURE.md "Inline caches") are
 /// on unless `KILLER_NO_IC` is set. The switch exists for differential testing and for bisecting a
 /// report; read once per process.
+/// `KILLER_NO_FIELD_FLAGS=1` turns off the per-instruction "field is not a method" answers of
+/// `VirtualMachine::field_not_method` (#91).
+fn field_flags_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_FIELD_FLAGS").is_none())
+}
+
 pub(crate) fn fast_ic_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
@@ -682,6 +689,10 @@ pub struct VirtualMachine {
     /// (address and length of its code); rebuilt when a different program calls (`scope_free_call`).
     scope_free_key: (usize, usize),
     scope_free_at: Vec<bool>,
+    /// Per instruction of the program `field_flags_key` names: 0 = not asked yet, 1 = the field
+    /// name of the look-ahead shortcut there is no method name, 2 = it is (see `field_not_method`).
+    field_flags: std::cell::RefCell<Vec<u8>>,
+    field_flags_key: std::cell::Cell<(usize, usize)>,
     /// Result caches of the program's pure functions (`Program::memo`); made on the first cached call.
     memo: Option<Box<crate::purity::MemoState>>,
     /// Emptied scope tables kept for reuse by `push_scope` (one is created per call).
@@ -760,6 +771,8 @@ impl Default for VirtualMachine {
             method_ic: Default::default(),
             fast_ic: fast_ic_enabled(),
             scope_free_key: (0, 0),
+            field_flags: Default::default(),
+            field_flags_key: Default::default(),
             scope_free_at: Vec::new(),
             memo: None,
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
@@ -1112,6 +1125,8 @@ impl VirtualMachine {
             method_ic: Default::default(),
             fast_ic: fast_ic_enabled(),
             scope_free_key: (0, 0),
+            field_flags: Default::default(),
+            field_flags_key: Default::default(),
             scope_free_at: Vec::new(),
             memo: None,
             gc_alloc_epoch: crate::gc::GC_INTERVAL,
@@ -1391,6 +1406,8 @@ impl VirtualMachine {
             m.reset();
         }
         self.method_names = program.method_bytecode.keys().map(|(_, m)| m.clone()).collect();
+        // the answers in `field_flags` follow `method_names`
+        self.field_flags_key.set((0, 0));
         self.ip = 0;
         self.stack.clear();
         self.call_stack.clear();
@@ -1925,7 +1942,7 @@ impl VirtualMachine {
                         program.instructions.get(self.ip + 1),
                         Some(Instruction::CallMethodDynamic { method_name, arg_count: 0 }) if method_name == name
                     );
-                    if intact && !self.method_names.contains(name.as_str()) {
+                    if intact && self.field_not_method(program, name) {
                         if let Some(Value::Object(o)) = self.stack.last() {
                             if let Some(v) = o.get_field(name) {
                                 self.stack.pop();
@@ -1980,7 +1997,7 @@ impl VirtualMachine {
                     match instruction {
                         Instruction::LoadSlotField { field, .. } => {
                             if let Some(Value::Object(o)) = frame.get(idx) {
-                                if !self.method_names.contains(field.as_str()) {
+                                if self.field_not_method(program, field) {
                                     if let Some(v) = o.get_field(field) {
                                         self.stack.push_fast(v);
                                         self.ip += 3;
@@ -2170,7 +2187,7 @@ impl VirtualMachine {
                     // look-ahead shortcuts (see `Instruction::LoadField`): `x.f` / `x["k"]` read in place
                     match instruction {
                         Instruction::LoadField { field, .. } => {
-                            if !self.method_names.contains(field.as_str()) && !self.is_special_load_name(name) {
+                            if self.field_not_method(program, field) && !self.is_special_load_name(name) {
                                 if let Some(Value::Object(o)) = self.lookup(name) {
                                     if let Some(v) = o.get_field(field) {
                                         self.stack.push_fast(v);
@@ -8880,6 +8897,41 @@ impl VirtualMachine {
             self.push_call_scope();
         }
         self.push_frame();
+    }
+
+    /// `field`, the field name of the look-ahead shortcut at `self.ip` (`GetField`, `LoadField`,
+    /// `LoadSlotField`), is no method name of the running program, so the shortcut may read the
+    /// field. The answer is fixed per program (`run` sets `method_names` before the first
+    /// instruction), so it is worked out once per instruction instead of hashing the name on every
+    /// read (#91). `KILLER_NO_FIELD_FLAGS=1` asks `method_names` every time.
+    #[inline]
+    fn field_not_method(&self, program: &Program, field: &str) -> bool {
+        let key = (program.instructions.as_ptr() as usize, program.instructions.len());
+        if self.field_flags_key.get() == key {
+            if let Some(&f) = self.field_flags.borrow().get(self.ip) {
+                if f != 0 {
+                    return f == 1;
+                }
+            }
+        }
+        self.field_not_method_slow(key, field)
+    }
+
+    #[cold]
+    fn field_not_method_slow(&self, key: (usize, usize), field: &str) -> bool {
+        let not_method = !self.method_names.contains(field);
+        if field_flags_enabled() {
+            let mut flags = self.field_flags.borrow_mut();
+            if self.field_flags_key.get() != key {
+                flags.clear();
+                flags.resize(key.1, 0);
+                self.field_flags_key.set(key);
+            }
+            if let Some(f) = flags.get_mut(self.ip) {
+                *f = if not_method { 1 } else { 2 };
+            }
+        }
+        not_method
     }
 
     /// The body starting at `start` is scope-free (`Program::scopeless`) and calls may skip their scope
