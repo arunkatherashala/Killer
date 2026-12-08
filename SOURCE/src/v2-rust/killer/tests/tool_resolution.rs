@@ -176,12 +176,18 @@ fn http_client_does_not_run_a_planted_curl_and_override_must_be_absolute() {
     plant(&cwd, "curl");
     let path = format!(".{}", sep());
     let src = "http_request({\"url\": \"https://93.184.216.34/\"})\n";
-    let (ok, text) = run_script(src, &cwd, &[("PATH", &path)]);
+    // the curl path (the default client is in-process and starts no curl at all, see tests/http_native.rs)
+    let (ok, text) = run_script(src, &cwd, &[("PATH", &path), ("KILLER_HTTP_CURL", "1")]);
     assert!(
         !ok && text.contains("curl") && text.contains("not found in any absolute PATH directory"),
         "{text}"
     );
-    let (ok, text) = run_script(src, &cwd, &[("PATH", &path), ("KILLER_CURL", "curl")]);
+    let envs = [
+        ("PATH", path.as_str()),
+        ("KILLER_CURL", "curl"),
+        ("KILLER_HTTP_CURL", "1"),
+    ];
+    let (ok, text) = run_script(src, &cwd, &envs);
     assert!(!ok && text.contains("KILLER_CURL must be an absolute path"), "{text}");
 }
 

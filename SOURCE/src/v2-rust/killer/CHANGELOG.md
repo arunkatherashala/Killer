@@ -40,6 +40,30 @@ All notable changes to `killer-native` are documented here.
 - Tried and not shipped: the method inline cache as a table by instruction index instead of a hash map (3M `c.inc()`
   0.99-1.00x, obj_methods 0.95-1.00x). Killer/Python cycles after #94: obj_methods 1.35, nested_data 1.27, closures
   1.25, within the noise of the #91 sets; obj_methods is still slower. bench/RESULTS.md section "#94".
+### In-process HTTP client: AI calls no longer start curl (#79)
+- `http_request`, the `http_*` verbs, `llm_complete` and the providers, `llm_embed`, `llm_embed_batch`, `llm_stream`
+  and image fetches send HTTP/1.1 themselves (src/http_native.rs, src/http_native_tls.rs): plain `TcpStream` for
+  `http://`, rustls for `https://`, and a keep-alive pool per host (at most 4 idle connections, closed after 30 s idle),
+  so a loop of AI calls reuses one connection instead of starting one `curl` process per call (about 220 ms each on
+  Windows). Bodies by Content-Length, chunked or read to the end; SSE is read as it arrives; responses are asked for
+  uncompressed (`Accept-Encoding: identity`; curl decoded nothing either).
+- Same guarantees as the curl path: the scheme policy, header checks and SSRF guard run first, and the client connects
+  only to the addresses the guard checked; TLS verification is on (bundled roots, the OS store, plus `CURL_CA_BUNDLE` /
+  `SSL_CERT_FILE`), `insecure: true` still warns on stderr naming the host; no process is started, so no key can reach
+  a command line; the timeout is a deadline for the whole request; retries and backoff are unchanged; `exec` follows no
+  redirect; `fetch_bytes` checks every hop and stops at its byte limit.
+- `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` are honoured (CONNECT for https, absolute-form for http,
+  `Proxy-Authorization` from `http://user:pw@proxy`); loopback targets never use a proxy. `socks*://` and `https://`
+  proxy settings, `http_download` and `--no-default-features` builds keep curl; `KILLER_HTTP_CURL=1` forces curl.
+- Measured (release, Windows, back to back with the parent commit): bench/rag_demo_bench.py cold run 5.28-7.74 s wall
+  and 1.27-1.88 s tree CPU (12 processes) before, 0.72-0.80 s and 0.20-0.23 s (1 process) after, against Python's
+  1.05-1.43 s; 50 `llm_embed` calls 13.95 s / 7.89 s CPU / 51 processes before, 1.33 s / 0.11 s / 1 process after.
+- Tests: tests/http_native.rs (keep-alive reuse, chunked, a stale pooled connection, HTTP/1.0, HEAD, 204, timeouts, a
+  dribbling server, retries, the byte limit, redirects, SSE, no curl started for a request with a key, the SSRF guard
+  first, HTTPS with a test CA via `CURL_CA_BUNDLE` / `SSL_CERT_FILE`, a missing CA file, `insecure` and its warning,
+  keep-alive over TLS, a proxy with CONNECT / absolute-form / `NO_PROXY` / loopback bypass, `KILLER_HTTP_CURL=1`
+  parity) and unit tests in src/http_native.rs. tests/tool_resolution.rs's planted-curl test now sets
+  `KILLER_HTTP_CURL=1`.
 
 ### Faster objects, closures and record building (#91)
 - A command-line run (`killer_super --run`, `killer run`) no longer frees its values one by one at exit: after a

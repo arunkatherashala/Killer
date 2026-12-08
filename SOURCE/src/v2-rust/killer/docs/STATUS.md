@@ -83,7 +83,8 @@ Dead code was moved out of `src/` with `git mv` (history kept, nothing deleted):
 - The HTTP server runs handlers on a fixed worker pool (each worker has its own copy of the globals;
   `workers: 1` keeps one shared VM). TLS serving (`serve(..., {tls: {cert, key}})`, `tls_listen`) runs
   in-process through rustls (a `--no-default-features` build needs the system `openssl` on the PATH: one
-  `openssl s_server` child per connection), and HTTPS client calls need `curl`.
+  `openssl s_server` child per connection). HTTP client calls are in-process too (#79; `curl` only with
+  `KILLER_HTTP_CURL=1`, for `http_download`, and in a `--no-default-features` build).
 - Token counts from `count_tokens` are an approximation (the real tokenizer needs a model file).
 - `__setitem__` applies to non-string keys only (`obj["x"] = v` is a field write).
 - The DAP debugger adapter reports one stack frame (`stackTrace`); the language server does not follow imports across files.

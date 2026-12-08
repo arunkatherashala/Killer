@@ -1332,3 +1332,38 @@ parity 166/166 with the debug build by default, `KILLER_MEMO=0`, `KILLER_NO_IC=1
 KILLER_NO_A3=1`, `KILLER_NO_FIELD_FLAGS=1` and `KILLER_NO_FIELD_SIZING=1`; `docs/check_examples.py` 78
 examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked
 -- -D warnings` with default features and with `--no-default-features`.
+
+## #79: in-process HTTP client (keep-alive) instead of one curl process per AI call
+
+Release `killer_super` of the parent commit (c060916, "before") against this branch ("after"), Windows, run back to
+back (before, after, before, after) on a machine shared with two other builds, so absolute times move between sets;
+compare within a set. bench/rag_demo_bench.py -n 5, server latency 20 ms, medians:
+
+| set | side | cold wall s | cold tree CPU s | cold processes | warm wall s |
+|---|---|---|---|---|---|
+| 1 | killer before | 7.743 | 1.266 | 12 | 0.523 |
+| 1 | killer after | 0.801 | 0.203 | 1 | 0.796 |
+| 1 | python (before set / after set) | 1.051 / 1.069 | 0.391 / 0.516 | 1 | 1.096 / 0.427 |
+| 2 | killer before | 5.277 | 1.875 | 12 | 0.415 |
+| 2 | killer after | 0.718 | 0.234 | 1 | 0.465 |
+| 2 | python (before set / after set) | 1.427 / 1.431 | 0.422 / 0.484 | 1 | 0.844 / 0.505 |
+
+An earlier 9-round run of the before binary alone gave cold 3.851 s wall / 2.250 s tree CPU against Python 0.985 s;
+the after binary alone (9 rounds, a busier moment: Python 2.970 s) gave cold 1.390 s / 0.312 s. The cold Killer run
+is now faster than Python's in every set; it was 3.7-7.4 times slower.
+
+50 `llm_embed` calls in one run (cache off) against bench/mock_embed_server.py, 20 ms latency, 3 rounds, medians
+(script: a loop of `llm_embed({provider: "openai_compatible", base_url, model, cache: false}, text)`):
+
+| binary | wall s | tree CPU s | processes |
+|---|---|---|---|
+| before | 13.948 | 7.891 | 51 |
+| after | 1.325 | 0.109 | 1 |
+| after with KILLER_HTTP_CURL=1 | 13.895 | 7.375 | 51 |
+
+With 50 x 20 ms of server latency the after run is within about 0.3 s of the latency floor: one connection serves all
+50 requests. The curl switch costs what the old path cost (about 250 ms and 150 ms of CPU per request here).
+
+Not done: HTTP/2, response decompression, SOCKS and HTTPS proxies (they fall back to curl), `http_download`, the web
+lookup helpers in src/llm.rs and the image/vision helpers (still curl); the process-exit close of a pooled connection
+is a reset, which Python's test server logs as ConnectionResetError (harmless).

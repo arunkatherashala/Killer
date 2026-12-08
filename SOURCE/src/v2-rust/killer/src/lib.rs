@@ -249,6 +249,10 @@ pub mod gui_builtins; // gui_open(): the browser as a window (see std/gui.killer
 pub mod gui_native; // native widgets: window(), message_box() (see std/gui_native.killer)
 pub mod hints; // friendlier explanations for well-known compile mistakes
 pub mod http_metrics; // Prometheus metrics for serve and scripts (metric_inc, metric_set)
+#[cfg(feature = "tls-rustls")]
+pub mod http_native; // in-process HTTP/1.1 client behind http_req (keep-alive pool, proxies; #79)
+#[cfg(feature = "tls-rustls")]
+pub mod http_native_tls; // rustls trust store and handshake for http_native
 pub mod http_req; // hardened curl core for the http_* client builtins
 pub mod http_serve; // real HTTP server with Killer handlers
 pub mod http_signals; // graceful shutdown of serve on SIGTERM/SIGINT and console control events

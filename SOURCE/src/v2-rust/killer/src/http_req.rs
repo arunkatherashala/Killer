@@ -1,11 +1,12 @@
-//! Hardened curl-backed HTTP client core, shared by every `http_*` builtin.
+//! Hardened HTTP client core, shared by every `http_*` builtin and the AI calls (llm_*, embeddings, streaming).
 //!
-//! curl is used in every build: the optional `tls-rustls` feature moves only TLS sockets and the TLS server in-process
-//! (an HTTP client on rustls would also need redirects, proxies, compression and HTTP/2, which curl provides).
+//! With the default `tls-rustls` feature a request is sent in-process by `http_native` (HTTP/1.1, keep-alive pool,
+//! rustls, proxies; #79). curl is used when `KILLER_HTTP_CURL=1`, without that feature, for `http_download`, and for a
+//! `socks*://` / `https://` proxy setting. Every check below runs first on both paths.
 //!
 //! Security properties (all unit-tested):
-//! - secrets never reach the process command line: URL, headers and body are sent to curl as a
-//!   config file on stdin (`curl -K -`), so API keys do not show up in `ps` or the task manager;
+//! - secrets never reach a process command line: the native path starts no process; on the curl path URL, headers
+//!   and body are sent to curl as a config file on stdin (`curl -K -`), so API keys do not show up in `ps`;
 //! - TLS verification is on; `-k` is only added with `insecure: true`;
 //! - `https://` is required, except `http://` to localhost / 127.0.0.1 / ::1 (or `allow_http: true`);
 //! - SSRF guard: link-local / cloud-metadata targets are always refused, loopback / private ranges unless
@@ -15,6 +16,7 @@
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::error::VmError;
@@ -69,6 +71,24 @@ pub struct Resp {
 
 fn curl_bin() -> Result<std::path::PathBuf, String> {
     crate::tool_path::curl()
+}
+
+static CURL_SPAWNS: AtomicUsize = AtomicUsize::new(0);
+
+/// curl processes started for HTTP requests by this process (tests: the native path starts none).
+pub fn curl_spawns() -> usize {
+    CURL_SPAWNS.load(Ordering::SeqCst)
+}
+
+/// Count one curl start (also used by `llm_stream`).
+pub fn note_curl_spawn() {
+    CURL_SPAWNS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Whether this request goes through the in-process client.
+#[cfg(feature = "tls-rustls")]
+fn native(spec: &ReqSpec) -> bool {
+    crate::http_native::handles(spec)
 }
 
 /// Host part of a URL (no userinfo, no port, no brackets), lowercase.
@@ -200,7 +220,7 @@ fn parse_ipv4_loose(host: &str) -> Option<std::net::Ipv4Addr> {
     Some(std::net::Ipv4Addr::from((addr | last) as u32))
 }
 
-fn env_on(name: &str) -> bool {
+pub(crate) fn env_on(name: &str) -> bool {
     matches!(std::env::var(name).as_deref(), Ok("1") | Ok("true") | Ok("yes"))
 }
 
@@ -261,10 +281,52 @@ fn check_class(class: NetClass, host: &str, spec: &ReqSpec) -> Result<(), String
     }
 }
 
+/// Where the SSRF guard allows a request to connect.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dial {
+    /// the URL holds this IP address (checked)
+    Literal(std::net::IpAddr),
+    /// the host name resolved to these addresses (all checked): connect only to them
+    Resolved(Vec<std::net::IpAddr>),
+    /// the name does not resolve here and a proxy is configured: the proxy resolves it
+    ByProxy,
+}
+
+/// The guard's check of one address of `host`.
+pub fn check_ip(ip: std::net::IpAddr, host: &str, spec: &ReqSpec) -> Result<(), String> {
+    check_class(classify_ip(ip), &format!("{} (resolves to {})", host, ip), spec)
+}
+
 /// SSRF guard. Checks IP literals, and resolves host names, refusing when any resolved address is blocked.
 /// Returns curl `resolve` pins for resolved names so curl connects to exactly the addresses checked (no DNS
 /// rebinding between check and connect). curl is run without -L, so redirects are never followed.
 pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
+    Ok(match check_target_dial(spec)? {
+        Dial::Resolved(addrs) => {
+            let list: Vec<String> = addrs
+                .iter()
+                .map(|ip| {
+                    if ip.is_ipv6() {
+                        format!("[{}]", ip)
+                    } else {
+                        ip.to_string()
+                    }
+                })
+                .collect();
+            let host = url_host(&spec.url).unwrap_or_default();
+            vec![format!(
+                "{}:{}:{}",
+                host.trim_end_matches('.'),
+                url_port(&spec.url),
+                list.join(",")
+            )]
+        }
+        _ => Vec::new(),
+    })
+}
+
+/// [`check_target`] with the addresses it allows (the in-process client connects to exactly those).
+pub fn check_target_dial(spec: &ReqSpec) -> Result<Dial, String> {
     let deny = |why: &str| Err(format!("Security: request refused by the SSRF guard: {}.", why));
     // The authority is judged exactly as curl will read it: no control characters, whitespace or backslashes
     // (curl and the URL parsers disagree about what they mean), so nothing can hide a different host.
@@ -300,7 +362,7 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
         return match addr.parse::<std::net::Ipv6Addr>() {
             Ok(ip) => {
                 check_class(classify_ip(std::net::IpAddr::V6(ip)), &host, spec)?;
-                Ok(Vec::new())
+                Ok(Dial::Literal(std::net::IpAddr::V6(ip)))
             }
             Err(_) => deny("the bracketed host is not a valid IPv6 address"),
         };
@@ -321,11 +383,11 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         check_class(classify_ip(ip), &host, spec)?;
-        return Ok(Vec::new());
+        return Ok(Dial::Literal(ip));
     }
     if let Some(ip) = parse_ipv4_loose(&host) {
         check_class(classify_v4(ip), &format!("{} ({})", host, ip), spec)?;
-        return Ok(Vec::new());
+        return Ok(Dial::Literal(std::net::IpAddr::V4(ip)));
     }
     use std::net::ToSocketAddrs;
     let port = url_port(&spec.url);
@@ -333,26 +395,16 @@ pub fn check_target(spec: &ReqSpec) -> Result<Vec<String>, String> {
     let addrs: Vec<std::net::IpAddr> = match (host.as_str(), port).to_socket_addrs() {
         Ok(it) => it.map(|a| a.ip()).collect(),
         // Behind a proxy the proxy resolves the name; the host is already restricted to plain DNS characters here.
-        Err(_) if proxy_configured() => return Ok(Vec::new()),
+        Err(_) if proxy_configured() => return Ok(Dial::ByProxy),
         Err(_) => return deny(&format!("cannot resolve host '{}' to check it", host)),
     };
     if addrs.is_empty() {
         return deny(&format!("host '{}' resolves to no address", host));
     }
     for ip in &addrs {
-        check_class(classify_ip(*ip), &format!("{} (resolves to {})", host, ip), spec)?;
+        check_ip(*ip, &host, spec)?;
     }
-    let list: Vec<String> = addrs
-        .iter()
-        .map(|ip| {
-            if ip.is_ipv6() {
-                format!("[{}]", ip)
-            } else {
-                ip.to_string()
-            }
-        })
-        .collect();
-    Ok(vec![format!("{}:{}:{}", host, port, list.join(","))])
+    Ok(Dial::Resolved(addrs))
 }
 
 /// Validate the URL against the scheme policy.
@@ -379,6 +431,11 @@ pub fn validate_url(url: &str, allow_http: bool) -> Result<(), String> {
         "Invalid URL: must start with https:// (or http:// for localhost)\nGot: {}",
         shown
     ))
+}
+
+/// Every header of `spec` passes [`check_header`].
+pub fn check_headers(spec: &ReqSpec) -> Result<(), String> {
+    spec.headers.iter().try_for_each(|(k, v)| check_header(k, v))
 }
 
 fn check_header(name: &str, value: &str) -> Result<(), String> {
@@ -531,6 +588,10 @@ fn split_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, String, &[u
 }
 
 fn one_attempt(spec: &ReqSpec) -> Result<Resp, (String, bool)> {
+    #[cfg(feature = "tls-rustls")]
+    if native(spec) {
+        return crate::http_native::exec_once(spec);
+    }
     let cfg = build_config(spec).map_err(|e| (e, false))?;
     let stdout = run_curl(spec, &cfg)?;
     if spec.output.is_some() {
@@ -547,6 +608,7 @@ fn one_attempt(spec: &ReqSpec) -> Result<Resp, (String, bool)> {
 /// Run curl with the argv of `spec` and `cfg` on stdin; curl's stdout, or (error, worth retrying).
 fn run_curl(spec: &ReqSpec, cfg: &str) -> Result<Vec<u8>, (String, bool)> {
     let curl = curl_bin().map_err(|e| (format!("curl not available: {}", e), false))?;
+    note_curl_spawn();
     let mut child = Command::new(curl)
         .args(build_argv(spec))
         .stdin(Stdio::piped())
@@ -616,10 +678,23 @@ pub fn fetch_bytes(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result
     warn_if_insecure(&cur);
     let mut hops = 0u32;
     loop {
-        let mut cfg = build_config(&cur)?;
-        cfg.push_str(&format!("max-filesize = {}\n", max_bytes));
-        let stdout = run_curl(&cur, &cfg).map_err(|(e, _)| e)?;
-        let (status, headers, _, body) = split_response(&stdout)?;
+        let stdout;
+        #[allow(unused_mut)]
+        let mut native_hop: Option<(u16, Vec<(String, String)>, Vec<u8>)> = None;
+        #[cfg(feature = "tls-rustls")]
+        if native(&cur) {
+            native_hop = Some(crate::http_native::fetch_once(&cur, max_bytes)?);
+        }
+        let (status, headers, body): (u16, Vec<(String, String)>, &[u8]) = match &native_hop {
+            Some((st, h, b)) => (*st, h.clone(), b.as_slice()),
+            None => {
+                let mut cfg = build_config(&cur)?;
+                cfg.push_str(&format!("max-filesize = {}\n", max_bytes));
+                stdout = run_curl(&cur, &cfg).map_err(|(e, _)| e)?;
+                let (st, h, _, b) = split_response(&stdout)?;
+                (st, h, b)
+            }
+        };
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let loc = headers.iter().find(|(k, _)| k == "location").map(|(_, v)| v.clone());
             let Some(loc) = loc else {

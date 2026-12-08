@@ -60,7 +60,7 @@ kore-engine = []
 mem-cap = []
 # TLS in-process through rustls (ring crypto, bundled Mozilla roots from webpki-roots) instead of the `openssl` helper
 # processes: tcp_connect_tls, wss://, tls_listen/tls_accept and serve({tls}). On by default (build with --no-default-features
-# for the openssl helpers); http_request still uses curl.
+# for the openssl helpers), and the HTTP client (src/http_native.rs, #79) instead of curl.
 tls-rustls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
 # Public-key JSON Web Tokens (jwt_sign / jwt_verify with RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA)
 # through the RustCrypto rsa, p256, p384 and ed25519-dalek crates. Off by default (see docs/CRYPTO.md).

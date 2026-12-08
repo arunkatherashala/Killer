@@ -1,0 +1,829 @@
+//! #79: the in-process HTTP/1.1 client behind `http_req::exec`, `fetch_bytes` and `llm_stream`, against servers on
+//! 127.0.0.1 written here: keep-alive reuse, chunked bodies, SSE streaming, timeouts, retries, the body limit, the
+//! redirect policy, a proxy (CONNECT and absolute-form), TLS verification with a test CA in `CURL_CA_BUNDLE`, the
+//! `insecure` warning, no process started for a request carrying an API key, and `KILLER_HTTP_CURL=1` parity.
+//! Tests that need environment variables (proxy, CA bundle, the curl switch) run the `killer_super` binary.
+//! The TLS tests make their certificates with the `openssl` tool and are skipped without it.
+#![cfg(feature = "tls-rustls")]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use killer_native::http_req::{curl_spawns, exec, fetch_bytes, ReqSpec};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// One request as the test server saw it.
+#[derive(Clone, Debug)]
+pub struct Req {
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+impl Req {
+    fn path(&self) -> &str {
+        self.head.split_whitespace().nth(1).unwrap_or("")
+    }
+    fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    }
+}
+
+/// Read one request (head and Content-Length body); None when the client closed the connection.
+fn read_req<R: Read>(r: &mut BufReader<R>) -> Option<Req> {
+    let mut head = String::new();
+    loop {
+        let mut l = String::new();
+        if r.read_line(&mut l).ok()? == 0 {
+            return None;
+        }
+        if l == "\r\n" || l == "\n" {
+            break;
+        }
+        head.push_str(&l);
+    }
+    let req = Req { head, body: Vec::new() };
+    let n: usize = req.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut body = vec![0u8; n];
+    r.read_exact(&mut body).ok()?;
+    Some(Req { body, ..req })
+}
+
+/// A test server: `handler(request, stream, request number)` writes the reply and returns whether to keep the
+/// connection open. Counts the TCP connections it accepted.
+pub struct Server {
+    pub port: u16,
+    pub conns: Arc<AtomicUsize>,
+    pub reqs: Arc<Mutex<Vec<Req>>>,
+}
+
+impl Server {
+    pub fn start<F>(handler: F) -> Server
+    where
+        F: Fn(&Req, &mut TcpStream, usize) -> bool + Send + Sync + 'static,
+    {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let conns = Arc::new(AtomicUsize::new(0));
+        let reqs = Arc::new(Mutex::new(Vec::new()));
+        let h = Arc::new(handler);
+        let (c2, r2) = (conns.clone(), reqs.clone());
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                c2.fetch_add(1, Ordering::SeqCst);
+                let (h, r2) = (h.clone(), r2.clone());
+                std::thread::spawn(move || {
+                    let mut rd = BufReader::new(s.try_clone().unwrap());
+                    while let Some(req) = read_req(&mut rd) {
+                        let n = {
+                            let mut g = r2.lock().unwrap();
+                            g.push(req.clone());
+                            g.len()
+                        };
+                        if !h(&req, &mut s, n) {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        Server { port, conns, reqs }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{}", self.port, path)
+    }
+
+    pub fn count(&self) -> usize {
+        self.reqs.lock().unwrap().len()
+    }
+}
+
+pub fn reply(s: &mut TcpStream, status: &str, extra: &str, body: &[u8]) {
+    let head = format!("HTTP/1.1 {}\r\nContent-Length: {}\r\n{}\r\n", status, body.len(), extra);
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(body);
+}
+
+/// An echo server: replies 200 with "<method> <path> <body>".
+fn echo() -> Server {
+    Server::start(|r, s, _| {
+        let m = r.head.split_whitespace().next().unwrap_or("").to_string();
+        let b = format!("{} {} {}", m, r.path(), String::from_utf8_lossy(&r.body));
+        reply(s, "200 OK", "Content-Type: text/plain\r\n", b.as_bytes());
+        true
+    })
+}
+
+fn spec(method: &str, url: &str) -> ReqSpec {
+    let mut s = ReqSpec::new(method, url);
+    s.allow_private = true;
+    s.timeout_s = 10.0;
+    s
+}
+
+// ------------------------------------------------------------------------------------------- in-process tests
+
+#[test]
+fn keep_alive_reuses_one_connection_for_many_requests() {
+    let srv = echo();
+    for i in 0..10 {
+        let mut s = spec(if i % 2 == 0 { "GET" } else { "POST" }, &srv.url(&format!("/r{}", i)));
+        if i % 2 == 1 {
+            s.body = Some(format!("{{\"i\":{}}}", i));
+        }
+        let r = exec(&s).unwrap();
+        assert_eq!(r.status, 200);
+        let want = if i % 2 == 0 {
+            format!("GET /r{} ", i)
+        } else {
+            format!("POST /r{} {{\"i\":{}}}", i, i)
+        };
+        assert_eq!(r.body, want);
+    }
+    assert_eq!(srv.count(), 10);
+    assert_eq!(
+        srv.conns.load(Ordering::SeqCst),
+        1,
+        "all ten requests should share one connection"
+    );
+}
+
+#[test]
+fn chunked_bodies_are_decoded_and_the_connection_is_kept() {
+    let srv = Server::start(|_, s, _| {
+        let _ = s.write_all(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: b\r\n\r\n5;ext=1\r\nhello\r\n7\r\n, world\r\n0\r\nX-Trailer: t\r\n\r\n",
+        );
+        true
+    });
+    for _ in 0..3 {
+        let r = exec(&spec("GET", &srv.url("/c"))).unwrap();
+        assert_eq!(r.body, "hello, world");
+        assert!(r.headers.contains(&("x-a".to_string(), "b".to_string())));
+        assert!(r.raw_head.starts_with("HTTP/1.1 200 OK"), "{}", r.raw_head);
+    }
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_pooled_connection_closed_by_the_server_is_replaced() {
+    // the server answers keep-alive style, then closes the connection: the next request must still work
+    let srv = Server::start(|_, s, _| {
+        reply(s, "200 OK", "", b"ok");
+        false
+    });
+    for _ in 0..3 {
+        assert_eq!(exec(&spec("POST", &srv.url("/x"))).unwrap().body, "ok");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(srv.count(), 3, "each request reached the server exactly once");
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn http_1_0_bodies_read_to_the_end_head_and_204() {
+    let srv = Server::start(|r, s, _| {
+        if r.path() == "/old" {
+            let _ = s.write_all(b"HTTP/1.0 200 OK\r\nX-Old: 1\r\n\r\nuntil the end");
+            return false;
+        }
+        if r.path() == "/none" {
+            let _ = s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+            return true;
+        }
+        reply(s, "200 OK", "X-Head: yes\r\n", b"body-not-sent-for-head");
+        true
+    });
+    assert_eq!(exec(&spec("GET", &srv.url("/old"))).unwrap().body, "until the end");
+    let r = exec(&spec("GET", &srv.url("/none"))).unwrap();
+    assert_eq!((r.status, r.body.as_str()), (204, ""));
+    // a HEAD reply carries a Content-Length but no body
+    let hs = Server::start(|_, s, _| {
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\nX-Head: yes\r\n\r\n");
+        true
+    });
+    let mut h = spec("HEAD", &hs.url("/h"));
+    h.head = true;
+    let r = exec(&h).unwrap();
+    assert!(r.raw_head.contains("X-Head: yes") && r.body.is_empty(), "{:?}", r);
+    // the connection stays in step after a HEAD
+    let r = exec(&h).unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(hs.conns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_timeout_is_a_deadline_for_the_whole_request() {
+    let srv = Server::start(|_, s, _| {
+        std::thread::sleep(Duration::from_secs(4));
+        reply(s, "200 OK", "", b"late");
+        true
+    });
+    let mut s = spec("GET", &srv.url("/slow"));
+    s.timeout_s = 0.5;
+    let t = Instant::now();
+    let e = exec(&s).unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(3), "took {:?}", t.elapsed());
+}
+
+#[test]
+fn a_dribbling_server_cannot_stretch_the_timeout() {
+    let srv = Server::start(|_, s, _| {
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+        for _ in 0..100 {
+            if s.write_all(b"x").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    });
+    let mut s = spec("GET", &srv.url("/drip"));
+    s.timeout_s = 1.0;
+    let t = Instant::now();
+    let e = exec(&s).unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(4), "took {:?}", t.elapsed());
+}
+
+#[test]
+fn retries_back_off_on_5xx_and_connection_errors() {
+    let srv = Server::start(|_, s, n| {
+        if n <= 2 {
+            reply(s, "503 Service Unavailable", "", b"busy");
+        } else {
+            reply(s, "200 OK", "", b"done");
+        }
+        true
+    });
+    let mut s = spec("GET", &srv.url("/flaky"));
+    s.retries = 3;
+    let t = Instant::now();
+    let r = exec(&s).unwrap();
+    assert_eq!((r.status, r.body.as_str()), (200, "done"));
+    assert_eq!(srv.count(), 3);
+    // backoff 200 ms + 400 ms
+    assert!(t.elapsed() >= Duration::from_millis(550), "{:?}", t.elapsed());
+    // without retries the 5xx is returned as is
+    let s2 = spec(
+        "GET",
+        &Server::start(|_, s, _| {
+            reply(s, "502 Bad Gateway", "", b"no");
+            true
+        })
+        .url("/"),
+    );
+    assert_eq!(exec(&s2).unwrap().status, 502);
+    // a refused connection is retried, then reported
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut s3 = spec("GET", &format!("http://127.0.0.1:{}/", port));
+    s3.retries = 1;
+    let e = exec(&s3).unwrap_err();
+    assert!(e.contains("Failed to connect"), "{e}");
+}
+
+#[test]
+fn fetch_bytes_stops_at_its_byte_limit() {
+    let srv = Server::start(|r, s, _| {
+        match r.path() {
+            "/big" => reply(s, "200 OK", "", &vec![b'a'; 5000]),
+            "/bigchunked" => {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+                for _ in 0..50 {
+                    let _ = s.write_all(b"64\r\n");
+                    let _ = s.write_all(&[b'b'; 100]);
+                    let _ = s.write_all(b"\r\n");
+                }
+                let _ = s.write_all(b"0\r\n\r\n");
+            }
+            _ => reply(s, "200 OK", "", &[b'c'; 500]),
+        }
+        true
+    });
+    let e = fetch_bytes(&spec("GET", &srv.url("/big")), 0, 1000).unwrap_err();
+    assert!(e.contains("larger than 1000 bytes"), "{e}");
+    let e = fetch_bytes(&spec("GET", &srv.url("/bigchunked")), 0, 1000).unwrap_err();
+    assert!(e.contains("larger than 1000 bytes"), "{e}");
+    let (st, b) = fetch_bytes(&spec("GET", &srv.url("/small")), 0, 1000).unwrap();
+    assert_eq!((st, b.len()), (200, 500));
+}
+
+#[test]
+fn redirects_are_not_followed_by_exec_and_are_guarded_by_fetch_bytes() {
+    let srv = Server::start(|r, s, _| {
+        match r.path() {
+            "/go" => reply(s, "302 Found", "Location: /target\r\n", b""),
+            "/meta" => reply(
+                s,
+                "302 Found",
+                "Location: http://169.254.169.254/latest/meta-data/\r\n",
+                b"",
+            ),
+            "/loop" => reply(s, "302 Found", "Location: /loop\r\n", b""),
+            _ => reply(s, "200 OK", "", b"arrived"),
+        }
+        true
+    });
+    // exec (http_request, llm_*) never follows: the 302 comes back
+    let r = exec(&spec("GET", &srv.url("/go"))).unwrap();
+    assert_eq!(r.status, 302);
+    assert!(r.headers.contains(&("location".to_string(), "/target".to_string())));
+    assert!(srv.reqs.lock().unwrap().iter().all(|q| q.path() != "/target"));
+    // fetch_bytes follows, checking every hop
+    let (st, b) = fetch_bytes(&spec("GET", &srv.url("/go")), 3, 1 << 20).unwrap();
+    assert_eq!((st, b.as_slice()), (200, &b"arrived"[..]));
+    let e = fetch_bytes(&spec("GET", &srv.url("/meta")), 3, 1 << 20).unwrap_err();
+    assert!(e.contains("SSRF") && e.contains("169.254.169.254"), "{e}");
+    let e = fetch_bytes(&spec("GET", &srv.url("/loop")), 3, 1 << 20).unwrap_err();
+    assert!(e.contains("too many redirects"), "{e}");
+}
+
+#[test]
+fn sse_streams_arrive_as_they_are_sent() {
+    let srv = Server::start(|_, s, _| {
+        let _ =
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
+        for w in ["Hello", " streaming", " world"] {
+            let ev = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n", w);
+            let _ = s.write_all(format!("{:x}\r\n{}\r\n", ev.len(), ev).as_bytes());
+            let _ = s.flush();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let done = "data: [DONE]\n\n";
+        let _ = s.write_all(format!("{:x}\r\n{}\r\n0\r\n\r\n", done.len(), done).as_bytes());
+        true
+    });
+    use killer_native::llm_stream::{build_plan, StreamSource};
+    use killer_native::value::{SharedDict, Value};
+    let o = SharedDict::from_pairs(
+        [
+            ("provider", "openai_compatible"),
+            ("model", "m"),
+            ("base_url", &format!("http://127.0.0.1:{}/v1", srv.port)),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), Value::Str(v.to_string().into())))
+        .collect(),
+    );
+    let before = curl_spawns();
+    let plan = build_plan(&o, &[("user".to_string(), "hi".to_string())]).unwrap();
+    let t = Instant::now();
+    let mut src = StreamSource::start(plan).unwrap();
+    let first = src.next_chunk().unwrap();
+    let first_at = t.elapsed();
+    let mut all = first.clone().unwrap_or_default();
+    while let Some(c) = src.next_chunk().unwrap() {
+        all.push_str(&c);
+    }
+    assert_eq!(first.as_deref(), Some("Hello"));
+    assert_eq!(all, "Hello streaming world");
+    assert!(
+        first_at < Duration::from_millis(500),
+        "first chunk only after {:?}",
+        first_at
+    );
+    assert!(t.elapsed() >= Duration::from_millis(800), "{:?}", t.elapsed());
+    assert_eq!(curl_spawns(), before, "a stream must not start curl");
+    assert!(srv.reqs.lock().unwrap()[0].path().ends_with("/chat/completions"));
+}
+
+#[test]
+fn an_api_key_travels_only_on_the_socket_and_no_process_is_started() {
+    let srv = echo();
+    let before = curl_spawns();
+    let mut s = spec("POST", &srv.url("/v1/embeddings"));
+    s.headers
+        .push(("Authorization".into(), "Bearer sk-test-NEVER-IN-ARGV".into()));
+    s.headers.push(("Content-Type".into(), "application/json".into()));
+    s.body = Some("{\"input\":[\"x\"]}".into());
+    let r = exec(&s).unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(curl_spawns(), before, "no curl process may be started");
+    let seen = srv.reqs.lock().unwrap()[0].clone();
+    assert_eq!(
+        seen.header("authorization").as_deref(),
+        Some("Bearer sk-test-NEVER-IN-ARGV")
+    );
+    assert_eq!(seen.header("accept-encoding").as_deref(), Some("identity"));
+    assert_eq!(seen.header("user-agent").as_deref(), Some("KillerLang/2.1"));
+}
+
+#[test]
+fn the_ssrf_guard_and_header_checks_still_run_first() {
+    let srv = echo();
+    let mut s = spec("GET", &srv.url("/"));
+    s.allow_private = false;
+    let e = exec(&s).unwrap_err();
+    assert!(e.contains("SSRF"), "{e}");
+    let mut s = spec("GET", &srv.url("/"));
+    s.headers.push(("X-A".into(), "v\r\nEvil: 1".into()));
+    assert!(exec(&s).unwrap_err().contains("invalid header"));
+    assert!(exec(&spec("GET", "http://example.com/"))
+        .unwrap_err()
+        .contains("HTTPS is required"));
+    assert_eq!(srv.count(), 0);
+}
+
+// ------------------------------------------------------------------------------------- tests through the CLI
+
+struct Dir(PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(tag: &str) -> Dir {
+    let d = std::env::temp_dir().join(format!(
+        "killer_hn_{}_{}_{}",
+        tag,
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    Dir(d)
+}
+
+/// Run a script with `killer_super`; proxy / CA / curl-switch variables are cleared first, then `env` applied.
+fn killer(src: &str, env: &[(&str, &str)]) -> (bool, String, String) {
+    let d = temp_dir("run");
+    let path = d.0.join("t.killer");
+    std::fs::write(&path, src).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_killer_super"));
+    cmd.arg(&path).arg("--run");
+    for k in [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "HTTP_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+        "no_proxy",
+        "NO_PROXY",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "KILLER_HTTP_CURL",
+        "KILLER_CURL",
+    ] {
+        cmd.env_remove(k);
+    }
+    cmd.env("KILLER_ALLOW_PRIVATE_NET", "1")
+        .env("KILLER_CACHE_DIR", d.0.join("cache"));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let o = cmd.output().unwrap();
+    let norm = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n").trim().to_string();
+    (o.status.success(), norm(&o.stdout), norm(&o.stderr))
+}
+
+fn get_script(url: &str, extra: &str) -> String {
+    format!(
+        "try {{\n  r = http_request({{\"url\": \"{}\", \"timeout\": 10{}}})\n  println(r[\"status\"], r[\"body\"])\n}} catch e {{\n  println(\"ERR \" + str(e))\n}}\n",
+        url, extra
+    )
+}
+
+fn have(tool: &str) -> bool {
+    Command::new(tool)
+        .arg(if tool == "openssl" { "version" } else { "--version" })
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// A test CA (ca.pem) and a server certificate it signed for localhost, 127.0.0.1 and proxied.killer.invalid.
+fn pki() -> Option<Dir> {
+    if !have("openssl") {
+        eprintln!("openssl not found: skipping");
+        return None;
+    }
+    let d = temp_dir("pki");
+    std::fs::write(
+        d.0.join("o.cnf"),
+        "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = unused\n[leaf]\nbasicConstraints = CA:FALSE\n\
+         keyUsage = critical,digitalSignature,keyEncipherment\nextendedKeyUsage = serverAuth\n\
+         subjectAltName = DNS:localhost,DNS:proxied.killer.invalid,IP:127.0.0.1\n",
+    )
+    .unwrap();
+    let ossl = |args: &[&str]| {
+        let o = Command::new("openssl")
+            .env("MSYS_NO_PATHCONV", "1")
+            .env("OPENSSL_CONF", d.0.join("o.cnf"))
+            .current_dir(&d.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "openssl {:?}: {}",
+            args,
+            String::from_utf8_lossy(&o.stderr)
+        );
+    };
+    let ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
+    let mut a = vec!["req", "-x509"];
+    a.extend(ec);
+    a.extend([
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
+        "-days",
+        "3650",
+        "-subj",
+        "/CN=Killer Test CA",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+    ]);
+    ossl(&a);
+    let mut a = vec!["req"];
+    a.extend(ec);
+    a.extend(["-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=localhost"]);
+    ossl(&a);
+    ossl(&[
+        "x509",
+        "-req",
+        "-in",
+        "leaf.csr",
+        "-CA",
+        "ca.pem",
+        "-CAkey",
+        "ca.key",
+        "-CAcreateserial",
+        "-out",
+        "leaf.pem",
+        "-days",
+        "365",
+        "-extfile",
+        "o.cnf",
+        "-extensions",
+        "leaf",
+    ]);
+    Some(d)
+}
+
+/// An HTTPS echo server (rustls) with the leaf certificate of `pki`; counts TCP connections.
+fn tls_server(pki: &Path) -> (u16, Arc<AtomicUsize>) {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(pki.join("leaf.pem"))
+        .unwrap()
+        .map(|c| c.unwrap())
+        .collect();
+    let key = PrivateKeyDer::from_pem_file(pki.join("leaf.key")).unwrap();
+    let cfg = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap(),
+    );
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let conns = Arc::new(AtomicUsize::new(0));
+    let c2 = conns.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(s) = s else { continue };
+            c2.fetch_add(1, Ordering::SeqCst);
+            let cfg = cfg.clone();
+            std::thread::spawn(move || {
+                let Ok(conn) = rustls::ServerConnection::new(cfg) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(conn, s);
+                loop {
+                    let mut rd = BufReader::new(&mut tls);
+                    let Some(req) = read_req(&mut rd) else { return };
+                    drop(rd);
+                    let body = format!("secure {}", req.path());
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                    if tls
+                        .write_all(head.as_bytes())
+                        .and_then(|_| tls.write_all(body.as_bytes()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let _ = tls.flush();
+                }
+            });
+        }
+    });
+    (port, conns)
+}
+
+#[test]
+fn https_is_verified_against_the_ca_bundle_and_insecure_warns() {
+    let Some(p) = pki() else { return };
+    let (port, conns) = tls_server(&p.0);
+    let ca = p.0.join("ca.pem").to_string_lossy().to_string();
+    let url = format!("https://127.0.0.1:{}/a", port);
+    // the test CA is in no trust store: refused
+    let (_, out, _) = killer(&get_script(&url, ""), &[]);
+    assert!(
+        out.starts_with("ERR") && out.contains("certificate verify failed"),
+        "{out}"
+    );
+    // CURL_CA_BUNDLE (or SSL_CERT_FILE) adds it
+    let (_, out, err) = killer(&get_script(&url, ""), &[("CURL_CA_BUNDLE", &ca)]);
+    assert_eq!(out, "200 secure /a", "{err}");
+    let (_, out, _) = killer(&get_script(&url, ""), &[("SSL_CERT_FILE", &ca)]);
+    assert_eq!(out, "200 secure /a");
+    // a CA file that does not exist is an error, not a silent fallback
+    let (_, out, _) = killer(&get_script(&url, ""), &[("CURL_CA_BUNDLE", "/no/such/ca.pem")]);
+    assert!(out.starts_with("ERR") && out.contains("certificate file"), "{out}");
+    // insecure: true works without the CA and names the host on stderr
+    let (_, out, err) = killer(&get_script(&url, ", \"insecure\": true"), &[]);
+    assert_eq!(out, "200 secure /a");
+    assert!(
+        err.contains("TLS certificate verification is DISABLED for 127.0.0.1"),
+        "{err}"
+    );
+    // keep-alive over TLS: five requests, one connection
+    let before = conns.load(Ordering::SeqCst);
+    let src = format!(
+        "for i in range(5) {{\n  r = http_request({{\"url\": \"https://127.0.0.1:{}/k\" + str(i), \"timeout\": 10}})\n  println(r[\"body\"])\n}}\n",
+        port
+    );
+    let (_, out, err) = killer(&src, &[("CURL_CA_BUNDLE", &ca)]);
+    assert_eq!(
+        out, "secure /k0\nsecure /k1\nsecure /k2\nsecure /k3\nsecure /k4",
+        "{err}"
+    );
+    assert_eq!(conns.load(Ordering::SeqCst) - before, 1);
+}
+
+/// A tiny proxy: CONNECT is tunnelled to 127.0.0.1:`tls_port` whatever host it names; an absolute-form request is
+/// answered by the proxy itself with its request line. Records every request head it receives.
+fn proxy(tls_port: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let seen = s2.clone();
+            std::thread::spawn(move || {
+                let mut rd = BufReader::new(s.try_clone().unwrap());
+                let Some(req) = read_req(&mut rd) else { return };
+                seen.lock().unwrap().push(req.head.clone());
+                let line = req.head.lines().next().unwrap_or("").to_string();
+                if line.starts_with("CONNECT ") {
+                    let Ok(up) = TcpStream::connect(("127.0.0.1", tls_port)) else {
+                        return;
+                    };
+                    let _ = s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+                    let (mut a, mut b) = (up.try_clone().unwrap(), s.try_clone().unwrap());
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut b, &mut a);
+                        let _ = a.shutdown(std::net::Shutdown::Write);
+                    });
+                    let mut up = up;
+                    let _ = std::io::copy(&mut up, &mut s);
+                    let _ = s.shutdown(std::net::Shutdown::Write);
+                } else {
+                    let body = format!("via {}", line);
+                    reply(&mut s, "200 OK", "Connection: close\r\n", body.as_bytes());
+                }
+            });
+        }
+    });
+    (port, seen)
+}
+
+#[test]
+fn proxies_are_used_with_connect_and_absolute_form_and_no_proxy_is_honoured() {
+    let Some(p) = pki() else { return };
+    let (tls_port, _) = tls_server(&p.0);
+    let (pport, seen) = proxy(tls_port);
+    let ca = p.0.join("ca.pem").to_string_lossy().to_string();
+    let proxy_url = format!("http://user:pw@127.0.0.1:{}", pport);
+    // https through CONNECT; the proxy resolves the name, the certificate is checked for it
+    let url = format!("https://proxied.killer.invalid:{}/p", tls_port);
+    let (_, out, err) = killer(
+        &get_script(&url, ""),
+        &[("HTTPS_PROXY", &proxy_url), ("CURL_CA_BUNDLE", &ca)],
+    );
+    assert_eq!(out, "200 secure /p", "{err}");
+    {
+        let g = seen.lock().unwrap();
+        let h = g.last().unwrap();
+        assert!(
+            h.starts_with(&format!("CONNECT proxied.killer.invalid:{} HTTP/1.1", tls_port)),
+            "{h}"
+        );
+        assert!(h.contains("Proxy-Authorization: Basic dXNlcjpwdw=="), "{h}");
+    }
+    // plain http through the proxy: absolute-form request line
+    let url = "http://proxied.killer.invalid:81/x?q=1";
+    let (_, out, _) = killer(
+        &get_script(url, ", \"allow_http\": true"),
+        &[("HTTP_PROXY", &proxy_url)],
+    );
+    assert_eq!(out, "200 via GET http://proxied.killer.invalid:81/x?q=1 HTTP/1.1");
+    // NO_PROXY sends it direct (and the name does not resolve)
+    let n = seen.lock().unwrap().len();
+    let (_, out, _) = killer(
+        &get_script(url, ", \"allow_http\": true"),
+        &[("HTTP_PROXY", &proxy_url), ("NO_PROXY", "localhost,.killer.invalid")],
+    );
+    assert!(out.starts_with("ERR") && out.contains("resolve"), "{out}");
+    // loopback never goes through a proxy
+    let srv = echo();
+    let (_, out, _) = killer(&get_script(&srv.url("/direct"), ""), &[("HTTP_PROXY", &proxy_url)]);
+    assert_eq!(out, "200 GET /direct");
+    assert_eq!(seen.lock().unwrap().len(), n, "the proxy saw no request for these two");
+}
+
+/// An OpenAI-compatible embeddings endpoint and a few plain routes.
+fn ai_server() -> Server {
+    Server::start(|r, s, _| {
+        match r.path() {
+            p if p.ends_with("/embeddings") => reply(
+                s,
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                br#"{"object":"list","data":[{"index":0,"embedding":[0.25,0.5,0.75]}]}"#,
+            ),
+            "/missing" => reply(s, "404 Not Found", "X-Test: nope\r\n", b"{\"error\":\"missing\"}"),
+            _ => {
+                let b = format!("{} {}", r.path(), String::from_utf8_lossy(&r.body));
+                reply(s, "200 OK", "X-Test: yes\r\n", b.as_bytes());
+            }
+        }
+        true
+    })
+}
+
+fn embed_script(port: u16) -> String {
+    format!(
+        "v = llm_embed({{\"provider\": \"openai_compatible\", \"base_url\": \"http://127.0.0.1:{}/v1\", \"model\": \"m\", \"key\": \"sk-test-SECRET-79\", \"cache\": false}}, \"hello\")\nprintln(v)\n",
+        port
+    )
+}
+
+#[test]
+fn no_process_is_started_for_a_request_with_an_api_key() {
+    // with curl made unavailable the request still works: nothing was started, so no argument list could hold the
+    // key; the key reached the server in the Authorization header
+    let srv = ai_server();
+    let nocurl = std::env::temp_dir().join("killer_no_such_curl_79.exe");
+    let nocurl = nocurl.to_string_lossy().to_string();
+    let (_, out, err) = killer(&embed_script(srv.port), &[("KILLER_CURL", &nocurl)]);
+    assert_eq!(out, "[0.25, 0.5, 0.75]", "{err}");
+    let seen = srv.reqs.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        seen.header("authorization").as_deref(),
+        Some("Bearer sk-test-SECRET-79")
+    );
+    // the switch really selects curl: the same run now fails for want of it
+    let (_, out, err) = killer(
+        &embed_script(srv.port),
+        &[("KILLER_CURL", &nocurl), ("KILLER_HTTP_CURL", "1")],
+    );
+    assert!(format!("{out}{err}").contains("curl"), "{out} {err}");
+    assert!(
+        !format!("{out}{err}").contains("sk-test-SECRET-79"),
+        "the key leaked into a message"
+    );
+}
+
+#[test]
+fn killer_http_curl_gives_the_same_results() {
+    if !have("curl") {
+        eprintln!("curl not found: skipping");
+        return;
+    }
+    let srv = ai_server();
+    let base = format!("http://127.0.0.1:{}", srv.port);
+    let src = format!(
+        "r = http_request({{\"url\": \"{b}/get?x=1\", \"timeout\": 10}})\nprintln(r[\"status\"], r[\"body\"], r[\"headers\"][\"x-test\"])\n\
+         r = http_request({{\"method\": \"POST\", \"url\": \"{b}/post\", \"body\": {{\"a\": 1}}, \"timeout\": 10}})\nprintln(r[\"status\"], r[\"body\"])\n\
+         r = http_request({{\"url\": \"{b}/missing\", \"timeout\": 10}})\nprintln(r[\"status\"], r[\"body\"], r[\"headers\"][\"x-test\"])\n\
+         println(http_get(\"{b}/plain\"))\nprintln(http_status(\"{b}/missing\"))\n\
+         println(http_post_json(\"{b}/pj\", {{\"k\": \"v\"}}))\n{e}",
+        b = base,
+        e = embed_script(srv.port)
+    );
+    let (_, native, e1) = killer(&src, &[]);
+    let (_, curl, e2) = killer(&src, &[("KILLER_HTTP_CURL", "1")]);
+    assert!(native.contains("200 /get?x=1"), "{native} {e1}");
+    assert_eq!(native, curl, "native:\n{native}\n{e1}\ncurl:\n{curl}\n{e2}");
+}
