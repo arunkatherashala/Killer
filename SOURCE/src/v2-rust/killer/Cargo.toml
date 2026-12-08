@@ -6,7 +6,6 @@ description = "Killer V2.1 - Native runtime with automatic type specialization (
 license = "MIT"
 authors = ["Sai Arun Kumar Katherashala <arunkatherashala@gmail.com>"]
 repository = "https://github.com/arunkatherashala/Killer"
-homepage = "https://github.com/arunkatherashala/Killer"
 documentation = "https://docs.rs/killer-native"
 readme = "README.md"
 keywords = ["language", "runtime", "vm", "jit", "ai"]
