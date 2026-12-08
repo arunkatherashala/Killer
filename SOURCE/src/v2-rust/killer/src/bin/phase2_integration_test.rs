@@ -53,7 +53,7 @@ fn main() {
     for metric in &metrics {
         println!(
             "| {:<18} | {:>5} ms        | {:>6.1} req/sec  | {:>6.1} MB    |",
-            &metric.framework, metric.avg_latency_ms, metric.throughput_req_sec, metric.memory_mb
+            metric.framework, metric.avg_latency_ms, metric.throughput_req_sec, metric.memory_mb
         );
     }
 
