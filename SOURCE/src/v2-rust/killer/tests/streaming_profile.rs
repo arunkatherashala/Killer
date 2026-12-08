@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+/// Upper bound for one script run.
+const RUN_LIMIT: Duration = Duration::from_secs(120);
+
 fn run(src: &str) -> String {
     let path = std::env::temp_dir().join(format!(
         "killer_sp_{}_{}.killer",
@@ -13,11 +16,17 @@ fn run(src: &str) -> String {
         NEXT.fetch_add(1, Ordering::SeqCst)
     ));
     std::fs::write(&path, src).unwrap();
-    let out = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
+    let child = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
         .arg(&path)
         .arg("--run")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    // Bounded: a stream that never ends fails this test after RUN_LIMIT instead of hanging the CI job (a macOS
+    // run on 83cc30a sat in an Anthropic stream test until the 40-minute step timeout).
+    let out = common::proc::wait_output(child, RUN_LIMIT);
     let _ = std::fs::remove_file(&path);
     format!(
         "{}{}",
@@ -339,11 +348,15 @@ fn run_super(src: &str, extra: &[&str]) -> String {
         NEXT.fetch_add(1, Ordering::SeqCst)
     ));
     std::fs::write(&path, src).unwrap();
-    let out = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
+    let child = net_cmd(env!("CARGO_BIN_EXE_killer_super"))
         .arg(&path)
         .args(extra)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    let out = common::proc::wait_output(child, RUN_LIMIT);
     let _ = std::fs::remove_file(&path);
     format!(
         "{}{}",
