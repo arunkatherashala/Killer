@@ -254,6 +254,45 @@ slot) when nothing can tell the difference:
   freed object box per site allocated until the next `new` there. `KILLER_NO_FIELD_SIZING=1`
   or `KILLER_NO_IC=1` turns it off; tests/obj_sites.rs runs every program all three ways.
 
+### Hidden classes (shapes) and leaf calls (#94b, design)
+
+Goal: make `c.inc()` (`this.n = this.n + this.step`) cheaper by replacing key compares with an
+integer check, and by entering small methods with less call bookkeeping. Nothing here may change
+what a script can observe.
+
+- **Shapes.** `ObjectInstance` gets a `shape: u32` (0 = no shape). Shapes live in a per-thread
+  table: a root shape per class (made at the first `new` of that class) and transitions
+  `(shape, field name) -> shape` for each added field, so objects of a class that add fields in
+  the same order share one shape, and a different order gives a different one. The slot of a field
+  in a shape is its position in the object's field vector. The field store stays the existing
+  `FieldMap` (insertion-ordered entry vector, linear while small), so a shape is a summary of the
+  key order, not a second copy of it.
+- **Lookups.** A per-instruction cache (a table by instruction index, keyed by the program like
+  `field_flags`): `(shape, slot)`. A `this.x` / `obj.x` read checks `object.shape == cached` and
+  reads entry `slot` with no key compare and no method-name check (an entry is only filled on the
+  plain path, after the field was found and the name is not a method). A write `obj.x = v` to an
+  existing field does the same (the entry is only filled when no `set x` accessor exists; methods
+  are static per program). A method call (`CallMethodDynamic`) can compare the shape instead of
+  the class name (a shape belongs to one class).
+- **Fallbacks.** Any miss runs today's path and refills the entry. An object loses its shape
+  (0, for good) when its field map stops being a small vector (a 9th field or a removed field) or
+  when code outside the shape-aware setters gets mutable access to the fields (`fields_mut()`
+  clears it: `objects.rs`, data quality, generics, Python bridge). Fields added after construction
+  or in a method take a transition (or lose the shape). Setters and getters, `__getitem__` /
+  `__setitem__`, `obj["x"]` and reflection (`keys`, `fields`, `json_stringify`, printing) use the
+  field map as today. Copies that leave the thread (`detached()`: `parallel_map`, `async_spawn`,
+  worker VMs) and objects rebuilt from data (Ghost, JSON, checkpoints) get shape 0, since shape ids
+  are per thread. Inheritance: a subclass has its own root, `super.init` adds fields to it.
+- **Order.** The field vector is unchanged, so printing, iteration and JSON order are the same.
+- **Leaf call path.** On a method-cache hit for a method with no parameters, `this` in a slot and a
+  scope-free body (`Program::scopeless`), the call pushes the return address with a leaf mark and a
+  pooled frame holding only `this`; `Ret` checks the mark first and only pops the frame (such a
+  body has no `try`, no closure frame and no call scope). No frameless executor.
+- **Estimate first.** An upper-bound prototype (temporary switches: reads and writes by a cached
+  position with no check at all, the method cache without the class compare, the leaf path)
+  bounds what shapes can save; if that is under the measurement noise, shapes are not built.
+  The results are in bench/RESULTS.md ("#94b").
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,
