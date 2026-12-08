@@ -72,6 +72,10 @@ Overall, 24 benchmark pairs against CPython 3.12:
 The geometric mean of the Killer/Python cycle ratios is 0.66, or 0.85 without the two algorithmic
 outliers. Source: [`bench/RESULTS.md`](../bench/RESULTS.md), "Final measurement after Phase 2-3".
 
+After that table, #91 re-measured the three slower pairs (three sets each, "#91" in RESULTS.md): nested_data
+1.15-1.20x and closures 1.14-1.20x are now about equal within Python's spread; obj_methods 1.37-1.48x is still slower.
+So one pair is still clearly slower: obj_methods (next: #94).
+
 ## Where compounding really happens
 
 The hypothesis is that the ladder appears when one program uses every lever at once. No program has

@@ -17,6 +17,8 @@ were running. **No Linux, macOS or ARM numbers exist.** Do not extrapolate.
   cycles, 9 alternating rounds; geometric mean Killer/Python 0.66, 0.85 without str_concat and memo_recursion, median
   0.87; faster on 10 pairs, about equal on 11, slower on 3: closures, nested_data, obj_methods). The older wall-clock
   table (geometric mean 2.14 -> 1.81) and the round 3 figure of 1.52 are superseded history.
+* After that table, #91 re-measured the three slower pairs (three sets each, "#91" in RESULTS.md): nested_data
+  1.15-1.20x and closures 1.14-1.20x are now about equal within Python's spread; obj_methods 1.37-1.48x is still slower.
 
 ## What is fast
 
@@ -32,7 +34,8 @@ were running. **No Linux, macOS or ARM numbers exist.** Do not extrapolate.
 ## What is slower than Python
 
 **Current (cycles, "Final measurement after Phase 2-3" in RESULTS.md, groups by the measured noise band):** slower are
-obj_methods 1.63, nested_data 1.49 and closures 1.29. About equal (within the spread of 1): list_comp 1.21,
+obj_methods 1.63, nested_data 1.49 and closures 1.29 (after #91: obj_methods 1.37-1.48 still slower; nested_data
+1.15-1.20 and closures 1.14-1.20 now about equal). About equal (within the spread of 1): list_comp 1.21,
 recursion_objects 1.11, dict_ops 1.10, try_catch 1.09, word_freq 1.05, split_join 1.01, json_bench 0.94, str_index 0.90,
 str_index_unicode 0.88. str_index_long (0.85), sorted_key (0.81) and list_ops (0.69) are faster. The table below is the
 old wall-clock history and no longer describes the current build.

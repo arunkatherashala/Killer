@@ -134,7 +134,9 @@ cycles, 9 alternating rounds, one Windows machine under load; Python's own runs 
 table's noise bands Killer is faster on 10 pairs, about equal on 11 and slower on 3 (closures 1.29x,
 nested_data 1.49x, obj_methods 1.63x); the geometric mean of Killer/Python cycles is 0.66 over all pairs and
 0.85 without the two algorithmic outliers (str_concat, memo_recursion), median 0.87. Reproduce with
-`python bench/run.py -n 9 --warmup 1 --alternate` (set `KILLER_BIN`). No other performance claim is made here.
+`python bench/run.py -n 9 --warmup 1 --alternate` (set `KILLER_BIN`). After that table, #91 re-measured the three slower pairs (three sets each, "#91" in RESULTS.md): nested_data
+1.15-1.20x and closures 1.14-1.20x are now about equal within Python's spread; obj_methods 1.37-1.48x is still slower.
+No other performance claim is made here.
 
 ## Calling C libraries (FFI)
 
