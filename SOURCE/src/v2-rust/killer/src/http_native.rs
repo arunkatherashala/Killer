@@ -480,7 +480,7 @@ fn io_fail(e: &io::Error) -> Fail {
 fn pool_key(u: &Url, proxy: &Option<Proxy>, spec: &ReqSpec) -> String {
     let via = proxy
         .as_ref()
-        .map(|p| format!("{}:{}", p.host, p.port))
+        .map(|p| format!("{}:{}:{}", p.host, p.port, p.auth.as_deref().unwrap_or("")))
         .unwrap_or_default();
     let tls = if u.https {
         crate::http_native_tls::profile(spec.insecure)
@@ -1176,6 +1176,17 @@ mod tests {
             "{t}"
         );
         assert!(!t.contains("Content-Length"), "{t}");
+    }
+
+    #[test]
+    fn proxy_credentials_are_part_of_the_pool_identity() {
+        let u = Url::parse("http://target.example/x").unwrap();
+        let spec = ReqSpec::new("GET", &u.target);
+        let first = Some(parse_proxy("http://alice:one@proxy.example:3128").unwrap());
+        let second = Some(parse_proxy("http://bob:two@proxy.example:3128").unwrap());
+
+        assert_ne!(pool_key(&u, &first, &spec), pool_key(&u, &second, &spec));
+        assert_eq!(pool_key(&u, &first, &spec), pool_key(&u, &first, &spec));
     }
 
     #[test]
