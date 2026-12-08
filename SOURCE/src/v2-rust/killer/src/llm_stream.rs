@@ -1,9 +1,10 @@
 //! Streaming LLM output: `llm_stream(opts, prompt)` and `llm_stream_cb(opts, prompt, fn)`.
 //!
 //! `llm_stream` returns a lazy generator of text chunks (deltas): the request is sent when the
-//! first chunk is asked for and curl is read incrementally, so `for chunk in llm_stream(..)`
-//! prints text as the model produces it and `break` (or `gen_close(g)`) stops consuming; the curl
-//! child is killed when the generator is closed, finished, or the VM is dropped.
+//! first chunk is asked for and the response is read incrementally (in-process by `http_native`, or from
+//! curl with `KILLER_HTTP_CURL=1`), so `for chunk in llm_stream(..)` prints text as the model produces it
+//! and `break` (or `gen_close(g)`) stops consuming; the connection is closed (or the curl child killed)
+//! when the generator is closed, finished, or the VM is dropped.
 //! `llm_stream_cb(opts, prompt, fn)` calls `fn(chunk)` per delta (return `false` to stop) and
 //! returns the whole text.
 //!
@@ -15,7 +16,7 @@
 //!
 //! Wire formats: OpenAI-compatible SSE (`data: {choices:[{delta:{content}}]}` ... `[DONE]`),
 //! Anthropic SSE (`event: content_block_delta` with `delta.text`, `message_stop`), Ollama NDJSON
-//! (`{message:{content}, done}`). Secrets travel only on curl's stdin (`http_req`), never argv.
+//! (`{message:{content}, done}`). Secrets travel only on the socket, or curl's stdin (`http_req`), never argv.
 //!
 //! `provider: "mock"` needs no network: chunks come from `chunks` (array), else the words of
 //! `reply`, else "Mock reply to: <prompt>"; `delay_ms` sleeps before each chunk, `fail_after: n`
@@ -387,6 +388,11 @@ pub fn stream_argv(spec: &ReqSpec) -> Vec<String> {
 // --- the source -----------------------------------------------------------------
 
 enum Inner {
+    /// in-process request, sent when the first chunk is asked for
+    #[cfg(feature = "tls-rustls")]
+    NativePending(Box<ReqSpec>),
+    #[cfg(feature = "tls-rustls")]
+    Native(Box<crate::http_native::Body>),
     Curl {
         child: Child,
         stdout: ChildStdout,
@@ -434,6 +440,20 @@ impl StreamSource {
     pub fn start(plan: Plan) -> Result<Self, String> {
         let cfg = build_config(&plan.spec)?;
         crate::http_req::warn_if_insecure(&plan.spec);
+        #[cfg(feature = "tls-rustls")]
+        if crate::http_native::handles(&plan.spec) {
+            return Ok(StreamSource {
+                inner: Inner::NativePending(Box::new(plan.spec)),
+                wire: plan.wire,
+                sse: SseParser::new(),
+                lines: LineParser::new(),
+                queue: VecDeque::new(),
+                done: false,
+                saw_event: false,
+                raw_head: Vec::new(),
+            });
+        }
+        crate::http_req::note_curl_spawn();
         let mut child = Command::new(crate::tool_path::curl()?)
             .args(stream_argv(&plan.spec))
             .stdin(Stdio::piped())
@@ -529,6 +549,8 @@ impl StreamSource {
                 }
                 (ok, t)
             }
+            #[cfg(feature = "tls-rustls")]
+            Inner::Native(_) => (true, String::new()),
             _ => return,
         };
         if !ok && !self.done_with_error() {
@@ -593,6 +615,30 @@ impl StreamSource {
                         }
                     }
                 }
+                #[cfg(feature = "tls-rustls")]
+                Inner::NativePending(spec) => match crate::http_native::open_stream(spec) {
+                    Ok(body) => self.inner = Inner::Native(Box::new(body)),
+                    Err(e) => {
+                        self.inner = Inner::Closed;
+                        return Err(e);
+                    }
+                },
+                #[cfg(feature = "tls-rustls")]
+                Inner::Native(body) => {
+                    let mut buf = [0u8; 4096];
+                    let n = match body.read(&mut buf) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            self.inner = Inner::Closed;
+                            return Err(format!("HTTP request failed: {}", e));
+                        }
+                    };
+                    if n == 0 {
+                        self.at_eof();
+                    } else {
+                        self.feed(&buf[..n]);
+                    }
+                }
                 Inner::Curl { stdout, .. } => {
                     let mut buf = [0u8; 4096];
                     let n = match stdout.read(&mut buf) {
@@ -609,7 +655,7 @@ impl StreamSource {
         }
     }
 
-    /// Stop the stream now (kills curl).
+    /// Stop the stream now (closes the connection, or kills curl).
     pub fn close(&mut self) {
         if let Inner::Curl { child, .. } = &mut self.inner {
             let _ = child.kill();
