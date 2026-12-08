@@ -74,7 +74,7 @@ cargo run --bin killer_super -- examples/hello.killer --run
 
 - Rust edition 2021, `#![deny(unsafe_code)]` crate-wide — modules that need `unsafe` use a local `#![allow(unsafe_code)]`
 - Run `cargo fmt` before committing; CI runs `cargo fmt --check` (rustfmt.toml: `max_width = 120`)
-- No clippy warnings: CI runs `cargo clippy --all-targets --locked -- -D warnings` (also with `--features jwt-pubkey` and `--no-default-features`). The lint job uses Rust 1.96.0 (pinned in .github/workflows/ci.yml), so run `cargo +1.96.0 clippy` if your toolchain is newer. Allow a lint only on the one item, with a comment saying why
+- No clippy warnings: CI runs `cargo clippy --all-targets --locked -- -D warnings` (also with `--features jwt-pubkey` and `--no-default-features`). The lint job uses current stable Rust (.github/workflows/ci.yml), so run `rustup update stable` first: a newer clippy may report lints an older one does not. Allow a lint only on the one item, with a comment saying why
 - Keep doc comments to one line — longer explanations belong in `docs/`
 - No `unimplemented!()` or `todo!()` in code that will be called at runtime
 

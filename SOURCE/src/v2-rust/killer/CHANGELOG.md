@@ -4,6 +4,14 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Clippy gate on current stable Rust (#78)
+- The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
+  code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and
+  dot paths, the UI framebuffer, the `.kore` CRC32, `char_len`), `AtomicUsize::fetch_update` became `try_update`, map
+  loops that ignored the key use `values()` / `values_mut()`, a slice loop became `fill`, and redundant `&` in `format!`
+  arguments and `field: _` before `..` in patterns are gone. The manifest drops `homepage` (same URL as
+  `repository`). Behaviour is unchanged; the tree is still clippy-clean on 1.96. CONTRIBUTING.md updated.
+
 ### Faster objects, closures and record building (#91)
 - A command-line run (`killer_super --run`, `killer run`) no longer frees its values one by one at exit: after a
   successful run the values the VM still holds and the compiled program are left to the operating system. No value
