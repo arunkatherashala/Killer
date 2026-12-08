@@ -557,8 +557,14 @@ impl SharedObject {
     /// field (sharing or copying the inline key, no `String`).
     #[inline]
     pub fn set_field_k(&self, name: &KStr, value: Value) {
-        // one scan: `insert` replaces in place when the field exists
-        self.0.borrow_mut().fields.insert(name.clone(), value);
+        let mut b = self.0.borrow_mut();
+        // an existing field is overwritten in place without copying the key (#91)
+        match b.fields.get_mut(name) {
+            Some(slot) => *slot = value,
+            None => {
+                b.fields.insert(name.clone(), value);
+            }
+        }
     }
     /// Copy of the fields map.
     pub fn fields(&self) -> crate::fast_hash::FastMap<String, Value> {

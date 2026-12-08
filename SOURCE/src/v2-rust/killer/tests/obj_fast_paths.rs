@@ -2,6 +2,7 @@
 //! early-outs, `KStr`-keyed object fields, `this` in a frame slot, the method inline cache, cheaper
 //! calls). Every program runs once normally and once with `KILLER_NO_IC=1` (every A1 fast path off)
 //! and must print exactly the same, errors included; programs with a known answer also pin it.
+//! Every program also runs with `KILLER_NO_FIELD_FLAGS=1` (#91, the per-instruction field answers).
 //! The cases are the invalidation rules listed in docs/ARCHITECTURE.md ("Inline caches").
 
 use std::process::Command;
@@ -10,6 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn run_with(src: &str, no_ic: bool) -> String {
+    run_env(src, no_ic, false)
+}
+
+/// `no_flags`: also `KILLER_NO_FIELD_FLAGS=1` (#91: the per-instruction "field is not a method" answers).
+fn run_env(src: &str, no_ic: bool, no_flags: bool) -> String {
     let path = std::env::temp_dir().join(format!(
         "killer_ofp_{}_{}.killer",
         std::process::id(),
@@ -22,6 +28,11 @@ fn run_with(src: &str, no_ic: bool) -> String {
         cmd.env("KILLER_NO_IC", "1");
     } else {
         cmd.env_remove("KILLER_NO_IC");
+    }
+    if no_flags {
+        cmd.env("KILLER_NO_FIELD_FLAGS", "1");
+    } else {
+        cmd.env_remove("KILLER_NO_FIELD_FLAGS");
     }
     let out = cmd.output().unwrap();
     let _ = std::fs::remove_file(&path);
@@ -39,6 +50,12 @@ fn same(src: &str) -> String {
     let fast = run_with(src, false);
     let plain = run_with(src, true);
     assert_eq!(fast, plain, "fast and KILLER_NO_IC output differ for:\n{}", src);
+    let no_flags = run_env(src, false, true);
+    assert_eq!(
+        fast, no_flags,
+        "fast and KILLER_NO_FIELD_FLAGS output differ for:\n{}",
+        src
+    );
     fast
 }
 

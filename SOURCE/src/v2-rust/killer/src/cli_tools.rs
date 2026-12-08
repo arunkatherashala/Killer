@@ -47,6 +47,8 @@ pub fn prepare_script(path: &Path) {
     crate::imports::set_main_file(path.display().to_string());
 }
 
+/// `killer run <file>` (and `killer <file.killer>`). The caller exits with the returned code right
+/// away, so the run's values are not freed one by one (`run_killer_source_exiting`).
 pub fn cmd_run(args: &[String]) -> i32 {
     let Some(path) = args.first() else {
         eprintln!("usage: killer run <file.killer>");
@@ -60,7 +62,7 @@ pub fn cmd_run(args: &[String]) -> i32 {
         }
     };
     prepare_script(Path::new(path));
-    match crate::run_killer_source(&source) {
+    match crate::run_killer_source_exiting(&source) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("Error: {e}");

@@ -443,6 +443,28 @@ pub fn run_killer_source(source: &str) -> std::result::Result<(), error::VmError
     })?
 }
 
+/// [`run_killer_source`] for a command-line run whose process exits right after it returns
+/// (`killer_super --run`, `killer run`). After a successful run the program's data (every value
+/// still held by the VM: globals, frame slots, the operand stack) and the compiled program are not
+/// freed one by one: the process is about to end, and freeing 100k dicts cost about a fifth of a
+/// record-building script (#91). Nothing observable is skipped: no `Value` owns an operating-system
+/// resource (sockets, files, database connections and transactions live in registries keyed by a
+/// number handle, which this does not touch), and the VM itself is still dropped normally.
+/// `KILLER_NO_FAST_EXIT=1` frees everything as before. Never call this from a process that goes on
+/// running (tests, servers, the REPL): the memory would stay allocated.
+pub fn run_killer_source_exiting(source: &str) -> std::result::Result<(), error::VmError> {
+    panic_guard::catch_vm(|| {
+        let program = compiler::compile_killer_default(source)?;
+        let mut machine = vm::VirtualMachine::new();
+        let r = machine.run(&program);
+        if r.is_ok() && vm::exit_teardown_skip_enabled() {
+            machine.leak_values_for_exit();
+            std::mem::forget(program);
+        }
+        r
+    })?
+}
+
 /// Run a pre-built [`ast::Stmt`] program through the **AST** compiler → VM (classes, methods, full `Stmt` surface).
 ///
 /// Use when constructing the AST in Rust or when a future parser feeds [`ast::Stmt`].

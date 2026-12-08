@@ -83,6 +83,22 @@ pub struct FnJit {
     /// with all-number arguments is never compiled into native code: the interpreter must make it,
     /// so that it is looked up in the cache (an array argument is never cached, so that call may be).
     memo_targets: crate::fast_hash::FastSet<usize>,
+    /// The two most recently run compiled units that need no per-call check (no named locals):
+    /// (key, entry point, writes arrays). A hot call site finds its unit here without the two hash
+    /// probes of `compiled` (#91). Emptied whenever `compiled` is.
+    #[cfg(target_arch = "x86_64")]
+    hot: [(Key, usize, bool); 2],
+}
+
+/// A `hot` slot that matches no key (no function starts at `usize::MAX`).
+#[cfg(target_arch = "x86_64")]
+const NO_HOT: (Key, usize, bool) = ((usize::MAX, 0), 0, false);
+
+/// Recently run units are remembered in `FnJit::hot` unless `KILLER_NO_JIT_HOT=1`.
+#[cfg(target_arch = "x86_64")]
+fn jit_hot_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_JIT_HOT").is_none())
 }
 
 impl FnJit {
@@ -100,6 +116,8 @@ impl FnJit {
             param_slots: false,
             cooldown: 0,
             memo_targets: Default::default(),
+            #[cfg(target_arch = "x86_64")]
+            hot: [NO_HOT; 2],
         }
     }
 
@@ -110,6 +128,10 @@ impl FnJit {
     /// The cached functions of the program about to run (see `memo_targets`).
     pub fn set_memo_targets(&mut self, targets: impl Iterator<Item = usize>) {
         self.memo_targets = targets.collect();
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.hot = [NO_HOT; 2];
+        }
     }
 
     /// The cache of the function at `target` was switched off: calls to it may be compiled again.
@@ -129,6 +151,7 @@ impl FnJit {
         {
             self.compiled.clear();
             self.pages.clear();
+            self.hot = [NO_HOT; 2];
         }
     }
 
@@ -186,120 +209,157 @@ impl FnJit {
                 mask |= CLOSURE_BIT;
             }
             let key: Key = (target, mask);
-            // compiled already: one probe (the common case for a hot call site)
-            let hit = self.compiled.contains_key(&key);
-            if !hit && self.failed.contains(&key) {
+            let hot = if self.hot[0].0 == key {
+                Some((self.hot[0].1, self.hot[0].2))
+            } else if self.hot[1].0 == key {
+                self.hot.swap(0, 1);
+                Some((self.hot[0].1, self.hot[0].2))
+            } else {
+                None
+            };
+            let (thunk, writes) = match hot {
+                Some(entry) => entry,
+                None => self.lookup_or_compile(instrs, arities, key, args.len(), caps, conflict)?,
+            };
+            self.run_thunk(thunk, writes, args)
+        }
+    }
+
+    /// The compiled unit for `key` (compiling it when it is due), or None: interpret this call.
+    #[cfg(target_arch = "x86_64")]
+    fn lookup_or_compile(
+        &mut self,
+        instrs: &[Instruction],
+        arities: &HashMap<usize, usize>,
+        key: Key,
+        nargs: usize,
+        caps: usize,
+        conflict: &dyn Fn(&str) -> bool,
+    ) -> Option<(usize, bool)> {
+        let target = key.0;
+        // compiled already: one probe (the common case for a hot call site)
+        let hit = self.compiled.contains_key(&key);
+        if !hit && self.failed.contains(&key) {
+            return None;
+        }
+        // a closure body is analysed with its captures counted as parameters
+        let with_caps: HashMap<usize, usize>;
+        let arities = if caps > 0 && !hit {
+            with_caps = arities
+                .iter()
+                .map(|(&k, &v)| (k, if k == target { v + caps } else { v }))
+                .collect();
+            &with_caps
+        } else {
+            arities
+        };
+        if !hit {
+            if arities.get(&target).copied() != Some(nargs) {
+                self.failed.insert(key);
                 return None;
             }
-            // a closure body is analysed with its captures counted as parameters
-            let with_caps: HashMap<usize, usize>;
-            let arities = if caps > 0 && !hit {
-                with_caps = arities
-                    .iter()
-                    .map(|(&k, &v)| (k, if k == target { v + caps } else { v }))
-                    .collect();
-                &with_caps
-            } else {
-                arities
-            };
-            if !hit {
-                if arities.get(&target).copied() != Some(args.len()) {
-                    self.failed.insert(key);
-                    return None;
-                }
-                // A function with a loop is worth compiling on its first call (it may only ever be
-                // called once); loop-free functions wait until they are hot.
-                let loopy = match self.loopy.get(&key) {
-                    Some(l) => *l,
-                    None => match analyze(instrs, arities, key, self.param_slots, &self.memo_targets) {
-                        Some(an) => {
-                            let l = an.at.keys().any(|&i| {
-                                matches!(&instrs[i], Instruction::Jump(t) | Instruction::JumpIfFalse(t) if *t <= i)
-                            });
-                            self.loopy.insert(key, l);
-                            l
-                        }
-                        None => {
-                            self.failed.insert(key);
-                            return None;
-                        }
-                    },
-                };
-                let c = self.counts.entry(target).or_insert(0);
-                *c += 1;
-                if !loopy && *c < CALL_THRESHOLD {
-                    return None;
-                }
-                if !self.compile(instrs, arities, key) {
-                    self.failed.insert(key);
-                    return None;
-                }
-            }
-            let (thunk, writes) = {
-                let (thunk, writes, names) = self.compiled.get(&key)?;
-                // A plain `Store(name)` updates a same-named outer variable in place in the interpreter
-                // (`StoreLocal`, used by `for`, never does); native code keeps its own locals, so run
-                // natively only when no such outer variable exists.
-                if names.iter().any(|n| conflict(n)) {
-                    return None;
-                }
-                (*thunk, *writes)
-            };
-
-            // Marshal: numbers as f64 bits, arrays as flat [len, f64...] buffers (no allocation for
-            // number-only calls).
-            let mut words = [0u64; MAX_ARGS];
-            let mut buffers: Vec<(usize, Vec<u64>)> = Vec::new();
-            let mut seen_ptrs: Vec<usize> = Vec::new();
-            for (i, a) in args.iter().enumerate() {
-                match a {
-                    Value::Number(x) => words[i] = x.to_bits(),
-                    Value::Array(arr) => {
-                        let p = arr.rc_ptr();
-                        if seen_ptrs.contains(&p) {
-                            return None; // aliased array arguments: keep exact semantics
-                        }
-                        seen_ptrs.push(p);
-                        let elems = arr.clone_elements();
-                        let mut buf: Vec<u64> = Vec::with_capacity(elems.len() + 1);
-                        buf.push(elems.len() as u64);
-                        for e in &elems {
-                            match e {
-                                Value::Number(x) => buf.push(x.to_bits()),
-                                _ => return None,
-                            }
-                        }
-                        buffers.push((i, buf));
-                        // patched below once buffers stop moving
+            // A function with a loop is worth compiling on its first call (it may only ever be
+            // called once); loop-free functions wait until they are hot.
+            let loopy = match self.loopy.get(&key) {
+                Some(l) => *l,
+                None => match analyze(instrs, arities, key, self.param_slots, &self.memo_targets) {
+                    Some(an) => {
+                        let l = an.at.keys().any(
+                            |&i| matches!(&instrs[i], Instruction::Jump(t) | Instruction::JumpIfFalse(t) if *t <= i),
+                        );
+                        self.loopy.insert(key, l);
+                        l
                     }
-                    _ => return None,
-                }
+                    None => {
+                        self.failed.insert(key);
+                        return None;
+                    }
+                },
+            };
+            let c = self.counts.entry(target).or_insert(0);
+            *c += 1;
+            if !loopy && *c < CALL_THRESHOLD {
+                return None;
             }
-            for (i, buf) in &buffers {
-                words[*i] = buf.as_ptr() as u64;
+            if !self.compile(instrs, arities, key) {
+                self.failed.insert(key);
+                return None;
             }
+        }
+        let (thunk, writes) = {
+            let (thunk, writes, names) = self.compiled.get(&key)?;
+            // A plain `Store(name)` updates a same-named outer variable in place in the interpreter
+            // (`StoreLocal`, used by `for`, never does); native code keeps its own locals, so run
+            // natively only when no such outer variable exists.
+            if names.iter().any(|n| conflict(n)) {
+                return None;
+            }
+            if names.is_empty() && jit_hot_enabled() {
+                self.hot[1] = self.hot[0];
+                self.hot[0] = (key, *thunk, *writes);
+            }
+            (*thunk, *writes)
+        };
+        Some((thunk, writes))
+    }
 
+    /// Marshal `args`, run the native code at `thunk`, copy written arrays back. None: the native
+    /// run bailed out (the interpreter re-runs the call).
+    #[cfg(target_arch = "x86_64")]
+    fn run_thunk(&mut self, thunk: usize, writes: bool, args: &[Value]) -> Option<f64> {
+        // Marshal: numbers as f64 bits, arrays as flat [len, f64...] buffers (no allocation for
+        // number-only calls).
+        let mut words = [0u64; MAX_ARGS];
+        let mut buffers: Vec<(usize, Vec<u64>)> = Vec::new();
+        let mut seen_ptrs: Vec<usize> = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            match a {
+                Value::Number(x) => words[i] = x.to_bits(),
+                Value::Array(arr) => {
+                    let p = arr.rc_ptr();
+                    if seen_ptrs.contains(&p) {
+                        return None; // aliased array arguments: keep exact semantics
+                    }
+                    seen_ptrs.push(p);
+                    let elems = arr.clone_elements();
+                    let mut buf: Vec<u64> = Vec::with_capacity(elems.len() + 1);
+                    buf.push(elems.len() as u64);
+                    for e in &elems {
+                        match e {
+                            Value::Number(x) => buf.push(x.to_bits()),
+                            _ => return None,
+                        }
+                    }
+                    buffers.push((i, buf));
+                    // patched below once buffers stop moving
+                }
+                _ => return None,
+            }
+        }
+        for (i, buf) in &buffers {
+            words[*i] = buf.as_ptr() as u64;
+        }
+
+        self.state[0] = 0;
+        self.state[1] = 0;
+        self.state[2] = LOOP_BUDGET;
+        let r = unsafe { std::mem::transmute::<usize, extern "C" fn(*const u64) -> f64>(thunk)(words.as_ptr()) };
+        if self.state[0] != 0 {
             self.state[0] = 0;
             self.state[1] = 0;
-            self.state[2] = LOOP_BUDGET;
-            let r = unsafe { std::mem::transmute::<usize, extern "C" fn(*const u64) -> f64>(thunk)(words.as_ptr()) };
-            if self.state[0] != 0 {
-                self.state[0] = 0;
-                self.state[1] = 0;
-                self.cooldown = MAX_DEPTH as u32;
-                return None;
-            }
-            if writes {
-                for (i, buf) in &buffers {
-                    if let Value::Array(arr) = &args[*i] {
-                        let vals: Vec<Value> = buf[1..].iter().map(|b| Value::Number(f64::from_bits(*b))).collect();
-                        arr.replace_all(vals);
-                    }
+            self.cooldown = MAX_DEPTH as u32;
+            return None;
+        }
+        if writes {
+            for (i, buf) in &buffers {
+                if let Value::Array(arr) = &args[*i] {
+                    let vals: Vec<Value> = buf[1..].iter().map(|b| Value::Number(f64::from_bits(*b))).collect();
+                    arr.replace_all(vals);
                 }
             }
-            self.native_calls += 1;
-            Some(r)
         }
+        self.native_calls += 1;
+        Some(r)
     }
 
     #[cfg(target_arch = "x86_64")]
