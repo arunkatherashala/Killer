@@ -344,7 +344,7 @@ fn real_main() {
     let cache = CompilationCache::new().ok();
 
     let cache_key = if cache.is_some() {
-        let config_str = format!("{:?}", &config);
+        let config_str = format!("{:?}", config);
         Some(CompilationCache::get_cache_key(&source, &config_str))
     } else {
         None
