@@ -1,4 +1,27 @@
-# Release notes (next release)
+# Killer v1.0.0
+
+## What is new since v1.0.0-rc.2
+
+Speed numbers are CPU cycles measured with `bench/run.py`, old and new binaries alternating, on one Windows machine
+that was shared with other builds (Python's own runs vary 10-20% there). Full tables: `bench/RESULTS.md`.
+
+* **AI HTTP calls run in-process (#79).** `llm_embed`, `llm_embed_batch`, `llm_complete`, streaming and
+  `http_request` no longer start a `curl` process per call. HTTP/1.1 over rustls, a keep-alive pool, chunked and
+  SSE bodies, `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` with CONNECT, proxy credentials in the pool key.
+  Certificates are verified against the bundled Mozilla roots, the operating system store and `CURL_CA_BUNDLE` /
+  `SSL_CERT_FILE`. The SSRF guard still runs first and the client dials only the addresses it checked. API keys
+  travel only on the socket. 50 `llm_embed` calls against a local mock: 13.9 s and 51 processes before, 1.3 s and
+  1 process after. `KILLER_HTTP_CURL=1` restores the old path. `http_download`, the web-search helpers, image
+  helpers and SOCKS proxies still use curl.
+* **Vector search (#80).** `vec_search` uses AVX2+FMA (x86-64) or NEON (aarch64) f32 kernels, cached norms, a
+  bounded top-k heap and one contiguous store: 10k x 384 vectors 11.0x fewer cycles per search, 100k x 1536
+  10.3x, same top-k results. `KILLER_NO_SIMD_SEARCH=1` gives the old scalar order bit for bit.
+* **Slower spots (#91, #94).** Against CPython: nested_data 1.49x -> 1.15-1.20x and closures 1.29x -> 1.14-1.20x
+  (now about equal within the noise); obj_methods 1.63x -> about 1.35x, still slower. Object creation sizes its
+  field storage from the last object of the same `new`. A command-line run no longer frees its values one by one
+  at exit (`KILLER_NO_FAST_EXIT=1` to keep it); no value owns an operating-system resource, so files, sockets and
+  databases are unaffected (tests/exit_teardown.rs).
+* **Tooling (#78).** The CI lint job runs clippy on current stable Rust (1.100) instead of a pinned 1.96.
 
 ## Known issue in earlier releases
 
@@ -75,5 +98,8 @@ Other security fixes in this release:
 
 * The live LLM provider tests (`docs/LLM_TESTING.md`) have never run against a real OpenAI, Anthropic or Ollama
   service. Offline tests against a local fake server pass.
-* The Windows installer script `install.ps1` and a real tag run of the release workflow are untested.
+* The Windows installer script `install.ps1` is untested. Real tag runs of the release workflow passed for
+  v1.0.0-rc.1 and v1.0.0-rc.2; the macos-x64 archive is cross-built on an ARM runner and is not run in CI.
+* The in-process HTTP client was tested against local servers on Windows, Linux and macOS CI, not yet against real
+  provider endpoints.
 * Native GUI windows were driven by tests but never looked at on a screen.

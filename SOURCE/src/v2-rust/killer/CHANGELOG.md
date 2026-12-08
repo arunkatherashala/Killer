@@ -2,7 +2,10 @@
 
 All notable changes to `killer-native` are documented here.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-08
+
+Everything below up to the "1.0.0 draft" heading went into v1.0.0 (the release candidates v1.0.0-rc.1 and
+v1.0.0-rc.2 were cut from earlier points of this list).
 
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
@@ -812,7 +815,7 @@ All notable changes to `killer-native` are documented here.
 
 ---
 
-## [1.0.0] — 2026
+## [1.0.0 draft] — 2026 (feature list written before the release candidates; kept as history)
 
 ### Core VM & JIT
 - NaN-boxing (`nanbox`) — 8-byte inline scalars, zero heap allocation for f64/bool/trit
