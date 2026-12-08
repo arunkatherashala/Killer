@@ -405,13 +405,17 @@ fn dot_inline(row_bytes: &[u8], dtype: GgmlType, x: &[f32], in_dim: usize) -> f3
         GgmlType::Q8_0 => dot_q8_0(row_bytes, x, in_dim),
         GgmlType::Q5KM | GgmlType::Q5KS => dot_q5k(row_bytes, x, in_dim),
         GgmlType::F32 => row_bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(in_dim)
             .zip(x.iter())
             .map(|(b, &xi)| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * xi)
             .sum(),
         GgmlType::F16 => row_bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take(in_dim)
             .zip(x.iter())
             .map(|(b, &xi)| quant::f16_to_f32(u16::from_le_bytes([b[0], b[1]])) * xi)
@@ -540,7 +544,7 @@ fn dot_q8_0(data: &[u8], x: &[f32], n: usize) -> f32 {
     const BLOCK: usize = 34;
     const EPB: usize = 32;
     let mut acc = 0.0f32;
-    for (b, block) in data.chunks_exact(BLOCK).enumerate() {
+    for (b, block) in data.as_chunks::<BLOCK>().0.iter().enumerate() {
         let scale = quant::f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for i in 0..EPB {
             let idx = b * EPB + i;
@@ -615,11 +619,15 @@ fn dot_q5k(data: &[u8], x: &[f32], n: usize) -> f32 {
 fn dequant_dispatch(data: &[u8], dtype: GgmlType, n_elem: usize) -> Vec<f32> {
     match dtype {
         GgmlType::F32 => data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect(),
         GgmlType::F16 => data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| quant::f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
             .collect(),
         GgmlType::BF16 => quant::dequant_bf16(data, n_elem),

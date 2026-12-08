@@ -54,7 +54,7 @@ pub fn dequant_q8_0(data: &[u8], n_elements: usize) -> Vec<f32> {
     const BLOCK: usize = 34;
     const EPB: usize = 32;
     let mut out = vec![0.0f32; n_elements];
-    for (b, block) in data.chunks_exact(BLOCK).enumerate() {
+    for (b, block) in data.as_chunks::<BLOCK>().0.iter().enumerate() {
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for i in 0..EPB {
             let idx = b * EPB + i;
@@ -81,7 +81,7 @@ pub fn dequant_q4_0(data: &[u8], n_elements: usize) -> Vec<f32> {
     const BLOCK: usize = 18;
     const EPB: usize = 32;
     let mut out = vec![0.0f32; n_elements];
-    for (b, block) in data.chunks_exact(BLOCK).enumerate() {
+    for (b, block) in data.as_chunks::<BLOCK>().0.iter().enumerate() {
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for i in 0..16 {
             let byte = block[2 + i];
@@ -113,7 +113,7 @@ pub fn dequant_q4_1(data: &[u8], n_elements: usize) -> Vec<f32> {
     const BLOCK: usize = 20;
     const EPB: usize = 32;
     let mut out = vec![0.0f32; n_elements];
-    for (b, block) in data.chunks_exact(BLOCK).enumerate() {
+    for (b, block) in data.as_chunks::<BLOCK>().0.iter().enumerate() {
         let scale = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         let min = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
         for i in 0..16 {
@@ -148,7 +148,7 @@ pub fn dequant_q5_0(data: &[u8], n: usize) -> Vec<f32> {
     const BLOCK: usize = 22;
     const EPB: usize = 32;
     let mut out = vec![0.0f32; n];
-    for (b, block) in data.chunks_exact(BLOCK).enumerate() {
+    for (b, block) in data.as_chunks::<BLOCK>().0.iter().enumerate() {
         let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         let qh = u32::from_le_bytes([block[2], block[3], block[4], block[5]]);
         let qs = &block[6..22];
@@ -188,7 +188,7 @@ pub fn dequant_q5_1(data: &[u8], n: usize) -> Vec<f32> {
     const BLOCK: usize = 24;
     const EPB: usize = 32;
     let mut out = vec![0.0f32; n];
-    for (b, block) in data.chunks_exact(BLOCK).enumerate() {
+    for (b, block) in data.as_chunks::<BLOCK>().0.iter().enumerate() {
         let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         let m = f16_to_f32(u16::from_le_bytes([block[2], block[3]]));
         let qh = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
@@ -579,7 +579,7 @@ pub fn dequant_q8_k(data: &[u8], n: usize) -> Vec<f32> {
 
 pub fn dequant_bf16(data: &[u8], n: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; n];
-    for (i, chunk) in data.chunks_exact(2).enumerate() {
+    for (i, chunk) in data.as_chunks::<2>().0.iter().enumerate() {
         if i >= n {
             break;
         }
@@ -613,7 +613,7 @@ pub fn dequant_iq4_nl(data: &[u8], n: usize) -> Vec<f32> {
     const QK: usize = 32;
     const BYTES: usize = 18; // same as Q4_0: f16 scale + 16 bytes nibbles
     let mut out = vec![0.0f32; n];
-    for (b, block) in data.chunks_exact(BYTES).enumerate() {
+    for (b, block) in data.as_chunks::<BYTES>().0.iter().enumerate() {
         let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
         for i in 0..16 {
             let byte = block[2 + i];

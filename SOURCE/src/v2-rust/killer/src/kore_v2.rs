@@ -633,8 +633,7 @@ fn crc32(data: &[u8]) -> u32 {
     const TABLE: [u32; 256] = make_table();
     let mut crc = 0xFFFF_FFFFu32;
     // Process 4 bytes at a time for speed
-    let chunks = data.chunks_exact(4);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = data.as_chunks::<4>();
     for chunk in chunks {
         crc = TABLE[((crc ^ chunk[0] as u32) & 0xFF) as usize] ^ (crc >> 8);
         crc = TABLE[((crc ^ chunk[1] as u32) & 0xFF) as usize] ^ (crc >> 8);
@@ -901,7 +900,7 @@ impl TextBudget {
     /// Take `n` bytes; false (nothing taken) when fewer are left.
     fn reserve(&self, n: usize) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
-        self.0.fetch_update(SeqCst, SeqCst, |r| r.checked_sub(n)).is_ok()
+        self.0.try_update(SeqCst, SeqCst, |r| r.checked_sub(n)).is_ok()
     }
 }
 
