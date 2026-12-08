@@ -4,6 +4,28 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Faster vector search: f32 SIMD kernels, cached norms, top-k heap (#80)
+- `vec_search` computed three scalar f32 sums per entry (dot product and both norms), pushed every score into a
+  new vector and sorted all of it. Now each entry caches its norm (computed when it is added or loaded), a search
+  is one dot product per entry with SIMD kernels, and a bounded heap keeps the best k (no allocation per entry).
+  The store also keeps all vectors in one contiguous `Vec<f32>` (stride = dim) instead of one `Vec` per entry
+  (1.13-1.20x fewer cycles on its own). Cycles per search, k = 10, release build, 9 alternating rounds,
+  medians, c060916 -> now: 10k x 384 27.4 -> 2.5 M (11.0x), 10k x 1536 94 -> 10.8 M (8.8x), 100k x 384
+  200 -> 23 M (8.6x), 100k x 1536 1276 -> 124 M (10.3x). The machine was loaded by other builds (spreads up to 68% in
+  this run); `bench/vec_search_bench.py` reproduces the numbers, bench/RESULTS.md section "#80" has all runs.
+- Kernels (`src/simd_ops.rs`): f32 dot product and squared L2 distance with AVX2 + FMA (run-time detection) on
+  x86-64, NEON on aarch64, the old scalar loops elsewhere. The inference `VectorStore`, `cosine_similarity` and
+  `l2_distance` use them too.
+- **Same answers:** the SIMD scores differ from the scalar ones by at most `2 * (dim + 2) * f32::EPSILON`; entries
+  whose scores are that close can swap places, every other position is the same. Ties keep the lower index
+  first, as before. `KILLER_NO_SIMD_SEARCH=1` uses the scalar loops, whose scores and order are bit for bit the
+  old ones (that path alone, with the cached norms and the heap, is about 3x faster than before).
+- **NaN:** a NaN score (only possible from a loaded file with NaN bits or from f32 overflow of a huge number) now
+  ranks after every number, lower index first; before it made the sort order undefined. NaN or infinity in a query
+  is still an error.
+- Tests (`vec_builtins`, `simd_ops`): SIMD vs scalar vs the old sort for dims 1-70, 384, 768 and 1536, exact
+  duplicates (tie order), zero vectors, NaN entries, k larger than the store, k = 0, save / load / delete / upsert.
+
 ### Faster objects, closures and record building (#91)
 - A command-line run (`killer_super --run`, `killer run`) no longer frees its values one by one at exit: after a
   successful run the values the VM still holds and the compiled program are left to the operating system. No value

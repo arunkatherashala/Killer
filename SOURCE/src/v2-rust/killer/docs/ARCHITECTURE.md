@@ -277,6 +277,31 @@ known to the compiler if it is in `const BUILTINS` (`src/compiler.rs`) or `net_a
 true; a script function of the same name wins only for the bigint names (`big`, `factorial`, ...) and
 otherwise the builtin takes the call.
 
+### Vector search kernels (#80)
+
+The f64 builtins `dot`, `norm`, `cosine` (speed plan A2) use `simd_ops::dot_f64` / `dot3_f64` (AVX2 + FMA or
+scalar). The vector store (`vec_builtins`: `vec_add`, `vec_search`, `vec_load`) and the inference `VectorStore`
+keep f32 and use the f32 kernels of `simd_ops` (`dot_f32_with`, `l2sq_f32_with`, `norm_f32_with`): AVX2 + FMA
+(8 lanes, 4 partial sums, run-time detection), NEON on aarch64 (4 lanes, 4 partial sums), and the scalar loops
+of the old code (`iter().map().sum()`). `simd_ops::f32_backend()` picks the set once per process;
+`KILLER_NO_SIMD_SEARCH=1` forces scalar ([OPERATIONS.md](OPERATIONS.md#vector-search-kernels-80)).
+
+* A `vec_builtins` store keeps all vectors in one `Vec<f32>` (row `i` at `data[i * dim..(i + 1) * dim]`) next to
+  a list of entries (id, metadata JSON, cached norm); `vec_delete` moves the last row into the hole. The scan
+  walks the rows with `chunks_exact(dim)` (measured 1.13-1.20x fewer cycles than one `Vec<f32>` per entry).
+* Each store entry caches its norm, computed with the store's kernel set when it is added or loaded, so a
+  search is one dot product per entry plus one query norm. The score is `dot / (norm_e * norm_q)`, or 0 when a
+  norm is below 1e-8, as before. A metadata filter still parses each entry's JSON (that cost is unchanged).
+* `vector_store::TopK` keeps the best k in a bounded heap (one allocation of `min(k, n)` slots, no allocation
+  per entry; before, every score went into a vector that was then fully sorted). Order: higher score first,
+  equal scores lower index first (as before), NaN scores after every number, lower index first (before, a
+  NaN score left the sort order undefined; NaN can only come from a loaded file or from f32 overflow).
+* Same answers: with the switch the scores and the order are bit for bit the old ones. The SIMD sums run in a
+  different order with fused multiply-add, so a score can differ by at most `2 * (dim + 2) * f32::EPSILON`
+  from the scalar one, and entries whose scores are that close can swap. Exact duplicates always score
+  equal and keep index order. `vec_builtins` tests check dims 1-70, 384, 768, 1536 against the scalar path
+  and the old sort.
+
 ### How to add a builtin
 
 1. Put the code in a new module `src/my_builtins.rs` with
