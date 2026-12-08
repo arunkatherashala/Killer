@@ -377,7 +377,9 @@ for `http_download` and for a `socks*://` / `https://` proxy setting, curl does 
   desynchronise a kept connection) and response reading (1xx skipped; body by Content-Length, chunked, or to the end
   of the connection, which is then not kept). A request on a pooled connection that fails before any response byte
   is sent once more on a new connection; `exec`'s own retries (5xx, connection errors, backoff 200 ms doubling to
-  5 s) are unchanged. The timeout is one deadline for connect, TLS, send and receive, like `curl --max-time`.
+  5 s) are unchanged. The timeout is one deadline for connect, TLS, send and receive, like `curl --max-time`. A
+  stream (`ReqSpec::idle_s`, set by `llm_stream`'s `idle_timeout`, default 60 s) also bounds each wait for more bytes
+  (the socket read timeout is the smaller of the two), which curl gets as `--speed-limit 1 --speed-time` (#95).
 - `src/http_native_tls.rs`: the rustls client config, cached per (insecure, CA file): webpki-roots, the OS store
   (Windows ROOT store through crypt32, the Unix system bundle file) and `CURL_CA_BUNDLE` / `SSL_CERT_FILE`;
   `insecure: true` uses a verifier that accepts any certificate (handshake signatures still checked). Certificate

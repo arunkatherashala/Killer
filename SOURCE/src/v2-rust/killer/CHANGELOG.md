@@ -7,6 +7,27 @@ All notable changes to `killer-native` are documented here.
 Everything below up to the "1.0.0 draft" heading went into v1.0.0 (the release candidates v1.0.0-rc.1 and
 v1.0.0-rc.2 were cut from earlier points of this list).
 
+### Native HTTP client follow-ups (#95)
+- **Stream idle limit.** `llm_stream` / `llm_stream_cb` take `idle_timeout` (seconds without a byte, default 60;
+  `0` = off). Before, a stream was bounded only by `timeout` (whole stream, default 120 s, curl's `--max-time`); a
+  server that stalled after the head held the client for all of it. The native read now waits at most the smaller of
+  the two, and the curl path gets the same limit as `--speed-limit 1 --speed-time N`; both fail with `Operation too
+  slow. Less than 1 bytes/sec transferred the last N seconds` (curl averages the rate over a few seconds, so its
+  limit fires later: about 7 s for `idle_timeout: 1`, measured; the native one after 1.0 s). A timeout inside a chunked body was reported as
+  `transfer closed with a chunk remaining to read`; it now keeps its timeout message.
+- **The stream-test hang in tests/streaming_profile.rs (macOS 83cc30a, Linux 8342f88).** Cause: the stream tests
+  start the client with `async_spawn` and then call `serve(port, api, {max_requests: 1})`. A client that connects before `serve` listens is
+  refused; on macOS and Linux that fails at once (Windows retries a refused connect for about 2 s, which hides the
+  race: 200 of 200 local runs passed, a 5 s delay before `serve` reproduces it), `llm_stream` has no retries, and
+  `serve` then waits forever for its one request; the client's error stays in the task nobody awaits, so the run
+  prints nothing, as the Linux hang on 8342f88 showed (empty stdout and stderr at the 120 s bound). Measured on the
+  test's script (200 runs, client timestamp just before it connects vs. the debug-build `KILLER_TEST_LISTEN_FILE`
+  written once `serve` has bound): in 19 runs the client was ready to connect before the listener existed, by up to
+  13.9 ms; the median margin the other way was 12.7 ms. Each of those is a hang on macOS / Linux. The `http_request`
+  clients in the same file already pass `retries: 6` for this reason. The stream clients now wait for `/healthz` first (health probes do not count towards
+  `max_requests`), and those servers stop after 30 s without a connection (`idle_timeout`).
+- Tests: tests/http_native.rs (a server that sends the head and one event and stalls: the stream fails after the
+  1 s idle limit, natively and with `KILLER_HTTP_CURL=1`), the argv unit test in src/llm_stream.rs.
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
   code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and
