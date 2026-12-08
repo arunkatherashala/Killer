@@ -109,7 +109,7 @@ route("GET", "/hello/:name", fn(req) {
 serve(port, null, {"max_requests": 1})   # then: curl http://127.0.0.1:<port>/hello/ada
 ```
 
-Policies and status: [stability and deprecation](docs/STABILITY.md), [feature table with proof](docs/FEATURES.md), [operations](docs/OPERATIONS.md), [performance summary](docs/PERFORMANCE.md), [threat model](../../../docs/project/THREAT_MODEL.md).
+Policies and status: [stability and deprecation](docs/STABILITY.md), [feature table with proof](docs/FEATURES.md), [operations](docs/OPERATIONS.md), [performance summary](docs/PERFORMANCE.md), [the speed law: Fast x Less Work](docs/SPEED_LAW.md), [threat model](../../../docs/project/THREAT_MODEL.md).
 
 Next: the [tutorial](docs/TUTORIAL.md) (14 lessons), the [language reference](docs/LANGUAGE.md), the
 [standard library index](docs/STDLIB_INDEX.md), the [architecture guide for contributors](docs/ARCHITECTURE.md)
