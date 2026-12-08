@@ -174,6 +174,10 @@ pub struct Proxy {
     pub auth: Option<String>,
 }
 
+/// A proxy setting this client does not speak (`socks*://`, `https://`): such requests go through curl.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnsupportedProxy;
+
 fn env_nonempty(names: &[&str]) -> Option<String> {
     names
         .iter()
@@ -183,16 +187,16 @@ fn env_nonempty(names: &[&str]) -> Option<String> {
 }
 
 /// Parse a proxy setting (`host:port`, `http://user:pw@host:port/`). `Err` for a kind this client does not speak.
-pub fn parse_proxy(v: &str) -> Result<Proxy, ()> {
+pub fn parse_proxy(v: &str) -> Result<Proxy, UnsupportedProxy> {
     let v = v.trim();
     let rest = match v.split_once("://") {
         Some((s, r)) if s.eq_ignore_ascii_case("http") => r,
-        Some(_) => return Err(()), // https://, socks4://, socks5h:// ... stay with curl
+        Some(_) => return Err(UnsupportedProxy), // https://, socks4://, socks5h:// ... stay with curl
         None => v,
     };
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     let fake = format!("http://{}/", authority);
-    let host = crate::http_req::url_host(&fake).ok_or(())?;
+    let host = crate::http_req::url_host(&fake).ok_or(UnsupportedProxy)?;
     let explicit = authority.rsplit('@').next().unwrap_or("");
     let has_port = if explicit.starts_with('[') {
         explicit.contains("]:")
@@ -260,7 +264,7 @@ fn is_loopback(host: &str) -> bool {
 }
 
 /// The proxy for `u`: `Ok(None)` for a direct connection, `Err` when the configured proxy is one curl must handle.
-pub fn proxy_for(u: &Url) -> Result<Option<Proxy>, ()> {
+pub fn proxy_for(u: &Url) -> Result<Option<Proxy>, UnsupportedProxy> {
     if is_loopback(&u.host) {
         return Ok(None); // a proxy can never reach this machine's loopback services
     }
