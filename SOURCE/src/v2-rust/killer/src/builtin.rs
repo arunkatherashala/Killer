@@ -6026,7 +6026,7 @@ impl BuiltinFunctions {
         let t = Self::one_str(args, "affect_sense", "text")?;
         crate::affect::affect_sense(&t);
         Ok(Value::Str(
-            format!("affect updated from: {}", &t.chars().take(40).collect::<String>()).into(),
+            format!("affect updated from: {}", t.chars().take(40).collect::<String>()).into(),
         ))
     }
 

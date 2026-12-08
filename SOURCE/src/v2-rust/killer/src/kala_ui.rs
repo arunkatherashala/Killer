@@ -3465,14 +3465,14 @@ fn append_csv_log(
     let desc = csv_sanitize(
         &format!(
             "Kala chat [{}] mode={} user={} q={} resp={}c lat={}ms",
-            &date, mode, uname, &q, resp_len, ms
+            date, mode, uname, q, resp_len, ms
         ),
         150,
     );
     let notes = csv_sanitize(
         &format!(
             "ip={} style={} lang={} history_turns={} preview: {}",
-            ip, style, lang, history_turns, &preview
+            ip, style, lang, history_turns, preview
         ),
         200,
     );

@@ -146,7 +146,9 @@ pub fn builtin_ui_render_screenshot(args: &[Value]) -> Result<Value, VmError> {
     // Count non-zero pixels as a simple "did render" check
     let drawn = fb
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|c| c[0] != 0 || c[1] != 0 || c[2] != 0)
         .count();
     d.insert("drawn_pixels".to_string(), Value::Number(drawn as f64));

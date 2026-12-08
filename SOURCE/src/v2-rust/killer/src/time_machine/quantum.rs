@@ -214,7 +214,7 @@ impl QuantumTemporalSimulator {
 
     /// Evolve superposition (apply decoherence)
     pub fn evolve_step(&mut self) {
-        for (_, timeline) in self.timelines.iter_mut() {
+        for timeline in self.timelines.values_mut() {
             timeline.quantum_state.decoherence_rate(self.decoherence);
         }
     }

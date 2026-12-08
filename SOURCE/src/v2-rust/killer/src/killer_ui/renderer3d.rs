@@ -366,9 +366,7 @@ impl ShadowMap {
 
     /// Clear shadow map.
     pub fn clear(&mut self) {
-        for d in &mut self.depth {
-            *d = f64::MAX;
-        }
+        self.depth.fill(f64::MAX);
     }
 
     /// Test if a world-space point is in shadow.

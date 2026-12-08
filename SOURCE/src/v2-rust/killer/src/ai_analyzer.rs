@@ -330,7 +330,7 @@ impl HintGenerator {
                     priority,
                 })
             }
-            OptimizationPattern::ComplexArithmetic { operation_count: _, .. } => {
+            OptimizationPattern::ComplexArithmetic { .. } => {
                 Some(AIHint {
                     category: "performance".to_string(),
                     suggestion: "Precompute complex arithmetic operations outside loop".to_string(),

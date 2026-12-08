@@ -44,12 +44,16 @@ fn ggml_name(t: GgmlType) -> &'static str {
 fn dequant(t: GgmlType, data: &[u8], n: usize) -> Option<Vec<f32>> {
     Some(match ggml_name(t) {
         "F32" => data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(n)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect(),
         "F16" => data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take(n)
             .map(|b| quant::f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
             .collect(),
@@ -74,7 +78,9 @@ fn dequant(t: GgmlType, data: &[u8], n: usize) -> Option<Vec<f32>> {
 
 fn read_f32(path: &Path) -> Vec<f32> {
     let b = std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {}", path.display(), e));
-    b.chunks_exact(4)
+    b.as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }

@@ -209,7 +209,7 @@ impl JITCache {
 
     /// Clear entire cache
     pub fn clear(&mut self) -> CacheResult<()> {
-        for (_, path) in self.index.iter() {
+        for path in self.index.values() {
             fs::remove_file(path).map_err(|e| format!("Failed to delete cache file: {}", e))?;
         }
 

@@ -65,12 +65,12 @@ pub fn char_len(s: &str) -> usize {
     if bytes.is_ascii() {
         return bytes.len();
     }
-    let mut chunks = bytes.chunks_exact(64);
+    let (chunks, remainder) = bytes.as_chunks::<64>();
     let mut n = 0usize;
-    for c in &mut chunks {
+    for c in chunks {
         n += lead_bytes(c);
     }
-    n + chunks.remainder().iter().filter(|b| (**b as i8) >= -0x40).count()
+    n + remainder.iter().filter(|b| (**b as i8) >= -0x40).count()
 }
 
 /// Byte offset at which the `i`-th character starts (`None` when `i >= char_len`). Skips whole
