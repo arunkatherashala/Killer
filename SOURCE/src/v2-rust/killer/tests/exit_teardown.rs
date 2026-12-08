@@ -24,7 +24,7 @@ fn fresh_dir() -> PathBuf {
 }
 
 /// Sorted (name, contents) of every file in `dir`, with the process id and time stamps that
-/// transaction temp names carry replaced.
+/// transaction temp names carry replaced (and the lines of `.kdb` databases sorted).
 fn listing(dir: &Path) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = std::fs::read_dir(dir)
         .unwrap()
@@ -36,6 +36,14 @@ fn listing(dir: &Path) -> Vec<(String, String)> {
                 None => name,
             };
             let text = std::fs::read_to_string(e.path()).unwrap_or_else(|_| "<binary>".to_string());
+            // a key-value database writes its lines in hash order, which differs between any two runs
+            let text = if name.ends_with(".kdb") {
+                let mut lines: Vec<&str> = text.lines().collect();
+                lines.sort();
+                lines.join("\n")
+            } else {
+                text
+            };
             (name, text)
         })
         .filter(|(n, _)| n != "prog.killer")
@@ -215,5 +223,80 @@ println(total)
 "#;
     let (out, code, _) = same(src);
     assert_eq!(out, "1998000");
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_buffered_database_with_and_without_close() {
+    // `db_set` buffers in a registry and `db_close` flushes: a closed database is on disk, an
+    // unclosed one behaves exactly as before (the registry is not part of the values)
+    let src = r#"a = db_open("closed.kdb")
+b = db_open("open.kdb")
+rows = []
+for i in range(200) {
+  db_set(a, "k" + str(i), {"v": i, "tags": [i, i + 1]})
+  db_set(b, "k" + str(i), i)
+  push(rows, {"db": a, "i": i})
+}
+db_close(a)
+println(db_count(b), len(rows))
+"#;
+    let (out, code, files) = same(src);
+    assert_eq!(code, 0, "{out}");
+    let closed = files
+        .iter()
+        .find(|(n, _)| n == "closed.kdb")
+        .expect("closed.kdb written");
+    assert!(closed.1.contains("k199"), "{}", closed.1);
+}
+
+#[test]
+fn transactions_are_not_reachable_from_values() {
+    // `kore_txn_*` live in a global registry keyed by number handles and are not callable from a
+    // script (the line compiler does not know them): a run cannot leave one open through a value.
+    let (out, _, _) = same("t = kore_txn_begin(\"x.kore\")\n");
+    assert!(out.contains("unknown function `kore_txn_begin`"), "{out}");
+}
+
+#[test]
+fn a_socket_closed_and_one_left_open() {
+    let src = r#"l = tcp_listen("127.0.0.1:0")
+c = tcp_connect(sock_addr(l))
+s = tcp_accept(l)
+sock_send(c, "hello\n")
+println(sock_recv_line(s))
+sock_close(c)
+println(sock_recv(s, 100, 500) == "")
+c2 = tcp_connect(sock_addr(l))
+s2 = tcp_accept(l)
+sock_send(c2, "left open\n")
+println(sock_recv_line(s2))
+keep = [{"a": c2, "b": s2, "l": l}]
+"#;
+    let (out, code, _) = same(src);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("hello\n"), "{out}");
+    assert!(out.ends_with("left open"), "{out}");
+}
+
+#[test]
+fn objects_have_no_destructor_hook_in_either_mode() {
+    // Killer has no finalizer: a method named `__del__` is an ordinary method and is never called
+    // when an object dies, with or without the exit fast path
+    let src = r#"class Res {
+  fn init(n) {
+    this.n = n
+  }
+  fn __del__() {
+    println("closing " + str(this.n))
+  }
+}
+r = new Res(1)
+r = new Res(2)
+keep = [new Res(3)]
+println("end")
+"#;
+    let (out, code, _) = same(src);
+    assert_eq!(out, "end");
     assert_eq!(code, 0);
 }
