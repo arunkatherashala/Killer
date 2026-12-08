@@ -34,6 +34,20 @@ fn main() {
         let _ = vm.run(&program);
     });
 
+    let src_object_field_read = "class Counter {\nfn init() {\nthis.value = 1\n}\n}\nc = new Counter()\ni = 0\ntotal = 0\nwhile i < 10000 {\ntotal = total + c.value\ni = i + 1\n}\n";
+    let object_field_program = killer_native::compile_killer_default(src_object_field_read).unwrap();
+    time_iter("vm_run_object_field_read_10000", 100, || {
+        let mut vm = killer_native::VirtualMachine::new();
+        let _ = vm.run(&object_field_program);
+    });
+
+    let src_object_method_read = "class Counter {\nfn init() {\nthis.value = 1\n}\nfn read() {\nreturn this.value\n}\n}\nc = new Counter()\ni = 0\ntotal = 0\nwhile i < 10000 {\ntotal = total + c.read()\ni = i + 1\n}\n";
+    let object_method_program = killer_native::compile_killer_default(src_object_method_read).unwrap();
+    time_iter("vm_run_object_method_read_10000", 100, || {
+        let mut vm = killer_native::VirtualMachine::new();
+        let _ = vm.run(&object_method_program);
+    });
+
     let src_ast = "kfn f() {\nprint(1)\n}\nf()\n";
     time_iter("parse_compile_ast_small", 300, || {
         let stmts = killer_native::parse_killer_program(src_ast).unwrap();
