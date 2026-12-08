@@ -4,6 +4,12 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Object creation (#94)
+- `new C(...)` sizes the new object's field vector like the last object made by the same `new` (a two-field object
+  allocates 144 bytes for its fields instead of 288): 300k kept `new Counter(i)` 0.88-0.92x cycles (medians of two
+  11-round sets), obj_methods 0.96-0.98x (within the noise). `KILLER_NO_FIELD_SIZING=1` turns it off. Test:
+  tests/obj_sites.rs.
+
 ### Faster objects, closures and record building (#91)
 - A command-line run (`killer_super --run`, `killer run`) no longer frees its values one by one at exit: after a
   successful run the values the VM still holds and the compiled program are left to the operating system. No value

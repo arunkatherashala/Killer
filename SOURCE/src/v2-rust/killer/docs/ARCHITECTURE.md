@@ -243,6 +243,17 @@ slot) when nothing can tell the difference:
   instead of 1.75 times; cyclic garbage waits at most twice as long. `KILLER_NO_GC_PACE=1` restores
   the old pace.
 
+### Object field sizing (#94)
+
+- `NewObjectN` remembers, per instruction, the last object it made (a weak handle, `new_sites`,
+  keyed by the program like `field_flags` and reset by `run`). The next object made there gets a
+  field vector with room for exactly as many fields as that one has now (`OrderedMap::with_capacity`,
+  at most the 8 of a small map), instead of the four 72-byte entries a first insert reserves: a
+  two-field object allocates 144 bytes instead of 288. It is only a capacity: an object that
+  gets more fields grows as before, so nothing observable changes. The weak handle keeps one
+  freed object box per site allocated until the next `new` there. `KILLER_NO_FIELD_SIZING=1`
+  or `KILLER_NO_IC=1` turns it off; tests/obj_sites.rs runs every program all three ways.
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,

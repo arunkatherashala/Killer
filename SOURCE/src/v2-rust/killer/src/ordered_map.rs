@@ -66,6 +66,17 @@ impl<V> OrderedMap<V> {
         Self::default()
     }
 
+    /// An empty small map with room for exactly `n` entries (at most [`SMALL`]; #94: an object's
+    /// field vector sized like the last object made by the same `new`, instead of the 4 entries a
+    /// first push reserves).
+    #[inline]
+    pub fn with_capacity(n: usize) -> Self {
+        OrderedMap {
+            entries: Vec::with_capacity(n.min(SMALL)),
+            ..Self::default()
+        }
+    }
+
     /// For an indexed map: `Ok((slot, position))` of `key`, or `Err(slot)`: the index slot a new
     /// key with hash `h` goes to (the first deleted slot on its probe path, else the empty one).
     #[inline]

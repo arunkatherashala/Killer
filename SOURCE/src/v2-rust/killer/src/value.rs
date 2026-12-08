@@ -526,6 +526,12 @@ impl SharedObject {
         crate::gc::gc_register_node(crate::gc::WeakNode::Obj(Rc::downgrade(&rc)));
         SharedObject(rc)
     }
+    /// A handle that does not keep the object alive (#94: `new` remembers the last object it made
+    /// to size the next one's fields).
+    #[inline]
+    pub fn downgrade(&self) -> WeakObject {
+        WeakObject(Rc::downgrade(&self.0))
+    }
     /// The shared storage (the cycle collector's tests use it).
     #[cfg(test)]
     #[inline]
@@ -584,6 +590,20 @@ impl SharedObject {
     }
     pub fn borrow_mut(&self) -> std::cell::RefMut<'_, ObjectInstance> {
         self.0.borrow_mut()
+    }
+}
+
+/// Weak handle to an object (see [`SharedObject::downgrade`]).
+#[derive(Clone, Default)]
+pub struct WeakObject(std::rc::Weak<RefCell<ObjectInstance>>);
+
+impl WeakObject {
+    /// The number of fields of the object, if it is still alive and not borrowed.
+    #[inline]
+    pub fn field_count(&self) -> Option<usize> {
+        let rc = self.0.upgrade()?;
+        let n = rc.try_borrow().ok()?.fields.len();
+        Some(n)
     }
 }
 

@@ -352,6 +352,13 @@ fn field_flags_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_FIELD_FLAGS").is_none())
 }
 
+/// `KILLER_NO_FIELD_SIZING=1` turns off sizing a new object's fields like the last object made by
+/// the same `new` (#94). Also off with `KILLER_NO_IC=1`.
+fn field_sizing_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_FIELD_SIZING").is_none() && fast_ic_enabled())
+}
+
 pub(crate) fn fast_ic_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
@@ -689,6 +696,12 @@ pub struct VirtualMachine {
     /// `this` in a slot).
     /// The last flag: no call scope needed (`this` in a slot and a scope-free body).
     method_ic: crate::fast_hash::FastMap<usize, (String, usize, usize, bool, bool)>,
+    /// #94: per `NewObjectN` instruction (of the program `new_sites_key` names) the last object it
+    /// made, held weakly: the next object's field vector gets room for exactly as many fields
+    /// instead of the four entries a first insert reserves. Off with `KILLER_NO_FIELD_SIZING=1`
+    /// or `KILLER_NO_IC=1` (see [`field_sizing_enabled`]).
+    new_sites: Vec<crate::value::WeakObject>,
+    new_sites_key: (usize, usize),
     /// The object / method / dict fast paths of speed plan A1 are on (`KILLER_NO_IC=1` turns them
     /// off, see [`fast_ic_enabled`]; tests/obj_fast_paths.rs compares both).
     fast_ic: bool,
@@ -776,6 +789,8 @@ impl Default for VirtualMachine {
             frame_pool: Vec::new(),
             init_cache: Default::default(),
             method_ic: Default::default(),
+            new_sites: Vec::new(),
+            new_sites_key: (0, 0),
             fast_ic: fast_ic_enabled(),
             scope_free_key: (0, 0),
             field_flags: Default::default(),
@@ -1130,6 +1145,8 @@ impl VirtualMachine {
             frame_pool: Vec::new(),
             init_cache: Default::default(),
             method_ic: Default::default(),
+            new_sites: Vec::new(),
+            new_sites_key: (0, 0),
             fast_ic: fast_ic_enabled(),
             scope_free_key: (0, 0),
             field_flags: Default::default(),
@@ -1398,6 +1415,7 @@ impl VirtualMachine {
             self.track_history = true;
         }
         self.method_ic.clear();
+        self.new_sites_key = (0, 0);
         self.init_cache.clear();
         self.scope_free_key = (0, 0);
         self.uses_args = self.repl_mode
@@ -5785,11 +5803,32 @@ impl VirtualMachine {
                         }
                     };
 
+                    let sizing = field_sizing_enabled();
+                    let fields = if sizing {
+                        let key = (program.instructions.as_ptr() as usize, program.instructions.len());
+                        if self.new_sites_key != key {
+                            self.new_sites.clear();
+                            self.new_sites.resize(key.1, Default::default());
+                            self.new_sites_key = key;
+                        }
+                        match self.new_sites.get(self.ip).and_then(|w| w.field_count()) {
+                            Some(n) if n > 0 => crate::value::FieldMap::with_capacity(n),
+                            _ => Default::default(),
+                        }
+                    } else {
+                        Default::default()
+                    };
                     let instance = ObjectInstance {
                         class_name: class_name.as_str().into(),
-                        fields: Default::default(),
+                        fields,
                     };
-                    let object = Value::Object(crate::value::SharedObject::new(instance));
+                    let shared = crate::value::SharedObject::new(instance);
+                    if sizing {
+                        if let Some(w) = self.new_sites.get_mut(self.ip) {
+                            *w = shared.downgrade();
+                        }
+                    }
+                    let object = Value::Object(shared);
                     match found {
                         Some((start, arity, this_slot, free)) => {
                             let arity = arity.unwrap_or(*arg_count);
