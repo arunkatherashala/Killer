@@ -343,6 +343,12 @@ pub(crate) fn fast_ic_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
 }
 
+/// `KILLER_FULL_TEARDOWN=1` turns off the exit fast path of [`crate::run_killer_source_exiting`]
+/// (the values of a finished command-line run are freed one by one, as before #91).
+pub fn exit_teardown_skip_enabled() -> bool {
+    std::env::var_os("KILLER_FULL_TEARDOWN").is_none()
+}
+
 /// Grows the operand stack for [`ValueStack::push_fast`]. `extern "C"` makes the call `nounwind` for LLVM, so a `push_fast` site needs no landing pad to
 /// drop the value it holds while the stack grows (with an unwinding call, every inlined push carried
 /// one, which doubled the size of `run_loop_inner`). `reserve` cannot unwind here in practice: running
@@ -8940,6 +8946,20 @@ impl VirtualMachine {
             }
             frame[slot] = value;
         }
+    }
+
+    /// Give up (never free) every value the VM still holds, for a process that exits right after a
+    /// successful run (see [`crate::run_killer_source_exiting`]). Only containers of plain data are
+    /// leaked; the rest of the VM is dropped normally by the caller.
+    pub fn leak_values_for_exit(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.stack));
+        std::mem::forget(std::mem::take(&mut self.scopes));
+        std::mem::forget(std::mem::take(&mut self.locals_stack));
+        std::mem::forget(std::mem::take(&mut self.frame_pool));
+        std::mem::forget(std::mem::take(&mut self.scope_pool));
+        std::mem::forget(std::mem::take(&mut self.closure_frames));
+        std::mem::forget(std::mem::take(&mut self.var_history));
+        std::mem::forget(self.pending_throw.take());
     }
 
     /// A locals frame for a new call, recycled from the pool when possible.

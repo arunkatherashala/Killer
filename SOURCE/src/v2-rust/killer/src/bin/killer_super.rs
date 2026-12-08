@@ -307,7 +307,7 @@ fn real_main() {
             };
             killer_native::profile_cli::run_profiled(&source, &opts)
         } else {
-            killer_native::run_killer_source(&source)
+            killer_native::run_killer_source_exiting(&source)
         };
         match result {
             Ok(()) => process::exit(0),
