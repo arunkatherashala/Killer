@@ -708,7 +708,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub fn admit(active: &std::sync::atomic::AtomicUsize, max: usize) -> bool {
     use std::sync::atomic::Ordering;
     active
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             if n >= max {
                 None
             } else {

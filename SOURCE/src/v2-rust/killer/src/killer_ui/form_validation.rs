@@ -133,7 +133,7 @@ impl FieldValidator {
                         None
                     }
                 }
-                ValidationRule::Custom { message: _, .. } => {
+                ValidationRule::Custom { .. } => {
                     // Custom rules are evaluated externally; pass through if action tag says "invalid"
                     None
                 }
