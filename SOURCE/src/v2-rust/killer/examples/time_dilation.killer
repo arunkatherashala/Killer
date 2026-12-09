@@ -1,0 +1,108 @@
+// Time dilation simulator: how much slower (or faster) a clock runs because of speed and gravity.
+//
+// Special relativity: a clock moving at speed v ticks slower by the factor sqrt(1 - v^2/c^2).
+// General relativity: a clock at distance r from the centre of a mass M ticks slower by sqrt(1 - 2GM/(r c^2))
+// than a clock far away. A clock on a satellite feels both effects: its speed slows it, and being higher up
+// (weaker gravity) speeds it up compared with a clock on the ground.
+//
+// Run:  killer examples/time_dilation.killer
+// Checked in tests/time_dilation.rs against the textbook GPS numbers (about -7.2 us/day from speed, +45.7 us/day
+// from gravity, +38.5 us/day net) and against a second Killer calculation with the first-order formulas.
+
+C = 299792458.0            // speed of light, m/s
+G = 6.67430e-11            // gravitational constant, m^3 kg^-1 s^-2
+M_EARTH = 5.9722e24        // kg
+R_EARTH = 6371000.0        // mean radius, m
+DAY = 86400.0              // seconds
+MU = G * M_EARTH
+
+// Rate of a clock moving at v (m/s), relative to a clock at rest: always < 1.
+fn speed_rate(v) {
+  return sqrt(1.0 - (v * v) / (C * C))
+}
+
+// Rate of a clock at distance r (m) from Earth's centre, relative to a clock far away: always < 1.
+fn gravity_rate(r) {
+  return sqrt(1.0 - (2.0 * MU) / (r * C * C))
+}
+
+// Rate of a clock standing still on Earth's surface (Earth's spin is ignored: about 0.1 us/day).
+fn ground_rate() {
+  return gravity_rate(R_EARTH)
+}
+
+// Rate of a clock at altitude h (m) moving at v (m/s), relative to a clock on the ground.
+fn rate_vs_ground(v, h) {
+  return speed_rate(v) * gravity_rate(R_EARTH + h) / ground_rate()
+}
+
+// Speed of a circular orbit at altitude h.
+fn orbit_speed(h) {
+  return sqrt(MU / (R_EARTH + h))
+}
+
+// Microseconds gained (+) or lost (-) per day by a clock running at `rate`.
+fn us_per_day(rate) {
+  return (rate - 1.0) * DAY * 1000000.0
+}
+
+fn report(name, v, h) {
+  sr = us_per_day(speed_rate(v))
+  gr = us_per_day(gravity_rate(R_EARTH + h) / ground_rate())
+  net = us_per_day(rate_vs_ground(v, h))
+  println(name + ": speed " + str(round(v, 0)) + " m/s, altitude " + str(round(h / 1000.0, 0)) + " km")
+  println("  from speed:   " + str(round(sr, 2)) + " us/day")
+  println("  from gravity: " + str(round(gr, 2)) + " us/day")
+  println("  net:          " + str(round(net, 2)) + " us/day")
+}
+
+println("Time dilation simulator (clock rate compared with a clock on the ground)")
+println("")
+report("Airliner", 250.0, 11000.0)
+report("ISS", orbit_speed(408000.0), 408000.0)
+report("GPS satellite", orbit_speed(20200000.0), 20200000.0)
+println("")
+
+// Near light speed the speed effect dominates: how much does a traveller age while 1 year passes at home?
+println("Traveller at a fraction of light speed, 1 year passing on Earth:")
+for f in [0.1, 0.5, 0.9, 0.99, 0.999] {
+  rate = speed_rate(f * C)
+  println("  v = " + str(f) + " c: traveller ages " + str(round(365.25 * rate, 2)) + " days (gamma " + str(round(1.0 / rate, 3)) + ")")
+}
+println("")
+
+// Mars: weaker gravity at the surface, so a clock there runs faster than one on Earth (orbits are ignored).
+M_MARS = 6.4171e23
+R_MARS = 3389500.0
+mars_rate = sqrt(1.0 - (2.0 * G * M_MARS) / (R_MARS * C * C))
+println("Clock on the surface of Mars vs a clock on the surface of Earth (gravity only):")
+println("  " + str(round(us_per_day(mars_rate / ground_rate()), 2)) + " us/day")
+println("")
+
+// A clock hovering just outside a black hole of 10 solar masses (no rotation, no orbit).
+// rs = 2GM/c^2 is the event horizon; at radius r the clock runs at sqrt(1 - rs/r).
+M_SUN = 1.98892e30
+BH = 10.0 * M_SUN
+RS = 2.0 * G * BH / (C * C)
+println("Black hole of 10 solar masses (horizon radius " + str(round(RS / 1000.0, 2)) + " km):")
+for k in [10.0, 2.0, 1.1, 1.01, 1.0001] {
+  rate = sqrt(1.0 - 1.0 / k)
+  println("  hovering at " + str(k) + " x horizon: 1 hour there = " + str(round(1.0 / rate, 3)) + " hours far away")
+}
+
+// Your own clock: killer examples/time_dilation.killer <speed m/s> <altitude km>
+args = cli_args()
+mine = []
+seen = false
+for a in args {
+  if seen {
+    push(mine, a)
+  }
+  if ends_with(a, ".killer") {
+    seen = true
+  }
+}
+if len(mine) >= 2 {
+  println("")
+  report("Your clock", float(mine[0]), float(mine[1]) * 1000.0)
+}

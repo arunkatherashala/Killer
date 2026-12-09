@@ -4,6 +4,13 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Example: time dilation simulator
+- `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and
+  gravity (general relativity): an airliner, the ISS, a GPS satellite (+38.5 us/day net, the textbook figure), a
+  traveller near light speed, Mars, and a clock hovering near a 10-solar-mass black hole; `killer
+  examples/time_dilation.killer <speed m/s> <altitude km>` adds your own clock. tests/time_dilation.rs checks it
+  against the GPS figures and against a second Killer calculation with the first-order formulas.
+
 ### Native HTTP client follow-ups (#95, after v1.0.0)
 - **`http_download` is in-process** (`http_req::download`, `http_native::download_once`); `KILLER_HTTP_CURL=1` still
   uses curl. It used to hand the URL to curl with `output = path`: no redirect was followed (the 3xx body was saved),
