@@ -646,6 +646,8 @@ fn scope_free(ins: &Instruction) -> bool {
             | I::LoadSlotField { .. }
             | I::LoadSlotIndexStr { .. }
             | I::LoadSlotConstOp { .. }
+            | I::SlotFieldUpdate(_)
+            | I::NullRet
             | I::AddSlotConst(..)
             | I::SubSlotConst(..)
             | I::LtSlotConst(..)

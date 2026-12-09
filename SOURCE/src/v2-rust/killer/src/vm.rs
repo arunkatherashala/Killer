@@ -10,6 +10,10 @@ use crate::jit_compiler::JitCompiler;
 use crate::jit_x86::JitEngine;
 use crate::native_codegen::NativeCodeGenerator;
 use crate::runtime_optimization::{ArithmeticLoopFastPath, BasecodeJITCompiler, HotCodeDetector};
+
+/// #94c fused field updates (`Instruction::SlotFieldUpdate`).
+#[path = "fused_fields.rs"]
+pub(crate) mod fused_fields;
 use crate::security::{CapabilityScopeGuard, CapabilitySet, ExecutionBudget, RecursionGuard};
 use crate::value::{ClassDef, Method, ObjectInstance, Value};
 use crate::variable_caching::LoopOptimization;
@@ -1679,6 +1683,13 @@ impl VirtualMachine {
             let instr_idx = self.ip;
             let instruction = &program.instructions[self.ip];
             match instruction {
+                Instruction::SlotFieldUpdate(u) => {
+                    // #94c: the whole `this.f = this.f <op> <rhs>`, else the plain `ConstStr(f)`
+                    if self.fused_field_update(program, u) {
+                        continue;
+                    }
+                    self.stack.push_fast(Value::Str(u.field.clone()));
+                }
                 Instruction::ConstStr(value) => {
                     // `d["key"]` / `obj["key"]`: look the literal up in place instead of cloning
                     // it onto the stack first (the IndexRead that follows is skipped).
@@ -1736,6 +1747,13 @@ impl VirtualMachine {
                 Instruction::ConstNum(value) => self.stack.push_fast(Value::Number(*value)),
                 Instruction::ConstBool(value) => self.stack.push_fast(Value::Bool(*value)),
                 Instruction::ConstNull => self.stack.push_fast(Value::Null),
+                Instruction::NullRet => {
+                    // #94c: `ConstNull; Ret` (and the caller's `Pop`) of a light call, else `ConstNull`
+                    if self.fused_null_ret(program) {
+                        continue;
+                    }
+                    self.stack.push_fast(Value::Null);
+                }
                 Instruction::ConstFunc {
                     params,
                     bytecode_start,
@@ -8998,19 +9016,26 @@ impl VirtualMachine {
     /// read (#91). `KILLER_NO_FIELD_FLAGS=1` asks `method_names` every time.
     #[inline]
     fn field_not_method(&self, program: &Program, field: &str) -> bool {
+        self.field_not_method_at(program, self.ip, field)
+    }
+
+    /// [`Self::field_not_method`] for the shortcut at `ip` (a fused instruction asks for the
+    /// reads it stands for at their own instructions).
+    #[inline]
+    fn field_not_method_at(&self, program: &Program, ip: usize, field: &str) -> bool {
         let key = (program.instructions.as_ptr() as usize, program.instructions.len());
         if self.field_flags_key.get() == key {
-            if let Some(&f) = self.field_flags.borrow().get(self.ip) {
+            if let Some(&f) = self.field_flags.borrow().get(ip) {
                 if f != 0 {
                     return f == 1;
                 }
             }
         }
-        self.field_not_method_slow(key, field)
+        self.field_not_method_slow(key, ip, field)
     }
 
     #[cold]
-    fn field_not_method_slow(&self, key: (usize, usize), field: &str) -> bool {
+    fn field_not_method_slow(&self, key: (usize, usize), ip: usize, field: &str) -> bool {
         let not_method = !self.method_names.contains(field);
         if field_flags_enabled() {
             let mut flags = self.field_flags.borrow_mut();
@@ -9019,7 +9044,7 @@ impl VirtualMachine {
                 flags.resize(key.1, 0);
                 self.field_flags_key.set(key);
             }
-            if let Some(f) = flags.get_mut(self.ip) {
+            if let Some(f) = flags.get_mut(ip) {
                 *f = if not_method { 1 } else { 2 };
             }
         }

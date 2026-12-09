@@ -189,6 +189,8 @@ fn scan_body(code: &[Instruction], start: usize, closures: &FastSet<usize>) -> B
         let mut next = true;
         match ins {
             I::ConstStr(_) | I::ConstNum(_) | I::ConstBool(_) | I::ConstNull | I::ConstBigInt(_) => {}
+            // a look-ahead shortcut: also the plain `ConstStr`, and the statement it stands for follows
+            I::SlotFieldUpdate(_) | I::NullRet => {}
             I::LoadSlot(_)
             | I::StoreSlot(_)
             | I::AppendSlot(_)
