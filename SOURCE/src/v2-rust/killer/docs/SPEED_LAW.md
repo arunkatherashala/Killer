@@ -78,9 +78,9 @@ So one pair is still clearly slower: obj_methods (next: #94).
 
 ## Where compounding really happens
 
-The hypothesis is that the ladder appears when one program uses every lever at once. No program has
-shown this yet: the best measured same-program combination is memo + JIT at about 2.3x (0.44x of the
-cycles), far from 5x per stage. The levers a program would combine:
+The hypothesis is that the ladder appears when one program uses every lever at once. Before the ladder
+experiment the best measured same-program combination was memo + JIT at about 2.3x (0.44x of the
+cycles); the ladder program reaches 9.55x in cycles with one passing step (see "Measured: how far the ladder goes"). The levers a program would combine:
 
 ```
 less work  : memo / cache skips repeated work           (B1, B2)
@@ -96,9 +96,35 @@ Measured so far:
 | AI cache + RAG pipeline (B2, Phase 2-3) | Warm run uses 0.46x of Python's cycles (about 2.2x fewer); a Killer vs Python comparison, not a before/after. |
 | Auto-parallel map of pure functions | 2.14 -> 0.38 s wall time, but more cycles. Not shipped (#93). |
 
+## Measured: how far the ladder goes
+
+One program, every lever: [`bench/ladder.killer`](../bench/ladder.killer) (objects read through fields and
+methods, a pure numeric `work` with a memo-able `parts` recursion mapped over 2000 items, 1500 `vec_search`
+queries over 3000 f32 vectors), run in cumulative steps by `bench/ladder_bench.py` (release dd63f62,
+8 logical CPUs, 9 alternating rounds, median; criteria fixed before the run: pass >= 5x, partial 2-5x,
+fail < 2x per step). Every variant printed the same result.
+
+| Step | cycles | verdict | wall | verdict |
+|---|---:|---|---:|---|
+| S0 -> S1: fast engine (IC, slots, A3; the JIT has no off switch, so it is on everywhere) | 1.21x | fail | 1.21x | fail |
+| S1 -> S2: + memo | 6.75x | pass | 6.74x | pass |
+| S2 -> S3: + `parallel_map` | 0.90x | fail | 1.33x | fail |
+| S3 -> S4: + SIMD `vec_search` | 1.30x | fail | 1.58x | fail |
+| S0 -> S4 | **9.55x** | | **17.2x** | |
+
+The ladder stops after one rung (9.5x in cycles, 17x in wall, against 625x for four 5x steps). Each lever
+alone on S0: fast engine 1.21x, memo 1.05x, `parallel_map` 0.98x cycles / 4.8x wall, SIMD 1.06x. The
+levers overlap: memo needs the fast engine's parameter slots (`KILLER_NO_PARAM_SLOTS` makes `parts`
+ineligible, so memo alone does nothing); `parallel_map` workers each have their own memo cache, so after
+memo it adds cycles; after memo removes the dominant phase, the rest of the time is spread over phases
+that each lever touches only in part. Noise was high (41-77% spread per variant, mostly a slow load
+drift; per-round paired ratios are tighter). Details: [`bench/RESULTS.md`](../bench/RESULTS.md),
+"Speed ladder experiment".
+
 ## Next steps
 
 1. **#91:** make the three slower benchmarks faster: field access through a per-site slot index,
    cheaper `Rc` and allocation, closures.
-2. Measure one realistic program that uses all levers together and publish its single, honest number.
+2. Done for one program (above): 9.55x cycles, 17x wall, one passing rung. Candidates it points to: a memo shared by
+   `parallel_map` workers, and the JIT-off switch the ladder lacked.
 3. Keep the rule: a new lever counts only when its cycles are measured on the program it claims to speed up.

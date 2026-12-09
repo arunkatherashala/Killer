@@ -1440,3 +1440,108 @@ variant, then at least 9 rounds; each round runs every variant once, in forward 
 reverse order on odd rounds. Reported per variant: median and min of cycles and wall, spread =
 (max - min) / median. CPU core count is reported. The machine is shared with other work; the noise is
 reported as measured.
+
+### Results (release `killer_super` built from dd63f62, 8 logical CPUs, 2026-12-08)
+
+The binary was built from the v1.0.0 commit dd63f62; the two commits after it on this branch only add
+`bench/ladder.killer`, `bench/ladder_bench.py` and this text, so the binary is the same. The driver is
+`bench/ladder_bench.py`, not `bench/ladder.py` as the design said: `bench/run.py` pairs every
+`NAME.killer` with a `NAME.py` and would have run the driver as a Python benchmark.
+
+Program sizes (fixed before the timed run): 3000 `Doc` objects read in 40 passes; `work` over 2000
+items, each `parts(40 + i % 10, 12 + i % 4)` (40 distinct argument pairs) plus a 3000-step loop; 1500
+`vec_search` queries (k = 5) over 3000 vectors of 256 f32. One run of
+`python bench/ladder_bench.py -n 9 --warmup 1`: 9 rounds after one warm-up, forward and reverse order
+alternating. Every one of the 80 runs printed the same four lines
+(`records: 23992880`, `scores: 100090272`, `retrieval: 158543840`, `doc hits: 24644`).
+
+| Variant | What | cycles median (Mcyc) | min | spread | wall median (s) | min | spread |
+|---------|------|---------------------:|----:|-------:|----------------:|----:|-------:|
+| S0 | every switch off | 55615 | 50116 | 41% | 18.61 | 16.70 | 44% |
+| S1 | + fast engine (IC, slots, A3, ...) | 45865 | 38478 | 56% | 15.38 | 12.41 | 62% |
+| S2 | + memo | 6800 | 5648 | 63% | 2.28 | 2.01 | 68% |
+| S3 | + parallel_map | 7553 | 6121 | 52% | 1.72 | 1.31 | 55% |
+| S4 | + SIMD vec_search (= default engine) | 5824 | 5167 | 48% | 1.08 | 0.81 | 77% |
+| L_memo | S0 + memo alone | 52955 | 47755 | 45% | 17.81 | 15.72 | 51% |
+| L_par | S0 + parallel_map alone | 57041 | 48087 | 57% | 3.88 | 3.35 | 57% |
+| L_simd | S0 + SIMD alone | 52328 | 47299 | 43% | 17.46 | 15.22 | 51% |
+
+Steps (ratio = previous / this; "paired" = median and range of the 9 per-round ratios, which removes
+most of the slow load drift described under Noise):
+
+| Step | cycles ratio (median) | min-based | paired (range) | verdict | wall ratio (median) | min-based | paired (range) | verdict |
+|------|----------------------:|----------:|---------------:|---------|--------------------:|----------:|---------------:|---------|
+| S0 -> S1 fast engine | 1.21 | 1.30 | 1.19 (1.01-1.38) | fail | 1.21 | 1.35 | 1.18 (1.02-1.43) | fail |
+| S1 -> S2 memo | 6.75 | 6.81 | 6.46 (4.62-8.29) | **pass** | 6.74 | 6.17 | 6.45 (4.20-8.15) | **pass** |
+| S2 -> S3 parallel_map | 0.90 | 0.92 | 0.98 (0.75-1.11) | fail (no gain) | 1.33 | 1.53 | 1.62 (1.19-1.68) | fail |
+| S3 -> S4 SIMD | 1.30 | 1.18 | 1.26 (1.17-1.40) | fail | 1.58 | 1.61 | 1.57 (1.31-1.93) | fail |
+| **S0 -> S4 cumulative** | **9.55** | 9.70 | 9.15 (8.09-10.76) | | **17.2** | 20.5 | 17.8 (13.9-23.6) | |
+
+Each lever alone on top of S0:
+
+| Lever alone | cycles ratio | paired (range) | wall ratio | paired (range) | verdict (cycles / wall) |
+|-------------|-------------:|---------------:|-----------:|---------------:|-------------------------|
+| fast engine (= S1) | 1.21 | 1.19 (1.01-1.38) | 1.21 | 1.18 (1.02-1.43) | fail / fail |
+| memo | 1.05 | 1.02 (0.89-1.30) | 1.04 | 1.02 (0.88-1.29) | fail / fail (no gain) |
+| parallel_map | 0.98 | 0.92 (0.88-1.48) | 4.80 | 4.69 (4.08-6.34) | fail / partial |
+| SIMD vec_search | 1.06 | 1.04 (0.91-1.44) | 1.07 | 1.04 (0.90-1.41) | fail / fail (no gain) |
+
+The product of the four "alone" ratios (1.21 x 1.05 x 0.98 x 1.06 = 1.3 in cycles) is far below the
+measured cumulative 9.55x: on this program the levers do not act independently.
+
+**Where the ladder stops.** One step passes (memo, 6.5-6.8x in both measures); every other step fails. In
+cycles the ladder is 1.2x -> 6.8x -> 0.9x -> 1.3x, 9.55x in total; in wall time 1.2x -> 6.7x -> 1.3x ->
+1.6x, 17x in total. A 5x ladder over four steps would be 625x; the measured program reaches 9.5x
+(cycles) and 17x (wall), about one rung.
+
+Why, from a phase split (diagnostic run made after the timed run, not pre-registered: each phase cut out
+into its own program, 3 rounds, median cycles / wall, start-up included in every column):
+
+| Variant | start-up + build docs | records | scoring | retrieval |
+|---------|----------------------:|--------:|--------:|----------:|
+| S0 | 187 / 0.28 s | 612 / 0.34 s | 47752 / 16.35 s | 3787 / 1.52 s |
+| S1 | 306 / 0.31 s | 448 / 0.30 s | 45088 / 15.58 s | 3076 / 1.04 s |
+| S2 | 207 / 0.28 s | 420 / 0.27 s | 3345 / 1.11 s | 3180 / 1.03 s |
+| S3 | 213 / 0.27 s | 351 / 0.27 s | 4046 / 0.48 s | 3381 / 1.14 s |
+| S4 | 251 / 0.30 s | 363 / 0.29 s | 4133 / 0.43 s | 1614 / 0.55 s |
+| S0 with param slots on | 300 / 0.26 s | 488 / 0.26 s | 42569 / 14.70 s | 3613 / 1.26 s |
+
+1. **Memo depends on the fast engine.** `KILLER_NO_PARAM_SLOTS` (one of the S0 switches) makes `parts`
+   ineligible for the cache: `memo_stats("parts")` reports `memoized: false` with it and `memoized: true`
+   with each of the other eleven switches alone. So "memo alone on S0" is no memo at all (1.02x), and the
+   memo factor appears only after S1. The two levers are not independent: one is a precondition of the
+   other.
+2. **The fast engine is small here (1.2x)** because 86% of S0 is the scoring phase, whose cost is the
+   exponential `parts` recursion; IC, slots and A3 make each call a little cheaper, they do not remove
+   calls. There is no switch to turn the JIT off (see the design), so the JIT's own factor is not in this
+   ladder: it is on in every variant.
+3. **Memo removes almost all of the dominant phase** (scoring 45.1 -> 3.3 Gcyc, 13.5x on that phase), so
+   after S2 the program is no longer dominated by one phase: scoring 3.3, retrieval 3.2, records 0.4 Gcyc
+   (each column includes about 0.2 Gcyc of start-up). Every later lever acts on only part of what is left (Amdahl's law).
+4. **parallel_map after memo costs cycles.** Each worker has its own VM and its own memo cache
+   (`VirtualMachine::memo`, per VM), so the 40 distinct `parts` results are computed again on up to 8
+   threads, and the globals are copied once per worker: scoring cycles rise 3.3 -> 4.0 Gcyc while its
+   wall time falls 1.11 -> 0.48 s. Without memo (L_par) the same lever gives 4.7-4.8x wall on all 8 CPUs
+   at equal cycles, which is the thread lever working as it should; after memo it has only about a third
+   of the program left to parallelise.
+5. **SIMD halves the retrieval phase only** (3.4 -> 1.6 Gcyc): the 1500 x 256 query vectors are still
+   built element by element in the interpreter, and the scalar kernel was already native code. Alone on
+   S0 that phase is 7% of the run, hence 1.04x; on top of S3 it is about half the run, hence 1.26x.
+
+So the ladder stops after one rung: the levers either depend on each other (memo needs the fast engine's
+parameter slots), work against each other (per-worker memo caches under `parallel_map`), or act on a
+phase that is only a fraction of what remains. Compounding the factors would need each lever to remove
+5x from the **whole** remaining time, which on this program none of the levers after memo can.
+
+**Noise.** The machine ran other builds and agents during the run. Per-variant spread
+(max - min) / median was 41-63% in cycles and 44-77% in wall time. Most of it is a slow drift: rounds 6-8
+were 25-40% slower than rounds 0-5 for every variant (S0 cycles per round: 50.9, 51.6, 53.1, 58.6, 55.6,
+50.1, 63.9, 72.4, 72.8 Gcyc). The per-round paired ratios cancel most of that drift and are much tighter
+(memo 4.6-8.3x, SIMD 1.17-1.40x, S0 -> S4 8.1-10.8x). Read every ratio as +-20%; the verdicts do not
+depend on it: no failing step is within 20% of 2x. Memo passes on the medians and min-based ratios; in
+its single worst paired round it was 4.62x (cycles) and 4.20x (wall), just under 5x.
+
+**S5, the AI cache, was not run**, for the reason given in the design.
+
+**Gates.** `cargo fmt --check` (no Rust code added), `python docs/check_links.py` (0 broken),
+`cargo test --offline --test source_hygiene` (pass); no test scans `bench/`.
