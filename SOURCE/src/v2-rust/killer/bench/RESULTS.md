@@ -1367,3 +1367,76 @@ With 50 x 20 ms of server latency the after run is within about 0.3 s of the lat
 Not done: HTTP/2, response decompression, SOCKS and HTTPS proxies (they fall back to curl), `http_download`, the web
 lookup helpers in src/llm.rs and the image/vision helpers (still curl); the process-exit close of a pooled connection
 is a reset, which Python's test server logs as ConnectionResetError (harmless).
+
+## Speed ladder experiment (one program, every lever; 2026-12-08)
+
+Question: docs/SPEED_LAW.md hypothesises that speed compounds in a 5x ladder (1x -> 5x -> 25x -> 125x ...)
+when one program uses every lever at once. So far every lever was measured on its own program; the best
+same-program combination was memo + JIT, about 2.3x. This section measures how far the ladder goes on ONE
+program. No language or VM code was changed for it.
+
+### Design (pre-registered: committed before any timed run)
+
+**Program.** `bench/ladder.killer`, a small analytics / RAG-style job with a deterministic printed result:
+
+1. records: a few thousand objects of class `Doc`, read through fields and methods in several passes
+   (inline caches and fast paths, A1);
+2. scoring: `work(i)` for every item of a list, a pure numeric function (function JIT) that calls the
+   tree-recursive `parts(n, k)` with few distinct arguments (automatic memo, B1) and runs a numeric loop;
+   the list is mapped with `map(work, items)`;
+3. retrieval: many queries against an f32 vector store of the `Doc` vectors (`vec_search`, SIMD kernels
+   of #80), whose hits are written back into the `Doc` objects.
+
+Sizes are chosen so the slowest variant (S0) takes about 5-20 s; they are fixed in the commit that adds the
+program, before the timed runs.
+
+**Switches that exist** (docs/OPERATIONS.md and `grep '"KILLER_' src`, commit dd63f62). There is **no switch
+that turns the JIT off**: neither `KILLER_NO_JIT` nor `KILLER_JIT=0` exists; `KILLER_NO_JIT_HOT` only drops
+the table of the two most recently run JIT units. So the function JIT and the loop JIT are on in every
+variant, S0 included, and the ladder below cannot show the JIT's own factor.
+
+**Variants, cumulative** (the program text changes in one line only: S3 and later replace
+`map(work, items)` by `parallel_map(work, items)`; everything else is environment):
+
+| Step | Adds | Environment / text |
+|------|------|--------------------|
+| S0 | nothing: every switch off that exists | `KILLER_NO_FUSION KILLER_NO_PARAM_SLOTS KILLER_NO_RO_CAPTURES KILLER_NO_CAP_SLOTS KILLER_NO_IC KILLER_NO_LOOP_SLOTS KILLER_NO_A3 KILLER_NO_JIT_HOT KILLER_NO_FIELD_FLAGS KILLER_NO_GC_PACE KILLER_NO_FAST_EXIT KILLER_NO_FIELD_SIZING` = 1, `KILLER_MEMO=0`, `KILLER_NO_SIMD_SEARCH=1`, `KILLER_AI_CACHE=0`, `map` |
+| S1 | the default "fast" engine: IC, slots, A3, fusion and the other compiler switches back on (JIT on as everywhere) | S0 minus the twelve `KILLER_NO_*` compiler switches |
+| S2 | + memo | S1 minus `KILLER_MEMO=0` |
+| S3 | + `parallel_map` on all cores | S2, `parallel_map` |
+| S4 | + SIMD vector search | S3 minus `KILLER_NO_SIMD_SEARCH=1` (= the default engine, nothing switched off) |
+| S5 | + AI cache | left out, see below |
+
+Each lever alone on top of S0, to show overlap: fast engine alone (= S1), memo alone (S0 minus
+`KILLER_MEMO=0`), `parallel_map` alone (S0 with `parallel_map`), SIMD alone (S0 minus
+`KILLER_NO_SIMD_SEARCH=1`).
+
+**S5 (AI cache) is left out.** The cache (B2) saves embedding requests to a server. Offline, the only server
+is `bench/mock_embed_server.py`, whose per-request delay is an artificial parameter (`--latency-ms`, default
+20 ms): the cache's wall-time factor is whatever delay is configured, and the delay is not Killer work, so it
+would not be a measurement of Killer. In cycles the saving is the in-process HTTP client's cost per request
+against a disk read; that is a different program shape (one request per text) than the rest of this job. The
+cache was measured on its own program (`ai_cache_rag.killer`, `rag_demo_bench.py`), and rule 2 forbids
+multiplying that in.
+
+**Every variant must print the same lines** (the driver compares stdout of every run with S0's; a mismatch
+fails the run).
+
+**Criteria per step** (ratio = median of the previous step / median of this step):
+
+* **pass** if >= 5x;
+* **partial** if 2x to 5x;
+* **fail** if < 2x.
+
+The verdict is given twice: in process CPU cycles (QueryProcessCycleTime of the child; total work on all
+threads) and in wall time (what a user waits). Also reported: the cumulative ratio S0 -> S4 in both, the
+same ratios on the minimum of the rounds, and where the ladder stops (the first step that does not pass).
+A step whose ratio is inside the noise band of its two variants is "no measurable gain", whatever its
+verdict letter.
+
+**Method.** Release `killer_super` built from this commit (`cargo build --release --offline`). Driver
+`bench/ladder.py` reuses `run()` of `bench/run.py` (wall, CPU, cycles per child). One untimed warm-up per
+variant, then at least 9 rounds; each round runs every variant once, in forward order on even rounds and
+reverse order on odd rounds. Reported per variant: median and min of cycles and wall, spread =
+(max - min) / median. CPU core count is reported. The machine is shared with other work; the noise is
+reported as measured.
