@@ -62,14 +62,14 @@ def default_bin():
     return "killer_super"
 
 
-def run(cmd, cwd):
-    """(wall s, stdout, returncode, stderr, cpu s or None, cycles or None)"""
+def run(cmd, cwd, timeout=300):
+    """(wall s, stdout, returncode, stderr, cpu s or None, cycles or None); the child is killed after `timeout` s"""
     env = dict(os.environ, PYTHONIOENCODING="utf-8")  # CPython's stdout must not use the Windows code page
     before = None if os.name == "nt" else _children_cpu()
     t = time.perf_counter()
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
-        so, se = proc.communicate(timeout=300)
+        so, se = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         so, se = proc.communicate()

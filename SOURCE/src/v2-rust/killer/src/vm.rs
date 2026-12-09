@@ -367,6 +367,20 @@ fn leaf_calls_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_LEAF_CALLS").is_none() && fast_ic_enabled())
 }
 
+/// `KILLER_NO_JIT=1` turns both native compilers off: the loop JIT (`jit_x86`) and the function JIT
+/// (`jit_fn`), on every path that enters them (direct calls, closure calls, the memo-miss path,
+/// `call_value_fast` for task entries, `parallel_map` and callbacks). Everything then runs in the
+/// interpreter; read once per process.
+fn jit_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_JIT").is_none())
+}
+
+/// Native code may run here: the JIT is not switched off and the thread's capabilities allow it.
+fn native_jit_allowed() -> bool {
+    jit_enabled() && crate::security::current_capabilities().allow_native_jit
+}
+
 pub(crate) fn fast_ic_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
@@ -3137,15 +3151,15 @@ impl VirtualMachine {
                             program.instructions.get(dest),
                             Some(I::LtSlotConst(..)) | Some(I::GtSlotConst(..))
                         );
-                        if header_is_jit_eligible {
+                        // `KILLER_NO_JIT=1`: the loop is never counted or compiled
+                        if header_is_jit_eligible && jit_enabled() {
                             // on_loop_back returns Copy (JitLoopFn, HotPatternKind) — borrow ends here
                             let jit_info = self.jit_engine.on_loop_back(dest, &program.instructions);
-                            let jit_info =
-                                if crate::security::current_capabilities().allow_native_jit && !self.profiling {
-                                    jit_info
-                                } else {
-                                    None
-                                };
+                            let jit_info = if native_jit_allowed() && !self.profiling {
+                                jit_info
+                            } else {
+                                None
+                            };
                             if let Some((jit_fn, kind)) = jit_info {
                                 match (kind, &program.instructions[dest]) {
                                     (HotPatternKind::Counter, I::LtSlotConst(slot, limit)) => {
@@ -4070,7 +4084,7 @@ impl VirtualMachine {
                     if *arg_count <= 8
                         && self.stack.len() >= *arg_count
                         && self.execution_budget.is_none()
-                        && crate::security::current_capabilities().allow_native_jit
+                        && native_jit_allowed()
                         && !self.profiling
                     {
                         let base = self.stack.len() - *arg_count;
@@ -4153,7 +4167,7 @@ impl VirtualMachine {
                                 && (caps == 0 || captured.slots_numeric())
                                 && self.execution_budget.is_none()
                                 && !self.profiling
-                                && crate::security::current_capabilities().allow_native_jit
+                                && native_jit_allowed()
                             {
                                 let base = self.stack.len() - *arg_count;
                                 captured.extend_slots(&mut self.stack, 0);
@@ -4718,6 +4732,11 @@ impl VirtualMachine {
                         d.insert("compiled_loops".to_string(), Value::Number(compiled as f64));
                         d.insert("hot_threshold".to_string(), Value::Number(threshold as f64));
                         d.insert("active".to_string(), Value::Bool(compiled > 0));
+                        // calls the function JIT ran natively on this VM (0 with `KILLER_NO_JIT=1`)
+                        d.insert(
+                            "native_calls".to_string(),
+                            Value::Number(self.fn_jit.native_calls as f64),
+                        );
                         self.stack.push_fast(Value::Dict(crate::value::SharedDict::new(d)));
                         self.ip += 1;
                         continue;
@@ -8380,7 +8399,7 @@ impl VirtualMachine {
                 && args.len() <= 8
                 && self.execution_budget.is_none()
                 && !self.profiling
-                && crate::security::current_capabilities().allow_native_jit
+                && native_jit_allowed()
             {
                 if let Some(r) = self.fn_jit.try_call(
                     &program.instructions,
@@ -8927,10 +8946,7 @@ impl VirtualMachine {
                 // a miss first tries the function JIT, exactly like an uncached `Call` would: a cached
                 // function whose body the JIT can compile (no call to a cached function in it, so in
                 // practice an `@memo` function with a loop) computes the missing result natively
-                if argc <= 8
-                    && self.execution_budget.is_none()
-                    && crate::security::current_capabilities().allow_native_jit
-                {
+                if argc <= 8 && self.execution_budget.is_none() && native_jit_allowed() {
                     if let Some(r) = self.fn_jit.try_call(
                         &program.instructions,
                         &program.function_arities,

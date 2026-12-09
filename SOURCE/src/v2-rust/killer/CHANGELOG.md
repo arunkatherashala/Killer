@@ -4,6 +4,32 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Speed ladder follow-ups (#96)
+- **`KILLER_NO_JIT=1` turns the JIT off**: the loop JIT (`jit_x86`) and the function JIT (`jit_fn`) on every path
+  that enters them (direct and closure calls, the memo-miss path, `call_value_fast` for task entries, `parallel_map`
+  workers and `map` / `filter` / `reduce` / `sorted` callbacks). Output is unchanged (everything runs in the
+  interpreter); `jit_stats()` gains `native_calls` (calls the function JIT ran natively, 0 with the switch).
+  tests/no_jit.rs runs loops, numeric functions, closures, callbacks, memo, `parallel_map`, tasks and errors with
+  and without it. The speed ladder's "everything off" step S0 now includes it.
+- **Shared memo results for `parallel_map` workers: measured, not shipped.** A per-call, lock-striped table of the
+  workers' scalar memo results was built and tested, then reverted: on the speed ladder its cycles were unchanged
+  (own / shared 0.98, paired, 15 rounds); it saved about 12% only on a memo-heavy `parallel_map` program. The
+  measurements are in bench/RESULTS.md, "#96b".
+- **Vector building on the JIT: `bench/ladder_vec.killer`.** The ladder program builds its f32 vectors element by
+  element in top-level loops, which only the interpreter runs. The variant moves the same formulas into two pure
+  numeric functions that fill a preallocated list (`v[j] = ...`), which the function JIT already compiles; no
+  engine change was needed. Same printed lines. Release build, default engine, 9 alternating rounds, paired cycles
+  variant / original: retrieval phase 0.72 (0.62-0.82), the query vectors alone 0.97 (0.87-1.02), whole program
+  0.90 (0.86-0.95); wall time unchanged within the noise. `bench/ladder.killer` is unchanged.
+- `bench/ladder_bench.py`: S0 now also sets `KILLER_NO_LEAF_CALLS` and `KILLER_NO_JIT`; new lever-alone variant
+  `L_jit`; `--program` runs another program (the LEVER line must be in it); `--timeout` (default 3600 s; the
+  child-kill timeout of `bench/run.py`'s `run()` is now a parameter, default 300 s as before).
+- **Speed ladder, run 2** (bench/RESULTS.md, "Speed ladder experiment, run 2"; docs/SPEED_LAW.md): with the JIT
+  off in S0, `bench/ladder.killer` goes from 1879 Gcyc / 920 s (S0) to 4.3 Gcyc / 1.34 s (S4): 433x in cycles, 689x
+  in wall time (run 1, JIT always on: 9.55x / 17.2x). Steps in cycles: fast engine incl. JIT 53.8x (pass), memo
+  6.12x (pass), `parallel_map` 1.01x (fail), SIMD 1.30x (fail); the JIT alone is 46x. S0 and the other JIT-off
+  variants ran once or twice (13-22 minutes per run), S1-S4 nine alternating rounds.
+
 ### Example: time dilation simulator
 - `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and
   gravity (general relativity): an airliner, the ISS, a GPS satellite (+38.5 us/day net, the textbook figure), a

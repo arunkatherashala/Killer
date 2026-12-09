@@ -121,10 +121,35 @@ that each lever touches only in part. Noise was high (41-77% spread per variant,
 drift; per-round paired ratios are tighter). Details: [`bench/RESULTS.md`](../bench/RESULTS.md),
 "Speed ladder experiment".
 
+**Run 2, with the JIT switched off in S0** (`KILLER_NO_JIT=1`, added for this; release ee0038a, same
+program, criteria and printed lines). S1-S4 and "JIT alone" ran 9 alternating rounds; S0 and the other
+JIT-off variants take 6-22 minutes per run, so S0 ran twice and the other three once (a documented
+deviation; their ratios are single-run ratios).
+
+| Step | run 1 cycles | run 1 wall | run 2 cycles | verdict | run 2 wall | verdict |
+|---|---:|---:|---:|---|---:|---|
+| S0 -> S1: fast engine (run 2: including the JIT) | 1.21x | 1.21x | 53.8x | pass | 63.9x | pass |
+| S1 -> S2: + memo | 6.75x | 6.74x | 6.12x | pass | 5.01x | pass |
+| S2 -> S3: + `parallel_map` | 0.90x | 1.33x | 1.01x | fail | 1.58x | fail |
+| S3 -> S4: + SIMD `vec_search` | 1.30x | 1.58x | 1.30x | fail | 1.36x | fail |
+| S0 -> S4 | 9.55x | 17.2x | **433x** | | **689x** | |
+
+The JIT was the largest lever all along: alone on S0 it is 46x in cycles (56x wall), because it runs the
+`parts` recursion natively when memo is off. Counted, the ladder climbs two rungs instead of one and then
+stops at the same place: `parallel_map` adds no cycle gain after memo, SIMD 1.3x. Memo alone (0.94x),
+`parallel_map` alone (0.57x cycles, 2.6x wall) and SIMD alone (0.99x) are, as in run 1, no rung on S0. The
+two passing rungs remove the same cost two ways (the JIT makes `parts` calls cheap, memo removes them), so
+this is one program's result and not a law of 5x per lever. A memo table shared by the `parallel_map`
+workers was built and measured: no cycle change on this program, not shipped. A variant program that
+builds its vectors on the function JIT (`bench/ladder_vec.killer`) saves 10% of the whole program's cycles
+(28% of the retrieval phase) at S4; it is a different program, so that factor is not multiplied into the
+ladder. Details: [`bench/RESULTS.md`](../bench/RESULTS.md), "Speed ladder experiment, run 2".
+
 ## Next steps
 
 1. **#91:** make the three slower benchmarks faster: field access through a per-site slot index,
    cheaper `Rc` and allocation, closures.
-2. Done for one program (above): 9.55x cycles, 17x wall, one passing rung. Candidates it points to: a memo shared by
-   `parallel_map` workers, and the JIT-off switch the ladder lacked.
+2. Done for one program (above): run 1 9.55x cycles / 17x wall with the JIT always on; run 2, with the JIT-off
+   switch, 433x / 689x and two passing rungs (JIT, memo). What it points to next: the loop in `work`, which stays
+   interpreted because `work` calls a cached function (the function JIT refuses memo targets inside a unit).
 3. Keep the rule: a new lever counts only when its cycles are measured on the program it claims to speed up.

@@ -312,6 +312,15 @@ Two x86-64-only native tiers, both optional and both falling back to the interpr
 Executable pages come from `ExecPage::alloc`, which returns `None` unless `target_arch = "x86_64"`, so
 other CPUs always use the interpreter. Spawned task VMs have the JIT disabled.
 
+`KILLER_NO_JIT=1` turns both tiers off (`vm::jit_enabled`, read once per process): every place that may run
+native code asks `native_jit_allowed()` (the switch and `CapabilitySet::allow_native_jit`) - the `Call` arm
+(`FnJit::try_call`), closure calls (`try_call_caps`), the memo-miss path of `memo_call`, `call_value_fast`
+(task entries, `parallel_map` workers, `map` / `filter` / `reduce` / `sorted` callbacks) - and the loop back-edge
+does not even count the loop for `JitEngine`. Nothing else changes, so the output is the interpreter's, which
+is what the JIT must reproduce anyway. `jit_stats()["native_calls"]` counts the calls the function JIT ran
+natively on this VM (0 with the switch); the speed ladder (bench/RESULTS.md) uses the switch for its
+"everything off" step. A new path into either tier must go through `native_jit_allowed()`.
+
 ## Builtins
 
 A call to a name known to the compiler becomes `CallBuiltin(name, argc)`; the VM calls

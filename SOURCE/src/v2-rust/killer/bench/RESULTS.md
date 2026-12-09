@@ -1669,3 +1669,203 @@ parity 166/166 with the debug build by default, `KILLER_MEMO=0`, `KILLER_NO_IC=1
 and `KILLER_NO_LEAF_CALLS=1`; `docs/check_examples.py` 78 examples, 0 failed; `docs/check_links.py` 0 broken;
 `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` with default features and with
 `--no-default-features` (Rust 1.96).
+## #96b: shared memo results for parallel_map workers (measured, not shipped; 2026-12-09)
+
+Question (speed ladder, run 1, finding 4): `parallel_map` workers each have their own VM and memo cache, so
+memoized work is redone per worker; on run 1 the scoring phase rose from 3.3 to 4.0 Gcyc under
+`parallel_map`. Would a table shared by the workers lower the cycles?
+
+**Built (then reverted).** One `purity::SharedMemo` per `parallel_map` call, handed to every worker VM
+after `prepare_task_jit`: 16 lock stripes by FNV hash of the key, keyed by (cache id, scalar arguments)
+exactly like the per-VM keys, valid only for the `memo_uid` of the program it was made for (every worker
+runs the same `Arc<Program>`, so `MemoSpec::id` names the same function in every worker; no program-level
+id was needed). Only `Send` scalars (null, number by bit pattern, integer, bool, `KStr`) as keys and
+results, `BigInt` stays per VM; a local miss looks in the table, a local `finish` (a call that returned,
+so never an error) publishes; every entry counted against `KILLER_MEMO_MAX_MB` and capped at
+`KILLER_MEMO_MAX_ENTRIES`; a worker whose automatic cache was switched off neither read nor wrote it; the
+table and its bytes were dropped when the call ended. Switch `KILLER_NO_SHARED_MEMO=1`. Its tests (same
+output with sharing on, off and `KILLER_MEMO=0`; an error raised in a cached function on every call is
+never cached or shared; a function reading a global is never memoized; `KILLER_MEMO_MAX_MB=0`,
+`KILLER_MEMO_MAX_ENTRIES=2` and `16`; 64 threads and a nested `parallel_map`) passed in a debug build.
+
+**Upper bound first** (release build with only the JIT switch added, phase programs cut out of
+`bench/ladder.killer`, default engine, 5 alternating rounds, median Mcyc): scoring with `map` 3678,
+with `parallel_map` 3587; with the 3000-step loop removed (LOOP = 0, so only `parts` and the
+`parallel_map` machinery are left) `map` 315 and `parallel_map` 326. All that per-worker memo refills,
+thread start and copied globals can cost here is the 10-40 Mcyc difference of the LOOP = 0 pair, about
+1% of the phase. The scoring phase did not rise under `parallel_map` in these runs (3.68 -> 3.59 Gcyc);
+its cycles are the 6 million interpreted iterations of the loop in `work` (`work` calls the cached
+`parts`, so the function JIT does not compile it), not memo misses.
+
+**Measured** (release build with the table, same binary, `KILLER_NO_SHARED_MEMO=1` vs default, alternating
+rounds, Mcyc; "paired" = median and range of the per-round ratios own / shared):
+
+| program | rounds | shared median | own median | paired own / shared |
+|---------|-------:|--------------:|-----------:|---------------------|
+| ladder S3 (`parallel_map`, memo on, SIMD off) | 15 | 7766 | 7679 | 0.980 (0.901-1.354) |
+| ladder S3, an earlier set | 9 | 8248 | 8138 | - |
+| scoring phase with `parallel_map` | 9 | 4284 | 4135 | - |
+| scoring phase plus the 3000 `Doc` globals | 9 | 4172 | 4278 | - |
+| memo-heavy: 64 items of `parts(300 + i % 4, 80)` | 15 | 899 | 1077 | 1.124 (0.821-1.830) |
+
+On the ladder the shared table changes nothing above the noise (own / shared 0.98 paired, and the other
+sets split both ways). It saves cycles only on a program whose workers each refill a large cache (12% on
+the memo-heavy one, with a wide range): the workers start together and all miss the same sub-results
+before any of them has returned one, so even there most of the refill stays. The rule for this lever was
+"ship only if the cycles go down" on the program it was meant for; on the ladder they did not, so the table
+was reverted and `KILLER_NO_SHARED_MEMO` does not exist. The ladder's `parallel_map` step is limited by the
+interpreted loop in `work` and by the cores it runs on, not by memo misses.
+## Speed ladder experiment, run 2 (with a JIT-off switch; 2026-12-09)
+
+Run 1 (section "Speed ladder experiment" above) had no switch that turns the JIT off, so its "everything off"
+step S0 still ran the loop JIT and the function JIT. Its three follow-ups were done first (#96):
+
+1. `KILLER_NO_JIT=1` turns both JIT tiers off on every path into them (commit "#96: KILLER_NO_JIT=1 ...").
+2. A memo table shared by the `parallel_map` workers was built, measured and **not shipped** (section "#96b"
+   above: no cycle change on the ladder).
+3. The f32 vectors of phase 3 are built on the function JIT in a **variant program**,
+   `bench/ladder_vec.killer` (same job and printed lines; the formulas move into two pure fill functions).
+   `bench/ladder.killer` is unchanged and is the measured program below.
+
+**Design: the same as run 1**, with these changes, fixed before the timed runs:
+
+* S0 additionally sets `KILLER_NO_JIT=1` and `KILLER_NO_LEAF_CALLS=1` (the #94b switch that did not exist
+  at run 1), so S0 is "every optimization switch off" again. S1 turns all of them back on, so the S0 -> S1
+  step is now "fast engine **including the JIT**".
+* One more lever alone: `L_jit` = S0 with only `KILLER_NO_JIT` removed (all other switches still off, memo off,
+  `map`, SIMD off). It is run 1's S0 on the new binary.
+* The same criteria per step: pass >= 5x, partial 2-5x, fail < 2x, in cycles (QueryProcessCycleTime of the
+  child, all threads) and in wall time; ratio = median of the previous step / median of this step.
+
+**Deviation from the method (decided after the first S0 run, before any other run of the slow variants).**
+Without the JIT, S0 takes about 1.9 Tcyc and 18 minutes per run (run 1's S0: 56 Gcyc, 19 s), because the
+tree recursion `parts` and the loop in `work` are then interpreted; the first attempt of the driver was
+killed by `bench/run.py`'s 300 s child timeout. Nine alternating rounds of the four variants that have the
+JIT off (S0, L_memo, L_par, L_simd) would take about 12 hours. So the variants were run in two sets on the
+same binary, back to back:
+
+* fast set: S1, S2, S3, S4, L_jit; one warm-up, 9 rounds, forward / reverse order alternating, as in run 1
+  (`python bench/ladder_bench.py -n 9 --warmup 1 --only S1 S2 S3 S4 L_jit`);
+* slow set: S0, L_memo, L_par, L_simd; no warm-up, **1 round** (`-n 1 --warmup 0 --only S0 L_memo L_par
+  L_simd`), plus a second S0 run at the end of the session (`-n 1 --warmup 0 --only S0`).
+
+So the steps that involve the slow variants are ratios of single runs (S0: two), have no paired
+per-round ratio, and cross the two sets. `bench/ladder_bench.py --timeout` (default now 3600 s) was added for
+them. Every run printed the same four lines as run 1 (`records: 23992880`, `scores: 100090272`,
+`retrieval: 158543840`, `doc hits: 24644`); the driver checks it.
+
+**Binary and machine.** Release `killer_super` built from ee0038a (`cargo build --release --offline`; the
+later commits of this series change only `bench/` and docs), 8 logical CPUs. The machine was shared with
+other agents' builds and tests throughout (up to a dozen `rustc` processes at once): wall times were noisy in
+both sets (see Noise below; L_simd, with 2% fewer cycles than S0, finished in 823 s against S0's 1074 s);
+cycles are the steadier measure here.
+
+### Results (release `killer_super` from ee0038a, 8 logical CPUs, 2026-12-09)
+
+| Variant | What | runs | cycles median (Mcyc) | min | spread | wall median (s) | min | spread |
+|---------|------|-----:|---------------------:|----:|-------:|----------------:|----:|-------:|
+| S0 | every switch off, now including the JIT | 2 | 1879061 | 1836137 | 5% | 920.32 | 766.93 | 33% |
+| S1 | + fast engine (JIT, IC, slots, A3, ...) | 9 | 34909 | 33527 | 10% | 14.41 | 12.66 | 29% |
+| S2 | + memo | 9 | 5703 | 5154 | 15% | 2.87 | 1.80 | 92% |
+| S3 | + parallel_map | 9 | 5647 | 5104 | 17% | 1.82 | 1.17 | 97% |
+| S4 | + SIMD vec_search (= default engine) | 9 | 4339 | 3981 | 15% | 1.34 | 0.80 | 189% |
+| L_jit | S0 + JIT alone | 9 | 40824 | 39733 | 9% | 16.42 | 14.64 | 33% |
+| L_memo | S0 + memo alone | 1 | 2007383 | | | 1301.93 | | |
+| L_par | S0 + parallel_map alone | 1 | 3298577 | | | 360.05 | | |
+| L_simd | S0 + SIMD alone | 1 | 1890690 | | | 823.44 | | |
+
+S0's two runs: 1921985 Mcyc / 1073.71 s and 1836137 Mcyc / 766.93 s (median of two = their mean).
+
+Steps (ratio = previous / this; "paired" = median and range of the 9 per-round ratios, only where both
+variants are in the fast set):
+
+| Step | cycles ratio (median) | min-based | paired (range) | verdict | wall ratio (median) | min-based | paired (range) | verdict |
+|------|----------------------:|----------:|---------------:|---------|--------------------:|----------:|---------------:|---------|
+| S0 -> S1 fast engine incl. JIT | 53.8 | 54.8 | - | **pass** | 63.9 | 60.6 | - | **pass** |
+| S1 -> S2 memo | 6.12 | 6.51 | 6.13 (5.91-6.69) | **pass** | 5.01 | 7.04 | 5.27 (3.80-7.49) | **pass** |
+| S2 -> S3 parallel_map | 1.01 | 1.01 | 1.01 (0.98-1.05) | fail (no gain) | 1.58 | 1.54 | 1.54 (0.96-2.05) | fail |
+| S3 -> S4 SIMD | 1.30 | 1.28 | 1.31 (1.15-1.35) | fail | 1.36 | 1.47 | 1.40 (0.84-2.20) | fail |
+| **S0 -> S4 cumulative** | **433** | 461 | - | | **689** | 961 | - | |
+
+Each lever alone on top of S0 (single runs against S0's median of two, except L_jit):
+
+| Lever alone | cycles ratio | wall ratio | verdict (cycles / wall) |
+|-------------|-------------:|-----------:|-------------------------|
+| JIT (L_jit, 9 runs) | 46.0 | 56.0 | pass / pass |
+| fast engine incl. JIT (= S1) | 53.8 | 63.9 | pass / pass |
+| fast engine on top of the JIT (L_jit -> S1, paired not available: different variants' rounds) | 1.17 | 1.14 | fail / fail |
+| memo | 0.94 | 0.71 | fail / fail (no gain: memo is ineligible without parameter slots, as in run 1) |
+| parallel_map | 0.57 | 2.56 | fail / partial |
+| SIMD vec_search | 0.99 | 1.12 | fail / fail (no gain) |
+
+**Compared with run 1** (same program, same printed lines; run 1 = release dd63f62, run 2 = release ee0038a):
+
+| Step | run 1 cycles | run 1 wall | run 2 cycles | run 2 wall |
+|------|-------------:|-----------:|-------------:|-----------:|
+| S0 -> S1 | 1.21 fail | 1.21 fail | **53.8 pass** | **63.9 pass** |
+| S1 -> S2 memo | 6.75 pass | 6.74 pass | 6.12 pass | 5.01 pass |
+| S2 -> S3 parallel_map | 0.90 fail | 1.33 fail | 1.01 fail | 1.58 fail |
+| S3 -> S4 SIMD | 1.30 fail | 1.58 fail | 1.30 fail | 1.36 fail |
+| S0 -> S4 | 9.55 | 17.2 | **433** | **689** |
+| S4 (absolute) | 5824 Mcyc | 1.08 s | 4339 Mcyc | 1.34 s |
+
+The steps after S1 are the same as in run 1 within the noise (memo passes, `parallel_map` and SIMD fail);
+what changed is S0. Run 1's S0 had the JIT on, and the JIT is the largest single lever of this program:
+46x in cycles alone (run 2's L_jit, 40.8 Gcyc, is the counterpart of run 1's S0, 55.6 Gcyc; the binary is
+newer, #94b and later, and the machine load differed). The cumulative S0 -> S4 is 433x in cycles and 689x in wall time; it is
+dominated by the first two rungs (53.8 x 6.12 = 329 of the 433). Read the S0 ratios with care: S0 is two
+runs, the slow variants one run each, measured in a different set than S1-S4, under a load that moved
+wall times of single runs by up to 40%.
+
+**Two passing rungs, then the same stop.** In cycles the ladder is 53.8x -> 6.1x -> 1.0x -> 1.3x; in wall
+time 63.9x -> 5.0x -> 1.6x -> 1.4x. With the JIT counted it climbs two rungs (both above 5x) instead of
+one, and still stops at `parallel_map`, for the reasons of run 1 (Amdahl's law: after memo, scoring is
+about a third of what is left, and its cost is the interpreted loop in `work`: with memo on, `work` calls a
+cached function and is not compiled; the scoring phase cut to 50 items reports `jit_stats()["native_calls"]`
+0 with memo on and 53 with `KILLER_MEMO=0`).
+
+Why the JIT step is so large: without it, `parts` (exponential tree recursion, 2000 calls into it with 40
+distinct argument pairs) runs in the interpreter; with it (L_jit, S1), `parts` runs natively, because memo
+is off there (a memo target is never compiled, see ARCHITECTURE.md). A scaled check before the run (40 items
+instead of 2000, the S0 switches with and without `KILLER_NO_JIT`, 1 run each) gave 51196 vs 1305 Mcyc, 39x.
+So in this program the JIT and memo are two ways of removing the same cost (the `parts` recursion): JIT
+makes each call cheap, memo removes the calls. Their product is not a rung each in general; here they
+stack because memo also removes what the JIT left (S1 -> S2, 6.1x).
+
+**`parallel_map` without the JIT** (L_par) costs 1.76x the cycles of S0 for 2.6x less wall time (8 workers
+on the 8 logical CPUs; why each worker needs more cycles for the same work was not measured: slower cores
+of this CPU (Intel family 6 model 189), shared caches and the machine's other load are candidates); with
+the JIT (S2 -> S3) the cycles stay equal (1.01) and wall improves 1.5x.
+
+**Variant program `bench/ladder_vec.killer`** (vectors built by JIT-compiled fill functions; same lines
+printed), S1-S4, 9 alternating rounds after its own warm-up, run right after the slow set, same binary:
+
+| Variant | cycles median (Mcyc) | min | wall median (s) | min |
+|---------|---------------------:|----:|----------------:|----:|
+| S1 | 36710 | 34230 | 17.75 | 13.94 |
+| S2 | 5402 | 5020 | 4.10 | 2.13 |
+| S3 | 5421 | 5257 | 2.70 | 1.37 |
+| S4 | 4022 | 3854 | 2.67 | 0.81 |
+
+Steps on the variant: S1 -> S2 6.80 (paired 6.82, 6.50-6.92), S2 -> S3 1.00 (0.99, 0.96-1.02), S3 -> S4
+1.35 (1.33, 1.29-1.41) in cycles; wall 4.33 / 1.52 / 1.01 (the wall spread was 76-191% in this set). Its S4
+is 4022 against the original's 4339 Mcyc (0.93, different sets); in the paired A/B of the commit that adds it
+(default engine, 9 alternating rounds) the whole program was 0.90 (0.86-0.95) and the retrieval phase alone
+0.72 (0.62-0.82) in cycles, with no wall-time gain above the noise. This is a gain of the variant program,
+not of `bench/ladder.killer`, and it is not multiplied into the ladder above.
+
+**Noise.** Spread (max - min) / median per variant: 9-17% in cycles in the fast set (run 1: 41-63%), but
+29-189% in wall time (other agents' builds and test suites ran during the whole session). S0's two runs
+differ by 5% in cycles and 33% in wall time. The verdicts do not depend on it: every passing step is above
+5x in both measures and in its min-based ratio; every failing step is below 2x in both, except L_par's
+wall (partial, 2.1-2.6x).
+
+**S5, the AI cache, was not run** (as in run 1).
+
+**Gates** for the series (#96, #96b, #96c and this text): `cargo test --lib --tests --no-fail-fast` 4540
+passed, 2 failed under load (`http_health::a_full_queue_makes_readyz_503_but_healthz_stays_200`,
+`mcp_hardening::killer_run_is_killed_when_it_exceeds_its_budget`; both pass alone: 5/5 and 11/11); parity
+166/166 with the debug build by default, `KILLER_MEMO=0` (165/166 in a first run during the test suite, a
+probe timed out; 166/166 on the rerun), `KILLER_NO_IC=1` and `KILLER_NO_JIT=1`; `docs/check_examples.py` 78
+examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked
+-- -D warnings` with default features and with `--no-default-features` (Rust 1.96).
