@@ -2049,6 +2049,7 @@ impl VirtualMachine {
                 }
                 Instruction::LoadSlot(slot)
                 | Instruction::LoadSlotField { slot, .. }
+                | Instruction::SlotFieldRet { slot, .. }
                 | Instruction::LoadSlotIndexStr { slot, .. }
                 | Instruction::LoadSlotConstOp { slot, .. } => {
                     let idx = *slot as usize;
@@ -2058,10 +2059,17 @@ impl VirtualMachine {
                         .ok_or_else(|| VmError::runtime_error("No locals frame".to_string()))?;
                     // look-ahead shortcuts (see `Instruction::LoadField`)
                     match instruction {
-                        Instruction::LoadSlotField { field, .. } => {
+                        Instruction::LoadSlotField { field, .. } | Instruction::SlotFieldRet { field, .. } => {
                             if let Some(Value::Object(o)) = frame.get(idx) {
                                 if self.field_not_method(program, field) {
                                     if let Some(v) = o.get_field(field) {
+                                        // #94c `return this.f` from a light call: the `Ret` too
+                                        if matches!(instruction, Instruction::SlotFieldRet { .. }) {
+                                            if let Some(r) = self.light_return_ip(program) {
+                                                self.light_return(program, r, v);
+                                                continue;
+                                            }
+                                        }
                                         self.stack.push_fast(v);
                                         self.ip += 3;
                                         continue;

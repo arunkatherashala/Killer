@@ -94,6 +94,11 @@ pub(crate) fn add_field_updates(mut code: Vec<Instruction>) -> Vec<Instruction> 
         } else if ret && matches!(code[i], Instruction::ConstNull) && matches!(code.get(i + 1), Some(Instruction::Ret))
         {
             code[i] = Instruction::NullRet;
+        } else if ret && matches!(code.get(i + 3), Some(Instruction::Ret)) {
+            if let Some((slot, field)) = slot_field_read(&code, i) {
+                let field = field.to_string();
+                code[i] = Instruction::SlotFieldRet { slot, field };
+            }
         }
     }
     code
@@ -105,25 +110,39 @@ impl VirtualMachine {
     /// call, or a return address the `Ret` reports as out of bounds); the caller pushes `null`.
     #[inline]
     pub(super) fn fused_null_ret(&mut self, program: &Program) -> bool {
-        let Some(&r) = self.call_stack.last() else {
-            return false;
-        };
+        match self.light_return_ip(program) {
+            Some(r) => {
+                self.light_return(program, r, Value::Null);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The return address when the running call is a light method call (#94b) whose `Ret` would
+    /// take its fast path (an address inside the program).
+    #[inline]
+    pub(super) fn light_return_ip(&self, program: &Program) -> Option<usize> {
+        let &r = self.call_stack.last()?;
         if r & LEAF_CALL == 0 || r == NESTED_RETURN {
-            return false;
+            return None;
         }
         let return_ip = r & !(SCOPELESS_CALL | LEAF_CALL);
-        let Some(next) = program.instructions.get(return_ip) else {
-            return false;
-        };
+        (return_ip < program.instructions.len()).then_some(return_ip)
+    }
+
+    /// What the light `Ret` does with `v` on the stack, followed by the caller's `Pop` of `v` when
+    /// that is the instruction at `return_ip` (from [`Self::light_return_ip`]).
+    #[inline]
+    pub(super) fn light_return(&mut self, program: &Program, return_ip: usize, v: Value) {
         self.call_stack.pop();
         self.pop_frame();
-        if matches!(next, Instruction::Pop) {
+        if matches!(program.instructions.get(return_ip), Some(Instruction::Pop)) {
             self.ip = return_ip + 1;
         } else {
-            self.stack.push_fast(Value::Null);
+            self.stack.push_fast(v);
             self.ip = return_ip;
         }
-        true
     }
 
     /// Run the statement of `u` (at `self.ip`) at once. True: done and `self.ip` is past it.

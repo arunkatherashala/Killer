@@ -396,7 +396,9 @@ fn slot_read_set(instructions: &[Instruction]) -> HashSet<u16> {
                 s.insert(*iter);
                 s.insert(*idx);
             }
-            Instruction::LoadSlotField { slot, .. } | Instruction::LoadSlotIndexStr { slot, .. } => {
+            Instruction::LoadSlotField { slot, .. }
+            | Instruction::SlotFieldRet { slot, .. }
+            | Instruction::LoadSlotIndexStr { slot, .. } => {
                 s.insert(*slot);
             }
             _ => {}
