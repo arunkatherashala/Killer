@@ -15,12 +15,12 @@
 //   No key (default)        → Pollinations.ai  (FREE, no key, works immediately, renders inline)
 //   RUNWAY_API_KEY set      → Runway Gen-3 Alpha Turbo (video)
 //
-// Zero extra crates — curl subprocess (same pattern as llm.rs).
+// Zero extra crates: the provider calls go through `http_req::post_api` (in-process by default, curl with
+// KILLER_HTTP_CURL=1; the API key is on no command line either way).
 
 use crate::error::VmError;
 use crate::khlm_polyglot::config;
 use crate::value::Value;
-use std::process::Command;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PUBLIC BUILTINS
@@ -209,7 +209,8 @@ fn generate_image_pollinations(prompt: &str, style: &str, size: &str) -> String 
 }
 
 /// Download an image from an `https://` URL and return it as a base64 data URI.
-/// Goes through the hardened HTTP core (curl config on stdin, TLS verified, SSRF guard on every redirect hop).
+/// Goes through the hardened HTTP core (in-process, or curl with its config on stdin; TLS verified, SSRF guard on
+/// every redirect hop).
 #[allow(dead_code)]
 fn download_image_as_data_uri(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
@@ -293,7 +294,7 @@ fn generate_image_dalle(prompt: &str, api_key: &str, size: &str) -> Result<Strin
         size_str
     );
 
-    let raw = curl_post(
+    let raw = api_post(
         "https://api.openai.com/v1/images/generations",
         &[
             format!("Authorization: Bearer {}", api_key),
@@ -345,7 +346,7 @@ fn generate_image_stability(prompt: &str, api_key: &str, size: &str) -> Result<S
         w
     );
 
-    let raw = curl_post(
+    let raw = api_post(
         "https://api.stability.ai/v1/generation/stable-diffusion-xl-1024-v1-0/text-to-image",
         &[
             format!("Authorization: Bearer {}", api_key),
@@ -405,7 +406,7 @@ fn generate_video_runway(prompt: &str, api_key: &str, duration: &str) -> Result<
         json_escape(prompt)
     );
 
-    let raw = curl_post(
+    let raw = api_post(
         "https://api.runwayml.com/v1/tasks",
         &[
             format!("Authorization: Bearer {}", api_key),
@@ -604,43 +605,9 @@ pub fn get_gen_config() -> (String, String, String) {
 // UTILITIES
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn curl_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err(format!("URL must use HTTPS: {}", &url[..url.len().min(50)]));
-    }
-    // The URL, headers (the API key!) and body go to curl on stdin as a `-K -` config, never on the command line
-    // where `ps` / Task Manager would show them.
-    let q = crate::http_req::cfg_quote;
-    let mut cfg = format!("url = {}\nrequest = \"POST\"\n", q(url));
-    for h in headers {
-        cfg.push_str(&format!("header = {}\n", q(h)));
-    }
-    cfg.push_str(&format!("data-raw = {}\n", q(body)));
-    let mut child = Command::new(crate::tool_path::curl()?)
-        .args([
-            "-s",
-            "--fail-with-body",
-            "--max-time",
-            &timeout_s.to_string(),
-            "-K",
-            "-",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl not found: {}", e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(cfg.as_bytes());
-    }
-    let output = child.wait_with_output().map_err(|e| format!("curl failed: {}", e))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    if stdout.is_empty() && !stderr.is_empty() {
-        return Err(format!("curl: {}", stderr.trim()));
-    }
-    Ok(stdout)
+/// POST to an image / video API and return the body (whatever the status: the callers read the error from it).
+fn api_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<String, String> {
+    crate::http_req::post_api(url, headers, body, timeout_s).map(|(_, b)| b)
 }
 
 fn json_escape(s: &str) -> String {

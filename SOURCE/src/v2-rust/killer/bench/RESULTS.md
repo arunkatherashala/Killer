@@ -1545,3 +1545,28 @@ its single worst paired round it was 4.62x (cycles) and 4.20x (wall), just under
 
 **Gates.** `cargo fmt --check` (no Rust code added), `python docs/check_links.py` (0 broken),
 `cargo test --offline --test source_hygiene` (pass); no test scans `bench/`.
+## #95: http_download and the llm.rs web lookups in-process
+
+Debug builds of killer_super (Windows, the machine shared with another agent's builds), before = the first #95 commit
+(2e7ecc9: http_download and the web lookups still started curl), after = the #95 tip. bench/http95_bench.py, 5 alternating
+rounds per set, two sets back to back, medians (range). Tree CPU and process count from a Windows job object, so curl
+children are counted; CPU time moves in 15.6 ms steps.
+
+- download: one `http_download` of a 5 MB file (Content-Length) from a local Python HTTP server;
+- web x20: 20 `native_think("Who is ...?")` calls, one DuckDuckGo instant-answer lookup each, answered by a local
+  HTTPS mock behind a local CONNECT proxy (HTTPS_PROXY, test CA in CURL_CA_BUNDLE and, for curl, a .curlrc).
+
+| set | case | build | wall s | tree CPU s | processes |
+|---|---|---|---|---|---|
+| 1 | download | before | 0.253 (0.200-0.871) | 0.172 (0.156-0.234) | 2 |
+| 1 | download | after | 0.176 (0.137-0.290) | 0.109 (0.094-0.125) | 1 |
+| 1 | web x20 | before | 5.920 (5.591-17.297) | 4.562 (4.125-5.844) | 21 |
+| 1 | web x20 | after | 0.303 (0.199-0.449) | 0.109 (0.094-0.125) | 1 |
+| 2 | download | before | 0.217 (0.177-0.226) | 0.219 (0.141-0.234) | 2 |
+| 2 | download | after | 0.113 (0.092-0.124) | 0.078 (0.062-0.109) | 1 |
+| 2 | web x20 | before | 5.569 (5.417-5.976) | 4.938 (4.750-5.141) | 21 |
+| 2 | web x20 | after | 0.177 (0.147-0.178) | 0.141 (0.094-0.156) | 1 |
+
+Every run produced the right result (the 5 MB file at its full size; 20 of 20 answers, 20 requests at the mock). The web
+lookups were one curl process each (0.27-0.28 s wall and 0.22-0.24 s tree CPU per lookup in these sets); now one process serves all 20
+over a kept connection. The download saves the curl start; the transfer itself is local and small.

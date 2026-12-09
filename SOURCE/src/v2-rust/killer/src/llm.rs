@@ -2,17 +2,17 @@
 //
 // Providers:
 //   • Ollama    → raw TcpStream HTTP/1.1 on localhost:11434 (no TLS, no curl)
-//   • OpenAI    → curl subprocess  https://api.openai.com/v1/chat/completions
-//   • Anthropic → curl subprocess  https://api.anthropic.com/v1/messages
-//   • Groq      → curl subprocess  https://api.groq.com/openai/v1/chat/completions
+//   • OpenAI    → http_req  https://api.openai.com/v1/chat/completions
+//   • Anthropic → http_req  https://api.anthropic.com/v1/messages
+//   • Groq      → http_req  https://api.groq.com/openai/v1/chat/completions
 //
-// Zero dependencies: std only (TcpStream + Command).  Curl is pre-installed on
-// Windows 10+, macOS, and all Linux distros — no installation required.
+// The provider calls and the web lookups (`web_fetch`: DuckDuckGo, Wikipedia, ...) go through `http_req`: the
+// in-process client by default (#79, #95), curl with KILLER_HTTP_CURL=1 (config on stdin). No process is started
+// by default, and no URL, key or body ever reaches a command line.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::process::Command;
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -451,7 +451,7 @@ fn http_post_ollama(base_url: Option<&str>, path: &str, body: &str, timeout_s: u
 
     // Write raw HTTP/1.1 request
     let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n{}",
         path, host, port, body.len(), body
     );
     stream
@@ -550,7 +550,7 @@ fn http_get_ollama(path: &str) -> Result<String, String> {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
 
     let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         path, host, port
     );
     stream
@@ -562,7 +562,7 @@ fn http_get_ollama(path: &str) -> Result<String, String> {
     http_response_body(&response).1
 }
 
-// --- OpenAI (curl subprocess) ------------------------------------------------
+// --- OpenAI (http_req) ---------------------------------------------------------
 
 /// `base_url` (or the provider default) without a trailing `/`, so `.../v1/` and `.../v1` both work.
 fn api_base<'a>(config: &'a LlmConfig, default: &'a str) -> &'a str {
@@ -703,7 +703,7 @@ fn parse_openai_response(raw: &str, model: &str) -> Result<LlmResponse, String> 
     })
 }
 
-// --- Anthropic (curl subprocess) ---------------------------------------------
+// --- Anthropic (http_req) ------------------------------------------------------
 
 fn complete_anthropic(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
     let api_key = resolve_api_key(config, "ANTHROPIC_API_KEY")?;
@@ -804,16 +804,15 @@ fn parse_anthropic_response(raw: &str, model: &str) -> Result<LlmResponse, Strin
     })
 }
 
-// --- Groq (OpenAI-compatible, curl subprocess) --------------------------------
+// --- Groq (OpenAI-compatible, http_req) -----------------------------------------
 
 fn complete_groq(config: &LlmConfig, messages: &[LlmMessage]) -> Result<LlmResponse, String> {
     complete_openai_compatible(config, messages, "GROQ_API_KEY", "https://api.groq.com/openai/v1")
 }
 
-// --- curl subprocess helper ---------------------------------------------------
+// --- provider POST (http_req) ---------------------------------------------------
 
-/// Run curl to POST JSON; returns (HTTP status, response body).
-/// curl is pre-installed on Windows 10+, macOS, Linux.
+/// POST JSON to a provider through `http_req::exec`; returns (HTTP status, response body).
 fn curl_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<(u16, String), String> {
     // Goes through http_req: URL, API-key headers and body travel on curl's stdin (-K -),
     // never on the command line, TLS verification is on, and http:// is limited to loopback.
@@ -936,83 +935,56 @@ fn url_encode(s: &str) -> String {
     out
 }
 
-/// POST a URL with application/x-www-form-urlencoded body via curl.
-/// Used for sites that require form POSTs (e.g. Zaubacorp director search).
-fn curl_post_form(url: &str, body: &str, timeout_s: u64) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err(format!(
-            "URL must use HTTPS: {}",
-            crate::text_util::truncate_utf8(url, 60)
-        ));
-    }
-    let timeout_str = timeout_s.to_string();
-    let curl_bin = crate::tool_path::curl()?;
-    let output = Command::new(curl_bin)
-        .args([
-            "-s",
-            "--ssl-no-revoke",
-            "--fail-with-body",
-            "-X",
-            "POST",
-            "--data",
-            body,
-            "--max-time",
-            &timeout_str,
-            "-H",
-            "Content-Type: application/x-www-form-urlencoded",
-            "-H",
-            "Accept: text/html,application/xhtml+xml,*/*",
-            "-A",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0",
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("curl not found: {}", e))?;
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+/// User-Agent of the web lookups (some sites answer a browser only).
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0";
+/// Most body bytes a web lookup reads (a larger page fails the lookup).
+pub const WEB_MAX_BYTES: u64 = 8 << 20;
+/// Redirects a web lookup follows, each hop checked by the SSRF guard.
+pub const WEB_MAX_REDIRECTS: u32 = 5;
+
+/// The request of a web lookup: a GET, or with `form` a form POST; browser-like Accept headers, `user_agent`,
+/// `timeout_s` for each hop. Callers (tests) may change it before [`web_fetch`].
+pub fn web_spec(url: &str, form: Option<&str>, timeout_s: u64, user_agent: &str) -> crate::http_req::ReqSpec {
+    let mut s = crate::http_req::ReqSpec::new(if form.is_some() { "POST" } else { "GET" }, url);
+    let h = |k: &str, v: &str| (k.to_string(), v.to_string());
+    s.headers = match form {
+        Some(_) => vec![
+            h("Content-Type", "application/x-www-form-urlencoded"),
+            h("Accept", "text/html,application/xhtml+xml,*/*"),
+        ],
+        None => vec![
+            h("Accept", "text/html,application/xhtml+xml,*/*"),
+            h("Accept-Language", "en-US,en;q=0.9"),
+        ],
+    };
+    s.headers.push(h("User-Agent", user_agent));
+    s.body = form.map(str::to_string);
+    s.timeout_s = timeout_s as f64;
+    s
 }
 
-/// GET a URL via curl (HTTPS only). Returns response body.
-fn curl_get(url: &str, timeout_s: u64) -> Result<String, String> {
-    curl_get_with_ua(
-        url,
-        timeout_s,
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0",
-    )
+/// Send a web lookup and return the body (whatever the status, as `curl --fail-with-body` printed it). It goes
+/// through `http_req`: in-process by default, curl with `KILLER_HTTP_CURL=1` (config on stdin, so the URL is on no
+/// command line); the scheme policy (https; http only to loopback), the SSRF guard on every hop, at most
+/// [`WEB_MAX_REDIRECTS`] redirects and [`WEB_MAX_BYTES`] of body. TLS is verified as for every request (bundled
+/// roots, the OS store, `CURL_CA_BUNDLE`); certificate revocation is not checked (curl ran with `--ssl-no-revoke`).
+pub fn web_fetch(spec: &crate::http_req::ReqSpec) -> Result<String, String> {
+    crate::http_req::fetch_body(spec, WEB_MAX_REDIRECTS, WEB_MAX_BYTES)
+        .map(|(_, b)| String::from_utf8_lossy(&b).into_owned())
 }
 
-fn curl_get_with_ua(url: &str, timeout_s: u64, user_agent: &str) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err(format!(
-            "URL must use HTTPS: {}",
-            crate::text_util::truncate_utf8(url, 60)
-        ));
-    }
-    let timeout_str = timeout_s.to_string();
-    let curl_bin = crate::tool_path::curl()?;
+/// POST a form (application/x-www-form-urlencoded), e.g. the Zaubacorp director search.
+fn web_post_form(url: &str, body: &str, timeout_s: u64) -> Result<String, String> {
+    web_fetch(&web_spec(url, Some(body), timeout_s, BROWSER_UA))
+}
 
-    // --ssl-no-revoke: only skips the certificate REVOCATION check, which fails on corporate/proxy networks
-    // that intercept TLS (CRYPT_E_NO_REVOCATION_CHECK). The certificate chain and host name are still verified.
-    // There is no -k: behind a proxy that injects its own certificate, point curl at the proxy CA with the
-    // CURL_CA_BUNDLE (or SSL_CERT_FILE) environment variable instead of turning verification off.
-    let output = Command::new(curl_bin)
-        .args([
-            "-s",
-            "--ssl-no-revoke",
-            "--fail-with-body",
-            "--max-time",
-            &timeout_str,
-            "-H",
-            "Accept: text/html,application/xhtml+xml,*/*",
-            "-H",
-            "Accept-Language: en-US,en;q=0.9",
-            "-A",
-            user_agent,
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("curl not found: {}", e))?;
-    let body = String::from_utf8_lossy(&output.stdout).to_string();
-    Ok(body)
+/// GET a page with the browser User-Agent.
+fn web_get(url: &str, timeout_s: u64) -> Result<String, String> {
+    web_get_with_ua(url, timeout_s, BROWSER_UA)
+}
+
+fn web_get_with_ua(url: &str, timeout_s: u64, user_agent: &str) -> Result<String, String> {
+    web_fetch(&web_spec(url, None, timeout_s, user_agent))
 }
 
 /// Search DuckDuckGo instant answers (free, no API key).
@@ -1022,7 +994,7 @@ pub fn search_ddg(query: &str) -> Result<String, String> {
         "https://api.duckduckgo.com/?q={}&format=json&no_html=1&skip_disambig=1",
         url_encode(query)
     );
-    let body = curl_get(&url, 8)?;
+    let body = web_get(&url, 8)?;
 
     // Priority: Answer (e.g. calculator) > AbstractText (Wikipedia summary)
     for key in &["Answer", "AbstractText", "Definition"] {
@@ -1042,7 +1014,7 @@ pub fn search_ddg(query: &str) -> Result<String, String> {
 /// No API key required. Works for any person/topic with web presence.
 pub fn search_ddg_web(query: &str) -> Result<String, String> {
     let url = format!("https://html.duckduckgo.com/html/?q={}", url_encode(query));
-    let body = curl_get(&url, 10)?;
+    let body = web_get(&url, 10)?;
 
     // DDG HTML results contain snippets in <a class="result__snippet">...</a>
     // Extract the first 2 snippets and combine them
@@ -1120,7 +1092,7 @@ fn strip_html(s: &str) -> String {
 pub fn search_bing_web(query: &str) -> Result<String, String> {
     // Bing RSS feed — works without browser cookies or JavaScript
     let url = format!("https://www.bing.com/search?q={}&format=rss", url_encode(query));
-    let body = curl_get_with_ua(
+    let body = web_get_with_ua(
         &url,
         10,
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -1130,7 +1102,7 @@ pub fn search_bing_web(query: &str) -> Result<String, String> {
     if body.len() < 100 {
         // Bing blocked — try news endpoint instead
         let news_url = format!("https://www.bing.com/news/search?q={}&format=rss", url_encode(query));
-        let news_body = curl_get_with_ua(&news_url, 10, "Mozilla/5.0 (compatible; KillerAgent/2.0)")?;
+        let news_body = web_get_with_ua(&news_url, 10, "Mozilla/5.0 (compatible; KillerAgent/2.0)")?;
 
         // Parse RSS <description> tags
         let mut snippets: Vec<String> = Vec::new();
@@ -1212,7 +1184,7 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
     // Step 1: POST director search
     let name_upper = name.trim().to_uppercase();
     let search_body = format!("searchvalue={}&cd=director", name_upper.replace(' ', "+"));
-    let html = curl_post_form("https://www.zaubacorp.com/search", &search_body, 10)?;
+    let html = web_post_form("https://www.zaubacorp.com/search", &search_body, 10)?;
     if html.len() < 200 {
         return Ok(String::new());
     }
@@ -1253,7 +1225,7 @@ pub fn search_zaubacorp_direct(name: &str) -> Result<String, String> {
     }
 
     // Step 3: Fetch profile page
-    let profile = curl_get(&profile_url, 10)?;
+    let profile = web_get(&profile_url, 10)?;
     if profile.len() < 200 {
         return Ok(String::new());
     }
@@ -1355,7 +1327,7 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
     // Step 1: Zaubacorp POST search to get DIN (same as search_zaubacorp_direct step 1)
     let name_upper = name.trim().to_uppercase();
     let search_body = format!("searchvalue={}&cd=director", name_upper.replace(' ', "+"));
-    let search_html = curl_post_form("https://www.zaubacorp.com/search", &search_body, 10)?;
+    let search_html = web_post_form("https://www.zaubacorp.com/search", &search_body, 10)?;
     if search_html.len() < 200 {
         return Ok(String::new());
     }
@@ -1397,7 +1369,7 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
         .replace(' ', "-")
         .replace(|c: char| !c.is_alphanumeric() && c != '-', "");
     let tofler_url = format!("https://www.tofler.in/{}/director/{}", name_slug, din);
-    let profile = curl_get(&tofler_url, 12)?;
+    let profile = web_get(&tofler_url, 12)?;
     if profile.len() < 500 || profile.contains("404") && profile.contains("vacation") {
         return Ok(String::new());
     }
@@ -1537,7 +1509,7 @@ pub fn search_tofler_direct(name: &str) -> Result<String, String> {
 /// Returns up to 3 result snippets joined.
 pub fn search_yahoo_web(query: &str) -> Result<String, String> {
     let url = format!("https://search.yahoo.com/search?p={}&ei=UTF-8", url_encode(query));
-    let html = curl_get(&url, 10)?;
+    let html = web_get(&url, 10)?;
     if html.len() < 500 {
         return Ok(String::new());
     }
@@ -1581,7 +1553,7 @@ pub fn search_yahoo_web(query: &str) -> Result<String, String> {
 pub fn search_google_html(name: &str) -> Result<String, String> {
     let url = format!("https://www.google.com/search?q={}&hl=en&num=5", url_encode(name));
     // Mobile UA returns simpler HTML without JS-heavy rendering
-    let html = curl_get_with_ua(
+    let html = web_get_with_ua(
         &url,
         10,
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 \
@@ -1639,7 +1611,7 @@ pub fn search_github_api(name: &str) -> Result<String, String> {
         "https://api.github.com/search/users?q={}+in:fullname&per_page=3",
         url_encode(name)
     );
-    let json = curl_get_with_ua(&url, 8, "KillerLang/2.0 (+https://github.com/killerlang)")?;
+    let json = web_get_with_ua(&url, 8, "KillerLang/2.0 (+https://github.com/killerlang)")?;
     if json.len() < 50 || !json.contains("\"items\"") {
         return Ok(String::new());
     }
@@ -1665,7 +1637,7 @@ pub fn search_github_api(name: &str) -> Result<String, String> {
 
     // Fetch full user profile for richer data
     let profile_url = format!("https://api.github.com/users/{}", login);
-    let profile = curl_get_with_ua(&profile_url, 8, "KillerLang/2.0 (+https://github.com/killerlang)")?;
+    let profile = web_get_with_ua(&profile_url, 8, "KillerLang/2.0 (+https://github.com/killerlang)")?;
 
     let mut parts: Vec<String> = Vec::new();
     for key in &["name", "company", "location", "bio"] {
@@ -1694,7 +1666,7 @@ pub fn search_google_news_rss(name: &str) -> Result<String, String> {
         "https://news.google.com/rss/search?q={}&hl=en-IN&gl=IN&ceid=IN:en",
         url_encode(name)
     );
-    let rss = curl_get(&url, 10)?;
+    let rss = web_get(&url, 10)?;
     if rss.len() < 200 || !rss.contains("<item>") {
         return Ok(String::new());
     }
@@ -1740,7 +1712,7 @@ pub fn search_economic_times(name: &str) -> Result<String, String> {
         "https://economictimes.indiatimes.com/search?q={}&type=13",
         url_encode(name)
     );
-    let html = curl_get(&url, 10)?;
+    let html = web_get(&url, 10)?;
     if html.len() < 200 {
         return Ok(String::new());
     }
@@ -1798,7 +1770,7 @@ pub fn search_linkedin_public(name: &str) -> Result<String, String> {
             continue;
         }
         let url = format!("https://www.linkedin.com/in/{}/", slug);
-        let Ok(html) = curl_get(&url, 8) else { continue };
+        let Ok(html) = web_get(&url, 8) else { continue };
         if html.len() < 500 || html.contains("authwall") || html.contains("Join LinkedIn") {
             continue;
         }
@@ -2062,7 +2034,7 @@ pub fn search_wikipedia(query: &str) -> Result<String, String> {
         "https://en.wikipedia.org/w/api.php?action=opensearch&search={}&limit=1&format=json",
         url_encode(trimmed)
     );
-    let search_body = curl_get(&search_url, 8).unwrap_or_default();
+    let search_body = web_get(&search_url, 8).unwrap_or_default();
 
     // Extract canonical title from the Wikipedia URL in the response.
     // Look for the pattern "https://en.wikipedia.org/wiki/Title" in the response.
@@ -2091,7 +2063,7 @@ pub fn search_wikipedia(query: &str) -> Result<String, String> {
         "https://en.wikipedia.org/api/rest_v1/page/summary/{}",
         wiki_title // already URL-safe from opensearch response
     );
-    let body = curl_get(&summary_url, 8)?;
+    let body = web_get(&summary_url, 8)?;
 
     if body.contains("\"status\":404") || body.len() < 50 {
         return Ok(String::new());

@@ -2,6 +2,55 @@
 
 All notable changes to `killer-native` are documented here.
 
+## [Unreleased]
+
+### Native HTTP client follow-ups (#95, after v1.0.0)
+- **`http_download` is in-process** (`http_req::download`, `http_native::download_once`); `KILLER_HTTP_CURL=1` still
+  uses curl. It used to hand the URL to curl with `output = path`: no redirect was followed (the 3xx body was saved),
+  any size was accepted and curl wrote straight into the destination. Now, on both paths: the body goes to a
+  temporary file next to the destination and is renamed over it only when complete (a failed, refused or oversized
+  download leaves the destination as it was); up to 5 redirects are followed, each hop checked by the SSRF guard and
+  the scheme policy before anything connects to it (cross-host hops included); a body over 1 GiB fails with `response
+  larger than 1073741824 bytes` (a declared Content-Length is refused before the body is read; curl gets
+  `max-filesize`). Unchanged: the `Downloaded to: path` / `HTTP Error: ...` results, the destination check, the
+  timeout (default 120 s), and that an error status still saves its body.
+- Tests (tests/http_native.rs): a 5 MB body and a chunked one, no `.part` file left, no curl started; the size limit
+  with the old file kept; redirects followed, a redirect to 169.254.169.254 and a direct 10.x URL refused without a
+  connection, a redirect loop; the timeout; the builtin with curl unavailable, and the same output and files with
+  `KILLER_HTTP_CURL=1`.
+- **The web lookups of src/llm.rs are in-process** (`llm::web_fetch`, used by `native_think`, `ghost_108`, the
+  person / company searches: DuckDuckGo, Wikipedia, Bing, Yahoo, Google News, GitHub, Zaubacorp, ...). They ran
+  `curl` with the URL and the form body on its command line, no SSRF guard, no size limit and no redirect followed,
+  and turned any curl failure into an empty page. Now they go through `http_req::fetch_body`: the scheme policy (https;
+  plain http only to loopback), the SSRF guard on every hop, up to 5 redirects (curl -L's method rules; credential
+  headers dropped on a hop to another host), at most 8 MiB, the same per-call timeouts (8-12 s); `KILLER_HTTP_CURL=1`
+  sends them through curl with the config on stdin. The body is still returned whatever the status; a connection
+  failure is now an error (`if let Ok` callers skip it, as they skipped the empty page).
+- Tests (tests/http_native.rs): lookups against local servers (headers sent, redirects, an error status's body, the
+  size limit, a redirect to 169.254.169.254, a 10.x URL and plain http to a public host refused, the timeout, form
+  POST with 303 and 307, the credential dropped across hosts, no curl started); `native_think` through an
+  `HTTPS_PROXY` to a TLS mock of api.duckduckgo.com with a test CA: works with curl unavailable, same output with
+  `KILLER_HTTP_CURL=1`.
+- **Image generation and vision are in-process** (`http_req::post_api`): DALL-E 3, Stability and Runway in
+  src/image_gen.rs, the OpenAI / Anthropic / Gemini vision calls of `image_describe` / `khlm_vision` in src/vision.rs.
+  They started curl themselves (config on stdin, so keys were already off the command line). Now: the usual checks,
+  no redirect followed, at most 32 MiB of response, the same 60 s timeouts, curl with `KILLER_HTTP_CURL=1`. The
+  Gemini key moved from the URL (`?key=`) to the `x-goog-api-key` header, so it cannot appear in a URL in a log or
+  message.
+- Tests (tests/http_native.rs): `kala_generate_image` (DALL-E) and `khlm_vision` (OpenAI, Anthropic) through an
+  `HTTPS_PROXY` to TLS mocks that answer only with the right key: curl unavailable, same output with
+  `KILLER_HTTP_CURL=1`, no key in the output; a source check that src/llm.rs, image_gen.rs, vision.rs and
+  http_client.rs never build a command line (`Command::new`, `tool_path::curl`).
+- `Accept-Encoding: identity` is now sent on every client path: the curl config adds it unless the caller set an
+  `Accept-Encoding` (curl sent none, which lets a server compress), and so do the two raw local-Ollama requests in
+  src/llm.rs. No decompression crate was added. SOCKS proxies, `https://` proxy URLs and HTTP/2 stay unsupported in
+  native mode (documented in docs/OPERATIONS.md; proxies of those kinds fall back to curl). Test: the config unit
+  test in src/http_req.rs.
+- Measured (debug builds, Windows, before = 2e7ecc9, two sets of 5 alternating rounds, medians; bench/http95_bench.py,
+  bench/RESULTS.md section "#95"): 20 web lookups through an HTTPS proxy to a local mock 5.57-5.92 s wall, 4.56-4.94 s
+  tree CPU, 21 processes before; 0.18-0.30 s, 0.11-0.14 s, 1 process after. One 5 MB `http_download` from a local
+  server 0.22-0.25 s / 0.17-0.22 s / 2 processes before, 0.11-0.18 s / 0.08-0.11 s / 1 process after.
+
 ## [1.0.0] - 2026-12-08
 
 Everything below up to the "1.0.0 draft" heading went into v1.0.0 (the release candidates v1.0.0-rc.1 and

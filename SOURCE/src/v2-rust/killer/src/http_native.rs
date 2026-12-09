@@ -1100,6 +1100,39 @@ pub fn fetch_once(spec: &ReqSpec, max_bytes: u64) -> Result<(u16, Vec<(String, S
     Ok((head.status, head.headers, bytes))
 }
 
+/// One hop of `http_req::download`: the body is written to `out` as it arrives (at most `max_bytes`; a declared
+/// larger Content-Length fails before any byte is read). A redirect's body is read and dropped.
+pub fn download_once(
+    spec: &ReqSpec,
+    out: &mut dyn Write,
+    max_bytes: u64,
+) -> Result<(u16, Vec<(String, String)>, u64), String> {
+    let larger = || format!("response larger than {} bytes", max_bytes);
+    let (u, dial, proxy) = prepare(spec)?;
+    let (head, mut body) = exchange(spec, &u, &dial, &proxy).map_err(|f| f.msg)?;
+    if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+        body.read_all(Some(1 << 20)).map_err(|e| io_fail(&e).msg)?;
+        return Ok((head.status, head.headers, 0));
+    }
+    if body.framing == Framing::Length && body.left > max_bytes {
+        return Err(larger());
+    }
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut n = 0u64;
+    loop {
+        let k = body.read(&mut buf).map_err(|e| io_fail(&e).msg)?;
+        if k == 0 {
+            return Ok((head.status, head.headers, n));
+        }
+        n += k as u64;
+        if n > max_bytes {
+            return Err(larger()); // dropping `body` closes the connection
+        }
+        out.write_all(&buf[..k])
+            .map_err(|e| format!("cannot write the download: {}", e))?;
+    }
+}
+
 /// Start a streaming request (llm_stream): the response body, read as it arrives. The status is not checked, as
 /// with curl without `-f`: an error body reaches the stream parser, which reports it. `spec.timeout_s` bounds the
 /// whole stream (curl `--max-time`); `spec.idle_s` bounds each wait for more bytes (curl `--speed-time`).

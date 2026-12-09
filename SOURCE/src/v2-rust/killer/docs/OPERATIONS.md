@@ -11,8 +11,8 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   `ring` crypto provider, which needs the platform C compiler that Rust's own linker setup already provides: MSVC
   build tools on Windows, `cc` on Linux and macOS; no cmake or nasm). `cargo build --release --bin killer
   --no-default-features` builds the old backend that runs `openssl` helper processes instead.
-* Run-time dependencies outside the binary: `git` for git dependencies; `curl` only for `http_download`, the web
-  lookup helpers of `llm.rs`, image/vision calls, a `socks*://` or `https://` proxy setting, and with
+* Run-time dependencies outside the binary: `git` for git dependencies; `curl` only for a
+  `socks*://` or `https://` proxy setting, and with
   `KILLER_HTTP_CURL=1`; only in a `--no-default-features` build: `curl` for every HTTP client and LLM call,
   `openssl` for TLS sockets and the TLS server front and PowerShell on Windows for the TLS server. Install and pin
   these on the host; point `KILLER_CURL` / `KILLER_OPENSSL` at absolute paths. TLS sockets in the default
@@ -27,7 +27,10 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   `ALL_PROXY` (and the lower-case forms) with `http://[user:pw@]host[:port]` are used through CONNECT (https) or
   absolute-form requests (http); `NO_PROXY` takes names, `.suffix`, IPs and CIDR ranges; loopback targets never use a
   proxy. Timeouts are deadlines for the whole request (as `curl --max-time`), redirects are not followed (as before),
-  responses are uncompressed (`Accept-Encoding: identity`). `KILLER_HTTP_CURL=1` goes back to curl. A stream
+  responses are uncompressed (`Accept-Encoding: identity`, sent on the curl path too; nothing decodes gzip or br).
+  `KILLER_HTTP_CURL=1` goes back to curl. Not supported in native mode: SOCKS proxies (`socks4://`, `socks5://`,
+  `socks5h://`) and `https://` proxy URLs (such a setting sends the request through curl automatically) and HTTP/2
+  (the native client speaks HTTP/1.1 only; with `KILLER_HTTP_CURL=1` curl negotiates whatever it supports). A stream
   (`llm_stream`) also has an idle limit (`idle_timeout`, default 60 s): a server that sends nothing for that long
   fails the stream with `Operation too slow. Less than 1 bytes/sec transferred the last N seconds`; the curl path
   gets the same limit as `--speed-limit 1 --speed-time N` (#95), which fires a few seconds later because curl

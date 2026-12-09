@@ -382,13 +382,20 @@ pub fn builtin_http_download(args: &[Value]) -> Result<Value, VmError> {
         return Ok(err_str(format!("Download destination blocked: {} ({})", path, why)));
     }
     let (h, t) = extras(args, 2, 120.0);
-    let mut s = spec("GET", &url, h, None, t);
-    s.output = Some(path.clone().into_string());
-    Ok(match exec(&s) {
-        Ok(_) => Value::Str(format!("Downloaded to: {}", path).into()),
-        Err(e) => err_str(e),
-    })
+    let s = spec("GET", &url, h, None, t);
+    // in-process by default (curl with KILLER_HTTP_CURL=1): temp file + rename, redirects through the SSRF guard
+    Ok(
+        match crate::http_req::download(&s, &path, DOWNLOAD_MAX_REDIRECTS, DOWNLOAD_MAX_BYTES) {
+            Ok(_) => Value::Str(format!("Downloaded to: {}", path).into()),
+            Err(e) => err_str(e),
+        },
+    )
 }
+
+/// Largest body `http_download` accepts (a bigger one fails and leaves the destination untouched).
+pub const DOWNLOAD_MAX_BYTES: u64 = 1 << 30;
+/// Redirects `http_download` follows, each checked by the SSRF guard before it is fetched.
+pub const DOWNLOAD_MAX_REDIRECTS: u32 = 5;
 
 pub use crate::http_req::builtin_http_request;
 

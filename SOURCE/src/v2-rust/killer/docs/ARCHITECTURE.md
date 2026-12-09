@@ -367,7 +367,16 @@ Every HTTP client call (`http_*`, `http_request`, `llm_complete`, `llm_embed`, `
 response as it arrives. All three run the same checks first: the scheme policy (`validate_url`), header validation
 and the SSRF guard (`check_target_dial`, which returns the addresses it checked as a `Dial`). Then, in the default
 `tls-rustls` build, `http_native` sends the request in-process; with `KILLER_HTTP_CURL=1`, without that feature,
-for `http_download` and for a `socks*://` / `https://` proxy setting, curl does (config on stdin, as before).
+and for a `socks*://` / `https://` proxy setting, curl does (config on stdin, as before). `http_req::download`
+(`http_download`, #95) follows redirects hop by hop like `fetch_bytes` and streams the body to a temporary file next
+to the destination (`.<name>.<pid>-<n>.part`), renamed over it only when complete; the curl fallback runs one curl
+per hop with `output`, `max-filesize` and `write-out` in its config. `http_req::fetch_body` is `fetch_bytes` with
+the method and body kept on the first hop (curl -L's rules after that: 301 / 302 / 303 turn a POST into a GET,
+307 / 308 repeat it; a hop to another host or port drops `Authorization`, `Cookie` and the API-key headers); the web
+lookups of `src/llm.rs` (`llm::web_fetch`: DuckDuckGo, Wikipedia, Bing, ... at most 5 redirects and 8 MiB) use it.
+`http_req::post_api` (image generation in `src/image_gen.rs`, vision in `src/vision.rs`) is `fetch_body` for a
+provider POST: no redirect followed (a key is never re-sent elsewhere), at most 32 MiB. None of these modules starts
+a process itself (tests/http_native.rs checks the source).
 
 - `src/http_native.rs`: URL and proxy parsing (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY`; loopback
   never proxied), the connection (`TcpStream`, or `rustls::StreamOwned` over it), a pool of idle keep-alive
@@ -385,7 +394,8 @@ for `http_download` and for a `socks*://` / `https://` proxy setting, curl does 
   `insecure: true` uses a verifier that accepts any certificate (handshake signatures still checked). Certificate
   errors are reported as `SSL certificate problem: certificate verify failed: ...` and not retried.
 - What the curl path did and this one does the same way: redirects are returned, not followed (`fetch_bytes` follows
-  them itself, through the guard on every hop, and stops reading at its byte limit); an http:// request through a
+  them itself, through the guard on every hop, and stops reading at its byte limit); `Accept-Encoding: identity`
+  (the curl config carries it too, #95: no gzip decoder is built in); an http:// request through a
   proxy uses the absolute form, an https:// one a CONNECT tunnel with `Proxy-Authorization` from the proxy URL.
 - Tests: `tests/http_native.rs` (local servers on 127.0.0.1, a rustls server with an openssl-made test CA, a tiny
   proxy; CLI runs for everything that needs environment variables) and the unit tests in `src/http_native.rs`.
