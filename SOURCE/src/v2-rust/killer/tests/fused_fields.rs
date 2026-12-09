@@ -88,20 +88,6 @@ fn the_shortcut_is_placed_for_the_benchmark_shapes() {
         .filter(|i| matches!(i, killer_native::bytecode::Instruction::NullRet))
         .count();
     assert!(rets >= 4, "{:#?}", program.instructions);
-    let reads = killer_native::compiler::compile_killer_default(
-        "class R {
-  fn get() {
-    return this.v
-  }
-}
-",
-    )
-    .unwrap()
-    .instructions
-    .iter()
-    .filter(|i| matches!(i, killer_native::bytecode::Instruction::SlotFieldRet { .. }))
-    .count();
-    assert_eq!(reads, 1);
 }
 
 #[test]
@@ -556,63 +542,4 @@ println(n.n)
         same(src),
         "null\nnull\n[null, null, 102]\n155\nnull\ntrue\nnull!\n{k: null}\n157"
     );
-}
-
-#[test]
-fn field_returns_used_dropped_missing_and_from_scoped_calls() {
-    let src = r#"class G {
-  fn init(v) {
-    this.v = v
-    this.name = "g"
-  }
-  fn get() {
-    return this.v
-  }
-  fn nm() {
-    return this.name
-  }
-  fn gone() {
-    return this.missing
-  }
-  fn get_scoped() {
-    try {
-      return this.v
-    } catch e {
-      return -1
-    }
-  }
-  fn fnfield() {
-    return this.f
-  }
-  fn v2() {
-    return this.get
-  }
-}
-g = new G(7)
-t = 0
-for i in range(100) {
-  t = t + g.get()
-  g.get()
-}
-println(t)
-println(g.nm() + "!")
-println(g.gone())
-println(g.get_scoped())
-g.f = fn(x) { return x + 1 }
-h = g.fnfield()
-println(h(1))
-println(type(g.v2()))
-gs = [new G(1), new G("s"), new G([1, 2]), new G(null)]
-for x in gs {
-  println(x.get())
-}
-println([g.get(), g.nm()])
-fn wrap(o) {
-  return o.get()
-}
-println(wrap(g) + wrap(gs[0]))
-"#;
-    let out = same(src);
-    assert!(out.starts_with("700\ng!\nnull\n7\n2\n"), "{out}");
-    assert!(out.ends_with("1\ns\n[1, 2]\nnull\n[7, g]\n8"), "{out}");
 }

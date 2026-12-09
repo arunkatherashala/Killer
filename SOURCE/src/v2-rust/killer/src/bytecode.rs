@@ -414,13 +414,6 @@ pub enum Instruction {
     /// otherwise it is the plain `ConstNull`. `KILLER_NO_FUSED_FIELDS=1` or
     /// `KILLER_NO_FUSED_RET=1` leaves it out.
     NullRet,
-    /// `LoadSlotField { slot, field }` followed by `Ret` (`return this.f`, #94c): returning from a
-    /// light method call it reads the field and returns it (skipping the caller's `Pop`);
-    /// otherwise it is the plain `LoadSlotField`. Off like `NullRet`.
-    SlotFieldRet {
-        slot: u16,
-        field: String,
-    },
 }
 
 /// The statement [`Instruction::SlotFieldUpdate`] stands for: `ConstStr(field)`,
