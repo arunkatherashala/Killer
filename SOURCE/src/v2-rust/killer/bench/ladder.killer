@@ -1,0 +1,111 @@
+// Speed ladder experiment (bench/RESULTS.md, "Speed ladder experiment"): one small analytics / RAG-style
+// job built so that every speed lever has work to act on. Driver: python bench/ladder_bench.py.
+//   1. records: N_DOCS objects of class Doc, read through fields and methods (inline caches, A1)
+//   2. scoring: work(i) for every item, a pure numeric function (function JIT) that calls the
+//      tree-recursive parts(n, k) with few distinct arguments (automatic memo, B1) and runs a
+//      numeric loop; mapped over the item list with map(items, work) (the line marked LEVER: parallel_map is the
+//      only line the driver changes, to parallel_map)
+//   3. retrieval: N_Q queries against an f32 vector store of N_DOCS vectors (vec_search, SIMD #80)
+// The printed lines are the same in every variant; the driver checks that.
+N_DOCS = 3000
+DIM = 256
+N_ITEMS = 2000
+LOOP = 3000
+N_Q = 1500
+PASSES = 40
+
+class Doc {
+  fn init(id, cat, w) {
+    this.id = id
+    this.cat = cat
+    this.w = w
+    this.hits = 0
+  }
+  fn weight() {
+    return this.w * (this.cat + 1)
+  }
+  fn hit(n) {
+    this.hits = this.hits + n
+  }
+}
+
+// partitions of n into parts of size at most k (tree recursion: auto-memo target)
+fn parts(n, k) {
+  if n == 0 {
+    return 1
+  }
+  if n < 0 or k == 0 {
+    return 0
+  }
+  return parts(n - k, k) + parts(n, k - 1)
+}
+
+// pure numeric per-item score: memo-able recursion plus a loop only the JIT speeds up
+fn work(i) {
+  p = parts(40 + i % 10, 12 + i % 4) % 1000003
+  x = i + 1
+  acc = 0
+  for t in range(LOOP) {
+    x = (x * 75 + 74) % 65537
+    if x % 3 == 0 {
+      acc = acc + x % 101
+    } else {
+      acc = acc - x % 7
+    }
+  }
+  return (p + acc) % 1000003
+}
+
+// 1. records
+docs = []
+for d in range(N_DOCS) {
+  push(docs, new Doc(d, d % 7, (d * 37) % 101))
+}
+wsum = 0
+for p in range(PASSES) {
+  for doc in docs {
+    wsum = wsum + doc.weight()
+    if doc.cat == p % 7 {
+      doc.hit(1)
+    }
+  }
+}
+println("records: " + str(wsum))
+
+// 2. scoring
+items = range(N_ITEMS)
+scored = map(items, work) // LEVER: parallel_map
+ssum = 0
+for s in scored {
+  ssum = (ssum * 31 + s) % 1000000007
+}
+println("scores: " + str(ssum))
+
+// 3. retrieval
+store = vec_new(DIM)
+for d in range(N_DOCS) {
+  v = []
+  for j in range(DIM) {
+    push(v, ((d * 31 + j * 17 + (d * j) % 13) % 23) - 11 + 0.5)
+  }
+  vec_add(store, "d" + str(d), v)
+}
+hsum = 0
+for q in range(N_Q) {
+  qv = []
+  for j in range(DIM) {
+    push(qv, ((q * 13 + j * 7 + (q * j) % 11) % 19) - 9 + 0.25)
+  }
+  hits = vec_search(store, qv, 5)
+  for h in hits {
+    di = int(substr(h["id"], 1))
+    hsum = (hsum * 7 + di) % 1000000007
+    docs[di].hit(1)
+  }
+}
+println("retrieval: " + str(hsum))
+hs = 0
+for doc in docs {
+  hs = hs + doc.hits
+}
+println("doc hits: " + str(hs))
