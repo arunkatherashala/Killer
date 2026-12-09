@@ -394,7 +394,8 @@ a process itself (tests/http_native.rs checks the source).
   `insecure: true` uses a verifier that accepts any certificate (handshake signatures still checked). Certificate
   errors are reported as `SSL certificate problem: certificate verify failed: ...` and not retried.
 - What the curl path did and this one does the same way: redirects are returned, not followed (`fetch_bytes` follows
-  them itself, through the guard on every hop, and stops reading at its byte limit); an http:// request through a
+  them itself, through the guard on every hop, and stops reading at its byte limit); `Accept-Encoding: identity`
+  (the curl config carries it too, #95: no gzip decoder is built in); an http:// request through a
   proxy uses the absolute form, an https:// one a CONNECT tunnel with `Proxy-Authorization` from the proxy URL.
 - Tests: `tests/http_native.rs` (local servers on 127.0.0.1, a rustls server with an openssl-made test CA, a tiny
   proxy; CLI runs for everything that needs environment variables) and the unit tests in `src/http_native.rs`.

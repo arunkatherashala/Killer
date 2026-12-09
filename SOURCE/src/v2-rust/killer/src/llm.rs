@@ -451,7 +451,7 @@ fn http_post_ollama(base_url: Option<&str>, path: &str, body: &str, timeout_s: u
 
     // Write raw HTTP/1.1 request
     let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n{}",
         path, host, port, body.len(), body
     );
     stream
@@ -550,7 +550,7 @@ fn http_get_ollama(path: &str) -> Result<String, String> {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
 
     let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         path, host, port
     );
     stream

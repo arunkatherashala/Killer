@@ -61,6 +61,11 @@ All notable changes to `killer-native` are documented here.
   `HTTPS_PROXY` to TLS mocks that answer only with the right key: curl unavailable, same output with
   `KILLER_HTTP_CURL=1`, no key in the output; a source check that src/llm.rs, image_gen.rs, vision.rs and
   http_client.rs never build a command line (`Command::new`, `tool_path::curl`).
+- `Accept-Encoding: identity` is now sent on every client path: the curl config adds it unless the caller set an
+  `Accept-Encoding` (curl sent none, which lets a server compress), and so do the two raw local-Ollama requests in
+  src/llm.rs. No decompression crate was added. SOCKS proxies, `https://` proxy URLs and HTTP/2 stay unsupported in
+  native mode (documented in docs/OPERATIONS.md; proxies of those kinds fall back to curl). Test: the config unit
+  test in src/http_req.rs.
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
   code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and

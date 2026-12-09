@@ -530,6 +530,14 @@ pub fn build_config(spec: &ReqSpec) -> Result<String, String> {
     if !has_ua {
         c.push_str("header = \"User-Agent: KillerLang/2.1\"\n");
     }
+    // as the native client: ask for an uncompressed body (neither path decodes gzip / br)
+    if !spec
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("accept-encoding"))
+    {
+        c.push_str("header = \"Accept-Encoding: identity\"\n");
+    }
     if let Some(b) = &spec.body {
         c.push_str(&format!("data-raw = {}\n", cfg_quote(b)));
     }
@@ -1032,6 +1040,11 @@ mod tests {
         assert!(cfg.contains("Bearer SK-TOPSECRET"));
         assert!(cfg.contains("request = \"POST\""));
         assert!(cfg.contains("data-raw = \"{\\\"prompt\\\":\\\"BODYSECRET\\\"}\""));
+        // curl is asked for an uncompressed body, as the native client asks (#95)
+        assert!(cfg.contains("header = \"Accept-Encoding: identity\"\n"), "{cfg}");
+        let mut s = secret_spec();
+        s.headers.push(("Accept-Encoding".into(), "gzip".into()));
+        assert!(!build_config(&s).unwrap().contains("identity"));
     }
 
     #[test]

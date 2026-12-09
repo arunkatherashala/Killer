@@ -27,7 +27,10 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   `ALL_PROXY` (and the lower-case forms) with `http://[user:pw@]host[:port]` are used through CONNECT (https) or
   absolute-form requests (http); `NO_PROXY` takes names, `.suffix`, IPs and CIDR ranges; loopback targets never use a
   proxy. Timeouts are deadlines for the whole request (as `curl --max-time`), redirects are not followed (as before),
-  responses are uncompressed (`Accept-Encoding: identity`). `KILLER_HTTP_CURL=1` goes back to curl. A stream
+  responses are uncompressed (`Accept-Encoding: identity`, sent on the curl path too; nothing decodes gzip or br).
+  `KILLER_HTTP_CURL=1` goes back to curl. Not supported in native mode: SOCKS proxies (`socks4://`, `socks5://`,
+  `socks5h://`) and `https://` proxy URLs (such a setting sends the request through curl automatically) and HTTP/2
+  (the native client speaks HTTP/1.1 only; with `KILLER_HTTP_CURL=1` curl negotiates whatever it supports). A stream
   (`llm_stream`) also has an idle limit (`idle_timeout`, default 60 s): a server that sends nothing for that long
   fails the stream with `Operation too slow. Less than 1 bytes/sec transferred the last N seconds`; the curl path
   gets the same limit as `--speed-limit 1 --speed-time N` (#95), which fires a few seconds later because curl
