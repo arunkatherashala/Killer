@@ -43,7 +43,6 @@ Say the word in the chat and Claude starts. Nothing here runs without you.
 
 | Topic | What it means | Say |
 |---|---|---|
-| Tag **v1.0.0** | Final release, after a few days of rc.2 feedback. Claude first runs a dry run on 4 platforms and checks that every CI job is green. | "push 1.0.0" |
 | #94 hidden classes | obj_methods is still 1.35x slower than Python. Bigger design change; it is measured first. | "start 94" |
 | #95 HTTP follow-ups | Proxy login in the connection pool key; move downloads and web helpers off curl. | "start 95" |
 | #86 Ghost on hardware | Needs a low-power board (for example a Raspberry Pi). | Give the board details |
@@ -52,6 +51,9 @@ Say the word in the chat and Claude starts. Nothing here runs without you.
 ---
 
 ## Done
+
+- 2026-12-09: v1.0.0 released (https://github.com/arunkatherashala/Killer/releases/tag/v1.0.0). Claude checked the
+  Windows archive: checksum, both `--version` outputs and a sample program.
 
 - 2026-12-08: release notes pasted on the v1.0.0-rc.1 page (known-issue line) and the v1.0.0-rc.2 page ("What is
   new" section). Claude checked both pages: text exact, old text kept, both still pre-release.
