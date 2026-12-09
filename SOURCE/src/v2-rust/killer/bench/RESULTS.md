@@ -1669,3 +1669,49 @@ parity 166/166 with the debug build by default, `KILLER_MEMO=0`, `KILLER_NO_IC=1
 and `KILLER_NO_LEAF_CALLS=1`; `docs/check_examples.py` 78 examples, 0 failed; `docs/check_links.py` 0 broken;
 `cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` with default features and with
 `--no-default-features` (Rust 1.96).
+## #96b: shared memo results for parallel_map workers (measured, not shipped; 2026-12-09)
+
+Question (speed ladder, run 1, finding 4): `parallel_map` workers each have their own VM and memo cache, so
+memoized work is redone per worker; on run 1 the scoring phase rose from 3.3 to 4.0 Gcyc under
+`parallel_map`. Would a table shared by the workers lower the cycles?
+
+**Built (then reverted).** One `purity::SharedMemo` per `parallel_map` call, handed to every worker VM
+after `prepare_task_jit`: 16 lock stripes by FNV hash of the key, keyed by (cache id, scalar arguments)
+exactly like the per-VM keys, valid only for the `memo_uid` of the program it was made for (every worker
+runs the same `Arc<Program>`, so `MemoSpec::id` names the same function in every worker; no program-level
+id was needed). Only `Send` scalars (null, number by bit pattern, integer, bool, `KStr`) as keys and
+results, `BigInt` stays per VM; a local miss looks in the table, a local `finish` (a call that returned,
+so never an error) publishes; every entry counted against `KILLER_MEMO_MAX_MB` and capped at
+`KILLER_MEMO_MAX_ENTRIES`; a worker whose automatic cache was switched off neither read nor wrote it; the
+table and its bytes were dropped when the call ended. Switch `KILLER_NO_SHARED_MEMO=1`. Its tests (same
+output with sharing on, off and `KILLER_MEMO=0`; an error raised in a cached function on every call is
+never cached or shared; a function reading a global is never memoized; `KILLER_MEMO_MAX_MB=0`,
+`KILLER_MEMO_MAX_ENTRIES=2` and `16`; 64 threads and a nested `parallel_map`) passed in a debug build.
+
+**Upper bound first** (release build with only the JIT switch added, phase programs cut out of
+`bench/ladder.killer`, default engine, 5 alternating rounds, median Mcyc): scoring with `map` 3678,
+with `parallel_map` 3587; with the 3000-step loop removed (LOOP = 0, so only `parts` and the
+`parallel_map` machinery are left) `map` 315 and `parallel_map` 326. All that per-worker memo refills,
+thread start and copied globals can cost here is the 10-40 Mcyc difference of the LOOP = 0 pair, about
+1% of the phase. The scoring phase did not rise under `parallel_map` in these runs (3.68 -> 3.59 Gcyc);
+its cycles are the 6 million interpreted iterations of the loop in `work` (`work` calls the cached
+`parts`, so the function JIT does not compile it), not memo misses.
+
+**Measured** (release build with the table, same binary, `KILLER_NO_SHARED_MEMO=1` vs default, alternating
+rounds, Mcyc; "paired" = median and range of the per-round ratios own / shared):
+
+| program | rounds | shared median | own median | paired own / shared |
+|---------|-------:|--------------:|-----------:|---------------------|
+| ladder S3 (`parallel_map`, memo on, SIMD off) | 15 | 7766 | 7679 | 0.980 (0.901-1.354) |
+| ladder S3, an earlier set | 9 | 8248 | 8138 | - |
+| scoring phase with `parallel_map` | 9 | 4284 | 4135 | - |
+| scoring phase plus the 3000 `Doc` globals | 9 | 4172 | 4278 | - |
+| memo-heavy: 64 items of `parts(300 + i % 4, 80)` | 15 | 899 | 1077 | 1.124 (0.821-1.830) |
+
+On the ladder the shared table changes nothing above the noise (own / shared 0.98 paired, and the other
+sets split both ways). It saves cycles only on a program whose workers each refill a large cache (12% on
+the memo-heavy one, with a wide range): the workers start together and all miss the same sub-results
+before any of them has returned one, so even there most of the refill stays. The rule for this lever was
+"ship only if the cycles go down" on the program it was meant for; on the ladder they did not, so the table
+was reverted and `KILLER_NO_SHARED_MEMO` does not exist. The ladder's `parallel_map` step is limited by the
+interpreted loop in `work` and by the cores it runs on, not by memo misses.

@@ -11,6 +11,10 @@ All notable changes to `killer-native` are documented here.
   interpreter); `jit_stats()` gains `native_calls` (calls the function JIT ran natively, 0 with the switch).
   tests/no_jit.rs runs loops, numeric functions, closures, callbacks, memo, `parallel_map`, tasks and errors with
   and without it. The speed ladder's "everything off" step S0 now includes it.
+- **Shared memo results for `parallel_map` workers: measured, not shipped.** A per-call, lock-striped table of the
+  workers' scalar memo results was built and tested, then reverted: on the speed ladder its cycles were unchanged
+  (own / shared 0.98, paired, 15 rounds); it saved about 12% only on a memo-heavy `parallel_map` program. The
+  measurements are in bench/RESULTS.md, "#96b".
 
 ### Example: time dilation simulator
 - `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and
