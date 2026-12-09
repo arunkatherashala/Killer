@@ -1367,3 +1367,103 @@ With 50 x 20 ms of server latency the after run is within about 0.3 s of the lat
 Not done: HTTP/2, response decompression, SOCKS and HTTPS proxies (they fall back to curl), `http_download`, the web
 lookup helpers in src/llm.rs and the image/vision helpers (still curl); the process-exit close of a pooled connection
 is a reset, which Python's test server logs as ConnectionResetError (harmless).
+
+## #94b: hidden classes (shapes) and a light call for leaf methods (cycles, 2026-12-08)
+
+Release `killer_super`, old = 54a501f, new = branch wt-hc94. Child CPU cycles (QueryProcessCycleTime, Mcyc)
+including start-up; each round runs both sides once per program, the order alternating per round, after one
+warm-up run each; median and min. The machine was shared with another agent's builds and tests: medians of one
+pair moved by up to 40% between sets, and an A/A set of the old binary (31 rounds) gave medians 1.007 / 1.011 /
+1.013 and mins 1.026 / 1.036 / 0.995 on m_inc / method_read / obj_methods. Micro-programs: m_inc = 3M `c.inc()`
+(the obj_methods class); field_read / method_read = the `vm_run_object_field_read_10000` /
+`vm_run_object_method_read_10000` programs of benches/vm_runtime.rs with 2M iterations, run as processes.
+
+Bytecode of `inc()` (`this.n = this.n + this.step`): `ConstStr("n")`, `LoadSlotField(n)`, `LoadSlotField(step)`,
+`Add`, `IndexWriteSlot`, `ConstNull`, `Ret`; the caller runs `ForNextSlot`, `LoadSlot`, `CallMethodDynamic`,
+`Pop`, `Jump`: 12 dispatches per call.
+
+Upper-bound prototype first (one binary, temporary `KILLER_HCP` bits, not committed; HCP=0 vs bits, 15 rounds
+unless noted, med / min ratios; two 15-round
+HCP=0 / HCP=0 sets of the same binary gave m_inc 1.027 / 0.974 and 1.007 / 0.999, method_read 0.994 / 0.983
+and 1.046 / 1.029, obj_methods 0.960 / 0.922):
+
+| bits | what it skipped | m_inc | method_read | obj_methods |
+|------|-----------------|-------|-------------|-------------|
+| 3 | field read and write at a cached position with no check at all (more than a shape check can save) | 1.089 / 1.097, 1.174 / 1.030 | 0.989 / 1.059, 1.077 / 1.084 | (wrong answers: the bound is unsafe) |
+| 4 | the class compare of the method cache | 0.936 / 0.945, 0.933 / 1.002; 21 rounds 0.930 / 0.954 | 0.879 / 0.940, 1.129 / 0.962; 1.020 / 1.012 | 0.990 / 0.986; 0.897 / 0.961 |
+| 8 | light call (the shipped design) | 0.943 / 0.882, 0.951 / 0.977; 21 rounds 0.982 / 0.937 | 0.941 / 0.911, 0.850 / 0.991; 1.047 / 0.944 | 0.954 / 0.943; 0.874 / 0.953 |
+| 15 | all | 0.984 / 0.980; 11 rounds 0.928 / 1.003 | 0.935 / 0.971; 0.823 / 0.928 | - |
+
+Field shapes were therefore not built: even reading and writing a field with no check at all was not faster
+(a small object's field is already found with one key compare, and the extra code in the hot instruction arms
+cost as much as it saved). The class id for the method cache was built (a process-wide id per class name
+carried in the object handle, compared instead of the class name, `KILLER_NO_SHAPES`), measured on its own in
+the same binary (31 rounds, off / on): m_inc 1.027 / 0.975, method_read 0.991 / 0.955, obj_methods 1.023 /
+0.967, recursion_objects 0.986 / 0.985: no gain above the noise, reverted.
+
+| Commit | Change | Measured |
+|--------|--------|----------|
+| 3e7fff2 | design (docs/ARCHITECTURE.md) | - |
+| af163b6 | light method call (`KILLER_NO_LEAF_CALLS=1`) | same binary (with the class id), off / on, 15 rounds: m_inc 0.931 / 0.982, method_read 0.970 / 1.018, obj_methods 0.964 / 0.955; 31 rounds: m_inc 0.958 / 0.942, method_read 0.968 / 0.989, obj_methods 0.962 / 0.956 |
+
+Final old (54a501f) / new (af163b6), 11 alternating rounds (Mcyc):
+
+| program | old med | new med | new/old | old min | new min | min ratio |
+|---------|--------:|--------:|--------:|--------:|--------:|----------:|
+| closures | 646.6 | 635.3 | 0.983 | 604.7 | 591.0 | 0.977 |
+| dict_ops | 779.4 | 768.5 | 0.986 | 708.2 | 734.3 | 1.037 |
+| json_bench | 444.5 | 447.9 | 1.008 | 388.9 | 397.3 | 1.021 |
+| list_comp | 672.7 | 672.6 | 1.000 | 640.1 | 627.2 | 0.980 |
+| list_ops | 671.3 | 701.8 | 1.046 | 621.0 | 633.5 | 1.020 |
+| memo_recursion | 184.6 | 175.9 | 0.953 | 149.8 | 152.2 | 1.016 |
+| nested_data | 732.1 | 753.8 | 1.030 | 682.8 | 679.0 | 0.994 |
+| obj_methods | 786.3 | 706.5 | 0.898 | 688.9 | 685.6 | 0.995 |
+| parallel_map | 474.8 | 470.6 | 0.991 | 436.6 | 443.6 | 1.016 |
+| parallel_spawn | 488.2 | 471.5 | 0.966 | 446.8 | 441.5 | 0.988 |
+| parallel_work | 486.8 | 535.2 | 1.099 | 429.1 | 424.2 | 0.988 |
+| rag_pipeline | 348.3 | 323.5 | 0.929 | 282.1 | 289.8 | 1.028 |
+| recursion_global | 178.9 | 193.6 | 1.082 | 156.2 | 158.3 | 1.014 |
+| recursion_objects | 696.7 | 706.8 | 1.015 | 632.8 | 617.0 | 0.975 |
+| recursion_pure | 175.8 | 172.4 | 0.980 | 139.2 | 147.9 | 1.062 |
+| sorted_key | 308.7 | 379.6 | 1.230 | 294.9 | 297.8 | 1.010 |
+| split_join | 458.8 | 417.8 | 0.911 | 380.4 | 378.2 | 0.994 |
+| str_concat | 249.4 | 260.6 | 1.045 | 197.6 | 206.0 | 1.043 |
+| str_index | 241.5 | 236.3 | 0.978 | 200.9 | 194.7 | 0.969 |
+| str_index_long | 264.1 | 263.8 | 0.999 | 204.8 | 197.2 | 0.963 |
+| str_index_unicode | 184.2 | 212.2 | 1.152 | 159.3 | 164.5 | 1.033 |
+| try_catch | 330.7 | 341.7 | 1.033 | 283.5 | 280.3 | 0.989 |
+| vector_math | 415.9 | 438.7 | 1.055 | 374.2 | 373.3 | 0.998 |
+| word_freq | 706.1 | 686.8 | 0.973 | 580.6 | 591.6 | 1.019 |
+| fib30 | 171.3 | 162.7 | 0.950 | 144.5 | 138.9 | 0.962 |
+| while10m | 1473.5 | 1527.7 | 1.037 | 1347.1 | 1342.3 | 0.996 |
+| p1 | 175.5 | 157.8 | 0.899 | 140.6 | 141.6 | 1.007 |
+| m_inc | 1336.1 | 1201.5 | 0.899 | 1157.4 | 1100.6 | 0.951 |
+| field_read | 688.2 | 663.1 | 0.964 | 551.1 | 570.2 | 1.035 |
+| method_read | 873.4 | 889.2 | 1.018 | 811.1 | 764.4 | 0.942 |
+| fib30 (KILLER_MEMO=0) | 234.4 | 231.6 | 0.988 | 170.1 | 162.1 | 0.953 |
+| memo_recursion (KILLER_MEMO=0) | 565.7 | 586.4 | 1.037 | 485.5 | 496.1 | 1.022 |
+
+Every program printed the same output with both binaries. Rows above 1.05 re-run (15 rounds, same pair):
+list_ops 1.015 / 0.988, parallel_work 0.987 / 0.971, recursion_global 0.974 / 1.022, sorted_key 1.073 / 1.001
+and then (21 rounds) 0.998 / 0.985 (an A/A set of the old binary on sorted_key in the same minutes: 1.081 /
+1.061), str_index_unicode 1.026 / 0.950, vector_math 0.931 / 0.989, recursion_pure 0.917 / 0.991, str_concat
+0.956 / 1.021, recursion_objects 1.048 / 1.001 and then 1.007 / 1.012. The object rows in the same re-run:
+obj_methods 0.922 / 0.960, m_inc 0.981 / 0.937, method_read 0.890 / 0.943. None is repeatably more than 5%
+slower. The method-call rows gain about 4-8% in medians and 4-6% in mins across sets, close to the noise of
+this machine; nothing else moved.
+
+Killer/Python after #94b (`bench/run.py -n 11 --warmup 1 --alternate --bin <af163b6>`, cycles, spread =
+(max - min) / median): obj_methods 1.35 (Python spread 39%, Killer 22%; min/min 1.35), nested_data 1.36 (21%,
+11%; 1.39), closures 1.28 (19%, 12%; 1.31). After #94 the same targets were obj_methods 1.35, nested_data 1.27,
+closures 1.25: obj_methods is within that noise band and still slower than CPython.
+
+What is left: the per-call work is now the dispatch of 12 instructions plus the method cache probe (a hash of
+the instruction index) and the frame; fewer dispatches need fused instructions (for example
+`ConstStr(k) ... IndexWriteSlot` as one field store, and `ConstNull; Ret` + `Pop`), not a different object
+layout.
+
+Gates: `cargo test --lib --tests --no-fail-fast` 4519 passed, 0 failed (with the 6 of tests/leaf_calls.rs);
+parity 166/166 with the debug build by default, `KILLER_MEMO=0`, `KILLER_NO_IC=1`, `KILLER_NO_FIELD_SIZING=1`
+and `KILLER_NO_LEAF_CALLS=1`; `docs/check_examples.py` 78 examples, 0 failed; `docs/check_links.py` 0 broken;
+`cargo fmt --check`; `cargo clippy --all-targets --locked -- -D warnings` with default features and with
+`--no-default-features` (Rust 1.96).

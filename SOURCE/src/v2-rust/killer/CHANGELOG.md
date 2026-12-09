@@ -4,6 +4,17 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Light method call; hidden classes measured and not built (#94b)
+- A cached `obj.m(..)` of a method that has `this` in a frame slot, a scope-free body and exactly as many
+  arguments as parameters now moves the arguments and `this` straight into a pooled frame and marks the return
+  address; its `Ret` only pops the frame. `KILLER_NO_LEAF_CALLS=1` (or `KILLER_NO_IC=1`) turns it off;
+  tests/leaf_calls.rs runs every program both ways. Cycles, old 54a501f / new, alternating rounds, med / min:
+  obj_methods 0.90 / 1.00 and 0.92 / 0.96, 3M `c.inc()` 0.90 / 0.95 and 0.98 / 0.94; no other benchmark
+  repeatably more than 5% slower. Killer/Python cycles: obj_methods 1.35 (Python spread 39%), still slower.
+- A hidden-class layout (shapes with field transitions and per-instruction slot caches) was designed
+  (docs/ARCHITECTURE.md) and bounded with a prototype first: reading and writing fields at a cached position
+  with no check at all was not faster, so it was not built; a class id for the method cache gave no gain above
+  the noise and was reverted. bench/RESULTS.md section "#94b".
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
   code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and
