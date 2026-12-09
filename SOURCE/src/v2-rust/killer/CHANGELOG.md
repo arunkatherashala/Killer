@@ -4,6 +4,14 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Speed ladder follow-ups (#96)
+- **`KILLER_NO_JIT=1` turns the JIT off**: the loop JIT (`jit_x86`) and the function JIT (`jit_fn`) on every path
+  that enters them (direct and closure calls, the memo-miss path, `call_value_fast` for task entries, `parallel_map`
+  workers and `map` / `filter` / `reduce` / `sorted` callbacks). Output is unchanged (everything runs in the
+  interpreter); `jit_stats()` gains `native_calls` (calls the function JIT ran natively, 0 with the switch).
+  tests/no_jit.rs runs loops, numeric functions, closures, callbacks, memo, `parallel_map`, tasks and errors with
+  and without it. The speed ladder's "everything off" step S0 now includes it.
+
 ### Example: time dilation simulator
 - `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and
   gravity (general relativity): an airliner, the ISS, a GPS satellite (+38.5 us/day net, the textbook figure), a
