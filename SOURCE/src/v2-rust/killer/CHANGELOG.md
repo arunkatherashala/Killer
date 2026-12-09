@@ -66,6 +66,10 @@ All notable changes to `killer-native` are documented here.
   src/llm.rs. No decompression crate was added. SOCKS proxies, `https://` proxy URLs and HTTP/2 stay unsupported in
   native mode (documented in docs/OPERATIONS.md; proxies of those kinds fall back to curl). Test: the config unit
   test in src/http_req.rs.
+- Measured (debug builds, Windows, before = 2e7ecc9, two sets of 5 alternating rounds, medians; bench/http95_bench.py,
+  bench/RESULTS.md section "#95"): 20 web lookups through an HTTPS proxy to a local mock 5.57-5.92 s wall, 4.56-4.94 s
+  tree CPU, 21 processes before; 0.18-0.30 s, 0.11-0.14 s, 1 process after. One 5 MB `http_download` from a local
+  server 0.22-0.25 s / 0.17-0.22 s / 2 processes before, 0.11-0.18 s / 0.08-0.11 s / 1 process after.
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
   code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and
