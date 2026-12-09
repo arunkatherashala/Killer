@@ -404,6 +404,39 @@ pub enum Instruction {
         k: f64,
         op: SlotOp,
     },
+    /// In place of the `ConstStr(f)` that starts `this.f = this.f <op> <rhs>` with `this` in a
+    /// slot (#94c, see [`FieldUpdate`]): when the field and the right-hand side are numbers it
+    /// updates the field in place and skips the whole statement; otherwise it is the plain
+    /// `ConstStr(f)`. `KILLER_NO_FUSED_FIELDS=1` leaves it out.
+    SlotFieldUpdate(Box<FieldUpdate>),
+    /// In place of the `ConstNull` of `ConstNull; Ret` (#94c): returning from a light method call
+    /// (#94b) it does both, and also the caller's `Pop` when that is where it returns to;
+    /// otherwise it is the plain `ConstNull`. `KILLER_NO_FUSED_FIELDS=1` or
+    /// `KILLER_NO_FUSED_RET=1` leaves it out.
+    NullRet,
+}
+
+/// The statement [`Instruction::SlotFieldUpdate`] stands for: `ConstStr(field)`,
+/// `LoadSlotField { slot, field }` + `GetField(field)` + `CallMethodDynamic { field, 0 }`, the
+/// right-hand side, `<op>`, `IndexWriteSlot(slot)`; `len` instructions in all.
+#[derive(Debug, Clone)]
+pub struct FieldUpdate {
+    pub slot: u16,
+    pub field: crate::value::KStr,
+    pub rhs: FieldRhs,
+    pub op: SlotOp,
+    pub len: usize,
+}
+
+/// The right-hand side of a [`FieldUpdate`].
+#[derive(Debug, Clone)]
+pub enum FieldRhs {
+    /// `ConstNum(k)`
+    Const(f64),
+    /// `LoadSlot(slot)`
+    Slot(u16),
+    /// `LoadSlotField { slot, field }` + `GetField(field)` + `CallMethodDynamic { field, 0 }`
+    Field { slot: u16, field: String },
 }
 
 /// The arithmetic of [`Instruction::LoadSlotConstOp`].

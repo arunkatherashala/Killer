@@ -31,6 +31,8 @@ pub fn optimize_bytecode_with_map(instructions: &[Instruction]) -> (Vec<Instruct
     // Phase 3b: look-ahead shortcuts in front of common sequences (no instruction is added or
     // removed, so no address changes)
     let instructions = add_lookahead_shortcuts(instructions);
+    // Phase 3c: `this.f = this.f <op> <rhs>` as one look-ahead shortcut (#94c, same rules)
+    let instructions = crate::vm::fused_fields::add_field_updates(instructions);
 
     // Phase 4: Convert CallBuiltin(name) → CallBuiltinId(id) for known builtins
     let instructions = lower_builtin_calls(&instructions);

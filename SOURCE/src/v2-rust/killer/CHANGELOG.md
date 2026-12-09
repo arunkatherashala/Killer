@@ -30,6 +30,21 @@ All notable changes to `killer-native` are documented here.
   6.12x (pass), `parallel_map` 1.01x (fail), SIMD 1.30x (fail); the JIT alone is 46x. S0 and the other JIT-off
   variants ran once or twice (13-22 minutes per run), S1-S4 nine alternating rounds.
 
+### Fused field instructions (#94c)
+- `this.f = this.f <op> <rhs>` (`+`, `-`, `*`; also `this.f += k`) with the receiver in a slot is one
+  instruction (`SlotFieldUpdate`, src/fused_fields.rs) when the field and the right-hand side (a number constant,
+  a slot, or a field of an object in a slot) are numbers: the field is updated in place. Text, lists, `null`,
+  missing fields, setters, fields that are method names, operator overloads, dicts and calls without a receiver
+  take the unchanged instructions after it, with the same results and errors. A method that ends without
+  `return` returns from a light call (#94b) and skips the caller's `Pop` in one instruction (`NullRet`).
+- Cycles (bench/RESULTS.md "#94c", old / new, median / min): obj_methods 0.795 / 0.794, 3M `c.inc()` 0.643 /
+  0.670, 3M `this.n += 1` 0.633 / 0.642; no other benchmark repeatably more than 5% slower. Killer/Python on
+  obj_methods is 1.06 in cycles (1.35 after #94b).
+- Measured and not kept: the same fusion for `return this.f` (method_read 0.993 / 0.981).
+- `KILLER_NO_FUSED_FIELDS=1` (or `KILLER_NO_FUSION=1`) compiles the old instructions; `KILLER_NO_FUSED_RET=1`
+  leaves out only `NullRet`. tests/fused_fields.rs runs every program with and without them, with
+  `KILLER_NO_IC=1` and with `KILLER_NO_LEAF_CALLS=1`.
+
 ### Example: time dilation simulator
 - `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and
   gravity (general relativity): an airliner, the ISS, a GPS satellite (+38.5 us/day net, the textbook figure), a

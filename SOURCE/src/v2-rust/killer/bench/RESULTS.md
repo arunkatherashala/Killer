@@ -1869,3 +1869,82 @@ passed, 2 failed under load (`http_health::a_full_queue_makes_readyz_503_but_hea
 probe timed out; 166/166 on the rerun), `KILLER_NO_IC=1` and `KILLER_NO_JIT=1`; `docs/check_examples.py` 78
 examples, 0 failed; `docs/check_links.py` 0 broken; `cargo fmt --check`; `cargo clippy --all-targets --locked
 -- -D warnings` with default features and with `--no-default-features` (Rust 1.96).
+
+
+## #94c fused field instructions (cycles, 2026-12-09)
+
+Release `killer_super`, old = e01cdc4, new = branch wt-fused. Child CPU cycles (QueryProcessCycleTime, Mcyc)
+including start-up; each round runs both sides once per program, the order alternating per round, after one
+warm-up run each; median and min. The machine was shared with another agent's builds and tests: an A/A set of
+the old binary (15 rounds) gave list_comp 1.023 / 1.015, recursion_global 0.986 / 1.000, recursion_pure 1.136 /
+0.935 (med / min). Micro-programs: m_inc = 3M `c.inc()` with `this.n = this.n + this.step`, m_add1 = 3M
+`this.n += 1`, method_read = 2M `c.read()` (`return this.value`, the benches/vm_runtime.rs program as a process).
+
+Before: `inc()` ran `ConstStr("n")`, `LoadSlotField(n)` (+ the `GetField` / `CallMethodDynamic` it skips),
+`LoadSlotField(step)`, `Add`, `IndexWriteSlot`, `ConstNull`, `Ret`, and the caller `Pop`: 7 dispatches in the
+method and the `Pop` after it. Now (src/fused_fields.rs, look-ahead shortcuts that leave the rest of the
+statement in place for every slow path):
+
+| Commit | Change | Measured |
+|--------|--------|----------|
+| 41ffb99 | `SlotFieldUpdate`: `this.f = this.f <op> <const / slot / slot.field>` (`+`, `-`, `*`, also `+=`) in one instruction when the field and the right-hand side are numbers, the field written in place (one field lookup); `NullRet`: `ConstNull; Ret` of a light call (#94b) plus the caller's `Pop` (`KILLER_NO_FUSED_FIELDS=1` turns both off, `KILLER_NO_FUSED_RET=1` only `NullRet`) | old / new, 15 rounds: obj_methods 0.775 / 0.827, m_inc 0.654 / 0.669, m_add1 0.647 / 0.639, method_read 1.010 / 0.981, recursion_objects 0.994 / 1.007; same binary `KILLER_NO_FUSED_FIELDS` off / on, 15 rounds: obj_methods 0.783 / 0.746, m_inc 0.648 / 0.564, m_add1 0.650 / 0.626, method_read 0.976 / 1.022; `NullRet` alone (`KILLER_NO_FUSED_RET` off / on): obj_methods 0.974 / 0.945, m_inc 0.927 / 1.000, m_add1 0.947 / 0.981 |
+| 88013df, reverted in 18f9095 | `SlotFieldRet`: `return this.f` of a light call in one instruction | `KILLER_NO_FUSED_RET` off / on, 15 rounds: method_read 0.993 / 0.981, obj_methods 0.985 / 1.082, m_inc 0.946 / 0.916; old / new: method_read 1.041 / 1.019. No gain, not kept |
+
+Almost all of the gain is the field update: the statement is one dispatch, both reads and the write go to the
+field entries directly, and the value is computed in place (no `Value` pushed, popped or cloned). `NullRet` is a
+few percent on m_inc, close to the noise; it is kept because it is small and covered by the same tests.
+
+Final old (e01cdc4) / new (1288da2 code = 18f9095), 11 alternating rounds (Mcyc):
+
+| program | old med | new med | new/old | old min | new min | min ratio |
+|---------|--------:|--------:|--------:|--------:|--------:|----------:|
+| closures | 804.3 | 801.4 | 0.996 | 767.1 | 776.5 | 1.012 |
+| dict_ops | 1053.9 | 1046.4 | 0.993 | 987.8 | 992.3 | 1.005 |
+| json_bench | 535.9 | 537.6 | 1.003 | 504.6 | 503.7 | 0.998 |
+| list_comp | 834.5 | 860.3 | 1.031 | 735.5 | 796.5 | 1.083 |
+| list_ops | 801.4 | 812.5 | 1.014 | 750.5 | 768.5 | 1.024 |
+| memo_recursion | 221.0 | 212.0 | 0.959 | 182.2 | 175.9 | 0.966 |
+| nested_data | 906.2 | 893.9 | 0.986 | 839.3 | 852.6 | 1.016 |
+| obj_methods | 919.2 | 730.3 | 0.795 | 877.9 | 697.1 | 0.794 |
+| parallel_map | 685.1 | 695.9 | 1.016 | 563.2 | 594.0 | 1.055 |
+| parallel_spawn | 710.7 | 741.1 | 1.043 | 628.2 | 579.5 | 0.923 |
+| parallel_work | 688.1 | 701.5 | 1.019 | 599.2 | 612.5 | 1.022 |
+| rag_pipeline | 404.1 | 404.5 | 1.001 | 370.4 | 374.5 | 1.011 |
+| recursion_global | 233.6 | 248.0 | 1.061 | 214.7 | 223.8 | 1.043 |
+| recursion_objects | 913.3 | 867.2 | 0.949 | 785.9 | 802.4 | 1.021 |
+| recursion_pure | 198.2 | 214.6 | 1.083 | 186.0 | 182.3 | 0.980 |
+| sorted_key | 436.7 | 434.7 | 0.995 | 406.6 | 418.9 | 1.030 |
+| split_join | 521.0 | 521.9 | 1.002 | 487.3 | 494.7 | 1.015 |
+| str_concat | 274.8 | 277.0 | 1.008 | 237.9 | 251.1 | 1.056 |
+| str_index | 278.3 | 273.0 | 0.981 | 250.5 | 229.9 | 0.918 |
+| str_index_long | 269.3 | 266.9 | 0.991 | 244.8 | 242.1 | 0.989 |
+| str_index_unicode | 234.1 | 221.5 | 0.946 | 189.1 | 192.5 | 1.018 |
+| try_catch | 388.2 | 375.5 | 0.967 | 323.9 | 318.6 | 0.984 |
+| vector_math | 503.8 | 498.1 | 0.989 | 420.6 | 469.6 | 1.116 |
+| word_freq | 797.2 | 795.6 | 0.998 | 751.8 | 749.3 | 0.997 |
+| fib30 | 188.3 | 199.0 | 1.057 | 169.9 | 168.1 | 0.990 |
+| while10m | 2805.3 | 2771.5 | 0.988 | 2741.3 | 2719.5 | 0.992 |
+| p1 | 192.9 | 189.5 | 0.982 | 173.7 | 163.0 | 0.938 |
+| m_inc | 1492.9 | 960.2 | 0.643 | 1363.4 | 913.0 | 0.670 |
+| m_add1 | 1372.4 | 869.1 | 0.633 | 1279.9 | 821.2 | 0.642 |
+| method_read | 1003.0 | 1014.5 | 1.011 | 968.5 | 964.2 | 0.996 |
+| fib30 (KILLER_MEMO=0) | 250.9 | 246.9 | 0.984 | 233.7 | 217.6 | 0.931 |
+| memo_recursion (KILLER_MEMO=0) | 669.5 | 658.9 | 0.984 | 636.8 | 632.0 | 0.992 |
+
+Every program printed the same output with both binaries. Rows above 1.05 (list_comp min, recursion_global,
+recursion_pure, str_concat min, parallel_map min, vector_math min, fib30 median) re-run with 15 rounds (same pair):
+list_comp 1.005 / 1.011, parallel_map 1.027 / 1.025, recursion_global 1.001 / 0.904, recursion_pure 0.931 /
+0.962, str_concat 0.969 / 1.062; none of them runs a fused instruction (no `this.f = this.f <op> x` and no light
+call), and an earlier full set (old / 88013df) had vector_math 0.985 / 1.019, fib30 0.952 / 1.052, str_concat
+1.000 / 1.008. None is repeatably more than 5% slower.
+
+Killer/Python after #94c (`bench/run.py obj_methods -n 11 --warmup 1 --alternate --bin <new>`, cycles): obj_methods
+1.06 (CPU 1.08, wall 1.17). After #94b it was 1.35 in cycles: obj_methods is now within about 6% of CPython in
+cycles.
+
+What is left: the method call itself (`CallMethodDynamic` with the cache probe and the frame) and the loop around
+it; `return this.f` gains nothing from fusing the `Ret`.
+
+Gates: `cargo test --lib --tests --no-fail-fast --offline` 4546 passed, 0 failed (with the 10 of
+tests/fused_fields.rs); `cargo fmt --check`; `cargo clippy --all-targets --offline -- -D warnings` with default
+features and with `--no-default-features` (Rust 1.96). Parity, check_examples and check_links were not run here.
