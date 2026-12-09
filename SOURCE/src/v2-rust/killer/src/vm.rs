@@ -277,6 +277,22 @@ fn compare_sort_keys(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     }
 }
 
+/// The map of a dict literal from its `key, value, key, value, ...` stack items (#97, `BuildDict` of up
+/// to 8 pairs): the same keys as the pair-vector path (a number by its text, anything else printed), the
+/// first position and the last value of a repeated key, without the temporary vector.
+fn dict_map_from_pairs(mut items: impl Iterator<Item = Value>, count: usize) -> crate::ordered_map::OrderedMap<Value> {
+    let mut map = crate::ordered_map::OrderedMap::with_capacity(count);
+    while let (Some(key_val), Some(value)) = (items.next(), items.next()) {
+        let key: crate::value::KStr = match key_val {
+            Value::Str(k) => k,
+            Value::Number(n) => n.to_string().into(),
+            _ => format!("{key_val}").into(),
+        };
+        map.insert(key, value);
+    }
+    map
+}
+
 /// `object[index]` for arrays, strings (by character), dicts and objects.
 fn index_value(object: &Value, index: &Value) -> Result<Value, VmError> {
     if let Some(n) = crate::bigint_ops::small_number(index) {
@@ -720,6 +736,11 @@ pub struct VirtualMachine {
     fast_ic: bool,
     /// The light method call of #94b is on (see [`leaf_calls_enabled`]).
     leaf_calls: bool,
+    /// `crate::fast97::slot_calls` (#97), read once per VM.
+    slot_calls: bool,
+    /// A `CallDynamic` at this index skips the function JIT once: the slot call shortcut just tried it
+    /// for the same call (see `slot_call_jit`). `usize::MAX` when none.
+    jit_skip_ip: usize,
     /// `Program::scopeless` as a table by instruction index, for the program identified by the key
     /// (address and length of its code); rebuilt when a different program calls (`scope_free_call`).
     scope_free_key: (usize, usize),
@@ -808,6 +829,8 @@ impl Default for VirtualMachine {
             new_sites_key: (0, 0),
             fast_ic: fast_ic_enabled(),
             leaf_calls: leaf_calls_enabled(),
+            slot_calls: crate::fast97::slot_calls(),
+            jit_skip_ip: usize::MAX,
             scope_free_key: (0, 0),
             field_flags: Default::default(),
             field_flags_key: Default::default(),
@@ -1165,6 +1188,8 @@ impl VirtualMachine {
             new_sites_key: (0, 0),
             fast_ic: fast_ic_enabled(),
             leaf_calls: leaf_calls_enabled(),
+            slot_calls: crate::fast97::slot_calls(),
+            jit_skip_ip: usize::MAX,
             scope_free_key: (0, 0),
             field_flags: Default::default(),
             field_flags_key: Default::default(),
@@ -2034,6 +2059,18 @@ impl VirtualMachine {
                 | Instruction::LoadSlotIndexStr { slot, .. }
                 | Instruction::LoadSlotConstOp { slot, .. } => {
                     let idx = *slot as usize;
+                    // #97: `f(a, b)` with `f` a function in a slot and number arguments: straight into the
+                    // function JIT, without copying the function value onto the stack
+                    if self.slot_calls
+                        && matches!(instruction, Instruction::LoadSlot(_))
+                        && matches!(
+                            self.locals_stack.last().and_then(|f| f.get(idx)),
+                            Some(Value::Function { .. })
+                        )
+                        && self.slot_call_jit(program, idx)?
+                    {
+                        continue;
+                    }
                     let frame = self
                         .locals_stack
                         .last()
@@ -4120,6 +4157,11 @@ impl VirtualMachine {
                     continue;
                 }
                 Instruction::CallDynamic { arg_count } => {
+                    // the slot call shortcut already asked the function JIT for this call (#97)
+                    let skip_jit = self.jit_skip_ip == self.ip;
+                    if skip_jit {
+                        self.jit_skip_ip = usize::MAX;
+                    }
                     // Stack: [function, arg0 .. argN-1]. The function sits below its arguments.
                     if self.stack.len() < *arg_count + 1 {
                         return Err(VmError::runtime_error("Stack underflow".to_string()));
@@ -4142,7 +4184,8 @@ impl VirtualMachine {
                             // a plain function) runs through the function JIT first, like a static `Call`:
                             // the captures go along as trailing arguments (see `FnJit::try_call_caps`).
                             let caps = captured.slot_count();
-                            if self.fast_ic
+                            if !skip_jit
+                                && self.fast_ic
                                 && *arg_count == expected_arity
                                 && *arg_count + caps < 8
                                 && (caps == 0 || captured.is_readonly())
@@ -4343,6 +4386,14 @@ impl VirtualMachine {
                         return Err(VmError::runtime_error("Stack underflow".to_string()));
                     }
                     let at = self.stack.len() - n;
+                    if *count <= 8 && crate::fast97::dict_build_direct() {
+                        // #97: straight into the map (no pair vector), same order and repeated-key rule
+                        let map = dict_map_from_pairs(self.stack.drain(at..), *count);
+                        self.stack
+                            .push_fast(Value::Dict(crate::value::SharedDict::from_map(map)));
+                        self.ip += 1;
+                        continue;
+                    }
                     let mut items = self.stack.drain(at..);
                     let mut pairs = Vec::with_capacity(*count);
                     while let (Some(key_val), Some(value)) = (items.next(), items.next()) {
@@ -9029,6 +9080,98 @@ impl VirtualMachine {
     /// The body starting at `start` is scope-free (`Program::scopeless`) and calls may skip their scope
     /// (A1 fast paths on, not profiling). One table read; the table follows the calling program.
     #[inline]
+    /// The slot call shortcut (#97, `KILLER_NO_SLOT_CALLS=1` turns it off). At `LoadSlot(idx)` holding a
+    /// function: when up to three `LoadSlot` / `ConstNum` reads of numbers follow and then the
+    /// `CallDynamic` that takes exactly them, and the call is one the function JIT takes (the same
+    /// conditions as in `CallDynamic`), run it there and continue after the `CallDynamic`. When the JIT
+    /// declines, the stack is left exactly as the instructions would have left it and execution goes on
+    /// at the `CallDynamic` (which then does not ask the JIT a second time). Returns false, having done
+    /// nothing, in every other case; the instructions themselves are unchanged, so jumps into the
+    /// sequence and every error path behave as before.
+    fn slot_call_jit(&mut self, program: &Program, idx: usize) -> Result<bool, VmError> {
+        let ins = &program.instructions;
+        let ip = self.ip;
+        let mut argc = 0usize;
+        loop {
+            match ins.get(ip + 1 + argc) {
+                Some(Instruction::CallDynamic { arg_count }) if *arg_count == argc => break,
+                Some(Instruction::LoadSlot(_) | Instruction::ConstNum(_)) if argc < 3 => argc += 1,
+                _ => return Ok(false),
+            }
+        }
+        let call_ip = ip + 1 + argc;
+        if self.execution_budget.is_some() || self.profiling {
+            return Ok(false);
+        }
+        let Some(frame) = self.locals_stack.last() else {
+            return Ok(false);
+        };
+        let Some(Value::Function {
+            params,
+            bytecode_start,
+            captured,
+        }) = frame.get(idx)
+        else {
+            return Ok(false);
+        };
+        let (start, caps) = (*bytecode_start, captured.slot_count());
+        if argc != params.len()
+            || argc + caps >= 8
+            || start >= ins.len()
+            || !(caps == 0 || captured.is_readonly())
+            || captured.len() != caps
+            || !(caps == 0 || captured.slots_numeric())
+        {
+            return Ok(false);
+        }
+        let base = self.stack.len();
+        for k in 0..argc {
+            let n = match &ins[ip + 1 + k] {
+                Instruction::LoadSlot(s) => match frame.get(*s as usize) {
+                    Some(Value::Number(n)) => *n,
+                    _ => {
+                        self.stack.truncate(base);
+                        return Ok(false);
+                    }
+                },
+                Instruction::ConstNum(n) => *n,
+                _ => unreachable!("checked above"),
+            };
+            self.stack.push_fast(Value::Number(n));
+        }
+        if !crate::security::current_capabilities().allow_native_jit {
+            self.stack.truncate(base);
+            return Ok(false);
+        }
+        captured.extend_slots(&mut self.stack, 0);
+        let r = self.fn_jit.try_call_caps(
+            ins,
+            &program.function_arities,
+            start,
+            &self.stack[base..],
+            caps,
+            &|name: &str| {
+                self.variable_cache.cache.get_index(name).is_some() || Self::lookup_in(&self.scopes, name).is_some()
+            },
+        );
+        match r {
+            Some(x) => {
+                self.stack.truncate(base);
+                self.stack.push_fast(Value::Number(x));
+                self.ip = call_ip + 1;
+            }
+            None => {
+                // as `LoadSlot(idx)` and the argument reads would have left it
+                self.stack.truncate(base + argc);
+                let f = frame[idx].clone();
+                self.stack.insert(base, f);
+                self.jit_skip_ip = call_ip;
+                self.ip = call_ip;
+            }
+        }
+        Ok(true)
+    }
+
     fn scope_free_call(&mut self, program: &Program, start: usize) -> bool {
         if !self.fast_ic || self.profiling || program.scopeless.is_empty() {
             return false;

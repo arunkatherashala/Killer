@@ -243,6 +243,7 @@ pub mod dap; // Debug Adapter Protocol server (`killer_dap`)
 pub mod embed_builtins; // mock_embed, llm_embed_batch, llm_embed(opts, text)
 pub mod eval_builtins; // eval(code, vars) / exec(code, vars)
 pub mod exprsplit; // top-level operator splitting for the expression parser
+pub(crate) mod fast97; // off switches of the #97 speed work (nested_data, closures)
 pub mod fs_builtins; // isDir / isFile
 pub mod fuzz_targets; // fuzz entry points shared by fuzz/ (cargo-fuzz) and tests/fuzz_smoke.rs
 pub mod gui_builtins; // gui_open(): the browser as a window (see std/gui.killer)
