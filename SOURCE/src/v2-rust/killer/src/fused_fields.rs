@@ -91,9 +91,7 @@ pub(crate) fn add_field_updates(mut code: Vec<Instruction>) -> Vec<Instruction> 
     for i in 0..code.len() {
         if let Some(u) = field_update_at(&code, i) {
             code[i] = Instruction::SlotFieldUpdate(Box::new(u));
-        } else if ret
-            && matches!(code[i], Instruction::ConstNull)
-            && matches!(code.get(i + 1), Some(Instruction::Ret))
+        } else if ret && matches!(code[i], Instruction::ConstNull) && matches!(code.get(i + 1), Some(Instruction::Ret))
         {
             code[i] = Instruction::NullRet;
         }
