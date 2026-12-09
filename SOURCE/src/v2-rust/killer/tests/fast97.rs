@@ -444,3 +444,89 @@ println(ff(10), ff(1))
 "#;
     same(src);
 }
+
+#[test]
+fn throw_from_functions_and_slot_calls() {
+    let src = r#"fn risky(i) {
+  if i % 10 == 0 {
+    throw "bad" + str(i)
+  }
+  return i
+}
+ok = 0
+bad = 0
+for i in range(3000) {
+  try {
+    ok = ok + risky(i)
+  } catch e {
+    bad = bad + 1
+  }
+}
+println(ok, bad)
+fn deep(n) {
+  if n == 0 {
+    throw "bottom"
+  }
+  return deep(n - 1) + 1
+}
+try {
+  println(deep(50))
+} catch e {
+  println("caught", e)
+}
+fn rethrow(i) {
+  try {
+    return risky(i)
+  } catch e {
+    throw "again " + e
+  }
+}
+try {
+  rethrow(20)
+} catch e {
+  println(e)
+}
+log = []
+for i in range(3) {
+  try {
+    push(log, risky(i * 5))
+  } catch e {
+    push(log, e)
+  } finally {
+    push(log, "f")
+  }
+}
+println(log)
+fn thrower_obj(x) {
+  throw {"code": x}
+}
+try {
+  thrower_obj(7)
+} catch e {
+  println(e)
+}
+class K {
+  fn check(v) {
+    if v > 1 {
+      throw "too big"
+    }
+    return v
+  }
+}
+k = new K()
+try {
+  println(k.check(1), k.check(2))
+} catch e {
+  println("caught", e)
+}
+try {
+  println([risky(i) for i in range(5)])
+} catch e {
+  println("comp", e)
+}
+println(risky(10))
+"#;
+    let out = same(src);
+    assert!(out.starts_with("4050000 300"), "{out}");
+    assert!(out.contains("bad10"), "{out}");
+}
