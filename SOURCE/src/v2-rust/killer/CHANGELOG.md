@@ -24,6 +24,11 @@ All notable changes to `killer-native` are documented here.
 - `bench/ladder_bench.py`: S0 now also sets `KILLER_NO_LEAF_CALLS` and `KILLER_NO_JIT`; new lever-alone variant
   `L_jit`; `--program` runs another program (the LEVER line must be in it); `--timeout` (default 3600 s; the
   child-kill timeout of `bench/run.py`'s `run()` is now a parameter, default 300 s as before).
+- **Speed ladder, run 2** (bench/RESULTS.md, "Speed ladder experiment, run 2"; docs/SPEED_LAW.md): with the JIT
+  off in S0, `bench/ladder.killer` goes from 1879 Gcyc / 920 s (S0) to 4.3 Gcyc / 1.34 s (S4): 433x in cycles, 689x
+  in wall time (run 1, JIT always on: 9.55x / 17.2x). Steps in cycles: fast engine incl. JIT 53.8x (pass), memo
+  6.12x (pass), `parallel_map` 1.01x (fail), SIMD 1.30x (fail); the JIT alone is 46x. S0 and the other JIT-off
+  variants ran once or twice (13-22 minutes per run), S1-S4 nine alternating rounds.
 
 ### Example: time dilation simulator
 - `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and
