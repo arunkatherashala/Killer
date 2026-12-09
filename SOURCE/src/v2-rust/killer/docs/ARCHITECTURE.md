@@ -288,6 +288,30 @@ Measurements: bench/RESULTS.md, "#94b".
   as an address must strip `LEAF_CALL` too (`return_address` does). It is not a frameless
   executor: the body runs in the ordinary interpreter loop with an ordinary frame.
 
+### Fused field instructions (#94c)
+
+Look-ahead shortcuts like `LoadField` (the optimizer replaces the first instruction of a sequence
+and leaves the rest where it was, so jumps and every slow path are unchanged; src/fused_fields.rs).
+Measurements: bench/RESULTS.md, "#94c".
+
+- **`SlotFieldUpdate`** in place of the `ConstStr(f)` of `this.f = this.f <op> <rhs>` with the
+  receiver in a slot (`ConstStr(f)`, `LoadSlotField`/`GetField`/`CallMethodDynamic` of `f`, the
+  right-hand side, `Add`/`Sub`/`Mul`, `IndexWriteSlot` of the same slot; `this.f += k` compiles to
+  the same). The right-hand side is a number constant, a slot, or a field of an object in a slot.
+  When the A1 fast paths are on, the receiver is an object, both reads pass the same method-name
+  checks as their `LoadSlotField` instructions, the class has no `set f(v)` accessor and the field
+  and the right-hand side are numbers, it computes the value `number_binop` would and writes it
+  into the field entry in place, then skips the statement. Anything else (text, lists, `null`,
+  missing fields, a dict or no receiver, operator overloads) runs the plain `ConstStr(f)` and the
+  untouched instructions, with their errors.
+- **`NullRet`** in place of the `ConstNull` of `ConstNull; Ret` (a method that ends without
+  `return`): inside a light method call (#94b) it does the light `Ret` too and, when the caller's
+  next instruction is the `Pop` of the unused result, skips it. Outside a light call it is the
+  plain `ConstNull`. The same for `return this.f` (`SlotFieldRet`) was built and measured no
+  gain, so it was not kept.
+- `KILLER_NO_FUSED_FIELDS=1` (or `KILLER_NO_FUSION=1`) compiles neither; `KILLER_NO_FUSED_RET=1`
+  leaves out only `NullRet`. tests/fused_fields.rs runs every program with and without them.
+
 ## Values
 
 `src/value.rs`, `enum Value`: `Number(f64)`, `Integer(i64)` (OS-level integer), `Bool`, `Str(String)`,
