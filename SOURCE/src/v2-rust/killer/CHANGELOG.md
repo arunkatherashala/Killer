@@ -15,6 +15,15 @@ All notable changes to `killer-native` are documented here.
   workers' scalar memo results was built and tested, then reverted: on the speed ladder its cycles were unchanged
   (own / shared 0.98, paired, 15 rounds); it saved about 12% only on a memo-heavy `parallel_map` program. The
   measurements are in bench/RESULTS.md, "#96b".
+- **Vector building on the JIT: `bench/ladder_vec.killer`.** The ladder program builds its f32 vectors element by
+  element in top-level loops, which only the interpreter runs. The variant moves the same formulas into two pure
+  numeric functions that fill a preallocated list (`v[j] = ...`), which the function JIT already compiles; no
+  engine change was needed. Same printed lines. Release build, default engine, 9 alternating rounds, paired cycles
+  variant / original: retrieval phase 0.72 (0.62-0.82), the query vectors alone 0.97 (0.87-1.02), whole program
+  0.90 (0.86-0.95); wall time unchanged within the noise. `bench/ladder.killer` is unchanged.
+- `bench/ladder_bench.py`: S0 now also sets `KILLER_NO_LEAF_CALLS` and `KILLER_NO_JIT`; new lever-alone variant
+  `L_jit`; `--program` runs another program (the LEVER line must be in it); `--timeout` (default 3600 s; the
+  child-kill timeout of `bench/run.py`'s `run()` is now a parameter, default 300 s as before).
 
 ### Example: time dilation simulator
 - `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and

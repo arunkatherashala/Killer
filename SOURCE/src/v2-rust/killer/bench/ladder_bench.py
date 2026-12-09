@@ -4,6 +4,7 @@
     python bench/ladder_bench.py -n 11 --raw out.json    # more rounds, plus every measurement
     python bench/ladder_bench.py -n 1 --only S0 S4       # quick check of some variants
     KILLER_BIN=path/to/killer_super.exe python bench/ladder_bench.py
+    python bench/ladder_bench.py --program bench/ladder_vec.killer   # the run-2 variant program
 
 Runs bench/ladder.killer in cumulative steps S0..S4 (each adds one lever) and with each lever alone on
 top of S0. Levers are environment switches, except parallel_map, which is the one source line marked
@@ -24,19 +25,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import run as runpy  # noqa: E402  (bench/run.py)
 
-# every optimization switch that exists at dd63f62 (docs/OPERATIONS.md); there is no JIT-off switch
+# every optimization switch of docs/OPERATIONS.md: the twelve of dd63f62 (run 1), plus, since run 2,
+# KILLER_NO_LEAF_CALLS (#94b) and KILLER_NO_JIT (both JIT tiers, #96)
 COMPILER_OFF = ["KILLER_NO_FUSION", "KILLER_NO_PARAM_SLOTS", "KILLER_NO_RO_CAPTURES", "KILLER_NO_CAP_SLOTS",
                 "KILLER_NO_IC", "KILLER_NO_LOOP_SLOTS", "KILLER_NO_A3", "KILLER_NO_JIT_HOT",
-                "KILLER_NO_FIELD_FLAGS", "KILLER_NO_GC_PACE", "KILLER_NO_FAST_EXIT", "KILLER_NO_FIELD_SIZING"]
+                "KILLER_NO_FIELD_FLAGS", "KILLER_NO_GC_PACE", "KILLER_NO_FAST_EXIT", "KILLER_NO_FIELD_SIZING",
+                "KILLER_NO_LEAF_CALLS", "KILLER_NO_JIT"]
+JIT_OFF = "KILLER_NO_JIT"
 MEMO_OFF = {"KILLER_MEMO": "0"}
 SIMD_OFF = {"KILLER_NO_SIMD_SEARCH": "1"}
 ALL_VARS = COMPILER_OFF + ["KILLER_MEMO", "KILLER_NO_SIMD_SEARCH", "KILLER_AI_CACHE", "KILLER_THREADS"]
 
 
-def variant(fast, memo, par, simd):
+def variant(fast, memo, par, simd, jit=None):
     env = {"KILLER_AI_CACHE": "0"}
     if not fast:
         env.update({k: "1" for k in COMPILER_OFF})
+        if jit:
+            del env[JIT_OFF]
     if not memo:
         env.update(MEMO_OFF)
     if not simd:
@@ -45,12 +51,13 @@ def variant(fast, memo, par, simd):
 
 
 VARIANTS = [
-    # name, description, (fast, memo, parallel_map, simd), previous step
+    # name, description, (fast, memo, parallel_map, simd[, JIT on in an otherwise "off" engine]), previous step
     ("S0", "every switch off", (0, 0, 0, 0), None),
-    ("S1", "+ fast engine (IC, slots, A3, ...)", (1, 0, 0, 0), "S0"),
+    ("S1", "+ fast engine (JIT, IC, slots, A3, ...)", (1, 0, 0, 0), "S0"),
     ("S2", "+ memo", (1, 1, 0, 0), "S1"),
     ("S3", "+ parallel_map", (1, 1, 1, 0), "S2"),
     ("S4", "+ SIMD vec_search", (1, 1, 1, 1), "S3"),
+    ("L_jit", "S0 + JIT alone", (0, 0, 0, 0, 1), "S0"),
     ("L_memo", "S0 + memo alone", (0, 1, 0, 0), "S0"),
     ("L_par", "S0 + parallel_map alone", (0, 0, 1, 0), "S0"),
     ("L_simd", "S0 + SIMD alone", (0, 0, 0, 1), "S0"),
@@ -74,13 +81,17 @@ def main():
     ap.add_argument("--bin", default=os.environ.get("KILLER_BIN") or runpy.default_bin())
     ap.add_argument("--only", nargs="*", help="only these variants")
     ap.add_argument("--raw", help="write every measurement to this JSON file")
+    ap.add_argument("--timeout", type=float, default=3600,
+                    help="seconds before a run is killed (run 2: S0 with KILLER_NO_JIT=1 takes minutes)")
+    ap.add_argument("--program", default=os.path.join(HERE, "ladder.killer"),
+                    help="the program to run (default bench/ladder.killer)")
     a = ap.parse_args()
 
-    src = os.path.join(HERE, "ladder.killer")
+    src = os.path.abspath(a.program)
     text = open(src, encoding="utf-8").read()
     marker = "scored = map(items, work) // LEVER: parallel_map"
     if text.count(marker) != 1:
-        sys.exit("ladder.killer: the LEVER line is missing or not unique")
+        sys.exit("%s: the LEVER line is missing or not unique" % src)
     par_src = os.path.join(tempfile.gettempdir(), "killer_ladder_par_%d.killer" % os.getpid())
     with open(par_src, "w", encoding="utf-8", newline="\n") as f:
         f.write(text.replace(marker, "scored = parallel_map(work, items) // LEVER: parallel_map"))
@@ -103,7 +114,7 @@ def main():
         os.environ.update(base)
         os.environ.update(extra)
         try:
-            dt, out, rc, err, cpu, cyc = runpy.run(cmd, HERE)
+            dt, out, rc, err, cpu, cyc = runpy.run(cmd, HERE, timeout=a.timeout)
         finally:
             os.environ.clear()
             os.environ.update(saved_env)
@@ -133,7 +144,8 @@ def main():
 
 
 def report(vs, data, ref, a):
-    print("bin: %s, logical CPUs: %d, rounds: %d, warm-up: %d" % (a.bin, os.cpu_count(), a.rounds, a.warmup))
+    print("bin: %s, program: %s, logical CPUs: %d, rounds: %d, warm-up: %d" % (
+        a.bin, a.program, os.cpu_count(), a.rounds, a.warmup))
     print("output (identical in every run):")
     for line in ref.splitlines():
         print("    " + line)
