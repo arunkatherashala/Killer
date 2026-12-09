@@ -21,6 +21,8 @@ that was shared with other builds (Python's own runs vary 10-20% there). Full ta
   field storage from the last object of the same `new`. A command-line run no longer frees its values one by one
   at exit (`KILLER_NO_FAST_EXIT=1` to keep it); no value owns an operating-system resource, so files, sockets and
   databases are unaffected (tests/exit_teardown.rs).
+* **Streams can no longer hang forever.** `llm_stream` / `llm_stream_cb` take `idle_timeout` (seconds without a
+  byte, default 60, 0 = off) inside the whole-stream `timeout`.
 * **Tooling (#78).** The CI lint job runs clippy on current stable Rust (1.100) instead of a pinned 1.96.
 
 ## Known issue in earlier releases
