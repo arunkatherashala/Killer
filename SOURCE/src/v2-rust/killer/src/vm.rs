@@ -359,6 +359,14 @@ fn field_sizing_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_FIELD_SIZING").is_none() && fast_ic_enabled())
 }
 
+/// `KILLER_NO_LEAF_CALLS=1` turns off the light method call (#94b): a cached `obj.m(..)` of a
+/// scope-free method with `this` in a slot then goes through the general call binders and the
+/// general `Ret`. Also off with `KILLER_NO_IC=1`.
+fn leaf_calls_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KILLER_NO_LEAF_CALLS").is_none() && fast_ic_enabled())
+}
+
 pub(crate) fn fast_ic_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KILLER_NO_IC").is_none())
@@ -545,13 +553,18 @@ const SCOPELESS_CALL: usize = 1 << 62;
 /// Marks a call-stack entry of a cached function's call that missed the cache (speed plan B1): `Ret`
 /// stores the result (`purity::MemoState::finish`).
 const MEMO_CALL: usize = 1 << 61;
+/// Marks a call-stack entry of a light method call (#94b, `CallMethodDynamic` cache hit on a
+/// scope-free method with `this` in a slot, see [`leaf_calls_enabled`]); always set together with
+/// `SCOPELESS_CALL`. `Ret` sees it first and only pops the frame: such a body has no `try`, no
+/// generator and no closure frame of its own.
+const LEAF_CALL: usize = 1 << 60;
 
 /// The return address of a call-stack entry (without the `SCOPELESS_CALL` / `MEMO_CALL` marks).
 pub(crate) fn return_address(entry: usize) -> usize {
     if entry == NESTED_RETURN {
         entry
     } else {
-        entry & !(SCOPELESS_CALL | MEMO_CALL)
+        entry & !(SCOPELESS_CALL | MEMO_CALL | LEAF_CALL)
     }
 }
 
@@ -705,6 +718,8 @@ pub struct VirtualMachine {
     /// The object / method / dict fast paths of speed plan A1 are on (`KILLER_NO_IC=1` turns them
     /// off, see [`fast_ic_enabled`]; tests/obj_fast_paths.rs compares both).
     fast_ic: bool,
+    /// The light method call of #94b is on (see [`leaf_calls_enabled`]).
+    leaf_calls: bool,
     /// `Program::scopeless` as a table by instruction index, for the program identified by the key
     /// (address and length of its code); rebuilt when a different program calls (`scope_free_call`).
     scope_free_key: (usize, usize),
@@ -792,6 +807,7 @@ impl Default for VirtualMachine {
             new_sites: Vec::new(),
             new_sites_key: (0, 0),
             fast_ic: fast_ic_enabled(),
+            leaf_calls: leaf_calls_enabled(),
             scope_free_key: (0, 0),
             field_flags: Default::default(),
             field_flags_key: Default::default(),
@@ -1148,6 +1164,7 @@ impl VirtualMachine {
             new_sites: Vec::new(),
             new_sites_key: (0, 0),
             fast_ic: fast_ic_enabled(),
+            leaf_calls: leaf_calls_enabled(),
             scope_free_key: (0, 0),
             field_flags: Default::default(),
             field_flags_key: Default::default(),
@@ -4209,6 +4226,17 @@ impl VirtualMachine {
                     }
                 }
                 Instruction::Ret => {
+                    // a light method call (#94b): no handler, closure frame, scope or memo entry to undo
+                    if let Some(&r) = self.call_stack.last() {
+                        if r & LEAF_CALL != 0 && r != NESTED_RETURN {
+                            self.call_stack.pop();
+                            self.pop_frame();
+                            let return_ip = r & !(SCOPELESS_CALL | LEAF_CALL);
+                            self.ensure_jump_target(program, return_ip)?;
+                            self.ip = return_ip;
+                            continue;
+                        }
+                    }
                     // `try { return x }`: the returning frame's handlers die with it (otherwise a
                     // later error in a *different* frame at the same depth lands in this catch)
                     let depth = self.call_stack.len();
@@ -5966,6 +5994,21 @@ impl VirtualMachine {
                             _ => None,
                         };
                         if let Some((start, arity, this_slot, free)) = hit {
+                            if free && this_slot && arity == *arg_count && self.leaf_calls && program.param_slots {
+                                // light call (#94b): the arguments, then `this`, straight into a pooled frame
+                                self.check_call_depth()?;
+                                let mut frame = self.frame_pool.pop().unwrap_or_default();
+                                frame.reserve(arity + 1);
+                                for v in &mut self.stack[obj_at + 1..] {
+                                    frame.push(std::mem::replace(v, Value::Null));
+                                }
+                                self.stack.truncate(obj_at + 1);
+                                frame.push(self.stack.pop().unwrap_or(Value::Null));
+                                self.locals_stack.push(frame);
+                                self.call_stack.push((self.ip + 1) | SCOPELESS_CALL | LEAF_CALL);
+                                self.ip = start;
+                                continue;
+                            }
                             // (`obj.m()`: the receiver is on top, no shifting)
                             let object = if *arg_count == 0 {
                                 self.stack.pop().unwrap_or(Value::Null)
