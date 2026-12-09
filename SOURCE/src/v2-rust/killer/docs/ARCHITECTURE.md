@@ -370,7 +370,10 @@ and the SSRF guard (`check_target_dial`, which returns the addresses it checked 
 and for a `socks*://` / `https://` proxy setting, curl does (config on stdin, as before). `http_req::download`
 (`http_download`, #95) follows redirects hop by hop like `fetch_bytes` and streams the body to a temporary file next
 to the destination (`.<name>.<pid>-<n>.part`), renamed over it only when complete; the curl fallback runs one curl
-per hop with `output`, `max-filesize` and `write-out` in its config.
+per hop with `output`, `max-filesize` and `write-out` in its config. `http_req::fetch_body` is `fetch_bytes` with
+the method and body kept on the first hop (curl -L's rules after that: 301 / 302 / 303 turn a POST into a GET,
+307 / 308 repeat it; a hop to another host or port drops `Authorization`, `Cookie` and the API-key headers); the web
+lookups of `src/llm.rs` (`llm::web_fetch`: DuckDuckGo, Wikipedia, Bing, ... at most 5 redirects and 8 MiB) use it.
 
 - `src/http_native.rs`: URL and proxy parsing (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY`; loopback
   never proxied), the connection (`TcpStream`, or `rustls::StreamOwned` over it), a pool of idle keep-alive

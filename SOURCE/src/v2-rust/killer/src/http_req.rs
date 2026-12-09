@@ -674,8 +674,26 @@ pub fn resolve_location(base: &str, location: &str) -> String {
 pub fn fetch_bytes(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result<(u16, Vec<u8>), String> {
     let mut cur = spec.clone();
     cur.method = "GET".to_string();
-    cur.head = false;
     cur.body = None;
+    fetch_body(&cur, max_redirects, max_bytes)
+}
+
+/// Headers that carry credentials: dropped when a redirect leaves the host (as curl -L does without
+/// `--location-trusted`).
+fn is_credential_header(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "x-api-key" | "api-key" | "x-goog-api-key"
+    )
+}
+
+/// [`fetch_bytes`] with `spec.method` and `spec.body` kept on the first hop (a web form POST, an API call). After
+/// a 301 / 302 / 303 the next hop is a GET without body, after a 307 / 308 the same request (curl -L's rules);
+/// a hop to another host drops the credential headers. The status is returned, not checked.
+pub fn fetch_body(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result<(u16, Vec<u8>), String> {
+    let mut cur = spec.clone();
+    cur.head = false;
     cur.output = None;
     validate_url(&cur.url, cur.allow_http)?;
     warn_if_insecure(&cur);
@@ -693,7 +711,13 @@ pub fn fetch_bytes(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result
             None => {
                 let mut cfg = build_config(&cur)?;
                 cfg.push_str(&format!("max-filesize = {}\n", max_bytes));
-                stdout = run_curl(&cur, &cfg).map_err(|(e, _)| e)?;
+                stdout = run_curl(&cur, &cfg).map_err(|(e, _)| {
+                    if e.contains("(63)") {
+                        format!("response larger than {} bytes", max_bytes) // curl: Maximum file size exceeded
+                    } else {
+                        e
+                    }
+                })?;
                 let (st, h, _, b) = split_response(&stdout)?;
                 (st, h, b)
             }
@@ -710,6 +734,14 @@ pub fn fetch_bytes(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result
             let next = resolve_location(&cur.url, &loc);
             if next.chars().any(|c| c.is_control()) {
                 return Err("redirect Location contains control characters".to_string());
+            }
+            if url_host(&next) != url_host(&cur.url) || url_port(&next) != url_port(&cur.url) {
+                cur.headers.retain(|(k, _)| !is_credential_header(k));
+            }
+            if (301..=303).contains(&status) && cur.method != "GET" {
+                cur.method = "GET".to_string();
+                cur.body = None;
+                cur.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
             }
             cur.url = next;
             // the guard first: its refusal names the address, whatever the scheme

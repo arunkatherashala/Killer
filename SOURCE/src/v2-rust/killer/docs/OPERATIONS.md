@@ -11,8 +11,8 @@ important, what is **not** there. Threats and residual risks: `SOURCE/docs/proje
   `ring` crypto provider, which needs the platform C compiler that Rust's own linker setup already provides: MSVC
   build tools on Windows, `cc` on Linux and macOS; no cmake or nasm). `cargo build --release --bin killer
   --no-default-features` builds the old backend that runs `openssl` helper processes instead.
-* Run-time dependencies outside the binary: `git` for git dependencies; `curl` only for the web
-  lookup helpers of `llm.rs`, image/vision calls, a `socks*://` or `https://` proxy setting, and with
+* Run-time dependencies outside the binary: `git` for git dependencies; `curl` only for
+  image/vision calls, a `socks*://` or `https://` proxy setting, and with
   `KILLER_HTTP_CURL=1`; only in a `--no-default-features` build: `curl` for every HTTP client and LLM call,
   `openssl` for TLS sockets and the TLS server front and PowerShell on Windows for the TLS server. Install and pin
   these on the host; point `KILLER_CURL` / `KILLER_OPENSSL` at absolute paths. TLS sockets in the default

@@ -503,7 +503,9 @@ fn have(tool: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A test CA (ca.pem) and a server certificate it signed for localhost, 127.0.0.1 and proxied.killer.invalid.
+/// A test CA (ca.pem) and a server certificate it signed for localhost, 127.0.0.1, proxied.killer.invalid and the
+/// provider hosts the #95 tests reach through a proxy. `.curlrc` / `_curlrc` name the CA for curl (schannel curl
+/// ignores CURL_CA_BUNDLE): point CURL_HOME at the directory.
 fn pki() -> Option<Dir> {
     if !have("openssl") {
         eprintln!("openssl not found: skipping");
@@ -514,7 +516,8 @@ fn pki() -> Option<Dir> {
         d.0.join("o.cnf"),
         "[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = unused\n[leaf]\nbasicConstraints = CA:FALSE\n\
          keyUsage = critical,digitalSignature,keyEncipherment\nextendedKeyUsage = serverAuth\n\
-         subjectAltName = DNS:localhost,DNS:proxied.killer.invalid,IP:127.0.0.1\n",
+         subjectAltName = DNS:localhost,DNS:proxied.killer.invalid,DNS:api.duckduckgo.com,DNS:api.openai.com,\
+         DNS:api.anthropic.com,IP:127.0.0.1\n",
     )
     .unwrap();
     let ossl = |args: &[&str]| {
@@ -573,11 +576,24 @@ fn pki() -> Option<Dir> {
         "-extensions",
         "leaf",
     ]);
+    let ca = d.0.join("ca.pem").to_string_lossy().replace('\\', "/");
+    for rc in [".curlrc", "_curlrc"] {
+        std::fs::write(d.0.join(rc), format!("cacert = \"{}\"\n", ca)).unwrap();
+    }
     Some(d)
 }
 
 /// An HTTPS echo server (rustls) with the leaf certificate of `pki`; counts TCP connections.
 fn tls_server(pki: &Path) -> (u16, Arc<AtomicUsize>) {
+    tls_server_with(pki, |req| (200, format!("secure {}", req.path()).into_bytes()))
+}
+
+/// An HTTPS server whose `handler` gives (status, body) for each request; counts TCP connections.
+fn tls_server_with<F>(pki: &Path, handler: F) -> (u16, Arc<AtomicUsize>)
+where
+    F: Fn(&Req) -> (u16, Vec<u8>) + Send + Sync + 'static,
+{
+    let handler = Arc::new(handler);
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(pki.join("leaf.pem"))
@@ -602,6 +618,7 @@ fn tls_server(pki: &Path) -> (u16, Arc<AtomicUsize>) {
             let Ok(s) = s else { continue };
             c2.fetch_add(1, Ordering::SeqCst);
             let cfg = cfg.clone();
+            let handler = handler.clone();
             std::thread::spawn(move || {
                 let Ok(conn) = rustls::ServerConnection::new(cfg) else {
                     return;
@@ -611,11 +628,11 @@ fn tls_server(pki: &Path) -> (u16, Arc<AtomicUsize>) {
                     let mut rd = BufReader::new(&mut tls);
                     let Some(req) = read_req(&mut rd) else { return };
                     drop(rd);
-                    let body = format!("secure {}", req.path());
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                    let (status, body) = handler(&req);
+                    let head = format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\n\r\n", status, body.len());
                     if tls
                         .write_all(head.as_bytes())
-                        .and_then(|_| tls.write_all(body.as_bytes()))
+                        .and_then(|_| tls.write_all(&body))
                         .is_err()
                     {
                         return;
@@ -1120,4 +1137,168 @@ fn http_download_is_in_process_and_killer_http_curl_gives_the_same_results() {
     assert_eq!(native, curl, "native:\n{native}\ncurl:\n{curl}\n{err}");
     assert!(files == cfiles, "the files differ between the two paths");
     assert!(parts.is_empty(), "{parts:?}");
+}
+
+// ------------------------------------------------------------------------------------------- #95: web lookups
+
+use killer_native::llm::{web_fetch, web_spec, WEB_MAX_BYTES};
+
+fn web_local(srv: &Server, path: &str, form: Option<&str>) -> ReqSpec {
+    let mut s = web_spec(&srv.url(path), form, 10, "KillerTest/95");
+    s.allow_private = true;
+    s
+}
+
+#[test]
+fn web_lookups_are_in_process_and_keep_the_guards_and_limits() {
+    let srv = file_server();
+    let before = curl_spawns();
+    assert_eq!(web_fetch(&web_local(&srv, "/file", None)).unwrap(), "hello file");
+    let seen = srv.reqs.lock().unwrap().last().unwrap().clone();
+    assert_eq!(seen.header("user-agent").as_deref(), Some("KillerTest/95"));
+    assert_eq!(seen.header("accept-language").as_deref(), Some("en-US,en;q=0.9"));
+    assert_eq!(seen.header("accept-encoding").as_deref(), Some("identity"));
+    // redirects are followed; the body is returned whatever the status (as curl --fail-with-body printed it)
+    assert_eq!(web_fetch(&web_local(&srv, "/r1", None)).unwrap(), "hello file");
+    assert_eq!(web_fetch(&web_local(&srv, "/missing", None)).unwrap(), "no such file");
+    // the size limit
+    let e = web_fetch(&web_local(&srv, "/huge", None)).unwrap_err();
+    assert_eq!(e, format!("response larger than {} bytes", WEB_MAX_BYTES));
+    // the SSRF guard: a redirect to the metadata address, a private address, plain http to a public host
+    let e = web_fetch(&web_local(&srv, "/meta", None)).unwrap_err();
+    assert!(e.contains("169.254.169.254") && e.contains("blocked (SSRF)"), "{e}");
+    let mut p = web_spec("http://10.255.255.1/", None, 10, "x");
+    p.allow_http = true;
+    let t = Instant::now();
+    let e = web_fetch(&p).unwrap_err();
+    assert!(e.contains("10.255.255.1") && e.contains("blocked (SSRF)"), "{e}");
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "it tried to connect: {:?}",
+        t.elapsed()
+    );
+    let e = web_fetch(&web_spec("http://example.com/", None, 10, "x")).unwrap_err();
+    assert!(e.contains("HTTPS is required"), "{e}");
+    // the timeout
+    let mut s = web_local(&srv, "/stall", None);
+    s.timeout_s = 1.0;
+    let t = Instant::now();
+    let e = web_fetch(&s).unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    assert_eq!(curl_spawns(), before, "no curl process may be started");
+}
+
+/// "<method> <body> auth=<Authorization>" for /echo; /form 303s to /echo; /keep 307s to `other`'s /echo.
+fn form_server(other: Option<u16>) -> Server {
+    Server::start(move |r, s, _| {
+        match r.path() {
+            "/form" => reply(s, "303 See Other", "Location: /echo\r\n", b""),
+            "/keep" => reply(
+                s,
+                "307 Temporary Redirect",
+                &format!("Location: http://127.0.0.1:{}/echo\r\n", other.unwrap_or(1)),
+                b"",
+            ),
+            _ => {
+                let m = r.head.split_whitespace().next().unwrap_or("").to_string();
+                let b = format!(
+                    "{} {} auth={}",
+                    m,
+                    String::from_utf8_lossy(&r.body),
+                    r.header("authorization").unwrap_or_default()
+                );
+                reply(s, "200 OK", "", b.as_bytes());
+            }
+        }
+        true
+    })
+}
+
+#[test]
+fn web_form_posts_follow_curl_redirect_rules_and_drop_credentials_across_hosts() {
+    let other = form_server(None);
+    let srv = form_server(Some(other.port));
+    let auth = ("Authorization".to_string(), "Bearer k95".to_string());
+    let mut f = web_local(&srv, "/form", Some("q=a+b"));
+    f.headers.push(auth.clone());
+    // 303 after a POST: a GET without the body; same host, so the header stays
+    assert_eq!(web_fetch(&f).unwrap(), "GET  auth=Bearer k95");
+    let first = srv.reqs.lock().unwrap()[0].clone();
+    assert!(first.head.starts_with("POST /form "), "{}", first.head);
+    assert_eq!(first.body, b"q=a+b");
+    assert_eq!(
+        first.header("content-type").as_deref(),
+        Some("application/x-www-form-urlencoded")
+    );
+    // 307 to another server: method and body kept, the credential dropped
+    let mut k = web_local(&srv, "/keep", Some("q=1"));
+    k.headers.push(auth);
+    assert_eq!(web_fetch(&k).unwrap(), "POST q=1 auth=");
+}
+
+/// A DuckDuckGo instant-answer mock for `native_think` (each lookup is one request).
+fn ddg_tls(pki: &Path) -> (u16, Arc<AtomicUsize>) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h2 = hits.clone();
+    let (port, _) = tls_server_with(pki, move |req| {
+        h2.fetch_add(1, Ordering::SeqCst);
+        if req.path().starts_with("/?q=") {
+            (
+                200,
+                br#"{"AbstractText":"Zorblax Quentin is a test person. Nothing more is known."}"#.to_vec(),
+            )
+        } else {
+            (404, b"{}".to_vec())
+        }
+    });
+    (port, hits)
+}
+
+#[test]
+fn web_lookups_through_a_proxy_start_no_process_and_match_killer_http_curl() {
+    let Some(p) = pki() else { return };
+    let (tls_port, hits) = ddg_tls(&p.0);
+    let (pport, seen) = proxy(tls_port);
+    let ca = p.0.join("ca.pem").to_string_lossy().to_string();
+    let home = p.0.to_string_lossy().to_string();
+    let proxy_url = format!("http://127.0.0.1:{}", pport);
+    let src = "for i in range(3) {\n  println(native_think(\"Who is Zorblax Quentin\" + str(i) + \"?\"))\n}\n";
+    let nocurl = std::env::temp_dir().join("killer_no_such_curl_95w.exe");
+    let nocurl = nocurl.to_string_lossy().to_string();
+    let env = |extra: &[(&'static str, String)]| {
+        let mut v = vec![
+            ("HTTPS_PROXY", proxy_url.clone()),
+            ("CURL_CA_BUNDLE", ca.clone()),
+            ("CURL_HOME", home.clone()),
+        ];
+        v.extend(extra.iter().cloned());
+        v
+    };
+    let run = |e: Vec<(&str, String)>| {
+        let e: Vec<(&str, &str)> = e.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        killer(src, &e)
+    };
+    let (_, native, err) = run(env(&[("KILLER_CURL", nocurl.clone())]));
+    let answers = native
+        .lines()
+        .filter(|l| *l == "Zorblax Quentin is a test person. Nothing more is known.")
+        .count();
+    assert_eq!(answers, 3, "{native}\n{err}");
+    assert_eq!(hits.load(Ordering::SeqCst), 3, "one lookup per question");
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|h| h.starts_with("CONNECT api.duckduckgo.com:443 ")),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    if !have("curl") {
+        eprintln!("curl not found: skipping the curl comparison");
+        return;
+    }
+    let (_, curl, err) = run(env(&[("KILLER_HTTP_CURL", "1".to_string())]));
+    assert_eq!(native, curl, "native:\n{native}\ncurl:\n{curl}\n{err}");
+    assert_eq!(hits.load(Ordering::SeqCst), 6);
 }

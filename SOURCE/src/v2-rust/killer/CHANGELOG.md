@@ -38,6 +38,19 @@ All notable changes to `killer-native` are documented here.
   with the old file kept; redirects followed, a redirect to 169.254.169.254 and a direct 10.x URL refused without a
   connection, a redirect loop; the timeout; the builtin with curl unavailable, and the same output and files with
   `KILLER_HTTP_CURL=1`.
+- **The web lookups of src/llm.rs are in-process** (`llm::web_fetch`, used by `native_think`, `ghost_108`, the
+  person / company searches: DuckDuckGo, Wikipedia, Bing, Yahoo, Google News, GitHub, Zaubacorp, ...). They ran
+  `curl` with the URL and the form body on its command line, no SSRF guard, no size limit and no redirect followed,
+  and turned any curl failure into an empty page. Now they go through `http_req::fetch_body`: the scheme policy (https;
+  plain http only to loopback), the SSRF guard on every hop, up to 5 redirects (curl -L's method rules; credential
+  headers dropped on a hop to another host), at most 8 MiB, the same per-call timeouts (8-12 s); `KILLER_HTTP_CURL=1`
+  sends them through curl with the config on stdin. The body is still returned whatever the status; a connection
+  failure is now an error (`if let Ok` callers skip it, as they skipped the empty page).
+- Tests (tests/http_native.rs): lookups against local servers (headers sent, redirects, an error status's body, the
+  size limit, a redirect to 169.254.169.254, a 10.x URL and plain http to a public host refused, the timeout, form
+  POST with 303 and 307, the credential dropped across hosts, no curl started); `native_think` through an
+  `HTTPS_PROXY` to a TLS mock of api.duckduckgo.com with a test CA: works with curl unavailable, same output with
+  `KILLER_HTTP_CURL=1`.
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
   code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and
