@@ -756,6 +756,27 @@ pub fn fetch_body(spec: &ReqSpec, max_redirects: u32, max_bytes: u64) -> Result<
     }
 }
 
+/// Largest provider API response [`post_api`] reads (image generation answers with base64 images).
+pub const API_MAX_BYTES: u64 = 32 << 20;
+
+/// POST `body` to a provider API (image generation, vision) with `headers` (`"Name: value"` lines, the API key among
+/// them) and return (status, body); the status is not checked, as curl `--fail-with-body` printed the body either
+/// way. In-process by default; with `KILLER_HTTP_CURL=1` curl gets URL, headers and body on stdin. The usual checks
+/// run first; no redirect is followed (a key is never re-sent elsewhere); at most [`API_MAX_BYTES`] of body.
+pub fn post_api(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<(u16, String), String> {
+    let mut spec = ReqSpec::new("POST", url);
+    spec.headers = headers
+        .iter()
+        .filter_map(|h| {
+            h.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect();
+    spec.body = Some(body.to_string());
+    spec.timeout_s = timeout_s as f64;
+    fetch_body(&spec, 0, API_MAX_BYTES).map(|(st, b)| (st, String::from_utf8_lossy(&b).into_owned()))
+}
+
 static DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
 
 /// A temporary file next to `dest` (same directory, so the final rename stays on one file system).

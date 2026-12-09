@@ -51,6 +51,16 @@ All notable changes to `killer-native` are documented here.
   POST with 303 and 307, the credential dropped across hosts, no curl started); `native_think` through an
   `HTTPS_PROXY` to a TLS mock of api.duckduckgo.com with a test CA: works with curl unavailable, same output with
   `KILLER_HTTP_CURL=1`.
+- **Image generation and vision are in-process** (`http_req::post_api`): DALL-E 3, Stability and Runway in
+  src/image_gen.rs, the OpenAI / Anthropic / Gemini vision calls of `image_describe` / `khlm_vision` in src/vision.rs.
+  They started curl themselves (config on stdin, so keys were already off the command line). Now: the usual checks,
+  no redirect followed, at most 32 MiB of response, the same 60 s timeouts, curl with `KILLER_HTTP_CURL=1`. The
+  Gemini key moved from the URL (`?key=`) to the `x-goog-api-key` header, so it cannot appear in a URL in a log or
+  message.
+- Tests (tests/http_native.rs): `kala_generate_image` (DALL-E) and `khlm_vision` (OpenAI, Anthropic) through an
+  `HTTPS_PROXY` to TLS mocks that answer only with the right key: curl unavailable, same output with
+  `KILLER_HTTP_CURL=1`, no key in the output; a source check that src/llm.rs, image_gen.rs, vision.rs and
+  http_client.rs never build a command line (`Command::new`, `tool_path::curl`).
 ### Clippy gate on current stable Rust (#78)
 - The CI lint job runs clippy on `stable` instead of the pinned 1.96.0. The lints Rust 1.100.1 added are fixed in the
   code, with no new `allow`: `chunks_exact(N)` with a constant `N` became `as_chunks::<N>()` (inference dequant and

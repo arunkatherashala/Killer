@@ -1302,3 +1302,107 @@ fn web_lookups_through_a_proxy_start_no_process_and_match_killer_http_curl() {
     assert_eq!(native, curl, "native:\n{native}\ncurl:\n{curl}\n{err}");
     assert_eq!(hits.load(Ordering::SeqCst), 6);
 }
+
+// ------------------------------------------------------------------------------------------- #95: image / vision
+
+/// The OpenAI images and chat endpoints and the Anthropic messages endpoint, answering only with the right key.
+fn api_tls(pki: &Path) -> (u16, Arc<Mutex<Vec<Req>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    let (port, _) = tls_server_with(pki, move |req| {
+        s2.lock().unwrap().push(req.clone());
+        let bearer = req.header("authorization").unwrap_or_default();
+        let body: &[u8] = match req.path() {
+            "/v1/images/generations" if bearer == "Bearer sk-test-SECRET-95img" => {
+                br#"{"created":1,"data":[{"url":"https://img.test/fox.png","revised_prompt":"a red fox"}]}"#
+            }
+            "/v1/chat/completions" if bearer == "Bearer sk-test-SECRET-95vo" => {
+                br#"{"choices":[{"message":{"role":"assistant","content":"It is blue."}}]}"#
+            }
+            "/v1/messages" if req.header("x-api-key").as_deref() == Some("sk-ant-SECRET-95va") => {
+                br#"{"content":[{"type":"text","text":"A red square."}]}"#
+            }
+            _ => return (401, br#"{"error":{"message":"bad key"}}"#.to_vec()),
+        };
+        (200, body.to_vec())
+    });
+    (port, seen)
+}
+
+/// A 1x1 PNG.
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8,
+    2, 0, 0, 0, 0x90, 0x77, 0x53, 0xDE, 0, 0, 0, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0,
+    0, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn image_and_vision_calls_start_no_process_and_match_killer_http_curl() {
+    let Some(p) = pki() else { return };
+    let (tls_port, seen) = api_tls(&p.0);
+    let (pport, _) = proxy(tls_port);
+    let img = p.0.join("one.png");
+    std::fs::write(&img, PNG_1X1).unwrap();
+    let img = img.to_string_lossy().replace('\\', "/");
+    let src = format!(
+        "r = kala_generate_image(\"a red fox\")\nprintln(contains(r, \"https://img.test/fox.png\"), contains(r, \"DALL-E 3\"))\n\
+         kala_set_llm(\"openai\", \"sk-test-SECRET-95vo\", \"gpt-4o\")\nprintln(khlm_vision(\"{img}\", \"What colour?\"))\n\
+         kala_set_llm(\"anthropic\", \"sk-ant-SECRET-95va\", \"claude-x\")\nprintln(khlm_vision(\"{img}\", \"What colour?\"))\n"
+    );
+    let nocurl = std::env::temp_dir().join("killer_no_such_curl_95i.exe");
+    let nocurl = nocurl.to_string_lossy().to_string();
+    let proxy_url = format!("http://127.0.0.1:{}", pport);
+    let ca = p.0.join("ca.pem").to_string_lossy().to_string();
+    let home = p.0.to_string_lossy().to_string();
+    let base = [
+        ("HTTPS_PROXY", proxy_url.as_str()),
+        ("CURL_CA_BUNDLE", ca.as_str()),
+        ("CURL_HOME", home.as_str()),
+        ("OPENAI_API_KEY", "sk-test-SECRET-95img"),
+        ("STABILITY_API_KEY", ""),
+        ("RUNWAY_API_KEY", ""),
+    ];
+    let mut env = base.to_vec();
+    env.push(("KILLER_CURL", nocurl.as_str()));
+    let (_, native, err) = killer(&src, &env);
+    assert!(native.starts_with("true true\n"), "{native}\n{err}");
+    assert!(
+        native.contains("Vision (openai)") && native.contains("It is blue."),
+        "{native}"
+    );
+    assert!(
+        native.contains("Vision (anthropic)") && native.contains("A red square."),
+        "{native}"
+    );
+    {
+        let g = seen.lock().unwrap();
+        assert_eq!(g.len(), 3, "{g:?}");
+        // the image went in the request body, base64
+        assert!(String::from_utf8_lossy(&g[2].body).contains("\"media_type\":\"image/png\""));
+    }
+    for secret in ["sk-test-SECRET-95img", "sk-test-SECRET-95vo", "sk-ant-SECRET-95va"] {
+        assert!(!native.contains(secret) && !err.contains(secret), "{secret} leaked");
+    }
+    if !have("curl") {
+        eprintln!("curl not found: skipping the curl comparison");
+        return;
+    }
+    let mut env = base.to_vec();
+    env.push(("KILLER_HTTP_CURL", "1"));
+    let (_, curl, err) = killer(&src, &env);
+    assert_eq!(native, curl, "native:\n{native}\ncurl:\n{curl}\n{err}");
+    assert_eq!(seen.lock().unwrap().len(), 6);
+}
+
+#[test]
+fn the_moved_helpers_start_no_process_of_their_own() {
+    // every HTTP call of these modules goes through http_req (in-process, or curl with its config on stdin and
+    // build_argv's fixed flags, unit-tested to hold no secret): none builds a command line itself
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for f in ["llm.rs", "image_gen.rs", "vision.rs", "http_client.rs"] {
+        let text = std::fs::read_to_string(dir.join(f)).unwrap();
+        for needle in ["Command::new", "tool_path::curl"] {
+            assert!(!text.contains(needle), "src/{f} contains {needle}");
+        }
+    }
+}

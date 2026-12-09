@@ -18,50 +18,12 @@
 
 use crate::error::VmError;
 use crate::value::Value;
-use std::process::Command;
 
-/// Run curl with the request (URL, headers incl. API keys, body) given as a config on stdin, so no secret or large
-/// body appears in the process list or hits the command-line length limit.
-fn curl_with_config(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<std::process::Output, String> {
-    use crate::http_req::cfg_quote;
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut cfg = format!(
-        "url = {}
-request = \"POST\"
-",
-        cfg_quote(url)
-    );
-    for h in headers {
-        cfg.push_str(&format!(
-            "header = {}
-",
-            cfg_quote(h)
-        ));
-    }
-    cfg.push_str(&format!(
-        "data = {}
-",
-        cfg_quote(body)
-    ));
-    let mut child = Command::new(crate::tool_path::curl()?)
-        .args([
-            "-s",
-            "--fail-with-body",
-            "--max-time",
-            &timeout_s.to_string(),
-            "-K",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl: {}", e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cfg.as_bytes());
-    }
-    child.wait_with_output().map_err(|e| format!("curl: {}", e))
+/// POST a vision request (headers carry the API key) through `http_req::post_api`: in-process by default, curl with
+/// `KILLER_HTTP_CURL=1` (URL, headers and body on its stdin), so no key or image reaches a command line. Returns the
+/// body whatever the status (the callers read the error from it).
+fn api_post(url: &str, headers: &[String], body: &str, timeout_s: u64) -> Result<String, String> {
+    crate::http_req::post_api(url, headers, body, timeout_s).map(|(_, b)| b)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -243,7 +205,7 @@ fn vision_openai(
         temp
     );
 
-    let raw = curl_post_json(url, api_key, &body, 60)?;
+    let raw = api_post_json(url, api_key, &body, 60)?;
     extract_openai_content(&raw)
 }
 
@@ -275,7 +237,7 @@ fn vision_anthropic(
         content_json
     );
 
-    let output = curl_with_config(
+    let raw = api_post(
         url,
         &[
             format!("x-api-key: {}", api_key),
@@ -285,8 +247,6 @@ fn vision_anthropic(
         &body,
         60,
     )?;
-
-    let raw = String::from_utf8_lossy(&output.stdout).to_string();
     // { "content":[{"type":"text","text":"..."}], ... }
     extract_anthropic_text(&raw)
 }
@@ -302,9 +262,10 @@ fn vision_gemini(
     temperature: f64,
 ) -> Result<String, String> {
     let mdl = if model.is_empty() { "gemini-1.5-pro" } else { model };
+    // the key goes in the x-goog-api-key header, not the URL (URLs end up in logs and error messages)
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        mdl, api_key
+        "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+        mdl
     );
     let temp = temperature.clamp(0.0, 2.0);
     let body = format!(
@@ -316,9 +277,15 @@ fn vision_gemini(
         temp
     );
 
-    let output = curl_with_config(&url, &["Content-Type: application/json".to_string()], &body, 60)?;
-
-    let raw = String::from_utf8_lossy(&output.stdout).to_string();
+    let raw = api_post(
+        &url,
+        &[
+            format!("x-goog-api-key: {}", api_key),
+            "Content-Type: application/json".to_string(),
+        ],
+        &body,
+        60,
+    )?;
     // {"candidates":[{"content":{"parts":[{"text":"..."}]}}]}
     extract_gemini_text(&raw)
 }
@@ -585,14 +552,11 @@ fn parse_webp_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  HTTP helpers (no extra deps — reuse curl subprocess like llm.rs)
+//  HTTP helpers (http_req::post_api, no extra deps)
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn curl_post_json(url: &str, api_key: &str, body: &str, timeout_s: u64) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err(format!("URL must use HTTPS: {}", &url[..url.len().min(60)]));
-    }
-    let output = curl_with_config(
+fn api_post_json(url: &str, api_key: &str, body: &str, timeout_s: u64) -> Result<String, String> {
+    api_post(
         url,
         &[
             format!("Authorization: Bearer {}", api_key),
@@ -600,14 +564,7 @@ fn curl_post_json(url: &str, api_key: &str, body: &str, timeout_s: u64) -> Resul
         ],
         body,
         timeout_s,
-    )?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    if stdout.is_empty() && !stderr.is_empty() {
-        return Err(format!("curl error: {}", stderr.trim()));
-    }
-    Ok(stdout)
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
