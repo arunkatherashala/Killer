@@ -43,14 +43,16 @@ Say the word in the chat and Claude starts. Nothing here runs without you.
 
 | Topic | What it means | Say |
 |---|---|---|
-| #94 hidden classes | obj_methods is still 1.35x slower than Python. Bigger design change; it is measured first. | "start 94" |
-| #95 HTTP follow-ups | Proxy login in the connection pool key; move downloads and web helpers off curl. | "start 95" |
+| #94 next speed idea | obj_methods is still 1.35x slower than Python. Hidden classes were measured and were not faster; the next idea is fused instructions for `this.x += 1`. | "start 94 fused" |
 | #86 Ghost on hardware | Needs a low-power board (for example a Raspberry Pi). | Give the board details |
 | Branch protection on `main` | GitHub > Settings > Branches: require CI to pass before merging. | "explain branch protection" |
 
 ---
 
 ## Done
+
+- 2026-12-09: #95 (downloads, web lookups, image/vision on Killer's own HTTP client), #94b (light method calls) and
+  the time dilation example merged; CI green; `main` fast-forwarded to dd15419.
 
 - 2026-12-09: v1.0.0 released (https://github.com/arunkatherashala/Killer/releases/tag/v1.0.0). Claude checked the
   Windows archive: checksum, both `--version` outputs and a sample program.
