@@ -102,7 +102,8 @@ fields as `FieldMap`, the dict index) have no switch.
   chain has the method). So a method resolution is valid for the whole run:
   - `method_ic` (keyed by the `CallMethodDynamic` instruction index): receiver class name, method start,
     arity, `this`-in-slot flag, scope-free flag. A different receiver class is a miss (the slow path walks
-    the chain and re-fills the entry). Cleared by `run`.
+    the chain and re-fills the entry). Cleared by `run`. A hit on a scope-free method takes the light call of #94b (see
+    [below](#hidden-classes-shapes-and-leaf-calls-94b)).
   - `init_cache` (class name -> constructor start, arity, `this`-in-slot flag): an entry exists only for
     a class that passed the `classes` check, and `run` clears both together, so a hit skips that probe.
   - `method_names`: every method name of every class of the running program. `find_method_in_class`
@@ -254,44 +255,38 @@ slot) when nothing can tell the difference:
   freed object box per site allocated until the next `new` there. `KILLER_NO_FIELD_SIZING=1`
   or `KILLER_NO_IC=1` turns it off; tests/obj_sites.rs runs every program all three ways.
 
-### Hidden classes (shapes) and leaf calls (#94b, design)
+### Hidden classes (shapes) and leaf calls (#94b)
 
-Goal: make `c.inc()` (`this.n = this.n + this.step`) cheaper by replacing key compares with an
-integer check, and by entering small methods with less call bookkeeping. Nothing here may change
-what a script can observe.
+The design below was written first; an upper-bound prototype then decided what was built.
+Measurements: bench/RESULTS.md, "#94b".
 
-- **Shapes.** `ObjectInstance` gets a `shape: u32` (0 = no shape). Shapes live in a per-thread
-  table: a root shape per class (made at the first `new` of that class) and transitions
-  `(shape, field name) -> shape` for each added field, so objects of a class that add fields in
-  the same order share one shape, and a different order gives a different one. The slot of a field
-  in a shape is its position in the object's field vector. The field store stays the existing
-  `FieldMap` (insertion-ordered entry vector, linear while small), so a shape is a summary of the
-  key order, not a second copy of it.
-- **Lookups.** A per-instruction cache (a table by instruction index, keyed by the program like
-  `field_flags`): `(shape, slot)`. A `this.x` / `obj.x` read checks `object.shape == cached` and
-  reads entry `slot` with no key compare and no method-name check (an entry is only filled on the
-  plain path, after the field was found and the name is not a method). A write `obj.x = v` to an
-  existing field does the same (the entry is only filled when no `set x` accessor exists; methods
-  are static per program). A method call (`CallMethodDynamic`) can compare the shape instead of
-  the class name (a shape belongs to one class).
-- **Fallbacks.** Any miss runs today's path and refills the entry. An object loses its shape
-  (0, for good) when its field map stops being a small vector (a 9th field or a removed field) or
-  when code outside the shape-aware setters gets mutable access to the fields (`fields_mut()`
-  clears it: `objects.rs`, data quality, generics, Python bridge). Fields added after construction
-  or in a method take a transition (or lose the shape). Setters and getters, `__getitem__` /
-  `__setitem__`, `obj["x"]` and reflection (`keys`, `fields`, `json_stringify`, printing) use the
-  field map as today. Copies that leave the thread (`detached()`: `parallel_map`, `async_spawn`,
-  worker VMs) and objects rebuilt from data (Ghost, JSON, checkpoints) get shape 0, since shape ids
-  are per thread. Inheritance: a subclass has its own root, `super.init` adds fields to it.
-- **Order.** The field vector is unchanged, so printing, iteration and JSON order are the same.
-- **Leaf call path.** On a method-cache hit for a method with no parameters, `this` in a slot and a
-  scope-free body (`Program::scopeless`), the call pushes the return address with a leaf mark and a
-  pooled frame holding only `this`; `Ret` checks the mark first and only pops the frame (such a
-  body has no `try`, no closure frame and no call scope). No frameless executor.
-- **Estimate first.** An upper-bound prototype (temporary switches: reads and writes by a cached
-  position with no check at all, the method cache without the class compare, the leaf path)
-  bounds what shapes can save; if that is under the measurement noise, shapes are not built.
-  The results are in bench/RESULTS.md ("#94b").
+- **Shapes (designed, measured, not built).** `ObjectInstance` would get a `shape: u32` (0 = no
+  shape) from a per-thread table: a root shape per class and transitions `(shape, field name) ->
+  shape` per added field, so objects that add fields in the same order share a shape. The slot of
+  a field is its position in the existing `FieldMap` entry vector, which stays the store, so
+  printing, iteration, `keys` and JSON order cannot change. A per-instruction cache
+  `(shape, slot)` would let `this.x` / `obj.x` reads and writes skip the key compare and the
+  method-name / setter checks (an entry is only filled on the plain path), and the method cache
+  compare the shape instead of the class name. Every miss runs today's path; an object loses its
+  shape for good on a 9th or a removed field or on any mutable access to its fields outside the
+  shape-aware setters; copies that leave the thread (`detached()`: `parallel_map`, `async_spawn`,
+  worker VMs) and objects rebuilt from data (JSON, Ghost, checkpoints) get shape 0; accessors,
+  `__getitem__` / `__setitem__`, `obj["x"]` and reflection use the field map as today.
+  **Outcome:** a prototype that read and wrote fields at a cached position with no check at all
+  (an upper bound: a shape check costs more than nothing) was not faster on `c.inc()` (0.99 to
+  1.17 of the plain path, medians of two 15-round sets), because on a small object today's read is already one
+  key compare. A class id carried in the object handle for the method cache (the shape root
+  alone) measured 0.99 to 1.03 (medians, 31 rounds) and was reverted.
+- **Light method call (built, `KILLER_NO_LEAF_CALLS=1` or `KILLER_NO_IC=1` turns it off).** On a
+  method-cache hit (`CallMethodDynamic`) whose method has `this` in a slot, a scope-free body
+  (`Program::scopeless`; so no `try`, generator, closure frame or named variable) and exactly as
+  many arguments as parameters, the call moves the arguments and then `this` straight into a
+  pooled frame and pushes the return address marked `SCOPELESS_CALL | LEAF_CALL` (bit 60). `Ret`
+  tests that mark first and only pops the frame and returns: no handler, closure frame, scope or
+  memo entry can belong to such a call. Calls made from it, errors and `try` in a caller unwind as
+  before (the handlers truncate the call stack). **Rule:** anything that reads a call-stack entry
+  as an address must strip `LEAF_CALL` too (`return_address` does). It is not a frameless
+  executor: the body runs in the ordinary interpreter loop with an ordinary frame.
 
 ## Values
 
