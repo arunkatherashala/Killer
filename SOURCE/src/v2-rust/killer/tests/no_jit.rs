@@ -90,7 +90,12 @@ fn numeric_functions_and_loops_give_the_same_output() {
 fn no_native_code_runs_with_the_switch() {
     let on = run(NUMERIC, &[]);
     let off = run(NUMERIC, &[("KILLER_NO_JIT", "1")]);
-    assert!(on.ends_with("true"), "the JIT should run native code here:\n{on}");
+    // the JIT emits x86-64 code only; on other CPUs (the aarch64 macOS runners) nothing runs natively
+    if cfg!(target_arch = "x86_64") {
+        assert!(on.ends_with("true"), "the JIT should run native code here:\n{on}");
+    } else {
+        assert!(on.ends_with("false"), "native code ran on a CPU the JIT does not target:\n{on}");
+    }
     assert!(off.ends_with("false"), "native code ran with KILLER_NO_JIT=1:\n{off}");
     let counts = NUMERIC.replace(
         "println(st[\"native_calls\"] > 0 or st[\"compiled_loops\"] > 0)\n",
