@@ -28,22 +28,6 @@ Stop-Process -Id 35852
 
 Then tell Claude, and it deletes the `wt_p23` folder.
 
-## 1b. Stop a hung profiling process and delete a stray file (2 minutes)
-
-The #97 agent left `prof2.exe` (PID 25948) idle, and the #94c agent left a 1 KB scratch file. Claude may not stop
-processes it did not start. In PowerShell:
-
-```powershell
-Get-Process -Id 25948
-```
-
-If `ProcessName` is `prof2`, stop it, then delete the file:
-
-```powershell
-Stop-Process -Id 25948
-Remove-Item "C:\Users\skathera\AppData\Local\Programs\Git\tmp_ff.txt"
-```
-
 ## 2. Re-run a GitHub job when the macOS runner was not available (only when Claude asks)
 
 Sometimes GitHub has no free macOS machine, and the job ends as "cancelled". This is not a code error. A re-run
@@ -67,6 +51,9 @@ Say the word in the chat and Claude starts. Nothing here runs without you.
 ---
 
 ## Done
+
+- 2026-12-10: stopped the hung `prof2.exe` (PID 25948) and deleted the stray `tmp_ff.txt`. Claude checked: no
+  process with that id, file gone.
 
 - 2026-12-09: #96 (KILLER_NO_JIT, ladder run 2), #94c (fused field instructions) and #97 (nested_data, closures)
   merged; CI green; `main` fast-forwarded to c29d330. Killer/Python cycles geomean 0.63.
