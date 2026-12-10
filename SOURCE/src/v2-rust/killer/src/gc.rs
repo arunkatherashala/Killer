@@ -134,6 +134,16 @@ impl Node {
         });
         readable && !edge
     }
+    /// Every container it holds is a leaf (and readable): it cannot be on a cycle (#97).
+    fn is_shallow(&self) -> bool {
+        let mut ok = true;
+        let readable = self.each_value(&mut |v| {
+            if ok && !crate::value::gc_leaf_child(v) {
+                ok = false;
+            }
+        });
+        readable && ok
+    }
     /// Move the contents out (to be dropped by the caller once no borrow is held); None when borrowed.
     fn take_contents(&self) -> Option<Vec<Value>> {
         match self {
@@ -232,6 +242,13 @@ fn each_edge(v: &Value, f: &mut dyn FnMut(usize)) {
     }
 }
 
+/// `v` refers to a container (an edge of the collector's graph, see `each_edge`).
+pub(crate) fn has_edge(v: &Value) -> bool {
+    let mut edge = false;
+    each_edge(v, &mut |_| edge = true);
+    edge
+}
+
 /// Run a full cycle collection on this thread (trial deletion, see the module documentation). The roots argument is
 /// accepted for compatibility and not needed: every holder outside the registered containers, listed or not, is
 /// found through the reference counts.
@@ -251,10 +268,14 @@ where
     let mut alive = vec![false; heap.len()];
     let mut slot_of: Vec<usize> = Vec::new();
     let mut nodes: Vec<Node> = Vec::new();
+    // #97: a container whose contents are all leaves (a record dict holding a list of numbers) cannot be
+    // on a cycle either (every path out of it stops at a leaf), so it is left out the same way; record-like
+    // data then leaves almost nothing in the graph. `KILLER_NO_GC_SHALLOW=1` keeps such containers in it.
+    let shallow = crate::fast97::gc_shallow();
     for (k, w) in heap.iter().enumerate() {
         if let Some(node) = w.upgrade() {
             alive[k] = true;
-            if !node.is_leaf() {
+            if !(node.is_leaf() || shallow && node.is_shallow()) {
                 nodes.push(node);
                 slot_of.push(k);
             }

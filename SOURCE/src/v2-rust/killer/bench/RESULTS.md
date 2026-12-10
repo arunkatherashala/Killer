@@ -1948,3 +1948,152 @@ it; `return this.f` gains nothing from fusing the `Ret`.
 Gates: `cargo test --lib --tests --no-fail-fast --offline` 4546 passed, 0 failed (with the 10 of
 tests/fused_fields.rs); `cargo fmt --check`; `cargo clippy --all-targets --offline -- -D warnings` with default
 features and with `--no-default-features` (Rust 1.96). Parity, check_examples and check_links were not run here.
+
+
+## #97 nested_data and closures (cycles, 2026-12-09)
+
+Release `killer_super`, old = e01cdc4, new = branch wt-slow (4e1660d). Child CPU cycles (QueryProcessCycleTime, Mcyc)
+including start-up; each round runs both sides once per program, the order alternating per round, after one warm-up
+run each; median and min. The machine was shared with other agents' builds (a release build took 17-39 minutes); an
+A/A set of the old binary (11 rounds) gave nested_data 0.961 / 0.961 and closures 1.017 / 0.962, so differences
+under about 5% are noise.
+
+How the time was found (nothing of it committed): a temporary in-process sampler (a thread that suspends the
+interpreter thread about once a millisecond and records its instruction address; suspending a thread of another
+process is refused on this machine) in a release build with line tables, the addresses mapped to source lines
+with dbghelp, plus micro-programs for each phase. Findings (old code):
+* nested_data: start-up about 200 Mcyc, building the 100k rows about 410, the scan loop about 100, the grouping
+  loop about 190 (CPython: 340 / 45 / 90 for the same phases). In the samples a quarter of the interpreter
+  thread was inside ntdll (the heap: five allocations and one free per row, plus first-touch page faults), 9% in
+  the cycle collector (two collections that put every record dict into a hash map of addresses), 6% in
+  `BuildDict` (which first copied the pairs into a temporary vector), the rest spread over the instructions of
+  the loops.
+* closures: the first loop (`s = add5(s)`, 1M calls the function JIT runs) cost about 290 cycles per call, the
+  `compose` loop about 950 per iteration. Copying function values was the largest single item: every
+  `add5(s)` first copies the function onto the stack (two reference counts up, two down when the call
+  consumes it), then the JIT gate, then the call. The interpreted call of `h` itself (frame, binding, `Ret`) was
+  not the problem: a lighter call path for it (below) changed nothing measurable.
+
+| Commit | Change | Measured (same binary, switch off / on, med / min) |
+|--------|--------|----------|
+| 4e1660d | a dict literal of up to 8 pairs is built straight into its map, no temporary pair vector (`KILLER_NO_DICT_BUILD=1`) | 21 rounds: nested_data 0.974 / 0.976; in the final binary 0.974 / 0.899 |
+| 4e1660d | the cycle collector leaves out a container whose contents are all leaves; it cannot be on a cycle, so record dicts holding a list of numbers no longer enter the graph (`KILLER_NO_GC_SHALLOW=1`) | 21 rounds: nested_data 0.955 / 0.960; in the final binary 0.944 / 0.944 |
+| 4e1660d | slot call: `LoadSlot(f)` holding a function, followed by up to three number reads (`LoadSlot` / `ConstNum`) and the `CallDynamic` that takes them, runs the function JIT right there without copying the function onto the stack; when the JIT declines, the stack is left as the instructions would have left it and the `CallDynamic` runs without asking the JIT again (`KILLER_NO_SLOT_CALLS=1`) | 21 rounds: closures 0.836 / 0.795, its first loop alone 0.758 / 0.774, the `compose` loop alone 0.954 / 0.880; in the final binary closures 0.815 / 0.800 |
+| 7b0d364 | tests only | - |
+
+All three together against all three off in one binary, 11 rounds: nested_data 0.900 / 0.875.
+
+Tried and reverted (each measured in the same binary, switch off / on):
+* `key in dict` with a string key answered where the two values lie on the stack instead of through the general
+  builtin call: nested_data 0.992 / 1.018 (21 rounds). Noise.
+* small dicts reject a key of another length or first byte before comparing the text (no `memcmp` call):
+  nested_data 1.013 / 1.045 (21 rounds). Noise, if anything slower.
+* `list[i]` / `dict[key]` read in place without popping both values: nested_data 0.987 / 0.951 (21 rounds),
+  1.001 / 0.958 (31 rounds). Noise.
+* a light call for function values (exact arity, read-only slot captures, scope-free body; `Ret` only pops the
+  frame, as the light method call of #94b): closures 1.001 / 0.936, the `compose` loop 0.989 / 0.959 (31 rounds).
+  Noise.
+* a function body that contains `throw` (and otherwise only slot and stack work) treated as scope-free, so
+  `risky(i)` in try_catch would need no call scope: try_catch 0.996 / 1.067 (21 rounds). No gain; the final
+  old/new tables were measured with that switch set, which is exactly the reverted code.
+
+Final old (e01cdc4) / new (4e1660d plus the reverted `throw` change switched off), 11 alternating rounds (Mcyc):
+
+| program | old med | new med | new/old | old min | new min | min ratio |
+|---------|--------:|--------:|--------:|--------:|--------:|----------:|
+| closures | 655.9 | 488.2 | 0.744 | 620.3 | 470.6 | 0.759 |
+| dict_ops | 863.8 | 816.3 | 0.945 | 760.2 | 738.4 | 0.971 |
+| json_bench | 417.9 | 400.9 | 0.959 | 383.8 | 378.8 | 0.987 |
+| list_comp | 698.6 | 800.8 | 1.146 | 654.8 | 656.2 | 1.002 |
+| list_ops | 732.6 | 689.6 | 0.941 | 628.2 | 647.1 | 1.030 |
+| memo_recursion | 226.1 | 171.6 | 0.759 | 149.4 | 158.3 | 1.060 |
+| nested_data | 714.8 | 662.6 | 0.927 | 664.9 | 622.2 | 0.936 |
+| obj_methods | 790.5 | 891.3 | 1.128 | 667.5 | 698.4 | 1.046 |
+| parallel_map | 780.6 | 752.0 | 0.963 | 446.2 | 443.5 | 0.994 |
+| parallel_spawn | 823.8 | 801.8 | 0.973 | 701.7 | 728.1 | 1.038 |
+| parallel_work | 742.6 | 730.6 | 0.984 | 667.0 | 706.9 | 1.060 |
+| rag_pipeline | 426.3 | 419.7 | 0.985 | 374.2 | 391.7 | 1.047 |
+| recursion_global | 267.4 | 265.4 | 0.993 | 235.3 | 225.3 | 0.958 |
+| recursion_objects | 930.5 | 939.1 | 1.009 | 892.5 | 884.0 | 0.990 |
+| recursion_pure | 248.0 | 237.9 | 0.959 | 210.4 | 215.2 | 1.023 |
+| sorted_key | 493.2 | 520.5 | 1.055 | 484.2 | 473.3 | 0.977 |
+| split_join | 621.7 | 618.9 | 0.995 | 577.2 | 573.3 | 0.993 |
+| str_concat | 351.9 | 338.1 | 0.961 | 315.8 | 297.9 | 0.943 |
+| str_index | 329.1 | 328.4 | 0.998 | 297.0 | 289.2 | 0.974 |
+| str_index_long | 314.9 | 331.8 | 1.054 | 294.5 | 308.5 | 1.048 |
+| str_index_unicode | 279.8 | 272.8 | 0.975 | 240.3 | 239.9 | 0.998 |
+| try_catch | 440.5 | 453.3 | 1.029 | 400.5 | 423.3 | 1.057 |
+| vector_math | 603.0 | 599.5 | 0.994 | 567.2 | 563.2 | 0.993 |
+| word_freq | 918.1 | 915.2 | 0.997 | 903.1 | 898.5 | 0.995 |
+| p1 | 243.4 | 259.6 | 1.067 | 205.5 | 227.9 | 1.109 |
+
+`p1` is `println(1)` (start-up). Every program printed the same output with both binaries. Rows above 1.05 re-run
+with 21 rounds (same pair):
+
+| program | old med | new med | new/old | old min | new min | min ratio |
+|---------|--------:|--------:|--------:|--------:|--------:|----------:|
+| list_comp | 884.5 | 890.2 | 1.006 | 823.2 | 830.1 | 1.008 |
+| obj_methods | 966.2 | 957.3 | 0.991 | 908.0 | 911.0 | 1.003 |
+| sorted_key | 477.2 | 486.7 | 1.020 | 442.1 | 445.9 | 1.009 |
+| str_index_long | 320.7 | 318.4 | 0.993 | 294.2 | 289.7 | 0.985 |
+| try_catch | 496.0 | 498.9 | 1.006 | 442.1 | 465.7 | 1.053 |
+| memo_recursion | 270.0 | 261.9 | 0.970 | 236.5 | 227.8 | 0.963 |
+| p1 | 259.1 | 255.4 | 0.986 | 230.7 | 222.2 | 0.963 |
+| parallel_work | 1037.7 | 1055.8 | 1.017 | 898.5 | 900.1 | 1.002 |
+| rag_pipeline | 604.5 | 580.3 | 0.960 | 552.3 | 553.4 | 1.002 |
+
+None is repeatably more than 5% slower (try_catch min 1.053 with median 1.006 runs none of the changed paths;
+memo_recursion and p1 were re-run for their min ratios). The targets: nested_data 0.927 / 0.936, closures 0.744 / 0.759.
+
+Killer/Python after #97 (`bench/run.py -n 11 --warmup 1 --alternate --bin <new>`, cycles, spread =
+(max - min) / median):
+
+| Benchmark | Killer Mcyc | Python Mcyc | Killer/Python | min/min | Python spread | Killer spread |
+|-----------|------------:|------------:|--------------:|--------:|--------------:|--------------:|
+| str_concat | 415 | 13844 | 0.03 | 0.04 | 42% | 34% |
+| memo_recursion | 366 | 6264 | 0.06 | 0.05 | 6% | 21% |
+| recursion_pure | 322 | 1034 | 0.31 | 0.31 | 14% | 20% |
+| rag_pipeline | 582 | 1603 | 0.36 | 0.34 | 9% | 13% |
+| vector_math | 722 | 1954 | 0.37 | 0.37 | 8% | 16% |
+| parallel_spawn | 1014 | 1832 | 0.55 | 0.54 | 12% | 20% |
+| parallel_work | 973 | 1522 | 0.64 | 0.58 | 10% | 21% |
+| list_ops | 975 | 1411 | 0.69 | 0.65 | 42% | 47% |
+| json_bench | 602 | 774 | 0.78 | 0.77 | 13% | 15% |
+| sorted_key | 635 | 764 | 0.83 | 0.87 | 19% | 14% |
+| recursion_objects | 1209 | 1447 | 0.84 | 0.91 | 17% | 12% |
+| str_index_unicode | 368 | 434 | 0.85 | 0.84 | 19% | 24% |
+| str_index_long | 442 | 506 | 0.87 | 0.82 | 17% | 23% |
+| str_index | 404 | 456 | 0.89 | 1.02 | 24% | 20% |
+| recursion_global | 363 | 401 | 0.90 | 1.01 | 28% | 14% |
+| parallel_map | 1106 | 1223 | 0.90 | 0.91 | 17% | 24% |
+| closures | 765 | 793 | 0.96 | 0.98 | 9% | 12% |
+| split_join | 779 | 800 | 0.97 | 0.99 | 14% | 11% |
+| word_freq | 1189 | 1199 | 0.99 | 1.01 | 17% | 14% |
+| try_catch | 614 | 584 | 1.05 | 0.99 | 16% | 22% |
+| list_comp | 967 | 895 | 1.08 | 1.05 | 11% | 9% |
+| dict_ops | 1230 | 1126 | 1.09 | 1.10 | 12% | 8% |
+| nested_data | 1251 | 1141 | 1.10 | 1.08 | 8% | 10% |
+| obj_methods | 1431 | 1048 | 1.37 | 1.35 | 8% | 12% |
+
+Geometric mean over the 24 pairs 0.62, median 0.86. The machine was more loaded than for #94b (wall times 2-4x the
+CPU times). For the targets: nested_data 1.36 after #94b, now 1.10 (min/min 1.08; Python spread 8%, Killer 10%),
+so it is still slower than CPython but within about 10%; closures 1.28 after #94b, now 0.96 (min/min 0.98): about
+equal to CPython. list_comp 1.08 and try_catch 1.05 were not changed (both inside their spreads of 9-22%).
+obj_methods (1.37) is another agent's work item.
+
+What is left:
+* nested_data: allocation. Each row is still four heap blocks (the list's box and its elements, the dict's box
+  and its entries) of about 530 bytes, and the system heap plus first-touch page faults are a quarter of the
+  run. Fewer blocks per container (entries inline in the box for small dicts and lists) would change the
+  layout of every dict, list and object; not done here.
+* closures: the `compose` loop still copies `f` and `g` into the frame of `h` and again onto the stack for the
+  two inner calls (only the inner `g(x)` matches the slot call pattern; `f(g(x))` has a call between `f` and its
+  `CallDynamic`), and `h` itself is interpreted because its captures are functions, which the function JIT does
+  not take.
+
+Gates: `cargo test --lib --tests --no-fail-fast` 4549 tests, 4546 passed and 3 failed in the first full run under
+heavy load: tests/panic_budget.rs (one `unreachable!` in the new slot-call code, replaced by a plain fallback),
+tests/source_hygiene.rs (docs/OPERATIONS.md now lists the three switches) and the timing-based
+`providers::an_unresponsive_provider_times_out` of tests/ai_integration_tests.rs; the three files rerun: all
+passed (tests/fast97.rs 13 of 13). `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` with default
+features and with `--no-default-features` (Rust 1.96).

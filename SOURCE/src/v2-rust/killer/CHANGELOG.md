@@ -45,6 +45,19 @@ All notable changes to `killer-native` are documented here.
   leaves out only `NullRet`. tests/fused_fields.rs runs every program with and without them, with
   `KILLER_NO_IC=1` and with `KILLER_NO_LEAF_CALLS=1`.
 
+### Speed: nested_data and closures (#97)
+- A dict literal of up to 8 pairs is built straight into its map instead of through a temporary pair list (one
+  allocation and copy less per literal). `KILLER_NO_DICT_BUILD=1` turns it off.
+- The cycle collector leaves out containers whose contents are all leaves (a record dict holding a list of
+  numbers cannot be on a reference cycle), so record-like data adds almost nothing to its graph; cycles are still
+  found and freed. `KILLER_NO_GC_SHALLOW=1` turns it off.
+- `f(x)` where `f` is a function in a local slot and the arguments are numbers goes straight into the function JIT
+  without first copying the function value onto the stack. `KILLER_NO_SLOT_CALLS=1` turns it off.
+- Measured in CPU cycles against e01cdc4 (bench/RESULTS.md "#97"): closures 0.74x, nested_data 0.93x, nothing
+  else repeatably slower. Killer/Python: closures 1.28 -> 0.96, nested_data 1.36 -> 1.10.
+- tests/fast97.rs runs records, dict literals, `in`, aliases, index errors, closures, recursion, throws and the
+  collector with each switch, all of them and `KILLER_NO_IC=1`, and requires the same output.
+
 ### Example: time dilation simulator
 - `examples/time_dilation.killer` prints how much a clock gains or loses per day from speed (special relativity) and
   gravity (general relativity): an airliner, the ISS, a GPS satellite (+38.5 us/day net, the textbook figure), a

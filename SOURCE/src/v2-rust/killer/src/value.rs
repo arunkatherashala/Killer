@@ -313,6 +313,10 @@ impl SharedDict {
     pub fn empty() -> Self {
         Self::registered(Rc::new(RefCell::new(Default::default())))
     }
+    /// A dict around a map built by the caller (#97: dict literals are built straight into it).
+    pub(crate) fn from_map(map: crate::ordered_map::OrderedMap<Value>) -> Self {
+        Self::registered(Rc::new(RefCell::new(map)))
+    }
     fn registered(rc: Rc<RefCell<crate::ordered_map::OrderedMap<Value>>>) -> Self {
         crate::gc::gc_register_node(crate::gc::WeakNode::Dict(Rc::downgrade(&rc)));
         SharedDict(rc)
@@ -1758,6 +1762,32 @@ impl Value {
 // the native stack when it was freed and killed the process. When the last owner of a container
 // goes away its children are moved onto an explicit work list instead.
 // ---------------------------------------------------------------------------------------------
+
+/// For the cycle collector (#97): `v` refers to no container, or to one that holds no container
+/// and is not borrowed right now (looking through `Signal` / `TaskError` boxes like the collector's
+/// edges do). A container whose values all pass cannot be on a reference cycle.
+pub(crate) fn gc_leaf_child(v: &Value) -> bool {
+    let edge = crate::gc::has_edge;
+    let mut cur = v;
+    loop {
+        return match cur {
+            Value::Array(a) => a.0.try_borrow().is_ok_and(|b| !b.iter().any(edge)),
+            Value::Dict(d) => d.0.try_borrow().is_ok_and(|b| !b.values().any(edge)),
+            Value::Object(o) => o.0.try_borrow().is_ok_and(|b| !b.fields.values().any(edge)),
+            Value::Function { captured, .. } => captured.0.try_borrow().is_ok_and(|b| !b.iter().any(|(_, v)| edge(v))),
+            Value::Cell(c) => c.try_borrow().is_ok_and(|b| !edge(&b)),
+            Value::Signal { value, .. } => {
+                cur = value;
+                continue;
+            }
+            Value::TaskError(inner) => {
+                cur = inner;
+                continue;
+            }
+            _ => true,
+        };
+    }
+}
 
 fn is_container(v: &Value) -> bool {
     matches!(v, Value::Array(_) | Value::Dict(_) | Value::Object(_))
