@@ -9135,7 +9135,10 @@ impl VirtualMachine {
                     }
                 },
                 Instruction::ConstNum(n) => *n,
-                _ => unreachable!("checked above"),
+                _ => {
+                    self.stack.truncate(base);
+                    return Ok(false);
+                }
             };
             self.stack.push_fast(Value::Number(n));
         }

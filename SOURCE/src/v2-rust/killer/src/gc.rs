@@ -275,7 +275,7 @@ where
     for (k, w) in heap.iter().enumerate() {
         if let Some(node) = w.upgrade() {
             alive[k] = true;
-            if !node.is_leaf() && !(shallow && node.is_shallow()) {
+            if !(node.is_leaf() || shallow && node.is_shallow()) {
                 nodes.push(node);
                 slot_of.push(k);
             }
