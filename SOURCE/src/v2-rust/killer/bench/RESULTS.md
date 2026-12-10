@@ -2097,3 +2097,49 @@ tests/source_hygiene.rs (docs/OPERATIONS.md now lists the three switches) and th
 `providers::an_unresponsive_provider_times_out` of tests/ai_integration_tests.rs; the three files rerun: all
 passed (tests/fast97.rs 13 of 13). `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` with default
 features and with `--no-default-features` (Rust 1.96).
+
+## Combined after #96, #94c and #97 (c29d330, cycles, 2026-12-09)
+
+All three changes together, one release build of c29d330, `bench/run.py -n 11 --warmup 1 --alternate --bin <c29d330
+killer_super.exe>`. The machine was busy (an empty program took 0.25-0.65 s of wall time for Python too, about ten
+times its usual start-up), so the wall column is not used for any verdict; cycles count only the work done on the
+CPU. The Verdict column printed by run.py uses wall time and is kept as printed.
+
+| Benchmark | Killer (s) | Python (s) | Killer/Python wall | CPU | cycles | Verdict |
+|-----------|-----------:|-----------:|-------------------:|----:|-------:|---------|
+| recursion_global | 0.309 | 0.144 | 2.14 | 0.83 | 0.93 | Killer 2.1x slower |
+| str_index_unicode | 0.341 | 0.188 | 1.81 | 1.00 | 0.92 | Killer 1.8x slower |
+| try_catch | 0.318 | 0.192 | 1.66 | 1.00 | 1.07 | Killer 1.7x slower |
+| str_index_long | 0.492 | 0.308 | 1.60 | 0.88 | 0.88 | Killer 1.6x slower |
+| nested_data | 0.477 | 0.327 | 1.46 | 1.25 | 1.18 | Killer 1.5x slower |
+| closures | 0.544 | 0.376 | 1.45 | 0.94 | 0.96 | Killer 1.4x slower |
+| str_index | 0.544 | 0.403 | 1.35 | 0.71 | 0.87 | Killer 1.4x slower |
+| dict_ops | 0.698 | 0.566 | 1.23 | 1.09 | 1.04 | Killer 1.2x slower |
+| list_comp | 0.403 | 0.335 | 1.20 | 1.06 | 1.11 | Killer 1.2x slower |
+| recursion_pure | 0.522 | 0.471 | 1.11 | 0.33 | 0.33 | Killer 1.1x slower |
+| obj_methods | 0.310 | 0.288 | 1.08 | 1.21 | 1.04 | Killer 1.1x slower |
+| word_freq | 0.599 | 0.557 | 1.07 | 1.00 | 1.02 | Killer 1.1x slower |
+| recursion_objects | 0.569 | 0.547 | 1.04 | 0.95 | 0.90 | level |
+| json_bench | 0.315 | 0.330 | 0.95 | 0.85 | 0.83 | level |
+| sorted_key | 0.527 | 0.570 | 0.93 | 0.92 | 0.85 | Killer 1.1x faster |
+| split_join | 0.564 | 0.635 | 0.89 | 1.00 | 0.99 | Killer 1.1x faster |
+| list_ops | 0.475 | 0.599 | 0.79 | 0.72 | 0.70 | Killer 1.3x faster |
+| parallel_work | 0.309 | 0.470 | 0.66 | 0.62 | 0.63 | Killer 1.5x faster |
+| parallel_spawn | 0.339 | 0.530 | 0.64 | 0.54 | 0.58 | Killer 1.6x faster |
+| rag_pipeline | 0.329 | 0.519 | 0.63 | 0.42 | 0.39 | Killer 1.6x faster |
+| vector_math | 0.392 | 0.669 | 0.59 | 0.41 | 0.39 | Killer 1.7x faster |
+| parallel_map | 1.001 | 3.195 | 0.31 | 0.89 | 0.91 | Killer 3.2x faster |
+| str_concat | 1.567 | 5.609 | 0.28 | 0.04 | 0.04 | Killer 3.6x faster |
+| memo_recursion | 0.320 | 1.753 | 0.18 | 0.06 | 0.06 | Killer 5.5x faster |
+
+Geometric mean Killer/Python: cycles 0.63, CPU 0.64, wall 0.90.
+
+The targets, Killer/Python cycles (after #94b, then each branch measured on its own, then now combined):
+obj_methods 1.35, 1.06 (#94c), 1.04; closures 1.28, 0.96 (#97), 0.96; nested_data 1.36, 1.10 (#97), 1.18;
+list_comp 1.09, 1.08, 1.11; try_catch 1.06, 1.05, 1.07. nested_data at 1.18 is inside the 1.08-1.18 spread seen
+for it across sets; it stays the one clearly slower benchmark, with list_comp and try_catch close to level.
+
+Open: wall time is well above the cycles ratio on short benchmarks (recursion_global 2.14 wall, 0.93 cycles;
+str_index_unicode 1.81 / 0.92), so part of Killer's wall time is spent off the CPU (start-up, page faults or
+scanning of a freshly built binary are candidates). It has to be measured on a quiet machine before anything
+is changed.
