@@ -28,6 +28,22 @@ Stop-Process -Id 35852
 
 Then tell Claude, and it deletes the `wt_p23` folder.
 
+## 1b. Stop a hung profiling process and delete a stray file (2 minutes)
+
+The #97 agent left `prof2.exe` (PID 25948) idle, and the #94c agent left a 1 KB scratch file. Claude may not stop
+processes it did not start. In PowerShell:
+
+```powershell
+Get-Process -Id 25948
+```
+
+If `ProcessName` is `prof2`, stop it, then delete the file:
+
+```powershell
+Stop-Process -Id 25948
+Remove-Item "C:\Users\skathera\AppData\Local\Programs\Git\tmp_ff.txt"
+```
+
 ## 2. Re-run a GitHub job when the macOS runner was not available (only when Claude asks)
 
 Sometimes GitHub has no free macOS machine, and the job ends as "cancelled". This is not a code error. A re-run
@@ -43,13 +59,17 @@ Say the word in the chat and Claude starts. Nothing here runs without you.
 
 | Topic | What it means | Say |
 |---|---|---|
-| #94 next speed idea | obj_methods is still 1.35x slower than Python. Hidden classes were measured and were not faster; the next idea is fused instructions for `this.x += 1`. | "start 94 fused" |
+| #94 nested_data layout | nested_data is still 1.18x slower than Python (cycles); obj_methods and closures are now level. Next: fewer heap blocks per dict/list row. | "start 94 layout" |
+| #98 wall vs cycles | On short benchmarks Killer's wall time is above its cycles; measure start-up on a quiet machine first. | "start 98" |
 | #86 Ghost on hardware | Needs a low-power board (for example a Raspberry Pi). | Give the board details |
 | Branch protection on `main` | GitHub > Settings > Branches: require CI to pass before merging. | "explain branch protection" |
 
 ---
 
 ## Done
+
+- 2026-12-09: #96 (KILLER_NO_JIT, ladder run 2), #94c (fused field instructions) and #97 (nested_data, closures)
+  merged; CI green; `main` fast-forwarded to c29d330. Killer/Python cycles geomean 0.63.
 
 - 2026-12-09: #95 (downloads, web lookups, image/vision on Killer's own HTTP client), #94b (light method calls) and
   the time dilation example merged; CI green; `main` fast-forwarded to dd15419.
