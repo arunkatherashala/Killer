@@ -803,14 +803,14 @@ impl BuiltinFunctions {
                 let path = args[0].to_string();
                 Ok(Value::Str(crate::kore::kore_info_simple(&path).into()))
             }
-            // Nova  stub: use Killer (full) for Nova data operations
+            // Nova  see `nova::dispatch`
             "nova_write" | "nova_info" | "nova_read_col" | "nova_read_all" | "nova_stats" | "nova_filter"
             | "nova_to_csv" | "nova_to_json" | "nova_to_tsv" | "nova_from_json" | "nova_from_tsv" | "nova_from_xml"
             | "nova_to_xml" | "nova_to_ndjson" | "nova_from_ndjson" | "nova_to_avro" | "nova_from_avro"
             | "nova_to_parquet" | "nova_from_parquet" | "nova_auto_convert" | "nova_compress" | "nova_decompress"
-            | "nova_stream_open" | "nova_stream_col" | "nova_stream_batch" | "nova_stream_cols" => Ok(Value::Str(
-                format!("{}: use Killer (full) for Nova data operations", name).into(),
-            )),
+            | "nova_stream_open" | "nova_stream_col" | "nova_stream_batch" | "nova_stream_cols" => {
+                crate::nova::dispatch(name, args).unwrap_or(Ok(Value::Null))
+            }
             // -- Nova Galaxy Engine v1: Polyglot @lang{} runtime --------------
             "polyglot_exec" => crate::polyglot::builtin_polyglot_exec(args),
             "polyglot_list" => crate::polyglot::builtin_polyglot_list(args),
@@ -896,15 +896,15 @@ impl BuiltinFunctions {
             // Kala Generator  image & video generation
             "kala_generate_image" => crate::image_gen::builtin_kala_generate_image(args),
             "kala_generate_video" => crate::image_gen::builtin_kala_generate_video(args),
-            // File system / data operations  stub: use Killer (full) for Nova
+            // File system / data operations  see `nova::dispatch`
             "nova_file_read" | "nova_file_write" | "nova_file_append" | "nova_file_exists" | "nova_file_delete"
             | "nova_file_size" | "nova_dir_list" | "nova_dir_exists" | "nova_dir_create" | "nova_select"
             | "nova_drop_col" | "nova_rename_col" | "nova_add_col" | "nova_head" | "nova_tail" | "nova_sort"
             | "nova_merge" | "nova_join" | "nova_group_by" | "nova_distinct" | "nova_sample" | "nova_filter_op"
             | "nova_fill" | "nova_read_lines" | "nova_multi_filter" | "nova_cast" | "nova_concat" | "nova_show"
-            | "nova_to_xlsx" | "nova_from_xlsx" | "nova_to_orc" | "nova_from_orc" => Ok(Value::Str(
-                format!("{}: use Killer (full) for Nova file/data operations", name).into(),
-            )),
+            | "nova_to_xlsx" | "nova_from_xlsx" | "nova_to_orc" | "nova_from_orc" => {
+                crate::nova::dispatch(name, args).unwrap_or(Ok(Value::Null))
+            }
 
             // AI functions (v3.2: Native AI with multiple backends)
             "ai_generate" => Self::ai_generate(args),
@@ -1364,6 +1364,24 @@ impl BuiltinFunctions {
                 if let Some(result) = crate::gui_builtins::call(name, args) {
                     return result;
                 }
+                if let Some(result) = crate::overlay_native::call(name, args) {
+                    return result;
+                }
+                if let Some(result) = crate::parquet_native::call(name, args) {
+                    return result;
+                }
+                if let Some(result) = crate::conn_native::call(name, args) {
+                    return result;
+                }
+                if let Some(result) = crate::mysql_client::call(name, args) {
+                    return result;
+                }
+                if let Some(result) = crate::redis_native::call(name, args) {
+                    return result;
+                }
+                if let Some(result) = crate::kafka_native::call(name, args) {
+                    return result;
+                }
                 if let Some(result) = crate::sql_engine::call(name, args) {
                     return result;
                 }
@@ -1478,44 +1496,7 @@ impl BuiltinFunctions {
                     "nova_info",
                 ];
 
-                fn edit_distance(a: &str, b: &str) -> usize {
-                    let a: Vec<char> = a.chars().collect();
-                    let b: Vec<char> = b.chars().collect();
-                    let (m, n) = (a.len(), b.len());
-                    let mut dp = vec![vec![0usize; n + 1]; m + 1];
-                    for i in 0..=m {
-                        dp[i][0] = i;
-                    }
-                    for j in 0..=n {
-                        dp[0][j] = j;
-                    }
-                    for i in 1..=m {
-                        for j in 1..=n {
-                            dp[i][j] = if a[i - 1] == b[j - 1] {
-                                dp[i - 1][j - 1]
-                            } else {
-                                1 + dp[i - 1][j].min(dp[i][j - 1]).min(dp[i - 1][j - 1])
-                            };
-                        }
-                    }
-                    dp[m][n]
-                }
-
-                let best = all_builtins
-                    .iter()
-                    .map(|b| (*b, edit_distance(name, b)))
-                    .min_by_key(|(_, d)| *d);
-
-                let suggestion = if let Some((candidate, dist)) = best {
-                    if dist <= 3 {
-                        format!(" -- did you mean '{}'?", candidate)
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    String::new()
-                };
-
+                let suggestion = crate::hints::did_you_mean(name, all_builtins.iter().copied());
                 Err(VmError::runtime_error(format!(
                     "unknown function '{}'{}",
                     name, suggestion

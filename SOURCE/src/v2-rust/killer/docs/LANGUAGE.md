@@ -1579,6 +1579,57 @@ pgbouncer, an SSH tunnel) for a server across a network, and plaintext only on t
 COPY, LISTEN/NOTIFY delivery, binary results, cancel requests, prepared statement reuse. Every call needs the network
 capability; handles belong to the thread that opened them.
 
+## Spark SQL client
+
+Spark is a cluster, so Killer is a client of its REST front ends. `spark_open(address[, opts])`, `spark_sql(s, sql[, params])`,
+`spark_close(s)` and `spark_tables(s[, db])` are a library written in Killer (`src/std/spark.killer`, included when a script
+calls them and defines no `spark_open`). They use `http_request`, so every call needs the network capability and
+the SSRF guard applies: a loopback or private-network host needs `"allow_private": true`.
+
+**Addresses.** `databricks://host[:port]` is the Databricks SQL Statement Execution API 2.0 over https
+(`databricks+http://` for plain http, for tests); `livy://host:8998[/path]` is Apache Livy over http (`livys://` for
+https). Spark Connect (`sc://`, gRPC) and the Thrift / JDBC server are **not supported**.
+
+```killer skip
+s = spark_open("databricks://adb-123.azuredatabricks.net", {"token": "dapi...", "warehouse_id": "abc123", "catalog": "main"})
+rows = spark_sql(s, "SELECT id, name FROM users WHERE age > :min", {"min": 21})
+for r in rows { println(r["id"], r["name"]) }
+spark_close(s)
+
+s = spark_open("livy://spark-gateway:8998", {"auth": "Bearer ...", "conf": {"spark.executor.memory": "2g"}, "allow_private": true})
+println(spark_tables(s))
+spark_close(s)
+```
+
+**Results.** `spark_sql` returns an array of dicts with the columns in query order (a repeated column name becomes `name_2`,
+`name_3`, ...). Cells of type BYTE, SHORT, INT, LONG, FLOAT, DOUBLE and DECIMAL become numbers (a LONG beyond 2^53 is an
+exact big integer; a DECIMAL is a double, so very wide decimals lose digits), BOOLEAN a bool, SQL NULL `null`; DATE,
+TIMESTAMP, STRING, BINARY, ARRAY, MAP, STRUCT and the rest stay text. A statement with no result (DDL) gives `[]`.
+Databricks results are inline JSON, read chunk by chunk (up to 25 MiB per statement, a server limit); EXTERNAL_LINKS,
+ARROW_STREAM and CSV results are not used.
+
+**Parameters.** Databricks takes a dict of named parameters for `:name` markers (strings, numbers, bools, `null`); they are
+sent as typed parameters and never pasted into the SQL. Positional `?` markers are not supported by the API, and Livy
+has no binding at all: `params` is rejected with an error instead of being concatenated.
+
+**Options.** Common: `timeout` (seconds per HTTP call, 30), `max_wait` (seconds one statement may take, 300; then the
+statement is cancelled and the call throws), `poll_ms` (500), `headers`, `allow_private`, `insecure`. Databricks: `token`
+and `warehouse_id` (required), `catalog`, `schema`, `wait` (the server-side wait of the first call, 0 or 5-50 seconds,
+default 10). Livy: `auth` (a full Authorization value) or `token` (Bearer), `conf` (Spark settings), `user` (proxyUser),
+`name`, `start_timeout` (seconds until the new session is idle, 300). Unknown options are an error. `spark_open` on Livy
+creates a `kind: "sql"` session and waits for it to be idle; `spark_close` deletes it (Databricks keeps no state, so
+`spark_open` does not contact the server and `spark_close` only marks the handle closed). A started Livy session that
+fails to start or does not become idle is deleted before the error is thrown.
+
+**Errors** are plain text starting with the function name and carry the server's own message: `spark_sql: statement failed
+[BAD_REQUEST, SQLSTATE 42P01]: ...`, `spark_sql: server answered HTTP 401 UNAUTHENTICATED: ... (check the token or
+credentials)`, `spark_sql: timed out after 300 s waiting for statement ...; cancel requested`, `malformed JSON in the reply`.
+Polling `GET` calls are retried twice on connection errors and 5xx answers; `POST` calls (which start work) never are.
+
+**Status.** Written from the published API documentation (Databricks Statement Execution API, Apache Livy REST API) and
+tested only against a scripted fake server (`tests/spark_client.rs`). It has **never been run against a real Databricks
+workspace or Livy server**.
+
 ## Windows (GUI) and the step debugger
 
 **Browser windows.** The browser is the window. `gui_show(title, body_html, handlers, opts)` serves the page on a free local
@@ -2395,7 +2446,8 @@ One driver, `killer`, covers everyday work (`cargo build --bin killer`):
 
 **Lint rules** (`killer lint --rules`): `undefined-function` (error: call of a name that is not a function,
 class, variable or builtin), `unused-variable`, `unreachable-code` (after `return`/`throw`/`break`/`continue`),
-`shadowed-builtin`, `floor-division-comment` (`a // 2` is a comment). Suppress a finding with
+`shadowed-builtin`, `shadowed-global` (assigning a top-level name inside a function without `global` makes a
+local), `floor-division-comment` (`a // 2` is a comment). Suppress a finding with
 `# lint:ignore RULE` on the line or alone on the line above (no rule id ignores every rule), or
 `# lint:ignore-file RULE` for a whole file.
 

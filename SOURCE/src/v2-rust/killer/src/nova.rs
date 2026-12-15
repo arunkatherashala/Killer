@@ -2623,16 +2623,110 @@ pub fn nova_to_avro(args: &[Value]) -> Result<Value, VmError> {
     Ok(Value::Bool(true))
 }
 
-// -- Parquet-layout columnar binary (KORE-Parquet) -----------------------------
-// Pure-stdlib minimal Parquet-compatible columnar layout.
-// NOT full Apache Parquet (that needs thrift + complex footer) but a
-// columnar binary store with the same layout philosophy:
-//   col1_data | col2_data | ... | footer(col offsets + types) | footer_len(u32)
-// Readable by nova_from_parquet_layout; not compatible with Apache parquet-rs.
-// For true Parquet output users should pipe through nova_to_csv → external tool.
+// -- Builtin dispatch ----------------------------------------------------------
+// `nova_*(...)` calls reach the functions below. They used to be answered with a "use Killer (full)" string by a
+// leftover stub, so only the dot-notation (`"x.csv".to("x.kore")`) did any work.
+
+/// Nova builtins that only read files; every other one writes a file too.
+const READ_ONLY: &[&str] = &[
+    "nova_info",
+    "nova_read_col",
+    "nova_read_all",
+    "nova_stats",
+    "nova_show",
+    "nova_stream_open",
+    "nova_stream_col",
+    "nova_stream_batch",
+    "nova_stream_cols",
+    "nova_file_read",
+    "nova_file_exists",
+    "nova_file_size",
+    "nova_dir_list",
+    "nova_dir_exists",
+    "nova_read_lines",
+];
+
+/// Runs the Nova builtin `name`, or `None` when `name` is not one. File access is checked against the script's
+/// capabilities first.
+pub fn dispatch(name: &str, args: &[Value]) -> Option<Result<Value, VmError>> {
+    let f: fn(&[Value]) -> Result<Value, VmError> = match name {
+        "nova_write" => nova_write,
+        "nova_info" => nova_info,
+        "nova_read_col" => nova_read_col,
+        "nova_read_all" => nova_read_all,
+        "nova_stats" => nova_stats,
+        "nova_filter" => nova_filter,
+        "nova_to_csv" => nova_to_csv,
+        "nova_to_json" => nova_to_json,
+        "nova_to_tsv" => nova_to_tsv,
+        "nova_from_json" => nova_from_json,
+        "nova_from_tsv" => nova_from_tsv,
+        "nova_from_xml" => nova_from_xml,
+        "nova_to_xml" => nova_to_xml,
+        "nova_to_ndjson" => nova_to_ndjson,
+        "nova_from_ndjson" => nova_from_ndjson,
+        "nova_to_avro" => nova_to_avro,
+        "nova_from_avro" => nova_from_avro,
+        "nova_to_parquet" => nova_to_parquet,
+        "nova_from_parquet" => nova_from_parquet,
+        "nova_auto_convert" => nova_auto_convert,
+        "nova_compress" => nova_compress,
+        "nova_decompress" => nova_decompress,
+        "nova_stream_open" => nova_stream_open,
+        "nova_stream_col" => nova_stream_col,
+        "nova_stream_batch" => nova_stream_batch,
+        "nova_stream_cols" => nova_stream_cols,
+        "nova_file_read" => nova_file_read,
+        "nova_file_write" => nova_file_write,
+        "nova_file_append" => nova_file_append,
+        "nova_file_exists" => nova_file_exists,
+        "nova_file_delete" => nova_file_delete,
+        "nova_file_size" => nova_file_size,
+        "nova_dir_list" => nova_dir_list,
+        "nova_dir_exists" => nova_dir_exists,
+        "nova_dir_create" => nova_dir_create,
+        "nova_select" => nova_select,
+        "nova_drop_col" => nova_drop_col,
+        "nova_rename_col" => nova_rename_col,
+        "nova_add_col" => nova_add_col,
+        "nova_head" => nova_head,
+        "nova_tail" => nova_tail,
+        "nova_sort" => nova_sort,
+        "nova_merge" => nova_merge,
+        "nova_join" => nova_join,
+        "nova_group_by" => nova_group_by,
+        "nova_distinct" => nova_distinct,
+        "nova_sample" => nova_sample,
+        "nova_filter_op" => nova_filter_op,
+        "nova_fill" => nova_fill,
+        "nova_read_lines" => nova_read_lines,
+        "nova_multi_filter" => nova_multi_filter,
+        "nova_cast" => nova_cast,
+        "nova_concat" => nova_concat,
+        "nova_show" => nova_show,
+        "nova_to_xlsx" => nova_to_xlsx,
+        "nova_from_xlsx" => nova_from_xlsx,
+        "nova_to_orc" => nova_to_orc,
+        "nova_from_orc" => nova_from_orc,
+        _ => return None,
+    };
+    let allowed = crate::security::require_file_read().and_then(|()| {
+        if READ_ONLY.contains(&name) {
+            Ok(())
+        } else {
+            crate::security::require_file_write()
+        }
+    });
+    Some(allowed.and_then(|()| f(args)))
+}
+
+// -- Apache Parquet ------------------------------------------------------------
+// nova_to_parquet writes a standard Parquet file (src/parquet.rs); nova_from_parquet reads one. Files written by
+// older versions in the private "KPAR" layout can still be read back by nova_from_parquet.
 
 /// nova_to_parquet(kore_path, parquet_path) → Bool
-/// Exports KORE to KORE-Parquet columnar binary layout (nova-native, not Apache Parquet).
+/// Exports a KORE file as Apache Parquet (uncompressed, PLAIN, nullable columns); DuckDB, Spark, pandas and
+/// Polars read it.
 pub fn nova_to_parquet(args: &[Value]) -> Result<Value, VmError> {
     if args.len() != 2 {
         return Err(VmError::runtime_error(
@@ -2649,74 +2743,22 @@ pub fn nova_to_parquet(args: &[Value]) -> Result<Value, VmError> {
     };
     let data = std::fs::read(&kore_path)
         .map_err(|e| VmError::runtime_error(format!("nova_to_parquet: cannot read '{}': {}", kore_path, e)))?;
-    let (h, col_names, cols) = decode_all_columns(&data)?;
-
-    let mut out: Vec<u8> = Vec::new();
-    // Magic: "KPAR" (KORE-Parquet)
-    out.extend_from_slice(b"KPAR");
-    // ncols u16 LE, nrows u32 LE
-    out.extend_from_slice(&(col_names.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(h.nrows as u32).to_le_bytes());
-
-    // Write each column as a compressed block (same Nova compress pipeline)
-    let mut col_offsets: Vec<(String, u8, u64, u32)> = Vec::new(); // (name, type_algo, offset, comp_len)
-    for (ci, col) in cols.iter().enumerate() {
-        // Determine type
-        let type_tag: u8 = match col.first() {
-            Some(Value::Bool(_)) => 3,
-            Some(Value::Number(n)) if n.fract() == 0.0 => 0,
-            Some(Value::Number(_)) => 1,
-            _ => 2,
-        };
-        // Encode column data into raw bytes — use owned strings to avoid leaks
-        let strs: Vec<String> = col
-            .iter()
-            .map(|v| match v {
-                Value::Number(n) => format!("{}", n),
-                Value::Bool(b) => {
-                    if *b {
-                        "1".to_string()
-                    } else {
-                        "0".to_string()
-                    }
-                }
-                Value::Str(s) => s.clone().into_string(),
-                _ => String::new(),
-            })
-            .collect();
-        let raw: Vec<&str> = strs.iter().map(|s| s.as_str()).collect();
-        // Re-encode using Nova pipeline; capture algo for footer
-        let col_type = match type_tag {
-            0 => ColType::Int,
-            1 => ColType::Float,
-            3 => ColType::Bool,
-            _ => ColType::Str,
-        };
-        let mut col_buf = Vec::new();
-        let algo = encode_col(col_type, &raw, &mut col_buf);
-        let compressed = compress_col(&col_buf);
-        let type_algo = (type_tag << 4) | (algo & 0x0F); // pack type+algo into 1 byte
-
-        let offset = out.len() as u64;
-        col_offsets.push((col_names[ci].clone(), type_algo, offset, compressed.len() as u32));
-        // comp_len u32 LE then data
-        out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
-        out.extend_from_slice(&compressed);
-    }
-
-    // Footer: col_count entries of [ name_len(u8) name(utf8) type_algo(u8) offset(u64 LE) comp_len(u32 LE) ]
-    //   type_algo = (type_byte << 4) | algo   — both packed into one byte
-    let footer_start = out.len() as u32;
-    for (name, type_algo, offset, comp_len) in &col_offsets {
-        let nb = name.as_bytes();
-        out.push(nb.len() as u8);
-        out.extend_from_slice(nb);
-        out.push(*type_algo);
-        out.extend_from_slice(&offset.to_le_bytes());
-        out.extend_from_slice(&comp_len.to_le_bytes());
-    }
-    // Footer length at the very end (u32 LE) — enables backward seek-and-read
-    out.extend_from_slice(&footer_start.to_le_bytes());
+    let (_h, col_names, cols) = decode_all_columns(&data)?;
+    // Nova stores a missing cell as the string "EMPTY"
+    let cols: Vec<Vec<Value>> = cols
+        .into_iter()
+        .map(|c| {
+            c.into_iter()
+                .map(|v| match v {
+                    Value::Str(ref s) if s == "EMPTY" => Value::Null,
+                    other => other,
+                })
+                .collect()
+        })
+        .collect();
+    let columns = crate::parquet_native::columns_from_values(&col_names, &cols)
+        .map_err(|e| VmError::runtime_error(format!("nova_to_parquet: {e}")))?;
+    let out = crate::parquet::write(&columns).map_err(|e| VmError::runtime_error(format!("nova_to_parquet: {e}")))?;
 
     std::fs::write(&parquet_path, &out)
         .map_err(|e| VmError::runtime_error(format!("nova_to_parquet: cannot write '{}': {}", parquet_path, e)))?;
@@ -2972,9 +3014,20 @@ pub fn nova_from_parquet(args: &[Value]) -> Result<Value, VmError> {
     let data = std::fs::read(&parquet_path)
         .map_err(|e| VmError::runtime_error(format!("nova_from_parquet: cannot read '{}': {}", parquet_path, e)))?;
 
+    if data.starts_with(b"PAR1") {
+        let columns = crate::parquet::read(&data)
+            .map_err(|e| VmError::runtime_error(format!("nova_from_parquet: '{}': {}", parquet_path, e)))?;
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        let values: Vec<Vec<Value>> = columns
+            .iter()
+            .map(|c| crate::parquet_native::column_values(&c.data))
+            .collect();
+        let nrows = columns.first().map_or(0, |c| c.data.len());
+        return finish_from_columns(&names, &values, nrows, kore_path, "parquet");
+    }
     if data.len() < 10 || &data[0..4] != b"KPAR" {
         return Err(VmError::runtime_error(
-            "nova_from_parquet: not a valid KPAR file".to_string(),
+            "nova_from_parquet: not a Parquet file (and not a legacy KPAR file)".to_string(),
         ));
     }
     let ncols = u16::from_le_bytes([data[4], data[5]]) as usize;
@@ -3044,6 +3097,17 @@ pub fn nova_from_parquet(args: &[Value]) -> Result<Value, VmError> {
         all_cols.push(vals);
     }
 
+    finish_from_columns(&col_names, &all_cols, nrows, kore_path, "kpar")
+}
+
+/// Writes decoded columns into a KORE file through a temporary CSV (the route every `nova_from_*` importer uses).
+fn finish_from_columns(
+    col_names: &[String],
+    all_cols: &[Vec<Value>],
+    nrows: usize,
+    kore_path: crate::value::KStr,
+    tag: &str,
+) -> Result<Value, VmError> {
     // Build CSV → nova_write
     let mut csv = col_names.join(",");
     csv.push('\n');
@@ -3078,9 +3142,9 @@ pub fn nova_from_parquet(args: &[Value]) -> Result<Value, VmError> {
         csv.push('\n');
     }
 
-    let tmp = format!("{}.tmp_kpar.csv", kore_path);
+    let tmp = format!("{}.tmp_{}.csv", kore_path, tag);
     std::fs::write(&tmp, csv.as_bytes())
-        .map_err(|e| VmError::runtime_error(format!("nova_from_parquet: tmp write error: {}", e)))?;
+        .map_err(|e| VmError::runtime_error(format!("nova_from_{tag}: tmp write error: {}", e)))?;
     let result = nova_write(&[Value::Str(tmp.clone().into()), Value::Str(kore_path)]);
     let _ = std::fs::remove_file(&tmp);
     result

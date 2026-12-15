@@ -851,6 +851,7 @@ mod tests {
 //   unused-variable        warning  variable assigned but never read
 //   unreachable-code       warning  statement after return / throw / break / continue
 //   shadowed-builtin       warning  function, class, parameter or variable named like a builtin
+//   shadowed-global        warning  function assigns a top-level variable's name without `global`
 //   floor-division-comment warning  `a // 2` is a comment in Killer, not integer division
 //
 // Suppression: `# lint:ignore RULE[, RULE...]` (or `// lint:ignore ...` / `-- lint:ignore ...`)
@@ -877,6 +878,11 @@ pub const LINT_RULES: &[(&str, LintSeverity, &str)] = &[
         "shadowed-builtin",
         LintSeverity::Warning,
         "name shadows a builtin function",
+    ),
+    (
+        "shadowed-global",
+        LintSeverity::Warning,
+        "assignment in a function creates a local instead of updating the global",
     ),
     (
         "floor-division-comment",
@@ -956,6 +962,27 @@ fn assignment_target(masked: &str) -> Option<(usize, String)> {
     } else {
         None
     }
+}
+
+/// `x += 1`, `x -= 1`, ...: the target of a compound assignment at the start of a masked line.
+fn compound_assignment_target(masked: &str) -> Option<(usize, String)> {
+    let trimmed = masked.trim_start();
+    let start = masked.chars().count() - trimmed.chars().count();
+    let name: String = trimmed
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty()
+        || name.starts_with(|c: char| c.is_ascii_digit())
+        || crate::lsp_core::KEYWORDS.contains(&name.as_str())
+    {
+        return None;
+    }
+    let rest = trimmed[name.len()..].trim_start();
+    ["+=", "-=", "*=", "/=", "%="]
+        .iter()
+        .any(|op| rest.starts_with(op))
+        .then_some((start, name))
 }
 
 /// Index (char) where a trailing comment starts in `raw`, or the line length.
@@ -1191,6 +1218,8 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
                     || builtins.contains(&w.as_str())
                     || crate::net_ai::is_builtin(w)
                     || crate::lsp_core::KEYWORDS.contains(&w.as_str())
+                    || crate::imports::SPARK_FUNCTIONS.contains(&w.as_str())
+                    || crate::imports::PRELUDE_FUNCTIONS.contains(&w.as_str())
                     || matches!(w.as_str(), "super" | "this" | "assert_throws")
                 {
                     continue;
@@ -1321,6 +1350,54 @@ pub fn lint_killer(source: &str) -> Vec<LintViolation> {
         }
     }
 
+    // ---- shadowed-global -----------------------------------------------------------------------
+    // Assigning a name inside a function makes it a local unless the function says `global name`; when
+    // the same name is a top-level variable this silently leaves the global unchanged.
+    let in_fn = |i: usize| fns.iter().any(|f| f.end > f.start && i >= f.start && i <= f.end);
+    let mut top_level: HashSet<String> = HashSet::new();
+    for (i, l) in lines.iter().enumerate() {
+        if l.depth_before == 0 && !in_fn(i) {
+            if let Some((_, n)) = assignment_target(&l.masked) {
+                top_level.insert(n);
+            }
+        }
+    }
+    for f in &fns {
+        if f.end <= f.start {
+            continue;
+        }
+        let mut declared_global: HashSet<String> = HashSet::new();
+        for l in &lines[f.start + 1..=f.end] {
+            let ws = words_with_pos(&l.masked);
+            if ws.first().is_some_and(|(_, w)| w == "global") {
+                declared_global.extend(ws.into_iter().skip(1).map(|(_, w)| w));
+            }
+        }
+        for i in f.start + 1..=f.end {
+            let masked = &lines[i].masked;
+            let Some((col, name)) = assignment_target(masked).or_else(|| compound_assignment_target(masked)) else {
+                continue;
+            };
+            let explicit_local = words_with_pos(masked).first().is_some_and(|(_, w)| w == "let");
+            if explicit_local
+                || !top_level.contains(&name)
+                || declared_global.contains(&name)
+                || f.params.contains(&name)
+            {
+                continue;
+            }
+            add(
+                "shadowed-global",
+                i,
+                col,
+                format!(
+                    "`{name}` is assigned in `{}` without `global {name}`, so it makes a local and the top-level `{name}` is not changed",
+                    f.name
+                ),
+            );
+        }
+    }
+
     // ---- unreachable-code ---------------------------------------------------------------------
     for i in 0..lines.len() {
         let t = lines[i].masked.trim();
@@ -1439,6 +1516,19 @@ mod killer_rule_tests {
     }
 
     #[test]
+    fn spark_library_functions_are_not_undefined() {
+        let r = rules("s = spark_open(\"livy://h:8998\")\nprintln(spark_sql(s, \"SELECT 1\"), spark_tables(s))\nspark_close(s)\nspark_clos(s)\n");
+        assert_eq!(r, vec![("undefined-function".to_string(), 4)]);
+    }
+
+    #[test]
+    fn embedded_library_functions_are_not_undefined() {
+        let src = "m = Matrix([[1, 2], [3, 4]])\nprintln(m, matrix_zeros(2), matrix_identity(2))\nprintln(Fraction(1, 3), Complex(1, 2))\nf = open(\"a.txt\")\nprintln(f)\ngui_show(\"t\", \"<p>x</p>\")\nw = window(\"w\")\nmessage_box(\"t\", \"x\")\nprintln(w)\nMatrx([[1]])\n";
+        let r = rules(src);
+        assert_eq!(r, vec![("undefined-function".to_string(), 10)]);
+    }
+
+    #[test]
     fn unused_variable_in_function() {
         let r = rules("fn f(a) {\n  unused = a + 1\n  used = 2\n  return used\n}\nprint(f(1))\n");
         assert_eq!(r, vec![("unused-variable".to_string(), 2)]);
@@ -1462,6 +1552,17 @@ mod killer_rule_tests {
         let r = rules("len = 3\nprint(len)\nfn max(a) {\n  return a\n}\nprint(max(1))\n");
         assert!(r.contains(&("shadowed-builtin".to_string(), 1)), "{r:?}");
         assert!(r.contains(&("shadowed-builtin".to_string(), 3)), "{r:?}");
+    }
+
+    #[test]
+    fn shadowed_global() {
+        let src = "x = 1\nfn f() {\n  x = 2\n  return x\n}\nfn g() {\n  global x\n  x = 3\n}\nfn h() {\n  x += 1\n}\nfn k(x) {\n  x = 4\n  return x\n}\nfn m() {\n  let x = 5\n  return x\n}\nfn n() {\n  y = 1\n  return y\n}\nprint(f(), g(), h(), k(0), m(), n())\n";
+        let r: Vec<usize> = rules(src)
+            .into_iter()
+            .filter(|(rule, _)| rule == "shadowed-global")
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(r, vec![3, 11], "{:?}", rules(src));
     }
 
     #[test]

@@ -1,0 +1,792 @@
+# Apache Spark SQL client, written in Killer. Included automatically (never by hand) when a script calls
+# `spark_open(`, `spark_sql(`, `spark_close(` or `spark_tables(` and does not define its own `spark_open`.
+#
+#   s = spark_open("databricks://adb-123.azuredatabricks.net", {"token": "dapi...", "warehouse_id": "abc123"})
+#   rows = spark_sql(s, "SELECT id, name FROM main.default.users WHERE age > :min", {"min": 21})
+#   spark_close(s)
+#
+#   s = spark_open("livy://spark-gateway:8998", {"auth": "Bearer ...", "conf": {"spark.executor.memory": "2g"}})
+#   rows = spark_sql(s, "SELECT * FROM sales LIMIT 10")
+#   spark_close(s)
+#
+# Two REST transports, both plain HTTP calls with http_request (so the network capability and the SSRF guard apply):
+#   databricks://host[:port]   Databricks SQL Statement Execution API 2.0 (https; databricks+http:// for plain http)
+#   livy://host[:port][/path]  Apache Livy session API with kind "sql" (http; livys:// for https)
+# Spark Connect (sc://, gRPC) and the Thrift / JDBC server are not supported.
+#
+# spark_sql(s, sql, params = null) returns a list of dicts (columns in query order; a repeated column name gets _2,
+# _3, ...). Cells become numbers (BYTE SHORT INT LONG FLOAT DOUBLE DECIMAL), bools (BOOLEAN) or null; everything else
+# (STRING, DATE, TIMESTAMP, BINARY, ARRAY, MAP, STRUCT, ...) stays text. params is a dict of named parameters for
+# Databricks (`:name` markers in the SQL); Livy has no parameter binding and rejects params. SQL text is never built
+# from params on the client. Any failure (HTTP error, FAILED / CANCELED statement, timeout, malformed reply) throws
+# a text that starts with the function name and carries the server's message; no wait lasts longer than max_wait.
+# spark_close(s) ends a Livy session (a Databricks handle holds no server state). spark_tables(s[, db]) is SHOW TABLES.
+#
+# Nothing here has been run against a real Databricks workspace or Livy server, only against a scripted fake server
+# (tests/spark_client.rs) written from the published API documentation.
+#
+# opts, common: "timeout" (seconds per HTTP call, 30), "max_wait" (seconds a statement may take, 300), "poll_ms" (500),
+#   "headers" (extra dict), "allow_private" (true to reach 10.x / 192.168.x / loopback hosts), "insecure" (skip TLS check).
+# opts, databricks: "token" (required), "warehouse_id" (required), "catalog", "schema", "wait" (0 or 5..50, 10).
+# opts, livy: "auth" (full Authorization value) or "token" (Bearer), "conf" (Spark settings), "user" (proxyUser),
+#   "name", "start_timeout" (seconds until the session is idle, 300).
+
+class __SparkSession {
+  fn init(cfg) {
+    this.kind = cfg["kind"]
+    this.base = cfg["base"]
+    this.headers = cfg["headers"]
+    this.http = cfg["http"]
+    this.timeout = cfg["timeout"]
+    this.max_wait = cfg["max_wait"]
+    this.poll_ms = cfg["poll_ms"]
+    this.wait = cfg["wait"]
+    this.warehouse_id = cfg["warehouse_id"]
+    this.catalog = cfg["catalog"]
+    this.schema = cfg["schema"]
+    this.livy_id = -1
+    this.alive = true
+  }
+}
+
+fn __spark_clip(text, n) {
+  text = trim(str(text))
+  if len(text) > n {
+    return substr(text, 0, n) + "..."
+  }
+  return text
+}
+
+fn __spark_only_chars(text, allowed) {
+  for ch in text {
+    if !contains(allowed, ch) {
+      return false
+    }
+  }
+  return true
+}
+
+fn __spark_safe_id(v) {
+  if type(v) != "string" or v == "" or len(v) > 128 {
+    return false
+  }
+  return __spark_only_chars(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+}
+
+fn __spark_is_whole(v) {
+  return type(v) == "number" and v >= 0 and floor(v) == v
+}
+
+fn __spark_check_session(s, what, kind) {
+  if type(s) != "__SparkSession" {
+    throw what + ": the first argument must be the session returned by spark_open"
+  }
+  if !s.alive {
+    throw what + ": the session is closed"
+  }
+  if kind != "" and s.kind != kind {
+    throw what + ": internal error, wrong session kind"
+  }
+}
+
+fn __spark_num_opt(opts, name, dflt, lo) {
+  v = opts[name]
+  if v == null {
+    return dflt
+  }
+  if type(v) != "number" or v < lo {
+    throw "spark_open: opts." + name + " must be a number >= " + str(lo) + ", got " + __spark_clip(v, 40)
+  }
+  return v
+}
+
+fn __spark_check_opts(opts, allowed) {
+  for k in keys(opts) {
+    if !contains(allowed, "," + k + ",") {
+      throw "spark_open: unknown option \"" + k + "\"; allowed: " + join(split(trim(replace(allowed, ",", " ")), " "), ", ")
+    }
+  }
+}
+
+fn __spark_parse_url(url) {
+  if type(url) != "string" {
+    throw "spark_open: the address must be a string such as \"databricks://host\" or \"livy://host:8998\""
+  }
+  i = index_of(url, "://")
+  if i < 1 {
+    throw "spark_open: address \"" + __spark_clip(url, 60) + "\" needs a scheme: databricks://host, databricks+http://host, livy://host:8998 or livys://host"
+  }
+  scheme = lower(substr(url, 0, i))
+  rest = substr(url, i + 3, len(url) - i - 3)
+  if scheme == "databricks" {
+    kind = "databricks"
+    tls = true
+  } else if scheme == "databricks+http" {
+    kind = "databricks"
+    tls = false
+  } else if scheme == "livy" {
+    kind = "livy"
+    tls = false
+  } else if scheme == "livys" {
+    kind = "livy"
+    tls = true
+  } else {
+    throw "spark_open: unsupported scheme \"" + __spark_clip(scheme, 30) + "://\"; use databricks://, databricks+http://, livy:// or livys:// (Spark Connect sc:// and the Thrift / JDBC server are not supported)"
+  }
+  j = index_of(rest, "/")
+  hostport = j < 0 ? rest : substr(rest, 0, j)
+  path = j < 0 ? "" : substr(rest, j, len(rest) - j)
+  while ends_with(path, "/") {
+    path = substr(path, 0, len(path) - 1)
+  }
+  if hostport == "" or !__spark_only_chars(hostport, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:[]") {
+    throw "spark_open: bad host in the address (credentials, query strings and spaces do not belong in it; pass them as options)"
+  }
+  if contains(path, "?") or contains(path, "#") or contains(path, " ") or contains(path, "..") {
+    throw "spark_open: the address must not contain a query string, fragment or \"..\""
+  }
+  if kind == "databricks" and path != "" {
+    throw "spark_open: a databricks address is just the workspace host, with no path"
+  }
+  return {"kind": kind, "base": (tls ? "https://" : "http://") + hostport + path, "plain_http": !tls}
+}
+
+fn __spark_headers(extra, kind, auth) {
+  headers = {}
+  if extra != null {
+    if type(extra) != "dict" {
+      throw "spark_open: opts.headers must be a dict"
+    }
+    for k in keys(extra) {
+      if lower(k) == "authorization" {
+        throw "spark_open: set the credentials with opts.token or opts.auth, not in opts.headers"
+      }
+      headers[k] = str(extra[k])
+    }
+  }
+  if auth != null {
+    headers["Authorization"] = auth
+  }
+  if kind == "livy" {
+    headers["X-Requested-By"] = "killer"
+  }
+  return headers
+}
+
+fn spark_open(url, opts = {}) {
+  if type(opts) != "dict" {
+    throw "spark_open: the options must be a dict"
+  }
+  target = __spark_parse_url(url)
+  kind = target["kind"]
+  if kind == "databricks" {
+    __spark_check_opts(opts, ",token,warehouse_id,catalog,schema,wait,headers,timeout,max_wait,poll_ms,allow_private,insecure,")
+  } else {
+    __spark_check_opts(opts, ",auth,token,conf,user,name,start_timeout,headers,timeout,max_wait,poll_ms,allow_private,insecure,")
+  }
+  auth = null
+  if opts["token"] != null {
+    if type(opts["token"]) != "string" or opts["token"] == "" {
+      throw "spark_open: opts.token must be a non-empty string"
+    }
+    auth = "Bearer " + opts["token"]
+  }
+  if kind == "livy" and opts["auth"] != null {
+    if auth != null {
+      throw "spark_open: give opts.token or opts.auth, not both"
+    }
+    if type(opts["auth"]) != "string" or opts["auth"] == "" {
+      throw "spark_open: opts.auth must be a non-empty string such as \"Bearer abc\" or \"Basic dXNlcjpwdw==\""
+    }
+    auth = opts["auth"]
+  }
+  if kind == "databricks" {
+    if auth == null {
+      throw "spark_open: a databricks address needs opts.token (a personal access token or an OAuth token)"
+    }
+    if type(opts["warehouse_id"]) != "string" or opts["warehouse_id"] == "" {
+      throw "spark_open: a databricks address needs opts.warehouse_id (the id of a SQL warehouse)"
+    }
+    for name in ["catalog", "schema"] {
+      if opts[name] != null and (type(opts[name]) != "string" or opts[name] == "") {
+        throw "spark_open: opts." + name + " must be a non-empty string"
+      }
+    }
+  }
+  wait = __spark_num_opt(opts, "wait", 10, 0)
+  if wait != 0 and (wait < 5 or wait > 50 or floor(wait) != wait) {
+    throw "spark_open: opts.wait must be 0 (asynchronous) or a whole number of seconds from 5 to 50"
+  }
+  s = new __SparkSession({
+    "kind": kind,
+    "base": target["base"],
+    "headers": __spark_headers(opts["headers"], kind, auth),
+    "http": {
+      "allow_http": target["plain_http"],
+      "allow_private": opts["allow_private"] == true,
+      "insecure": opts["insecure"] == true
+    },
+    "timeout": __spark_num_opt(opts, "timeout", 30, 1),
+    "max_wait": __spark_num_opt(opts, "max_wait", 300, 1),
+    "poll_ms": floor(__spark_num_opt(opts, "poll_ms", 500, 1)),
+    "wait": wait,
+    "warehouse_id": opts["warehouse_id"],
+    "catalog": opts["catalog"],
+    "schema": opts["schema"]
+  })
+  if kind == "livy" {
+    __spark_livy_start(s, opts)
+  }
+  return s
+}
+
+fn spark_close(s) {
+  if type(s) != "__SparkSession" {
+    throw "spark_close: the argument must be the session returned by spark_open"
+  }
+  if !s.alive {
+    return false
+  }
+  s.alive = false
+  if s.kind == "livy" and s.livy_id >= 0 {
+    __spark_call(s, "spark_close", "DELETE", "/sessions/" + str(s.livy_id), null, 0, 0, true)
+  }
+  return true
+}
+
+fn spark_sql(s, sql, params = null) {
+  __spark_check_session(s, "spark_sql", "")
+  if type(sql) != "string" or trim(sql) == "" {
+    throw "spark_sql: the SQL must be a non-empty string"
+  }
+  if s.kind == "livy" {
+    return __spark_livy_sql(s, sql, params)
+  }
+  return __spark_db_sql(s, sql, params)
+}
+
+fn spark_tables(s, db = null) {
+  __spark_check_session(s, "spark_tables", "")
+  if db == null {
+    return spark_sql(s, "SHOW TABLES")
+  }
+  if type(db) != "string" or db == "" or !__spark_only_chars(db, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") {
+    throw "spark_tables: the database name may only contain letters, digits, _ and ."
+  }
+  return spark_sql(s, "SHOW TABLES IN " + db)
+}
+
+fn __spark_http_error(what, resp) {
+  status = resp["status"]
+  msg = ""
+  code = ""
+  try {
+    j = json_parse(resp["body"])
+    if type(j) == "dict" {
+      for k in ["message", "msg", "error_description", "error"] {
+        if msg == "" and type(j[k]) == "string" {
+          msg = j[k]
+        }
+      }
+      if type(j["error_code"]) == "string" {
+        code = " " + j["error_code"]
+      }
+    }
+  } catch e {
+    msg = ""
+  }
+  if msg == "" {
+    msg = __spark_clip(resp["body"], 300)
+  }
+  if msg == "" {
+    msg = "(empty response)"
+  }
+  hint = ""
+  if status == 401 or status == 403 {
+    hint = " (check the token or credentials)"
+  }
+  throw what + ": server answered HTTP " + str(status) + code + ": " + __spark_clip(msg, 500) + hint
+}
+
+# One HTTP call; returns the parsed JSON object. lenient: an empty body is accepted (DELETE, cancel).
+fn __spark_call(s, what, method, path, body = null, retries = 0, timeout = 0, lenient = false) {
+  headers = {}
+  for k in keys(s.headers) {
+    headers[k] = s.headers[k]
+  }
+  headers["Accept"] = "application/json"
+  req = {
+    "method": method,
+    "url": s.base + path,
+    "headers": headers,
+    "timeout": timeout > 0 ? timeout : s.timeout,
+    "retries": retries,
+    "allow_http": s.http["allow_http"],
+    "allow_private": s.http["allow_private"],
+    "insecure": s.http["insecure"]
+  }
+  if body != null {
+    headers["Content-Type"] = "application/json"
+    req["body"] = json_encode(body)
+  }
+  resp = null
+  try {
+    resp = http_request(req)
+  } catch e {
+    throw what + ": cannot complete " + method + " " + path + " on " + s.base + ": " + __spark_clip(e, 300)
+  }
+  if resp["status"] < 200 or resp["status"] >= 300 {
+    __spark_http_error(what, resp)
+  }
+  text = trim(resp["body"])
+  if text == "" and lenient {
+    return {}
+  }
+  j = null
+  try {
+    j = json_parse(text)
+  } catch e {
+    throw what + ": malformed JSON in the reply to " + method + " " + path + ": " + __spark_clip(e, 120) + " (body starts: " + __spark_clip(text, 80) + ")"
+  }
+  if type(j) != "dict" {
+    throw what + ": unexpected reply to " + method + " " + path + ": expected a JSON object"
+  }
+  return j
+}
+
+fn __spark_kind(type_name, livy) {
+  t = lower(str(type_name))
+  if livy {
+    if starts_with(t, "decimal") {
+      return "float"
+    }
+    if t == "integer" or t == "long" or t == "short" or t == "byte" {
+      return "int"
+    }
+  } else {
+    if t == "int" or t == "long" or t == "short" or t == "byte" {
+      return "int"
+    }
+    if t == "decimal" {
+      return "float"
+    }
+  }
+  if t == "float" or t == "double" {
+    return "float"
+  }
+  if t == "boolean" {
+    return "bool"
+  }
+  if t == "null" or t == "void" {
+    return "null"
+  }
+  return "str"
+}
+
+fn __spark_cell(v, kind) {
+  if v == null or kind == "null" {
+    return null
+  }
+  if type(v) != "string" {
+    return v
+  }
+  if kind == "bool" {
+    if v == "true" {
+      return true
+    }
+    if v == "false" {
+      return false
+    }
+    return v
+  }
+  if kind == "int" or kind == "float" {
+    if v == "NaN" {
+      return parse_float("NaN")
+    }
+    if v == "Infinity" {
+      return 1e999
+    }
+    if v == "-Infinity" {
+      return -1e999
+    }
+    if v == "" or !__spark_only_chars(v, "0123456789+-.eE") {
+      return v
+    }
+    try {
+      n = json_parse(v)
+      if type(n) == "number" or type(n) == "bigint" {
+        return n
+      }
+    } catch e {
+      return v
+    }
+  }
+  return v
+}
+
+fn __spark_names(raw) {
+  names = []
+  seen = {}
+  for name in raw {
+    unique = name
+    k = 2
+    while unique in seen {
+      unique = name + "_" + str(k)
+      k = k + 1
+    }
+    seen[unique] = true
+    push(names, unique)
+  }
+  return names
+}
+
+fn __spark_row(names, kinds, cells, what) {
+  if type(cells) != "array" or len(cells) != len(names) {
+    throw what + ": a result row does not match the schema (" + str(len(names)) + " columns expected)"
+  }
+  row = {}
+  for i in range(len(names)) {
+    row[names[i]] = __spark_cell(cells[i], kinds[i])
+  }
+  return row
+}
+
+fn __spark_timeout_error(what, id, waited) {
+  return what + ": timed out after " + str(waited) + " s waiting for " + id
+}
+
+# ---- Databricks SQL Statement Execution API 2.0 ----
+
+fn __spark_db_params(params) {
+  if params == null {
+    return null
+  }
+  if type(params) != "dict" {
+    throw "spark_sql: Databricks takes named parameters only: pass a dict such as {\"min\": 21} for `:min` markers (the Statement Execution API has no positional ? markers)"
+  }
+  out = []
+  for name in keys(params) {
+    if name == "" or !__spark_only_chars(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") or contains("0123456789", substr(name, 0, 1)) {
+      throw "spark_sql: bad parameter name \"" + __spark_clip(name, 40) + "\" (letters, digits and _, not starting with a digit)"
+    }
+    v = params[name]
+    t = type(v)
+    if v == null {
+      push(out, {"name": name, "value": null})
+    } else if t == "string" {
+      push(out, {"name": name, "value": v})
+    } else if t == "bool" {
+      push(out, {"name": name, "value": v ? "true" : "false", "type": "BOOLEAN"})
+    } else if t == "number" or t == "bigint" {
+      if v != v or v > 1e308 or v < -1e308 {
+        throw "spark_sql: parameter \"" + name + "\" is not a finite number"
+      }
+      push(out, {"name": name, "value": str(v), "type": (t == "bigint" or floor(v) == v) ? "BIGINT" : "DOUBLE"})
+    } else {
+      throw "spark_sql: parameter \"" + name + "\" must be a string, number, bool or null, not " + t
+    }
+  }
+  return out
+}
+
+fn __spark_db_cancel(s, id) {
+  try {
+    __spark_call(s, "spark_sql", "POST", "/api/2.0/sql/statements/" + id + "/cancel", null, 0, 10, true)
+  } catch e {
+    return false
+  }
+  return true
+}
+
+fn __spark_db_sql(s, sql, params) {
+  start = time_ms()
+  deadline = start + s.max_wait * 1000
+  wait = s.wait
+  if wait > s.max_wait {
+    wait = s.max_wait >= 5 ? floor(s.max_wait) : 0
+  }
+  body = {
+    "warehouse_id": s.warehouse_id,
+    "statement": sql,
+    "wait_timeout": str(wait) + "s",
+    "on_wait_timeout": "CONTINUE",
+    "format": "JSON_ARRAY",
+    "disposition": "INLINE"
+  }
+  if s.catalog != null {
+    body["catalog"] = s.catalog
+  }
+  if s.schema != null {
+    body["schema"] = s.schema
+  }
+  plist = __spark_db_params(params)
+  if plist != null and len(plist) > 0 {
+    body["parameters"] = plist
+  }
+  st = __spark_call(s, "spark_sql", "POST", "/api/2.0/sql/statements", body, 0, s.timeout + wait)
+  id = st["statement_id"]
+  if !__spark_safe_id(id) {
+    throw "spark_sql: the reply has no usable statement_id"
+  }
+  interval = s.poll_ms
+  while true {
+    state = type(st["status"]) == "dict" ? st["status"]["state"] : null
+    if state == "SUCCEEDED" {
+      return __spark_db_rows(s, st, id, deadline)
+    }
+    if state == "FAILED" {
+      err = st["status"]["error"]
+      msg = "no message"
+      code = ""
+      if type(err) == "dict" {
+        if type(err["message"]) == "string" {
+          msg = err["message"]
+        }
+        parts = []
+        if type(err["error_code"]) == "string" {
+          push(parts, err["error_code"])
+        }
+        if type(err["sql_state"]) == "string" {
+          push(parts, "SQLSTATE " + err["sql_state"])
+        }
+        if len(parts) > 0 {
+          code = " [" + join(parts, ", ") + "]"
+        }
+      }
+      throw "spark_sql: statement failed" + code + ": " + __spark_clip(msg, 2000) + " (statement_id " + id + ")"
+    }
+    if state == "CANCELED" {
+      throw "spark_sql: statement was canceled (statement_id " + id + ")"
+    }
+    if state == "CLOSED" {
+      throw "spark_sql: statement was closed before its result could be read (statement_id " + id + ")"
+    }
+    if state != "PENDING" and state != "RUNNING" {
+      throw "spark_sql: unexpected statement state " + __spark_clip(state, 40) + " (statement_id " + id + ")"
+    }
+    remaining = deadline - time_ms()
+    if remaining <= 0 {
+      __spark_db_cancel(s, id)
+      throw __spark_timeout_error("spark_sql", "statement " + id, s.max_wait) + "; cancel requested"
+    }
+    sleep_ms(min(interval, remaining))
+    interval = min(floor(interval * 1.5), max(2000, s.poll_ms))
+    st = __spark_call(s, "spark_sql", "GET", "/api/2.0/sql/statements/" + id, null, 2)
+  }
+}
+
+fn __spark_db_rows(s, st, id, deadline) {
+  manifest = st["manifest"]
+  if type(manifest) != "dict" {
+    return []
+  }
+  if manifest["truncated"] == true {
+    throw "spark_sql: the server truncated the result (statement_id " + id + ")"
+  }
+  schema = manifest["schema"]
+  raw = []
+  kinds = []
+  if type(schema) == "dict" and type(schema["columns"]) == "array" {
+    for col in schema["columns"] {
+      if type(col) != "dict" or type(col["name"]) != "string" {
+        throw "spark_sql: the result schema has a column without a name"
+      }
+      push(raw, col["name"])
+      push(kinds, __spark_kind(col["type_name"], false))
+    }
+  }
+  names = __spark_names(raw)
+  rows = []
+  chunk = st["result"]
+  count = 0
+  previous = ""
+  while type(chunk) == "dict" {
+    data = chunk["data_array"]
+    if data != null {
+      if type(data) != "array" {
+        throw "spark_sql: data_array is not a list"
+      }
+      for cells in data {
+        push(rows, __spark_row(names, kinds, cells, "spark_sql"))
+      }
+    }
+    link = chunk["next_chunk_internal_link"]
+    if (link == null or link == "") and type(chunk["next_chunk_index"]) == "number" {
+      link = "/api/2.0/sql/statements/" + id + "/result/chunks/" + str(chunk["next_chunk_index"])
+    }
+    if link == null or link == "" {
+      break
+    }
+    count = count + 1
+    if type(link) != "string" or !starts_with(link, "/api/2.0/sql/statements/") or contains(link, "..") or link == previous or count > 100000 {
+      throw "spark_sql: the server gave an unusable next-chunk link (statement_id " + id + ")"
+    }
+    if time_ms() > deadline {
+      throw __spark_timeout_error("spark_sql", "the result chunks of statement " + id, s.max_wait)
+    }
+    previous = link
+    chunk = __spark_call(s, "spark_sql", "GET", link, null, 2)
+    if chunk["data_array"] == null and type(chunk["result"]) == "dict" {
+      chunk = chunk["result"]
+    }
+  }
+  return rows
+}
+
+# ---- Apache Livy ----
+
+fn __spark_livy_start(s, opts) {
+  start_timeout = __spark_num_opt(opts, "start_timeout", 300, 1)
+  body = {"kind": "sql"}
+  if opts["conf"] != null {
+    if type(opts["conf"]) != "dict" {
+      throw "spark_open: opts.conf must be a dict of Spark settings"
+    }
+    body["conf"] = opts["conf"]
+  }
+  if opts["user"] != null {
+    body["proxyUser"] = str(opts["user"])
+  }
+  if opts["name"] != null {
+    body["name"] = str(opts["name"])
+  }
+  sess = __spark_call(s, "spark_open", "POST", "/sessions", body)
+  if !__spark_is_whole(sess["id"]) {
+    throw "spark_open: the reply to POST /sessions has no session id"
+  }
+  s.livy_id = sess["id"]
+  path = "/sessions/" + str(s.livy_id)
+  deadline = time_ms() + start_timeout * 1000
+  state = sess["state"]
+  interval = s.poll_ms
+  while state != "idle" {
+    if state == "error" or state == "dead" or state == "killed" or state == "shutting_down" or state == "success" {
+      detail = __spark_livy_log(s, path)
+      __spark_livy_drop(s)
+      throw "spark_open: the Livy session ended in state \"" + state + "\" before it was ready" + detail
+    }
+    if time_ms() >= deadline {
+      __spark_livy_drop(s)
+      throw __spark_timeout_error("spark_open", "Livy session " + str(sess["id"]) + " to become idle (state \"" + __spark_clip(state, 30) + "\")", start_timeout) + "; session deleted"
+    }
+    sleep_ms(min(interval, max(1, deadline - time_ms())))
+    interval = min(floor(interval * 1.5), max(2000, s.poll_ms))
+    state = __spark_call(s, "spark_open", "GET", path + "/state", null, 2)["state"]
+  }
+}
+
+# Best effort: the last log lines of a session that failed to start.
+fn __spark_livy_log(s, path) {
+  try {
+    j = __spark_call(s, "spark_open", "GET", path + "/log?size=20", null, 0, 10)
+    if type(j["log"]) == "array" and len(j["log"]) > 0 {
+      return "; log: " + __spark_clip(join(j["log"], " | "), 600)
+    }
+  } catch e {
+    return ""
+  }
+  return ""
+}
+
+fn __spark_livy_drop(s) {
+  id = s.livy_id
+  s.livy_id = -1
+  s.alive = false
+  try {
+    __spark_call(s, "spark_open", "DELETE", "/sessions/" + str(id), null, 0, 10, true)
+  } catch e {
+    return false
+  }
+  return true
+}
+
+fn __spark_livy_sql(s, sql, params) {
+  if params != null and !((type(params) == "dict" or type(params) == "array") and len(params) == 0) {
+    throw "spark_sql: Livy has no parameter binding; write the values into the SQL yourself, quoting and escaping them, or use a databricks:// session"
+  }
+  deadline = time_ms() + s.max_wait * 1000
+  base = "/sessions/" + str(s.livy_id) + "/statements"
+  st = __spark_call(s, "spark_sql", "POST", base, {"code": sql, "kind": "sql"})
+  if !__spark_is_whole(st["id"]) {
+    throw "spark_sql: the reply to POST " + base + " has no statement id"
+  }
+  path = base + "/" + str(st["id"])
+  interval = s.poll_ms
+  while true {
+    state = st["state"]
+    if state == "available" {
+      return __spark_livy_rows(st["output"])
+    }
+    if state == "error" {
+      throw "spark_sql: statement failed: " + __spark_livy_failure(st["output"])
+    }
+    if state == "cancelled" or state == "cancelling" {
+      throw "spark_sql: statement was canceled (statement " + str(st["id"]) + ")"
+    }
+    if state != "waiting" and state != "running" {
+      throw "spark_sql: unexpected statement state " + __spark_clip(state, 40)
+    }
+    remaining = deadline - time_ms()
+    if remaining <= 0 {
+      __spark_livy_cancel(s, path)
+      throw __spark_timeout_error("spark_sql", "statement " + str(st["id"]), s.max_wait) + "; cancel requested"
+    }
+    sleep_ms(min(interval, remaining))
+    interval = min(floor(interval * 1.5), max(2000, s.poll_ms))
+    st = __spark_call(s, "spark_sql", "GET", path, null, 2)
+  }
+}
+
+fn __spark_livy_cancel(s, path) {
+  try {
+    __spark_call(s, "spark_sql", "POST", path + "/cancel", null, 0, 10, true)
+  } catch e {
+    return false
+  }
+  return true
+}
+
+fn __spark_livy_failure(out) {
+  if type(out) == "dict" {
+    if type(out["evalue"]) == "string" and out["evalue"] != "" {
+      return __spark_clip(out["evalue"], 2000)
+    }
+    if type(out["ename"]) == "string" {
+      return __spark_clip(out["ename"], 200)
+    }
+  }
+  return "no message"
+}
+
+fn __spark_livy_rows(out) {
+  if type(out) != "dict" {
+    throw "spark_sql: the statement finished without output"
+  }
+  if out["status"] != "ok" {
+    throw "spark_sql: statement failed: " + __spark_livy_failure(out)
+  }
+  data = out["data"]
+  table = type(data) == "dict" ? data["application/json"] : null
+  if type(table) != "dict" {
+    return []
+  }
+  fields = type(table["schema"]) == "dict" ? table["schema"]["fields"] : null
+  if type(fields) != "array" or type(table["data"]) != "array" {
+    throw "spark_sql: the Livy output has no schema or data"
+  }
+  raw = []
+  kinds = []
+  for f in fields {
+    if type(f) != "dict" or type(f["name"]) != "string" {
+      throw "spark_sql: the result schema has a column without a name"
+    }
+    push(raw, f["name"])
+    push(kinds, __spark_kind(f["type"], true))
+  }
+  names = __spark_names(raw)
+  rows = []
+  for cells in table["data"] {
+    push(rows, __spark_row(names, kinds, cells, "spark_sql"))
+  }
+  return rows
+}

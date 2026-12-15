@@ -104,6 +104,58 @@ pub fn big(v: BigInt) -> Value {
     Value::BigInt(Rc::new(v))
 }
 
+/// A 64-bit integer from outside (a database, a file, a protocol) as a script value: a plain number while it is
+/// exact in an `f64` (|n| <= 2^53), otherwise an exact `BigInt`, so no digit is lost.
+pub fn from_i64(i: i64) -> Value {
+    if i.unsigned_abs() <= (1u64 << 53) {
+        Value::Number(i as f64)
+    } else {
+        big(BigInt::from_i64(i))
+    }
+}
+
+/// [`from_i64`] for an unsigned 64-bit integer.
+pub fn from_u64(u: u64) -> Value {
+    if u <= (1u64 << 53) {
+        Value::Number(u as f64)
+    } else {
+        big(BigInt::from_u64(u))
+    }
+}
+
+/// [`from_i64`] for a 128-bit integer (DuckDB HUGEINT).
+pub fn from_i128(i: i128) -> Value {
+    match i64::try_from(i) {
+        Ok(small) => from_i64(small),
+        Err(_) => BigInt::parse(&i.to_string()).map_or(Value::Number(i as f64), big),
+    }
+}
+
+/// The 64-bit integer a script value stands for: a whole number or `Integer` that fits, or a `BigInt` that fits.
+pub fn to_i64(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) if n.fract() == 0.0 && n.abs() < 9.2e18 => Some(*n as i64),
+        Value::Integer(i) => Some(*i),
+        Value::BigInt(b) => b.to_i64(),
+        _ => None,
+    }
+}
+
+/// An integer found in text from a protocol (`"-123"`): an exact script value when it has no fraction and fits
+/// the integer range of the source, else `None`.
+pub fn from_decimal_text(text: &str) -> Option<Value> {
+    let t = text.trim();
+    let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let b = BigInt::parse(t.strip_prefix('+').unwrap_or(t)).ok()?;
+    match b.to_i64() {
+        Some(i) => Some(from_i64(i)),
+        None => Some(big(b)),
+    }
+}
+
 // ---- automatic promotion of whole-number results -------------------------------------------------
 //
 // A plain number is an f64, exact for whole numbers only up to 2^53. When both operands of `+ - * **`
@@ -680,6 +732,47 @@ mod huge_div_tests {
         match v {
             Value::Number(n) => assert!((n - 10.0).abs() < 1e-9),
             o => panic!("{:?}", o),
+        }
+    }
+}
+
+#[cfg(test)]
+mod exact_int_tests {
+    use super::*;
+
+    #[test]
+    fn integers_from_outside_keep_every_digit() {
+        assert_eq!(from_i64(7), Value::Number(7.0));
+        assert_eq!(from_i64(1 << 53), Value::Number(9007199254740992.0));
+        assert!(matches!(from_i64((1 << 53) + 1), Value::BigInt(_)));
+        assert_eq!(from_i64(i64::MAX).to_string(), "9223372036854775807");
+        assert_eq!(from_i64(i64::MIN).to_string(), "-9223372036854775808");
+        assert_eq!(from_u64(u64::MAX).to_string(), "18446744073709551615");
+        assert_eq!(
+            from_i128(i128::MAX).to_string(),
+            "170141183460469231731687303715884105727"
+        );
+        assert_eq!(from_i128(-5), Value::Number(-5.0));
+        for n in [0i64, 1, -1, 1 << 53, (1 << 53) + 1, i64::MAX, i64::MIN] {
+            assert_eq!(to_i64(&from_i64(n)), Some(n), "{n}");
+        }
+        assert_eq!(to_i64(&Value::Number(2.5)), None);
+        assert_eq!(to_i64(&Value::Str("5".into())), None);
+    }
+
+    #[test]
+    fn decimal_text_is_an_integer_only_when_it_has_no_fraction() {
+        assert_eq!(from_decimal_text("+42"), Some(Value::Number(42.0)));
+        assert_eq!(
+            from_decimal_text("123456789012345678901234567890").map(|v| v.to_string()),
+            Some("123456789012345678901234567890".to_string())
+        );
+        assert_eq!(
+            to_i64(&from_decimal_text("123456789012345678901234567890").unwrap_or(Value::Null)),
+            None
+        );
+        for bad in ["12.5", "", "-", "1e5", "0x10", "abc"] {
+            assert!(from_decimal_text(bad).is_none(), "{bad}");
         }
     }
 }

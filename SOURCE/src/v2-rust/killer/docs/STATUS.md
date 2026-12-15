@@ -108,7 +108,11 @@ python docs/check_examples.py
 
 Moved with `git mv` into `archive/uncompiled/` and removed from the build; none of these are features:
 
-- `kafka/` (the Kafka client was a mock), `spark/`, `cluster_coordinator.rs` and its test
+- `kafka/` (the Kafka client was a mock), `spark/` (the mock; Spark is now a REST client, `spark_*`, written in Killer),
+  `cluster_coordinator.rs` and its test
+- `kafka/` (the Kafka client was a mock; the `kafka_*` builtins now in `src/kafka_native.rs` are a new, separate
+  client that speaks the real wire protocol, see FEATURES.md for exactly what was and was not verified),
+  `spark/`, `cluster_coordinator.rs` and its test
   (`cluster_demo_test.rs`; the `cluster-demo-tests` Cargo feature now gates nothing).
 - `llm_client.rs` (returned canned text; use `crate::llm` for real calls), `agent_framework.rs` (fake
   act/observe), `websocket.rs` (simulated; the `websocket_new` / `websocket_server_new` builtins were removed;

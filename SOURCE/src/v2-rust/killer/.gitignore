@@ -1,4 +1,6 @@
 target/
+# extra build directories (CARGO_TARGET_DIR=target_<name>)
+target_*/
 
 # Compiled artifacts that end up at the crate root during dev
 *.rcgu.o

@@ -365,10 +365,88 @@ pub fn silent_decrement(source: &str) -> Option<usize> {
     None
 }
 
+/// Names other languages (and earlier guesses) use for a Killer builtin: `now_ms` is too far from
+/// `time_ms` for an edit-distance match.
+const ALIASES: &[(&str, &str)] = &[
+    ("now_ms", "time_ms"),
+    ("millis", "time_ms"),
+    ("current_time_ms", "time_ms"),
+    ("print_line", "println"),
+    ("puts", "println"),
+    ("length", "len"),
+];
+
+/// Levenshtein distance between two names.
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = if ca == *cb {
+                diagonal
+            } else {
+                1 + diagonal.min(above).min(row[j])
+            };
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// The closest of `candidates` to the unknown `name`, when it is near enough to be a typo (about one
+/// edit per three letters, at most three), or a known alias for a builtin among the candidates.
+pub fn closest_name<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let limit = (name.chars().count() / 3).clamp(1, 3);
+    let mut best: Option<(&str, usize)> = None;
+    let mut alias: Option<&str> = None;
+    for candidate in candidates {
+        if candidate == name {
+            continue;
+        }
+        if ALIASES.iter().any(|(from, to)| *from == name && *to == candidate) {
+            alias = Some(candidate);
+        }
+        let dist = edit_distance(name, candidate);
+        if dist <= limit && best.is_none_or(|(_, d)| dist < d) {
+            best = Some((candidate, dist));
+        }
+    }
+    alias.or(best.map(|(c, _)| c))
+}
+
+/// ` -- did you mean 'x'?` for an unknown function, or an empty string when nothing is close.
+pub fn did_you_mean<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> String {
+    closest_name(name, candidates).map_or_else(String::new, |c| format!(" -- did you mean `{c}`?"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn edit_distance_counts_single_character_edits() {
+        assert_eq!(edit_distance("", ""), 0);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("", "abc"), 3);
+        assert_eq!(edit_distance("héllo", "hello"), 1);
+    }
+
+    #[test]
+    fn closest_name_suggests_typos_and_aliases_only() {
+        let names = ["time_ms", "println", "helper_one", "len"];
+        assert_eq!(closest_name("helper_on", names), Some("helper_one"));
+        assert_eq!(closest_name("printn", names), Some("println"));
+        assert_eq!(closest_name("now_ms", names), Some("time_ms"));
+        assert_eq!(closest_name("totally_different", names), None);
+        // a short name must not match everything within three edits
+        assert_eq!(closest_name("ab", names), None);
+        assert_eq!(did_you_mean("zzz_zzz", names), "");
+        assert_eq!(did_you_mean("printn", names), " -- did you mean `println`?");
+    }
     #[test]
     fn unterminated_strings_are_found_on_their_starting_line() {
         assert_eq!(unterminated_string("x = 1\ns = \"abc\ndef\"\n"), Some((2, '"')));

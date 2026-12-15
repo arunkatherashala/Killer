@@ -4,6 +4,123 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Trust fixes
+- **64-bit integers stay exact in every data layer.** Killer already had exact big integers (`123n`, automatic
+  promotion at 2^53, `json_parse`), but the new data layers still rounded an integer beyond 2^53 to a double or
+  returned it as text. Parquet INT64, DuckDB BIGINT / UBIGINT / HUGEINT, SQLite INTEGER, PostgreSQL int8 and whole
+  numerics, MySQL BIGINT and whole DECIMALs, Redis integer replies and Kafka offsets now come back as an exact
+  `bigint` beyond 2^53 (a plain number up to it), and a big integer works as a parameter or a Parquet value
+  (`bigint_ops::from_i64`, `to_i64`, `from_decimal_text`). An integer beyond 64 bits in a Parquet column is refused.
+  Checked against real PostgreSQL 19 and MySQL 8.3 servers (i64 max / min, unsigned max, 30-digit numerics).
+- **`nova_*(...)` call forms work.** `nova_write`, `nova_to_parquet`, `nova_head`, `nova_info` and the other 50 Nova
+  builtins answered "use Killer (full) for Nova data operations" and did nothing; only the dot-notation
+  (`"x.csv".to("x.kore")`) worked. They now run the real functions (`nova::dispatch`), checked against the file read
+  and write capabilities. tests/nova_builtins.rs. (`nova_to_orc` writes the private KORC layout, not Apache ORC.)
+- **`killer lint` no longer calls the embedded libraries undefined**: `Matrix`, `matrix_zeros`, `matrix_identity`,
+  `Fraction`, `Complex`, `open`, `File`, `gui_show`, `window`, `message_box` (and `spark_*`) were reported as
+  `undefined-function`.
+- **PostgreSQL verified against a real server** (PostgreSQL 19 from conda-forge, SCRAM-SHA-256): `conn_*` with
+  parameters, NULLs, numeric, dates, jsonb, arrays, SQLSTATE errors and a wrong password; the live tests run when
+  `KILLER_PG_URL` is set.
+
+### Spark SQL client (REST)
+- **`spark_open`, `spark_sql`, `spark_close`, `spark_tables`**: a Spark SQL client written in Killer
+  (`src/std/spark.killer`, included automatically when a script calls them, like `Matrix` and `open`). Spark is a
+  cluster, so Killer is a client of its two REST front ends: `databricks://host` (Databricks SQL Statement Execution
+  API 2.0: bearer token, `warehouse_id`, `catalog` / `schema`, named `:param` parameters, PENDING / RUNNING polling,
+  chunked inline results, cancel on timeout, `status.error` messages) and `livy://host:8998` (Apache Livy `sql`
+  session: create, wait for idle, poll statements, `evalue` errors, `DELETE` on close). Rows are an array of dicts in
+  column order; INT / LONG / DECIMAL / DOUBLE become numbers, BOOLEAN a bool, the rest text. Every wait is bounded
+  (`max_wait`, `timeout`, `start_timeout`), errors carry the server's message, SQL text is never built from
+  parameters on the client. Spark Connect (gRPC) and the Thrift / JDBC server are not supported. **Tested only
+  against a scripted fake server** written from the API documentation (`tests/spark_client.rs`); never run against a
+  real Databricks workspace or Livy server.
+### MySQL / MariaDB client
+- **`mysql_connect` / `mysql_query` / `mysql_exec` / `mysql_ping` / `mysql_close`** (`src/mysql_client.rs`, no new
+  crates; SHA-1 from `net_sock`, SHA-256 from the existing `sha2`): the MySQL Client/Server protocol on `std::net`.
+  `mysql://user:password@host[:3306]/db` (or a dict), `mysql_native_password` and `caching_sha2_password` logins
+  (auth-switch and fast path handled), `COM_QUERY` for plain statements and real server-side prepared statements
+  (`COM_STMT_PREPARE` / `COM_STMT_EXECUTE`, binary protocol) when `?` parameters are given, so values are never pasted
+  into the SQL. Classic EOF and `CLIENT_DEPRECATE_EOF` framing, 16 MiB packet splitting, ERR packets as
+  `ERROR 1146 (42S02): ...`. Numbers come back as numbers, dates and times as text, NULL as null. `?tls=true` upgrades
+  the connection with the in-process rustls (verified certificate; `tls_ca`, `tls_server_name`); a
+  `caching_sha2_password` account that is not cached on the server logs in over TLS, with a pinned
+  `server_public_key=<PEM file>`, or with `get_server_public_key=true` (RSA-OAEP written in Rust on `BigInt`).
+  `LOAD DATA LOCAL INFILE` is never offered and a server that asks for a file is refused. Every length from the
+  server is bounded, every call has a deadline. The Rust type `mysql_client::MysqlConn` (`connect`, `exec`, `script`,
+  `query`, `load`, `ping`, `close`) is what `conn_open("mysql://...")` uses.
+### Redis and Kafka clients (no new crates)
+- **Redis** (`src/redis_native.rs`): `redis_connect(url[, opts])`, `redis_cmd(h, [args])`, `redis_pipeline(h, [[cmd], ...])`,
+  `redis_close(h)`. RESP2 over `std::net`; `redis://[[user]:password@]host[:port][/db]` (AUTH, ACL form, SELECT), and
+  `rediss://` through the in-process rustls client. Simple string -> string, integer -> number, bulk -> string (nil ->
+  null), array -> array; an error reply is a catchable Killer error (the connection stays usable), and inside a
+  pipeline or nested array it is `{"error": text}`. Server replies are capped (bulk 64 MiB, reply 128 MiB / 4M
+  elements, nesting 32) and every call has a whole-call deadline. Tested against an in-test fake RESP server only
+  (`tests/redis_native.rs`); a live test runs when `KILLER_REDIS_URL` is set. No RESP3, pub/sub or `MONITOR`.
+- **Kafka** (`src/kafka_native.rs`): `kafka_connect(bootstrap[, opts])`, `kafka_topics`, `kafka_produce(h, topic,
+  partition, messages)`, `kafka_fetch(h, topic, partition, offset, max_bytes)`, `kafka_offsets`, `kafka_close`.
+  The real binary protocol (ApiVersions v0, Metadata v4, Produce v3 with record batches v2 and CRC-32C, Fetch v4,
+  ListOffsets v1; all still accepted by Kafka 4.0), leader discovery through Metadata, `acks` 1 or all. Not the old
+  archived mock. Compressed fetched batches are an error naming the codec; no consumer groups, transactions, SASL,
+  TLS. **Not tested against a real broker**: tests use in-test fake brokers that compare request frames byte for
+  byte, and a JVM reference broker (`tests/kafka_ref/RefBroker.java`) built on Apache Kafka's own protocol classes
+  (kafka-clients 3.4.1) when a JDK and that jar are available.
+
+### Parquet, DuckDB and a shared connection API
+- **Real Apache Parquet** (`src/parquet.rs`, no new crates): `parquet_write`, `parquet_read`, `parquet_read_columns`,
+  `parquet_schema`. `nova_to_parquet` used to write a private "KPAR" layout that no other tool could open; it now
+  writes standard Parquet, and `nova_from_parquet` reads Parquet (old KPAR files still work). Reading handles
+  snappy, dictionary pages, data pages v1 and v2, DECIMAL, DATE, TIMESTAMP and INT96; anything it cannot decode
+  (nested columns, BROTLI pages) is refused by name rather than misread. Verified against files
+  DuckDB wrote (snappy + dictionary, uncompressed, DECIMAL(38), DATE, TIMESTAMP) and DuckDB reading ours.
+- **Parquet files from other writers now read**, in pure Rust: GZIP pages (`src/inflate.rs`, RFC 1951 with gzip / zlib
+  wrappers), ZSTD pages (`src/zstd_decode.rs`, RFC 8878: Huffman and FSE literals / sequences, repeat offsets,
+  XXH64 checksum; what Polars and current pyarrow / DuckDB write by default), LZ4 / LZ4_RAW pages
+  (`src/lz4_block.rs`, incl. the Hadoop-framed and LZ4-frame variants), and the DELTA_BINARY_PACKED,
+  DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT and RLE-boolean encodings
+  (`src/parquet_encodings.rs`). Every decoder is capped at the size the page header declares (no decompression
+  bombs), page headers are range-checked, and damaged input is an error, never a panic. BROTLI and zstd dictionaries
+  stay refused by name. Verified against pyarrow-written fixtures for every codec and encoding, v1 and v2 pages
+  (`tests/parquet_codecs.rs`, generator in `tests/fixtures/parquet/make_fixtures.py`), against Python `zstandard`
+  frames at levels -5 to 22, and with mutation fuzzing.
+- **DuckDB inside the binary** (`cargo build --release --features duckdb`; bundled C++ build, 15-30 minutes, about
+  30 MB): `conn_open("duckdb:")`, `conn_query`, `conn_exec`, `conn_script`, `conn_load`, `conn_close`, `conn_engines`.
+  Off by default, so the normal build stays free of C++. External file / network access is only given to DuckDB's SQL
+  when the script's capabilities allow it, extensions are never auto-loaded, and the configuration is locked.
+  `conn_open("sql:...")` reaches Killer's own `sql_*` engine through the same functions. (`db_open` is the older
+  key-value store, so the new family is `conn_*`.) The optional dependency is added with `default-features = false`
+  so `Cargo.lock` keeps rustls at 0.23.47.
+- **SQLite and PostgreSQL through `conn_*`**: `conn_open("sqlite:...")` (optional `--features sqlite`: bundled SQLite via
+  `rusqlite` with default features off, so `Cargo.lock` only gains `rusqlite`, `libsqlite3-sys`, `smallvec`, `pkg-config`
+  and `vcpkg`; rustls stays at 0.23.47) and `conn_open("postgres://user:password@host/db")` (always built, on the
+  `pg_*` client: `?` parameters, rows typed by column OID, `conn_load` in a transaction). SQLite files need the file
+  capabilities; without them the database is in memory, `ATTACH` and `VACUUM` are refused, extension loading is not
+  compiled in. `conn_engines()` now ends with `"postgres"`.
+
+### Source ergonomics (found building the air mouse)
+- **A UTF-8 byte-order mark is ignored** at the start of a script and of every imported file (`Set-Content -Encoding
+  UTF8` and many Windows editors write one; it used to be a parse error).
+- **One-line blocks after a `;`**: `while c { i = i + 1; if i > 3 { break } }` and
+  `if a { x = 1 }; if b { continue }` now parse (the nested `if` after a `;` used to be "unsupported Killer subset
+  statement"). `normalize_lines` looks at the statement a `{` belongs to, not the whole text before it.
+- **Compile-time "did you mean"** for an unknown function: ``unknown function `helper_on` -- did you mean `helper_one`?``,
+  from the script's functions and the builtins (about one edit per three letters; a few aliases such as `now_ms` ->
+  `time_ms`). The runtime message uses the same helper (`hints::did_you_mean`).
+- **Lint rule `shadowed-global`** (warning): a function that assigns (`x = 1`, `x += 1`) a name that is a top-level
+  variable without `global x` makes a local and leaves the global unchanged. `let x = ...` and parameters are exempt.
+  tests/source_ergonomics.rs plus unit tests in `hints.rs` and `linter.rs`.
+
+### Overlay windows (`overlay_*`)
+- **New builtins `overlay_open`, `overlay_close`, `overlay_clear`, `overlay_snapshot`, `overlay_restore`,
+  `overlay_rect`, `overlay_text`, `overlay_present`, `overlay_move`, `overlay_pixel`, `overlay_size`**
+  (`src/overlay_native.rs`): a transparent, always-on-top,
+  click-through window with per-pixel alpha that never takes focus, for on-screen keyboards and HUDs. Win32 layered
+  window (`UpdateLayeredWindow`), rounded rectangles with anti-aliased edges, GDI anti-aliased text. Headless
+  (`KILLER_GUI_HEADLESS=1`) and non-Windows builds keep a drawable in-memory canvas. Found while building a
+  hand-tracking air mouse and keyboard: the existing window code was a demo window a script could not draw on, and
+  the FFI cannot pass window procedures or structs. tests/overlay_native.rs (headless canvas, argument errors, a real
+  window moved off-screen) and 4 unit tests.
+
 ### Speed ladder follow-ups (#96)
 - **`KILLER_NO_JIT=1` turns the JIT off**: the loop JIT (`jit_x86`) and the function JIT (`jit_fn`) on every path
   that enters them (direct and closure calls, the memo-miss path, `call_value_fast` for task entries, `parallel_map`

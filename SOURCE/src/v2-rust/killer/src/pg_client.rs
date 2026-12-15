@@ -49,6 +49,8 @@ use std::time::{Duration, Instant};
 
 pub const NAMES: &[&str] = &["pg_connect", "pg_query", "pg_exec", "pg_close"];
 
+pub mod conn; // the `conn_open("postgres://...")` side of this client (src/pg_client/conn.rs)
+
 /// Largest single backend message accepted.
 pub const MAX_MESSAGE: usize = 64 << 20;
 /// Largest estimated memory for the rows of one query result: the values, a per-value and per-row overhead, and the
@@ -1087,8 +1089,12 @@ fn md5_password(user: &str, password: &str, salt: &[u8]) -> String {
 #[derive(Debug, Default)]
 struct QueryResult {
     columns: Vec<String>,
+    /// the type OID of each column (`pg_type.oid`), from the RowDescription
+    oids: Vec<u32>,
     rows: Vec<Vec<Option<String>>>,
     tag: String,
+    /// the transaction status byte of the closing ReadyForQuery: `I` idle, `T` in a transaction, `E` failed one
+    status: u8,
 }
 
 impl QueryResult {
@@ -1150,6 +1156,7 @@ fn params_text(params: &[Value], who: &str) -> Result<Vec<Option<String>>, VmErr
             Value::Str(s) => Ok(Some(s.to_string())),
             Value::Bool(b) => Ok(Some(b.to_string())),
             Value::Integer(n) => Ok(Some(n.to_string())),
+            Value::BigInt(b) => Ok(Some(b.to_decimal())),
             Value::Number(n) if n.is_nan() => Ok(Some("NaN".to_string())),
             Value::Number(n) if n.is_infinite() => {
                 Ok(Some(if *n > 0.0 { "Infinity" } else { "-Infinity" }.to_string()))
@@ -1176,6 +1183,7 @@ struct Collector {
     /// total length of the current column names, charged again for every row
     names_bytes: usize,
     error: Option<String>,
+    status: u8,
 }
 
 impl Collector {
@@ -1187,6 +1195,7 @@ impl Collector {
             bytes: 0,
             names_bytes: 0,
             error: None,
+            status: 0,
         }
     }
 
@@ -1200,6 +1209,7 @@ impl Collector {
                     return broken("malformed RowDescription message from the server (negative field count)");
                 }
                 let mut cols = Vec::with_capacity(n as usize);
+                let mut oids = Vec::with_capacity(n as usize);
                 let mut names_bytes = 0usize;
                 for _ in 0..n {
                     let name = c.cstr()?;
@@ -1211,13 +1221,22 @@ impl Collector {
                         ));
                     }
                     cols.push(name);
-                    c.bytes(18)?; // table oid, column number, type oid, type size, type modifier, format code
+                    // table oid (4), column number (2), type oid (4), type size (2), type modifier (4), format code (2)
+                    let field = c.bytes(18)?;
+                    oids.push(
+                        field
+                            .get(6..10)
+                            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                            .map_or(0, u32::from_be_bytes),
+                    );
                 }
                 c.end()?;
                 self.current = QueryResult {
                     columns: cols,
+                    oids,
                     rows: Vec::new(),
                     tag: String::new(),
+                    status: 0,
                 };
                 self.names_bytes = names_bytes;
                 self.have_description = true;
@@ -1277,7 +1296,7 @@ impl Collector {
                 }
             }
             b'Z' => {
-                Cur::new(body, "ReadyForQuery").u8()?;
+                self.status = Cur::new(body, "ReadyForQuery").u8()?;
                 return Ok(true);
             }
             b'1' | b'2' | b'3' | b'n' | b's' | b't' | b'N' | b'S' | b'A' | b'K' => {}
@@ -1306,7 +1325,10 @@ impl Collector {
         if let Some(e) = self.error {
             return Err(PgErr::Server(e));
         }
-        Ok(self.last.unwrap_or(self.current))
+        Ok(QueryResult {
+            status: self.status,
+            ..self.last.unwrap_or(self.current)
+        })
     }
 }
 

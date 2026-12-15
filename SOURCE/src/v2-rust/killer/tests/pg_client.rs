@@ -240,12 +240,17 @@ impl Fake {
     }
 
     fn row_description(&mut self, names: &[&str]) {
-        let mut b = (names.len() as i16).to_be_bytes().to_vec();
-        for n in names {
+        let typed: Vec<(&str, i32)> = names.iter().map(|n| (*n, 25)).collect();
+        self.row_description_typed(&typed);
+    }
+
+    fn row_description_typed(&mut self, columns: &[(&str, i32)]) {
+        let mut b = (columns.len() as i16).to_be_bytes().to_vec();
+        for (n, oid) in columns {
             cstr(&mut b, n);
             b.extend_from_slice(&0i32.to_be_bytes()); // table oid
             b.extend_from_slice(&0i16.to_be_bytes()); // attribute number
-            b.extend_from_slice(&25i32.to_be_bytes()); // type oid (text)
+            b.extend_from_slice(&oid.to_be_bytes()); // type oid
             b.extend_from_slice(&(-1i16).to_be_bytes()); // type size
             b.extend_from_slice(&(-1i32).to_be_bytes()); // type modifier
             b.extend_from_slice(&0i16.to_be_bytes()); // format: text
@@ -1068,6 +1073,366 @@ pg_close(c)
     assert!(out.status.success(), "{stderr}");
     assert_eq!(stdout.trim_end(), "hello greeting 1\ncaught true");
     h.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// conn_open("postgres://...") on the same client
+
+/// Reads one extended-protocol cycle (Parse, Bind, Describe, Execute, Sync); returns the SQL and the text parameters.
+fn read_extended(fk: &mut Fake) -> (String, Vec<Option<String>>) {
+    let p = fk.expect(b'P');
+    let mut i = 0;
+    assert_eq!(take_cstr(&p, &mut i), "", "unnamed statement");
+    let sql = take_cstr(&p, &mut i);
+    let b = fk.expect(b'B');
+    let mut i = 0;
+    take_cstr(&b, &mut i);
+    take_cstr(&b, &mut i);
+    assert_eq!(be16(&b, &mut i), 0, "all parameters in text format");
+    let count = be16(&b, &mut i);
+    let mut vals = Vec::new();
+    for _ in 0..count {
+        let n = be32(&b, &mut i);
+        if n < 0 {
+            vals.push(None);
+        } else {
+            vals.push(Some(String::from_utf8(b[i..i + n as usize].to_vec()).unwrap()));
+            i += n as usize;
+        }
+    }
+    fk.expect(b'D');
+    fk.expect(b'E');
+    fk.expect(b'S');
+    fk.send(b'1', &[]);
+    fk.send(b'2', &[]);
+    (sql, vals)
+}
+
+/// Reads one simple query and returns its text.
+fn read_simple(fk: &mut Fake) -> String {
+    let q = fk.expect(b'Q');
+    String::from_utf8(q[..q.len() - 1].to_vec()).unwrap()
+}
+
+fn open_conn(url: &str) -> Value {
+    call("conn_open", &[s(url)]).unwrap_or_else(|e| panic!("conn_open failed: {e}"))
+}
+
+#[test]
+fn conn_query_types_values_by_column_oid_and_numbers_question_marks() {
+    let (url, h) = serve_logged_in(|fk| {
+        let (sql, params) = read_extended(fk);
+        assert_eq!(
+            sql,
+            "SELECT b, i, f, n, big, raw, t, z FROM x WHERE a = $1 AND c = $2 AND d = '?'"
+        );
+        assert_eq!(params, vec![Some("o'k".to_string()), Some("5".to_string())]);
+        fk.row_description_typed(&[
+            ("b", 16),
+            ("i", 23),
+            ("f", 701),
+            ("n", 1700),
+            ("big", 20),
+            ("raw", 17),
+            ("t", 25),
+            ("z", 25),
+        ]);
+        fk.data_row(&[
+            Some("t"),
+            Some("42"),
+            Some("1.5"),
+            Some("12.50"),
+            Some("9007199254740993"),
+            Some("\\xff00"),
+            Some("007"),
+            None,
+        ]);
+        fk.complete("SELECT 1");
+        fk.ready(b'I');
+        assert_eq!(read_simple(fk), "SELECT 1; SELECT 2");
+        fk.row_description_typed(&[("two", 23)]);
+        fk.data_row(&[Some("2")]);
+        fk.complete("SELECT 1");
+        fk.ready(b'I');
+        assert_eq!(fk.read().map(|m| m.0), Some(b'X'), "conn_close sends Terminate");
+    });
+    let c = open_conn(&url);
+    let rows = call(
+        "conn_query",
+        &[
+            c.clone(),
+            s("SELECT b, i, f, n, big, raw, t, z FROM x WHERE a = ? AND c = ? AND d = '?'"),
+            list(vec![s("o'k"), Value::Number(5.0)]),
+        ],
+    )
+    .unwrap();
+    let rows = items(&rows);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(field(row, "b"), Value::Bool(true));
+    assert_eq!(num(&field(row, "i")), 42.0);
+    assert_eq!(num(&field(row, "f")), 1.5);
+    assert_eq!(num(&field(row, "n")), 12.5);
+    let big = field(row, "big");
+    assert!(matches!(big, Value::BigInt(_)), "an int8 beyond 2^53 is a big integer");
+    assert_eq!(big.to_string(), "9007199254740993", "no digits lost");
+    assert_eq!(text(&field(row, "raw")), "0xff00");
+    assert_eq!(text(&field(row, "t")), "007", "text stays text");
+    assert_eq!(field(row, "z"), Value::Null);
+    let rows = call("conn_query", &[c.clone(), s("SELECT 1; SELECT 2")]).unwrap();
+    assert_eq!(num(&field(&items(&rows)[0], "two")), 2.0);
+    call("conn_close", std::slice::from_ref(&c)).unwrap();
+    h.join().unwrap();
+    let e = call("conn_query", &[c, s("SELECT 1")]).unwrap_err();
+    assert!(e.contains("closed"), "{e}");
+}
+
+#[test]
+fn conn_exec_script_and_server_errors() {
+    let (url, h) = serve_logged_in(|fk| {
+        assert_eq!(read_simple(fk), "DELETE FROM t");
+        fk.complete("DELETE 4");
+        fk.ready(b'I');
+        let (sql, params) = read_extended(fk);
+        assert_eq!(sql, "UPDATE t SET a = $1 WHERE b = $2");
+        assert_eq!(params, vec![Some("x".to_string()), Some("true".to_string())]);
+        fk.complete("UPDATE 2");
+        fk.ready(b'I');
+        assert_eq!(read_simple(fk), "CREATE TABLE a (x int); INSERT INTO a VALUES (1)");
+        fk.complete("INSERT 0 1");
+        fk.ready(b'I');
+        read_simple(fk);
+        fk.error("42P01", "relation \"nope\" does not exist");
+        fk.ready(b'I');
+        assert_eq!(read_simple(fk), "SELECT 1");
+        fk.row_description_typed(&[("one", 23)]);
+        fk.data_row(&[Some("1")]);
+        fk.complete("SELECT 1");
+        fk.ready(b'I');
+        fk.read();
+    });
+    let c = open_conn(&url);
+    let n = call("conn_exec", &[c.clone(), s("DELETE FROM t")]).unwrap();
+    assert_eq!(num(&n), 4.0);
+    let n = call(
+        "conn_exec",
+        &[
+            c.clone(),
+            s("UPDATE t SET a = ? WHERE b = ?"),
+            list(vec![s("x"), Value::Bool(true)]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(num(&n), 2.0);
+    let r = call(
+        "conn_script",
+        &[c.clone(), s("CREATE TABLE a (x int); INSERT INTO a VALUES (1)")],
+    )
+    .unwrap();
+    assert_eq!(r, Value::Null);
+    let e = call("conn_query", &[c.clone(), s("SELECT * FROM nope")]).unwrap_err();
+    assert!(e.contains("42P01") && e.contains("conn_query"), "{e}");
+    let rows = call("conn_query", &[c.clone(), s("SELECT 1")]).unwrap();
+    assert_eq!(num(&field(&items(&rows)[0], "one")), 1.0, "the connection stays usable");
+    call("conn_close", &[c]).unwrap();
+    h.join().unwrap();
+}
+
+#[test]
+fn conn_load_creates_and_fills_in_one_transaction() {
+    let (url, h) = serve_logged_in(|fk| {
+        assert_eq!(read_simple(fk), "");
+        fk.send(b'I', &[]);
+        fk.ready(b'I');
+        for (want, tag, status) in [
+            ("BEGIN", "BEGIN", b'T'),
+            (
+                "CREATE TABLE \"t\" (\"city\" TEXT, \"n\" BIGINT, \"ok\" BOOLEAN, \"x\" DOUBLE PRECISION)",
+                "CREATE TABLE",
+                b'T',
+            ),
+        ] {
+            assert_eq!(read_simple(fk), want);
+            fk.complete(tag);
+            fk.ready(status);
+        }
+        let (sql, params) = read_extended(fk);
+        assert_eq!(
+            sql,
+            "INSERT INTO \"t\" (\"city\", \"n\", \"ok\", \"x\") VALUES ($1, $2, $3, $4), ($5, $6, $7, $8)"
+        );
+        let want: Vec<Option<String>> = [
+            Some("a"),
+            Some("1"),
+            Some("true"),
+            Some("1.5"),
+            None,
+            None,
+            Some("false"),
+            None,
+        ]
+        .iter()
+        .map(|v| v.map(str::to_string))
+        .collect();
+        assert_eq!(params, want);
+        fk.complete("INSERT 0 2");
+        fk.ready(b'T');
+        assert_eq!(read_simple(fk), "COMMIT");
+        fk.complete("COMMIT");
+        fk.ready(b'I');
+        fk.read();
+    });
+    let c = open_conn(&url);
+    let cols = dict(&[
+        ("city", list(vec![s("a"), Value::Null])),
+        ("n", list(vec![Value::Number(1.0), Value::Null])),
+        ("ok", list(vec![Value::Bool(true), Value::Bool(false)])),
+        ("x", list(vec![Value::Number(1.5), Value::Null])),
+    ]);
+    let n = call("conn_load", &[c.clone(), s("t"), cols]).unwrap();
+    assert_eq!(num(&n), 2.0);
+    call("conn_close", &[c]).unwrap();
+    h.join().unwrap();
+}
+
+#[test]
+fn conn_load_rolls_back_on_error_and_leaves_a_callers_transaction_alone() {
+    let (url, h) = serve_logged_in(|fk| {
+        // first load: idle, the CREATE fails, so the load rolls back
+        assert_eq!(read_simple(fk), "");
+        fk.send(b'I', &[]);
+        fk.ready(b'I');
+        assert_eq!(read_simple(fk), "BEGIN");
+        fk.complete("BEGIN");
+        fk.ready(b'T');
+        read_simple(fk);
+        fk.error("42P07", "relation \"t\" already exists");
+        fk.ready(b'E');
+        assert_eq!(read_simple(fk), "ROLLBACK");
+        fk.complete("ROLLBACK");
+        fk.ready(b'I');
+        // second load: the caller is inside a transaction, so no BEGIN and no COMMIT
+        assert_eq!(read_simple(fk), "");
+        fk.send(b'I', &[]);
+        fk.ready(b'T');
+        assert!(read_simple(fk).starts_with("CREATE TABLE \"t\""));
+        fk.complete("CREATE TABLE");
+        fk.ready(b'T');
+        let (sql, _) = read_extended(fk);
+        assert!(sql.starts_with("INSERT INTO \"t\""), "{sql}");
+        fk.complete("INSERT 0 1");
+        fk.ready(b'T');
+        assert_eq!(
+            read_simple(fk),
+            "COMMIT",
+            "the caller's own COMMIT is the next thing sent"
+        );
+        fk.complete("COMMIT");
+        fk.ready(b'I');
+        fk.read();
+    });
+    let c = open_conn(&url);
+    let data = list(vec![dict(&[("k", Value::Number(1.0))])]);
+    let e = call("conn_load", &[c.clone(), s("t"), data.clone()]).unwrap_err();
+    assert!(e.contains("42P07"), "{e}");
+    assert_eq!(num(&call("conn_load", &[c.clone(), s("t"), data]).unwrap()), 1.0);
+    call("conn_script", &[c.clone(), s("COMMIT")]).unwrap();
+    call("conn_close", &[c]).unwrap();
+    h.join().unwrap();
+}
+
+#[test]
+fn conn_postgres_needs_the_network_capability_and_a_user() {
+    {
+        let _g = CapabilityScopeGuard::install(CapabilitySet::restricted());
+        let e = call("conn_open", &[s("postgres://a@127.0.0.1:20001/x")]).unwrap_err();
+        assert!(e.contains("Capability denied"), "{e}");
+    }
+    let (url, h) = serve_logged_in(|fk| {
+        fk.read();
+    });
+    let c = open_conn(&url);
+    {
+        let _g = CapabilityScopeGuard::install(CapabilitySet::restricted());
+        let e = call("conn_query", &[c.clone(), s("SELECT 1")]).unwrap_err();
+        assert!(e.contains("Capability denied"), "{e}");
+    }
+    call("conn_close", &[c]).unwrap();
+    h.join().unwrap();
+    let e = call("conn_open", &[s("postgres://127.0.0.1:20001/x")]).unwrap_err();
+    assert!(e.contains("conn_open: a user name is required"), "{e}");
+    let e = call("conn_open", &[s("postgres://a@127.0.0.1:20001/x?sslmode=require")]).unwrap_err();
+    assert!(e.contains("conn_open:") && e.contains("TLS"), "{e}");
+}
+
+#[test]
+fn conn_postgres_from_a_killer_script() {
+    let (url, h) = serve_logged_in(|fk| {
+        let (sql, params) = read_extended(fk);
+        assert_eq!(sql, "SELECT $1::int + 1 AS n");
+        assert_eq!(params, vec![Some("41".to_string())]);
+        fk.row_description_typed(&[("n", 23)]);
+        fk.data_row(&[Some("42")]);
+        fk.complete("SELECT 1");
+        fk.ready(b'I');
+        fk.read();
+    });
+    let src = format!(
+        r#"h = conn_open("{url}")
+assert_eq(conn_engines()[len(conn_engines()) - 1], "postgres")
+r = conn_query(h, "SELECT ?::int + 1 AS n", [41])
+assert_eq(r[0]["n"], 42)
+conn_close(h)
+"#
+    );
+    killer_native::run_killer_source(&src).unwrap_or_else(|e| panic!("{e}"));
+    h.join().unwrap();
+}
+
+/// `conn_*` on a real server, through the binary. Same switch as below: skipped unless KILLER_PG_URL is set.
+#[test]
+fn conn_live_server_when_killer_pg_url_is_set() {
+    let Ok(url) = std::env::var("KILLER_PG_URL") else {
+        eprintln!("skipped: set KILLER_PG_URL to run against a real PostgreSQL server");
+        return;
+    };
+    let script = format!(
+        r#"h = conn_open("{url}")
+conn_script(h, "DROP TABLE IF EXISTS killer_conn_t; CREATE TABLE killer_conn_t (id int8, name text, score float8, ok bool, born date, n numeric(10,2), big numeric)")
+assert_eq(conn_exec(h, "INSERT INTO killer_conn_t VALUES (?, ?, ?, ?, DATE '2024-02-29', 12.34, 123456789012345678901234567890)", [1, "ann", 1.5, true]), 1)
+assert_eq(conn_exec(h, "INSERT INTO killer_conn_t (id, name) VALUES (?, ?)", [2, null]), 1)
+rows = conn_query(h, "SELECT * FROM killer_conn_t ORDER BY id")
+assert_eq(len(rows), 2)
+assert_eq(rows[0]["id"], 1)
+assert_eq(rows[0]["score"], 1.5)
+assert_eq(rows[0]["ok"], true)
+assert_eq(rows[0]["born"], "2024-02-29")
+assert_eq(rows[0]["n"], 12.34)
+assert_eq(rows[0]["big"], "123456789012345678901234567890")
+assert_eq(rows[1]["name"], null)
+assert_eq(conn_load(h, "killer_conn_loaded", {{"city": ["a", "b", "a"], "n": [1, 2, null]}}), 3)
+assert_eq(conn_query(h, "SELECT sum(n) AS s FROM killer_conn_loaded")[0]["s"], 3)
+conn_script(h, "DROP TABLE killer_conn_t; DROP TABLE killer_conn_loaded")
+conn_close(h)
+println("ok")
+"#
+    );
+    let dir = std::env::temp_dir().join(format!("killer_pg_conn_live_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.killer");
+    std::fs::write(&file, script).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_killer"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "ok",
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// Optional: a real PostgreSQL server. Skipped unless KILLER_PG_URL is set, for example

@@ -267,7 +267,10 @@ impl Expander {
                 self.locs.push(here);
                 continue;
             }
-            let text = std::fs::read_to_string(&file).map_err(|e| format!("import \"{}\": {}", path, e))?;
+            let mut text = std::fs::read_to_string(&file).map_err(|e| format!("import \"{}\": {}", path, e))?;
+            if text.starts_with('\u{feff}') {
+                text.remove(0);
+            }
             self.total += text.len();
             if self.total > MAX_TOTAL_BYTES {
                 return Err("imported files are too large".to_string());
@@ -318,6 +321,11 @@ const NUMBERS_PRELUDE_NAME: &str = "<std>/numbers.killer";
 /// `Matrix(rows)`, `matrix_zeros(r, c)` and `matrix_identity(n)`, written in Killer.
 const MATRIX_PRELUDE: &str = include_str!("std/matrix.killer");
 const MATRIX_PRELUDE_NAME: &str = "<std>/matrix.killer";
+
+/// `spark_open`, `spark_sql`, `spark_close` and `spark_tables`: a Spark SQL client (Databricks Statement Execution API
+/// and Apache Livy), written in Killer.
+const SPARK_PRELUDE: &str = include_str!("std/spark.killer");
+const SPARK_PRELUDE_NAME: &str = "<std>/spark.killer";
 
 /// `gui_show(title, html, handlers)`: a window made from a served page plus the system browser.
 const GUI_PRELUDE: &str = include_str!("std/gui.killer");
@@ -370,6 +378,40 @@ fn needs_matrix_prelude(source: &str) -> bool {
         || calls_plain_function(&text, "matrix_identity")
 }
 
+/// The functions the embedded Spark library defines (the linter reads this so it does not call them undefined).
+pub const SPARK_FUNCTIONS: [&str; 4] = ["spark_open", "spark_sql", "spark_close", "spark_tables"];
+
+/// Functions defined by the other embedded Killer libraries (`std/*.killer`), which a script may call without
+/// defining them (the linter must not call them undefined).
+pub const PRELUDE_FUNCTIONS: [&str; 10] = [
+    "open",
+    "File",
+    "Fraction",
+    "Complex",
+    "Matrix",
+    "matrix_zeros",
+    "matrix_identity",
+    "gui_show",
+    "window",
+    "message_box",
+];
+
+/// True when the script calls one of `SPARK_FUNCTIONS` and defines no `spark_open` of its own.
+fn needs_spark_prelude(source: &str) -> bool {
+    if !SPARK_FUNCTIONS
+        .iter()
+        .any(|n| crate::linemask::has(source, &format!("{n}(")))
+    {
+        return false;
+    }
+    let m = crate::lambda::mask(source);
+    let text = String::from_utf8_lossy(&m);
+    if text.contains("fn spark_open") {
+        return false;
+    }
+    SPARK_FUNCTIONS.iter().any(|n| calls_plain_function(&text, n))
+}
+
 /// `window(...)` and `message_box(...)`: native widgets (see `gui_native.rs`).
 const GUI_NATIVE_PRELUDE: &str = include_str!("std/gui_native.killer");
 const GUI_NATIVE_PRELUDE_NAME: &str = "<std>/gui_native.killer";
@@ -419,9 +461,10 @@ pub fn resolve_mapped(source: &str) -> Result<(String, SourceMap), String> {
     let prelude = needs_file_prelude(source);
     let numbers = needs_numbers_prelude(source);
     let matrix = needs_matrix_prelude(source);
+    let spark = needs_spark_prelude(source);
     let gui = needs_gui_prelude(source);
     let gui_native = needs_gui_native_prelude(source);
-    if !prelude && !numbers && !matrix && !gui && !gui_native && !crate::linemask::has(source, "import") {
+    if !prelude && !numbers && !matrix && !spark && !gui && !gui_native && !crate::linemask::has(source, "import") {
         return Ok((source.to_string(), SourceMap::identity(&main, source)));
     }
     let dir = base_dir();
@@ -475,6 +518,19 @@ pub fn resolve_mapped(source: &str) -> Result<(String, SourceMap), String> {
             ex.locs.push(Loc {
                 file: idx,
                 line: MATRIX_PRELUDE.split('\n').count() as u32,
+            });
+        }
+    }
+    if spark {
+        ex.files.push(SPARK_PRELUDE_NAME.to_string());
+        ex.sources.push(SPARK_PRELUDE.to_string());
+        let idx = (ex.files.len() - 1) as u32;
+        ex.expand(SPARK_PRELUDE, idx, &dir, 1, &mut out)?;
+        if !out.ends_with('\n') {
+            out.push('\n');
+            ex.locs.push(Loc {
+                file: idx,
+                line: SPARK_PRELUDE.split('\n').count() as u32,
             });
         }
     }
@@ -587,6 +643,26 @@ mod tests {
         assert_eq!(out.matches("fn x()").count(), 1, "{out}");
         assert_eq!(out.matches("fn y()").count(), 1, "{out}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn spark_library_is_included_only_for_scripts_that_call_it() {
+        assert!(needs_spark_prelude("s = spark_open(\"livy://h:8998\")\n"));
+        assert!(needs_spark_prelude("rows = spark_sql(s, \"SELECT 1\")\n"));
+        assert!(needs_spark_prelude("spark_close(s)\n"));
+        assert!(!needs_spark_prelude("println(\"spark_open(x)\") # spark_sql(\n"));
+        assert!(!needs_spark_prelude("x.spark_sql(1)\nmy_spark_close(2)\n"));
+        assert!(!needs_spark_prelude(
+            "fn spark_open(a) { return a }\nprintln(spark_open(1))\n"
+        ));
+        assert!(!needs_spark_prelude("println(1)\n"));
+        let (text, _) = resolve_mapped("s = spark_open(\"livy://h\")\n").unwrap();
+        assert!(
+            text.contains("fn spark_sql(") && text.contains("class __SparkSession"),
+            "{text}"
+        );
+        let (text, _) = resolve_mapped("println(1)\n").unwrap();
+        assert!(!text.contains("__SparkSession"));
     }
 
     #[test]

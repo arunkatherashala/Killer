@@ -269,12 +269,14 @@ pub mod linemask; // the one string/comment mask the string-based passes share
 pub mod llm_stream; // streaming LLM output (llm_stream / llm_stream_cb)
 pub mod log_builtins; // log_info/warn/error, load_env
 pub mod lsp_core; // language server (LSP over stdio) used by killer_lsp / `killer lsp`
+pub mod mysql_client; // mysql_connect / mysql_query / mysql_exec / mysql_ping / mysql_close (MySQL and MariaDB client protocol)
 pub mod net_ai; // network + AI building blocks: serve/route, http_request, vec_*, chunking, logging
 #[cfg(feature = "tls-rustls")]
 pub mod net_rustls; // TLS through rustls instead of the openssl helpers (`--features tls-rustls`)
 pub mod net_sock; // real TCP / UDP / WebSocket sockets
 pub mod net_tls_server; // TLS listener side (openssl s_server per connection)
 pub mod ordered_map; // insertion-ordered map behind dictionaries
+pub mod overlay_native; // overlay_*: transparent click-through always-on-top drawing window (on-screen keyboards, HUDs)
 pub mod package_manager; // semver versions/requirements and in-memory registry model
 pub mod parallel_map; // parallel_map(f, list): run a function over a list on all cores
 pub mod pg_client; // pg_connect / pg_query / pg_exec / pg_close (PostgreSQL wire protocol v3)
@@ -392,12 +394,25 @@ pub mod txn_registry;
 pub mod kore_engine;
 // -- Nova Compression — KORE columnar encoding + LZ77 (no external deps) ---------
 // nova_write / nova_info / nova_read_col builtins
+pub mod conn_native; // conn_*: one API over the databases Killer talks to (its own SQL engine, DuckDB, SQLite, PostgreSQL, MySQL)
+#[cfg(feature = "duckdb")]
+pub mod duckdb_engine; // DuckDB embedded in the binary (`--features duckdb`)
 pub mod formatter; // `killer-native --format` code formatter
+pub mod inflate; // DEFLATE / gzip / zlib decoder (Parquet GZIP pages)
+pub mod kafka_native; // kafka_connect / kafka_topics / kafka_produce / kafka_fetch / kafka_offsets / kafka_close
 pub mod linter;
+pub mod lz4_block; // LZ4 block / frame decoder (Parquet LZ4 pages)
 pub mod nova;
 /// Trit packing (NOVT) — orthogonal to [`nova`] NOVZ file compression; see module docs.
 pub mod nova_trit_codec;
+pub mod parquet; // Apache Parquet reader/writer for flat tables (Kore/Nova interop with DuckDB, Spark, pandas, Polars)
+pub mod parquet_encodings; // Parquet DELTA_* and BYTE_STREAM_SPLIT value decoders
+pub mod parquet_native; // parquet_*: builtins over `parquet`
+pub mod redis_native; // redis_connect / redis_cmd / redis_pipeline / redis_close (RESP2 client)
+#[cfg(feature = "sqlite")]
+pub mod sqlite_engine; // SQLite embedded in the binary (`--features sqlite`)
 pub mod test_runner; // `killer-native --test` runner // Source linter (INFO/WARN/ERROR)
+pub mod zstd_decode; // Zstandard frame decoder (Parquet ZSTD pages)
 
 // -- World-Class Stdlib Modules ------------------------------------------------
 pub mod killer_async; // Executor pool, TaskHandle, select/join, AsyncChannel

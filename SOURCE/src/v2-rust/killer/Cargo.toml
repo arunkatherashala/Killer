@@ -65,6 +65,12 @@ tls-rustls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
 # Public-key JSON Web Tokens (jwt_sign / jwt_verify with RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA)
 # through the RustCrypto rsa, p256, p384 and ed25519-dalek crates. Off by default (see docs/CRYPTO.md).
 jwt-pubkey = ["dep:p256", "dep:p384", "dep:rsa", "dep:ed25519-dalek"]
+# DuckDB inside the Killer binary (db_open("duckdb:...")): compiles DuckDB's C++ sources (bundled), so a build takes
+# about 15 to 30 minutes and the binary grows by about 30 MB. Off by default; without it `db_open("duckdb:...")` says so.
+duckdb = ["dep:duckdb"]
+# SQLite inside the Killer binary (conn_open("sqlite:...")): compiles SQLite's C amalgamation (bundled), a build of
+# about a minute and about 1 MB in the binary. Off by default; without it `conn_open("sqlite:...")` says so.
+sqlite = ["dep:rusqlite"]
 
 [dependencies]
 # Cryptography: RustCrypto crates (the first external dependencies apart from libc on Unix; see docs/CRYPTO.md).
@@ -84,7 +90,11 @@ p256 = { version = "0.14", optional = true, default-features = false, features =
 p384 = { version = "0.14", optional = true, default-features = false, features = ["ecdsa", "pem", "alloc"] }
 rsa = { version = "0.10", optional = true, default-features = false, features = ["std", "encoding", "pkcs1v15"] }
 ed25519-dalek = { version = "3", optional = true, default-features = false, features = ["fast", "zeroize", "pem"] }
-
+# Optional, only with `--features duckdb`: the embedded DuckDB engine, built from its bundled C++ sources.
+duckdb = { version = "1", optional = true, default-features = false, features = ["bundled", "parquet", "json"] }
+# Optional, only with `--features sqlite`: the embedded SQLite engine from its bundled C amalgamation. `hooks` is for the
+# authorizer callback that keeps ATTACH away from files; extension loading is not enabled.
+rusqlite = { version = "0.44", optional = true, default-features = false, features = ["bundled", "hooks"] }
 [dev-dependencies]
 # RFC 8439 primitive vectors in src/aead.rs tests (already in the dependency tree via chacha20poly1305).
 chacha20 = "0.9"

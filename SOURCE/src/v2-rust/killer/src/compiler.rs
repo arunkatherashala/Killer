@@ -894,6 +894,8 @@ struct FinallyEntry {
 }
 
 pub fn compile_killer_subset(source: &str) -> Result<Program, VmError> {
+    // Windows editors and `Set-Content -Encoding UTF8` prepend a byte-order mark; it is not source text.
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     // Every rewriting pass returns its text plus a per-line map back to its input; composing them
     // (see `sourcemap`) tells us the original file and line of each line the compiler sees.
     crate::limits::check_source(source)?;
@@ -8680,6 +8682,38 @@ pub(crate) const BUILTINS: &[&str] = &[
     "gui_win_close",
     "gui_win_mode",
     "gui_message_box",
+    "overlay_open",
+    "overlay_close",
+    "overlay_clear",
+    "overlay_snapshot",
+    "overlay_restore",
+    "overlay_rect",
+    "overlay_text",
+    "overlay_present",
+    "overlay_move",
+    "overlay_pixel",
+    "overlay_size",
+    "parquet_write",
+    "parquet_read",
+    "parquet_read_columns",
+    "parquet_schema",
+    "redis_connect",
+    "redis_cmd",
+    "redis_pipeline",
+    "redis_close",
+    "kafka_connect",
+    "kafka_topics",
+    "kafka_produce",
+    "kafka_fetch",
+    "kafka_offsets",
+    "kafka_close",
+    "conn_open",
+    "conn_exec",
+    "conn_script",
+    "conn_query",
+    "conn_load",
+    "conn_close",
+    "conn_engines",
     "sql_open",
     "sql_exec",
     "sql_query",
@@ -8688,6 +8722,11 @@ pub(crate) const BUILTINS: &[&str] = &[
     "pg_query",
     "pg_exec",
     "pg_close",
+    "mysql_connect",
+    "mysql_query",
+    "mysql_exec",
+    "mysql_ping",
+    "mysql_close",
     "tls_listen",
     "tls_accept",
     "tcp_listen",
@@ -9282,6 +9321,12 @@ fn lookup_scoped_function<'a>(state: &'a CompilerState, name: &str) -> Option<&'
     state.functions.get(name)
 }
 
+/// ` -- did you mean `x`?` from the script's own functions and the builtins, or nothing.
+fn suggest_function(state: &CompilerState, name: &str) -> String {
+    let user = state.functions.keys().filter(|k| !k.contains('/')).map(String::as_str);
+    crate::hints::did_you_mean(name, user.chain(BUILTINS.iter().copied()))
+}
+
 fn patch_pending_calls(state: &mut CompilerState) -> Result<(), VmError> {
     // All built-in function names recognised by BuiltinFunctions::call()
     // AI functions, stdlib, and core built-ins are all listed here so that
@@ -9347,8 +9392,10 @@ fn patch_pending_calls(state: &mut CompilerState) -> Result<(), VmError> {
 
         let Some(meta) = state.functions.get(&pending.function_name) else {
             return Err(VmError::parse_error_simple(format!(
-                "Line {}: unknown function `{}`",
-                pending.line_no, pending.function_name
+                "Line {}: unknown function `{}`{}",
+                pending.line_no,
+                pending.function_name,
+                suggest_function(state, &pending.function_name)
             )));
         };
 
@@ -9375,8 +9422,10 @@ fn patch_pending_calls(state: &mut CompilerState) -> Result<(), VmError> {
     for pending in &state.pending_spawn_calls {
         let Some(meta) = state.functions.get(&pending.function_name) else {
             return Err(VmError::parse_error_simple(format!(
-                "Line {}: unknown function `{}` in spawn",
-                pending.line_no, pending.function_name
+                "Line {}: unknown function `{}` in spawn{}",
+                pending.line_no,
+                pending.function_name,
+                suggest_function(state, &pending.function_name)
             )));
         };
         state.instructions[pending.instruction_index] = Instruction::SpawnCallDirect {
@@ -10049,8 +10098,18 @@ fn emit_builtin_value(name: &str, state: &mut CompilerState) {
 
 /// True when the text before a `{` is a control-statement header (`if x`, `for a in b`, `else`,
 /// `while c`, `try`, `catch e`, ...) so the braces hold a block, even when it all fits on one line.
+/// The statement a `{` belongs to: in `i = i + 1; if i > 3` that is `if i > 3`, not the whole text. A semicolon
+/// inside a string is not a separator (see `split_statements_on_semicolon`).
+fn statement_before_brace(before: &str) -> String {
+    if before.trim_end().ends_with(';') {
+        return String::new();
+    }
+    split_statements_on_semicolon(before).pop().unwrap_or_default()
+}
+
 fn brace_opens_control_block(before: &str) -> bool {
-    let b = before.trim();
+    let last = statement_before_brace(before);
+    let b = last.trim();
     if brace_opens_literal(b) || b.ends_with(" in") || b.ends_with(" of") {
         return false;
     }
@@ -10272,16 +10331,17 @@ fn normalize_lines(source: &str) -> Vec<(usize, String)> {
                             continue;
                         }
                     }
-                    if !current.trim().is_empty() {
-                        out.push((line_no, current.trim().to_string()));
+                    // `i = i + 1; if i > 3 {`: the statements before the block header are separate lines
+                    for stmt in split_statements_on_semicolon(&current) {
+                        out.push((line_no, stmt));
                     }
                     out.push((line_no, "{".to_string()));
                     current.clear();
                     i += clen;
                 }
                 '}' => {
-                    if !current.trim().is_empty() {
-                        out.push((line_no, current.trim().to_string()));
+                    for stmt in split_statements_on_semicolon(&current) {
+                        out.push((line_no, stmt));
                     }
                     out.push((line_no, "}".to_string()));
                     current.clear();
