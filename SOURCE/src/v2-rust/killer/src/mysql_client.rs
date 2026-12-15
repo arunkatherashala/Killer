@@ -2649,7 +2649,15 @@ mod tests {
         let mut bytes = vec![0xFF, 0xFF, 0xFF, 0];
         bytes.extend(vec![7u8; FRAGMENT]);
         bytes.extend_from_slice(&[3, 0, 0, 1, 1, 2, 3]);
-        server.write_all(&bytes).unwrap();
+        // ~16 MiB is far larger than a loopback send buffer, so write it on another thread: on the main
+        // thread write_all would block until the reader drains it, and nothing is reading yet (hangs on
+        // Linux/macOS, where the buffer is smaller than on Windows). The wrong-sequence packet follows on
+        // the same stream so the second read_packet sees it in order.
+        let writer = std::thread::spawn(move || {
+            server.write_all(&bytes).unwrap();
+            server.write_all(&[1, 0, 0, 5, 42]).unwrap();
+            server // keep the socket open until both reads are done
+        });
         let p = wire.read_packet(None).unwrap();
         assert_eq!(p.len(), FRAGMENT + 3);
         assert_eq!(&p[FRAGMENT..], &[1, 2, 3]);
@@ -2657,9 +2665,9 @@ mod tests {
 
         // the same packet with the wrong sequence number
         wire.seq = 0;
-        server.write_all(&[1, 0, 0, 5, 42]).unwrap();
         let e = wire.read_packet(None).unwrap_err();
         assert!(e.text().contains("sequence number 5 where 0"), "{}", e.text());
+        let _server = writer.join().unwrap();
     }
 
     #[test]
