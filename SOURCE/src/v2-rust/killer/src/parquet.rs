@@ -742,36 +742,44 @@ fn decode_plain(physical: i32, logical: Logical, tlen: usize, data: &[u8], n: us
         T_INT32 => {
             need(4)?;
             Values::Int(
-                data.chunks_exact(4)
+                data.as_chunks::<4>()
+                    .0
+                    .iter()
                     .take(n)
-                    .map(|c| i64::from(i32::from_le_bytes(le(c))))
+                    .map(|c| i64::from(i32::from_le_bytes(*c)))
                     .collect(),
             )
         }
         T_INT64 => {
             need(8)?;
             Values::Int(
-                data.chunks_exact(8)
+                data.as_chunks::<8>()
+                    .0
+                    .iter()
                     .take(n)
-                    .map(|c| i64::from_le_bytes(le(c)))
+                    .map(|c| i64::from_le_bytes(*c))
                     .collect(),
             )
         }
         T_FLOAT => {
             need(4)?;
             Values::Double(
-                data.chunks_exact(4)
+                data.as_chunks::<4>()
+                    .0
+                    .iter()
                     .take(n)
-                    .map(|c| f64::from(f32::from_le_bytes(le(c))))
+                    .map(|c| f64::from(f32::from_le_bytes(*c)))
                     .collect(),
             )
         }
         T_DOUBLE => {
             need(8)?;
             Values::Double(
-                data.chunks_exact(8)
+                data.as_chunks::<8>()
+                    .0
+                    .iter()
                     .take(n)
-                    .map(|c| f64::from_le_bytes(le(c)))
+                    .map(|c| f64::from_le_bytes(*c))
                     .collect(),
             )
         }
@@ -807,7 +815,9 @@ fn decode_plain(physical: i32, logical: Logical, tlen: usize, data: &[u8], n: us
         T_INT96 => {
             need(12)?;
             Values::Str(
-                data.chunks_exact(12)
+                data.as_chunks::<12>()
+                    .0
+                    .iter()
                     .take(n)
                     .map(|c| {
                         let nanos = i64::from_le_bytes(le(&c[..8]));
