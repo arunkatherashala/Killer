@@ -4,6 +4,13 @@ All notable changes to `killer-native` are documented here.
 
 ## [Unreleased]
 
+### Investigations
+- **#98: why short programs show wall time well above the cycles ratio.** Measured (no code changed): the gap is
+  a fixed ~150 ms per-launch start-up cost, largely off-CPU and driven by the 15 MB `killer_super.exe`
+  (image load + per-launch AV inspection; a minimal Rust binary launches in ~50 ms). See
+  bench/RESULTS.md "#98 wall above cycles on short programs" for the numbers and the proposed fix
+  (add `strip` to the release profile).
+
 ### Trust fixes
 - **64-bit integers stay exact in every data layer.** Killer already had exact big integers (`123n`, automatic
   promotion at 2^53, `json_parse`), but the new data layers still rounded an integer beyond 2^53 to a double or

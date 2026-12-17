@@ -2143,3 +2143,73 @@ Open: wall time is well above the cycles ratio on short benchmarks (recursion_gl
 str_index_unicode 1.81 / 0.92), so part of Killer's wall time is spent off the CPU (start-up, page faults or
 scanning of a freshly built binary are candidates). It has to be measured on a quiet machine before anything
 is changed.
+
+## #98 wall above cycles on short programs (measured, not optimized; 2026-12-17)
+
+Investigates the "Open" note above: on short benchmarks Killer's wall/Python ratio is well above its
+cycles ratio (recursion_global 2.14 wall vs 0.93 cycles; str_index_unicode 1.81 / 0.92), so part of the
+wall time is spent off the CPU. Measurement only: no engine code changed.
+
+Method. Release `killer_super` built from 2bbf20a (CARGO_TARGET_DIR separate, CARGO_INCREMENTAL=0,
+--offline); binary is 15 MB. Each command launched many rounds as a child process, timing wall
+(perf_counter), child CPU (GetProcessTimes) and child cycles (QueryProcessCycleTime) - the same APIs
+bench/run.py uses. Note bench/run.py calls `killer_super FILE --run` with no `-o`, which runs the program
+in the in-process VM (src/bin/killer_super.rs ~line 294); it does NOT spawn a separate native executable,
+so the measured cycles already include all of Killer's compute. Machine: 8 logical CPUs, Windows 11; the
+quiet run below was at 1-min load ~5 (a shared build cache was active on the box, so medians carry some
+upward noise - `min` is the least-preempted, most reliable figure).
+
+Fixed-startup decomposition (40 rounds, quiet run), wall ms and child cycles (Mcyc = 10^6 cycles):
+
+| command                                   | wall min | wall med | cyc min |
+|-------------------------------------------|---------:|---------:|--------:|
+| killer --version (startup, never enters VM) |     211 |      234 |     167 |
+| killer tiny --run  (`println(1)`)           |     199 |      224 |     192 |
+| killer medium --run (deep recursion 20000)  |     196 |      223 |     199 |
+| python --version                            |      52 |       63 |     153 |
+| python -c pass                              |      83 |      109 |     220 |
+| python tiny (`print(1)`)                    |      89 |      112 |     224 |
+| python medium (recursion 20000)             |      89 |      116 |     230 |
+
+Discriminator - minimal binary vs Killer (25 rounds):
+
+| command                          | wall min | wall med | cyc min |
+|----------------------------------|---------:|---------:|--------:|
+| hello.exe (125 KB rust, warm)    |     49.5 |     57.0 |      69 |
+| hello.exe fresh copy (cold 1st)  |     49.2 |     64.6 |      66 |
+| killer --version (15 MB)         |    196.1 |    213.8 |     181 |
+| python --version                 |     51.7 |     56.4 |     142 |
+
+Cold vs warm (fresh file copy, first run = cold): killer_super 15 MB fresh copy first run ~310 ms vs
+its warm runs ~210 ms (a ~100 ms cold penalty); the 125 KB hello binary shows no cold penalty
+(49.2 cold = 49.5 warm).
+
+Findings.
+1. Fixed per-launch start-up dominates short Killer programs. `--version` (which never touches the VM),
+   `tiny`, and `medium` all land at ~210-235 ms median. Compiling and running both a trivial program and a
+   20000-deep recursion in the VM is invisible next to start-up (cyc_min 167 / 192 / 199 Mcyc are within
+   noise of each other), so for these sizes essentially all of Killer's wall time is start-up.
+2. A minimal Rust binary (125 KB, same toolchain/CRT) and Python both launch in ~50 ms. Killer's 15 MB
+   binary needs ~196 ms - about 146 ms more. Only ~40 ms of that is extra on-CPU (cyc 181 vs 69 Mcyc at
+   ~2.8 GHz); about 106 ms is OFF the CPU.
+3. That off-CPU cost scales with binary size, not with generic process creation: the 15 MB image has a
+   ~100 ms cold first-run penalty while the 125 KB image has none. This points the off-CPU time at OS image
+   mapping plus the AV minifilter inspecting the 15 MB image on every CreateProcess, with Killer's static
+   /runtime init and the 512 MB-stack worker thread that `main()` spawns on every launch as smaller
+   contributors.
+
+Most likely cause. Killer's wall-above-cycles on short programs is a fixed ~150 ms per-launch start-up cost
+that is largely OFF-CPU and driven by the 15 MB binary (image load + per-launch AV/minifilter inspection;
+plus Rust runtime/static init and the big worker-thread stack). The actual compute is comparable to Python
+(cycles ~0.9x), so over a ~110-150 ms short program this fixed overhead is the entire wall gap and produces
+the 2.14x / 1.81x wall ratios. On longer programs it amortizes away (suite geomean wall 0.90).
+
+Proposed fix (NOT implemented). Shrink `killer_super.exe`. `[profile.release]` already has opt-level=3,
+lto="fat", codegen-units=1 but no `strip`, so the 15 MB binary still carries symbols. Adding
+`strip = true` (or `strip = "symbols"`) should cut the on-disk/image size substantially and with it both the
+warm per-launch image-map/AV cost and the ~100 ms cold-scan penalty. `panic` must stay `unwind` (the VM
+catches script-induced Rust panics at its boundaries - see the comment in Cargo.toml and src/panic_guard.rs),
+so panic=abort is not an option. Secondary follow-up to measure separately: reduce `main()`'s 512 MB
+worker-thread stack reservation, or spawn the large-stack thread lazily only when a program actually recurses
+deep. Re-measure the table above after any change; expect the killer start-up rows to drop toward the
+~50 ms process floor.
