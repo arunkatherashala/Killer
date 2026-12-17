@@ -1367,6 +1367,9 @@ impl BuiltinFunctions {
                 if let Some(result) = crate::overlay_native::call(name, args) {
                     return result;
                 }
+                if let Some(result) = crate::voice_native::call(name, args) {
+                    return result;
+                }
                 if let Some(result) = crate::parquet_native::call(name, args) {
                     return result;
                 }
