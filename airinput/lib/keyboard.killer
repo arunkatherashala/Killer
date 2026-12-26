@@ -1,0 +1,149 @@
+-- airinput/lib/keyboard.killer
+-- The on-screen keyboard: layout, hit testing and drawing on the overlay window.
+--
+--   keys = keyboard_layout(2200, 700)             -- key rectangles in overlay coordinates (a text bar on top)
+--   keyboard_static(keys)                         -- draw the parts that never change, once, after overlay_open
+--   i = key_at(keys, x, y)                        -- index of the key under a point, -1 when none
+--   keyboard_frame(keys, hovers, mods, flashes, typed, pointers, dwell)   -- redraw only what moves (dwell 0..1 = Mouse-key
+--                                                                         progress bar), then overlay_present()
+--
+-- A key is {"label", "code", "x", "y", "w", "h"}; `code` is a name `key_code` in input.killer understands, except
+-- "MOUSE", the key that switches back to mouse mode (the core handles it and never sends it on).
+-- Drawing uses overlay_snapshot / overlay_restore: the 46 keys are painted once, every frame restores them and
+-- paints the highlighted key, the typed text and the pointer on top.
+
+KB_UNITS = 12
+KB_PAD = 14
+KB_GAP = 8
+KB_PREVIEW = 76
+
+fn _chars(s) {
+  out = []
+  i = 0
+  while i < len(s) {
+    c = s[i]
+    push(out, [c, c, 1])
+    i = i + 1
+  }
+  return out
+}
+
+-- Rows of [label, code, width in units] with a left offset in units, like a real keyboard's stagger.
+fn keyboard_rows() {
+  r1 = _chars("1234567890")
+  push(r1, ["Back", "BACKSPACE", 2])
+  r2 = _chars("QWERTYUIOP")
+  r3 = _chars("ASDFGHJKL")
+  push(r3, ["Enter", "ENTER", 2])
+  r4 = [["Shift", "SHIFT", 2]]
+  for k in _chars("ZXCVBNM,.") { push(r4, k) }
+  push(r4, ["Ctrl", "CTRL", 1])
+  r5 = [["Esc", "ESC", 1.5], ["-", "-", 1], ["Space", "SPACE", 6], ["/", "/", 1], ["Mouse", "MOUSE", 1.5]]
+  return [
+    {"offset": 0, "keys": r1},
+    {"offset": 1, "keys": r2},
+    {"offset": 0.5, "keys": r3},
+    {"offset": 0, "keys": r4},
+    {"offset": 0.5, "keys": r5}
+  ]
+}
+
+-- Key rectangles for an overlay of w x h pixels; the top KB_PREVIEW pixels are the typed-text bar.
+fn keyboard_layout(w, h) {
+  rows = keyboard_rows()
+  unit = (w - 2 * KB_PAD) / KB_UNITS
+  top = KB_PAD + KB_PREVIEW + KB_GAP
+  rh = (h - top - KB_PAD) / len(rows)
+  keys = []
+  r = 0
+  while r < len(rows) {
+    x = KB_PAD + rows[r]["offset"] * unit
+    for k in rows[r]["keys"] {
+      kw = k[2] * unit
+      push(keys, {
+        "label": k[0], "code": k[1],
+        "x": round(x + KB_GAP / 2), "y": round(top + r * rh + KB_GAP / 2),
+        "w": round(kw - KB_GAP), "h": round(rh - KB_GAP)
+      })
+      x = x + kw
+    }
+    r = r + 1
+  }
+  return keys
+}
+
+-- The key under a point. The gaps between keys belong to the nearer key, so the pointer is never "between".
+fn key_at(keys, x, y) {
+  m = KB_GAP / 2
+  i = 0
+  while i < len(keys) {
+    k = keys[i]
+    if x >= k["x"] - m and x < k["x"] + k["w"] + m and y >= k["y"] - m and y < k["y"] + k["h"] + m { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn index_of_code(keys, code) {
+  i = 0
+  while i < len(keys) {
+    if keys[i]["code"] == code { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+fn is_modifier(code) {
+  return code == "SHIFT" or code == "CTRL"
+}
+
+-- Colours are 0xAARRGGBB.
+fn draw_key(k, fill) {
+  overlay_rect(k["x"], k["y"], k["w"], k["h"], fill, 12)
+  font = len(k["label"]) > 1 ? 26 : 36
+  overlay_text(k["x"], k["y"], k["w"], k["h"], k["label"], font, 0xFFFFFFFF)
+}
+
+-- Everything that never changes: the panel, the text bar and every key at rest. Leaves it saved by overlay_snapshot.
+fn keyboard_static(keys) {
+  size = overlay_size()
+  overlay_clear()
+  overlay_rect(0, 0, size[0], size[1], 0xD0101624, 24)
+  overlay_rect(KB_PAD, KB_PAD, size[0] - 2 * KB_PAD, KB_PREVIEW, 0xFF1C2438, 14)
+  for k in keys { draw_key(k, k["code"] == "MOUSE" ? 0xF05A3A66 : 0xF02E3850) }
+  overlay_snapshot()
+}
+
+-- A ring: white outside, grey or blue inside.
+fn _draw_pointer(pointer, on_key) {
+  if pointer == null { return }
+  x = round(pointer[0])
+  y = round(pointer[1])
+  overlay_rect(x - 20, y - 20, 40, 40, 0xFFFFFFFF, 20)
+  overlay_rect(x - 13, y - 13, 26, 26, on_key ? 0xFF3C78D8 : 0xFF7A8499, 13)
+}
+
+-- Draw one frame on top of the static layer: modifier state, hovered keys (one per hand), flashed keys, typed
+-- text, pointers. `pointers` are in overlay coordinates, one per entry of `hovers`; the caller presents.
+fn keyboard_frame(keys, hovers, mods, flashes, typed, pointers, dwell) {
+  overlay_restore()
+  for m in mods {
+    i = index_of_code(keys, m)
+    if i >= 0 { draw_key(keys[i], 0xFFD08A20) }
+  }
+  for hv in hovers {
+    if hv >= 0 { draw_key(keys[hv], 0xF03C78D8) }
+  }
+  for f in flashes { draw_key(keys[f], 0xFF2FB364) }
+  if dwell > 0 {
+    mk = keys[index_of_code(keys, "MOUSE")]
+    overlay_rect(mk["x"], mk["y"] + mk["h"] - 12, round(mk["w"] * dwell), 12, 0xFFFFFFFF, 6)
+  }
+  shown = len(typed) > 0 ? typed : "type with a pinch on a key"
+  overlay_text(KB_PAD + 16, KB_PAD, 100000, KB_PREVIEW, shown, 34, len(typed) > 0 ? 0xFFFFFFFF : 0xFF6F7B94)
+  i = 0
+  while i < len(pointers) {
+    _draw_pointer(pointers[i], hovers[i] >= 0)
+    i = i + 1
+  }
+}

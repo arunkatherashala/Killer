@@ -1,0 +1,10 @@
+import "../lib/input.killer"
+
+size = input_init()
+println("screen:", size)
+mouse_to(700.6, 300.2)
+mouse_to(-50, 99999)
+mouse_scroll(-120)
+mouse_scroll(120)
+key_combo(["CTRL", "SHIFT", "F12"])
+println("live input ok")

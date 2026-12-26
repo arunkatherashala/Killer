@@ -1,0 +1,211 @@
+-- airinput/airmouse.killer
+-- An air mouse and an on-screen keyboard driven by hand tracking. The tracker (tracker/tracker.py) sends hand
+-- landmarks over UDP; this program turns them into mouse and keyboard input and draws the keyboard overlay.
+--
+--   killer run airmouse.killer          (scripts/run.ps1 starts the tracker and this program together)
+--
+-- Gestures: see lib/core.killer. Pinch the Keyboard button in the bottom-right corner to open the on-screen keyboard.
+
+import "lib/input.killer"
+import "lib/core.killer"
+import "lib/debuglog.killer"
+import "lib/voice.killer"
+
+PORT = 47000
+STALE_MS = 150          -- a packet older than this is dropped instead of acted on
+SILENCE_MS = 20000      -- the tracker is considered gone after this long without a packet
+STARTUP_MS = 30000      -- the tracker may take this long to start (loading models on a busy machine)
+WATCHDOG_MS = 400       -- no usable frame for this long: release the button and forget the hands
+
+fn run_action(a) {
+  kind = a[0]
+  if kind == "move" {
+    mouse_to(a[1], a[2])
+  } else if kind == "down" {
+    mouse_down(a[1])
+  } else if kind == "up" {
+    mouse_up(a[1])
+  } else if kind == "click" {
+    mouse_click(a[1])
+  } else if kind == "scroll" {
+    mouse_scroll(a[1])
+  } else if kind == "key" {
+    names = []
+    for m in a[2] { push(names, m) }
+    push(names, a[1])
+    if len(names) == 1 { key_tap(a[1]) } else { key_combo(names) }
+  } else if kind == "type" {
+    type_text(a[1])
+  } else if kind == "launch" {
+    launch_app(a[1])
+  }
+}
+
+-- Voice commands (lib/voice.killer): Windows' offline recognizer with a closed phrase list, plus free dictation
+-- after "start typing". Off with AIRINPUT_VOICE=0; a missing microphone or recognizer only prints a note.
+fn voice_start() {
+  if env_get("AIRINPUT_VOICE") == "0" { return null }
+  try {
+    h = voice_open({"phrases": voice_phrases(), "dictation": true})
+    println("airmouse: voice on, say: mouse click, scroll down, open notepad, start typing")
+    return {"h": h, "v": voice_new()}
+  } catch e {
+    println("airmouse: voice off (" + str(e) + ")")
+    return null
+  }
+}
+
+-- Runs every phrase heard since the last call (never waits). Returns false when voice broke and was switched off.
+fn voice_poll(vs) {
+  try {
+    while true {
+      t = voice_listen(vs["h"], 0)
+      if t == null or t == false { break }
+      println("voice: " + t)
+      for a in voice_handle(vs["v"], t) {
+        if a[0] == "dictate" { voice_dictation(vs["h"], a[1]) } else { run_action(a) }
+      }
+    }
+  } catch e {
+    println("airmouse: voice stopped (" + str(e) + ")")
+    return false
+  }
+  return true
+}
+
+-- Keyboard rectangle on the screen: wide and centred above the taskbar, big enough to hit with a fingertip.
+fn keyboard_rect(sw, sh) {
+  w = min(round(sw * 0.88), 2400)
+  h = round(w * 0.34)
+  return [round((sw - w) / 2), sh - h - 100, w, h]
+}
+
+-- The Keyboard button: a large panel flush against the right screen edge, around the middle of the screen. The
+-- pointer clamps to the screen edge, so overshooting to the right always lands on it, and it lies where the
+-- hand naturally goes. Hold the pointer on it (a bar fills) or pinch it to open the keyboard.
+HUD_W = 560
+HUD_H = 240
+
+fn hud_rect(sw, sh) {
+  return [sw - HUD_W, round(sh * 0.5 - HUD_H / 2), HUD_W, HUD_H]
+}
+
+fn show_mouse_hud(app) {
+  r = app["hud"]
+  overlay_open(r[0], r[1], r[2], r[3])
+}
+
+fn draw_mouse_hud(app, hand_seen) {
+  overlay_clear()
+  hover = app["hud_hover"]
+  overlay_rect(0, 0, HUD_W, HUD_H, hover ? 0xE03C78D8 : 0xC0101624, 28)
+  dot = 0xFF7A8499
+  if hand_seen { dot = 0xFF2FB364 }
+  if app["pressed"] { dot = 0xFFE8A33D }
+  overlay_rect(28, 30, 28, 28, dot, 14)
+  overlay_text(70, 14, 460, 64, "Keyboard", 48, 0xFFFFFFFF)
+  overlay_text(28, 90, 504, 40, hover ? "hold here, or pinch" : "move here to type", 30, 0xFFC8D2E8)
+  overlay_text(28, 132, 504, 34, "right hand moves, left hand clicks", 22, 0xFF9AA6C0)
+  if app["dwell_frac"] > 0 {
+    overlay_rect(28, 190, round(504 * app["dwell_frac"]), 18, 0xFFFFFFFF, 9)
+  }
+  overlay_present()
+}
+
+fn draw_keyboard_overlay(app) {
+  locals = []
+  for p in app["pointers"] { push(locals, [p[0] - app["kb"][0], p[1] - app["kb"][1]]) }
+  keyboard_frame(app["keys"], app["hovers"], app["mods"], app["flashes"], app["typed"], locals, app["dwell_frac"])
+  overlay_present()
+}
+
+fn open_overlay_for(app) {
+  if app["mode"] == "keyboard" {
+    kb = app["kb"]
+    overlay_open(kb[0], kb[1], kb[2], kb[3])
+    keyboard_static(app["keys"])
+  } else {
+    show_mouse_hud(app)
+  }
+}
+
+fn main() {
+  screen = input_init()
+  sw = screen[0]
+  sh = screen[1]
+  kb = keyboard_rect(sw, sh)
+  app = app_new(default_config(), sw, sh, kb, keyboard_layout(kb[2], kb[3]), hud_rect(sw, sh))
+  sock = udp_bind("127.0.0.1:" + str(PORT))
+  open_overlay_for(app)
+  println("airmouse: screen " + str(sw) + "x" + str(sh) + ", listening on udp 127.0.0.1:" + str(PORT))
+  println("airmouse: move the pointer onto the Keyboard panel on the right and hold ~1 s (or pinch it) to type; do the same on the Mouse key to come back. Stop: close the tracker window (q / Esc).")
+
+  last_packet = time_ms()
+  last_handled = time_ms()
+  limit = STARTUP_MS
+  hud_key = ""
+  log = debuglog_open()
+  if log != null { println("airmouse: debug log -> " + log["path"]) }
+  voice = voice_start()
+  try {
+    while time_ms() - last_packet < limit {
+      if voice != null and !voice_poll(voice) { voice = null }
+      msg = udp_recv(sock, 65535, 100)
+      -- Watchdog: no usable frame for a while (the tracker stalled or its packets are stale) while a button is
+      -- held. Let go and treat the hand as lost, so a stalled tracker can never leave the button stuck down.
+      if time_ms() - last_handled > WATCHDOG_MS and (app["pressed"] or len(app["pointers"]) > 0) {
+        for a in app_step(app, [], 640, 480, time_ms()) { run_action(a) }
+        debuglog_event(log, "watchdog", {"silent_ms": time_ms() - last_handled})
+        last_handled = time_ms()
+      }
+      if msg == null { continue }
+      limit = SILENCE_MS
+      last_packet = time_ms()
+      pkt = json_parse(msg["data"])
+      if last_packet - pkt["t"] > STALE_MS {
+        debuglog_event(log, "stale", {"lag": last_packet - pkt["t"]})
+        continue
+      }
+      last_handled = last_packet
+
+      hand = len(pkt["hands"]) > 0 ? pkt["hands"][0] : null
+      actions = app_step(app, pkt["hands"], pkt["w"], pkt["h"], pkt["t"])
+      noted = []
+      for a in actions {
+        run_action(a)
+        if a[0] != "move" { push(noted, a) }
+        if a[0] == "mode" {
+          open_overlay_for(app)
+          hud_key = ""
+        }
+      }
+
+      if app["mode"] == "keyboard" {
+        draw_keyboard_overlay(app)
+      } else {
+        key = str(hand != null) + str(app["pressed"]) + str(app["hud_hover"]) + str(round(app["dwell_frac"] * 20))
+        if key != hud_key {
+          draw_mouse_hud(app, hand != null)
+          hud_key = key
+        }
+        overlay_present()
+      }
+      if log != null {
+        debuglog_frame(log, {
+          "t": pkt["t"], "lag": last_packet - pkt["t"], "lat": get(pkt, "lat", 0), "rd": get(pkt, "rd", 0),
+          "proc": time_ms() - last_packet,
+          "hand": hand != null, "mode": app["mode"], "dbg": app["dbg"], "dbg2": app["dbg2"], "ptr": app["pointer"],
+          "moved": len(actions) - len(noted), "acts": noted, "hover": app["hover"], "hovers": app["hovers"]
+        })
+      }
+    }
+    println("airmouse: no data from the tracker for " + str(limit / 1000) + " s, stopping")
+  } finally {
+    if app["pressed"] { mouse_up("left") }
+    if voice != null { voice_close(voice["h"]) }
+    overlay_close()
+    sock_close(sock)
+  }
+}
+
+main()

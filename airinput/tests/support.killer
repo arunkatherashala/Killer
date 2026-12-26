@@ -1,0 +1,62 @@
+-- airinput/tests/support.killer
+-- Synthetic hands for tests. Landmarks follow the MediaPipe numbering; the hand points up the frame.
+
+-- fingers: [thumb, index, middle, ring, pinky] extended?
+-- opts: "tip": [x, y] where the index fingertip should be, "pinch": thumb tip on index tip,
+--       "pinch_middle": thumb tip on middle tip
+fn make_hand(fingers, opts = {}) {
+  lm = []
+  i = 0
+  while i < 21 {
+    push(lm, [0.5, 0.8, 0])
+    i = i + 1
+  }
+  lm[1] = [0.44, 0.75, 0]
+  lm[2] = [0.40, 0.70, 0]
+  if fingers[0] {
+    lm[3] = [0.34, 0.62, 0]
+    lm[4] = [0.28, 0.55, 0]
+  } else {
+    lm[3] = [0.44, 0.67, 0]
+    lm[4] = [0.47, 0.62, 0]
+  }
+  mcp_x = [0.45, 0.50, 0.55, 0.60]
+  mcp_y = [0.55, 0.52, 0.55, 0.60]
+  f = 0
+  while f < 4 {
+    base = 5 + f * 4
+    x = mcp_x[f]
+    y = mcp_y[f]
+    lm[base] = [x, y, 0]
+    if fingers[f + 1] {
+      lm[base + 1] = [x, y - 0.08, 0]
+      lm[base + 2] = [x, y - 0.14, 0]
+      lm[base + 3] = [x, y - 0.20, 0]
+    } else {
+      lm[base + 1] = [x, y - 0.06, 0]
+      lm[base + 2] = [x, y - 0.02, 0]
+      lm[base + 3] = [x, y + 0.04, 0]
+    }
+    f = f + 1
+  }
+  if opts["pinch"] {
+    lm[4] = [lm[8][0] + 0.01, lm[8][1] + 0.01, 0]
+  }
+  if opts["pinch_middle"] {
+    lm[4] = [lm[12][0] + 0.01, lm[12][1] + 0.01, 0]
+  }
+  if opts["tip"] != null {
+    dx = opts["tip"][0] - lm[8][0]
+    dy = opts["tip"][1] - lm[8][1]
+    j = 0
+    while j < 21 {
+      lm[j] = [lm[j][0] + dx, lm[j][1] + dy, 0]
+      j = j + 1
+    }
+  }
+  return {"score": 0.99, "handed": 0.5, "lm": lm}
+}
+
+fn open_palm() { return make_hand([true, true, true, true, true]) }
+fn pointing() { return make_hand([false, true, false, false, false]) }
+fn near(a, b, eps = 0.0001) { return abs(a - b) < eps }

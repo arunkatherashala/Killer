@@ -1,0 +1,150 @@
+-- airinput/lib/input.killer
+-- Mouse and keyboard injection for Windows, written in Killer on top of the user32 FFI.
+--
+--   import "lib/input.killer"
+--   input_init()                         -- once: real pixels (DPI aware) and the user32 handle
+--   mouse_to(800, 400)                   -- absolute move in screen pixels
+--   mouse_click("left")                  -- or "right"; mouse_down / mouse_up for drags
+--   mouse_scroll(-120)                   -- one wheel notch is 120; negative scrolls down
+--   key_tap("A")  key_tap("ENTER")       -- see key_code() for the names
+--   key_combo(["CTRL", "C"])             -- hold the first keys, tap the last, release in reverse
+--
+-- Needs the native FFI capability. Pure helpers (key_code, clamp_to_screen) work without it.
+
+_in_user32 = 0
+_in_ready = false
+
+VK = {
+  "BACKSPACE": 8, "TAB": 9, "ENTER": 13, "SHIFT": 16, "CTRL": 17, "ALT": 18, "CAPSLOCK": 20,
+  "ESC": 27, "SPACE": 32, "PAGEUP": 33, "PAGEDOWN": 34, "LEFT": 37, "UP": 38, "RIGHT": 39, "DOWN": 40, "DELETE": 46, "WIN": 91,
+  ",": 188, ".": 190, "-": 189, "=": 187, ";": 186, "/": 191, "'": 222
+}
+
+-- Virtual-key code for a key name: "A".."Z", "0".."9", "F1".."F12" or a name from VK. -1 when unknown.
+fn key_code(name) {
+  k = upper(name)
+  if k in VK { return VK[k] }
+  if len(k) == 1 {
+    c = ord(k)
+    if c >= 65 and c <= 90 { return c }
+    if c >= 48 and c <= 57 { return c }
+  }
+  if len(k) >= 2 and k[0] == "F" {
+    n = int(substr(k, 1))
+    if n >= 1 and n <= 12 { return 111 + n }
+  }
+  return -1
+}
+
+-- Clamp a point to the screen, so a jittery hand estimate can never push the cursor off the display.
+fn clamp_to_screen(x, y, width, height) {
+  return [max(0, min(width - 1, x)), max(0, min(height - 1, y))]
+}
+
+-- Make the process DPI aware (real pixels, sharp overlays) and open user32. Returns [width, height].
+fn input_init() {
+  global _in_user32
+  global _in_ready
+  if !_in_ready {
+    _in_user32 = ffi_open("user32.dll")
+    ffi_call(_in_user32, "SetProcessDPIAware", ">i")
+    _in_ready = true
+  }
+  return screen_size()
+}
+
+fn screen_size() {
+  return [ffi_call(_in_user32, "GetSystemMetrics", "i>i", 0), ffi_call(_in_user32, "GetSystemMetrics", "i>i", 1)]
+}
+
+fn mouse_to(x, y) {
+  s = screen_size()
+  p = clamp_to_screen(round(x), round(y), s[0], s[1])
+  ffi_call(_in_user32, "SetCursorPos", "ii>i", p[0], p[1])
+}
+
+-- MOUSEEVENTF flags: left down/up 2/4, right down/up 8/16, wheel 2048
+fn mouse_down(button = "left") {
+  ffi_call(_in_user32, "mouse_event", "iiiil>v", button == "right" ? 8 : 2, 0, 0, 0, 0)
+}
+
+fn mouse_up(button = "left") {
+  ffi_call(_in_user32, "mouse_event", "iiiil>v", button == "right" ? 16 : 4, 0, 0, 0, 0)
+}
+
+fn mouse_click(button = "left") {
+  mouse_down(button)
+  mouse_up(button)
+}
+
+fn mouse_scroll(amount) {
+  -- the wheel delta is a signed 32-bit value passed through the unsigned dwData argument
+  ffi_call(_in_user32, "mouse_event", "iiiil>v", 2048, 0, 0, amount < 0 ? 4294967296 + amount : amount, 0)
+}
+
+fn key_down(name) {
+  code = key_code(name)
+  if code < 0 { throw "unknown key: " + name }
+  ffi_call(_in_user32, "keybd_event", "iiil>v", code, 0, 0, 0)
+}
+
+fn key_up(name) {
+  code = key_code(name)
+  if code < 0 { throw "unknown key: " + name }
+  ffi_call(_in_user32, "keybd_event", "iiil>v", code, 0, 2, 0)
+}
+
+fn key_tap(name) {
+  key_down(name)
+  key_up(name)
+}
+
+-- Characters that need Shift on a US keyboard, with the key that carries them.
+SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+           "_": "-", "+": "=", ":": ";", "?": "/", "<": ",", ">": "."}
+
+-- The key presses that type one character: [key, shift?], or null when it cannot be typed.
+fn char_keys(ch) {
+  if ch == "\n" { return ["ENTER", false] }
+  if ch == "\t" { return ["TAB", false] }
+  if ch == " " { return ["SPACE", false] }
+  if ch in SHIFTED { return [SHIFTED[ch], true] }
+  if key_code(ch) < 0 { return null }
+  return [ch, ch != lower(ch)]
+}
+
+-- Types text as key presses (US layout); characters that have no key are skipped. Returns how many were typed.
+fn type_text(text) {
+  typed = 0
+  for ch in text {
+    k = char_keys(ch)
+    if k == null { continue }
+    if k[1] { key_down("SHIFT") }
+    key_tap(k[0])
+    if k[1] { key_up("SHIFT") }
+    typed = typed + 1
+  }
+  return typed
+}
+
+-- Starts a program or opens a document or URL through the shell (ShellExecuteA, verb "open").
+fn launch_app(target) {
+  shell = ffi_open("shell32.dll")
+  rc = ffi_call(shell, "ShellExecuteA", "pssppi>l", 0, "open", target, 0, 0, 1)
+  return rc > 32
+}
+
+fn key_combo(names) {
+  last = len(names) - 1
+  i = 0
+  while i < last {
+    key_down(names[i])
+    i = i + 1
+  }
+  key_tap(names[last])
+  i = last - 1
+  while i >= 0 {
+    key_up(names[i])
+    i = i - 1
+  }
+}

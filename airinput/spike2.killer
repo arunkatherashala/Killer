@@ -1,0 +1,20 @@
+u = ffi_open("user32.dll")
+-- keyboard: toggle Scroll Lock (0x91) and read the state back, then restore it
+before = ffi_call(u, "GetKeyState", "i>i", 145) % 2
+ffi_call(u, "keybd_event", "iiil>v", 145, 0, 0, 0)
+ffi_call(u, "keybd_event", "iiil>v", 145, 0, 2, 0)
+after = ffi_call(u, "GetKeyState", "i>i", 145) % 2
+println("scroll lock before/after:", before, after)
+ffi_call(u, "keybd_event", "iiil>v", 145, 0, 0, 0)
+ffi_call(u, "keybd_event", "iiil>v", 145, 0, 2, 0)
+-- mouse_event: relative move by (10,0)
+ffi_call(u, "mouse_event", "iiiil>v", 1, 10, 0, 0, 0)
+println("mouse_event ok")
+-- timing and loop speed
+t0 = time_ms()
+i = 0
+while i < 1000000 { i = i + 1 }
+println("1M loop ms:", time_ms() - t0)
+-- json
+d = json_parse("{\"x\": 0.5, \"hands\": [[1,2],[3,4]]}")
+println("json:", d["x"], len(d["hands"]))

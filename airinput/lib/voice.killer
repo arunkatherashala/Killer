@@ -1,0 +1,104 @@
+-- airinput/lib/voice.killer
+-- Voice commands for the air mouse: the recognizer (voice_* builtins, Windows speech, offline) hears a phrase and
+-- this file turns it into actions in the same shape app_step() produces, so airmouse.killer runs them the same way.
+--
+--   v = voice_new()
+--   voice_phrases()            -- the closed vocabulary to give voice_open({"phrases": ...})
+--   voice_handle(v, "scroll down")   -- [["scroll", -360]]
+--
+-- Say "start typing" to dictate: what you say is typed until you say "stop typing". The logic is pure, so it is
+-- tested without a microphone (tests/voice_test.killer).
+
+SCROLL_STEP = 360        -- three wheel notches
+
+COMMANDS = {
+  "mouse click": [["click", "left"]],
+  "mouse double click": [["click", "left"], ["click", "left"]],
+  "mouse right click": [["click", "right"]],
+  "mouse hold": [["down", "left"]],
+  "mouse release": [["up", "left"]],
+  "scroll up": [["scroll", SCROLL_STEP]],
+  "scroll down": [["scroll", -SCROLL_STEP]],
+  "scroll up more": [["scroll", SCROLL_STEP * 3]],
+  "scroll down more": [["scroll", -SCROLL_STEP * 3]],
+  "page up": [["key", "PAGEUP", []]],
+  "page down": [["key", "PAGEDOWN", []]],
+  "press enter": [["key", "ENTER", []]],
+  "press escape": [["key", "ESC", []]],
+  "press tab": [["key", "TAB", []]],
+  "press space": [["key", "SPACE", []]],
+  "press backspace": [["key", "BACKSPACE", []]],
+  "press delete": [["key", "DELETE", []]],
+  "go up": [["key", "UP", []]],
+  "go down": [["key", "DOWN", []]],
+  "go left": [["key", "LEFT", []]],
+  "go right": [["key", "RIGHT", []]],
+  "go back": [["key", "LEFT", ["ALT"]]],
+  "go forward": [["key", "RIGHT", ["ALT"]]],
+  "copy": [["key", "C", ["CTRL"]]],
+  "cut": [["key", "X", ["CTRL"]]],
+  "paste": [["key", "V", ["CTRL"]]],
+  "undo": [["key", "Z", ["CTRL"]]],
+  "redo": [["key", "Y", ["CTRL"]]],
+  "select all": [["key", "A", ["CTRL"]]],
+  "save": [["key", "S", ["CTRL"]]],
+  "find": [["key", "F", ["CTRL"]]],
+  "refresh": [["key", "F5", []]],
+  "new tab": [["key", "T", ["CTRL"]]],
+  "close tab": [["key", "W", ["CTRL"]]],
+  "switch window": [["key", "TAB", ["ALT"]]],
+  "close window": [["key", "F4", ["ALT"]]],
+  "show desktop": [["key", "D", ["WIN"]]],
+  "start typing": [["dictate", true]],
+  "stop typing": [["dictate", false]]
+}
+
+-- "open <name>" starts one of these.
+APPS = {
+  "notepad": "notepad.exe", "calculator": "calc.exe", "paint": "mspaint.exe", "browser": "msedge.exe",
+  "file explorer": "explorer.exe", "command prompt": "cmd.exe", "task manager": "taskmgr.exe",
+  "settings": "ms-settings:"
+}
+
+-- While dictating, these spoken words are keys, not text.
+DICTATION_KEYS = {
+  "new line": ["key", "ENTER", []], "new paragraph": ["key", "ENTER", []],
+  "backspace": ["key", "BACKSPACE", []], "tab key": ["key", "TAB", []]
+}
+
+-- The closed vocabulary for the recognizer: a closed list is far more accurate than free dictation.
+fn voice_phrases() {
+  out = []
+  for k in keys(COMMANDS) { push(out, k) }
+  for k in keys(APPS) { push(out, "open " + k) }
+  return out
+}
+
+fn voice_new() {
+  return {"dictating": false}
+}
+
+-- Actions for one recognized phrase. Unknown phrases do nothing. Updates v["dictating"] on "start typing" and
+-- "stop typing"; callers also switch the recognizer's dictation grammar when they see a ["dictate", on] action.
+fn voice_handle(v, text) {
+  t = trim(lower(text))
+  if t == "" { return [] }
+  if v["dictating"] {
+    if t == "stop typing" or t == "stop dictation" {
+      v["dictating"] = false
+      return [["dictate", false]]
+    }
+    if t in DICTATION_KEYS { return [DICTATION_KEYS[t]] }
+    return [["type", t + " "]]
+  }
+  if t in COMMANDS {
+    acts = COMMANDS[t]
+    if t == "start typing" { v["dictating"] = true }
+    return acts
+  }
+  if starts_with(t, "open ") {
+    name = trim(substr(t, 5))
+    if name in APPS { return [["launch", APPS[name]]] }
+  }
+  return []
+}

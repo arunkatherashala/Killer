@@ -1,0 +1,65 @@
+import "../lib/voice.killer"
+import "../lib/input.killer"
+
+test "commands become the same actions the gestures produce" {
+  v = voice_new()
+  assert_eq(voice_handle(v, "mouse click"), [["click", "left"]])
+  assert_eq(voice_handle(v, "mouse double click"), [["click", "left"], ["click", "left"]])
+  assert_eq(voice_handle(v, "mouse right click"), [["click", "right"]])
+  assert_eq(voice_handle(v, "scroll down"), [["scroll", -360]])
+  assert_eq(voice_handle(v, "scroll up"), [["scroll", 360]])
+  assert_eq(voice_handle(v, "copy"), [["key", "C", ["CTRL"]]])
+  assert_eq(voice_handle(v, "go back"), [["key", "LEFT", ["ALT"]]])
+}
+
+test "recognizer output is normalised and unknown phrases do nothing" {
+  v = voice_new()
+  assert_eq(voice_handle(v, "  Mouse Click "), [["click", "left"]])
+  assert_eq(voice_handle(v, "make me a sandwich"), [])
+  assert_eq(voice_handle(v, ""), [])
+}
+
+test "open starts a known app only" {
+  v = voice_new()
+  assert_eq(voice_handle(v, "open notepad"), [["launch", "notepad.exe"]])
+  assert_eq(voice_handle(v, "open file explorer"), [["launch", "explorer.exe"]])
+  assert_eq(voice_handle(v, "open the pod bay doors"), [])
+}
+
+test "dictation types what is said until stop typing" {
+  v = voice_new()
+  assert_eq(voice_handle(v, "start typing"), [["dictate", true]])
+  assert(v["dictating"])
+  assert_eq(voice_handle(v, "hello world"), [["type", "hello world "]])
+  assert_eq(voice_handle(v, "click"), [["type", "click "]])
+  assert_eq(voice_handle(v, "new line"), [["key", "ENTER", []]])
+  assert_eq(voice_handle(v, "stop typing"), [["dictate", false]])
+  assert(!v["dictating"])
+  assert_eq(voice_handle(v, "mouse click"), [["click", "left"]])
+}
+
+test "the vocabulary covers every command and app, and every key exists" {
+  phrases = voice_phrases()
+  assert(contains(phrases, "mouse click"))
+  assert(contains(phrases, "open notepad"))
+  assert(contains(phrases, "start typing"))
+  assert_eq(len(phrases), len(COMMANDS) + len(APPS))
+  for k in keys(COMMANDS) {
+    for a in COMMANDS[k] {
+      if a[0] == "key" {
+        assert(key_code(a[1]) >= 0)
+        for m in a[2] { assert(key_code(m) >= 0) }
+      }
+    }
+  }
+}
+
+test "characters map to key presses" {
+  assert_eq(char_keys("a"), ["a", false])
+  assert_eq(char_keys("A"), ["A", true])
+  assert_eq(char_keys("7"), ["7", false])
+  assert_eq(char_keys(" "), ["SPACE", false])
+  assert_eq(char_keys("!"), ["1", true])
+  assert_eq(char_keys("."), [".", false])
+  assert_eq(char_keys("~"), null)
+}

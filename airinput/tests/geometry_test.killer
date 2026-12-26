@@ -1,0 +1,106 @@
+import "../lib/geometry.killer"
+import "../lib/oneeuro.killer"
+import "support.killer"
+
+test "pointing hand: only the index finger is extended" {
+  st = finger_states(pointing()["lm"], 640, 480)
+  assert(st["index"])
+  assert(!st["thumb"] and !st["middle"] and !st["ring"] and !st["pinky"])
+}
+
+test "an open hand has every finger extended, a fist none" {
+  open = finger_states(open_palm()["lm"], 640, 480)
+  assert(open["thumb"] and open["index"] and open["middle"] and open["ring"] and open["pinky"])
+  fist = finger_states(make_hand([false, false, false, false, false])["lm"], 640, 480)
+  assert(!fist["thumb"] and !fist["index"] and !fist["middle"] and !fist["ring"] and !fist["pinky"])
+}
+
+test "scroll pose is index and middle up, ring and pinky down" {
+  two = make_hand([false, true, true, false, false])
+  assert(is_scroll_pose(finger_states(two["lm"], 640, 480)))
+  assert(!is_scroll_pose(finger_states(pointing()["lm"], 640, 480)))
+  assert(!is_scroll_pose(finger_states(open_palm()["lm"], 640, 480)))
+}
+
+test "pinch ratio is small when thumb and index touch and large when apart" {
+  apart = pinch_ratio(pointing()["lm"], 4, 8, 640, 480)
+  touching = pinch_ratio(make_hand([false, true, false, false, false], {"pinch": true})["lm"], 4, 8, 640, 480)
+  assert(apart > 0.8)
+  assert(touching < 0.15)
+}
+
+test "distances use pixels so the aspect ratio does not skew them" {
+  a = [0.0, 0.0, 0]
+  b = [0.5, 0.5, 0]
+  assert(near(dist2(a, b, 640, 480), 400))
+  assert(near(dist2(a, b, 100, 100), sqrt(5000)))
+}
+
+test "a degenerate hand reads as far apart, never as a pinch" {
+  flat = []
+  i = 0
+  while i < 21 {
+    push(flat, [0.5, 0.5, 0])
+    i = i + 1
+  }
+  assert(pinch_ratio(flat, 4, 8, 640, 480) > 1)
+}
+
+test "map_axis clamps to the output range" {
+  assert(near(map_axis(0.5, 0.2, 0.8, 0, 1000), 500))
+  assert(map_axis(0.0, 0.2, 0.8, 0, 1000) == 0)
+  assert(map_axis(1.0, 0.2, 0.8, 0, 1000) == 1000)
+}
+
+test "one euro: the first sample passes through and a constant signal stays put" {
+  f = oneeuro_new(1.5, 0.01, 1.0)
+  assert(oneeuro_step(f, 100, 0) == 100)
+  y = 0
+  t = 33
+  while t < 1000 {
+    y = oneeuro_step(f, 100, t)
+    t = t + 33
+  }
+  assert(near(y, 100, 0.001))
+}
+
+test "one euro: jitter around a still point is damped" {
+  f = oneeuro_new(1.0, 0.0, 1.0)
+  oneeuro_step(f, 500, 0)
+  worst = 0
+  t = 33
+  n = 0
+  while n < 60 {
+    noise = n % 2 == 0 ? 4 : -4
+    y = oneeuro_step(f, 500 + noise, t)
+    worst = max(worst, abs(y - 500))
+    t = t + 33
+    n = n + 1
+  }
+  assert(worst < 2)
+}
+
+test "one euro: a fast move is followed closely thanks to beta" {
+  slow = oneeuro_new(1.0, 0.0, 1.0)
+  fast = oneeuro_new(1.0, 0.05, 1.0)
+  oneeuro_step(slow, 0, 0)
+  oneeuro_step(fast, 0, 0)
+  ys = 0
+  yf = 0
+  t = 33
+  x = 0
+  while t < 330 {
+    x = x + 60
+    ys = oneeuro_step(slow, x, t)
+    yf = oneeuro_step(fast, x, t)
+    t = t + 33
+  }
+  assert(abs(x - yf) < abs(x - ys))
+}
+
+test "one euro: reset forgets the old position" {
+  f = oneeuro_new(1.5, 0.01, 1.0)
+  oneeuro_step(f, 10, 0)
+  oneeuro_reset(f)
+  assert(oneeuro_step(f, 900, 5000) == 900)
+}

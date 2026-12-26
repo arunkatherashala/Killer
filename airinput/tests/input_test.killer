@@ -1,0 +1,24 @@
+import "../lib/input.killer"
+
+test "key names map to virtual-key codes" {
+  assert_eq(key_code("a"), 65)
+  assert_eq(key_code("Z"), 90)
+  assert_eq(key_code("5"), 53)
+  assert_eq(key_code("enter"), 13)
+  assert_eq(key_code("F1"), 112)
+  assert_eq(key_code("F12"), 123)
+  assert_eq(key_code("nonsense"), -1)
+  assert_eq(key_code("F13"), -1)
+}
+
+test "clamp keeps the cursor on the screen" {
+  assert_eq(clamp_to_screen(-5, 10, 1920, 1080), [0, 10])
+  assert_eq(clamp_to_screen(5000, 5000, 1920, 1080), [1919, 1079])
+  assert_eq(clamp_to_screen(100, 200, 1920, 1080), [100, 200])
+}
+
+test "unknown key throws" {
+  threw = false
+  try { key_tap("nonsense") } catch e { threw = true }
+  assert(threw)
+}

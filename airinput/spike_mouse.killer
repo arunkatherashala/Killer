@@ -1,0 +1,7 @@
+u = ffi_open("user32.dll")
+println("user32 handle:", u)
+w = ffi_call(u, "GetSystemMetrics", "i>i", 0)
+h = ffi_call(u, "GetSystemMetrics", "i>i", 1)
+println("screen:", w, "x", h)
+r = ffi_call(u, "SetCursorPos", "ii>i", 600, 400)
+println("SetCursorPos result:", r)

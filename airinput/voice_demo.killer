@@ -1,0 +1,19 @@
+-- airinput/voice_demo.killer
+-- Microphone check without touching anything: prints what is heard and the actions it would run, for 30 seconds.
+--   killer run voice_demo.killer
+import "lib/voice.killer"
+
+h = voice_open({"phrases": voice_phrases(), "dictation": true, "accept_low": true})
+v = voice_new()
+println("say: mouse click, scroll down, open notepad, start typing ... (30 s)")
+end = time_ms() + 30000
+while time_ms() < end {
+  t = voice_listen(h, 500)
+  if t == null or t == false { continue }
+  acts = voice_handle(v, t)
+  println("heard '" + t + "' -> " + str(acts))
+  for a in acts {
+    if a[0] == "dictate" { voice_dictation(h, a[1]) }
+  }
+}
+voice_close(h)

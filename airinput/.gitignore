@@ -1,0 +1,10 @@
+# Regenerable Python environment and runtime artifacts (not source)
+.conda/
+logs/
+__pycache__/
+*.pyc
+# Large native libraries (come from the conda env)
+*.dll
+*.exe
+# Screenshots / scratch captures
+*.png

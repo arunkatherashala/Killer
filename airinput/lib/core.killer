@@ -1,0 +1,561 @@
+-- airinput/lib/core.killer
+-- The gesture engine: the tracked hands in, a list of actions out. It never touches the mouse, the keyboard or
+-- the screen, so it can be tested with synthetic hands; airmouse.killer carries the actions out.
+--
+--   app = app_new(default_config(), screen_w, screen_h, [kb_x, kb_y, kb_w, kb_h], keys, [hud_x, hud_y, hud_w, hud_h])
+--   actions = app_step(app, hands, frame_w, frame_h, t_ms)     -- hands is a list: [] when none is visible
+--
+-- Actions:  ["move", x, y]  ["down", "left"]  ["up", "left"]  ["click", "right"]  ["scroll", delta]
+--           ["key", code, mods]  ["mode", "mouse" | "keyboard"]
+--
+-- One hand:   index fingertip       moves the pointer (mouse mode: the whole screen; keyboard mode: the keyboard)
+--             thumb + index pinch   left press; hold and move to drag; release to let go. In keyboard mode: press a key
+--             thumb + middle pinch  right click (mouse mode)
+--             index + middle up     scroll by moving the hand up or down (mouse mode)
+-- Two hands:  mouse mode            the RIGHT hand points, the LEFT hand's pinch is the click (and the drag), so
+--                                   the pointing hand never has to move to click. One hand does everything.
+--             keyboard mode         both hands type at once, each with its own pointer and its own pinch
+-- Switching modes: hold the pointer on the Keyboard button on the right side of the screen for ~1.2 s, or pinch
+-- it. In keyboard mode do the same on the "Mouse" key. No hand pose is involved.
+--
+-- Each hand keeps its own state (filter, pinch, hover) in a slot while it is tracked.
+
+import "geometry.killer"
+import "oneeuro.killer"
+import "keyboard.killer"
+
+HIST = 8
+SLOT_MATCH = 0.35       -- a hand within this distance (fraction of the frame) of a slot's last wrist is that slot's
+
+fn default_config() {
+  return {
+    "area": [0.18, 0.82, 0.15, 0.78],
+    "pinch_down": 0.38,
+    "pinch_sure": 0.30,
+    "pinch_up": 0.52,
+    "pinch_open": 0.15,
+    "pinch_approach": 0.50,
+    "hover_margin": 16,
+    "slop": 28,
+    "history": 4,
+    "dwell_ms": 1200,
+    "leave_dwell_ms": 2500,
+    "key_refractory_ms": 220,
+    "min_cutoff": 1.5,
+    "beta": 0.02,
+    "scroll_notch_px": 30,
+    "scroll_natural": true
+  }
+}
+
+-- Everything that belongs to one hand: its pointer filter, pinch state, recent positions and hovered key.
+fn new_slot(id, cfg) {
+  hist = []
+  i = 0
+  while i < HIST {
+    push(hist, [0, 0])
+    i = i + 1
+  }
+  return {
+    "id": id, "present": false, "wrist": null, "hand": null,
+    "fx": oneeuro_new(cfg["min_cutoff"], cfg["beta"], 1.0),
+    "fy": oneeuro_new(cfg["min_cutoff"], cfg["beta"], 1.0),
+    "pinch": {"down": false, "low": 0, "min": 9}, "rpinch": {"down": false, "low": 0, "min": 9},
+    "hist": hist, "hist_n": 0, "pointer": null, "free_pos": null, "hover": -1, "last_key": -100000,
+    "dbg": {}, "st": null, "lm": null, "ev": "", "rm": 9
+  }
+}
+
+fn app_new(cfg, sw, sh, kb, keys, hud) {
+  return {
+    "cfg": cfg, "sw": sw, "sh": sh, "kb": kb, "keys": keys, "hud": hud, "hud_hover": false,
+    "mode": "mouse",
+    "slots": [new_slot(0, cfg), new_slot(1, cfg)],
+    "pressed": false, "dragging": false, "press_pos": [0, 0], "press_src": -1, "prim_id": -1,
+    "dwell_since": null, "dwell_frac": 0, "dwell_armed": true,
+    "pointer": null, "hover": -1, "pointers": [], "hovers": [],
+    "scroll_prev": null, "scroll_acc": 0,
+    "mods": [], "flash": -1, "flashes": [], "flash_until": 0, "typed": "",
+    "dbg": {}, "dbg2": {}
+  }
+}
+
+-- A pinch is the thumb touching a fingertip, which in the camera image reads as a small ratio, but how small
+-- differs from hand to hand (a slow pinch can hover just above the touching value for half a second).
+--   press:   below `pinch_sure` at once; below `pinch_down` for two frames in a row
+--   release: above `pinch_up`, or once the fingers open `pinch_open` beyond the closest they got, so a deep
+--            pinch lets go quickly and a shallow one still lets go
+-- Returns "down", "up" or "".
+fn _pinch_update(p, ratio, cfg) {
+  if !p["down"] {
+    if ratio < cfg["pinch_sure"] {
+      p["low"] = 0
+      p["down"] = true
+      p["min"] = ratio
+      return "down"
+    }
+    if ratio < cfg["pinch_down"] {
+      p["low"] = p["low"] + 1
+      if p["low"] >= 2 {
+        p["low"] = 0
+        p["down"] = true
+        p["min"] = ratio
+        return "down"
+      }
+    } else {
+      p["low"] = 0
+    }
+    return ""
+  }
+  p["min"] = min(p["min"], ratio)
+  open_at = min(cfg["pinch_up"], max(p["min"] + cfg["pinch_open"], cfg["pinch_down"] + 0.05))
+  if ratio > open_at {
+    p["down"] = false
+    p["low"] = 0
+    return "up"
+  }
+  return ""
+}
+
+fn _hist_push(s, p) {
+  s["hist"][s["hist_n"] % HIST] = p
+  s["hist_n"] = s["hist_n"] + 1
+}
+
+-- The pointer position `k` frames ago (the oldest known one when there is less history). A pinch moves the
+-- fingertip before it is recognised, so presses use where the pointer was just before.
+fn _hist_back(s, k) {
+  n = s["hist_n"]
+  k = min(k, n - 1)
+  return s["hist"][(n - 1 - k) % HIST]
+}
+
+-- Forget where a hand was pointing. The pinch state is kept, so a pinch that is still held (for example the one
+-- that just switched modes) stays latched until the fingers open.
+fn _slot_forget(s) {
+  oneeuro_reset(s["fx"])
+  oneeuro_reset(s["fy"])
+  s["hist_n"] = 0
+  s["pointer"] = null
+  s["free_pos"] = null
+  s["hover"] = -1
+}
+
+-- A hand that is gone: forget everything about it.
+fn _slot_drop(s) {
+  _slot_forget(s)
+  s["pinch"]["down"] = false
+  s["pinch"]["low"] = 0
+  s["rpinch"]["down"] = false
+  s["rpinch"]["low"] = 0
+  s["present"] = false
+  s["wrist"] = null
+}
+
+-- Let go of the left button: a press must never outlive the hand that made it.
+fn _release(app, actions) {
+  if app["pressed"] {
+    push(actions, ["up", "left"])
+    app["pressed"] = false
+    app["dragging"] = false
+  }
+  app["scroll_prev"] = null
+  app["scroll_acc"] = 0
+}
+
+-- Which slot each hand belongs to. Sets slot["hand"] (a hand or null) and remembers the wrist.
+fn _wrist_dist(a, b) {
+  return sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]))
+}
+
+fn _slot_for(slots, wrist) {
+  best = -1
+  best_d = 9
+  for s in slots {
+    if s["wrist"] != null {
+      d = _wrist_dist(s["wrist"], wrist)
+      if d < best_d {
+        best_d = d
+        best = s["id"]
+      }
+    }
+  }
+  if best >= 0 and best_d < SLOT_MATCH { return best }
+  for s in slots {
+    if s["wrist"] == null { return s["id"] }
+  }
+  return best
+}
+
+fn _assign(slots, hands) {
+  for s in slots { s["hand"] = null }
+  n = len(hands)
+  if n == 0 { return }
+  if n == 1 {
+    w = [hands[0]["lm"][0][0], hands[0]["lm"][0][1]]
+    k = _slot_for(slots, w)
+    slots[k]["hand"] = hands[0]
+    slots[k]["wrist"] = w
+    return
+  }
+  a = hands[0]
+  b = hands[1]
+  wa = [a["lm"][0][0], a["lm"][0][1]]
+  wb = [b["lm"][0][0], b["lm"][0][1]]
+  s0 = slots[0]
+  s1 = slots[1]
+  ka = 0
+  if s0["wrist"] != null and s1["wrist"] != null {
+    straight = _wrist_dist(s0["wrist"], wa) + _wrist_dist(s1["wrist"], wb)
+    crossed = _wrist_dist(s0["wrist"], wb) + _wrist_dist(s1["wrist"], wa)
+    ka = straight <= crossed ? 0 : 1
+  } else if s0["wrist"] != null or s1["wrist"] != null {
+    known = s0["wrist"] != null ? s0 : s1
+    ka = _wrist_dist(known["wrist"], wa) <= _wrist_dist(known["wrist"], wb) ? known["id"] : 1 - known["id"]
+  } else {
+    -- both new: the right-most hand (as the mirrored image shows it) is the first
+    ka = wa[0] >= wb[0] ? 0 : 1
+  }
+  slots[ka]["hand"] = a
+  slots[ka]["wrist"] = wa
+  slots[1 - ka]["hand"] = b
+  slots[1 - ka]["wrist"] = wb
+}
+
+fn _pointer(app, s, lm, t) {
+  a = app["cfg"]["area"]
+  r = app["mode"] == "mouse" ? [0, 0, app["sw"], app["sh"]] : app["kb"]
+  x = map_axis(lm[INDEX_TIP][0], a[0], a[1], r[0], r[0] + r[2] - 1)
+  y = map_axis(lm[INDEX_TIP][1], a[2], a[3], r[1], r[1] + r[3] - 1)
+  dbg = s["dbg"]
+  dbg["raw"] = [round(x), round(y)]
+  -- other points on the index finger, logged so tools/tune_filter.py can compare how steady each one is
+  dbg["raw7"] = [round(map_axis(lm[7][0], a[0], a[1], r[0], r[0] + r[2] - 1)), round(map_axis(lm[7][1], a[2], a[3], r[1], r[1] + r[3] - 1))]
+  dbg["raw5"] = [round(map_axis(lm[5][0], a[0], a[1], r[0], r[0] + r[2] - 1)), round(map_axis(lm[5][1], a[2], a[3], r[1], r[1] + r[3] - 1))]
+  return [oneeuro_step(s["fx"], x, t), oneeuro_step(s["fy"], y, t)]
+}
+
+-- "TIMRP" with a "-" for every finger that is folded, for the debug log.
+fn _fingers_text(st) {
+  return (st["thumb"] ? "T" : "-") + (st["index"] ? "I" : "-") + (st["middle"] ? "M" : "-") + (st["ring"] ? "R" : "-") + (st["pinky"] ? "P" : "-")
+}
+
+-- One hand's frame: its pointer, its pinch event ("down", "up" or ""), its finger states.
+fn _aim(app, s, w, h, t) {
+  cfg = app["cfg"]
+  lm = s["hand"]["lm"]
+  st = finger_states(lm, w, h)
+  s["dbg"] = {}
+  s["lm"] = lm
+  s["st"] = st
+  s["dbg"]["fingers"] = _fingers_text(st)
+
+  -- the thumb touches one finger at a time: with the middle finger up, whichever tip it is nearer to wins
+  ri = pinch_ratio(lm, THUMB_TIP, INDEX_TIP, w, h)
+  rm = pinch_ratio(lm, THUMB_TIP, MIDDLE_TIP, w, h)
+  s["dbg"]["ri"] = round(ri, 3)
+  s["dbg"]["rm"] = round(rm, 3)
+  if st["middle"] and rm < ri { ri = 9 }
+
+  p = _pointer(app, s, lm, t)
+  -- Closing the fingers drags the fingertip with them. From the moment the pinch starts to close, hold the
+  -- pointer where it was, so the click lands on what was aimed at and not where the fingertip ended up.
+  owner = app["pressed"] and app["press_src"] == s["id"]
+  if ri >= cfg["pinch_approach"] or s["free_pos"] == null {
+    s["free_pos"] = p
+  } else if !owner {
+    p = s["free_pos"]
+  }
+  s["pointer"] = p
+  _hist_push(s, p)
+  s["ev"] = _pinch_update(s["pinch"], ri, cfg)
+  s["rm"] = rm
+}
+
+fn _scroll(app, lm, h, actions) {
+  cfg = app["cfg"]
+  y = lm[MIDDLE_MCP][1] * h
+  if app["scroll_prev"] != null {
+    up = app["scroll_prev"] - y
+    app["scroll_acc"] = app["scroll_acc"] + (cfg["scroll_natural"] ? -up : up) / cfg["scroll_notch_px"]
+  }
+  app["scroll_prev"] = y
+  while app["scroll_acc"] >= 1 {
+    push(actions, ["scroll", 120])
+    app["scroll_acc"] = app["scroll_acc"] - 1
+  }
+  while app["scroll_acc"] <= -1 {
+    push(actions, ["scroll", -120])
+    app["scroll_acc"] = app["scroll_acc"] + 1
+  }
+}
+
+fn _in_rect(p, r) {
+  return p[0] >= r[0] and p[0] < r[0] + r[2] and p[1] >= r[1] and p[1] < r[1] + r[3]
+}
+
+-- Mouse mode. `prim` points; `sec` (or null) is the second hand, whose pinch is a second way to press the button.
+fn _mouse_mode(app, prim, sec, h, actions) {
+  cfg = app["cfg"]
+  p = prim["pointer"]
+  st = prim["st"]
+  app["hud_hover"] = _in_rect(p, app["hud"])
+  sec_pinched = sec != null and sec["pinch"]["down"]
+
+  -- thumb + middle finger: a right click, checked first because the index finger is usually up too. The middle
+  -- finger must be extended: a folded one rests against the thumb in an ordinary pointing hand.
+  rev = ""
+  if app["pressed"] or prim["pinch"]["down"] or sec_pinched or !st["middle"] {
+    prim["rpinch"]["down"] = false
+  } else {
+    rev = _pinch_update(prim["rpinch"], prim["rm"], cfg)
+  }
+  if rev == "down" {
+    pos = _hist_back(prim, cfg["history"])
+    push(actions, ["move", pos[0], pos[1]])
+    push(actions, ["click", "right"])
+    return
+  }
+  if prim["rpinch"]["down"] { return }
+
+  if is_scroll_pose(st) and !app["pressed"] and !sec_pinched {
+    _scroll(app, prim["lm"], h, actions)
+    return
+  }
+  app["scroll_prev"] = null
+  app["scroll_acc"] = 0
+
+  src = -1
+  if prim["ev"] == "down" {
+    src = prim["id"]
+  } else if sec != null and sec["ev"] == "down" {
+    src = sec["id"]
+  }
+
+  if src >= 0 and !app["pressed"] {
+    -- the pointing hand's own pinch moved its fingertip, so aim with where it was; the other hand did not
+    pos = src == prim["id"] ? _hist_back(prim, cfg["history"]) : p
+    if _in_rect(pos, app["hud"]) {
+      -- a pinch on the corner button opens the keyboard instead of clicking whatever is under it
+      _switch_mode(app, actions)
+      return
+    }
+    app["press_src"] = src
+    app["press_pos"] = pos
+    app["pressed"] = true
+    app["dragging"] = false
+    push(actions, ["move", pos[0], pos[1]])
+    push(actions, ["down", "left"])
+  } else if app["pressed"] {
+    if app["slots"][app["press_src"]]["ev"] == "up" {
+      if app["dragging"] { push(actions, ["move", p[0], p[1]]) }
+      push(actions, ["up", "left"])
+      app["pressed"] = false
+      app["dragging"] = false
+    } else {
+      -- stay put until the pointer leaves the click slop, so a pinch that wobbles is still a click
+      if !app["dragging"] and dist2(p, app["press_pos"], 1, 1) > cfg["slop"] { app["dragging"] = true }
+      if app["dragging"] { push(actions, ["move", p[0], p[1]]) }
+    }
+  } else {
+    push(actions, ["move", p[0], p[1]])
+  }
+}
+
+fn _press_key(app, key, hover, t, actions) {
+  code = key["code"]
+  if code == "MOUSE" {
+    _switch_mode(app, actions)
+    return
+  }
+  if is_modifier(code) {
+    kept = []
+    for m in app["mods"] {
+      if m != code { push(kept, m) }
+    }
+    if len(kept) == len(app["mods"]) { push(kept, code) }
+    app["mods"] = kept
+  } else {
+    push(actions, ["key", code, app["mods"]])
+    app["typed"] = _typed_after(app["typed"], code, app["mods"])
+    app["mods"] = []
+    push(app["flashes"], hover)
+    app["flash"] = hover
+    app["flash_until"] = t + 150
+  }
+}
+
+-- What the typed-text bar shows after a key: a rough picture of the text, not a replacement for the application.
+fn _typed_after(typed, code, mods) {
+  if code == "BACKSPACE" { return len(typed) > 0 ? substr(typed, 0, len(typed) - 1) : "" }
+  if code == "ENTER" { return "" }
+  c = null
+  if code == "SPACE" {
+    c = " "
+  } else if len(code) == 1 {
+    c = contains(mods, "SHIFT") ? upper(code) : lower(code)
+  }
+  if c == null { return typed }
+  typed = typed + c
+  return len(typed) > 40 ? substr(typed, len(typed) - 40) : typed
+}
+
+-- The hovered key sticks until the pointer is clearly inside another one, so jitter on a key border cannot
+-- flip the highlight (and the key a pinch would press).
+fn _hover_key(keys, cur, margin, x, y) {
+  if cur >= 0 {
+    k = keys[cur]
+    if x >= k["x"] - margin and x < k["x"] + k["w"] + margin and y >= k["y"] - margin and y < k["y"] + k["h"] + margin { return cur }
+  }
+  return key_at(keys, x, y)
+}
+
+-- Keyboard mode, one hand: it hovers keys with its pointer and presses one with its pinch.
+fn _keyboard_mode(app, s, t, actions) {
+  kb = app["kb"]
+  cfg = app["cfg"]
+  p = s["pointer"]
+  s["hover"] = _hover_key(app["keys"], s["hover"], cfg["hover_margin"], p[0] - kb[0], p[1] - kb[1])
+  if s["ev"] == "down" {
+    -- a pinch that wavers around the threshold reports two presses a few frames apart: the second is the same pinch
+    if t - s["last_key"] < cfg["key_refractory_ms"] { return }
+    -- a fast pinch moves the fingertip before it is recognised: aim with where the pointer was a few frames ago
+    pos = _hist_back(s, cfg["history"])
+    pressed = key_at(app["keys"], pos[0] - kb[0], pos[1] - kb[1])
+    if pressed < 0 { pressed = s["hover"] }
+    if pressed >= 0 {
+      s["last_key"] = t
+      _press_key(app, app["keys"][pressed], pressed, t, actions)
+    }
+  }
+}
+
+-- Switch between the mouse and the keyboard. The pinch that caused it stays latched: nothing else is pressed
+-- until the fingers have opened, so the switch can never double as a click or a key press.
+fn _switch_mode(app, actions) {
+  app["mode"] = app["mode"] == "mouse" ? "keyboard" : "mouse"
+  app["mods"] = []
+  app["flash"] = -1
+  app["flashes"] = []
+  app["hud_hover"] = false
+  app["dwell_since"] = null
+  app["dwell_frac"] = 0
+  app["dwell_armed"] = false
+  for s in app["slots"] { _slot_forget(s) }
+  app["scroll_prev"] = null
+  app["scroll_acc"] = 0
+  push(actions, ["mode", app["mode"]])
+}
+
+-- Dwell: hold the pointer on the switch target (the corner button, or the Mouse key) to switch modes, no pinch
+-- needed: `dwell_ms` to open the keyboard, longer (`leave_dwell_ms`) to leave it, because a resting hand drifts
+-- onto the Mouse key at the keyboard's corner while typing. After any switch the target stays disarmed until the
+-- pointer has left it, so landing on it by chance (or being switched onto it) can never flip straight back.
+-- `dwell_frac` (0..1) feeds the progress bar.
+fn _dwell_step(app, on_target, t, actions) {
+  if !on_target {
+    app["dwell_since"] = null
+    app["dwell_frac"] = 0
+    app["dwell_armed"] = true
+    return
+  }
+  if !app["dwell_armed"] { return }
+  if app["dwell_since"] == null { app["dwell_since"] = t }
+  need = app["mode"] == "keyboard" ? app["cfg"]["leave_dwell_ms"] : app["cfg"]["dwell_ms"]
+  app["dwell_frac"] = min(1, (t - app["dwell_since"]) / need)
+  if app["dwell_frac"] >= 1 { _switch_mode(app, actions) }
+}
+
+-- Which hand points (and moves the cursor) in mouse mode: with two hands in view, the right-most one in the
+-- image, which is the user's right hand because the image is mirrored. The other hand helps by clicking. The
+-- choice only flips when the hands have clearly swapped sides, so hands passing close do not change roles.
+fn _pointing_hand(app, active) {
+  if len(active) == 1 {
+    app["prim_id"] = active[0]["id"]
+    return active[0]
+  }
+  a = active[0]
+  b = active[1]
+  right = a["wrist"][0] >= b["wrist"][0] ? a : b
+  left = right["id"] == a["id"] ? b : a
+  if app["prim_id"] == right["id"] or right["wrist"][0] - left["wrist"][0] > 0.12 {
+    app["prim_id"] = right["id"]
+    return right
+  }
+  app["prim_id"] = left["id"]
+  return left
+}
+
+fn app_step(app, hands, w, h, t) {
+  actions = []
+  app["dbg"] = {}
+  app["dbg2"] = {}
+  slots = app["slots"]
+  if len(app["flashes"]) > 0 and t >= app["flash_until"] {
+    app["flashes"] = []
+    app["flash"] = -1
+  }
+
+  _assign(slots, hands)
+  active = []
+  for s in slots {
+    if s["hand"] == null {
+      if s["present"] { _slot_drop(s) }
+    } else {
+      s["present"] = true
+      push(active, s)
+    }
+  }
+  if app["pressed"] and slots[app["press_src"]]["hand"] == null { _release(app, actions) }
+
+  if len(active) == 0 {
+    app["hud_hover"] = false
+    app["pointer"] = null
+    app["hover"] = -1
+    app["pointers"] = []
+    app["hovers"] = []
+    app["scroll_prev"] = null
+    app["scroll_acc"] = 0
+    app["dwell_since"] = null
+    app["dwell_frac"] = 0
+    app["dwell_armed"] = true
+    return actions
+  }
+
+  for s in active { _aim(app, s, w, h, t) }
+  prim = _pointing_hand(app, active)
+  sec = null
+  if len(active) > 1 { sec = active[0]["id"] == prim["id"] ? active[1] : active[0] }
+
+  if app["mode"] == "mouse" {
+    _mouse_mode(app, prim, sec, h, actions)
+    _dwell_step(app, app["hud_hover"] and !app["pressed"] and app["mode"] == "mouse", t, actions)
+  } else {
+    app["hud_hover"] = false
+    on_mouse_key = false
+    for s in active {
+      if app["mode"] == "keyboard" {
+        _keyboard_mode(app, s, t, actions)
+        if s["hover"] >= 0 and app["keys"][s["hover"]]["code"] == "MOUSE" and !s["pinch"]["down"] { on_mouse_key = true }
+      }
+    }
+    if app["mode"] == "keyboard" { _dwell_step(app, on_mouse_key, t, actions) }
+  }
+
+  pointers = []
+  hovers = []
+  for s in active {
+    if s["pointer"] != null {
+      push(pointers, s["pointer"])
+      push(hovers, s["hover"])
+    }
+  }
+  app["pointers"] = pointers
+  app["hovers"] = hovers
+  app["pointer"] = prim["pointer"]
+  app["hover"] = prim["hover"]
+  app["dbg"] = prim["dbg"]
+  app["dbg"]["n"] = len(active)
+  if sec != null { app["dbg2"] = sec["dbg"] }
+  return actions
+}

@@ -1,0 +1,26 @@
+-- airinput/lib/debuglog.killer
+-- Per-frame debug log as JSON lines, switched on by the AIRMOUSE_LOG environment variable (the file to write).
+-- tools/analyze_log.py turns it into numbers: frame rate, latency, jitter and the pinch ratios behind every click.
+--
+--   log = debuglog_open()                        -- null when AIRMOUSE_LOG is not set
+--   debuglog_frame(log, record)                  -- no-op when log is null
+--   debuglog_event(log, "note", {"k": "v"})
+
+fn debuglog_open() {
+  path = env("AIRMOUSE_LOG")
+  if path == null or path == "" { return null }
+  file_write(path, "")
+  return {"path": path}
+}
+
+fn debuglog_frame(log, record) {
+  if log == null { return }
+  file_append(log["path"], json_stringify(record) + "\n")
+}
+
+fn debuglog_event(log, name, fields) {
+  if log == null { return }
+  fields["event"] = name
+  fields["at"] = time_ms()
+  file_append(log["path"], json_stringify(fields) + "\n")
+}

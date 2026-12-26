@@ -1,0 +1,23 @@
+overlay_open(300, 500, 700, 200)
+overlay_rect(0, 0, 700, 200, 0xB0101828, 18)
+keys = ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"]
+i = 0
+while i < len(keys) {
+  x = 20 + i * 66
+  fill = 0xFF3A4660
+  if i == 3 { fill = 0xFF2E86FF }
+  overlay_rect(x, 20, 58, 58, fill, 10)
+  overlay_text(x, 20, 58, 58, keys[i], 26, 0xFFFFFFFF)
+  i = i + 1
+}
+overlay_text(20, 110, 660, 60, "Killer overlay: transparent, click-through", 22, 0xFFB8C4E0)
+println("pixel inside key:", overlay_pixel(30, 30))
+println("pixel outside:", overlay_pixel(699, 199))
+n = 0
+while n < 150 {
+  overlay_present()
+  sleep_ms(20)
+  n = n + 1
+}
+overlay_close()
+println("done")

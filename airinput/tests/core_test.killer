@@ -1,0 +1,734 @@
+import "../lib/core.killer"
+import "support.killer"
+
+SW = 2000
+SH = 1000
+KB = [200, 500, 1600, 480]
+HUD = [1500, 820, 440, 96]
+
+fn new_app() {
+  return app_new(default_config(), SW, SH, KB, keyboard_layout(KB[2], KB[3]), HUD)
+}
+
+-- Feed `n` identical frames 33 ms apart starting at *clock, collect every action. `hand` is one hand, null for
+-- none, or a list of hands.
+fn feed(app, hand, n, clock) {
+  hands = []
+  if hand != null {
+    hands = contains(["array"], type(hand)) ? hand : [hand]
+  }
+  out = []
+  i = 0
+  while i < n {
+    for a in app_step(app, hands, 640, 480, clock[0]) { push(out, a) }
+    clock[0] = clock[0] + 33
+    i = i + 1
+  }
+  return out
+}
+
+fn kinds(actions) {
+  out = []
+  for a in actions { push(out, a[0]) }
+  return out
+}
+
+fn point_at(x, y) {
+  return make_hand([false, true, false, false, false], {"tip": [x, y]})
+}
+
+fn pinch_at(x, y) {
+  return make_hand([false, true, false, false, false], {"tip": [x, y], "pinch": true})
+}
+
+test "pointing at the middle of the active area moves the pointer to the middle of the screen" {
+  app = new_app()
+  clock = [0]
+  acts = feed(app, point_at(0.5, 0.465), 5, clock)
+  last = acts[len(acts) - 1]
+  assert_eq(last[0], "move")
+  assert(abs(last[1] - SW / 2) < 2)
+  assert(abs(last[2] - SH / 2) < 2)
+}
+
+test "pointing outside the active area clamps to the screen edge" {
+  app = new_app()
+  acts = feed(app, point_at(0.02, 0.02), 3, [0])
+  last = acts[len(acts) - 1]
+  assert_eq(last[1], 0)
+  assert_eq(last[2], 0)
+}
+
+test "a pinch is a left click: down at the pre-pinch position, up on release" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  down = feed(app, pinch_at(0.5, 0.465), 1, clock)
+  assert_eq(kinds(down), ["move", "down"])
+  assert_eq(down[1][1], "left")
+  held = feed(app, pinch_at(0.5, 0.465), 4, clock)
+  assert_eq(len(held), 0)
+  up = feed(app, point_at(0.5, 0.465), 1, clock)
+  assert_eq(kinds(up), ["up"])
+}
+
+test "small movement while pinched stays a click; a big one becomes a drag" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  feed(app, pinch_at(0.5, 0.465), 1, clock)
+  wobble = feed(app, pinch_at(0.505, 0.468), 3, clock)
+  assert_eq(len(wobble), 0)
+  drag = feed(app, pinch_at(0.7, 0.6), 6, clock)
+  assert(len(drag) > 0)
+  assert_eq(drag[0][0], "move")
+  end = feed(app, point_at(0.7, 0.6), 1, clock)
+  assert_eq(kinds(end), ["move", "up"])
+}
+
+test "a pinch does not click until the thumb really touches" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 5, clock)
+  near_thumb = make_hand([false, true, false, false, false], {"tip": [0.5, 0.465]})
+  acts = feed(app, near_thumb, 5, clock)
+  for a in acts { assert(a[0] != "down") }
+}
+
+test "thumb and middle finger pinch is a right click" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  right = make_hand([false, true, true, false, false], {"tip": [0.5, 0.465], "pinch_middle": true})
+  acts = feed(app, right, 1, clock)
+  assert_eq(kinds(acts), ["move", "click"])
+  assert_eq(acts[1][1], "right")
+  -- held: no repeat clicks and the pointer stays put
+  assert_eq(len(feed(app, right, 5, clock)), 0)
+  -- released and pinched again: a second click
+  feed(app, point_at(0.5, 0.465), 2, clock)
+  assert_eq(kinds(feed(app, right, 1, clock)), ["move", "click"])
+}
+
+test "a right click does not press the left button" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  right = make_hand([false, true, true, false, false], {"tip": [0.5, 0.465], "pinch_middle": true})
+  for a in feed(app, right, 5, clock) { assert(a[0] != "down") }
+  assert(!app["pressed"])
+}
+
+test "index and middle fingers moving up scroll down (natural), and stay silent when still" {
+  app = new_app()
+  clock = [0]
+  still = make_hand([false, true, true, false, false], {"tip": [0.5, 0.5]})
+  assert_eq(len(feed(app, still, 4, clock)), 0)
+  total = 0
+  y = 0.6
+  while y > 0.3 {
+    hand = make_hand([false, true, true, false, false], {"tip": [0.5, y]})
+    for a in feed(app, hand, 1, clock) {
+      assert_eq(a[0], "scroll")
+      total = total + a[1]
+    }
+    y = y - 0.02
+  }
+  assert(total < 0)
+}
+
+-- Switching modes with the pointer --------------------------------------------------------------------------
+
+-- the frame position that maps to a point on the screen (mouse mode)
+fn frame_for_screen(app, sx, sy) {
+  a = app["cfg"]["area"]
+  return [a[0] + sx / (app["sw"] - 1) * (a[1] - a[0]), a[2] + sy / (app["sh"] - 1) * (a[3] - a[2])]
+}
+
+fn hud_center(app) {
+  return frame_for_screen(app, app["hud"][0] + app["hud"][2] / 2, app["hud"][1] + app["hud"][3] / 2)
+}
+
+test "pointing at the corner button highlights it, and a pinch there opens the keyboard without clicking" {
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  feed(app, point_at(c[0], c[1]), 10, clock)
+  assert(app["hud_hover"])
+  acts = feed(app, pinch_at(c[0], c[1]), 1, clock)
+  assert_eq(acts, [["mode", "keyboard"]])
+  assert_eq(app["mode"], "keyboard")
+  assert(!app["pressed"])
+}
+
+test "a pinch somewhere else is still an ordinary click" {
+  app = new_app()
+  clock = [0]
+  c = frame_for_screen(app, 900, 400)
+  feed(app, point_at(c[0], c[1]), 10, clock)
+  assert(!app["hud_hover"])
+  assert_eq(kinds(feed(app, pinch_at(c[0], c[1]), 1, clock)), ["move", "down"])
+}
+
+test "the pinch that opened the keyboard presses nothing while it is still held" {
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  feed(app, point_at(c[0], c[1]), 10, clock)
+  feed(app, pinch_at(c[0], c[1]), 1, clock)
+  held = feed(app, pinch_at(0.5, 0.5), 15, clock)
+  assert_eq(len(held), 0)
+  assert_eq(app["mode"], "keyboard")
+}
+
+test "the Mouse key brings the mouse back, again without a stray click" {
+  app = keyboard_app()
+  clock = app["clock"]
+  pos = frame_pos_for_key(app, index_of_code(app["keys"], "MOUSE"))
+  feed(app, point_at(pos[0], pos[1]), 10, clock)
+  acts = feed(app, pinch_at(pos[0], pos[1]), 1, clock)
+  assert_eq(acts, [["mode", "mouse"]])
+  for a in feed(app, pinch_at(0.5, 0.5), 15, clock) {
+    assert(a[0] != "down" and a[0] != "click" and a[0] != "key")
+  }
+  assert(!app["pressed"])
+  -- once the fingers open, the mouse works again
+  feed(app, point_at(0.5, 0.465), 5, clock)
+  assert_eq(feed(app, point_at(0.5, 0.465), 1, clock)[0][0], "move")
+}
+
+test "no hand pose ever switches modes" {
+  for hand in [open_palm(), make_hand([false, false, false, false, false]), pointing(), pinch_at(0.5, 0.465),
+               make_hand([false, true, true, false, false]), make_hand([false, true, true, true, true])] {
+    app = new_app()
+    feed(app, hand, 300, [0])
+    assert_eq(app["mode"], "mouse")
+  }
+}
+
+test "a hand that disappears mid-drag releases the button and forgets the pointer" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  feed(app, pinch_at(0.5, 0.465), 2, clock)
+  assert(app["pressed"])
+  acts = app_step(app, [], 640, 480, clock[0])
+  assert_eq(kinds(acts), ["up"])
+  assert(!app["pressed"])
+  assert_eq(app["pointer"], null)
+}
+
+-- Pinch thresholds, from how real hands pinch ------------------------------------------------------------------
+
+-- a pointing hand whose thumb tip is `gap` hand sizes from the index tip
+fn gap_hand(gap) {
+  return closing_hand(0.5, 0.465, gap)
+}
+
+fn presses(acts) {
+  n = 0
+  for a in acts { if a[0] == "down" { n = n + 1 } }
+  return n
+}
+
+test "a slow pinch that hovers just above touching still clicks, after two frames" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  first = feed(app, gap_hand(0.35), 1, clock)
+  assert_eq(presses(first), 0)
+  second = feed(app, gap_hand(0.34), 1, clock)
+  assert_eq(presses(second), 1)
+}
+
+test "a deep pinch clicks at once" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  assert_eq(presses(feed(app, gap_hand(0.15), 1, clock)), 1)
+}
+
+test "a thumb resting close to the index finger is not a click" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 8, clock)
+  assert_eq(presses(feed(app, gap_hand(0.42), 60, clock)), 0)
+  -- and a single noisy frame just below the press line is not enough either
+  feed(app, gap_hand(0.36), 1, clock)
+  assert_eq(presses(feed(app, gap_hand(0.45), 5, clock)), 0)
+}
+
+test "release comes sooner after a deep pinch than after a shallow one" {
+  deep = new_app()
+  clock = [0]
+  feed(deep, point_at(0.5, 0.465), 8, clock)
+  feed(deep, gap_hand(0.10), 3, clock)
+  assert(deep["pressed"])
+  feed(deep, gap_hand(0.40), 1, clock)
+  assert(deep["pressed"])
+  feed(deep, gap_hand(0.46), 1, clock)
+  assert(!deep["pressed"])
+
+  shallow = new_app()
+  clock2 = [0]
+  feed(shallow, point_at(0.5, 0.465), 8, clock2)
+  feed(shallow, gap_hand(0.36), 3, clock2)
+  assert(shallow["pressed"])
+  feed(shallow, gap_hand(0.47), 1, clock2)
+  assert(shallow["pressed"])
+  feed(shallow, gap_hand(0.55), 1, clock2)
+  assert(!shallow["pressed"])
+}
+
+-- Keyboard mode ---------------------------------------------------------------------------------------------
+
+fn keyboard_app() {
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  feed(app, point_at(c[0], c[1]), 10, clock)
+  feed(app, pinch_at(c[0], c[1]), 1, clock)
+  feed(app, point_at(0.5, 0.5), 6, clock)
+  app["clock"] = clock
+  return app
+}
+
+-- frame position (in the active area) that lands on the centre of a key
+fn frame_pos_for_key(app, idx) {
+  k = app["keys"][idx]
+  a = app["cfg"]["area"]
+  sx = app["kb"][0] + k["x"] + k["w"] / 2
+  sy = app["kb"][1] + k["y"] + k["h"] / 2
+  fx = a[0] + (sx - app["kb"][0]) / (app["kb"][2] - 1) * (a[1] - a[0])
+  fy = a[2] + (sy - app["kb"][1]) / (app["kb"][3] - 1) * (a[3] - a[2])
+  return [fx, fy]
+}
+
+test "keyboard mode: hovering a key highlights it and pinching types it" {
+  app = keyboard_app()
+  clock = app["clock"]
+  q = index_of_code(app["keys"], "Q")
+  pos = frame_pos_for_key(app, q)
+  feed(app, point_at(pos[0], pos[1]), 10, clock)
+  assert_eq(app["hover"], q)
+  acts = feed(app, pinch_at(pos[0], pos[1]), 1, clock)
+  assert_eq(acts, [["key", "Q", []]])
+  assert_eq(app["flash"], q)
+  feed(app, pinch_at(pos[0], pos[1]), 3, clock)
+  assert_eq(len(feed(app, point_at(pos[0], pos[1]), 1, clock)), 0)
+}
+
+test "keyboard mode never moves the mouse or clicks" {
+  app = keyboard_app()
+  clock = app["clock"]
+  pos = frame_pos_for_key(app, 5)
+  acts = feed(app, point_at(pos[0], pos[1]), 6, clock)
+  acts2 = feed(app, pinch_at(pos[0], pos[1]), 3, clock)
+  for a in acts { assert(a[0] != "move" and a[0] != "down") }
+  for a in acts2 { assert(a[0] != "move" and a[0] != "down") }
+}
+
+test "shift is sticky for exactly one key" {
+  app = keyboard_app()
+  clock = app["clock"]
+  shift = frame_pos_for_key(app, index_of_code(app["keys"], "SHIFT"))
+  a = frame_pos_for_key(app, index_of_code(app["keys"], "A"))
+  feed(app, point_at(shift[0], shift[1]), 10, clock)
+  assert_eq(len(feed(app, pinch_at(shift[0], shift[1]), 1, clock)), 0)
+  assert_eq(app["mods"], ["SHIFT"])
+  feed(app, point_at(a[0], a[1]), 10, clock)
+  assert_eq(feed(app, pinch_at(a[0], a[1]), 1, clock), [["key", "A", ["SHIFT"]]])
+  assert_eq(app["mods"], [])
+  feed(app, point_at(a[0], a[1]), 8, clock)
+  assert_eq(feed(app, pinch_at(a[0], a[1]), 1, clock), [["key", "A", []]])
+}
+
+test "pinching the shift key twice cancels it" {
+  app = keyboard_app()
+  clock = app["clock"]
+  shift = frame_pos_for_key(app, index_of_code(app["keys"], "SHIFT"))
+  feed(app, point_at(shift[0], shift[1]), 10, clock)
+  feed(app, pinch_at(shift[0], shift[1]), 1, clock)
+  feed(app, point_at(shift[0], shift[1]), 8, clock)
+  feed(app, pinch_at(shift[0], shift[1]), 1, clock)
+  assert_eq(app["mods"], [])
+}
+
+test "keyboard layout: every key is inside the overlay, none overlap, all have a key code" {
+  keys = keyboard_layout(1600, 560)
+  assert(len(keys) > 40)
+  i = 0
+  while i < len(keys) {
+    k = keys[i]
+    assert(k["x"] >= 0 and k["y"] >= KB_PREVIEW and k["x"] + k["w"] <= 1600 and k["y"] + k["h"] <= 560)
+    assert(k["w"] > 20 and k["h"] > 20)
+    j = i + 1
+    while j < len(keys) {
+      o = keys[j]
+      apart = k["x"] + k["w"] <= o["x"] or o["x"] + o["w"] <= k["x"] or k["y"] + k["h"] <= o["y"] or o["y"] + o["h"] <= k["y"]
+      assert(apart)
+      j = j + 1
+    }
+    i = i + 1
+  }
+}
+
+test "key_at finds the key under a point, gives the gaps to a key, and -1 outside the keys" {
+  keys = keyboard_layout(1600, 560)
+  k = keys[3]
+  assert_eq(key_at(keys, k["x"] + 2, k["y"] + 2), 3)
+  assert_eq(key_at(keys, k["x"] + k["w"] + 1, k["y"] + 10), 3)
+  assert_eq(key_at(keys, -5, -5), -1)
+  assert_eq(key_at(keys, 5000, 5000), -1)
+  assert_eq(key_at(keys, 800, 20), -1)
+}
+
+-- Mouse pointer holding while the pinch closes --------------------------------------------------------------
+
+-- a hand whose thumb tip is `gap` hand sizes left of the index tip (the hand is 0.28 of the frame height tall,
+-- and the frame is 640 x 480 pixels), pointing at (x, y)
+fn closing_hand(x, y, gap) {
+  hand = make_hand([false, true, false, false, false], {"tip": [x, y]})
+  lm = hand["lm"]
+  lm[4] = [lm[8][0] - gap * 0.28 * 480 / 640, lm[8][1], 0]
+  return hand
+}
+
+test "the pointer holds still while the fingers close, so the click lands where it was aimed" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 10, clock)
+  aimed = app["pointer"]
+  -- the thumb closes 0.55 -> 0.25 hand sizes; once it is close (below 0.42) the fingertip slides away
+  acts = []
+  x = 0.5
+  gap = 0.55
+  while gap > 0.2 {
+    if gap < 0.42 { x = x + 0.01 }
+    for a in feed(app, closing_hand(x, 0.465, gap), 1, clock) { push(acts, a) }
+    gap = gap - 0.1
+  }
+  downs = []
+  for a in acts { if a[0] == "down" { push(downs, a) } }
+  assert_eq(len(downs), 1)
+  for a in acts {
+    if a[0] == "move" { assert(abs(a[1] - aimed[0]) < 3) }
+  }
+}
+
+test "the pointer is free again as soon as the thumb opens" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.5, 0.465), 10, clock)
+  feed(app, closing_hand(0.5, 0.465, 0.5), 3, clock)
+  before = app["pointer"]
+  feed(app, point_at(0.7, 0.5), 12, clock)
+  assert(app["pointer"][0] > before[0] + 100)
+}
+
+-- Keyboard: sticky hover and the typed-text bar -------------------------------------------------------------
+
+test "hover sticks to a key while the pointer jitters over its border" {
+  app = keyboard_app()
+  clock = app["clock"]
+  q = index_of_code(app["keys"], "Q")
+  w = index_of_code(app["keys"], "W")
+  pos = frame_pos_for_key(app, q)
+  feed(app, point_at(pos[0], pos[1]), 10, clock)
+  assert_eq(app["hover"], q)
+  -- nudge toward W by a few pixels past the border: still Q
+  edge = app["kb"][0] + app["keys"][q]["x"] + app["keys"][q]["w"] + 6
+  a = app["cfg"]["area"]
+  fx = a[0] + (edge - app["kb"][0]) / (app["kb"][2] - 1) * (a[1] - a[0])
+  feed(app, point_at(fx, pos[1]), 10, clock)
+  assert_eq(app["hover"], q)
+  -- well inside W: switches
+  far = frame_pos_for_key(app, w)
+  feed(app, point_at(far[0], far[1]), 12, clock)
+  assert_eq(app["hover"], w)
+}
+
+test "the typed-text bar follows typing, shift and backspace" {
+  app = keyboard_app()
+  clock = app["clock"]
+  for code in ["H", "I", "SPACE"] {
+    pos = frame_pos_for_key(app, index_of_code(app["keys"], code))
+    feed(app, point_at(pos[0], pos[1]), 10, clock)
+    feed(app, pinch_at(pos[0], pos[1]), 2, clock)
+    feed(app, point_at(pos[0], pos[1]), 2, clock)
+  }
+  assert_eq(app["typed"], "hi ")
+  shift = frame_pos_for_key(app, index_of_code(app["keys"], "SHIFT"))
+  feed(app, point_at(shift[0], shift[1]), 10, clock)
+  feed(app, pinch_at(shift[0], shift[1]), 2, clock)
+  feed(app, point_at(shift[0], shift[1]), 2, clock)
+  pos = frame_pos_for_key(app, index_of_code(app["keys"], "A"))
+  feed(app, point_at(pos[0], pos[1]), 10, clock)
+  feed(app, pinch_at(pos[0], pos[1]), 2, clock)
+  assert_eq(app["typed"], "hi A")
+  feed(app, point_at(pos[0], pos[1]), 2, clock)
+  back = frame_pos_for_key(app, index_of_code(app["keys"], "BACKSPACE"))
+  feed(app, point_at(back[0], back[1]), 10, clock)
+  feed(app, pinch_at(back[0], back[1]), 2, clock)
+  assert_eq(app["typed"], "hi ")
+}
+
+-- Two hands -------------------------------------------------------------------------------------------------
+
+-- the right hand (slot 0) points at a screen spot, the left hand (slot 1) helps
+fn two_hands(right, left) {
+  return [right, left]
+}
+
+test "mouse mode: the second hand's pinch clicks at the pointing hand, which does not have to move" {
+  app = new_app()
+  clock = [0]
+  feed(app, two_hands(point_at(0.7, 0.465), point_at(0.3, 0.6)), 10, clock)
+  aimed = app["pointer"]
+  acts = feed(app, two_hands(point_at(0.7, 0.465), pinch_at(0.3, 0.6)), 1, clock)
+  assert_eq(kinds(acts), ["move", "down"])
+  assert(abs(acts[0][1] - aimed[0]) < 1 and abs(acts[0][2] - aimed[1]) < 1)
+  assert_eq(len(feed(app, two_hands(point_at(0.7, 0.465), pinch_at(0.3, 0.6)), 5, clock)), 0)
+  up = feed(app, two_hands(point_at(0.7, 0.465), point_at(0.3, 0.6)), 1, clock)
+  assert_eq(kinds(up), ["up"])
+}
+
+test "mouse mode: holding the second hand's pinch and moving the first hand drags" {
+  app = new_app()
+  clock = [0]
+  feed(app, two_hands(point_at(0.5, 0.4), point_at(0.25, 0.6)), 10, clock)
+  feed(app, two_hands(point_at(0.5, 0.4), pinch_at(0.25, 0.6)), 3, clock)
+  assert(app["pressed"])
+  moves = feed(app, two_hands(point_at(0.75, 0.6), pinch_at(0.25, 0.6)), 8, clock)
+  assert(len(moves) > 0)
+  for a in moves { assert_eq(a[0], "move") }
+  assert(moves[len(moves) - 1][1] > app["sw"] * 0.7)
+  assert_eq(kinds(feed(app, two_hands(point_at(0.75, 0.6), point_at(0.25, 0.6)), 1, clock)), ["move", "up"])
+}
+
+test "the pointing hand keeps moving freely while the other hand clicks (no freeze)" {
+  app = new_app()
+  clock = [0]
+  feed(app, two_hands(point_at(0.5, 0.4), point_at(0.25, 0.6)), 10, clock)
+  before = app["pointer"]
+  feed(app, two_hands(point_at(0.7, 0.5), pinch_at(0.25, 0.6)), 12, clock)
+  assert(app["pointer"][0] > before[0] + 100)
+}
+
+test "a second hand that disappears while pressing lets the button go" {
+  app = new_app()
+  clock = [0]
+  feed(app, two_hands(point_at(0.7, 0.465), point_at(0.3, 0.6)), 10, clock)
+  feed(app, two_hands(point_at(0.7, 0.465), pinch_at(0.3, 0.6)), 3, clock)
+  assert(app["pressed"])
+  acts = feed(app, point_at(0.7, 0.465), 1, clock)
+  assert_eq(kinds(acts), ["up", "move"])
+  assert(!app["pressed"])
+}
+
+test "a hand keeps its slot, so the helper stays the helper when the hands cross" {
+  app = new_app()
+  clock = [0]
+  feed(app, two_hands(point_at(0.7, 0.465), point_at(0.3, 0.6)), 10, clock)
+  assert(app["slots"][0]["wrist"][0] > 0.6)
+  -- the hands drift past each other, a few frames at a time
+  x = 0.7
+  y = 0.3
+  while x > 0.4 {
+    x = x - 0.03
+    y = y + 0.03
+    feed(app, two_hands(point_at(x, 0.465), point_at(y, 0.6)), 1, clock)
+  }
+  assert(app["slots"][0]["wrist"][0] < app["slots"][1]["wrist"][0] + 0.2)
+  assert_eq(app["slots"][0]["present"], true)
+  assert_eq(app["slots"][1]["present"], true)
+}
+
+test "when only one hand remains it keeps being the pointing hand if it was, and a third hand is ignored" {
+  app = new_app()
+  clock = [0]
+  feed(app, two_hands(point_at(0.7, 0.465), point_at(0.3, 0.6)), 10, clock)
+  feed(app, point_at(0.7, 0.465), 5, clock)
+  assert(app["slots"][0]["present"])
+  assert(!app["slots"][1]["present"])
+  three = [point_at(0.7, 0.465), point_at(0.3, 0.6), point_at(0.5, 0.3)]
+  feed(app, three, 3, clock)
+  assert_eq(len(app["pointers"]), 2)
+}
+
+test "the left hand alone, with no right hand, can point and click too" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.3, 0.465), 10, clock)
+  assert_eq(kinds(feed(app, pinch_at(0.3, 0.465), 1, clock)), ["move", "down"])
+}
+
+test "keyboard mode: both hands type at the same time, each with its own pointer" {
+  app = keyboard_app()
+  clock = app["clock"]
+  q = index_of_code(app["keys"], "Q")
+  p = index_of_code(app["keys"], "P")
+  pq = frame_pos_for_key(app, q)
+  pp = frame_pos_for_key(app, p)
+  feed(app, two_hands(point_at(pp[0], pp[1]), point_at(pq[0], pq[1])), 10, clock)
+  assert(contains(app["hovers"], p) and contains(app["hovers"], q))
+  assert_eq(len(app["pointers"]), 2)
+  acts = feed(app, two_hands(pinch_at(pp[0], pp[1]), pinch_at(pq[0], pq[1])), 1, clock)
+  codes = []
+  for a in acts { push(codes, a[1]) }
+  assert_eq(len(acts), 2)
+  assert(contains(codes, "P") and contains(codes, "Q"))
+  assert_eq(len(app["typed"]), 2)
+  assert_eq(len(app["flashes"]), 2)
+}
+
+test "keyboard mode: one hand's pinch does not press the other hand's key" {
+  app = keyboard_app()
+  clock = app["clock"]
+  q = index_of_code(app["keys"], "Q")
+  p = index_of_code(app["keys"], "P")
+  pq = frame_pos_for_key(app, q)
+  pp = frame_pos_for_key(app, p)
+  feed(app, two_hands(point_at(pp[0], pp[1]), point_at(pq[0], pq[1])), 10, clock)
+  acts = feed(app, two_hands(point_at(pp[0], pp[1]), pinch_at(pq[0], pq[1])), 1, clock)
+  assert_eq(acts, [["key", "Q", []]])
+}
+
+test "keyboard mode: one hand holds Shift while the other types" {
+  app = keyboard_app()
+  clock = app["clock"]
+  shift = frame_pos_for_key(app, index_of_code(app["keys"], "SHIFT"))
+  a = frame_pos_for_key(app, index_of_code(app["keys"], "A"))
+  feed(app, two_hands(point_at(a[0], a[1]), point_at(shift[0], shift[1])), 10, clock)
+  assert_eq(feed(app, two_hands(point_at(a[0], a[1]), pinch_at(shift[0], shift[1])), 1, clock), [])
+  assert_eq(app["mods"], ["SHIFT"])
+  acts = feed(app, two_hands(pinch_at(a[0], a[1]), point_at(shift[0], shift[1])), 1, clock)
+  assert_eq(acts, [["key", "A", ["SHIFT"]]])
+}
+
+test "the Mouse key switches modes once even when both hands pinch it" {
+  app = keyboard_app()
+  clock = app["clock"]
+  m = frame_pos_for_key(app, index_of_code(app["keys"], "MOUSE"))
+  feed(app, two_hands(point_at(m[0], m[1]), point_at(m[0] - 0.02, m[1])), 10, clock)
+  acts = feed(app, two_hands(pinch_at(m[0], m[1]), pinch_at(m[0] - 0.02, m[1])), 1, clock)
+  assert_eq(acts, [["mode", "mouse"]])
+}
+
+test "with two hands the right one always points, even when the left one appeared first" {
+  app = new_app()
+  clock = [0]
+  feed(app, point_at(0.3, 0.465), 10, clock)
+  feed(app, two_hands(point_at(0.3, 0.465), point_at(0.75, 0.5)), 10, clock)
+  assert(app["pointer"][0] > app["sw"] * 0.7)
+  -- the left hand's pinch clicks, the right hand does not move
+  aimed = app["pointer"]
+  acts = feed(app, two_hands(pinch_at(0.3, 0.465), point_at(0.75, 0.5)), 1, clock)
+  assert_eq(kinds(acts), ["move", "down"])
+  assert(abs(acts[0][1] - aimed[0]) < 1)
+}
+
+test "roles do not flip while the hands are close, only once they have clearly swapped sides" {
+  app = new_app()
+  clock = [0]
+  feed(app, two_hands(point_at(0.7, 0.5), point_at(0.3, 0.5)), 10, clock)
+  first = app["prim_id"]
+  feed(app, two_hands(point_at(0.55, 0.5), point_at(0.5, 0.5)), 3, clock)
+  assert_eq(app["prim_id"], first)
+  feed(app, two_hands(point_at(0.65, 0.5), point_at(0.45, 0.5)), 3, clock)
+  assert_eq(app["prim_id"], first)
+}
+
+-- Switching by holding the pointer on the target ---------------------------------------------------------------
+
+test "holding the pointer on the Keyboard panel fills a bar and opens the keyboard after the dwell time, once" {
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  early = feed(app, point_at(c[0], c[1]), 20, clock)
+  assert_eq(app["mode"], "mouse")
+  assert(app["dwell_frac"] > 0.3 and app["dwell_frac"] < 1)
+  acts = feed(app, point_at(c[0], c[1]), 25, clock)
+  assert_eq(acts[len(acts) - 1], ["mode", "keyboard"])
+  assert_eq(app["mode"], "keyboard")
+  assert_eq(len(feed(app, point_at(c[0], c[1]), 80, clock)), 0)
+}
+
+test "passing over the panel without staying does not switch, and the bar resets" {
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  feed(app, point_at(c[0], c[1]), 20, clock)
+  feed(app, point_at(0.4, 0.4), 10, clock)
+  assert_eq(app["dwell_frac"], 0)
+  feed(app, point_at(c[0], c[1]), 20, clock)
+  assert_eq(app["mode"], "mouse")
+}
+
+test "holding on the Mouse key brings the mouse back, with a progress bar, once, after a longer hold than opening" {
+  app = keyboard_app()
+  clock = app["clock"]
+  pos = frame_pos_for_key(app, index_of_code(app["keys"], "MOUSE"))
+  feed(app, point_at(pos[0], pos[1]), 25, clock)
+  assert_eq(app["mode"], "keyboard")
+  assert(app["dwell_frac"] > 0.3)
+  -- the hold that opens the keyboard (1.2 s) is not enough to leave it
+  feed(app, point_at(pos[0], pos[1]), 40, clock)
+  assert_eq(app["mode"], "keyboard")
+  assert(app["dwell_frac"] > 0.8 and app["dwell_frac"] < 1)
+  acts = feed(app, point_at(pos[0], pos[1]), 30, clock)
+  assert(contains(acts, ["mode", "mouse"]))
+  assert_eq(app["mode"], "mouse")
+}
+
+test "a pinch that wavers around the threshold types a key once, a second pinch later types it again" {
+  app = keyboard_app()
+  clock = app["clock"]
+  q = index_of_code(app["keys"], "Q")
+  pos = frame_pos_for_key(app, q)
+  feed(app, point_at(pos[0], pos[1]), 10, clock)
+  acts = feed(app, pinch_at(pos[0], pos[1]), 1, clock)
+  feed(app, point_at(pos[0], pos[1]), 1, clock)
+  acts2 = feed(app, pinch_at(pos[0], pos[1]), 1, clock)
+  assert_eq(acts, [["key", "Q", []]])
+  assert_eq(acts2, [])
+  feed(app, point_at(pos[0], pos[1]), 10, clock)
+  acts3 = feed(app, pinch_at(pos[0], pos[1]), 1, clock)
+  assert_eq(acts3, [["key", "Q", []]])
+}
+
+test "a switch cannot bounce straight back even if the pointer rests on the other target" {
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  feed(app, point_at(c[0], c[1]), 60, clock)
+  assert_eq(app["mode"], "keyboard")
+  -- the same hand position now lands somewhere on the keyboard; keep it there a long time
+  feed(app, point_at(c[0], c[1]), 200, clock)
+  assert_eq(app["mode"], "keyboard")
+}
+
+test "pinching the panel still switches at once, and no hand pose ever switches" {
+  for hand in [open_palm(), make_hand([false, false, false, false, false]), pointing(), pinch_at(0.5, 0.465),
+               make_hand([false, true, true, false, false]), make_hand([false, true, true, true, true])] {
+    app = new_app()
+    feed(app, hand, 300, [0])
+    assert_eq(app["mode"], "mouse")
+  }
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  feed(app, point_at(c[0], c[1]), 5, clock)
+  assert_eq(feed(app, pinch_at(c[0], c[1]), 1, clock), [["mode", "keyboard"]])
+}
+
+test "dwelling on the panel while the left hand holds a drag does not switch" {
+  app = new_app()
+  clock = [0]
+  c = hud_center(app)
+  feed(app, two_hands(point_at(0.4, 0.4), point_at(0.25, 0.6)), 10, clock)
+  feed(app, two_hands(point_at(0.4, 0.4), pinch_at(0.25, 0.6)), 3, clock)
+  assert(app["pressed"])
+  feed(app, two_hands(point_at(c[0], c[1]), pinch_at(0.25, 0.6)), 60, clock)
+  assert_eq(app["mode"], "mouse")
+}

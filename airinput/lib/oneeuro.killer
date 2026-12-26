@@ -1,0 +1,43 @@
+-- airinput/lib/oneeuro.killer
+-- The One Euro filter (Casiez, Roussel, Vogel 2012): heavy smoothing while a signal is slow (no jitter when
+-- the hand is still), little smoothing while it is fast (no lag when the hand moves).
+--
+--   f = oneeuro_new(1.5, 0.01, 1.0)       -- min_cutoff (Hz), beta (speed coefficient), derivative cutoff (Hz)
+--   y = oneeuro_step(f, x, t_ms)          -- call once per sample with a timestamp in milliseconds
+--   oneeuro_reset(f)                      -- forget history, for example when the hand is lost
+--
+-- Tuned for pixel coordinates: raise min_cutoff for less smoothing, raise beta for less lag on fast moves.
+
+fn _oe_alpha(cutoff, dt) {
+  tau = 1 / (2 * 3.141592653589793 * cutoff)
+  return 1 / (1 + tau / dt)
+}
+
+fn oneeuro_new(min_cutoff, beta, d_cutoff) {
+  return {"min_cutoff": min_cutoff, "beta": beta, "d_cutoff": d_cutoff, "x": null, "dx": 0, "t": 0}
+}
+
+fn oneeuro_reset(f) {
+  f["x"] = null
+  f["dx"] = 0
+}
+
+fn oneeuro_step(f, x, t_ms) {
+  if f["x"] == null {
+    f["x"] = x
+    f["dx"] = 0
+    f["t"] = t_ms
+    return x
+  }
+  dt = max((t_ms - f["t"]) / 1000, 0.001)
+  dx = (x - f["x"]) / dt
+  ad = _oe_alpha(f["d_cutoff"], dt)
+  dxh = ad * dx + (1 - ad) * f["dx"]
+  cutoff = f["min_cutoff"] + f["beta"] * abs(dxh)
+  a = _oe_alpha(cutoff, dt)
+  xh = a * x + (1 - a) * f["x"]
+  f["x"] = xh
+  f["dx"] = dxh
+  f["t"] = t_ms
+  return xh
+}
