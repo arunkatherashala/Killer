@@ -405,14 +405,15 @@ pub mod lz4_block; // LZ4 block / frame decoder (Parquet LZ4 pages)
 pub mod nova;
 /// Trit packing (NOVT) — orthogonal to [`nova`] NOVZ file compression; see module docs.
 pub mod nova_trit_codec;
+pub mod onnx_native; // onnx_*, f32_*: a dependency-free ONNX inference engine for convolutional models
 pub mod parquet; // Apache Parquet reader/writer for flat tables (Kore/Nova interop with DuckDB, Spark, pandas, Polars)
 pub mod parquet_encodings; // Parquet DELTA_* and BYTE_STREAM_SPLIT value decoders
-pub mod voice_native; // voice_*: offline speech recognition (Windows SAPI) for voice-controlled scripts
 pub mod parquet_native; // parquet_*: builtins over `parquet`
 pub mod redis_native; // redis_connect / redis_cmd / redis_pipeline / redis_close (RESP2 client)
 #[cfg(feature = "sqlite")]
 pub mod sqlite_engine; // SQLite embedded in the binary (`--features sqlite`)
 pub mod test_runner; // `killer-native --test` runner // Source linter (INFO/WARN/ERROR)
+pub mod voice_native; // voice_*: offline speech recognition (Windows SAPI) for voice-controlled scripts
 pub mod zstd_decode; // Zstandard frame decoder (Parquet ZSTD pages)
 
 // -- World-Class Stdlib Modules ------------------------------------------------
