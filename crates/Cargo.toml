@@ -1,0 +1,18 @@
+# Scene workspace: the studio's scene/movie crates, kept apart from the Killer language crate
+# (SOURCE/src/v2-rust/killer). This is its own workspace with its own Cargo.lock and target dir, so the
+# Killer gates (cargo test --tests, parity, examples, fmt, clippy) are not affected by it.
+[workspace]
+resolver = "2"
+members = ["killer-scene", "killer-scene-vm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+
+# Simulations and picture code are too slow for tests without it.
+[profile.dev.package.killer-scene]
+opt-level = 2

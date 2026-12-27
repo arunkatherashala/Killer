@@ -1,0 +1,8 @@
+[package]
+name = "killer-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scene graph, math, characters, animation (studio scene layer; not the Killer language)"
+
+[dependencies]
