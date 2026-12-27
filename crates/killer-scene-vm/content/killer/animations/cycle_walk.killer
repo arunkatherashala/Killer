@@ -1,0 +1,50 @@
+// Walk of a biped on the spot, for the cycle block. The body stands still and the
+// ground moves back at `speed`: move the character forward at that speed.
+// Given: leg, hip and ankle, measured on the rig. Phase 0: left heel touches down.
+let studio = Studio()
+let stride = studio.setting("stride", 1.1)   // metres for two steps
+let speed = studio.setting("speed", 1.2)     // metres per second
+let bounce = studio.setting("bounce", 0.02)  // up and down of the hips
+let lift = studio.setting("lift", 0.07)      // height of the swinging foot
+let sway = studio.setting("sway", 0.025)
+let lean = studio.setting("lean", 3)
+let swing = studio.setting("swing", 26)      // of the arms, in degrees
+
+let seconds = stride / speed
+let steps = 24
+let stand = 15 / steps                       // part of the time a foot stands
+let reach = stand * stride / 2
+let drop = sqrt(leg * leg * 0.955 - reach * reach) - (hip - ankle)
+let turn = 6.2831853
+studio.cycle_seconds(seconds)
+
+for i in range(steps + 1) {
+  let p = i / steps
+  let t = seconds * p
+  let c = cos(turn * p)
+  studio.move_key("Hips", t, [sway * sin(turn * p), drop - bounce * cos(2 * turn * p), 0])
+  studio.turn_key("Hips", t, [0, -5 * c, 2 * sin(turn * p)])
+  studio.turn_key("Spine", t, [lean, 4 * c, -1 * sin(turn * p)])
+  studio.turn_key("Chest", t, [0, 6 * c, -1 * sin(turn * p)])
+  studio.turn_key("Head", t, [-1 * lean, -5 * c, 0])
+  studio.turn_key("Arm.L", t, [swing * c, 0, 0])
+  studio.turn_key("Arm.R", t, [-1 * swing * c, 0, 0])
+  studio.turn_key("Forearm.L", t, [-18 - 12 * (1 - c), 0, 0])
+  studio.turn_key("Forearm.R", t, [-18 - 12 * (1 + c), 0, 0])
+  for side in range(2) {
+    let foot = ["Foot.L", "Foot.R"][side]
+    let q = (i + side * steps / 2) % steps / steps
+    let z = reach - stride * q
+    let y = 0
+    let pitch = 0
+    if q > stand {
+      let u = (q - stand) / (1 - stand)
+      z = -1 * reach + 2 * reach * u * u * (3 - 2 * u)
+      pitch = 24 * sin(turn * u)
+      y = lift * sin(turn * u / 2)
+      if pitch > 0 { y = y + 0.2 * sin(pitch / 57.29578) }
+    }
+    studio.move_key(foot, t, [0, y, z])
+    studio.turn_key(foot, t, [pitch, 0, 0])
+  }
+}

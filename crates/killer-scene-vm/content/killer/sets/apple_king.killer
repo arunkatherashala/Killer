@@ -1,0 +1,5 @@
+// Apple King: solar red and gold
+let center = [1.0, 0.52, 0.28]
+let edge = [0.55, 0.04, 0.14]
+let floor = [0.72, 0.12, 0.16]
+include("studio/backdrop.killer")

@@ -1,0 +1,5 @@
+// Dark King: void magenta
+let center = [0.55, 0.18, 0.72]
+let edge = [0.10, 0.02, 0.24]
+let floor = [0.24, 0.06, 0.40]
+include("studio/backdrop.killer")

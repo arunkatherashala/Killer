@@ -1,0 +1,54 @@
+// Jump of a biped on the spot, for the cycle block: crouch, push, flight, landing.
+let studio = Studio()
+let height = studio.setting("height", 0.35)   // of the hips above standing
+let crouch = studio.setting("crouch", 0.25)
+let tuck = studio.setting("tuck", 0.08)       // feet drawn up in the air
+let down = studio.setting("down", 0.45)       // seconds of the crouch
+let push = studio.setting("push", 0.18)
+
+let gravity = 9.81
+let flight = 2 * sqrt(2 * height / gravity)
+let absorb = 0.16
+let rise = 0.45
+let bent = -0.012                             // knees are never quite straight
+studio.cycle_seconds(down + push + flight + absorb + rise)
+let steps = 8
+
+// From one height of the hips to the next on the ground, with feet still.
+let start = 0
+let from = 0
+for part in range(5) {
+  let length = [down, push, flight, absorb, rise][part]
+  let to = [-1 * crouch, 0, 0, -0.6 * crouch, 0][part]
+  for i in range(steps + 1) {
+    let u = i / steps
+    let s = u * u * (3 - 2 * u)
+    if part == 1 { s = u * u }
+    if part == 3 { s = u * (2 - u) }
+    let y = from + (to - from) * s
+    let air = 0
+    if part == 2 { air = 4 * height * u * (1 - u) }
+    let legs = air
+    if part == 2 { legs = air + tuck * sin(3.1415927 * u) }
+    let low = -1 * y / crouch
+    let up = 0
+    if part == 1 { up = s }
+    if part == 2 { up = 1 - u * u }
+    if i > 0 or part == 0 {
+      let t = start + length * u
+      studio.move_key("Hips", t, [0, bent + y + air, -0.12 * low])
+      studio.turn_key("Hips", t, [22 * low, 0, 0])
+      studio.turn_key("Spine", t, [20 * low, 0, 0])
+      studio.turn_key("Head", t, [-24 * low, 0, 0])
+      for side in range(2) {
+        let name = [".L", ".R"][side]
+        studio.turn_key("Arm" + name, t, [45 * low - 150 * up, 0, 0])
+        studio.turn_key("Forearm" + name, t, [-15 - 20 * low - 10 * up, 0, 0])
+        studio.move_key("Foot" + name, t, [0, legs, 0])
+        studio.turn_key("Foot" + name, t, [0, 0, 0])
+      }
+    }
+  }
+  start = start + length
+  from = to
+}

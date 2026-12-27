@@ -1,0 +1,13 @@
+// Looks of captions: `style "title"` inside a caption, and the Style menu.
+// The text is the name of the style. Sizes are parts of the picture's height, places parts of the picture.
+shot "Caption styles" {
+  duration 1
+  caption "subtitle" { size 0.05  position [0.5, 0.9]  weight 0.35  outline 0.07  enter "fade", 0.15  leave "fade", 0.15 }
+  caption "title" { size 0.15  position [0.5, 0.45]  weight 0.8  color "solar"  outline 0.03  enter "rise", 0.7  leave "fade", 0.5 }
+  caption "tagline" { size 0.055  position [0.5, 0.6]  weight 0.2  color "cream"  outline 0  enter "fade", 0.8  leave "fade", 0.5 }
+  caption "chapter" { size 0.09  position [0.07, 0.82]  align "left"  weight 0.5  outline 0.04  enter "rise", 0.5  leave "drop", 0.4 }
+  caption "speech" { size 0.05  position [0.5, 0.88]  weight 0.35  outline 0  plate 0.6  enter "fade", 0.15  leave "fade", 0.15 }
+  caption "typewriter" { font "mono"  size 0.05  position [0.08, 0.15]  align "left"  weight 0.3  color [0.6, 1, 0.7]  enter "type", 1.5  leave "fade", 0.3 }
+  caption "shout" { size 0.2  position [0.5, 0.5]  weight 1  color "banana"  outline 0.06  outline_color "apple_dark"  enter "grow", 0.25  leave "fade", 0.2 }
+  caption "credit" { size 0.05  position [0.5, 0.5]  weight 0.2  outline 0  enter "fade", 0.5  leave "fade", 0.5 }
+}

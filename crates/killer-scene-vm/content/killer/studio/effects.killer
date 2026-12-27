@@ -1,0 +1,36 @@
+// Particle effects for studio.vfx, hero.vfx and studio.effect.
+// start: point, ring, shell or ground. motion: burst, spiral or outward.
+// Rings, beams and bolts are solid glowing shapes that go with the particles.
+
+let gold = [1.0, 0.82, 0.25]
+let gold_core = [1.0, 0.96, 0.72]
+let violet = [0.62, 0.22, 1.0]
+
+studio.effect_preset("solar_sword", count = 110, speed = 2.8, spread = 0.4, gravity = -0.9, turbulence = 0.9,
+  lifetime = 1.4, size = 0.055, color = gold, core = gold_core, direction = [0, 1, 0.25])
+studio.effect_ring("solar_sword", "SwordTrail", grow = 1.15, tube = 0.05, euler = [0.5, 0.3, 0], spin = 1.4)
+
+studio.effect_preset("void_portal", count = 140, speed = 1.1, spread = 1.0, gravity = 0.35, turbulence = 1.6,
+  lifetime = 2.2, size = 0.065, color = violet, core = [0.88, 0.62, 1.0], direction = [0, 0.25, 1], start = "ring", motion = "spiral")
+studio.effect_ring("void_portal", "PortalRing0", grow = 1.25, tube = 0.07, euler = [0.12, 0.25, 0], spin = 0.6)
+studio.effect_ring("void_portal", "PortalRing1", grow = 0.95, tube = 0.05, euler = [0.12, 0.25, 0], spin = 0.6 + 0.35, core = true)
+studio.effect_ring("void_portal", "PortalRing2", grow = 0.62, tube = 0.04, euler = [0.12, 0.25, 0], spin = 0.6 + 2 * 0.35)
+
+studio.effect_preset("lightning", count = 70, speed = 4.2, spread = 0.3, gravity = -0.4, turbulence = 2.4,
+  lifetime = 0.7, size = 0.045, color = [0.65, 0.85, 1.0], core = [1, 1, 1], direction = [0.35, -1, 0.2])
+studio.effect_bolt("lightning", "Bolt", parts = 9, radius = 0.035, top = 1.9, drop = 0.42, sway = 0.34, depth = 0.15)
+
+studio.effect_preset("energy_shield", count = 100, speed = 0.8, spread = 1.0, gravity = 0.15, turbulence = 0.5,
+  lifetime = 1.8, size = 0.05, color = [0.30, 0.85, 1.0], core = [0.85, 0.98, 1.0], direction = [0, 0.4, 1], start = "shell")
+for i in range(3) {
+  studio.effect_ring("energy_shield", "ShieldRing" + i, grow = 1.28, tube = 0.035, at = [0, 0, 0.45], euler = [i * 1.05, i * 0.7, 0], spin = 0.8)
+}
+
+studio.effect_preset("shockwave", count = 130, speed = 3.6, spread = 1.0, gravity = -2.6, turbulence = 0.8,
+  lifetime = 1.1, size = 0.07, color = [1.0, 0.62, 0.25], core = [1.0, 0.90, 0.60], direction = [0, 0.55, 0], start = "ground", motion = "outward")
+studio.effect_ring("shockwave", "ShockRing", radius = 0.4, grow = 2.3, tube = 0.06, segments = 64, at = [0, 0.10, 0], euler = [1.5707964, 0, 0], on_ground = true)
+
+studio.effect_preset("energy_beam", count = 120, speed = 5.0, spread = 0.12, gravity = 0, turbulence = 0.35,
+  lifetime = 0.9, size = 0.05, color = violet, core = [0.95, 0.85, 1.0], direction = [1, 0.12, 0])
+studio.effect_beam("energy_beam", "BeamCore", radius = 0.11, length = 3.4, lift = 0.2, tilt = 0.12, core = true)
+studio.effect_beam("energy_beam", "BeamHalo", radius = 0.24, length = 3.4, lift = 0.2, tilt = 0.12)

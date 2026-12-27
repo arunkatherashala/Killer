@@ -1,0 +1,58 @@
+// Wave 1 integration demo, one 10 s shot: a skeleton character walks under a spot light,
+// a fire with smoke burns beside the path, a caption fades in and a generated tone plays.
+//   kore-studio-cli export examples/wave1_demo.killer out/wave1_demo.mp4
+include("../killer/rigs/biped.killer")
+let studio = Studio()
+studio.title("Wave 1 demo")
+studio.picture(width = 640, height = 360, fps = 30, frames = 300)
+studio.backdrop("vertical", top = [0.02, 0.03, 0.07], bottom = [0.07, 0.08, 0.12])
+studio.world_light(ambient = 0.05, intensity = 0.35)
+
+let floor = studio.material("Floor", color = [0.34, 0.36, 0.40], roughness = 0.8)
+studio.object("Floor", shape = "plane", size = 30, material = floor)
+studio.light("Spot", kind = "spot", lumens = 9000, kelvin = 4200, cone = 48, soft = 0.4, radius = 0.08,
+  at = [2.5, 5.5, 1.5], look_at = [0, 0.5, 0])
+studio.light("Fill", lux = 8, kelvin = 9000, at = [-4, 6, 3], look_at = [0, 0, 0])
+let cam = studio.stage_camera("Camera", at = [4.2, 1.6, 4.6], look_at = [0, 0.9, 0], fov = 38)
+
+studio.effect("Fire", emitter = "fire", at = [-1.6, 0.1, 0.4], start = 0, for = 10, seed = 11)
+studio.effect("Smoke", emitter = "smoke", at = [-1.6, 1.0, 0.4], start = 0, for = 10, seed = 12, strength = 0.7, scale = 0.8)
+
+cycle "Walk" {
+  rig "Walker"
+  kind "walk"
+  stride 1.1
+  speed 1.2
+}
+clip "Way" {
+  track position of walker {
+    key 0, [0, 0, -6]
+    key 10, [0, 0, 6]
+  }
+}
+
+sound "hum" {
+  duration 2
+  tone 110, for = 2, wave = "triangle", gain = -10, attack = 0.2, release = 0.5
+  tone 220, for = 2, gain = -18, attack = 0.3, release = 0.5
+}
+audio "Hum" {
+  bus music
+  play "hum", loop, for = 10, fade_in = 0.5, fade_out = 1
+}
+mix {
+  music -6
+  master -1
+}
+
+shot "Walk" {
+  duration 10
+  camera cam
+  play "Walk", loop, for = 10
+  play "Way"
+  caption "A walk by the fire." at 1 for 4 { style "subtitle" }
+}
+movie {
+  duration 10
+  shot "Walk"
+}

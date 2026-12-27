@@ -1,0 +1,9 @@
+// `card "title", "Name", "line below"`: the film's title on a plain backdrop.
+// line1 and line2 are the two texts. Every file in this folder is one kind of card.
+shot "Title card" {
+  duration 4
+  empty
+  backdrop "radial", center = [0.16, 0.10, 0.26], edge = [0.02, 0.01, 0.05]
+  caption line1 at 0.3 for 3.4 { style "title" }
+  caption line2 at 1 for 2.7 { style "tagline" }
+}

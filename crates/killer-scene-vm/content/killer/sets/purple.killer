@@ -1,0 +1,5 @@
+// Grape hero stage
+let center = [0.72, 0.38, 1.0]
+let edge = [0.34, 0.06, 0.68]
+let floor = [0.44, 0.14, 0.80]
+include("studio/backdrop.killer")

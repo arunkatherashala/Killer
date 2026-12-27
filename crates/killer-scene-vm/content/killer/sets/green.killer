@@ -1,0 +1,5 @@
+// Watermelon hero stage
+let center = [0.55, 0.98, 0.35]
+let edge = [0.10, 0.62, 0.12]
+let floor = [0.22, 0.78, 0.20]
+include("studio/backdrop.killer")

@@ -1,0 +1,7 @@
+// Glowing sword.
+let blade = hero.node("RightHand").part("Weapon", at = [0, -0.12, 0.10], euler = [0, 0, -0.35])
+blade.part("BladeGrip", cylinder(0.07, 0.55, 16), surface("leather", [0.42, 0.24, 0.12]), at = [0, -0.18, 0])
+blade.part("BladePommel", ball(0.11), energy_m, at = [0, -0.48, 0])
+blade.part("BladeGuard", box(0.62, 0.12, 0.21), trim_m, at = [0, 0.12, 0])
+blade.part("BladeGlow", cone(0.14, 1.70, 20), energy_m, at = [0, 1.0, 0], scale = [1, 1, 0.38])
+blade.part("BladeCore", cone(0.08, 1.62, 16), core_m, at = [0, 0.97, 0.02], scale = [1, 1, 0.30])

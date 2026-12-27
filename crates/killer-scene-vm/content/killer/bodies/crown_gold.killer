@@ -1,0 +1,5 @@
+// Golden crown with seven spikes.
+let crown_m = trim_m
+let spikes = 7
+let spike_height = 0.52
+include("bodies/crown.killer")

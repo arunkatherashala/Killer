@@ -1,0 +1,59 @@
+// FRUIT WARS: The Rise of the Dark King — Episode 01 opening battle
+// Milestone 01: Apple King vs Dragon Fruit Dark King, 100% Killer.
+// Original cinematic universe. Run:
+//   cargo run --release -- examples/fruit_wars_ep01.killer
+let studio = ClickNMixStudio()
+studio.title("FRUIT WARS Ep01: The Rise of the Dark King")
+studio.environment("dark_castle")
+
+include("../killer/characters/apple_king.killer")
+include("../killer/characters/dark_king.killer")
+
+apple.place(-1.72, 0.15)
+dark.place(1.72, 0.15)
+
+// Shot 1 (0-5s): camera flies through storm clouds to the dark castle
+studio.background("dark_castle")
+studio.focus_at(0, 3.1)
+studio.camera("cinematic", 15.5)
+studio.orbit(-16)
+studio.play(apple, "idle", 2.2, "The Forgotten Kingdom...")
+studio.also(dark, "idle")
+
+// Shot 2 (5-10s): Apple King, golden solar energy surrounds him
+studio.focus(apple)
+studio.camera("cinematic", 8.2)
+studio.orbit(24)
+studio.play(apple, "hero_stance", 2.2, "Apple King: I protect this kingdom!")
+studio.also(dark, "idle")
+
+// Shot 3 (10-15s): Dark King emerges from the void portal
+studio.focus(dark)
+studio.orbit(-26)
+studio.play(dark, "portal_emerge", 2.2, "Dark King: The void has come for your crown.")
+studio.also(apple, "idle")
+
+// Shot 4 (15-20s): face-off, cinematic close framing, eyes glowing
+studio.focus_at(0, 1.95)
+studio.camera("cinematic", 10.6)
+studio.orbit(12)
+studio.play(apple, "hero_stance", 2.2, "Solar Blade vs Void Staff...")
+studio.also(dark, "poster")
+
+// Shot 5 (20-25s): Dark King launches Shadow Devastation shockwave
+studio.focus(dark)
+studio.camera("cinematic", 9.2)
+studio.orbit(-18)
+studio.play(dark, "shadow_devastation", 2.2, "Shadow Devastation!")
+studio.also(apple, "hero_stance")
+
+// Shot 6 (25-30s): Apple King Skyfall Strike, slow-motion leap
+studio.focus(apple)
+studio.orbit(22)
+studio.play(apple, "skyfall_strike", 2.4, "Skyfall Strike!")
+studio.also(dark, "void_storm")
+
+studio.hero_poster("poster_apple_king.png", apple, "poster", "apple_king")
+studio.hero_poster("poster_dark_king.png", dark, "poster", "dark_king")
+studio.faceoff_poster("fruit_wars_faceoff.png", apple, "hero_stance", dark, "poster", "dark_castle")
+studio.render_movie("output", 150)

@@ -1,0 +1,25 @@
+// ClickNMix Studio — Watermelon Superhero movie
+// 100% Killer. Character, animations and movie are all Killer code.
+// One button = one movie.
+//
+// Run:  cargo run --release -- examples/watermelon_hero.killer
+
+let studio = ClickNMixStudio()
+studio.title("Watermelon Superhero")
+studio.environment("magic_forest")
+
+// The hero and his moves are defined in Killer files:
+include("../killer/characters/watermelon_hero.killer")
+include("../killer/animations/hero_moves.killer")
+
+studio.camera("cinematic", 9.0)
+studio.play(hero, "idle", 1.0, "I am Watermelon Hero!")
+studio.orbit(35)
+studio.play(hero, "jump", 1.0, "Jump!")
+studio.play(hero, "flying_kick", 1.2, "Flying kick!")
+studio.play(hero, "spin", 1.0, "Spin!")
+studio.orbit(-35)
+studio.play(hero, "superhero_landing", 1.4, "Superhero landing!")
+studio.play(hero, "dance", 2.0, "Yummy yummy, never give up!")
+
+studio.render_movie("output", 90)

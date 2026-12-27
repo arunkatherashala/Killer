@@ -1,0 +1,5 @@
+// Banana hero stage
+let center = [1.0, 0.82, 0.25]
+let edge = [0.96, 0.55, 0.04]
+let floor = [0.98, 0.66, 0.10]
+include("studio/backdrop.killer")

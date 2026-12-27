@@ -1,0 +1,15 @@
+// Walk or run cycle: the pelvis moves at a steady speed and the standing foot
+// stays where it is. Needs gait (the clip name), seconds, travel and lean.
+hero.clip(gait, seconds)
+for i in range(13) {
+  let t = seconds * i / 12
+  hero.keys(gait, "Pelvis", [[t, 0, -0.12, travel * t / seconds, lean, 0, 0]])
+}
+// Measures of bodies/rig.killer with the pelvis 0.12 lower.
+hero.ik_walk(gait, "LeftThigh", "LeftShin", seconds = seconds, travel = travel, phase = 0, hip = 1.00, foot = 0.28, foot_forward = 0.10, thigh = 0.46, shin = 0.38, lift = 0.38, reach = 0.835, step = 0.025)
+hero.ik_walk(gait, "RightThigh", "RightShin", seconds = seconds, travel = travel, phase = 0.5, hip = 1.00, foot = 0.28, foot_forward = 0.10, thigh = 0.46, shin = 0.38, lift = 0.38, reach = 0.835, step = 0.025)
+let half = seconds / 2
+hero.turns(gait, "LeftUpperArm", [[0, -0.55, 0, 0.12], [half, 0.55, 0, 0.12], [seconds, -0.55, 0, 0.12]])
+hero.turns(gait, "RightUpperArm", [[0, 0.55, 0, -0.12], [half, -0.55, 0, -0.12], [seconds, 0.55, 0, -0.12]])
+hero.turns(gait, "Chest", [[0, 0, 0.14, 0], [half, 0, -0.14, 0], [seconds, 0, 0.14, 0]])
+hero.turns(gait, "Cape", [[0, 0.25, 0, 0], [seconds, 0.35, 0, 0]])

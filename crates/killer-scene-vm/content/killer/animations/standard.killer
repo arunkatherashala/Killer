@@ -1,0 +1,64 @@
+// Clips of characters made with hero.build(). They move the bones of
+// bodies/rig.killer. Rows as in library.killer; grows is [time, size].
+let hero = studio.character("standard")
+
+hero.clip("idle", 2)
+hero.shifts("idle", "Chest", [[0, 0, 0, 0], [1, 0, 0.05, 0], [2, 0, 0, 0]])
+hero.turns("idle", "LeftUpperArm", [[0, 0, 0, 0.10], [1, 0, 0, -0.06], [2, 0, 0, 0.10]])
+hero.turns("idle", "RightUpperArm", [[0, 0, 0, -0.28], [1, 0, 0, -0.16], [2, 0, 0, -0.28]])
+hero.turns("idle", "Cape", [[0, 0, 0, 0], [1, 0.14, 0, 0], [2, 0, 0, 0]])
+hero.grows("idle", "Aura", [[0, 0.62], [1, 0.74], [2, 0.62]])
+hero.grows("idle", "AuraInner", [[0, 0.62], [2, 0.62]])
+
+hero.clip("poster", 1.8)
+hero.keys("poster", "Chest", [[0, 0, 0.10, 0, -0.04, -0.14, 0], [1.8, 0, 0.10, 0, -0.04, -0.14, 0]])
+hero.turns("poster", "RightUpperArm", [[0, -0.35, 0, 2.15], [1.8, -0.35, 0, 2.15]])
+hero.turns("poster", "LeftUpperArm", [[0, 0.25, 0, -0.55], [1.8, 0.25, 0, -0.55]])
+hero.turns("poster", "LeftThigh", [[0, 0, 0, 0.30], [1.8, 0, 0, 0.30]])
+hero.turns("poster", "RightThigh", [[0, 0, 0, -0.30], [1.8, 0, 0, -0.30]])
+hero.turns("poster", "Cape", [[0, 0.42, 0, -0.18], [1.8, 0.42, 0, -0.18]])
+hero.grows("poster", "Aura", [[0, 1.02], [1.8, 1.02]])
+hero.grows("poster", "AuraInner", [[0, 1.02], [1.8, 1.02]])
+hero.turns("poster", "Weapon", [[0, 0, 0, -1.50], [1.8, 0, 0, -1.50]])
+
+let gait = "walk"
+let seconds = 1.2
+let travel = 1
+let lean = 0
+include("animations/gait.killer")
+
+let gait = "run"
+let seconds = 0.8
+let travel = 1.6
+let lean = 0.22
+include("animations/gait.killer")
+
+hero.clip("jump", 1.2)
+hero.keys("jump", "Pelvis", [[0, 0, 0, 0, 0, 0, 0], [0.22, 0, -0.26, 0, 0.18, 0, 0], [0.62, 0, 1.35, 0, -0.10, 0, 0], [0.98, 0, 0, 0, 0.14, 0, 0], [1.2, 0, -0.10, 0, 0, 0, 0]])
+hero.turns("jump", "LeftUpperArm", [[0, 0, 0, 0.15], [0.62, 0, 0, 2.75], [1.2, 0, 0, 0.15]])
+hero.turns("jump", "RightUpperArm", [[0, 0, 0, -0.15], [0.62, 0, 0, -2.75], [1.2, 0, 0, -0.15]])
+hero.turns("jump", "LeftThigh", [[0, 0.20, 0, 0], [0.22, -0.85, 0, 0], [0.62, 0.75, 0, 0], [1.2, 0, 0, 0]])
+hero.turns("jump", "RightThigh", [[0, -0.20, 0, 0], [0.22, -0.85, 0, 0], [0.62, -0.55, 0, 0], [1.2, 0, 0, 0]])
+hero.turns("jump", "LeftShin", [[0.22, 1.15, 0, 0], [0.62, 0.55, 0, 0], [1.2, 0.10, 0, 0]])
+hero.turns("jump", "Cape", [[0, 0.1, 0, 0], [0.62, 0.9, 0, 0], [1.2, 0.2, 0, 0]])
+
+hero.clip("attack", 1.4)
+hero.keys("attack", "Chest", [[0, 0, 0, 0, 0, 0.45, 0], [0.45, 0, 0.12, 0.25, -0.15, -0.55, 0], [0.9, 0, 0.05, 0.45, 0.35, -0.75, 0], [1.4, 0, 0, 0, 0, -0.14, 0]])
+hero.turns("attack", "RightUpperArm", [[0, -0.3, 0, 2.6], [0.45, -0.4, 0, 2.95], [0.9, 1.25, 0, 0.45], [1.4, 0.4, 0, 0.6]])
+hero.turns("attack", "LeftUpperArm", [[0, 0.4, 0, -0.9], [0.9, -0.6, 0, -1.6], [1.4, 0.25, 0, -0.55]])
+hero.turns("attack", "LeftThigh", [[0, -0.5, 0, 0.25], [0.9, -0.85, 0, 0.3], [1.4, -0.3, 0, 0.3]])
+hero.turns("attack", "RightThigh", [[0, 0.55, 0, -0.25], [0.9, 0.75, 0, -0.3], [1.4, 0.3, 0, -0.3]])
+hero.turns("attack", "Cape", [[0, 0.2, 0, 0], [0.9, 0.95, 0, -0.25], [1.4, 0.42, 0, -0.18]])
+hero.grows("attack", "Aura", [[0, 0.7], [0.9, 1.45], [1.4, 1.02]])
+hero.grows("attack", "AuraInner", [[0, 0.7], [1.4, 1.02]])
+hero.turns("attack", "Weapon", [[0, 0, 0, -2.2], [0.9, 0, 0, -0.4], [1.4, 0, 0, -1.5]])
+
+hero.clip("defend", 1.4)
+hero.keys("defend", "Chest", [[0, 0, 0, 0, 0, 0, 0], [0.4, 0, -0.14, -0.12, 0.28, 0.35, 0], [1.4, 0, -0.10, -0.08, 0.22, 0.30, 0]])
+hero.turns("defend", "LeftUpperArm", [[0, 0, 0, -0.3], [0.4, -1.35, 0, -0.45], [1.4, -1.35, 0, -0.45]])
+hero.turns("defend", "RightUpperArm", [[0, 0, 0, -0.3], [0.4, -1.15, 0, 0.75], [1.4, -1.15, 0, 0.75]])
+hero.turns("defend", "LeftThigh", [[0, 0, 0, 0.3], [1.4, -0.45, 0, 0.35]])
+hero.turns("defend", "RightThigh", [[0, 0, 0, -0.3], [1.4, 0.5, 0, -0.35]])
+hero.turns("defend", "Cape", [[0, 0.15, 0, 0], [1.4, 0.55, 0, 0.15]])
+hero.grows("defend", "Aura", [[0, 0.62], [0.4, 1.25], [1.4, 1.15]])
+hero.grows("defend", "AuraInner", [[0, 0.62], [1.4, 1.15]])

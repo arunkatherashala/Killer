@@ -1,0 +1,4 @@
+// Apple: stem with a leaf and a light spot on the skin.
+let stem = chest.part("Stem", capsule(0.07, 0.40, 14), surface("leather", [0.45, 0.28, 0.15]), at = [0.10, 1.14, 0], euler = [0, 0, -0.28])
+stem.part("Leaf", sphere(0.44, 34, 24), surface("leaf", scale_color), at = [0.42, 0.08, 0], scale = [1.15, 0.32, 0.62], euler = [0, 0, -0.42])
+chest.part("BodyShine", ball(0.26), surface("apple_skin", skin_light), at = [-0.64, 0.52, 0.72], scale = [0.5, 0.95, 0.3])

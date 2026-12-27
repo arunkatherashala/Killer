@@ -1,0 +1,10 @@
+// The Add menu, in this order. Every line is one entry; a new line is a new entry.
+// Objects and groups are placed below the point the view looks at (x and z are added to it),
+// lights at an offset from that point, cameras where the view looks from. Children (parent =) come along.
+studio.object("Cube", shape = "cube", size = 1, at = [0, 0.5, 0])
+studio.object("Sphere", shape = "sphere", size = 0.5, segments = 48, rings = 24, at = [0, 0.5, 0])
+studio.object("Plane", shape = "plane", size = 10, subdivisions = 1)
+studio.light("Sun", at = [2, 4, 2], look_at = [0, 0, 0])
+studio.light("Lamp", kind = "point", at = [2, 4, 2], look_at = [0, 0, 0], intensity = 3, shadow = false)
+studio.stage_camera("Camera")
+studio.group("Group")

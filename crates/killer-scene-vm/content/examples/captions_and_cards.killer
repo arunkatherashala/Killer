@@ -1,0 +1,48 @@
+// A small film with a title card, layers, effects that follow their shot, skies and captions.
+//   kore-studio-cli new demo --from examples/captions_and_cards.killer
+let studio = Studio()
+studio.title("Captions and cards")
+studio.picture(width = 1280, height = 720, fps = 30)
+studio.object("Floor", shape = "plane", size = 14, color = "stone", roughness = 0.9)
+let hero = studio.object("Hero", shape = "sphere", size = 0.6, at = [0, 0.6, 0], color = "apple", roughness = 0.25, clearcoat = 0.8)
+let rival = studio.object("Rival", shape = "cube", at = [2, 0.5, -0.5], color = "void", roughness = 0.4)
+studio.light("Sun", at = [3, 6, 2.5], look_at = [0, 0, 0], intensity = 1.3)
+let wide = studio.stage_camera("Wide", at = [3.5, 2.2, 5.5], look_at = [0.8, 0.7, 0])
+let near = studio.stage_camera("Near", at = [-1.5, 1.4, 3], look_at = [0.4, 0.7, 0])
+
+clip "Bounce" {
+  track position of hero {
+    key 0, [0, 0.6, 0], ease_out
+    key 0.5, [0, 1.7, 0], ease_in
+    key 1, [0, 0.6, 0]
+  }
+}
+clip "Drift" { track position of hero { key 0, [0, 0, 0]  key 3, [1, 0, 0.4] } }
+clip "Shiver" { track rotation of rival { for i in range(8) { key i * 0.25, [0, 8 - 16 * (i % 2), 0], smoother } } }
+
+shot "Arrival" {
+  duration 3
+  camera wide
+  backdrop "vertical", top = [0.25, 0.48, 0.85], bottom = [0.78, 0.88, 0.96]
+  play "Bounce", loop
+  play "Drift", add
+  effect "Dust", particles = "shockwave", at = [0, 0.1, 0], start = 1, for = 1.2
+  caption "The apple came back." at 0.4 for 2.2 { style "subtitle" }
+}
+shot "Clash" {
+  duration 3
+  camera near
+  backdrop "vertical", top = [0.22, 0.16, 0.42], bottom = [0.98, 0.52, 0.24]
+  play "Bounce", loop, speed = 1.5
+  play "Shiver", loop
+  effect "Rubble", debris = 30, power = 3.5, color = "gold", at = [2, 0.5, -0.5], start = 0.8, for = 2.2
+  caption "BOOM!" at 0.8 for 1.4 { style "shout"  position [0.62, 0.3] }
+}
+movie {
+  card "title", "FRUIT WARS", "a very short film"
+  dissolve 0.5
+  shot "Arrival"
+  shot "Clash"
+  dissolve 0.5
+  card "end", "The End", "made with KORE Studio", duration = 3
+}

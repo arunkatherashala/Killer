@@ -1,0 +1,8 @@
+// `card "chapter", "Chapter 1", "The orchard"`: a short card between scenes.
+shot "Chapter card" {
+  duration 2.5
+  empty
+  backdrop "vertical", top = [0.05, 0.05, 0.08], bottom = [0.10, 0.09, 0.14]
+  caption line1 at 0.1 for 2.3 { style "chapter"  size 0.06  position [0.5, 0.42]  align "center"  color "cream" }
+  caption line2 at 0.3 for 2.1 { style "title"  size 0.11  position [0.5, 0.54]  color "white" }
+}

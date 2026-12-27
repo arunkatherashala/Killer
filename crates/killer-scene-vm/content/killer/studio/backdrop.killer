@@ -1,0 +1,9 @@
+// Clean studio stage: round gradient, glowing floor, key, fill and rim light.
+// The set files give the colours center, edge and floor.
+let set = Scene()
+set.backdrop(center = center, edge = edge, floor = floor)
+set.world_light(ambient = 0.34, top = center, horizon = shade(center, 0.75), bottom = floor, intensity = 0.65)
+set.light(to = [-0.45, -0.85, -0.55], color = [1.0, 0.97, 0.90], intensity = 1.25, size = 0.16)
+set.light(to = [0.65, -0.35, -0.75], color = [0.75, 0.85, 1.0], intensity = 0.42, size = 0.10)
+set.light(to = [0.25, -0.55, 0.85], color = [1, 1, 1], intensity = 0.85, size = 0.10)
+set.part("StudioFloor", disc(90, 64), matte(shade(edge, 0.30), emissive = shade(edge, 0.42), shininess = 0, clearcoat = 0, subsurface = 0, variation = 0, normal_strength = 0, height = 0))

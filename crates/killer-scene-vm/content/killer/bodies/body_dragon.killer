@@ -1,0 +1,19 @@
+// Dragon fruit: green scales around the body, spikes on top.
+let scale_m = surface("dragon_skin", scale_color)
+let scale_dark_m = surface("dragon_skin", shade(scale_color, 0.62))
+for i in range(14) {
+  let a = i / 14 * 6.2831855
+  let y = -0.55 + (i % 3) * 0.55
+  // No scales in the face.
+  if sin(a) <= 0.55 or y <= -0.1 {
+    let r = 0.98 * body_width
+    let m = scale_dark_m
+    if i % 2 == 0 { m = scale_m }
+    chest.part("Scale" + i, cone(0.20, 0.62, 16), m, at = [cos(a) * r, y, sin(a) * r * 0.9], euler = [sin(a) * 0.9, 0, -cos(a) * 0.9], scale = [1, 1, 0.45])
+  }
+}
+for i in range(7) {
+  let a = (i - 3) * 0.38
+  chest.part("TopScale" + i, cone(0.16, 0.55, 14), scale_m, at = [sin(a) * 0.62, 1.02, cos(a) * 0.30 - 0.18], euler = [0.35, 0, -a * 0.55], scale = [1, 1, 0.5])
+}
+chest.part("BodyShine", ball(0.24), surface("dragon_skin", skin_light), at = [-0.60, 0.50, 0.70], scale = [0.5, 0.9, 0.3])

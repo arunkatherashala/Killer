@@ -1,0 +1,50 @@
+// A simple person, 1.75 m tall, made of capsules. Faces +Z; its left side is +X.
+// Rig, skin and controls. Change a bone here and body, weights and cycles follow.
+let studio = Studio()
+let walker = studio.group("Walker")
+let knee_l = studio.group("Knee.L pole", parent = walker, at = [0.1, 0.5, 1.5])
+let knee_r = studio.group("Knee.R pole", parent = walker, at = [-0.1, 0.5, 1.5])
+
+rig "Walker" {
+  root walker
+  bone "Hips", at = [0, 0.96, 0], tail = [0, 0.08, 0], radius = [0.125, 0.12]
+  bone "Spine", parent = "Hips", at = [0, 0.12, 0], tail = [0, 0.14, 0], radius = [0.115, 0.125], limit = [[-40, -40, -30], [60, 40, 30]]
+  bone "Chest", parent = "Spine", at = [0, 0.17, 0], tail = [0, 0.13, 0], radius = [0.14, 0.12], limit = [[-30, -45, -25], [40, 45, 25]]
+  bone "Neck", parent = "Chest", at = [0, 0.22, 0], tail = [0, 0.07, 0.01], radius = 0.052
+  bone "Head", parent = "Neck", at = [0, 0.11, 0.01], tail = [0, 0.1, 0.015], radius = [0.085, 0.1], limit = [[-50, -75, -35], [50, 75, 35]]
+  for i in range(2) {
+    let side = [".L", ".R"][i]
+    let x = 1 - 2 * i
+    bone "Shoulder" + side, parent = "Chest", at = [0.06 * x, 0.15, 0], tail = [0.11 * x, 0, 0], radius = [0.055, 0.062]
+    bone "Arm" + side, parent = "Shoulder" + side, at = [0.13 * x, -0.01, 0], tail = [0.035 * x, -0.27, 0], radius = [0.055, 0.045]
+    bone "Forearm" + side, parent = "Arm" + side, at = [0.035 * x, -0.28, 0], tail = [0.01 * x, -0.23, 0.02], radius = [0.044, 0.034], limit = [[-150, -80, -5], [2, 80, 5]]
+    bone "Hand" + side, parent = "Forearm" + side, at = [0.01 * x, -0.25, 0.02], tail = [0, -0.09, 0.01], radius = [0.036, 0.04]
+    bone "Thigh" + side, parent = "Hips", at = [0.1 * x, -0.02, 0], tail = [0, -0.42, 0.005], radius = [0.09, 0.06]
+    bone "Shin" + side, parent = "Thigh" + side, at = [0, -0.43, 0.005], tail = [0, -0.4, -0.005], radius = [0.058, 0.042]
+    bone "Foot" + side, parent = "Shin" + side, at = [0, -0.435, -0.005], tail = [0, -0.035, 0.16], radius = [0.05, 0.036]
+  }
+  ik "Foot.L", bone = "Foot.L", pole = knee_l, turn
+  ik "Foot.R", bone = "Foot.R", pole = knee_r, turn
+  body "Walker body", color = [0.86, 0.42, 0.18], roughness = 0.45, segments = 24
+
+  pose "Guard" {
+    turn "Spine", [8, 14, 0]
+    turn "Chest", [4, 10, 0]
+    turn "Head", [-6, -20, 0]
+    turn "Arm.L", [-50, 0, -8]
+    turn "Forearm.L", [-105, 0, 0]
+    turn "Arm.R", [-25, 0, 10]
+    turn "Forearm.R", [-120, 0, 0]
+  }
+  pose "Kick" {
+    turn "Hips", [-14, -24, 0]
+    move "Hips", [0.05, -0.03, -0.06]
+    turn "Spine", [-10, -14, 0]
+    turn "Chest", [-4, -10, 0]
+    turn "Head", [14, 34, 0]
+    turn "Arm.L", [28, 0, 22]
+    turn "Forearm.L", [-60, 0, 0]
+    turn "Arm.R", [-65, 0, -14]
+    turn "Forearm.R", [-70, 0, 0]
+  }
+}

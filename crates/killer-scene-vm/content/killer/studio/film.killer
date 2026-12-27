@@ -1,0 +1,7 @@
+// What every movie script starts with. A script can change these for itself.
+
+// Hand-held camera: amount and seed. 0 is a tripod.
+studio.handheld(0.018, 5)
+
+// Cape made with hero.cloth(...): size, cloth points and the shoulder line.
+studio.cape_shape(width = 1.7, height = 2.3, columns = 9, rows = 11, at = [0, 2.72, -0.30])

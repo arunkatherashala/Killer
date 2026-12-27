@@ -1,0 +1,77 @@
+// FRUIT WARS battlefield: dark castle, storm clouds, lightning, glowing
+// windows and a broken tower.
+let set = Scene()
+set.sky(top = [0.05, 0.06, 0.18], bottom = [0.32, 0.20, 0.42])
+set.world_light(ambient = 0.36, top = [0.16, 0.20, 0.45], horizon = [0.55, 0.35, 0.70], bottom = [0.10, 0.08, 0.16], intensity = 0.70)
+set.light(to = [-0.45, -0.85, -0.45], color = [0.75, 0.82, 1.0], intensity = 0.95, size = 0.14)
+set.light(to = [0.55, -0.35, -0.8], color = [1.0, 0.82, 0.55], intensity = 0.55, size = 0.10)
+set.light(to = [0.2, -0.5, 0.85], color = [0.72, 0.45, 1.0], intensity = 0.80, size = 0.10)
+
+let stone = matte([0.30, 0.30, 0.40])
+let stone_dark = matte([0.18, 0.18, 0.28])
+let roof = shiny([0.30, 0.10, 0.48])
+let window = glowing([1.0, 0.78, 0.30], [0.55, 0.32, 0.05])
+let void_glow = glowing([0.72, 0.30, 1.0], [0.38, 0.10, 0.55])
+
+// Ground and battle platform
+set.part("CastleGround", disc(34, 64), matte([0.16, 0.15, 0.24]))
+set.part("BattlePlatform", cylinder(4.6, 0.22, 48), matte([0.28, 0.27, 0.38]), at = [0, 0.05, 0])
+set.part("MagicRing", torus(3.4, 0.045, 72, 10), glowing([0.85, 0.55, 1.0], [0.30, 0.12, 0.45], shininess = 0.4), at = [0, 0.18, 0])
+let mountains = [[-11.0, 7.0], [-6.5, 5.2], [7.0, 6.0], [12.0, 8.0]]
+for i in range(4) {
+  let h = mountains[i][1]
+  set.part("Mountain" + i, cone(3.6, h, 24), stone_dark, at = [mountains[i][0], h * 0.32, -15])
+}
+
+// Keep, towers, roofs and battlements
+let castle = set.part("DarkCastle", at = [0, 0, -8.6])
+castle.part("Keep", box(5.4, 6.4, 2.2), stone, at = [0, 3.2, 0])
+castle.part("KeepRoof", cone(3.4, 2.6, 4), roof, at = [0, 7.6, 0], euler = [0, 0.7853982, 0], scale = [1, 1, 0.55])
+for side in ["Left", "Right"] {
+  let x = 3.7
+  if side == "Left" { x = -3.7 }
+  castle.part(side + "Tower", cylinder(1.25, 8.2, 28), stone, at = [x, 4.1, 0.3])
+  castle.part(side + "Roof", cone(1.65, 2.8, 28), roof, at = [x, 9.5, 0.3])
+  castle.part(side + "SpireOrb", sphere(0.24, 20, 14), void_glow, at = [x, 11.1, 0.3])
+  for j in range(3) {
+    castle.part(side + "TowerWindow" + j, box(0.34, 0.62, 0.10), window, at = [x, 2.6 + j * 2.1, 1.52])
+  }
+}
+for i in range(7) {
+  castle.part("Battlement" + i, box(0.5, 0.7, 0.5), stone_dark, at = [-2.4 + i * 0.8, 6.7, 0.95])
+}
+
+// Gate and the windows of the keep
+castle.part("Gate", box(1.5, 2.4, 0.16), matte([0.07, 0.05, 0.12]), at = [0, 1.2, 1.14])
+castle.part("GateGlow", sphere(0.30, 20, 14), void_glow, at = [0, 2.85, 1.18])
+for row in range(3) {
+  for col in range(4) {
+    // The gate is where the two middle windows of the lowest row would be.
+    if row > 0 or col == 0 or col == 3 {
+      castle.part("Window" + row + "_" + col, box(0.42, 0.72, 0.10), window, at = [-1.95 + col * 1.3, 1.7 + row * 1.75, 1.14])
+    }
+  }
+}
+
+// Broken tower and rocks
+set.part("BrokenTower", cylinder(0.95, 3.4, 24), stone_dark, at = [-4.9, 1.55, -3.4], euler = [0, 0, 0.10])
+let rocks = [[-3.4, 2.4, 0.55], [3.8, 2.0, 0.7], [-5.4, -0.6, 0.8], [5.6, -1.2, 0.6]]
+for i in range(4) {
+  let s = rocks[i][2]
+  set.part("Rock" + i, cone(s, s * 1.7, 9), stone_dark, at = [rocks[i][0], s * 0.7, rocks[i][1]])
+}
+
+// Storm clouds, moon, stars and lightning
+let cloud = matte([0.16, 0.15, 0.26])
+let clouds = [[-6.0, 9.6, 3.4], [-1.5, 10.6, 4.2], [3.5, 10.0, 3.6], [7.5, 9.2, 2.8]]
+for i in range(4) {
+  set.part("StormCloud" + i, sphere(1.5, 28, 18), cloud, at = [clouds[i][0], clouds[i][1], -11.5], scale = [clouds[i][2] / 1.5, 0.55, 0.8])
+}
+set.part("Moon", sphere(0.95, 32, 22), glowing([0.95, 0.93, 0.85], [0.42, 0.40, 0.32]), at = [6.8, 8.6, -12.5])
+for i in range(26) {
+  set.part("Star" + i, sphere(0.055, 8, 6), glowing([1, 1, 1], [0.6, 0.6, 0.7]), at = [-10 + (i * 37 % 200) * 0.1, 6.2 + (i * 53 % 50) * 0.1, -13])
+}
+let bolts = [[-5.6, 8.4, 0.35], [-5.25, 7.2, -0.30], [-5.6, 6.0, 0.28], [-5.3, 4.9, -0.22]]
+for i in range(4) {
+  set.part("Lightning" + i, box(0.14, 1.5, 0.14), glowing([0.85, 0.92, 1.0], [0.55, 0.65, 0.95]), at = [bolts[i][0], bolts[i][1], -10.5], euler = [0, 0, bolts[i][2]])
+}

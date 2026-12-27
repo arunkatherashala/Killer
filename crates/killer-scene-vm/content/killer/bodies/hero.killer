@@ -1,0 +1,110 @@
+// A whole character from its settings: hero.config("skin", "apple") and so on.
+// Settings arrive as variables: name, body, crown, weapon, skin, skin_dark,
+// skin_light, skin_preset, armor, armor_preset, trim, cape, iris, energy,
+// energy_core, scale_color, brow_tilt, body_width.
+// A new body, crown or weapon is a new file next to this one: body_NAME.killer,
+// crown_NAME.killer, weapon_NAME.killer.
+include("bodies/rig.killer")
+
+// Pure metal looks black without an environment map, so armour stays partly painted.
+let skin_m = surface(skin_preset, skin)
+let skin_dark_m = surface(skin_preset, skin_dark)
+let armor_m = surface(armor_preset, armor, metallic = 0.22, roughness = 0.36)
+let trim_m = surface("gold_metal", trim, metallic = 0.18, roughness = 0.34, emissive = shade(trim, 0.16))
+let energy_m = surface("metal", energy, metallic = 0, emissive = shade(energy, 0.55))
+let core_m = surface("metal", energy_core, metallic = 0, emissive = shade(energy_core, 0.55))
+let white = surface("eye_white", [1, 1, 1])
+let black = matte([0.05, 0.05, 0.08])
+
+// Cape and aura behind the body
+let cape_part = hero.node().part("Cape", box(1.85, 2.5, 0.08), surface("cloth", cape), at = [0, 1.62, -0.82], euler = [0.16, 0, 0])
+cape_part.part("CapeTrim", box(1.85, 0.16, 0.09), trim_m, at = [0, -1.18, 0.01])
+hero.node().part("Aura", torus(1.72, 0.055, 64, 10), energy_m, at = [0, 2.0, -0.62], euler = [1.42, 0, 0])
+hero.node().part("AuraInner", torus(1.38, 0.045, 56, 10), core_m, at = [0, 2.0, -0.60], euler = [1.42, 0, 0.4])
+
+// Body and chest armour
+let chest = hero.node("Chest")
+chest.part("Body", ball(1.02), skin_m, scale = [body_width, 1, 0.94])
+chest.part("ChestArmor", ball(0.78), armor_m, at = [0, -0.80, 0.52], scale = [1.08, 0.68, 0.52])
+chest.part("ChestGem", ball(0.20), energy_m, at = [0, -0.78, 0.94], scale = [1, 1.25, 0.55])
+chest.part("ChestGemCore", ball(0.10), core_m, at = [0, -0.78, 1.04])
+for i in range(-2, 3) {
+  chest.part("ArmorTrim" + (i + 2), ball(0.07), trim_m, at = [i * 0.34, -0.42 - abs(i) * 0.05, 0.96])
+}
+include("bodies/body_" + body + ".killer")
+
+// Face
+let head = hero.node("Head")
+for side in ["Left", "Right"] {
+  let x = 0.37
+  let brow = -1.35 + brow_tilt
+  if side == "Left" {
+    x = -0.37
+    brow = 1.35 - brow_tilt
+  }
+  head.part(side + "Eye", ball(0.22), white, at = [x, -0.40, 0.88], scale = [1, 1.28, 0.58])
+  head.part(side + "Iris", ball(0.15), surface("iris", iris), at = [x, -0.38, 1.02], scale = [1, 1.15, 0.42])
+  for i in range(8) {
+    let a = i / 8 * 6.2831855
+    head.part(side + "IrisRay" + i, box(0.035, 0.035, 0.02), core_m, at = [x + cos(a) * 0.075, -0.38 + sin(a) * 0.085, 1.045])
+  }
+  head.part(side + "Pupil", ball(0.072), black, at = [x, -0.38, 1.13], scale = [1, 1.15, 0.45])
+  head.part(side + "Cornea", ball(0.16), surface("cornea", [1, 1, 1]), at = [x, -0.36, 1.00], scale = [0.55, 0.65, 0.18])
+  head.part(side + "EyeShine", ball(0.042), surface("metal", [1, 1, 1], metallic = 0, emissive = [0.55, 0.55, 0.55]), at = [x - 0.045, -0.29, 1.14])
+  head.part(side + "Lid", ball(0.23), skin_dark_m, at = [x, -0.18, 0.86], scale = [1.05, 0.42, 0.55])
+  head.part(side + "Brow", capsule(0.06, 0.30, 12), black, at = [x, -0.04, 0.94], euler = [0, 0, brow])
+  head.part(side + "Cheek", ball(0.135), matte([1.0, 0.62, 0.68]), at = [x * 1.78, -0.78, 0.80], scale = [1, 0.7, 0.4])
+}
+head.part("Mouth", ball(0.30), black, at = [0, -0.94, 0.90], scale = [0.95, 0.74, 0.30])
+head.part("UpperLip", ball(0.24), surface(skin_preset, skin_light), at = [0, -0.82, 0.97], scale = [0.72, 0.26, 0.30])
+head.part("Teeth", box(0.34, 0.07, 0.04), white, at = [0, -0.86, 0.99])
+head.part("Tongue", ball(0.17), matte([1.0, 0.45, 0.45]), at = [0, -1.07, 0.97], scale = [0.85, 0.42, 0.28])
+include("bodies/crown_" + crown + ".killer")
+
+// Belt
+let pelvis = hero.node("Pelvis")
+pelvis.part("Belt", torus(0.82, 0.11, 48, 12), trim_m, at = [0, -0.28, 0], euler = [1.57, 0, 0])
+pelvis.part("BeltBuckle", ball(0.16), energy_m, at = [0, -0.28, 0.84])
+
+// Arms: shoulder plate, upper arm, forearm, gauntlet
+for side in ["Left", "Right"] {
+  let sign = 1
+  if side == "Left" { sign = -1 }
+  let upper = hero.node(side + "UpperArm")
+  upper.part(side + "Pauldron", ball(0.44), armor_m, at = [sign * 0.10, 0.08, 0], scale = [1.05, 0.85, 1.05])
+  upper.part(side + "Bicep", ball(0.37), skin_m, at = [sign * 0.16, -0.28, 0], scale = [1, 1.3, 1])
+  upper.part(side + "PauldronGem", ball(0.09), energy_m, at = [sign * 0.42, 0.18, 0.30])
+  let fore = hero.node(side + "Forearm")
+  fore.part(side + "ArmMesh", capsule(0.16, 0.52, 22), skin_dark_m, at = [sign * 0.04, -0.20, 0], euler = [0, 0, sign * 0.18])
+  fore.part(side + "ArmGuard", torus(0.21, 0.055, 32, 10), trim_m, at = [sign * 0.10, -0.38, 0.02], euler = [1.35, 0, sign * 0.18])
+  let hand = hero.node(side + "Hand")
+  hand.part(side + "Gauntlet", ball(0.30), armor_m, at = [0, -0.12, 0.02])
+  for f in range(3) {
+    hand.part(side + "Finger" + f, capsule(0.055, 0.20, 10), armor_m, at = [(f - 1) * 0.15, -0.38, 0.12])
+  }
+}
+
+// The weapon hangs on the right hand and follows it.
+include("bodies/weapon_" + weapon + ".killer")
+
+// Legs: thigh plate, shin, knee guard, boot
+for side in ["Left", "Right"] {
+  hero.node(side + "Thigh").part(side + "ThighMesh", ball(0.38), armor_m, at = [0, -0.24, 0], scale = [0.98, 1.3, 0.98])
+  let shin = hero.node(side + "Shin")
+  shin.part(side + "LegMesh", capsule(0.15, 0.42, 22), skin_dark_m, at = [0, -0.18, 0])
+  shin.part(side + "KneeGuard", ball(0.17), trim_m, at = [0, -0.02, 0.16], scale = [1, 1, 0.6])
+  let foot = hero.node(side + "Foot")
+  foot.part(side + "Boot", ball(0.31), armor_m, at = [0, -0.12, 0.06], scale = [0.98, 0.64, 1.42])
+  foot.part(side + "Sole", box(0.57, 0.10, 0.66), trim_m, at = [0, -0.28, 0.08])
+}
+
+// Skin weights
+hero.bind("Body", "Chest", 0.8)
+hero.bind("Body", "Spine", 0.2)
+hero.bind("ChestArmor", "Chest", 1)
+hero.bind("LeftEye", "Head", 1)
+hero.bind("RightEye", "Head", 1)
+hero.bind("Crown", "Head", 1)
+hero.bind("Weapon", "RightHand", 1)
+hero.bind("LeftBoot", "LeftFoot", 1)
+hero.bind("RightBoot", "RightFoot", 1)

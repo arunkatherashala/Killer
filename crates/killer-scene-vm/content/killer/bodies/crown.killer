@@ -1,0 +1,7 @@
+// Band with spikes and gems. Needs crown_m, spikes and spike_height.
+head.part("Crown", torus(0.62, 0.09, 48, 12), crown_m, at = [0, 0.30, 0.05], euler = [1.35, 0, 0], scale = [1, 1, 1.15])
+for i in range(spikes) {
+  let a = (i - (spikes - 1) / 2) * 0.42
+  head.part("CrownSpike" + i, cone(0.13, spike_height, 16), crown_m, at = [sin(a) * 0.58, 0.30 + spike_height * 0.42, cos(a) * 0.42], euler = [cos(a) * 0.28, 0, -a * 0.72])
+  head.part("CrownGem" + i, ball(0.075), energy_m, at = [sin(a) * 0.62, 0.32, cos(a) * 0.55 + 0.06])
+}

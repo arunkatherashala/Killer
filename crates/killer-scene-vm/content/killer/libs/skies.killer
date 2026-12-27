@@ -1,0 +1,26 @@
+// Skies for a shot: the backdrop, and the light that comes from it.
+shot "Day" {
+  duration 1
+  backdrop "vertical", top = [0.25, 0.48, 0.85], bottom = [0.78, 0.88, 0.96]
+  world_light ambient = 0.42, top = [0.45, 0.62, 0.95], horizon = [0.88, 0.92, 0.98], bottom = [0.30, 0.28, 0.24], intensity = 0.7
+}
+shot "Sunset" {
+  duration 1
+  backdrop "vertical", top = [0.22, 0.16, 0.42], bottom = [0.98, 0.52, 0.24]
+  world_light ambient = 0.30, top = [0.40, 0.30, 0.62], horizon = [1, 0.62, 0.36], bottom = [0.26, 0.16, 0.16], intensity = 0.6
+}
+shot "Night" {
+  duration 1
+  backdrop "vertical", top = [0.01, 0.02, 0.07], bottom = [0.09, 0.12, 0.26]
+  world_light ambient = 0.16, top = [0.10, 0.14, 0.34], horizon = [0.18, 0.22, 0.42], bottom = [0.04, 0.04, 0.08], intensity = 0.4
+}
+shot "Fog" {
+  duration 1
+  backdrop "vertical", top = [0.58, 0.62, 0.66], bottom = [0.74, 0.76, 0.78]
+  world_light ambient = 0.55, top = [0.66, 0.70, 0.74], horizon = [0.78, 0.80, 0.82], bottom = [0.44, 0.44, 0.44], intensity = 0.5
+}
+shot "Studio" {
+  duration 1
+  backdrop "radial", center = [0.36, 0.38, 0.44], edge = [0.07, 0.07, 0.09]
+  world_light ambient = 0.34, top = [0.70, 0.74, 0.82], horizon = [0.62, 0.64, 0.68], bottom = [0.20, 0.20, 0.22], intensity = 0.6
+}

@@ -1,0 +1,55 @@
+// The first ClickNMix hero, used by studio.watermelon_hero(): round body with
+// stripes, big eyes, cape, belt, fists and shoes.
+let hero = studio.character("WatermelonHero")
+let top = hero.node()
+let green = shiny([0.12, 0.62, 0.25])
+let dark_green = matte([0.05, 0.38, 0.16])
+let red = shiny([0.92, 0.16, 0.22])
+let skin = matte([0.55, 0.85, 0.45])
+let white = shiny([1, 1, 1])
+let black = matte([0.05, 0.05, 0.08])
+let gold = glowing([1.0, 0.78, 0.15], [0.18, 0.10, 0])
+let pink = matte([1.0, 0.62, 0.68])
+
+top.part("Cape", box(1.5, 2.1, 0.08), red, at = [0, 1.55, -0.78], euler = [0.22, 0, 0])
+let body = top.part("Body", sphere(1.05, 36, 26), green, at = [0, 1.75, 0], scale = [1, 1.08, 0.95])
+for i in range(-2, 3) {
+  let x = i * 0.42
+  let z = sqrt(1.05 * 1.05 - x * x) * 0.95
+  body.part("Stripe" + (i + 2), box(0.16, 1.9, 0.06), dark_green, at = [x, 0, z - 0.02], euler = [0, -x * 0.55, x * 0.18])
+}
+body.part("Badge", sphere(0.34, 20, 14), gold, at = [0, -0.28, 0.92], scale = [1, 1, 0.35])
+body.part("BadgeCore", sphere(0.19, 16, 12), red, at = [0, -0.28, 1.0], scale = [1, 1, 0.35])
+body.part("Belt", sphere(1.07, 32, 10), gold, at = [0, -0.72, 0], scale = [1, 0.16, 0.95])
+body.part("Stem", capsule(0.09, 0.28, 10), dark_green, at = [0, 1.22, 0], euler = [0, 0, 0.35])
+for side in ["Left", "Right"] {
+  let x = 0.36
+  let brow = 0.28
+  if side == "Left" {
+    x = -0.36
+    brow = -0.28
+  }
+  body.part(side + "Eye", sphere(0.21, 18, 14), white, at = [x, 0.38, 0.88], scale = [1, 1.25, 0.55])
+  body.part(side + "Pupil", sphere(0.105, 14, 10), black, at = [x, 0.40, 1.02], scale = [1, 1.2, 0.5])
+  body.part(side + "Shine", sphere(0.04, 8, 6), glowing([1, 1, 1], [0.6, 0.6, 0.6]), at = [x + 0.05, 0.50, 1.09])
+  body.part(side + "Cheek", sphere(0.14, 12, 8), pink, at = [x * 1.75, 0.02, 0.80], scale = [1, 0.7, 0.4])
+  body.part(side + "Brow", box(0.34, 0.07, 0.06), black, at = [x, 0.72, 0.92], euler = [0, 0, brow])
+}
+for i in range(-2, 3) {
+  let t = i / 2
+  body.part("Mouth" + (i + 2), sphere(0.055, 8, 6), black, at = [t * 0.30, -0.02 - (1 - t * t) * 0.13, 0.99])
+}
+for side in ["Left", "Right"] {
+  let sign = 1
+  if side == "Left" { sign = -1 }
+  let arm = top.part(side + "Arm", at = [sign * 1.08, 2.15, 0])
+  arm.part("ArmMesh", capsule(0.17, 0.55, 12), skin, at = [sign * 0.22, -0.32, 0], euler = [0, 0, sign * 0.5])
+  arm.part("Fist", sphere(0.23, 16, 12), red, at = [sign * 0.42, -0.68, 0])
+}
+for side in ["Left", "Right"] {
+  let x = 0.42
+  if side == "Left" { x = -0.42 }
+  let leg = top.part(side + "Leg", at = [x, 0.78, 0])
+  leg.part("LegMesh", capsule(0.19, 0.4, 12), skin, at = [0, -0.32, 0])
+  leg.part("Shoe", sphere(0.27, 16, 12), red, at = [0, -0.66, 0.12], scale = [0.95, 0.62, 1.35])
+}

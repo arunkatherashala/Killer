@@ -1,0 +1,65 @@
+// Particle recipes for studio.effect("...", emitter = "fire"). Every call adds
+// one layer. Change a number here and every film that uses the recipe changes;
+// a film can also bring its own with the same call.
+// Lengths in metres, times in seconds, floor = height of the ground.
+
+// ---- fire: hot core, flames, embers
+studio.emitter("fire", "flame", rate = 110, from = "cone", area = [0.28, 0, 0], spread = 10,
+  life = [0.45, 1.05], speed = [0.7, 1.7], gravity = -1.6, drag = 0.8, turbulence = 0.34, swirl = 0.55,
+  size = [0.10, 0.22, 0.15, 0.03], color = [[1, 0.86, 0.50], [1, 0.62, 0.20], [0.95, 0.30, 0.07], [0.5, 0.08, 0.02]],
+  alpha = [0, 0.55, 0.4, 0], glow = 0.55, blend = "add", look = "smoke", stretch = 0.10, spin = 60)
+studio.emitter("fire", "core", rate = 40, from = "cone", area = [0.16, 0, 0], spread = 5,
+  life = [0.25, 0.5], speed = [0.4, 0.9], size = [0.12, 0.16, 0.05], color = [[1, 0.95, 0.75], [1, 0.75, 0.35]],
+  alpha = [0, 0.5, 0], glow = 1.1, blend = "add")
+studio.emitter("fire", "ember", rate = 14, from = "cone", area = [0.25, 0, 0], spread = 25,
+  life = [0.9, 2.4], speed = [1.2, 2.6], gravity = -0.5, drag = 0.7, turbulence = 0.7, swirl = 0.8,
+  size = [0.012, 0.010, 0.004], color = [[1, 0.7, 0.3], [1, 0.35, 0.08]], glow = 7, blend = "add", look = "spark", stretch = 0.02)
+
+// ---- smoke: a slow column that spreads
+studio.emitter("smoke", "column", rate = 16, from = "cone", area = [0.22, 0, 0], spread = 12,
+  life = [2.6, 4.2], speed = [0.6, 1.1], gravity = -0.25, drag = 0.5, wind = [0.25, 0, 0.05], turbulence = 0.7, swirl = 1.4,
+  size = [0.16, 0.50, 0.95], color = [[0.34, 0.33, 0.32], [0.24, 0.24, 0.25]], alpha = [0, 0.30, 0.16, 0],
+  glow = 0.02, look = "smoke", spin = 14, lit = 1)
+
+// ---- sparks: bright lines that fall and bounce
+studio.emitter("sparks", "spray", rate = 220, spread = 38, life = [0.5, 1.4], speed = [2.5, 6.0],
+  gravity = 9.8, drag = 0.35, floor = 0, bounce = 0.45, size = [0.012, 0.009, 0.004], vary = 0.5,
+  color = [[1, 0.92, 0.70], [1, 0.62, 0.22], [0.9, 0.2, 0.05]], glow = 9, blend = "add", look = "spark", stretch = 0.035)
+
+// ---- magic burst: a ring of light, motes that hang in the air
+studio.emitter("magic_burst", "ray", burst = 160, spread = 180, life = [0.35, 0.9], speed = [3, 7], drag = 3.2,
+  size = [0.05, 0.03, 0.0], color = [[0.92, 0.80, 1], [0.62, 0.25, 1], [0.25, 0.10, 0.9]], glow = 14, blend = "add", look = "spark", stretch = 0.05)
+studio.emitter("magic_burst", "mote", burst = 120, from = "ball", area = [0.3, 0, 0], spread = 180, life = [0.9, 2.0],
+  speed = [0.6, 2.4], drag = 1.6, gravity = -0.4, turbulence = 0.6, swirl = 0.7, size = [0.02, 0.035, 0.0],
+  color = [[0.75, 0.95, 1], [0.6, 0.3, 1]], glow = 10, blend = "add")
+studio.emitter("magic_burst", "flash", burst = 1, life = 0.22, speed = 0, size = [0.3, 1.5], vary = 0,
+  color = [0.72, 0.50, 1], alpha = [1, 0], glow = 9, blend = "add")
+
+// ---- dust: motes in the light of a room
+studio.emitter("dust", "mote", rate = 45, burst = 260, from = "box", area = [6, 3, 6], spread = 180, life = [4, 8],
+  speed = [0.02, 0.10], drag = 0.3, wind = [0.05, 0.01, 0], turbulence = 0.5, swirl = 1.8, size = 0.010, vary = 0.6,
+  color = [0.95, 0.90, 0.80], alpha = [0, 0.7, 0.7, 0], glow = 0.05, lit = 1)
+
+// ---- rain: falls from a layer above the effect's place, splashes on the ground
+studio.emitter("rain", "drop", rate = 1500, from = "box", area = [12, 0.5, 12], direction = [0, -1, 0], spread = 1,
+  life = [0.75, 0.85], speed = [8, 9], gravity = 3, wind = [0.6, 0, 0], drag = 0.2, floor = 0, bounce = 0,
+  size = 0.006, color = [0.70, 0.78, 0.90], alpha = 0.45, glow = 0.12, look = "spark", stretch = 0.035, lit = 0.6)
+studio.emitter("rain", "splash", rate = 700, delay = 0.7, from = "box", area = [12, 0, 12], direction = [0, 1, 0], spread = 55,
+  life = [0.12, 0.28], speed = [0.6, 1.4], gravity = 9.8, floor = 0, bounce = 0,
+  size = [0.010, 0.006], color = [0.75, 0.82, 0.92], alpha = [0.5, 0], glow = 0.12, lit = 0.6)
+
+// ---- explosion: flash, fireball, pieces, sparks, then smoke
+studio.emitter("explosion", "flash", burst = 3, life = [0.10, 0.18], speed = 0, size = [0.8, 3.2], vary = 0.2,
+  color = [[1, 0.95, 0.80], [1, 0.65, 0.30]], alpha = [1, 0], glow = 7, blend = "add")
+studio.emitter("explosion", "fireball", burst = 90, from = "ball", area = [0.30, 0, 0], spread = 85, life = [0.35, 0.95],
+  speed = [1.5, 5.5], drag = 3.4, gravity = -1.8, turbulence = 0.5, swirl = 0.7, size = [0.18, 0.55, 0.40],
+  color = [[1, 0.90, 0.60], [1, 0.52, 0.14], [0.55, 0.10, 0.02]], alpha = [0.8, 0.55, 0], glow = 0.8, blend = "add", look = "smoke", spin = 50)
+studio.emitter("explosion", "piece", burst = 70, from = "ball", area = [0.2, 0, 0], spread = 70, life = [1.6, 3.2],
+  speed = [3, 9], gravity = 9.8, drag = 0.15, floor = 0.02, bounce = 0.35, size = [0.045, 0.045, 0.045, 0], vary = 0.7,
+  color = [0.10, 0.085, 0.075], glow = 0.05, look = "chip", spin = 420, lit = 1)
+studio.emitter("explosion", "spark", burst = 240, spread = 88, life = [0.4, 1.5], speed = [4, 13], gravity = 9.8, drag = 1.1,
+  floor = 0, bounce = 0.4, size = [0.016, 0.010, 0.0], color = [[1, 0.9, 0.6], [1, 0.45, 0.12]], glow = 10, blend = "add",
+  look = "spark", stretch = 0.03)
+studio.emitter("explosion", "smoke", burst = 60, delay = 0.10, from = "ball", area = [0.5, 0, 0], spread = 100, life = [1.8, 3.6],
+  speed = [0.8, 3.2], drag = 2.2, gravity = -0.5, wind = [0.2, 0, 0], turbulence = 0.8, swirl = 1.2, size = [0.30, 0.85, 1.25],
+  color = [[0.20, 0.17, 0.15], [0.16, 0.16, 0.17]], alpha = [0, 0.5, 0.28, 0], glow = 0.02, look = "smoke", spin = 18, lit = 1)

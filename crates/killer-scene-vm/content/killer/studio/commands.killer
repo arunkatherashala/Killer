@@ -1,0 +1,52 @@
+# Studio editor commands written in Killer. Loaded by the Studio at start (menu "Killer") and by the tests.
+# The Rust side only stores the mesh, applies the result through the undo stack and draws the panel.
+
+command stairs "Parametric staircase" {
+    param steps: int = 12 in 1..500
+    param rise: float = 0.18 in 0.05..0.5
+    param tread: float = 0.28 in 0.1..1.0
+    param width: float = 1.2 in 0.3..4.0
+    param jitter: float = 0.1 in 0.0..0.5
+    param rails: bool = true
+    param rng_seed: int = 7 in 0..100000
+    param name: text = "Stairs"
+
+    seed(rng_seed)
+    let m = mesh_new(name)
+    let z = 0
+    for i in range(0, steps) {
+        # every tread is a little deeper or shallower, from the seeded generator
+        let depth = tread * (1 + jitter * (rand() - 0.5))
+        mesh_box(m, 0, 0, z, width, (i + 1) * rise, z + depth)
+        z = z + depth
+    }
+    if rails {
+        let top = steps * rise + 0.9
+        mesh_box(m, -0.05, 0, 0, 0, top, z)
+        mesh_box(m, width, 0, 0, width + 0.05, top, z)
+    }
+    node_add(name, mesh = m, color = [0.62, 0.56, 0.5])
+    log(name + ": " + steps + " steps, " + mesh_vertex_count(m) + " vertices")
+}
+
+command lift "Lift a node" {
+    param target: text = "Stairs"
+    param dy: float = 0.5 in -10.0..10.0
+
+    let p = node_position(target)
+    node_move(target, [p[0], p[1] + dy, p[2]])
+}
+
+panel stairs_panel "Staircase" for stairs {
+    label "Parametric staircase, written in Killer"
+    slider steps
+    slider rise
+    slider tread
+    slider width
+    slider jitter
+    slider rng_seed
+    checkbox rails
+    text name
+    separator
+    button "Build staircase" run stairs
+}

@@ -1,0 +1,22 @@
+// Magic forest: ground, hills, fruit trees and mushrooms.
+let set = Scene()
+set.part("Ground", disc(14, 48), matte([0.25, 0.72, 0.30]))
+for i in range(3) {
+  set.part("Hill" + i, sphere(4.5, 24, 16), matte([0.30, 0.78, 0.38]), at = [(i - 1) * 6, -2.6, -9])
+}
+let spots = [[-3.4, -3.2], [3.6, -3.6], [-5.2, -1.0], [5.4, -0.6], [-2.6, -5.4], [2.8, -5.8]]
+for i in range(6) {
+  let tree = set.part("Tree" + i, at = [spots[i][0], 0, spots[i][1]])
+  tree.part("Trunk", capsule(0.22, 1.6, 12), matte([0.45, 0.28, 0.15]), at = [0, 1.1, 0])
+  tree.part("Canopy", sphere(1.25, 24, 16), matte([0.16, 0.62, 0.26]), at = [0, 2.9, 0])
+  for j in range(5) {
+    let a = j * 1.256
+    tree.part("Fruit" + j, sphere(0.16, 12, 8), glowing([1.0, 0.35, 0.30], [0.35, 0.05, 0.02]), at = [cos(a) * 1.05, 2.7 + (j % 2) * 0.45, sin(a) * 1.05])
+  }
+}
+let places = [[-1.9, 1.6], [2.1, 1.9], [-3.0, 0.4]]
+for i in range(3) {
+  let shroom = set.part("Mushroom" + i, at = [places[i][0], 0, places[i][1]])
+  shroom.part("Stem", capsule(0.14, 0.35, 10), matte([1.0, 0.95, 0.85]), at = [0, 0.3, 0])
+  shroom.part("Cap", sphere(0.42, 18, 10), shiny([0.95, 0.25, 0.35]), at = [0, 0.62, 0], scale = [1, 0.55, 1])
+}

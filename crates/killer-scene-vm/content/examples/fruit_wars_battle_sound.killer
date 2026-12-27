@@ -1,0 +1,54 @@
+// The 10 second battle with sound. All of it is generated: no sound files.
+// kore-studio-cli export examples/fruit_wars_battle_sound.killer battle.mp4
+
+include("fruit_wars_battle10s.killer")
+
+// A slow drum and a dark drone.
+sound "drum" {
+  duration 0.5
+  tone 95, to = 42, attack = 0.002, release = 0.48
+  noise "brown", seed = 21, for = 0.12, below = 800, gain = -8, release = 0.11
+}
+sound "theme" {
+  duration 2
+  for i in range(4) {
+    let note = [110, 130.8, 98, 123.5][i]
+    tone note, at = i * 0.5, for = 0.5, wave = "triangle", gain = -9, attack = 0.03, release = 0.2
+    tone note * 2, at = i * 0.5, for = 0.45, gain = -16, attack = 0.05, release = 0.25
+  }
+}
+
+audio "Drone" {
+  bus music
+  play "drone", loop, fade_in = 1.5, fade_out = 1
+}
+audio "Theme" {
+  bus music
+  play "theme", at = 2, loop, for = 6.6, fade_out = 0.5
+}
+audio "Drums" {
+  bus music
+  for i in range(9) { play "drum", at = 1 + i, gain = -3 }
+}
+audio "Weather" {
+  gain -8
+  play "wind", loop, fade_in = 0.5, fade_out = 1
+}
+// At the times of the lightning, the debris and the shock waves of the film.
+audio "Battle" {
+  play "rumble", at = 0.4, for = 2.4, gain = -6, pan = -0.4, fade_out = 0.5
+  play "power_up", shot = "Solar Blade!", at = 0.2, gain = -8, pan = -0.3
+  play "explosion", at = 3.1, gain = -4
+  play "sword", at = 3.1, pan = -0.2, gain = -4
+  play "laser", shot = "Void Storm!", at = 0.5, pan = 0.5, gain = -6
+  play "whoosh", shot = "Skyfall Strike!", at = 0.1
+  play "explosion", at = 6.2, gain = -6, pan = -0.3
+  play "sword", shot = "For the Fruit Kingdom!", at = 0.55, gain = -4
+  play "explosion", at = 8.4, gain = -2
+  play "chime", shot = "FRUIT WARS", at = 0.4, gain = -4
+}
+mix {
+  music -8
+  effects -6
+  master -1
+}

@@ -1,0 +1,17 @@
+[package]
+name = "killer-scene-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scene/movie DSL interpreter (a separate small interpreter, not the Killer language VM)"
+
+[lib]
+# Library name kept as killer_vm so the copied source and tests need no edits.
+name = "killer_vm"
+
+[features]
+evaluation = []
+
+[dependencies]
+# Renamed on purpose: the source keeps `use killer_core::...` unchanged so studio commits cherry-pick as is.
+killer-core = { path = "../killer-scene", package = "killer-scene" }

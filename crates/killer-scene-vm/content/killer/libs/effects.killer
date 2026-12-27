@@ -1,0 +1,14 @@
+// Effects to add to a shot. Every line is one entry of the menu with its first settings.
+// Particle kinds are described in killer/studio/effects.killer.
+shot "Effects" {
+  duration 10
+  effect "Shockwave", particles = "shockwave", at = [0, 0.1, 0], for = 1.2
+  effect "Lightning", particles = "lightning", at = [0, 1.5, 0], for = 0.8
+  effect "Energy beam", particles = "energy_beam", at = [0, 1.2, 0], for = 1
+  effect "Energy shield", particles = "energy_shield", at = [0, 1, 0], for = 2
+  effect "Solar burst", particles = "solar_sword", at = [0, 1.2, 0], for = 1.5
+  effect "Void portal", particles = "void_portal", at = [0, 1.5, 0], for = 2.5
+  effect "Rubble", debris = 24, power = 3.2, gravity = 9.8, color = "stone", at = [0, 0.3, 0], for = 4
+  effect "Gold burst", debris = 40, power = 4.5, gravity = 6, color = "gold", at = [0, 0.6, 0], for = 3
+  effect "Cape", cape = [1.7, 2.3], grid = [9, 11], color = "cape_red", at = [0, 2.7, -0.3], for = 10
+}

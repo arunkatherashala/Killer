@@ -1,0 +1,81 @@
+// ClickNMix Studio — Watermelon Superhero character
+// 100% Killer code. This file IS the character: change a line, change the hero.
+// Requires: let studio = ClickNMixStudio()  (see examples/watermelon_hero.killer)
+
+let hero = studio.character("WatermelonHero")
+
+// Cape (behind body)
+hero.part("WatermelonHero", "Cape", "box", 1.5, "red", 0, 1.55, -0.78)
+hero.part_scale("Cape", 1.0, 1.4, 0.06)
+hero.part_rot("Cape", 0.22, 0, 0)
+
+// Body — big round watermelon
+hero.part("WatermelonHero", "Body", "sphere", 1.05, "green", 0, 1.75, 0)
+hero.part_scale("Body", 1.0, 1.08, 0.95)
+
+// Stripes
+hero.part("Body", "Stripe0", "box", 0.16, "dark_green", -0.84, 0, 0.60)
+hero.part_scale("Stripe0", 1.0, 11.0, 0.4)
+hero.part("Body", "Stripe1", "box", 0.16, "dark_green", -0.42, 0, 0.88)
+hero.part_scale("Stripe1", 1.0, 11.0, 0.4)
+hero.part("Body", "Stripe3", "box", 0.16, "dark_green", 0.42, 0, 0.88)
+hero.part_scale("Stripe3", 1.0, 11.0, 0.4)
+hero.part("Body", "Stripe4", "box", 0.16, "dark_green", 0.84, 0, 0.60)
+hero.part_scale("Stripe4", 1.0, 11.0, 0.4)
+
+// Gold badge + red core + belt + stem
+hero.part("Body", "Badge", "sphere", 0.34, "gold", 0, -0.28, 0.92)
+hero.part_scale("Badge", 1.0, 1.0, 0.35)
+hero.part("Body", "BadgeCore", "sphere", 0.19, "red", 0, -0.28, 1.0)
+hero.part_scale("BadgeCore", 1.0, 1.0, 0.35)
+hero.part("Body", "Belt", "sphere", 1.07, "gold", 0, -0.72, 0)
+hero.part_scale("Belt", 1.0, 0.16, 0.95)
+hero.part("Body", "Stem", "capsule", 0.35, "dark_green", 0, 1.22, 0)
+hero.part_rot("Stem", 0, 0, 0.35)
+
+// Eyes, pupils, cheeks, superhero brows
+hero.part("Body", "LeftEye", "sphere", 0.21, "white", -0.36, 0.38, 0.88)
+hero.part_scale("LeftEye", 1.0, 1.25, 0.55)
+hero.part("Body", "RightEye", "sphere", 0.21, "white", 0.36, 0.38, 0.88)
+hero.part_scale("RightEye", 1.0, 1.25, 0.55)
+hero.part("Body", "LeftPupil", "sphere", 0.105, "black", -0.36, 0.40, 1.02)
+hero.part_scale("LeftPupil", 1.0, 1.2, 0.5)
+hero.part("Body", "RightPupil", "sphere", 0.105, "black", 0.36, 0.40, 1.02)
+hero.part_scale("RightPupil", 1.0, 1.2, 0.5)
+hero.part("Body", "LeftCheek", "sphere", 0.14, "pink", -0.63, 0.02, 0.80)
+hero.part_scale("LeftCheek", 1.0, 0.7, 0.4)
+hero.part("Body", "RightCheek", "sphere", 0.14, "pink", 0.63, 0.02, 0.80)
+hero.part_scale("RightCheek", 1.0, 0.7, 0.4)
+hero.part("Body", "LeftBrow", "box", 0.34, "black", -0.36, 0.72, 0.92)
+hero.part_scale("LeftBrow", 1.0, 0.2, 0.18)
+hero.part_rot("LeftBrow", 0, 0, -0.28)
+hero.part("Body", "RightBrow", "box", 0.34, "black", 0.36, 0.72, 0.92)
+hero.part_scale("RightBrow", 1.0, 0.2, 0.18)
+hero.part_rot("RightBrow", 0, 0, 0.28)
+
+// Smile
+hero.part("Body", "Mouth0", "sphere", 0.055, "black", -0.30, -0.02, 0.99)
+hero.part("Body", "Mouth1", "sphere", 0.055, "black", -0.15, -0.12, 0.99)
+hero.part("Body", "Mouth2", "sphere", 0.055, "black", 0, -0.15, 0.99)
+hero.part("Body", "Mouth3", "sphere", 0.055, "black", 0.15, -0.12, 0.99)
+hero.part("Body", "Mouth4", "sphere", 0.055, "black", 0.30, -0.02, 0.99)
+
+// Arms with red fists (shoulder pivots for animation)
+hero.part("WatermelonHero", "LeftArm", "sphere", 0.01, "green", -1.08, 2.15, 0)
+hero.part("LeftArm", "LeftArmMesh", "capsule", 0.8, "skin", -0.22, -0.32, 0)
+hero.part_rot("LeftArmMesh", 0, 0, -0.5)
+hero.part("LeftArm", "LeftFist", "sphere", 0.23, "red", -0.42, -0.68, 0)
+hero.part("WatermelonHero", "RightArm", "sphere", 0.01, "green", 1.08, 2.15, 0)
+hero.part("RightArm", "RightArmMesh", "capsule", 0.8, "skin", 0.22, -0.32, 0)
+hero.part_rot("RightArmMesh", 0, 0, 0.5)
+hero.part("RightArm", "RightFist", "sphere", 0.23, "red", 0.42, -0.68, 0)
+
+// Legs with red shoes (hip pivots for animation)
+hero.part("WatermelonHero", "LeftLeg", "sphere", 0.01, "green", -0.42, 0.78, 0)
+hero.part("LeftLeg", "LeftLegMesh", "capsule", 0.7, "skin", 0, -0.32, 0)
+hero.part("LeftLeg", "LeftShoe", "sphere", 0.27, "red", 0, -0.66, 0.12)
+hero.part_scale("LeftShoe", 0.95, 0.62, 1.35)
+hero.part("WatermelonHero", "RightLeg", "sphere", 0.01, "green", 0.42, 0.78, 0)
+hero.part("RightLeg", "RightLegMesh", "capsule", 0.7, "skin", 0, -0.32, 0)
+hero.part("RightLeg", "RightShoe", "sphere", 0.27, "red", 0, -0.66, 0.12)
+hero.part_scale("RightShoe", 0.95, 0.62, 1.35)

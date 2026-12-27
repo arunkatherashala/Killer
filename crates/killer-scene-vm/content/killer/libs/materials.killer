@@ -1,0 +1,17 @@
+// Surfaces for hero.material(part, "name") and surface("name", colour): fruit skins, cloth, metal, eyes.
+// The colour comes from the object. What is not given: normal_strength 0.25, height 0.15, ao 0.35,
+// variation 0.15, noise_scale 7; shininess follows from roughness.
+
+studio.surface_preset("grape_skin", roughness = 0.38, metallic = 0, specular = 0.42, subsurface = 0.55, clearcoat = 0.35, normal_strength = 0.28, height = 0.18, variation = 0.17, noise_scale = 5.5, ao = 0.40)
+studio.surface_preset("apple_skin", roughness = 0.38, metallic = 0, specular = 0.35, subsurface = 0.12, clearcoat = 0.15, normal_strength = 0.35, variation = 0.20, noise_scale = 11)
+studio.surface_preset("dragon_skin", roughness = 0.55, metallic = 0, specular = 0.30, subsurface = 0.25, clearcoat = 0.20, normal_strength = 0.7, height = 0.5, variation = 0.3, noise_scale = 8)
+studio.surface_preset("melon_rind", roughness = 0.62, metallic = 0, specular = 0.25, subsurface = 0.18, clearcoat = 0.10)
+studio.surface_preset("leaf", roughness = 0.58, metallic = 0, specular = 0.28, subsurface = 0.35, clearcoat = 0.12, normal_strength = 0.45, noise_scale = 8, variation = 0.25)
+studio.surface_preset("cloth", roughness = 0.88, metallic = 0, specular = 0.12, subsurface = 0.05, clearcoat = 0, normal_strength = 0.4, noise_scale = 14, variation = 0.12)
+studio.surface_preset("leather", roughness = 0.66, metallic = 0, specular = 0.30, subsurface = 0.05, clearcoat = 0.18)
+studio.surface_preset("metal", roughness = 0.28, metallic = 1, specular = 0.90, subsurface = 0, clearcoat = 0.4)
+studio.surface_preset("gold_metal", roughness = 0.24, metallic = 1, specular = 0.95, subsurface = 0, clearcoat = 0.5)
+studio.surface_preset("eye_white", roughness = 0.16, metallic = 0, specular = 0.65, subsurface = 0.30, clearcoat = 0.85, normal_strength = 0, height = 0, variation = 0)
+studio.surface_preset("iris", roughness = 0.22, metallic = 0, specular = 0.60, subsurface = 0.20, clearcoat = 0.9)
+studio.surface_preset("cornea", roughness = 0.05, metallic = 0, specular = 0.95, subsurface = 0.10, clearcoat = 1, normal_strength = 0, height = 0, variation = 0)
+studio.surface_preset("sunglass", roughness = 0.34, metallic = 0.05, specular = 0.28, subsurface = 0, clearcoat = 0.55, normal_strength = 0, height = 0, variation = 0)

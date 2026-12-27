@@ -1,0 +1,49 @@
+// Run of a biped on the spot, for the cycle block; see cycle_walk.killer.
+// Between two steps both feet are in the air.
+let studio = Studio()
+let stride = studio.setting("stride", 2.1)
+let speed = studio.setting("speed", 3)
+let bounce = studio.setting("bounce", 0.035)
+let lift = studio.setting("lift", 0.22)
+let lean = studio.setting("lean", 9)
+let swing = studio.setting("swing", 42)
+
+let seconds = stride / speed
+let steps = 24
+let stand = 9 / steps
+let reach = stand * stride / 2
+let drop = sqrt(leg * leg * 0.94 - reach * reach) - (hip - ankle) - 0.75 * bounce
+let turn = 6.2831853
+studio.cycle_seconds(seconds)
+
+for i in range(steps + 1) {
+  let p = i / steps
+  let t = seconds * p
+  let c = cos(turn * p)
+  studio.move_key("Hips", t, [0, drop + bounce * cos(2 * turn * (p - 0.4375)), 0])
+  studio.turn_key("Hips", t, [3, -8 * c, 0])
+  studio.turn_key("Spine", t, [lean, 7 * c, 0])
+  studio.turn_key("Chest", t, [2, 9 * c, 0])
+  studio.turn_key("Head", t, [-1 * lean, -8 * c, 0])
+  studio.turn_key("Arm.L", t, [swing * c, 0, 0])
+  studio.turn_key("Arm.R", t, [-1 * swing * c, 0, 0])
+  studio.turn_key("Forearm.L", t, [-85 - 10 * (1 - c), 0, 0])
+  studio.turn_key("Forearm.R", t, [-85 - 10 * (1 + c), 0, 0])
+  for side in range(2) {
+    let foot = ["Foot.L", "Foot.R"][side]
+    let q = (i + side * steps / 2) % steps / steps
+    let z = reach - stride * q
+    let y = 0
+    let pitch = 0
+    if q > stand {
+      let u = (q - stand) / (1 - stand)
+      z = -1 * reach + 2 * reach * u * u * (3 - 2 * u)
+      pitch = 45 * sin(turn * u)
+      if pitch < 0 { pitch = pitch * 0.3 }
+      y = lift * sin(turn * u / 2)
+      if pitch > 0 { y = y + 0.2 * sin(pitch / 57.29578) }
+    }
+    studio.move_key(foot, t, [0, y, z])
+    studio.turn_key(foot, t, [pitch, 0, 0])
+  }
+}

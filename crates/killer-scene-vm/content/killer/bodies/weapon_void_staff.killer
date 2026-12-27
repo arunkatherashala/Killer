@@ -1,0 +1,10 @@
+// Staff with an orb held by four claws.
+let staff = hero.node("RightHand").part("Weapon", at = [0, -0.12, 0.10], euler = [0, 0, -0.35])
+staff.part("StaffShaft", cylinder(0.06, 2.3, 16), armor_m, at = [0, 0.45, 0])
+for i in range(4) {
+  let a = i / 4 * 6.2831855
+  staff.part("StaffClaw" + i, cone(0.09, 0.55, 12), armor_m, at = [cos(a) * 0.24, 1.72, sin(a) * 0.24], euler = [sin(a) * 0.45, 0, -cos(a) * 0.45])
+}
+staff.part("VoidOrb", ball(0.27), energy_m, at = [0, 1.78, 0])
+staff.part("VoidOrbCore", ball(0.15), core_m, at = [0, 1.78, 0.10])
+staff.part("VoidRing", torus(0.42, 0.035, 48, 8), energy_m, at = [0, 1.78, 0], euler = [1.1, 0.4, 0])

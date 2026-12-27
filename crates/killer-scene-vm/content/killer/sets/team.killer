@@ -1,0 +1,5 @@
+// Stage for the whole team
+let center = [0.42, 0.30, 0.95]
+let edge = [0.10, 0.06, 0.42]
+let floor = [0.20, 0.14, 0.58]
+include("studio/backdrop.killer")

@@ -1,0 +1,7 @@
+// Dark crown with five long spikes and two horns.
+let crown_m = armor_m
+let spikes = 5
+let spike_height = 0.85
+include("bodies/crown.killer")
+head.part("LeftHorn", cone(0.20, 1.05, 18), armor_m, at = [-0.72, 0.42, -0.05], euler = [0.15, 0, 0.55])
+head.part("RightHorn", cone(0.20, 1.05, 18), armor_m, at = [0.72, 0.42, -0.05], euler = [0.15, 0, -0.55])

@@ -1,0 +1,5 @@
+// Strawberry hero stage
+let center = [1.0, 0.42, 0.38]
+let edge = [0.78, 0.05, 0.10]
+let floor = [0.88, 0.16, 0.18]
+include("studio/backdrop.killer")

@@ -1,0 +1,63 @@
+// ClickNMix Studio — Fruit Heroes team movie (100% Killer)
+// Advanced superhero fruit characters, original designs:
+// Grapes Hero, Watermelon Fighter, Banana Ninja, Strawberry Hero.
+// Run: cargo run --release -- examples/fruit_heroes.killer
+
+let studio = ClickNMixStudio()
+studio.title("Fruit Heroes")
+studio.environment("team")
+
+include("../killer/characters/grapes_hero.killer")
+include("../killer/characters/watermelon_fighter.killer")
+include("../killer/characters/banana_ninja.killer")
+include("../killer/characters/strawberry_hero.killer")
+
+// Team line-up on stage
+grapes.place(-2.35, 0.35)
+grapes.scale(0.92)
+melon.place(-0.80, 0)
+melon.scale(0.95)
+banana.place(0.80, 0.1)
+banana.scale(0.92)
+strawberry.place(2.35, 0.35)
+strawberry.scale(0.92)
+
+// Cinematic introductions, one hero at a time
+studio.camera("cinematic", 7.8)
+studio.background("purple")
+studio.focus(grapes)
+studio.orbit(-18)
+studio.play(grapes, "thumbs_up", 1.6, "Grapes Hero! Yummy yummy!")
+
+studio.background("green")
+studio.focus(melon)
+studio.orbit(28)
+studio.play(melon, "flex", 1.8, "Watermelon Fighter! Never give up!")
+
+studio.background("yellow")
+studio.focus(banana)
+studio.orbit(-22)
+studio.play(banana, "ninja_stance", 1.8, "Banana Ninja! Focus!")
+studio.play(banana, "ninja_kick", 1.2, "Flying kick!")
+
+studio.background("red")
+studio.focus(strawberry)
+studio.orbit(20)
+studio.play(strawberry, "cape_landing", 1.6, "Strawberry Hero! You can do it!")
+
+// Team finale: everyone poses together, wide cinematic shot
+studio.background("team")
+studio.focus_at(0, 1.85)
+studio.camera("cinematic", 10.6)
+studio.orbit(-14)
+studio.play(melon, "flex", 2.2, "Fruit Heroes together!")
+studio.also(grapes, "thumbs_up")
+studio.also(banana, "ninja_stance")
+studio.also(strawberry, "cape_landing")
+
+studio.hero_poster("poster_grapes.png", grapes, "poster", "purple")
+studio.hero_poster("poster_watermelon.png", melon, "poster", "green")
+studio.hero_poster("poster_banana.png", banana, "poster", "yellow")
+studio.hero_poster("poster_strawberry.png", strawberry, "poster", "red")
+studio.team_poster("fruit_heroes.png", "team")
+studio.render_movie("output", 120)
