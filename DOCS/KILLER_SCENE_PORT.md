@@ -19,3 +19,10 @@ description. They are NOT the Killer language VM.
 - X5 Studio (separate worktree, same task): 346 tests pass as at 41acf7c; compat_examples digests unchanged; the 300-frame
   battle film hashes identical; `sync_killer.sh --check` fails when a vendored file is altered and passes when equal.
 - X6 No push, `main` untouched.
+
+## Baseline (measured on e9f0bcf before the scene crates; appended after pre-registration, tests above unchanged)
+
+- `cargo test --tests --no-fail-fast` (default features, debug): 4782 passed, 0 failed, 13 ignored (4795 counted).
+- parity `run_parity.py`: 166/166 probes pass.
+- `docs/check_examples.py`: 78 examples, 0 failed.
+- fmt and clippy (default and --no-default-features): not run (the scene change touches no file under SOURCE; see X1).
