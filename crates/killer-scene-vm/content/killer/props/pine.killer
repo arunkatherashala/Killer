@@ -1,0 +1,10 @@
+// Pine: a stem and a few cones that get smaller.
+let set = Scene()
+let tall = 3.6 + r[0] * 1.6
+set.part("Stem", cylinder(0.13, 1.2, 8), matte([0.30, 0.20, 0.13], roughness = 0.95), at = [0, 0.6, 0])
+let needles = matte([0.20 + r[1] * 0.06, 0.34 + r[2] * 0.07, 0.24], roughness = 0.92, variation = 0.3)
+let rows = 4
+for i in range(rows) {
+  let u = i / rows
+  set.part("Needles" + i, cone(1.15 * (1 - u * 0.75), tall * 0.42, 10), needles, at = [0, 0.75 + tall * (0.18 + u * 0.72), 0], euler = [0, r[3 + i] * 6, 0])
+}

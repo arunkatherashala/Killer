@@ -1,0 +1,12 @@
+// Wooden fruit crate, 0.8 m wide.
+let set = Scene()
+let wood = matte([0.55 + r[0] * 0.08, 0.38, 0.21], roughness = 0.85, variation = 0.3)
+let dark = matte([0.36, 0.24, 0.13], roughness = 0.9)
+set.part("Inside", box(0.74, 0.5, 0.54), dark, at = [0, 0.26, 0])
+for i in range(3) {
+  let y = 0.09 + i * 0.18
+  set.part("Front" + i, box(0.8, 0.13, 0.03), wood, at = [0, y, 0.285])
+  set.part("Back" + i, box(0.8, 0.13, 0.03), wood, at = [0, y, -0.285])
+  set.part("Left" + i, box(0.03, 0.13, 0.6), wood, at = [-0.385, y, 0])
+  set.part("Right" + i, box(0.03, 0.13, 0.6), wood, at = [0.385, y, 0])
+}

@@ -1,0 +1,7 @@
+let set = Scene()
+let leaves = matte([0.34 + r[0] * 0.08, 0.46 + r[1] * 0.09, 0.24], roughness = 0.92, variation = 0.35)
+for i in range(4) {
+  let a = i * 1.57 + r[2 + i]
+  let size = 0.28 + r[6 + i] * 0.2
+  set.part("Leaves" + i, sphere(size, 9, 6), leaves, at = [cos(a) * 0.26, size * 0.75, sin(a) * 0.26])
+}

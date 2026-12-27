@@ -1,0 +1,9 @@
+// A few flat-sided lumps grown into each other.
+let set = Scene()
+let grey = 0.36 + r[0] * 0.12
+let stone = matte([grey, grey * 0.97, grey * 0.92], roughness = 0.96, variation = 0.3, normal_strength = 0.4)
+set.part("Rock", sphere(0.5, 7, 5), stone, at = [0, 0.18, 0], euler = [r[1] * 0.6, r[2] * 6, r[3] * 0.6], scale = [1, 0.65 + r[4] * 0.3, 0.8])
+for i in range(2) {
+  let a = r[5 + i] * 6.28
+  set.part("Lump" + i, sphere(0.3, 6, 4), stone, at = [cos(a) * 0.35, 0.1, sin(a) * 0.35], euler = [r[7 + i], r[9 + i] * 6, 0])
+}

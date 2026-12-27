@@ -1,0 +1,11 @@
+world {
+  terrain "dunes" {
+    height 7
+    noise "ridged"
+    scale 55
+    octaves 3
+    gain 0.3
+    layer "sand", color = [0.76, 0.60, 0.38], variation = 0.15
+    layer "dark sand", color = [0.66, 0.49, 0.30], variation = 0.15, slope = [18, 90], wobble = 6
+  }
+}

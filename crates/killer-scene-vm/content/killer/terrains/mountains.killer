@@ -1,0 +1,16 @@
+world {
+  terrain "mountains" {
+    size 400
+    cells 512
+    height 70
+    noise "ridged"
+    scale 150
+    octaves 7
+    gain 0.48
+    lod 120
+    layer "grass", color = [0.38, 0.45, 0.27], variation = 0.35
+    layer "scree", color = [0.48, 0.45, 0.41], level = [6, 1000], wobble = 14
+    layer "snow", color = [0.90, 0.92, 0.95], roughness = 0.6, variation = 0.05, level = [22, 1000], wobble = 9
+    layer "rock", color = [0.45, 0.44, 0.43], slope = [40, 90], wobble = 10
+  }
+}

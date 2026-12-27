@@ -1,0 +1,90 @@
+// Fruit rolls down a hill and knocks a wall over. 10 seconds.
+// The ground, the trees, the pieces of the wall and the movement are all made
+// from this text; the physics runs once and becomes keys of the clip "Roll".
+let studio = Studio()
+studio.title("Rolling fruit")
+
+world {
+  terrain "Orchard hill" {
+    from "meadow"
+    seed 12
+    size 140
+    cells 512
+    height 3
+    base -1.5
+    scale 34
+    lod 60
+    hill [0, -27], radius = 27, height = 10
+    hill [-52, -48], radius = 34, height = 17
+    hill [50, -58], radius = 38, height = 21
+    flat [0, 6], radius = 9, blend = 9, level = 0
+  }
+  sky "morning", sun = [24, 128], fog = 0.0045, fog_start = 30
+  scatter "Trees" {
+    prop "tree"
+    seed 4
+    density 0.02
+    spacing 3.4
+    slope [0, 24]
+    scale [0.9, 1.7]
+    variants 5
+    avoid [0, 6, 17]
+    avoid [0, -12, 13]
+    avoid [0, -26, 13]
+  }
+  scatter "Bushes" { prop "bush"  seed 9  density 0.03  spacing 1.2  variants 4  scale [0.8, 1.6]  avoid [0, 4, 11]  avoid [0, -10, 9]  avoid [0, -22, 8] }
+  scatter "Rocks" { prop "rock"  seed 2  density 0.012  spacing 2  slope [0, 40]  scale [0.4, 1.6]  lean 1  avoid [0, 2, 12]  avoid [0, -14, 11]  avoid [0, -26, 10] }
+  prop "house", at = [-13, 1], turn = 65, variant = 2, solid = true
+  prop "fruit_stand", at = [8.5, 9], turn = -35, variant = 1, solid = true
+  prop "barrel", at = [6.6, 7.4], solid = true
+  prop "fence", at = [-6.5, 9], turn = 20
+  prop "fence", at = [-8.5, 8.3], turn = 20
+}
+
+studio.light("Sun", at = [10, 20, 10], look_at = [0, 0, 0])
+
+// The wall: one box, broken into pieces that rest until they are hit.
+let pieces = 60
+let stone = [studio.material("Brick", color = [0.66, 0.47, 0.39], roughness = 0.9, variation = 0.3), studio.material("Brick dark", color = [0.58, 0.41, 0.35], roughness = 0.9, variation = 0.3)]
+let wall = studio.group("Wall", at = [0, 1.3, 3])
+for i in range(pieces) {
+  let brick = studio.object("Piece " + i, parent = wall, shape = "piece", size = [8, 2.6, 0.45], pieces = pieces, seed = 5, piece = i, material = stone[i % 2])
+  body brick { density 900  friction 0.7  asleep true }
+}
+
+// The fruit, dropped onto the hill.
+let melon = studio.material("Melon", color = [0.26, 0.45, 0.24], roughness = 0.35, clearcoat = 0.6, variation = 0.5)
+let orange = studio.material("Orange", color = [0.95, 0.50, 0.08], roughness = 0.45, clearcoat = 0.3, normal_strength = 0.5, noise_scale = 24)
+let apple = studio.material("Apple", color = [0.78, 0.10, 0.09], roughness = 0.25, clearcoat = 0.9)
+let lemon = studio.material("Lemon", color = [0.96, 0.83, 0.16], roughness = 0.45, clearcoat = 0.3)
+for i in range(3) {
+  let m = studio.object("Melon " + i, shape = "sphere", size = 0.85, at = [i * 2.1 - 2.1, 10.2 - i % 2, -18 - i % 2 * 2], material = melon)
+  body m { density 900  bounce 0.15  friction 0.8  rolling 0.01  velocity [0, 0, 2] }
+}
+let kinds = [orange, apple, lemon]
+for i in range(18) {
+  let row = i % 6
+  let f = studio.object("Fruit " + i, shape = "sphere", size = 0.3 + (i % 3) * 0.05, at = [row * 1.3 - 3.2, 10.5 + i * 0.12, -19 + (i % 5) * 0.9], material = kinds[i % 3])
+  body f { density 700  bounce 0.35  friction 0.8  rolling 0.01  velocity [0, 0, 1] }
+}
+
+simulate "Roll" { duration 10 }
+
+let hill_view = studio.stage_camera("Hill camera", at = [7, 3.2, 1], look_at = [0, 6, -16], fov = 46)
+let wall_view = studio.stage_camera("Wall camera", at = [-6.5, 2.2, 13.5], look_at = [0, 1.4, 2], fov = 48)
+clip "Hill move" {
+  track position of hill_view { key 0, [8, 3.4, 0], ease_in_out  key 4, [6, 2.6, 1.5] }
+  track look_at of hill_view { key 0, [0, 7, -18], ease_in_out  key 2, [0, 6, -15], ease_in_out  key 4, [0, 1.8, -3] }
+}
+clip "Wall move" {
+  track position of wall_view { key 0, [-6.5, 2.2, 13.5], ease_in_out  key 6, [-3.5, 3.4, 15.5] }
+  track look_at of wall_view { key 0, [0, 1.6, 1]  key 6, [0, 0.8, 4] }
+}
+shot "Hill" { duration 3.4  camera hill_view  play "Roll"  play "Hill move" }
+shot "Wall" { duration 6.6  camera wall_view  play "Roll", from = 3.4  play "Wall move" }
+movie {
+  frame_rate 30
+  duration 10
+  shot "Hill"
+  shot "Wall"
+}

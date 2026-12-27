@@ -1,0 +1,8 @@
+let set = Scene()
+let wood = matte([0.46 + r[0] * 0.08, 0.29, 0.16], roughness = 0.8, variation = 0.3)
+let iron = surface("metal", [0.30, 0.30, 0.32], roughness = 0.5)
+set.part("Belly", sphere(0.42, 18, 10), wood, at = [0, 0.45, 0], scale = [0.86, 1.25, 0.86])
+set.part("Staves", cylinder(0.33, 0.9, 18), wood, at = [0, 0.45, 0])
+for y in [0.2, 0.7] {
+  set.part("Hoop" + y, torus(0.345, 0.018, 24, 6), iron, at = [0, y, 0])
+}

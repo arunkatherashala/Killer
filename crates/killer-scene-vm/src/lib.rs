@@ -25,6 +25,7 @@ pub mod stdlib;
 pub mod rigging;
 pub mod stage;
 pub mod timeline;
+pub mod world;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -557,8 +558,10 @@ impl Parser {
         let (Some(Token::Ident(word)), next) = (self.peek(), self.tokens.get(self.pos + 1)) else { return false };
         if self.blocks == 0 {
             return match next {
-                Some(Token::Str(_)) => timeline::NAMED.contains(&word.as_str()),
-                Some(Token::LBrace) => word == "movie" || word == "mix",
+                Some(Token::Str(_)) => timeline::NAMED.contains(&word.as_str()) || world::NAMED.contains(&word.as_str()),
+                Some(Token::LBrace) => word == "movie" || word == "mix" || word == "world",
+                // body node {
+                Some(Token::Ident(_) | Token::Num(_)) => word == "body" && self.line_at(self.pos) == self.line_at(self.pos + 1),
                 _ => false,
             };
         }
@@ -601,7 +604,8 @@ impl Parser {
             }
         }
         let mut body = None;
-        if self.peek() == Some(&Token::LBrace) && timeline::BLOCKS.contains(&word.as_str()) {
+        if self.peek() == Some(&Token::LBrace) && (timeline::BLOCKS.contains(&word.as_str()) || world::BLOCKS.contains(&word.as_str()))
+        {
             self.blocks += 1;
             let block = self.parse_stmt()?;
             self.blocks -= 1;
@@ -958,6 +962,7 @@ struct PlanBuilder {
     presets: Vec<Emitter>,
     colors: Vec<(String, Color)>,
     surfaces: Vec<(String, Material)>,
+    world_presets: world::Presets,
     /// Running a file of [`content`].
     is_content: bool,
 }
@@ -1635,6 +1640,7 @@ impl StudioApi for PlanBuilder {
             (obj, "cape") if obj.starts_with("hero:") => Ok(Value::None),
             ("studio", m) if stage::METHODS.contains(&m) => self.stage.call(m, args),
             ("studio", m) if parts::STUDIO.contains(&m) => parts::studio_call(self, m, args),
+            ("studio", m) if world::STUDIO.contains(&m) => world::studio_call(self, m, args),
             ("scene", m) => parts::scene_call(self, m, args),
             (obj, m) if obj.starts_with("hero:") && parts::HERO.contains(&m) => parts::hero_call(self, obj, m, args),
             (obj, m) => {
@@ -1972,6 +1978,7 @@ pub(crate) fn interpret(
             presets: Vec::new(),
             colors: Vec::new(),
             surfaces: Vec::new(),
+            world_presets: world::Presets::default(),
             is_content,
         },
         base_dir: base_dir.map(|d| d.to_path_buf()).unwrap_or_default(),

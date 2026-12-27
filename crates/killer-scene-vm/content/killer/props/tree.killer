@@ -1,0 +1,16 @@
+// Broad-leaved tree. `r` holds random numbers of this variant.
+let set = Scene()
+let bark = matte([0.34, 0.23, 0.14], roughness = 0.95)
+let tall = 1.7 + r[0] * 0.9
+set.part("Trunk", cone(0.26, tall * 1.7, 9), bark, at = [0, tall * 0.85, 0])
+let green = [0.30 + r[1] * 0.10, 0.44 + r[2] * 0.10, 0.22]
+let leaves = matte(green, roughness = 0.9, variation = 0.35)
+let light_leaves = matte(shade(green, 1.25), roughness = 0.9, variation = 0.35)
+set.part("Crown", sphere(1.05, 11, 7), leaves, at = [0, tall + 0.7, 0], scale = [1.05, 0.95, 1.05])
+for i in range(5) {
+  let a = i * 1.2566 + r[3 + i]
+  let size = 0.55 + r[8 + i] * 0.3
+  let paint = leaves
+  if i % 2 == 0 { paint = light_leaves }
+  set.part("Leaves" + i, sphere(size, 10, 6), paint, at = [cos(a) * 0.75, tall + 0.45 + r[13 + i] * 0.95, sin(a) * 0.75])
+}

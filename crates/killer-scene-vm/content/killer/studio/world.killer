@@ -1,0 +1,20 @@
+// Sky colours, skies and weather for `world { ... }`.
+
+// The sky with the sun at this many degrees above the horizon. Between two
+// lines colours and light are mixed.
+studio.sky_key(-18, zenith = [0.02, 0.03, 0.09], horizon = [0.07, 0.09, 0.18], ground = [0.03, 0.04, 0.06], sun = [0.62, 0.72, 1.0], sun_power = 0.22, ambient = 0.13, reflections = 0.18)
+studio.sky_key(-6, zenith = [0.07, 0.10, 0.25], horizon = [0.42, 0.28, 0.33], ground = [0.08, 0.08, 0.11], sun = [0.70, 0.66, 0.90], sun_power = 0.26, ambient = 0.18, reflections = 0.26)
+studio.sky_key(0, zenith = [0.17, 0.24, 0.47], horizon = [0.93, 0.50, 0.28], ground = [0.15, 0.13, 0.14], sun = [1.0, 0.46, 0.22], sun_power = 0.75, ambient = 0.24, reflections = 0.38)
+studio.sky_key(10, zenith = [0.24, 0.39, 0.66], horizon = [0.95, 0.74, 0.52], ground = [0.22, 0.20, 0.18], sun = [1.0, 0.72, 0.46], sun_power = 1.15, ambient = 0.30, reflections = 0.48)
+studio.sky_key(30, zenith = [0.22, 0.43, 0.76], horizon = [0.74, 0.84, 0.93], ground = [0.27, 0.27, 0.24], sun = [1.0, 0.93, 0.80], sun_power = 1.35, ambient = 0.36, reflections = 0.55)
+studio.sky_key(90, zenith = [0.18, 0.40, 0.78], horizon = [0.70, 0.83, 0.95], ground = [0.29, 0.29, 0.26], sun = [1.0, 0.97, 0.91], sun_power = 1.5, ambient = 0.38, reflections = 0.58)
+
+studio.sky_preset("day", sun = [48, 140], haze = 0.15, fog = 0.0025, fog_start = 40)
+studio.sky_preset("morning", sun = [14, 95], haze = 0.35, fog = 0.006, fog_start = 25)
+studio.sky_preset("sunset", sun = [5, 250], haze = 0.3, fog = 0.005, fog_start = 30)
+studio.sky_preset("overcast", sun = [55, 160], haze = 0.95, fog = 0.008, fog_start = 20, power = 0.7)
+studio.sky_preset("night", sun = [-20, 60], haze = 0.1, fog = 0.006, fog_start = 25, stars = 1)
+
+studio.weather_preset("drizzle", count = 700, fall = 7, size = [0.008, 0.22], color = [0.66, 0.72, 0.80])
+studio.weather_preset("rain", count = 2200, fall = 11, wind = [1.2, 0], size = [0.010, 0.42], color = [0.66, 0.72, 0.80])
+studio.weather_preset("snow", count = 2600, fall = 1.1, wind = [0.4, 0.1], sway = 0.35, size = [0.035, 0.035], color = [0.95, 0.96, 1.0])

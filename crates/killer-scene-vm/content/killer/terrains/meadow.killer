@@ -1,0 +1,13 @@
+// Soft green hills.
+world {
+  terrain "meadow" {
+    height 9
+    scale 70
+    octaves 6
+    gain 0.42
+    layer "grass", color = [0.42, 0.49, 0.27], variation = 0.3
+    layer "dry grass", color = [0.53, 0.52, 0.31], variation = 0.3, level = [3.2, 100], wobble = 5
+    layer "earth", color = [0.47, 0.41, 0.32], slope = [31, 90], wobble = 8
+    layer "rock", color = [0.50, 0.49, 0.47], slope = [40, 90], wobble = 7
+  }
+}

@@ -1,0 +1,31 @@
+// Market stand: counter, striped roof and heaps of fruit.
+let set = Scene()
+let wood = matte([0.52, 0.35, 0.20], roughness = 0.85, variation = 0.25)
+let cloths = [[0.80, 0.16, 0.14], [0.16, 0.42, 0.62], [0.20, 0.52, 0.24], [0.86, 0.52, 0.12]]
+let cloth = matte(cloths[variant % 4], roughness = 0.9)
+let white = matte([0.92, 0.90, 0.84], roughness = 0.9)
+set.part("Counter", box(2.4, 0.85, 0.8), wood, at = [0, 0.425, 0])
+set.part("Top", box(2.6, 0.06, 1.0), wood, at = [0, 0.88, 0])
+for x in [-1.2, 1.2] {
+  for z in [-0.45, 0.45] {
+    set.part("Post", cylinder(0.04, 2.2, 8), wood, at = [x, 1.1, z])
+  }
+}
+for i in range(8) {
+  let paint = cloth
+  if i % 2 == 1 { paint = white }
+  set.part("Stripe" + i, box(0.34, 0.04, 1.5), paint, at = [i * 0.34 - 1.19, 2.28, 0.1], euler = [0.22, 0, 0])
+}
+let fruit = [[0.86, 0.12, 0.10], [0.95, 0.55, 0.08], [0.92, 0.78, 0.16], [0.36, 0.62, 0.16]]
+for heap in range(4) {
+  let paint = shiny(fruit[heap])
+  for i in range(9) {
+    let level = 0
+    if i > 5 { level = 1 }
+    let column = i % 3
+    let row = 0.5
+    if i > 2 { row = -0.5 }
+    if i > 5 { row = 0 }
+    set.part("Fruit" + heap + i, sphere(0.085, 12, 8), paint, at = [heap * 0.62 - 0.93 + (column - 1) * 0.17, 0.99 + level * 0.13, row * 0.17 + 0.1])
+  }
+}

@@ -1,0 +1,687 @@
+// FRUIT WARS: THE COLLAPSE  (60 second previs, rough preview)
+// Story and shot list: docs/story/FRUIT_WARS_THE_COLLAPSE.md
+// Only merged kore-studio syntax: scene nodes, materials, lights, cameras,
+// clips with tracks and keys, shots, one movie with cut and dissolve.
+// Fruit are built from spheres and cubes here (see docs/story/LIMITATIONS.md).
+//
+// Render:  kore-studio-cli movie examples/fruit_wars_collapse.killer --avi out/fruit_wars_collapse_previs.avi --size 480x270 --fps 12
+//
+// Ids: cameras 101-112, fruit 10-15, cloud 16, sun ball 17, lights 20-22,
+// planks 41-47, wall stones 50-55, balls 60-63 and 70-73, beam 80, title 30.
+
+let studio = Studio()
+studio.title("Fruit Wars: The Collapse")
+studio.picture(width = 480, height = 270, fps = 12, frames = 720)
+studio.backdrop("vertical", top = [0.45, 0.65, 0.95], bottom = [0.95, 0.85, 0.7])
+studio.world_light(ambient = 0.4, top = [0.55, 0.7, 0.95], horizon = [0.95, 0.9, 0.8], bottom = [0.3, 0.35, 0.25], intensity = 0.7)
+
+// ---------------------------------------------------------------- cameras
+// One camera per shot. Each shot clip moves its camera.
+studio.stage_camera("Cam1 calm wide", id = 101, at = [-3, 3.2, 12], look_at = [0, 1.2, 0], fov = 45)
+studio.stage_camera("Cam2 apple", id = 102, at = [-3, 1.6, 6], look_at = [0, 1.1, 0], fov = 45)
+studio.stage_camera("Cam3 sky", id = 103, at = [0, 0.5, 8], look_at = [0, 4, -3], fov = 50)
+studio.stage_camera("Cam4 arrival", id = 104, at = [0, 2, 11], look_at = [2, 3, 0], fov = 45)
+studio.stage_camera("Cam5 faceoff", id = 105, at = [1.5, 1.4, 5], look_at = [-1, 1.2, 0], fov = 40)
+studio.stage_camera("Cam6 battle", id = 106, at = [0, 3, 11], look_at = [1.5, 1.4, 0], fov = 45)
+studio.stage_camera("Cam7 beam", id = 107, at = [-1, 0.5, 5], look_at = [2, 1, 0], fov = 50)
+studio.stage_camera("Cam8 collapse", id = 108, at = [0, 3, 11], look_at = [0.5, 0.8, 0], fov = 45)
+studio.stage_camera("Cam9 rescue", id = 109, at = [-2, 2, 8], look_at = [0.5, 1, 0.5], fov = 45)
+studio.stage_camera("Cam10 safe", id = 110, at = [2, 1.4, 5], look_at = [0.6, 1.1, 1], fov = 40)
+studio.stage_camera("Cam11 together", id = 111, at = [0, 2, 12], look_at = [0.5, 1, 0], fov = 45)
+studio.stage_camera("Cam12 title", id = 112, at = [0, 60.6, 13], look_at = [0, 60.6, 0], fov = 45)
+
+// ---------------------------------------------------------------- lights
+studio.light("Sun", id = 20, at = [-6, 9, 8], look_at = [0, 0, 0], intensity = 1.3, color = [1.0, 0.9, 0.75])
+studio.light("Flash", id = 21, kind = "point", at = [0, 7, -3], intensity = 0, color = [0.8, 0.85, 1.0], radius = 30)
+studio.light("Violet glow", id = 22, kind = "point", at = [6, 2.5, -1.2], intensity = 0, color = [0.7, 0.3, 1.0], radius = 12)
+
+// ---------------------------------------------------------------- fruit groups
+// [id, name, x, y, z, r, g, b, sx, sy, sz, size]
+let fruit = [
+  [10, "Apple King", -4.2, 0, 1.8, 0.85, 0.12, 0.12, 1.0, 0.95, 1.0, 0.5],
+  [11, "Banana", 4.4, 0, 2.0, 0.98, 0.85, 0.2, 0.5, 1.3, 0.5, 0.5],
+  [12, "Melon", 6.6, 0, 2.0, 0.2, 0.62, 0.25, 1.15, 0.95, 1.0, 0.6],
+  [13, "Grape", -3.0, 0, -0.8, 0.5, 0.2, 0.65, 1.0, 1.0, 1.0, 0.4],
+  [14, "Little Strawberry", 0.9, 0.64, 0, 0.9, 0.1, 0.25, 1.0, 1.15, 1.0, 0.3],
+  [15, "Dark King", 6, 30, -30, 0.2, 0.08, 0.3, 1.0, 1.15, 1.0, 0.6]
+]
+for f in fruit {
+  studio.group(f[1], id = f[0], at = [f[2], f[3], f[4]])
+}
+studio.group("Storm cloud", id = 16, at = [3, 8, -5], scale = 0.05)
+studio.object("Sun ball", id = 17, shape = "sphere", size = 1.6, at = [-12, 2, -16], color = [1, 0.85, 0.4], emissive = [1, 0.75, 0.3])
+
+for f in fruit {
+  let r = f[11] * f[9]
+  let ey = r + 0.12 + 0.12
+  let ex = f[11] * f[8] * 0.35
+  let ez = f[11] * f[10] * 0.85
+  studio.object(f[1] + " body", parent = f[0], shape = "sphere", size = f[11], scale = [f[8], f[9], f[10]], at = [0, r + 0.12, 0], color = [f[5], f[6], f[7]], roughness = 0.45)
+  studio.object(f[1] + " foot L", parent = f[0], shape = "sphere", size = 0.14, scale = [1, 0.6, 1.4], at = [-ex, 0.08, 0.1], color = [0.25, 0.15, 0.1])
+  studio.object(f[1] + " foot R", parent = f[0], shape = "sphere", size = 0.14, scale = [1, 0.6, 1.4], at = [ex, 0.08, 0.1], color = [0.25, 0.15, 0.1])
+  for s in [-1, 1] {
+    studio.object(f[1] + " eye " + s, parent = f[0], shape = "sphere", size = 0.09, at = [s * ex, ey, ez], color = [1, 1, 1], emissive = [0.2, 0.2, 0.2])
+    studio.object(f[1] + " pupil " + s, parent = f[0], shape = "sphere", size = 0.045, at = [s * ex, ey, ez + 0.07], color = [0.02, 0.02, 0.02])
+  }
+}
+
+// Apple King: gold crown, leaf, red cape.
+let gold = studio.material("Gold", color = [1, 0.8, 0.2], emissive = [0.25, 0.18, 0.02], metallic = 0.6, roughness = 0.3)
+studio.object("Crown base", parent = 10, shape = "cube", size = 1, scale = [0.5, 0.1, 0.5], at = [0, 1.1, 0], material = gold)
+for i in range(3) {
+  studio.object("Crown spike " + i, parent = 10, shape = "cube", size = 1, scale = [0.09, 0.2, 0.09], at = [-0.18 + i * 0.18, 1.25, 0], material = gold)
+}
+studio.object("Leaf", parent = 10, shape = "sphere", size = 0.12, scale = [1.6, 0.4, 0.8], at = [0.2, 1.0, 0], rotate = [0, 0, 20], color = [0.2, 0.7, 0.2])
+studio.object("Apple cape", parent = 10, shape = "cube", size = 1, scale = [0.8, 0.9, 0.05], at = [0, 0.6, -0.45], color = [0.6, 0.05, 0.1], roughness = 0.8)
+// Banana: red head band.
+studio.object("Banana band", parent = 11, shape = "cube", size = 1, scale = [0.55, 0.1, 0.55], at = [0, 1.15, 0], color = [0.8, 0.1, 0.1])
+studio.object("Banana tip", parent = 11, shape = "sphere", size = 0.07, at = [0, 1.45, 0], color = [0.35, 0.2, 0.05])
+// Melon: pink smile, dark stripes.
+studio.object("Melon smile", parent = 12, shape = "cube", size = 1, scale = [0.35, 0.07, 0.05], at = [0, 0.45, 0.57], color = [1, 0.4, 0.5])
+for i in range(3) {
+  studio.object("Melon stripe " + i, parent = 12, shape = "cube", size = 1, scale = [0.1, 0.8, 0.05], at = [-0.35 + i * 0.35, 0.7, 0.45 - i % 2 * 0.0], color = [0.08, 0.4, 0.12])
+}
+// Grape: a bunch of small grapes behind the body.
+for i in range(5) {
+  studio.object("Grape small " + i, parent = 13, shape = "sphere", size = 0.2, at = [-0.35 + i * 0.18, 0.95 - i % 2 * 0.25, -0.2], color = [0.45, 0.15, 0.6])
+}
+// Strawberry: green hat, yellow seeds.
+studio.object("Straw hat", parent = 14, shape = "sphere", size = 0.17, scale = [1.4, 0.5, 1.4], at = [0, 0.8, 0], color = [0.2, 0.7, 0.2])
+for i in range(3) {
+  studio.object("Straw seed " + i, parent = 14, shape = "sphere", size = 0.025, at = [-0.12 + i * 0.12, 0.25 + i % 2 * 0.1, 0.27], color = [1, 0.9, 0.3])
+}
+// Dark King: horns, glowing violet eyes, dark cape.
+studio.object("Dark horn L", parent = 15, shape = "cube", size = 1, scale = [0.12, 0.45, 0.12], at = [-0.3, 1.25, 0], rotate = [0, 0, 20], color = [0.1, 0.05, 0.15])
+studio.object("Dark horn R", parent = 15, shape = "cube", size = 1, scale = [0.12, 0.45, 0.12], at = [0.3, 1.25, 0], rotate = [0, 0, -20], color = [0.1, 0.05, 0.15])
+studio.object("Dark glow eye L", parent = 15, shape = "sphere", size = 0.07, at = [-0.2, 0.9, 0.52], color = [0.8, 0.4, 1], emissive = [0.8, 0.3, 1])
+studio.object("Dark glow eye R", parent = 15, shape = "sphere", size = 0.07, at = [0.2, 0.9, 0.52], color = [0.8, 0.4, 1], emissive = [0.8, 0.3, 1])
+studio.object("Dark cape", parent = 15, shape = "cube", size = 1, scale = [1.0, 1.1, 0.05], at = [0, 0.75, -0.6], color = [0.12, 0.05, 0.2], roughness = 0.8)
+
+// Storm cloud: five dark balls. The colour is shared, so one track can change it.
+let cloud_paint = studio.material("Cloud paint", color = [0.14, 0.12, 0.2], roughness = 0.95)
+let cloud_balls = [[0, 0, 0, 2.2], [-2, -0.3, 0.5, 1.7], [2, -0.2, 0.2, 1.8], [-1, 0.6, -0.7, 1.5], [1.2, 0.7, -0.6, 1.4]]
+for c in cloud_balls {
+  studio.object("Cloud ball", parent = 16, shape = "sphere", size = c[3], at = [c[0], c[1], c[2]], material = cloud_paint)
+}
+
+// ---------------------------------------------------------------- the place
+studio.object("Meadow", shape = "plane", size = 60, color = [0.38, 0.68, 0.3], roughness = 0.9)
+studio.object("River", shape = "cube", size = 1, scale = [3.6, 0.06, 40], at = [0, 0.03, 0], color = [0.2, 0.45, 0.85], roughness = 0.15, specular = 0.9)
+studio.object("Bank L", shape = "cube", size = 1, scale = [1.6, 0.55, 2.4], at = [-3.4, 0.27, 0], color = [0.55, 0.5, 0.45])
+studio.object("Bank R", shape = "cube", size = 1, scale = [1.6, 0.55, 2.4], at = [3.4, 0.27, 0], color = [0.55, 0.5, 0.45])
+let plank_paint = studio.material("Plank wood", color = [0.62, 0.42, 0.22], roughness = 0.8)
+for i in range(7) {
+  studio.object("Plank " + i, id = 41 + i, shape = "cube", size = 1, scale = [0.92, 0.18, 1.8], at = [-2.7 + i * 0.9, 0.58, 0], material = plank_paint)
+}
+for i in range(2) {
+  studio.object("Rail post " + i, shape = "cube", size = 1, scale = [0.12, 0.5, 0.12], at = [-2.7 + i * 5.4, 0.95, 0.85], color = [0.45, 0.3, 0.15])
+}
+// Castle on the left: keep, two towers, flags. Wall stones 50-55 fall in the collapse.
+let stone = studio.material("Stone", color = [0.7, 0.68, 0.72], roughness = 0.85)
+studio.object("Castle keep", shape = "cube", size = 1, scale = [4, 4.5, 3], at = [-9, 2.25, -3], material = stone)
+studio.object("Castle tower A", shape = "cube", size = 1, scale = [1.4, 6.5, 1.4], at = [-11.5, 3.25, -3], material = stone)
+studio.object("Castle tower B", shape = "cube", size = 1, scale = [1.4, 6.5, 1.4], at = [-6.5, 3.25, -3], material = stone)
+studio.object("Castle door", shape = "cube", size = 1, scale = [1.2, 1.8, 0.1], at = [-9, 0.9, -1.45], color = [0.4, 0.22, 0.1])
+studio.object("Flag A", shape = "cube", size = 1, scale = [0.9, 0.5, 0.05], at = [-11.0, 6.8, -3], color = [0.9, 0.15, 0.15])
+studio.object("Flag B", shape = "cube", size = 1, scale = [0.9, 0.5, 0.05], at = [-6.0, 6.8, -3], color = [0.9, 0.8, 0.2])
+for i in range(6) {
+  studio.object("Wall stone " + i, id = 50 + i, shape = "cube", size = 1, scale = [0.8, 0.6, 0.8], at = [-5.0 - i % 2 * 0.8, 0.35 + i / 2 * 0.62, 1.2 - i % 3 * 0.3], material = stone)
+}
+// Trees and houses far away on the right.
+for i in range(4) {
+  studio.object("Tree trunk " + i, shape = "cube", size = 1, scale = [0.3, 1.6, 0.3], at = [8 + i * 2.2, 0.8, -4 - i % 2 * 2], color = [0.4, 0.25, 0.12])
+  studio.object("Tree top " + i, shape = "sphere", size = 1.1, at = [8 + i * 2.2, 2.2, -4 - i % 2 * 2], color = [0.15, 0.55, 0.2])
+}
+// Thrown juice balls (friendly), dark orbs, and the beam.
+for i in range(4) {
+  studio.object("Juice ball " + i, id = 60 + i, shape = "sphere", size = 0.17, at = [0, -5, 0], visible = false, color = [1, 0.7, 0.2], emissive = [0.6, 0.3, 0.0])
+  studio.object("Dark orb " + i, id = 70 + i, shape = "sphere", size = 0.17, at = [0, -5, 0], visible = false, color = [0.5, 0.2, 0.9], emissive = [0.4, 0.1, 0.7])
+}
+studio.object("Beam", id = 80, shape = "cube", size = 1, scale = [0.1, 0.3, 0.3], at = [0, -5, 0], visible = false, color = [0.8, 0.4, 1], emissive = [0.8, 0.3, 1])
+
+// ---------------------------------------------------------------- title card, far above the meadow
+studio.group("Title", id = 30, at = [0, 60, 0], scale = 0.6)
+let pix_mesh = studio.mesh("Letter block", shape = "cube", size = 1)
+let pix_gold = studio.material("Title gold", color = [1, 0.8, 0.2], emissive = [0.7, 0.5, 0.05], roughness = 0.4)
+let pix_white = studio.material("Title white", color = [1, 1, 1], emissive = [0.5, 0.55, 0.7], roughness = 0.4)
+// Letters are 3 columns by 5 rows: [column, row], row 0 is the top.
+let F = [[0,0],[1,0],[2,0],[0,1],[0,2],[1,2],[0,3],[0,4]]
+let R = [[0,0],[1,0],[0,1],[2,1],[0,2],[1,2],[0,3],[2,3],[0,4],[2,4]]
+let U = [[0,0],[2,0],[0,1],[2,1],[0,2],[2,2],[0,3],[2,3],[0,4],[1,4],[2,4]]
+let I = [[0,0],[1,0],[2,0],[1,1],[1,2],[1,3],[0,4],[1,4],[2,4]]
+let T = [[0,0],[1,0],[2,0],[1,1],[1,2],[1,3],[1,4]]
+let W = [[0,0],[2,0],[0,1],[2,1],[0,2],[2,2],[0,3],[1,3],[2,3],[0,4],[2,4]]
+let A = [[1,0],[0,1],[2,1],[0,2],[1,2],[2,2],[0,3],[2,3],[0,4],[2,4]]
+let S = [[0,0],[1,0],[2,0],[0,1],[0,2],[1,2],[2,2],[2,3],[0,4],[1,4],[2,4]]
+let H = [[0,0],[2,0],[0,1],[2,1],[0,2],[1,2],[2,2],[0,3],[2,3],[0,4],[2,4]]
+let E = [[0,0],[1,0],[2,0],[0,1],[0,2],[1,2],[0,3],[0,4],[1,4],[2,4]]
+let C = [[0,0],[1,0],[2,0],[0,1],[0,2],[0,3],[0,4],[1,4],[2,4]]
+let O = [[0,0],[1,0],[2,0],[0,1],[2,1],[0,2],[2,2],[0,3],[2,3],[0,4],[1,4],[2,4]]
+let L = [[0,0],[0,1],[0,2],[0,3],[0,4],[1,4],[2,4]]
+let P = [[0,0],[1,0],[0,1],[2,1],[0,2],[1,2],[0,3],[0,4]]
+// Big line "FRUIT" then "WARS"; small line "THE COLLAPSE".
+let line_a = [F, R, U, I, T]
+let line_b = [W, A, R, S]
+let line_c = [T, H, E, C, O, L, L, A, P, S, E]
+var x = -3.8
+for g in line_a {
+  for p in g {
+    studio.object("Title A", parent = 30, mesh = pix_mesh, material = pix_gold, at = [x + p[0] * 0.4, 4.2 - p[1] * 0.4, 0], scale = 0.38)
+  }
+  x = x + 1.6
+}
+x = -3.0
+for g in line_b {
+  for p in g {
+    studio.object("Title B", parent = 30, mesh = pix_mesh, material = pix_gold, at = [x + p[0] * 0.4, 1.9 - p[1] * 0.4, 0], scale = 0.38)
+  }
+  x = x + 1.6
+}
+x = -4.3
+for g in line_c {
+  for p in g {
+    studio.object("Title C", parent = 30, mesh = pix_mesh, material = pix_white, at = [x + p[0] * 0.2, -0.6 - p[1] * 0.2, 0], scale = 0.19)
+  }
+  x = x + 0.8
+}
+// A row of the friends under the title.
+let friend_colors = [[0.85, 0.12, 0.12], [0.98, 0.85, 0.2], [0.2, 0.62, 0.25], [0.5, 0.2, 0.65], [0.9, 0.1, 0.25], [0.2, 0.08, 0.3]]
+for i in range(6) {
+  studio.object("Title friend " + i, parent = 30, shape = "sphere", size = 0.45, at = [-3.5 + i * 1.4, -2.6, 0], color = friend_colors[i])
+}
+
+// ================================================================ CLIPS: one set per shot
+// Idle bounce helper pattern: keys every second, up and down.
+
+// ---- S1 calm morning (5 s)
+clip "S1 calm" {
+  duration 5
+  track position of 101 { key 0, [-3, 3.2, 12], ease_in_out  key 5, [1.5, 2.6, 9], ease_in_out }
+  track look_at of 101 { key 0, [0, 1.2, 0] }
+  track position of 17 { key 0, [-12, 1, -16], ease_out  key 5, [-12, 4, -16] }
+  track position of 11 { key 0, [4.9, 0, 2], ease_in_out  key 5, [4.3, 0, 2] }
+  track position of 10 {
+    for i in range(6) { key i * 1.0, [-4.2, i % 2 * 0.08, 1.8], ease_in_out }
+  }
+  track position of 13 {
+    for i in range(6) { key i * 1.0, [-3.0, (i + 1) % 2 * 0.08, -0.8], ease_in_out }
+  }
+}
+// ---- S2 Apple King greets (5 s)
+clip "S2 greet" {
+  duration 5
+  track position of 102 { key 0, [-3, 1.6, 6], ease_in_out  key 5, [0.5, 1.5, 6.5] }
+  track look_at of 102 { key 0, [-1, 1.1, 0], ease_in_out  key 5, [1.2, 1.1, 0] }
+  track position of 10 { key 0, [-3.2, 0.64, 0.2], ease_in_out  key 3, [-1.0, 0.64, 0.2] }
+  track rotation of 10 {
+    key 0, [0, 90, 0]
+    key 3, [0, 90, 0]
+    key 3.5, [0, 0, 10], ease_in_out
+    key 4, [0, 0, -10], ease_in_out
+    key 4.5, [0, 0, 10], ease_in_out
+    key 5, [0, 0, 0], ease_in_out
+  }
+  track position of 14 {
+    key 0, [0.9, 0.64, 0]
+    key 0.5, [0.9, 1.0, 0], ease_out
+    key 1.0, [0.9, 0.64, 0], ease_in
+    key 2.0, [1.3, 0.64, 0]
+    key 2.5, [1.6, 1.0, 0], ease_out
+    key 3.0, [1.9, 0.64, 0], ease_in
+    key 5.0, [0.9, 0.64, 0]
+  }
+  track position of 11 { key 0, [4.3, 0, 2] }
+  track position of 12 { key 0, [6.2, 0, 2], ease_in_out  key 5, [5.4, 0, 2] }
+}
+// ---- S3 sky gets dark (4 s)
+clip "S3 darkening" {
+  duration 4
+  track position of 103 { key 0, [0, 0.5, 8], ease_in_out  key 4, [0, 1.5, 8.5] }
+  track look_at of 103 { key 0, [0, 4, -3], ease_in_out  key 4, [2, 6, -5] }
+  track scale of 16 { key 0, [0.05, 0.05, 0.05], ease_out  key 4, [1.2, 1.2, 1.2] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track intensity of 20 { key 0, 1.3, ease_in_out  key 4, 0.35 }
+  track color of 20 { key 0, [1.0, 0.9, 0.75], ease_in_out  key 4, [0.5, 0.55, 0.8] }
+  track intensity of 21 {
+    key 0, 0, step
+    key 2.5, 0, step
+    key 2.55, 9, step
+    key 2.7, 0, step
+    key 3.1, 7, step
+    key 3.3, 0, step
+  }
+  track position of 10 { key 0, [-1, 0.64, 0.2] }
+  track rotation of 10 { key 0, [0, 90, 0] }
+  track position of 14 { key 0, [0.9, 0.64, 0] }
+}
+// ---- S4 the Dark King arrives (5 s)
+clip "S4 arrival" {
+  duration 5
+  track position of 104 { key 0, [0, 2, 11], ease_in_out  key 5, [1, 2.4, 9] }
+  track look_at of 104 { key 0, [2, 4, 0], ease_in_out  key 5, [4, 1.5, -1] }
+  track scale of 16 { key 0, [1.2, 1.2, 1.2] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track position of 15 {
+    key 0, [6, 12, -1.6]
+    key 3.5, [6, 0, -1.6], ease_out
+  }
+  track intensity of 22 { key 0, 0, ease_in  key 4, 4 }
+  track intensity of 20 { key 0, 0.35 }
+  track color of 20 { key 0, [0.5, 0.55, 0.8] }
+  track position of 10 { key 0, [-1, 0.64, 0.2] }
+  track rotation of 10 { key 0, [0, 90, 0] }
+  track position of 14 { key 0, [0.9, 0.64, 0] }
+}
+// ---- S5 face-off (4 s)
+clip "S5 faceoff" {
+  duration 4
+  track position of 105 { key 0, [-1.5, 1.4, 5.5], ease_in_out  key 4, [2.5, 1.5, 4.5] }
+  track look_at of 105 { key 0, [-1, 1.2, 0], ease_in_out  key 4, [5.5, 1.2, -1.6] }
+  track position of 15 { key 0, [6, 0, -1.6] }
+  track scale of 15 { key 0, [1, 1, 1], ease_in_out  key 4, [1.1, 1.1, 1.1] }
+  track position of 10 { key 0, [-1, 0.64, 0.2] }
+  track rotation of 10 { key 0, [0, 90, 0] }
+  track scale of 10 { key 0, [1, 1, 1], ease_in_out  key 4, [1.1, 1.1, 1.1] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track scale of 16 { key 0, [1.2, 1.2, 1.2] }
+  track intensity of 22 { key 0, 4 }
+  track intensity of 20 { key 0, 0.35 }
+  track color of 20 { key 0, [0.5, 0.55, 0.8] }
+  track position of 14 { key 0, [-3.0, 0.64, 0.7] }
+}
+// ---- S6 friendly battle: juice balls and dark orbs meet in the air (6 s)
+clip "S6 battle" {
+  duration 6
+  track position of 106 { key 0, [-2, 3, 11], ease_in_out  key 6, [3, 3.4, 10] }
+  track look_at of 106 { key 0, [1.5, 1.4, 0] }
+  track position of 15 { key 0, [6, 0, -1.6] }
+  track rotation of 15 {
+    key 0, [0, -90, 0]
+    key 1.5, [0, -90, -6], ease_in_out
+    key 3, [0, -90, 6], ease_in_out
+    key 4.5, [0, -90, -6], ease_in_out
+    key 6, [0, -90, 0], ease_in_out
+  }
+  track position of 10 {
+    key 0, [-1, 0.64, 0.2]
+    key 1, [-1, 1.5, 0.2], ease_out
+    key 1.5, [-1, 0.64, 0.2], ease_in
+    key 3, [-1, 0.64, 0.2]
+    key 3.6, [-1, 1.6, 0.2], ease_out
+    key 4.2, [-1, 0.64, 0.2], ease_in
+  }
+  track rotation of 10 { key 0, [0, 90, 0] }
+  track position of 11 {
+    key 0, [4.3, 0, 2]
+    key 1.5, [3.3, 0.9, 1.0], ease_out
+    key 2.0, [2.8, 0, 0.4], ease_in
+    key 6, [3.0, 0, 0.8]
+  }
+  track position of 16 { key 0, [3, 8, -5] }
+  track intensity of 22 { key 0, 4 }
+  track intensity of 20 { key 0, 0.35 }
+  track color of 20 { key 0, [0.5, 0.55, 0.8] }
+  track position of 14 { key 0, [-3.0, 0.64, 0.7] }
+  for i in range(4) {
+    // Juice ball i flies from Apple King to the middle; orb i flies back.
+    track position of 60 + i {
+      key 0, [-0.8, 1.3, 0.2]
+      key i * 1.2 + 0.2, [-0.8, 1.3, 0.2], ease_out
+      key i * 1.2 + 0.7, [0.7, 2.2, 0.1], ease_in_out
+      key i * 1.2 + 1.2, [2.2, 1.5, 0], ease_in
+    }
+    track visible of 60 + i {
+      key 0, false, step
+      key i * 1.2 + 0.2, true, step
+      key i * 1.2 + 1.2, false, step
+    }
+    track position of 70 + i {
+      key 0, [5.6, 1.4, -1.4]
+      key i * 1.2 + 0.2, [5.6, 1.4, -1.4], ease_out
+      key i * 1.2 + 0.7, [4.0, 2.3, -0.7], ease_in_out
+      key i * 1.2 + 1.2, [2.2, 1.5, 0], ease_in
+    }
+    track visible of 70 + i {
+      key 0, false, step
+      key i * 1.2 + 0.2, true, step
+      key i * 1.2 + 1.2, false, step
+    }
+  }
+}
+// ---- S7 the big blast aims at the bridge (5 s)
+clip "S7 blast" {
+  duration 5
+  track position of 107 { key 0, [-1.5, 0.5, 5], ease_in_out  key 5, [0.5, 0.7, 4.2] }
+  track look_at of 107 { key 0, [2.5, 1, 0], ease_in_out  key 5, [0.5, 0.9, 0] }
+  track position of 15 { key 0, [6, 0, -1.6], ease_in_out  key 1.5, [6, 0.6, -1.6], ease_in_out  key 5, [6, 0.6, -1.6] }
+  track rotation of 15 { key 0, [0, -90, 0], ease_in_out  key 1.5, [-15, -90, 0], ease_in_out  key 5, [-15, -90, 0] }
+  track scale of 15 { key 0, [1.1, 1.1, 1.1] }
+  track intensity of 22 { key 0, 4, ease_in  key 1.5, 14  key 5, 14 }
+  track position of 10 {
+    key 0, [-1, 0.64, 0.2]
+    key 2.2, [-1, 0.64, 0.2]
+    key 2.7, [-2.2, 1.4, 0.8], ease_out
+    key 3.2, [-3.6, 0.64, 1.2], ease_in
+    key 5, [-4.0, 0, 1.4]
+  }
+  track rotation of 10 { key 0, [0, 90, 0] }
+  track position of 14 { key 0, [0.9, 0.64, 0] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track intensity of 20 { key 0, 0.35 }
+  track color of 20 { key 0, [0.5, 0.55, 0.8] }
+  track position of 11 { key 0, [3.0, 0, 0.8] }
+  track visible of 80 { key 0, false, step  key 2.2, true, step  key 4.4, false, step }
+  // Beam grows from the Dark King (6, 1.4, -1.5) towards the bridge (0.5, 1.2, 0).
+  track position of 80 { key 2.2, [5.6, 1.3, -1.4], ease_out  key 3.0, [3.5, 1.2, -0.7], ease_out  key 4.4, [3.3, 1.2, -0.7] }
+  track scale of 80 { key 2.2, [0.2, 0.3, 0.3], ease_out  key 3.0, [5.5, 0.3, 0.3], ease_out  key 4.4, [5.5, 0.3, 0.3] }
+  track rotation of 80 { key 2.2, [0, 16, 0] }
+}
+// ---- S8 the bridge collapses (6 s)
+clip "S8 collapse" {
+  duration 6
+  // Camera shake for the first second, then a slow push in.
+  track position of 108 {
+    for i in range(10) { key i * 0.1, [(i % 2 * 0.3 - 0.15) * (1 - i * 0.1), 3 + i % 3 * 0.08, 11] }
+    key 6, [-1, 2.2, 9], ease_in_out
+  }
+  track look_at of 108 { key 0, [0.5, 0.8, 0] }
+  track position of 15 { key 0, [6, 0.6, -1.6] }
+  track rotation of 15 { key 0, [-15, -90, 0] }
+  track intensity of 22 { key 0, 14, ease_in  key 2, 3 }
+  track intensity of 20 { key 0, 0.35 }
+  track color of 20 { key 0, [0.5, 0.55, 0.8] }
+  track position of 10 { key 0, [-4.0, 0, 1.4] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track position of 11 { key 0, [3.0, 0, 0.8] }
+  track position of 14 {
+    key 0, [0.9, 0.64, 0]
+    key 0.5, [0.9, 0.64, 0]
+    key 1.0, [0.9, 0.2, 0], ease_in
+    key 4.0, [0.5, -0.1, 0.1], ease_out
+    key 6.0, [0.4, 0.5, 0.1], ease_in_out
+  }
+  // Planks 3, 4, 5 (ids 44, 45, 46) fall one after another; 2 and 6 hang tilted.
+  for i in range(3) {
+    track position of 44 + i {
+      key 0, [-0.9 + i * 0.9, 0.58, 0]
+      key 0.5 + i * 0.3, [-0.9 + i * 0.9, 0.58, 0], ease_in
+      key 2.2 + i * 0.3, [-0.9 + i * 0.9 + (i - 1) * 0.4, -0.5, 0.2], ease_in
+    }
+    track rotation of 44 + i {
+      key 0, [0, 0, 0]
+      key 0.5 + i * 0.3, [0, 0, 0], ease_in
+      key 2.2 + i * 0.3, [10 * i - 10, 15 * i - 15, 35 - i * 30], ease_in
+    }
+  }
+  track rotation of 43 { key 0, [0, 0, 0], ease_in  key 1.2, [0, 0, 30], ease_out }
+  track position of 43 { key 0, [-1.8, 0.58, 0], ease_in  key 1.2, [-2.2, 0.4, 0], ease_out }
+  track rotation of 47 { key 0, [0, 0, 0], ease_in  key 1.8, [0, 0, -30], ease_out }
+  track position of 47 { key 0, [1.8, 0.58, 0], ease_in  key 1.8, [2.2, 0.4, 0], ease_out }
+  for i in range(6) {
+    track position of 50 + i {
+      key 0, [-5.0 - i % 2 * 0.8, 0.35 + i / 2 * 0.62, 1.2 - i % 3 * 0.3]
+      key 0.8 + i * 0.25, [-5.0 - i % 2 * 0.8, 0.35 + i / 2 * 0.62, 1.2 - i % 3 * 0.3], ease_in
+      key 2.4 + i * 0.25, [-4.0 + i * 0.35, 0.2, 1.8 + i % 2 * 0.5], ease_in
+    }
+    track rotation of 50 + i {
+      key 0.8 + i * 0.25, [0, 0, 0], ease_in
+      key 2.4 + i * 0.25, [30 + i * 15, 20, 40 - i * 20], ease_in
+    }
+  }
+}
+// ---- Ruin: the broken bridge, held still for the rest of the film
+clip "Ruin" {
+  duration 1
+  for i in range(3) {
+    track position of 44 + i { key 0, [-0.9 + i * 0.9 + (i - 1) * 0.4, -0.5, 0.2] }
+    track rotation of 44 + i { key 0, [10 * i - 10, 15 * i - 15, 35 - i * 30] }
+  }
+  track position of 43 { key 0, [-2.2, 0.4, 0] }
+  track rotation of 43 { key 0, [0, 0, 30] }
+  track position of 47 { key 0, [2.2, 0.4, 0] }
+  track rotation of 47 { key 0, [0, 0, -30] }
+  for i in range(6) {
+    track position of 50 + i { key 0, [-4.0 + i * 0.35, 0.2, 1.8 + i % 2 * 0.5] }
+    track rotation of 50 + i { key 0, [30 + i * 15, 20, 40 - i * 20] }
+  }
+}
+// ---- S9 rescue (5 s): Melon rolls under, Banana leaps, Little Strawberry is caught
+clip "S9 rescue" {
+  duration 5
+  track position of 109 { key 0, [-2.5, 2, 8], ease_in_out  key 5, [1.5, 1.6, 6] }
+  track look_at of 109 { key 0, [0.5, 1, 0.5], ease_in_out  key 5, [0.6, 1.0, 0.8] }
+  track position of 15 { key 0, [6, 0, -1.6] }
+  track rotation of 15 { key 0, [0, -90, 0] }
+  track intensity of 22 { key 0, 3, ease_out  key 3, 1 }
+  track intensity of 20 { key 0, 0.35 }
+  track color of 20 { key 0, [0.5, 0.55, 0.8] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track position of 10 {
+    key 0, [-4.0, 0, 1.4]
+    key 3, [-2.8, 0.55, 1.0], ease_in_out
+    key 5, [-2.6, 0.55, 1.0]
+  }
+  track position of 12 {
+    key 0, [6.0, 0, 2.0]
+    key 1.8, [0.8, 0.1, 1.2], ease_in_out
+    key 5, [0.8, 0.1, 1.2]
+  }
+  track rotation of 12 { key 0, [0, 0, 0]  key 0.6, [-110, 0, 0]  key 1.2, [-220, 0, 0]  key 1.8, [-330, 0, 0], ease_out }
+  track position of 11 {
+    key 0, [3.0, 0, 0.8]
+    key 0.8, [2.3, 0.3, 0.8], ease_out
+    key 1.6, [0.9, 1.4, 0.4], ease_in_out
+    key 2.4, [0.6, 1.5, 1.0], ease_in
+    key 3.2, [1.7, 0.1, 1.2], ease_in
+    key 5, [1.7, 0.1, 1.2]
+  }
+  track position of 14 {
+    key 0, [0.4, 0.5, 0.1]
+    key 1.0, [0.5, 0.9, 0.2], ease_in_out
+    key 1.6, [0.8, 1.4, 0.4], ease_in_out
+    key 2.4, [0.6, 1.5, 1.0], ease_in
+    key 3.2, [0.8, 1.3, 1.2], ease_in
+    key 5, [0.8, 1.3, 1.2]
+  }
+}
+// ---- S10 everyone is safe, the Dark King sees it (4 s)
+clip "S10 safe" {
+  duration 4
+  track position of 110 { key 0, [2, 1.4, 5], ease_in_out  key 4, [1.4, 1.3, 4.2] }
+  track look_at of 110 { key 0, [0.7, 1.1, 1.2] }
+  track position of 10 { key 0, [-2.6, 0.55, 1.0], ease_in_out  key 4, [-0.2, 0.1, 1.9] }
+  track position of 12 { key 0, [0.8, 0.1, 1.2] }
+  track position of 11 { key 0, [1.7, 0.1, 1.2] }
+  track position of 14 { key 0, [0.8, 1.3, 1.2], ease_in_out  key 2, [0.8, 1.45, 1.2], ease_in_out  key 4, [0.8, 1.3, 1.2] }
+  track position of 15 { key 0, [6, 0, -1.6] }
+  track rotation of 15 { key 0, [0, -90, 0], ease_in_out  key 2.5, [25, -90, 0] }
+  track scale of 16 { key 0, [1.2, 1.2, 1.2], ease_in_out  key 4, [0.6, 0.6, 0.6] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track color of material cloud_paint { key 0, [0.14, 0.12, 0.2], ease_in_out  key 4, [0.8, 0.8, 0.9] }
+  track intensity of 22 { key 0, 1, ease_out  key 3, 0 }
+  track intensity of 20 { key 0, 0.35, ease_in_out  key 4, 1.0 }
+  track color of 20 { key 0, [0.5, 0.55, 0.8], ease_in_out  key 4, [1.0, 0.9, 0.75] }
+}
+// ---- S11 friends: the Dark King says sorry, everyone fixes the bridge (6 s)
+clip "S11 together" {
+  duration 6
+  track position of 111 { key 0, [0, 8, 14], ease_in_out  key 6, [0, 5.5, 15] }
+  track look_at of 111 { key 0, [0.5, 1, 0] }
+  track position of 10 { key 0, [-0.2, 0.1, 1.9], ease_in_out  key 2, [-1.8, 0, 2.2] }
+  track position of 13 { key 0, [-3.0, 0, -0.8], ease_in_out  key 2.5, [-0.6, 0, 2.4] }
+  track position of 12 { key 0, [0.8, 0.1, 1.2], ease_in_out  key 2, [0.8, 0.1, 2.4] }
+  track position of 14 { key 0, [0.8, 1.3, 1.2], ease_in_out  key 2, [0.8, 1.4, 2.4] }
+  track position of 11 { key 0, [1.7, 0.1, 1.2] }
+  track position of 15 { key 0, [6, 0, -1.6], ease_in_out  key 3, [3.2, 0, 2.4] }
+  track rotation of 15 {
+    key 0, [25, -90, 0], ease_in_out
+    key 1, [0, -60, 0], ease_in_out
+    key 3, [0, 0, 0], ease_in_out
+    key 3.6, [30, 0, 0], ease_in_out
+    key 4.4, [0, 0, 0], ease_in_out
+  }
+  track scale of 16 { key 0, [0.6, 0.6, 0.6], ease_in  key 3, [0.01, 0.01, 0.01] }
+  track position of 16 { key 0, [3, 8, -5] }
+  track intensity of 20 { key 0, 1.0 }
+  track color of 20 { key 0, [1.0, 0.9, 0.75], ease_in_out  key 6, [1.0, 0.7, 0.45] }
+  // The bridge is mended: planks float back, stones return.
+  for i in range(3) {
+    track position of 44 + i { key 0, [-0.9 + i * 0.9 + (i - 1) * 0.4, -0.5, 0.2], ease_in_out  key 2.5 + i * 0.4, [-0.9 + i * 0.9, 0.58, 0] }
+    track rotation of 44 + i { key 0, [10 * i - 10, 15 * i - 15, 35 - i * 30], ease_in_out  key 2.5 + i * 0.4, [0, 0, 0] }
+  }
+  track position of 43 { key 0, [-2.2, 0.4, 0], ease_in_out  key 2.5, [-1.8, 0.58, 0] }
+  track rotation of 43 { key 0, [0, 0, 30], ease_in_out  key 2.5, [0, 0, 0] }
+  track position of 47 { key 0, [2.2, 0.4, 0], ease_in_out  key 2.5, [1.8, 0.58, 0] }
+  track rotation of 47 { key 0, [0, 0, -30], ease_in_out  key 2.5, [0, 0, 0] }
+  for i in range(6) {
+    track position of 50 + i { key 0, [-4.0 + i * 0.35, 0.2, 1.8 + i % 2 * 0.5], ease_in_out  key 3 + i * 0.3, [-5.0 - i % 2 * 0.8, 0.35 + i / 2 * 0.62, 1.2 - i % 3 * 0.3] }
+    track rotation of 50 + i { key 0, [30 + i * 15, 20, 40 - i * 20], ease_in_out  key 3 + i * 0.3, [0, 0, 0] }
+  }
+}
+// ---- S12 title card (5.5 s)
+clip "S12 title" {
+  duration 5.5
+  track scale of 30 { key 0, [0.6, 0.6, 0.6], ease_out  key 1.2, [1, 1, 1] }
+  track position of 112 { key 0, [0, 60.6, 13], ease_in_out  key 5.5, [0, 60.6, 12] }
+}
+
+// ================================================================ EFFECTS (movie time, seconds)
+studio.effect("Lightning", particles = "lightning", at = [1, 6, -4], seed = 7, start = 12.4, for = 1.2)
+studio.effect("Portal", particles = "void_portal", at = [6, 3, -1.6], seed = 23, start = 14.0, for = 3.0)
+studio.effect("Landing dust", particles = "shockwave", at = [6, 0.1, -1.6], seed = 9, start = 17.4, for = 1.5)
+for i in range(4) {
+  studio.effect("Pop " + i, particles = "solar_sword", at = [2.2, 1.5, 0], seed = 31 + i, start = 24.2 + i * 1.2, for = 1.0)
+}
+studio.effect("Beam spark", particles = "energy_beam", at = [5.6, 1.3, -1.4], seed = 5, start = 31.2, for = 1.2)
+studio.effect("Bridge hit", particles = "shockwave", at = [0, 0.6, 0], seed = 11, start = 33.2, for = 1.5)
+studio.effect("Stone debris", debris = 30, power = 4, seed = 41, start = 34.5, for = 3.0, at = [0, 0.7, 0], color = "stone")
+studio.effect("Wood debris", debris = 20, power = 3, seed = 43, start = 34.8, for = 3.0, at = [0.6, 0.7, 0], color = [0.62, 0.42, 0.22])
+studio.effect("Melon shield", particles = "energy_shield", of = 12, seed = 4, start = 41.8, for = 3.0)
+studio.effect("Party sparkle", particles = "solar_sword", at = [0.8, 2.6, 2.4], seed = 61, start = 52.0, for = 2.5)
+
+// ================================================================ THE MOVIE: 12 shots, 60 s
+// Shot lengths add to 60.5 s; the last dissolve of 0.5 s overlaps, so the film is 60.0 s.
+
+// FUTURE: sunrise glow and birds (lights/particles), soft morning music and bird sounds (audio), river water motion (terrain/physics).
+shot "S1 calm morning" {
+  camera 101
+  duration 5
+  play "S1 calm"
+  backdrop "vertical", top = [0.4, 0.62, 0.95], bottom = [1.0, 0.82, 0.6]
+}
+// FUTURE: skeleton walk for the Apple King and a waving hand (rigging), friendly theme (audio), caption "Good morning, Fruit Kingdom!" (captions).
+shot "S2 Apple King says hello" {
+  camera 102
+  duration 5
+  play "S2 greet"
+  backdrop "vertical", top = [0.4, 0.62, 0.95], bottom = [1.0, 0.85, 0.65]
+}
+// FUTURE: real volumetric dark clouds and rain (lights/particles), spot light shaft, rumbling thunder and wind (audio).
+shot "S3 the sky turns dark" {
+  camera 103
+  duration 4
+  play "S3 darkening"
+  backdrop "vertical", top = [0.12, 0.12, 0.25], bottom = [0.45, 0.35, 0.5]
+  world_light ambient = 0.22, top = [0.25, 0.28, 0.45], horizon = [0.5, 0.4, 0.55], bottom = [0.2, 0.2, 0.2], intensity = 0.4
+}
+// FUTURE: portal particles with volumetric light (lights/particles), spot light on the Dark King, deep arrival boom (audio), cape cloth (terrain/physics).
+shot "S4 the Dark King arrives" {
+  camera 104
+  duration 5
+  play "S4 arrival"
+  backdrop "vertical", top = [0.1, 0.08, 0.2], bottom = [0.4, 0.22, 0.45]
+  world_light ambient = 0.22, top = [0.25, 0.2, 0.45], horizon = [0.55, 0.35, 0.6], bottom = [0.15, 0.12, 0.2], intensity = 0.4
+}
+// FUTURE: rack focus from Apple King to Dark King (camera focus), spot light on faces, tense music (audio), blink and eye-glint animation (rigging).
+shot "S5 face to face" {
+  camera 105
+  duration 4
+  play "S5 faceoff"
+  backdrop "vertical", top = [0.1, 0.08, 0.2], bottom = [0.4, 0.22, 0.45]
+  world_light ambient = 0.22, top = [0.25, 0.2, 0.45], horizon = [0.55, 0.35, 0.6], bottom = [0.15, 0.12, 0.2], intensity = 0.4
+}
+// FUTURE: throwing with a real arm skeleton (rigging), balls with real gravity and bounce (terrain/physics), pop sounds and music (audio), juice splash particles (lights/particles).
+shot "S6 juice balls against dark orbs" {
+  camera 106
+  duration 6
+  play "S6 battle"
+  backdrop "vertical", top = [0.1, 0.08, 0.2], bottom = [0.4, 0.22, 0.45]
+  world_light ambient = 0.22, top = [0.25, 0.2, 0.45], horizon = [0.55, 0.35, 0.6], bottom = [0.15, 0.12, 0.2], intensity = 0.4
+}
+// FUTURE: real beam with glow and lens flare (lights/particles), charging hum and big blast sound (audio), camera shake, bloom (post effects).
+shot "S7 the big blast" {
+  camera 107
+  duration 5
+  play "S7 blast"
+  backdrop "vertical", top = [0.2, 0.05, 0.25], bottom = [0.55, 0.2, 0.5]
+  world_light ambient = 0.2, top = [0.4, 0.15, 0.5], horizon = [0.7, 0.3, 0.6], bottom = [0.15, 0.1, 0.2], intensity = 0.4
+}
+// FUTURE: real physics for planks and stones, dust cloud and splash (terrain/physics, lights/particles), crash and rumble sounds (audio), slow motion (time control).
+shot "S8 the bridge collapses" {
+  camera 108
+  duration 6
+  play "S8 collapse"
+  backdrop "vertical", top = [0.2, 0.1, 0.25], bottom = [0.5, 0.35, 0.5]
+  world_light ambient = 0.25, top = [0.3, 0.25, 0.45], horizon = [0.55, 0.4, 0.55], bottom = [0.2, 0.2, 0.2], intensity = 0.45
+}
+// FUTURE: skeleton run, leap and catch (rigging), energy shield glow with soft light (lights/particles), rescue music rising (audio), water splash (terrain/physics).
+shot "S9 the rescue" {
+  camera 109
+  duration 5
+  play "S9 rescue"
+  play "Ruin"
+  backdrop "vertical", top = [0.2, 0.2, 0.38], bottom = [0.55, 0.5, 0.6]
+  world_light ambient = 0.3, top = [0.35, 0.4, 0.6], horizon = [0.65, 0.6, 0.7], bottom = [0.25, 0.25, 0.25], intensity = 0.5
+}
+// FUTURE: face animation for relief and surprise (rigging), clouds that glow and fade (lights/particles), soft piano (audio), rack focus to the Dark King (camera focus).
+shot "S10 everybody is safe" {
+  camera 110
+  duration 4
+  play "S10 safe"
+  play "Ruin"
+  backdrop "vertical", top = [0.35, 0.45, 0.7], bottom = [0.9, 0.75, 0.65]
+  world_light ambient = 0.4, top = [0.5, 0.6, 0.85], horizon = [0.9, 0.8, 0.75], bottom = [0.3, 0.3, 0.25], intensity = 0.6
+}
+// FUTURE: walk and bow with a skeleton (rigging), warm spot light, golden sparkle (lights/particles), happy music and laughter (audio), caption "Sorry, friends!" (captions).
+shot "S11 friends fix the bridge" {
+  camera 111
+  duration 6
+  play "S11 together"
+  backdrop "vertical", top = [0.95, 0.6, 0.45], bottom = [1.0, 0.88, 0.55]
+  world_light ambient = 0.45, top = [0.8, 0.65, 0.6], horizon = [1.0, 0.85, 0.7], bottom = [0.35, 0.3, 0.2], intensity = 0.7
+}
+// FUTURE: real title text with a font (captions), end-credit music and a final chime (audio), light rays and star sparkle behind the title (lights/particles).
+shot "S12 title card" {
+  camera 112
+  duration 5.5
+  play "S12 title"
+  backdrop "radial", center = [0.15, 0.2, 0.5], edge = [0.02, 0.03, 0.12]
+  world_light ambient = 0.7, top = [0.6, 0.65, 0.9], horizon = [0.8, 0.8, 0.9], bottom = [0.4, 0.4, 0.5], intensity = 0.8
+}
+movie {
+  frame_rate 12
+  duration 60
+  shot "S1 calm morning"
+  cut
+  shot "S2 Apple King says hello"
+  cut
+  shot "S3 the sky turns dark"
+  cut
+  shot "S4 the Dark King arrives"
+  cut
+  shot "S5 face to face"
+  cut
+  shot "S6 juice balls against dark orbs"
+  cut
+  shot "S7 the big blast"
+  cut
+  shot "S8 the bridge collapses"
+  cut
+  shot "S9 the rescue"
+  cut
+  shot "S10 everybody is safe"
+  cut
+  shot "S11 friends fix the bridge"
+  dissolve 0.5
+  shot "S12 title card"
+}

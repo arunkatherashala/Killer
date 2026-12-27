@@ -57,6 +57,15 @@ const EMBEDDED: &[(&str, &str)] = embedded![
     "libs/materials.killer"
     "libs/primitives.killer"
     "libs/skies.killer"
+    "props/barrel.killer"
+    "props/bush.killer"
+    "props/crate.killer"
+    "props/fence.killer"
+    "props/fruit_stand.killer"
+    "props/house.killer"
+    "props/pine.killer"
+    "props/rock.killer"
+    "props/tree.killer"
     "rigs/biped.killer"
     "sets/apple_king.killer"
     "sets/dark_castle.killer"
@@ -73,6 +82,11 @@ const EMBEDDED: &[(&str, &str)] = embedded![
     "studio/particles.killer"
     "studio/sounds.killer"
     "studio/starter.killer"
+    "studio/world.killer"
+    "terrains/dunes.killer"
+    "terrains/island.killer"
+    "terrains/meadow.killer"
+    "terrains/mountains.killer"
 ];
 
 /// The folder the files are read from, if there is one.
@@ -406,6 +420,57 @@ pub(crate) fn check_set(name: &str) -> Result<()> {
 /// told the script about it.
 pub fn backdrop_scene(name: &str) -> Scene {
     set(set_name(name)).map_or_else(|_| Scene::new(), |s| (*s).clone())
+}
+
+/// Skies, sky colours and weather of `studio/world.killer`.
+pub fn world_presets() -> Result<&'static crate::world::Presets> {
+    static STORE: OnceLock<Result<crate::world::Presets>> = OnceLock::new();
+    let load = || {
+        let p = run("studio/world.killer", Vec::new())?.world_presets;
+        if p.sky_keys.is_empty() {
+            return Err(ScriptError("studio/world.killer: there is no sky_key".into()));
+        }
+        Ok(p)
+    };
+    STORE.get_or_init(load).as_ref().map_err(Clone::clone)
+}
+
+fn known(dir: &str, what: &str, name: &str) -> Result<()> {
+    if name.contains('/') || text(&format!("{dir}/{name}.killer")).is_err() {
+        let known = names(dir, "");
+        let hint = crate::suggest(name, known.iter().map(String::as_str));
+        return Err(ScriptError(format!("unknown {what} {name:?}{hint} ({})", known.join(", "))));
+    }
+    Ok(())
+}
+
+/// The recipe in `terrains/name.killer`.
+pub fn terrain(name: &str) -> Result<killer_core::world::Terrain> {
+    known("terrains", "terrain", name)?;
+    let file = format!("terrains/{name}.killer");
+    let made = run(&file, Vec::new())?.stage.stage.world.terrain;
+    made.ok_or_else(|| ScriptError(format!("{file}: no terrain {{ ... }}")))
+}
+
+pub(crate) fn check_prop(name: &str) -> Result<()> {
+    known("props", "prop", name)
+}
+
+/// Shape number `variant` of a prop. Its file gets `variant` and `r`, a list of
+/// 64 numbers from 0 to 1 that depend on the variant alone.
+pub fn prop(name: &str, variant: u32) -> Result<Node> {
+    check_prop(name)?;
+    let mut x = u64::from(variant).wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut random = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        Value::Num(f64::from((x >> 40) as f32 / (1u64 << 24) as f32))
+    };
+    let r = (0..64).map(|_| random()).collect();
+    let file = format!("props/{name}.killer");
+    let made = run(&file, vec![("variant", Value::Num(variant.into())), ("r", Value::List(r))])?.scene;
+    made.map(|s| s.root).ok_or_else(|| ScriptError(format!("{file}: no Scene()")))
 }
 
 fn body(file: &str, vars: Vec<(&str, Value)>) -> Result<(Node, Rig)> {

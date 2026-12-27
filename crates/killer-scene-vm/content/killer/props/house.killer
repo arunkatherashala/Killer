@@ -1,0 +1,44 @@
+// House generator: size, floors, colours, windows and chimney come from the
+// random numbers of the variant.
+let set = Scene()
+let floors = 1
+if r[0] > 0.45 { floors = 2 }
+let w = 4.2 + r[1] * 1.8
+let d = 5 + r[2] * 2.5
+let h = floors * 2.6
+let walls = [[0.86, 0.80, 0.68], [0.80, 0.62, 0.48], [0.72, 0.78, 0.80], [0.88, 0.84, 0.80]]
+let wall_paint = walls[variant % 4]
+let wall = matte(wall_paint, roughness = 0.95, variation = 0.12)
+let roof = matte([0.42 + r[3] * 0.2, 0.20, 0.15], roughness = 0.85, variation = 0.25)
+let trim = matte([0.30, 0.21, 0.15], roughness = 0.8)
+let glass = surface("metal", [0.20, 0.28, 0.34], roughness = 0.15)
+set.part("Base", box(w + 0.2, 0.9, d + 0.2), matte([0.44, 0.42, 0.40], roughness = 0.95), at = [0, -0.2, 0])
+set.part("Walls", box(w, h, d), wall, at = [0, 0.25 + h / 2, 0])
+// A box on its edge is the gable; two boards are the roof.
+let eaves = 0.25 + h
+let side = w * 0.70710678
+set.part("Gable", box(side, side, d - 0.02), wall, at = [0, eaves, 0], euler = [0, 0, 0.78539816])
+let board = side + 0.55
+for s in [-1, 1] {
+  set.part("Roof", box(board, 0.14, d + 0.9), roof, at = [s * (w / 4 + 0.13), eaves + w / 4 - 0.03, 0], euler = [0, 0, -s * 0.78539816])
+}
+set.part("Door", box(0.95, 1.9, 0.08), trim, at = [(r[4] - 0.5) * (w - 2.4), 1.2, d / 2 + 0.02])
+for f in range(floors) {
+  let y = 1.75 + f * 2.6
+  for s in [-1, 1] {
+    for i in range(2) {
+      let z = (i - 0.5) * d * 0.48
+      set.part("SideFrame", box(0.06, 1.15, 1.05), trim, at = [s * w / 2, y, z])
+      set.part("SideWindow", box(0.09, 0.95, 0.85), glass, at = [s * w / 2, y, z])
+    }
+    if f > 0 {
+      set.part("Frame", box(1.05, 1.15, 0.06), trim, at = [s * w * 0.25, y, d / 2])
+      set.part("Window", box(0.85, 0.95, 0.09), glass, at = [s * w * 0.25, y, d / 2])
+    }
+    set.part("BackFrame", box(1.05, 1.15, 0.06), trim, at = [s * w * 0.25, y, -d / 2])
+    set.part("BackWindow", box(0.85, 0.95, 0.09), glass, at = [s * w * 0.25, y, -d / 2])
+  }
+}
+if r[5] > 0.3 {
+  set.part("Chimney", box(0.55, 1.7, 0.55), matte([0.46, 0.26, 0.20], roughness = 0.95), at = [w * 0.24, eaves + w * 0.3 + 0.35, (r[6] - 0.5) * d * 0.5])
+}

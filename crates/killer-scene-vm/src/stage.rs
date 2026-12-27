@@ -20,6 +20,7 @@ use killer_core::skeleton::{Capsules, Place, Rig};
 use killer_core::optics::{FilmLook, Lamp, Lens, LightKind, LAMP, LENS, LIGHT_KINDS, LOOK};
 pub use killer_core::timeline::{Backdrop as StageBackdrop, WorldLight as StageWorldLight};
 use killer_core::timeline::{Effect, EffectKind, NodeType, Timeline};
+use killer_core::world::WorldDef;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
@@ -64,6 +65,8 @@ pub struct StageDef {
     pub rigs: BTreeMap<String, Rig>,
     /// Bodies of the meshes with the shape [`StageShape::Capsules`].
     pub capsules: BTreeMap<u64, Capsules>,
+    /// Terrain, sky, props, weather and physics (see [`crate::world`]).
+    pub world: WorldDef,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,6 +109,13 @@ pub enum StageShape {
     Plane {
         size: f32,
         subdivisions: u32,
+    },
+    /// One piece of a broken box, where it was in the box.
+    Piece {
+        size: [f32; 3],
+        pieces: u32,
+        seed: u32,
+        piece: u32,
     },
 }
 
@@ -228,6 +238,12 @@ impl<'a> Args<'a> {
 
     pub(crate) fn fail<T>(&self, name: &str, want: &str, got: &Value) -> Result<T> {
         Err(ScriptError(format!("{}: '{name}' must be {want}, got {got:?}", self.method)))
+    }
+
+    /// The error for a value without a name that is not `want`.
+    pub(crate) fn wrong<T>(&self, want: &str, got: Option<&Value>) -> Result<T> {
+        let got = got.map_or("nothing".into(), |v| format!("{v:?}"));
+        Err(ScriptError(format!("{}: expected {want}, got {got}", self.method)))
     }
 
     pub(crate) fn name(&mut self) -> Result<String> {
@@ -354,7 +370,7 @@ fn is_id(n: f64) -> bool {
 impl StageDef {
     /// True when nothing was placed in the scene.
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.nodes.is_empty() && self.world.is_empty()
     }
 }
 
@@ -735,8 +751,14 @@ fn shape(a: &mut Args) -> Result<Option<StageShape>> {
             rings: a.count("rings", 24)?,
         },
         Some("plane") => StageShape::Plane { size: a.number("size", 10.0)?, subdivisions: a.count("subdivisions", 1)? },
+        Some("piece") => StageShape::Piece {
+            size: a.vector("size")?.unwrap_or([4.0, 2.4, 0.4]),
+            pieces: a.count("pieces", 24)?,
+            seed: a.count("seed", 1)?,
+            piece: a.count("piece", 0)?,
+        },
         Some(s) => {
-            let hint = suggest(s, ["cube", "sphere", "plane", "capsules", "stored"].into_iter());
+            let hint = suggest(s, ["cube", "sphere", "plane", "capsules", "piece", "stored"].into_iter());
             return Err(ScriptError(format!("{}: unknown shape {s:?}{hint}", a.method)));
         }
     }))
@@ -855,6 +877,13 @@ impl StageDef {
                     c.set("size", &number(size));
                     c.set("subdivisions", &subdivisions.to_string());
                 }
+                StageShape::Piece { size, pieces, seed, piece } => {
+                    c.set("shape", "\"piece\"");
+                    c.set("size", &list(&size));
+                    c.set("pieces", &pieces.to_string());
+                    c.set("seed", &seed.to_string());
+                    c.set("piece", &piece.to_string());
+                }
             }
             c.end(&mut o, 0);
         }
@@ -930,8 +959,10 @@ impl StageDef {
             effect_line("studio.effect(", e).end(&mut o, 0);
         }
         rigging::write(&mut o, &self.rigs);
+        crate::world::write(&mut o, &self.world);
         crate::timeline::write(&mut o, &self.timeline);
         crate::audio::write(&mut o, &self.timeline.audio);
+        crate::world::write_simulations(&mut o, &self.world);
         o
     }
 }

@@ -1,0 +1,15 @@
+// A hill in the sea with a beach.
+world {
+  terrain "island" {
+    height 8
+    base -7
+    scale 60
+    octaves 6
+    gain 0.45
+    hill [0, 0], radius = 85, height = 14
+    layer "sand", color = [0.74, 0.65, 0.46], variation = 0.15
+    layer "grass", color = [0.40, 0.49, 0.27], variation = 0.35, level = [1.6, 1000], wobble = 1.2
+    layer "rock", color = [0.49, 0.47, 0.45], slope = [32, 90], wobble = 8
+    water 0
+  }
+}

@@ -86,6 +86,8 @@ pub(crate) enum Open {
     Sound(Sound),
     Audio(AudioTrack),
     Mix(Mix),
+    /// See [`crate::world`].
+    World(crate::world::Part),
 }
 
 impl Open {
@@ -102,6 +104,7 @@ impl Open {
             Open::Sound(_) => ("a sound", &["duration", "tone", "noise"]),
             Open::Audio(_) => ("an audio track", &["bus", "gain", "pan", "play"]),
             Open::Mix(_) => ("a mix", &["music", "effects", "voice", "master"]),
+            Open::World(p) => p.words(),
         }
     }
 }
@@ -168,6 +171,9 @@ fn fail<T>(text: impl Into<String>) -> Result<T> {
 pub(crate) fn run(i: &mut Interpreter, w: &Word) -> Result<()> {
     if crate::rigging::takes(i, &w.word) {
         return crate::rigging::run(i, w);
+    }
+    if let Some(done) = crate::world::run(i, w) {
+        return done;
     }
     const TOP: &[&str] = &["clip", "shot", "movie", "caption", "card", "sound", "audio", "mix", "rig", "cycle"];
     let (place, allowed) = i.api.stage.open.last().map_or(("the script", TOP), Open::words);
@@ -496,6 +502,7 @@ fn close(i: &mut Interpreter, open: Open, name: String) -> Result<()> {
             }
             stage.stage.timeline.shots.insert(name, shot);
         }
+        Open::World(_) => unreachable!("closed in crate::world"),
         Open::Movie { frame_rate, seconds, dissolve } => {
             if dissolve.is_some() {
                 return fail("dissolve: there is no shot after it");
