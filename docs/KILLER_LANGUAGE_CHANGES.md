@@ -45,3 +45,14 @@ types, async parallel rendering, LSP autocomplete for studio.* API).
 - Studio tests 39/39 pass. Grape silhouette SSIM 0.998+ across
   5 angles production vs high tessellation. Foot planted drift
   ~0.06 u/s. Apple/Dark King 2.0: 0 degenerate/non-manifold/UV errors.
+
+## Update: physics/camera/compositor API
+
+- `studio.physics(g)`, `studio.debris(x,y,z,count,seed,power,start,color)`,
+  `hero.cloth(wind_x, wind_z, color)` — rigid bodies, cloth cape,
+  destruction debris; fixed-step 1/120s deterministic.
+- `studio.lens(mm)` 24/35/50/85, `studio.aperture(...)` DOF focus,
+  `studio.camera_key(...)` cinematic paths, `studio.shake(...)`.
+- `studio.composite(...)` — bloom/glare/depth fog/color grade/grain.
+- GGX PBR + SSS + area-light approx + env reflections in renderer.
+- Tests 52/52. 10s Fruit Wars battle rendered (120 frames).
