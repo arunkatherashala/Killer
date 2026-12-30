@@ -8,6 +8,7 @@
 //! killer test [filter]          run tests
 //! killer repl                   interactive prompt
 //! killer lsp                    language server over stdio
+//! killer cache [clean]        show / prune caches (docs/CACHE.md)
 //! killer --explain-purity <file>  purity verdict of every function (memoization)
 //! killer --version
 //! ```
@@ -85,6 +86,11 @@ const COMMANDS: &[(&str, &str, Handler)] = &[
         pkg_cmd("publish", a)
     }),
     ("check", "check manifest and lockfile", |a| pkg_cmd("check", a)),
+    (
+        "cache",
+        "show caches or prune them: killer cache [clean [--dry-run] [--all]]",
+        killer_native::cache_mgr::cmd_cache,
+    ),
     ("pin", "pin locked registry checksums in killer.toml [checksums]", |a| {
         pkg_cmd("pin", a)
     }),
@@ -114,6 +120,17 @@ fn print_help() {
 
 /// Dispatch `args` (without the program name); returns the exit code.
 fn dispatch(args: &[String]) -> i32 {
+    let started = std::time::SystemTime::now();
+    let code = dispatch_inner(args);
+    // Built-in cache cap (docs/CACHE.md): prune after commands that fill caches.
+    let first = args.first().map(|s| s.as_str()).unwrap_or("");
+    if matches!(first, "run" | "test" | "install") || first.ends_with(".killer") {
+        killer_native::cache_mgr::after_command(started);
+    }
+    code
+}
+
+fn dispatch_inner(args: &[String]) -> i32 {
     match args.first().map(|s| s.as_str()) {
         None | Some("-h") | Some("--help") | Some("help") => {
             print_help();

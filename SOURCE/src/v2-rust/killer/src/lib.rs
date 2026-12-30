@@ -232,6 +232,7 @@ pub mod time_machine;
 
 // -- LLM Integration (native, zero external deps) -----------------------------
 pub mod ai_cache; // content-hash disk cache for embeddings and opt-in completions
+pub mod cache_mgr; // built-in cache cap: size + age limits, LRU eviction, `killer cache` (docs/CACHE.md)
 pub mod ai_complete; // llm_complete(opts, prompt): non-streaming completion with the options dict
 pub mod bigint; // arbitrary-precision integers (Value::BigInt)
 pub mod bigint_ops; // BigInt operators and builtins
