@@ -128,7 +128,10 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
         }
         "trace_contours" => {
             if args.len() < 4 {
-                return Err(err(name, "trace_contours(pixels, w, h, threshold[, min_len[, invert]])"));
+                return Err(err(
+                    name,
+                    "trace_contours(pixels, w, h, threshold[, min_len[, invert]])",
+                ));
             }
             let g = numbers(name, &args[0])?;
             let w = num_arg(name, args, 1)? as usize;
@@ -180,7 +183,9 @@ fn dispatch(name: &str, args: &[Value]) -> Result<Value, VmError> {
             if n == 0 || p.is_empty() {
                 return Err(err(name, "need at least one point and n >= 1"));
             }
-            resample(&p, n).map(|r| pts_value(&r, true)).ok_or_else(|| err(name, "path has zero length"))
+            resample(&p, n)
+                .map(|r| pts_value(&r, true))
+                .ok_or_else(|| err(name, "path has zero length"))
         }
         "path_length" => {
             let p = points(name, args.first().ok_or_else(|| err(name, "path_length(points)"))?)?;
@@ -273,7 +278,11 @@ fn decode_pnm(b: &[u8]) -> Result<Image, String> {
                     .and_then(|s| s.parse().ok())
                     .ok_or("PNM data too short")?;
                 vals.push(if kind == 1 {
-                    if v == 0.0 { 255.0 } else { 0.0 }
+                    if v == 0.0 {
+                        255.0
+                    } else {
+                        0.0
+                    }
                 } else {
                     v * scale
                 });
@@ -355,7 +364,9 @@ fn decode_bmp(b: &[u8]) -> Result<Image, String> {
             n = 256;
         }
         for i in 0..n {
-            let q = b.get(14 + dib + 4 * i..14 + dib + 4 * i + 4).ok_or("truncated BMP palette")?;
+            let q = b
+                .get(14 + dib + 4 * i..14 + dib + 4 * i + 4)
+                .ok_or("truncated BMP palette")?;
             pal.push(luma(q[2] as f64, q[1] as f64, q[0] as f64));
         }
     }
@@ -443,7 +454,11 @@ fn decode_png(b: &[u8]) -> Result<Image, String> {
         for i in 0..stride {
             let a = if i >= bpp { img[y * stride + i - bpp] as i32 } else { 0 };
             let up = if y > 0 { img[(y - 1) * stride + i] as i32 } else { 0 };
-            let c = if y > 0 && i >= bpp { img[(y - 1) * stride + i - bpp] as i32 } else { 0 };
+            let c = if y > 0 && i >= bpp {
+                img[(y - 1) * stride + i - bpp] as i32
+            } else {
+                0
+            };
             let pred = match f {
                 0 => 0,
                 1 => a,
@@ -644,7 +659,11 @@ fn simplify(p: &[[f64; 3]], tol: f64) -> Vec<[f64; 3]> {
     let closed = dist(p[0], p[p.len() - 1]) < 1e-12;
     if closed {
         let far = (1..p.len() - 1)
-            .max_by(|a, b| dist(p[*a], p[0]).partial_cmp(&dist(p[*b], p[0])).unwrap_or(std::cmp::Ordering::Equal))
+            .max_by(|a, b| {
+                dist(p[*a], p[0])
+                    .partial_cmp(&dist(p[*b], p[0]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .unwrap_or(1);
         let mut a = dp(&p[..=far], tol);
         let b = dp(&p[far..], tol);
@@ -703,7 +722,11 @@ fn join(mut cs: Vec<Vec<[f64; 3]>>) -> Vec<[f64; 3]> {
         return out;
     }
     let big = (0..cs.len())
-        .max_by(|a, b| length(&cs[*a], true).partial_cmp(&length(&cs[*b], true)).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|a, b| {
+            length(&cs[*a], true)
+                .partial_cmp(&length(&cs[*b], true))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
         .unwrap_or(0);
     let mut pen: Option<[f64; 3]> = None;
     let mut next = Some(big);
@@ -712,7 +735,11 @@ fn join(mut cs: Vec<Vec<[f64; 3]>>) -> Vec<[f64; 3]> {
         let start = match pen {
             None => 0,
             Some(p) => (0..c.len())
-                .min_by(|a, b| dist(c[*a], p).partial_cmp(&dist(c[*b], p)).unwrap_or(std::cmp::Ordering::Equal))
+                .min_by(|a, b| {
+                    dist(c[*a], p)
+                        .partial_cmp(&dist(c[*b], p))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
                 .unwrap_or(0),
         };
         for k in 0..=c.len() {
@@ -753,7 +780,11 @@ fn resample(p: &[[f64; 3]], n: usize) -> Option<Vec<[f64; 3]>> {
             si += 1;
         }
         let (a, b, l, up) = segs[si];
-        let f = if l > 0.0 { ((d - start) / l).clamp(0.0, 1.0) } else { 0.0 };
+        let f = if l > 0.0 {
+            ((d - start) / l).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         out.push([p[a][0] + (p[b][0] - p[a][0]) * f, p[a][1] + (p[b][1] - p[a][1]) * f, up]);
     }
     Some(out)

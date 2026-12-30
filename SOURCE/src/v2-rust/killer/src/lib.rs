@@ -232,10 +232,10 @@ pub mod time_machine;
 
 // -- LLM Integration (native, zero external deps) -----------------------------
 pub mod ai_cache; // content-hash disk cache for embeddings and opt-in completions
-pub mod cache_mgr; // built-in cache cap: size + age limits, LRU eviction, `killer cache` (docs/CACHE.md)
 pub mod ai_complete; // llm_complete(opts, prompt): non-streaming completion with the options dict
 pub mod bigint; // arbitrary-precision integers (Value::BigInt)
 pub mod bigint_ops; // BigInt operators and builtins
+pub mod cache_mgr; // built-in cache cap: size + age limits, LRU eviction, `killer cache` (docs/CACHE.md)
 pub mod cli_tools; // fmt / lint / run helpers behind the `killer` driver
 pub mod closure_scan; // which closure-captured locals must be shared cells
 pub mod controlflow; // lowers match/switch/do-while/C-style for/destructuring for into core statements
@@ -398,6 +398,7 @@ pub mod kore_engine;
 pub mod conn_native; // conn_*: one API over the databases Killer talks to (its own SQL engine, DuckDB, SQLite, PostgreSQL, MySQL)
 #[cfg(feature = "duckdb")]
 pub mod duckdb_engine; // DuckDB embedded in the binary (`--features duckdb`)
+pub mod fft_native; // fft, ifft, fft_mag, dominant_freq
 pub mod formatter; // `killer-native --format` code formatter
 pub mod inflate; // DEFLATE / gzip / zlib decoder (Parquet GZIP pages)
 pub mod kafka_native; // kafka_connect / kafka_topics / kafka_produce / kafka_fetch / kafka_offsets / kafka_close
@@ -410,12 +411,11 @@ pub mod onnx_native; // onnx_*, f32_*: a dependency-free ONNX inference engine f
 pub mod parquet; // Apache Parquet reader/writer for flat tables (Kore/Nova interop with DuckDB, Spark, pandas, Polars)
 pub mod parquet_encodings; // Parquet DELTA_* and BYTE_STREAM_SPLIT value decoders
 pub mod parquet_native; // parquet_*: builtins over `parquet`
-pub mod fft_native; // fft, ifft, fft_mag, dominant_freq
-pub mod trace_native; // image_read, trace_contours, simplify_path, join_contours, resample_path
 pub mod redis_native; // redis_connect / redis_cmd / redis_pipeline / redis_close (RESP2 client)
 #[cfg(feature = "sqlite")]
 pub mod sqlite_engine; // SQLite embedded in the binary (`--features sqlite`)
 pub mod test_runner; // `killer-native --test` runner // Source linter (INFO/WARN/ERROR)
+pub mod trace_native; // image_read, trace_contours, simplify_path, join_contours, resample_path
 pub mod voice_native; // voice_*: offline speech recognition (Windows SAPI) for voice-controlled scripts
 pub mod zstd_decode; // Zstandard frame decoder (Parquet ZSTD pages)
 

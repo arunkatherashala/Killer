@@ -118,7 +118,7 @@ fn radix2(re: &mut [f64], im: &mut [f64], inverse: bool) {
 }
 
 /// Forward or (unscaled) inverse DFT of any length.
-fn transform(re: &mut Vec<f64>, im: &mut Vec<f64>, inverse: bool) {
+fn transform(re: &mut [f64], im: &mut [f64], inverse: bool) {
     let n = re.len();
     if n.is_power_of_two() {
         radix2(re, im, inverse);
