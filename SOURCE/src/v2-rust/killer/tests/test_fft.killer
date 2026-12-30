@@ -1,0 +1,158 @@
+# FFT exit tests (pre-registered in DOCS/FFT.md)
+
+PI = 3.141592653589793
+
+# deterministic pseudo-random values in [-1, 1)
+fn lcg_next(s) {
+  return (s * 1103515245 + 12345) % 2147483648
+}
+
+fn make_input(n, seed) {
+  out = []
+  s = seed
+  for i in range(n) {
+    s = lcg_next(s)
+    re = s / 1073741824 - 1
+    s = lcg_next(s)
+    im = s / 1073741824 - 1
+    push(out, [re, im])
+  }
+  return out
+}
+
+fn naive_dft(x) {
+  n = len(x)
+  out = []
+  for k in range(n) {
+    sr = 0
+    si = 0
+    for t in range(n) {
+      a = -2 * PI * ((k * t) % n) / n
+      c = cos(a)
+      s = sin(a)
+      sr = sr + x[t][0] * c - x[t][1] * s
+      si = si + x[t][0] * s + x[t][1] * c
+    }
+    push(out, [sr, si])
+  }
+  return out
+}
+
+fn max_diff(a, b) {
+  m = 0
+  for i in range(len(a)) {
+    d1 = abs(a[i][0] - b[i][0])
+    d2 = abs(a[i][1] - b[i][1])
+    if d1 > m {
+      m = d1
+    }
+    if d2 > m {
+      m = d2
+    }
+  }
+  return m
+}
+
+test "fft equals naive DFT for lengths 1..64" {
+  for n in range(1, 65) {
+    x = make_input(n, n * 7 + 1)
+    d = max_diff(fft(x), naive_dft(x))
+    assert_true(d < 1e-9)
+  }
+}
+
+test "fft equals naive DFT for primes and powers of two" {
+  for n in [97, 127, 251, 128, 256] {
+    x = make_input(n, n + 5)
+    d = max_diff(fft(x), naive_dft(x))
+    assert_true(d < 1e-9)
+  }
+}
+
+test "ifft(fft(x)) == x" {
+  lens = range(1, 65)
+  for n in lens {
+    x = make_input(n, n * 3 + 2)
+    assert_true(max_diff(ifft(fft(x)), x) < 1e-9)
+  }
+  for n in [97, 127, 251, 128, 256] {
+    x = make_input(n, n)
+    assert_true(max_diff(ifft(fft(x)), x) < 1e-9)
+  }
+}
+
+test "real input as plain numbers" {
+  r = fft([1, 2, 3, 4])
+  assert_true(abs(r[0][0] - 10) < 1e-12)
+  assert_true(abs(r[1][0] + 2) < 1e-12)
+  assert_true(abs(r[1][1] - 2) < 1e-12)
+}
+
+test "impulse gives all ones" {
+  for n in [1, 5, 8, 13, 64] {
+    x = []
+    for i in range(n) {
+      push(x, 0)
+    }
+    x[0] = 1
+    r = fft(x)
+    for k in range(n) {
+      assert_true(abs(r[k][0] - 1) < 1e-9)
+      assert_true(abs(r[k][1]) < 1e-9)
+    }
+  }
+}
+
+test "constant gives N*c in bin 0" {
+  for n in [1, 7, 16, 30] {
+    x = []
+    for i in range(n) {
+      push(x, 2.5)
+    }
+    r = fft(x)
+    assert_true(abs(r[0][0] - 2.5 * n) < 1e-9)
+    for k in range(1, n) {
+      assert_true(abs(r[k][0]) < 1e-9)
+      assert_true(abs(r[k][1]) < 1e-9)
+    }
+  }
+}
+
+test "cosine lands in bins k and N-k" {
+  for n in [16, 30, 64] {
+    k0 = 3
+    x = []
+    for t in range(n) {
+      push(x, cos(2 * PI * k0 * t / n))
+    }
+    m = fft_mag(x)
+    for k in range(n) {
+      if k == k0 or k == n - k0 {
+        assert_true(abs(m[k] - n / 2) < 1e-9)
+      } else {
+        assert_true(m[k] < 1e-9)
+      }
+    }
+  }
+}
+
+test "dominant_freq finds the sine" {
+  x = []
+  for t in range(1000) {
+    push(x, sin(2 * PI * 50 * t / 1000))
+  }
+  assert_true(abs(dominant_freq(x, 1000) - 50) < 1e-6)
+  y = []
+  for t in range(512) {
+    y_val = 0.3 + sin(2 * PI * 120 * t / 1024)
+    push(y, y_val)
+  }
+  assert_true(abs(dominant_freq(y, 1024) - 120) < 1e-6)
+}
+
+test "bad input raises" {
+  assert_throws(fn() { fft([]) })
+  assert_throws(fn() { fft(["a", "b"]) })
+  assert_throws(fn() { fft(5) })
+  assert_throws(fn() { fft([[1, 2, 3]]) })
+}

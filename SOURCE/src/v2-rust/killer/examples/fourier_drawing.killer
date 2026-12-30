@@ -1,0 +1,13 @@
+# Fourier drawing: epicycles that trace a closed contour.
+#   killer run examples/fourier_drawing.killer                 built-in star and heart
+#   killer run examples/fourier_drawing.killer my_shape.csv    your own "x,y" lines, one point per line
+# Writes fourier_star.svg and fourier_heart.svg (or fourier_custom.svg) next to where you run it; open in a browser.
+import "fourier_drawing_lib.killer"
+
+csv_path = env_get("FOURIER_CSV")
+if csv_path != null and csv_path != "" {
+  run_demo("custom", load_contour_csv(csv_path), "fourier_custom.svg", 24)
+} else {
+  run_demo("star", shape_star(128), "fourier_star.svg", 16)
+  run_demo("heart", shape_heart(128), "fourier_heart.svg", 12)
+}

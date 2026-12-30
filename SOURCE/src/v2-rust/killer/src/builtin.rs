@@ -1373,6 +1373,9 @@ impl BuiltinFunctions {
                 if let Some(result) = crate::onnx_native::call(name, args) {
                     return result;
                 }
+                if let Some(result) = crate::fft_native::call(name, args) {
+                    return result;
+                }
                 if let Some(result) = crate::parquet_native::call(name, args) {
                     return result;
                 }

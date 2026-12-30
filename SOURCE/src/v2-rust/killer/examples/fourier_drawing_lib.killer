@@ -1,0 +1,304 @@
+# Fourier drawing (epicycles): library part. See fourier_drawing.killer for the runnable demo.
+# A closed contour is a list of [x, y] points. Its discrete Fourier transform gives one rotating circle
+# (radius, frequency, phase) per coefficient; keeping the n biggest circles draws an n-term approximation.
+
+PI = 3.141592653589793
+
+# ---- shapes -------------------------------------------------------------------------------
+
+# Resample a closed polygon to n points evenly spaced along its outline.
+fn resample_closed(poly, n) {
+  m = len(poly)
+  seg = []
+  total = 0
+  for i in range(m) {
+    a = poly[i]
+    b = poly[(i + 1) % m]
+    l = sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]))
+    push(seg, l)
+    total = total + l
+  }
+  out = []
+  i = 0
+  start = 0
+  for j in range(n) {
+    d = total * j / n
+    while i < m - 1 and start + seg[i] <= d {
+      start = start + seg[i]
+      i = i + 1
+    }
+    a = poly[i]
+    b = poly[(i + 1) % m]
+    f = 0
+    if seg[i] > 0 {
+      f = (d - start) / seg[i]
+    }
+    push(out, [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f])
+  }
+  return out
+}
+
+fn shape_star(n) {
+  poly = []
+  for i in range(10) {
+    r = 100
+    if i % 2 == 1 {
+      r = 40
+    }
+    a = PI / 2 + 2 * PI * i / 10
+    push(poly, [r * cos(a), r * sin(a)])
+  }
+  return resample_closed(poly, n)
+}
+
+fn shape_heart(n) {
+  out = []
+  for i in range(n) {
+    t = 2 * PI * i / n
+    s = sin(t)
+    x = 16 * s * s * s
+    y = 13 * cos(t) - 5 * cos(2 * t) - 2 * cos(3 * t) - cos(4 * t)
+    push(out, [x, y])
+  }
+  return out
+}
+
+fn looks_numeric(s) {
+  if len(s) == 0 {
+    return false
+  }
+  digits = false
+  for ch in split(s, "") {
+    if contains("0123456789", ch) {
+      digits = true
+    } else if not contains(".-+eE", ch) {
+      return false
+    }
+  }
+  return digits
+}
+
+# CSV of "x,y" lines (header and non-numeric lines are skipped) -> list of [x, y]
+fn parse_contour_csv(text) {
+  pts = []
+  for line in split(text, "\n") {
+    cells = split(trim(line), ",")
+    if len(cells) < 2 {
+      continue
+    }
+    a = trim(cells[0])
+    b = trim(cells[1])
+    if looks_numeric(a) and looks_numeric(b) {
+      push(pts, [parse_float(a), parse_float(b)])
+    }
+  }
+  return pts
+}
+
+fn load_contour_csv(path) {
+  return parse_contour_csv(file_read(path))
+}
+
+# ---- Fourier coefficients ---------------------------------------------------------------------
+
+# Spectrum of the contour as complex numbers x + iy (unscaled fft output).
+fn contour_spectrum(pts) {
+  return fft(pts)
+}
+
+# Signed frequency of bin k for a length-n spectrum: 0, 1, .., n/2, -(n/2 - 1), .., -1
+fn bin_freq(k, n) {
+  if k <= n / 2 {
+    return k
+  }
+  return k - n
+}
+
+# Indices 0..n-1 ordered by magnitude, biggest first (insertion sort; stable, so equal ones keep bin order).
+fn order_by_magnitude(mags) {
+  order = []
+  for i in range(len(mags)) {
+    push(order, i)
+    j = len(order) - 1
+    while j > 0 and mags[order[j - 1]] < mags[order[j]] {
+      t = order[j - 1]
+      order[j - 1] = order[j]
+      order[j] = t
+      j = j - 1
+    }
+  }
+  return order
+}
+
+# The n biggest epicycles: [{"radius", "freq", "phase", "bin"}], biggest first. radius = |c_k| / N.
+fn epicycles(pts, n) {
+  spec = contour_spectrum(pts)
+  size = len(spec)
+  mags = fft_mag(pts)
+  order = order_by_magnitude(mags)
+  out = []
+  for r in range(min(n, size)) {
+    k = order[r]
+    push(out, {
+      "radius": mags[k] / size,
+      "freq": bin_freq(k, size),
+      "phase": atan2(spec[k][1], spec[k][0]),
+      "bin": k
+    })
+  }
+  return out
+}
+
+# Reconstruction at the original sample points using only the n biggest coefficients.
+fn reconstruct(pts, n) {
+  spec = fft(pts)
+  size = len(spec)
+  order = order_by_magnitude(fft_mag(pts))
+  keep = []
+  for i in range(size) {
+    push(keep, [0, 0])
+  }
+  for r in range(min(n, size)) {
+    keep[order[r]] = spec[order[r]]
+  }
+  return ifft(keep)
+}
+
+fn bbox_diagonal(pts) {
+  xmin = pts[0][0]
+  xmax = xmin
+  ymin = pts[0][1]
+  ymax = ymin
+  for p in pts {
+    xmin = min(xmin, p[0])
+    xmax = max(xmax, p[0])
+    ymin = min(ymin, p[1])
+    ymax = max(ymax, p[1])
+  }
+  return sqrt((xmax - xmin) * (xmax - xmin) + (ymax - ymin) * (ymax - ymin))
+}
+
+# [rms, max] distance between the contour and its n-term reconstruction, relative to the bounding-box diagonal.
+fn approx_error(pts, n) {
+  rec = reconstruct(pts, n)
+  diag = bbox_diagonal(pts)
+  sumsq = 0
+  worst = 0
+  for i in range(len(pts)) {
+    dx = pts[i][0] - rec[i][0]
+    dy = pts[i][1] - rec[i][1]
+    d2 = dx * dx + dy * dy
+    sumsq = sumsq + d2
+    if d2 > worst {
+      worst = d2
+    }
+  }
+  return [sqrt(sumsq / len(pts)) / diag, sqrt(worst) / diag]
+}
+
+# ---- SVG ---------------------------------------------------------------------------------------
+
+fn f2(x) {
+  return str(round(x * 100) / 100)
+}
+
+fn join_nums(vals) {
+  parts = []
+  for v in vals {
+    push(parts, f2(v))
+  }
+  return join(parts, ";")
+}
+
+# SMIL animation: the circles of the n biggest epicycles (each centred on the tip of the previous one)
+# roll for `secs` seconds while the traced path draws itself. Returns the SVG text.
+fn epicycle_svg(pts, n, secs) {
+  size = len(pts)
+  cyc = epicycles(pts, n)
+  # centre of the shape = the DC term (freq 0) is just a translation; keep it as the first circle centre
+  spec = fft(pts)
+  cx0 = spec[0][0] / size
+  cy0 = spec[0][1] / size
+  diag = bbox_diagonal(pts)
+  scale = 420 / diag
+  # map shape space to the 500x500 canvas (y flipped)
+  ox = 250
+  oy = 250
+  # position of every circle centre at every time step (steps 0..size, so the loop closes)
+  centres_x = []
+  centres_y = []
+  for c in range(len(cyc)) {
+    push(centres_x, [])
+    push(centres_y, [])
+  }
+  trace = []
+  for step in range(size + 1) {
+    x = cx0
+    y = cy0
+    for c in range(len(cyc)) {
+      e = cyc[c]
+      push(centres_x[c], ox + (x - cx0) * scale)
+      push(centres_y[c], oy - (y - cy0) * scale)
+      a = 2 * PI * e["freq"] * step / size + e["phase"]
+      x = x + e["radius"] * cos(a)
+      y = y + e["radius"] * sin(a)
+    }
+    push(trace, [ox + (x - cx0) * scale, oy - (y - cy0) * scale])
+  }
+  d = ""
+  for i in range(len(trace)) {
+    cmd = "L"
+    if i == 0 {
+      cmd = "M"
+    }
+    d = d + cmd + f2(trace[i][0]) + " " + f2(trace[i][1]) + " "
+  }
+  svg = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+  svg = svg + "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"500\" height=\"500\" viewBox=\"0 0 500 500\">\n"
+  svg = svg + "<rect width=\"500\" height=\"500\" fill=\"#101820\"/>\n"
+  svg = svg + "<path d=\"" + d + "Z\" fill=\"none\" stroke=\"#ffffff\" stroke-opacity=\"0.12\" stroke-width=\"1\"/>\n"
+  dur = f2(secs) + "s"
+  for c in range(len(cyc)) {
+    r = cyc[c]["radius"] * scale
+    if r < 0.5 {
+      continue
+    }
+    svg = svg + "<circle r=\"" + f2(r) + "\" fill=\"none\" stroke=\"#4fc3f7\" stroke-opacity=\"0.5\" stroke-width=\"1\" cx=\"" + f2(centres_x[c][0]) + "\" cy=\"" + f2(centres_y[c][0]) + "\">\n"
+    svg = svg + "  <animate attributeName=\"cx\" values=\"" + join_nums(centres_x[c]) + "\" dur=\"" + dur + "\" repeatCount=\"indefinite\"/>\n"
+    svg = svg + "  <animate attributeName=\"cy\" values=\"" + join_nums(centres_y[c]) + "\" dur=\"" + dur + "\" repeatCount=\"indefinite\"/>\n"
+    svg = svg + "</circle>\n"
+  }
+  svg = svg + "<path d=\"" + d + "Z\" pathLength=\"1\" fill=\"none\" stroke=\"#ff5a7a\" stroke-width=\"2.5\" stroke-dasharray=\"0 1\">\n"
+  svg = svg + "  <animate attributeName=\"stroke-dasharray\" values=\"0 1;1 0\" dur=\"" + dur + "\" repeatCount=\"indefinite\"/>\n"
+  svg = svg + "</path>\n"
+  svg = svg + "</svg>\n"
+  return svg
+}
+
+# ---- demo driver --------------------------------------------------------------------------------
+
+fn pct(x) {
+  return str(round(x * 100000) / 1000) + "%"
+}
+
+fn error_table(name, pts, counts) {
+  lines = [name + " (N=" + str(len(pts)) + ")"]
+  for n in counts {
+    e = approx_error(pts, n)
+    push(lines, "  n=" + str(n) + "  rms=" + pct(e[0]) + "  max=" + pct(e[1]))
+  }
+  return lines
+}
+
+# Runs the whole demo for one contour: prints the error table, writes the SVG. Returns the SVG text.
+fn run_demo(name, pts, svg_path, anim_circles) {
+  size = len(pts)
+  counts = [1, 2, 4, 8, 16, 32, size]
+  for line in error_table(name, pts, counts) {
+    print(line)
+  }
+  svg = epicycle_svg(pts, anim_circles, 12)
+  file_write(svg_path, svg)
+  print("wrote " + svg_path + " (" + str(len(svg)) + " bytes, " + str(anim_circles) + " circles)")
+  return svg
+}

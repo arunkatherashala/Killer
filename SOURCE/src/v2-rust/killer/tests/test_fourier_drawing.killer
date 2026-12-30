@@ -1,0 +1,89 @@
+# Fourier drawing exit tests (pre-registered in DOCS/FFT.md)
+import "../examples/fourier_drawing_lib.killer"
+
+fn series_ok(pts) {
+  size = len(pts)
+  counts = [1, 2, 4, 8, 16, 32, size]
+  prev = 1000000
+  for n in counts {
+    e = approx_error(pts, n)[0]
+    if e > prev + 1e-12 {
+      return false
+    }
+    prev = e
+  }
+  return true
+}
+
+test "star error decreases with n and is under 0.1% at n=N" {
+  pts = shape_star(128)
+  assert_true(series_ok(pts))
+  assert_true(approx_error(pts, 128)[0] < 0.001)
+  assert_true(approx_error(pts, 128)[0] < approx_error(pts, 1)[0])
+  assert_true(approx_error(pts, 32)[0] > approx_error(pts, 128)[0])
+}
+
+test "heart error decreases with n and is under 0.1% at n=N" {
+  pts = shape_heart(128)
+  assert_true(series_ok(pts))
+  assert_true(approx_error(pts, 128)[0] < 0.001)
+  assert_true(approx_error(pts, 128)[0] < approx_error(pts, 1)[0])
+}
+
+test "non power of two contour length works" {
+  pts = shape_star(100)
+  assert_true(series_ok(pts))
+  assert_true(approx_error(pts, 100)[0] < 0.001)
+}
+
+test "csv loader skips header and bad lines" {
+  pts = parse_contour_csv("x,y\n1,2\n3.5,-4\n\nbad,line\n5,6\n")
+  assert_eq(len(pts), 3)
+  assert_eq(pts[1][0], 3.5)
+  assert_eq(pts[1][1], -4)
+}
+
+fn check_svg(text) {
+  parts = split(text, "<")
+  stack = []
+  names = {}
+  for i in range(1, len(parts)) {
+    seg = parts[i]
+    close = index_of(seg, ">")
+    assert_true(close > 0)
+    tag = slice(seg, 0, close)
+    if starts_with(tag, "?") {
+      continue
+    }
+    if starts_with(tag, "/") {
+      name = trim(slice(tag, 1, len(tag)))
+      assert_true(len(stack) > 0)
+      assert_eq(stack[len(stack) - 1], name)
+      pop(stack)
+    } else {
+      name = split(split(tag, " ")[0], "/")[0]
+      names[name] = true
+      if not ends_with(tag, "/") {
+        push(stack, name)
+      }
+    }
+  }
+  assert_eq(len(stack), 0)
+  return names
+}
+
+test "run_demo writes a valid SVG" {
+  out = env_get("TEMP")
+  if out == null {
+    out = "."
+  }
+  path = out + "/fourier_test_out.svg"
+  svg = run_demo("star", shape_star(64), path, 8)
+  assert_true(file_exists(path))
+  names = check_svg(file_read(path))
+  assert_true(names["svg"] == true)
+  assert_true(names["circle"] == true)
+  assert_true(names["path"] == true)
+  assert_true(names["animate"] == true)
+  assert_true(starts_with(svg, "<?xml"))
+}
