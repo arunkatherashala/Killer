@@ -1,0 +1,65 @@
+# Image -> outline -> Fourier epicycles.
+#   killer run examples/image_to_epicycles.killer image.pgm --n 300 --out out.svg
+# Options: --n K coefficients kept (300)   --out FILE svg (epicycles.svg)   --points N samples on the path (1024)
+#          --tol T simplify tolerance in px (0.7)   --thr V threshold 0..255, negative = Otsu (-1)
+#          --min-len L drop contours shorter than L px (12)   --circles C max circles drawn (300)   --invert
+# Reads PGM/PPM, BMP (8/24/32 bit) and PNG (8/16 bit). Line art, logos, signatures, silhouettes: not photos.
+import "image_to_epicycles_lib.killer"
+
+fn opt_value(argv, name, default) {
+  for i in range(len(argv)) {
+    if argv[i] == name and i + 1 < len(argv) {
+      return parse_float(argv[i + 1])
+    }
+  }
+  return default
+}
+
+fn opt_text(argv, name, default) {
+  for i in range(len(argv)) {
+    if argv[i] == name and i + 1 < len(argv) {
+      return argv[i + 1]
+    }
+  }
+  return default
+}
+
+fn find_image(argv) {
+  for a in argv {
+    la = lower(a)
+    for ext in [".pgm", ".ppm", ".pbm", ".bmp", ".png"] {
+      if ends_with(la, ext) {
+        return a
+      }
+    }
+  }
+  return ""
+}
+
+
+argv = cli_args()
+image = find_image(argv)
+if image == "" {
+  print("usage: killer run image_to_epicycles.killer image.(pgm|ppm|bmp|png) [--n 300] [--out out.svg]")
+} else {
+  n = opt_value(argv, "--n", 300)
+  out = opt_text(argv, "--out", "epicycles.svg")
+  npts = opt_value(argv, "--points", 1024)
+  tol = opt_value(argv, "--tol", 0.7)
+  thr = opt_value(argv, "--thr", -1)
+  min_len = opt_value(argv, "--min-len", 12)
+  circles = opt_value(argv, "--circles", 300)
+  invert = contains(argv, "--invert")
+  t0 = time_ms()
+  r = trace_image(image, thr, tol, npts, min_len, invert)
+  t1 = time_ms()
+  e = fit_error(r["path"], n)
+  t2 = time_ms()
+  print("image " + image + ": " + str(r["w"]) + "x" + str(r["h"]) + ", threshold " + str(r["thr"]) + ", " + str(len(r["contours"])) + " contours, path of " + str(len(r["path"])) + " samples")
+  print("n=" + str(n) + "  rms=" + pct(e[0]) + "  max=" + pct(e[1]) + "  (relative to bbox diagonal, pen-up excluded)")
+  svg = epicycle_svg_n(r["path"], n, circles, 12, 240)
+  t3 = time_ms()
+  file_write(out, svg)
+  print("wrote " + out + " (" + str(len(svg)) + " bytes, " + str(min(n, circles)) + " circles max)")
+  print("time: load+trace " + str(t1 - t0) + " ms, fft+error " + str(t2 - t1) + " ms, svg " + str(t3 - t2) + " ms")
+}

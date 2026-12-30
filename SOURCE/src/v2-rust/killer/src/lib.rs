@@ -410,6 +410,7 @@ pub mod parquet; // Apache Parquet reader/writer for flat tables (Kore/Nova inte
 pub mod parquet_encodings; // Parquet DELTA_* and BYTE_STREAM_SPLIT value decoders
 pub mod parquet_native; // parquet_*: builtins over `parquet`
 pub mod fft_native; // fft, ifft, fft_mag, dominant_freq
+pub mod trace_native; // image_read, trace_contours, simplify_path, join_contours, resample_path
 pub mod redis_native; // redis_connect / redis_cmd / redis_pipeline / redis_close (RESP2 client)
 #[cfg(feature = "sqlite")]
 pub mod sqlite_engine; // SQLite embedded in the binary (`--features sqlite`)

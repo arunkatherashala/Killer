@@ -1,0 +1,236 @@
+# Image trace exit tests (pre-registered in DOCS/IMAGE_TRACE.md). Needs TRACE_IMG_DIR (see scripts/image_trace_check.sh).
+import "../examples/image_to_epicycles_lib.killer"
+
+dir = env_get("TRACE_IMG_DIR")
+
+fn img(name) {
+  return dir + "/" + name
+}
+
+fn near(a, b, tol) {
+  return abs(a - b) <= tol
+}
+
+fn luma(r, g, b) {
+  return 0.299 * r + 0.587 * g + 0.114 * b
+}
+
+fn same_gray(px, want) {
+  if len(px) != len(want) {
+    return false
+  }
+  for i in range(len(want)) {
+    if not near(px[i], want[i], 0.5) {
+      return false
+    }
+  }
+  return true
+}
+
+gray_want = [0, 64, 128, 255, 10, 20, 30, 40, 255, 200, 100, 0]
+rgb_want = [luma(255, 0, 0), luma(0, 255, 0), luma(0, 0, 255), 255,
+            0, 128, luma(255, 255, 0), luma(0, 255, 255),
+            luma(255, 0, 255), luma(200, 50, 50), 100, luma(10, 20, 30)]
+
+fn check_dims(r, w, h) {
+  return r[0] == w and r[1] == h and len(r[2]) == w * h
+}
+
+test "loader: P5 and P2 gray" {
+  if dir == null {
+    return
+  }
+  a = image_read(img("tiny_p5.pgm"))
+  assert_true(check_dims(a, 4, 3))
+  assert_true(same_gray(a[2], gray_want))
+  b = image_read(img("tiny_p2.pgm"))
+  assert_true(check_dims(b, 4, 3))
+  assert_true(same_gray(b[2], gray_want))
+}
+
+test "loader: P6 and P3 colour" {
+  if dir == null {
+    return
+  }
+  a = image_read(img("tiny_p6.ppm"))
+  assert_true(check_dims(a, 4, 3))
+  assert_true(same_gray(a[2], rgb_want))
+  b = image_read(img("tiny_p3.ppm"))
+  assert_true(same_gray(b[2], rgb_want))
+}
+
+test "loader: BMP24 bottom-up, with and without row padding" {
+  if dir == null {
+    return
+  }
+  a = image_read(img("tiny_bmp24.bmp"))
+  assert_true(check_dims(a, 4, 3))
+  assert_true(same_gray(a[2], rgb_want))
+  b = image_read(img("tiny_bmp24_w3.bmp"))
+  assert_true(check_dims(b, 3, 3))
+  want = [rgb_want[0], rgb_want[1], rgb_want[2], rgb_want[4], rgb_want[5], rgb_want[6], rgb_want[8], rgb_want[9], rgb_want[10]]
+  assert_true(same_gray(b[2], want))
+}
+
+test "loader: BMP8 palette" {
+  if dir == null {
+    return
+  }
+  a = image_read(img("tiny_bmp8.bmp"))
+  r = luma(255, 0, 0)
+  b = luma(0, 0, 255)
+  assert_true(check_dims(a, 4, 3))
+  assert_true(same_gray(a[2], [0, 255, r, b, b, r, 255, 0, 255, 255, 0, 0]))
+}
+
+test "loader: PNG gray and RGB" {
+  if dir == null {
+    return
+  }
+  a = image_read(img("tiny_png_gray.png"))
+  assert_true(check_dims(a, 4, 3))
+  assert_true(same_gray(a[2], gray_want))
+  b = image_read(img("tiny_png_rgb.png"))
+  assert_true(check_dims(b, 4, 3))
+  assert_true(same_gray(b[2], rgb_want))
+}
+
+test "loader: big PGM, PNG and BMP of the same circle agree" {
+  if dir == null {
+    return
+  }
+  a = image_read(img("circle.pgm"))
+  b = image_read(img("circle.png"))
+  c = image_read(img("circle.bmp"))
+  assert_true(check_dims(a, 256, 256))
+  assert_true(same_gray(a[2], b[2]))
+  assert_true(same_gray(a[2], c[2]))
+}
+
+test "circle perimeter within 2 percent" {
+  if dir == null {
+    return
+  }
+  r = image_read(img("circle.pgm"))
+  cs = trace_contours(r[2], r[0], r[1], 128)
+  assert_eq(len(cs), 1)
+  per = path_length(cs[0])
+  want = 2 * PI * 60
+  print("circle perimeter " + str(per) + " vs " + str(want))
+  assert_true(abs(per - want) / want < 0.02)
+}
+
+test "contour counts" {
+  if dir == null {
+    return
+  }
+  for pair in [["circle", 1], ["star", 1], ["flower", 1], ["letter_k", 1], ["twoblob", 2]] {
+    r = image_read(img(pair[0] + ".pgm"))
+    cs = trace_contours(r[2], r[0], r[1], -1, 12)
+    assert_eq(len(cs), pair[1])
+  }
+}
+
+test "joined path is one list with pen-up flags" {
+  if dir == null {
+    return
+  }
+  r = trace_image(img("twoblob.pgm"), -1, 0.7, 1024, 12, false)
+  j = r["joined"]
+  ups = 0
+  for p in j {
+    assert_eq(len(p), 3)
+    if p[2] != 0 {
+      ups = ups + 1
+    }
+  }
+  assert_eq(ups, 1)
+  rs = r["path"]
+  assert_eq(len(rs), 1024)
+  flagged = 0
+  for p in rs {
+    if p[2] != 0 {
+      flagged = flagged + 1
+    }
+  }
+  assert_true(flagged > 0)
+  one = trace_image(img("circle.pgm"), -1, 0.7, 1024, 12, false)
+  for p in one["joined"] {
+    assert_eq(p[2], 0)
+  }
+}
+
+fn rms_of(name) {
+  r = trace_image(img(name + ".pgm"), -1, 0.7, 1024, 12, false)
+  e = fit_error(r["path"], 300)
+  print(name + " n=300 rms=" + str(e[0] * 100) + "% max=" + str(e[1] * 100) + "%")
+  return e[0]
+}
+
+test "fourier error at n=300" {
+  if dir == null {
+    return
+  }
+  assert_true(rms_of("circle") < 0.005)
+  assert_true(rms_of("star") < 0.01)
+  assert_true(rms_of("flower") < 0.015)
+  assert_true(rms_of("letter_k") < 0.03)
+}
+
+test "pen-up excluded from error (twoblob)" {
+  if dir == null {
+    return
+  }
+  assert_true(rms_of("twoblob") < 0.03)
+}
+
+test "noisy circle: otsu, one contour, error" {
+  if dir == null {
+    return
+  }
+  r = image_read(img("noisy_circle.pgm"))
+  t = otsu_threshold(r[2])
+  assert_true(t > 90 and t < 165)
+  cs = trace_contours(r[2], r[0], r[1], -1, 30)
+  assert_eq(len(cs), 1)
+  assert_true(rms_of("noisy_circle") < 0.02)
+}
+
+test "svg well formed and circle cap" {
+  if dir == null {
+    return
+  }
+  r = trace_image(img("letter_k.pgm"), -1, 0.7, 1024, 12, false)
+  svg = epicycle_svg_n(r["path"], 400, 300, 12, 24)
+  assert_true(svg_balanced(svg))
+  assert_true(contains(svg, "<svg"))
+  assert_true(contains(svg, "<path"))
+  assert_true(contains(svg, "<animate"))
+  # circles: the epicycles plus the one pen tip
+  circles = count_of(svg, "<circle")
+  print("circles in svg: " + str(circles))
+  assert_true(circles >= 100)
+  assert_true(circles <= 301)
+}
+
+test "256x256 processing under 2 s" {
+  if dir == null {
+    return
+  }
+  t0 = time_ms()
+  r = trace_image(img("letter_k.pgm"), -1, 0.7, 1024, 12, false)
+  e = fit_error(r["path"], 300)
+  dt = time_ms() - t0
+  print("process ms: " + str(dt))
+  assert_true(dt < 2000)
+}
+
+test "circle cap is enforced when more coefficients are kept" {
+  if dir == null {
+    return
+  }
+  r = trace_image(img("letter_k.pgm"), -1, 0.7, 1024, 12, false)
+  svg = epicycle_svg_n(r["path"], 400, 50, 12, 24)
+  assert_true(svg_balanced(svg))
+  assert_eq(count_of(svg, "<circle"), 51)
+}
