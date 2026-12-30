@@ -139,7 +139,7 @@ fn iv_outside_root_and_symlink_escape_refused() {
             per_file,
             ..root(&cache)
         };
-        let s = cache_mgr::scan(&[r.clone()]);
+        let s = cache_mgr::scan(std::slice::from_ref(&r));
         assert_eq!(s.refused.len(), usize::from(made));
         assert!(s.entries.iter().all(|e| !e.path.ends_with("link")));
         let p = cache_mgr::plan(&s, &cfg(0, 1, true), true, SystemTime::now(), SystemTime::now());
