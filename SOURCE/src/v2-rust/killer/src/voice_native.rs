@@ -5,6 +5,8 @@
 //!   `"phrases"`: array of strings: a command grammar, the recognizer only reports one of these phrases (accurate,
 //!   because the vocabulary is closed);
 //!   `"dictation"`: true to also load free dictation, switched on and off with `voice_dictation`;
+//!   `"accept_low"`: true to also report a rejected (low-confidence) result when its best guess is exactly one of
+//!   the phrases, which helps an untrained voice profile but accepts more mishearings;
 //!   `"wav"`: a path: recognize that WAV file instead of the microphone (for tests and batch work).
 //! * `voice_listen(h, timeout_ms)` -> the recognized text (lower case, a string), `null` after `timeout_ms` with
 //!   nothing heard, `false` once a WAV file has been fully read.
@@ -14,6 +16,7 @@
 //!
 //! The COM interfaces are called through their vtables by hand (no crates); every index below is the method's
 //! position in the interface as declared in the Windows SDK's `sapi.h`.
+#![allow(unsafe_code)] // COM calls through vtables; every unsafe block is confined to `sapi` and works on objects this module owns
 
 use crate::error::VmError;
 use crate::value::Value;
@@ -47,6 +50,7 @@ pub(crate) fn grammar_xml(phrases: &[String]) -> String {
 struct Options {
     phrases: Vec<String>,
     dictation: bool,
+    accept_low: bool,
     wav: Option<String>,
 }
 
@@ -54,6 +58,7 @@ fn parse_options(name: &str, args: &[Value]) -> Result<Options, VmError> {
     let mut o = Options {
         phrases: Vec::new(),
         dictation: false,
+        accept_low: false,
         wav: None,
     };
     let Some(first) = args.first() else { return Ok(o) };
@@ -79,6 +84,9 @@ fn parse_options(name: &str, args: &[Value]) -> Result<Options, VmError> {
     }
     if let Some(Value::Bool(b)) = d.get("dictation") {
         o.dictation = b;
+    }
+    if let Some(Value::Bool(b)) = d.get("accept_low") {
+        o.accept_low = b;
     }
     match d.get("wav") {
         None | Some(Value::Null) => {}
@@ -191,8 +199,13 @@ mod sapi {
 
     const CLSCTX_ALL: u32 = 0x17;
     const SPEI_END_SR_STREAM: u16 = 34;
+    const SPEI_SOUND_START: u16 = 35;
+    const SPEI_SOUND_END: u16 = 36;
     const SPEI_RECOGNITION: u16 = 38;
+    const SPEI_HYPOTHESIS: u16 = 39;
     const SPEI_FALSE_RECOGNITION: u16 = 43;
+    const SPEI_INTERFERENCE: u16 = 44;
+    const SPEI_SR_AUDIO_LEVEL: u16 = 50;
     /// `SPFEI_FLAGCHECK`: bits 30 and 33 must be set in every event-interest mask.
     const FLAGCHECK: u64 = (1 << 30) | (1 << 33);
     const SPET_LPARAM_IS_TOKEN: u16 = 1;
@@ -231,7 +244,14 @@ mod sapi {
         }
     }
 
+    fn tracing() -> bool {
+        std::env::var_os("KILLER_VOICE_TRACE").is_some()
+    }
+
     fn check(step: &str, hr: i32) -> Result<(), String> {
+        if tracing() {
+            eprintln!("voice: {step} -> 0x{:08X}", hr as u32);
+        }
         if hr < 0 {
             Err(format!("{step} failed (0x{:08X})", hr as u32))
         } else {
@@ -256,6 +276,8 @@ mod sapi {
         dictation: Obj,
         input: Obj,
         pending: VecDeque<String>,
+        accept_low: bool,
+        phrases: Vec<String>,
         ended: bool,
     }
 
@@ -277,6 +299,8 @@ mod sapi {
                     dictation: std::ptr::null_mut(),
                     input: std::ptr::null_mut(),
                     pending: VecDeque::new(),
+                    accept_low: o.accept_low,
+                    phrases: o.phrases.clone(),
                     ended: false,
                 };
                 match s.setup(o) {
@@ -303,7 +327,7 @@ mod sapi {
             check("creating the recognizer", hr)?;
 
             // input: a WAV file, or the default microphone
-            let set_input: unsafe extern "system" fn(Obj, Obj, i32) -> i32 = method(self.recognizer, 5);
+            let set_input: unsafe extern "system" fn(Obj, Obj, i32) -> i32 = method(self.recognizer, 9);
             if let Some(path) = &o.wav {
                 let hr = CoCreateInstance(
                     &CLSID_SP_STREAM,
@@ -321,6 +345,7 @@ mod sapi {
                     bind(self.input, w.as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0),
                 )?;
             } else {
+                // the multimedia-system audio object opens the default microphone
                 let hr = CoCreateInstance(
                     &CLSID_SP_MMAUDIO_IN,
                     std::ptr::null_mut(),
@@ -332,17 +357,28 @@ mod sapi {
             }
             check("selecting the audio input", set_input(self.recognizer, self.input, 1))?;
 
-            let create_context: unsafe extern "system" fn(Obj, *mut Obj) -> i32 = method(self.recognizer, 8);
+            let create_context: unsafe extern "system" fn(Obj, *mut Obj) -> i32 = method(self.recognizer, 12);
             check(
                 "creating the recognition context",
                 create_context(self.recognizer, &mut self.context),
             )?;
             let set_event: unsafe extern "system" fn(Obj) -> i32 = method(self.context, 7);
             check("enabling notifications", set_event(self.context))?;
-            let interest = (1u64 << SPEI_RECOGNITION)
+            let mut interest = (1u64 << SPEI_RECOGNITION)
                 | (1u64 << SPEI_END_SR_STREAM)
                 | (1u64 << SPEI_FALSE_RECOGNITION)
                 | FLAGCHECK;
+            if tracing() {
+                for e in [
+                    SPEI_SOUND_START,
+                    SPEI_SOUND_END,
+                    SPEI_HYPOTHESIS,
+                    SPEI_INTERFERENCE,
+                    SPEI_SR_AUDIO_LEVEL,
+                ] {
+                    interest |= 1u64 << e;
+                }
+            }
             let set_interest: unsafe extern "system" fn(Obj, u64, u64) -> i32 = method(self.context, 10);
             check("selecting events", set_interest(self.context, interest, interest))?;
 
@@ -378,7 +414,7 @@ mod sapi {
             if self.commands.is_null() && self.dictation.is_null() {
                 return Err("give \"phrases\" (a command list) or \"dictation\": true".into());
             }
-            let set_state: unsafe extern "system" fn(Obj, i32) -> i32 = method(self.recognizer, 13);
+            let set_state: unsafe extern "system" fn(Obj, i32) -> i32 = method(self.recognizer, 17);
             check("starting recognition", set_state(self.recognizer, 1))?;
             Ok(())
         }
@@ -416,7 +452,10 @@ mod sapi {
                         lparam: 0,
                     }; 8];
                     let mut got = 0u32;
-                    check("reading events", get_events(self.context, 8, buf.as_mut_ptr(), &mut got))?;
+                    let hr = get_events(self.context, 8, buf.as_mut_ptr(), &mut got);
+                    if hr < 0 {
+                        return Err(format!("reading events failed (0x{:08X})", hr as u32));
+                    }
                     if got == 0 {
                         return Ok(());
                     }
@@ -428,7 +467,28 @@ mod sapi {
                                     self.pending.push_back(t);
                                 }
                             }
+                            SPEI_FALSE_RECOGNITION if e.param_type == SPET_LPARAM_IS_OBJECT && !object.is_null() => {
+                                // the recognizer's best guess was below its confidence bar
+                                let guess = phrase_text(object);
+                                if tracing() {
+                                    eprintln!("voice: rejected, best guess {guess:?}");
+                                }
+                                if let Some(t) = guess {
+                                    if self.accept_low && self.phrases.contains(&t) {
+                                        self.pending.push_back(t);
+                                    }
+                                }
+                            }
                             SPEI_END_SR_STREAM => self.ended = true,
+                            SPEI_HYPOTHESIS if tracing() && !object.is_null() => {
+                                eprintln!("voice: hypothesis '{}'", phrase_text(object).unwrap_or_default());
+                            }
+                            SPEI_SR_AUDIO_LEVEL if tracing() => eprintln!("voice: audio level {}", e.wparam),
+                            SPEI_SOUND_START | SPEI_SOUND_END | SPEI_FALSE_RECOGNITION | SPEI_INTERFERENCE
+                                if tracing() =>
+                            {
+                                eprintln!("voice: event {} (wparam {})", e.id, e.wparam);
+                            }
                             _ => {}
                         }
                         match e.param_type {
@@ -461,7 +521,10 @@ mod sapi {
                 // SAFETY: WaitForNotifyEvent is ISpNotifySource method 8; it returns S_OK or S_FALSE (timeout).
                 unsafe {
                     let wait_event: unsafe extern "system" fn(Obj, u32) -> i32 = method(self.context, 8);
-                    check("waiting for speech", wait_event(self.context, wait.max(1)))?;
+                    let hr = wait_event(self.context, wait.max(1));
+                    if hr < 0 {
+                        return Err(format!("waiting for speech failed (0x{:08X})", hr as u32));
+                    }
                 }
             }
         }
@@ -483,8 +546,7 @@ mod sapi {
 
     /// The whole text of a recognition result (an `ISpRecoResult`, which is an `ISpPhrase`), lower case.
     unsafe fn phrase_text(result: Obj) -> Option<String> {
-        let get_text: unsafe extern "system" fn(Obj, u32, u32, i32, *mut *mut u16, *mut u8) -> i32 =
-            method(result, 5);
+        let get_text: unsafe extern "system" fn(Obj, u32, u32, i32, *mut *mut u16, *mut u8) -> i32 = method(result, 5);
         let mut text: *mut u16 = std::ptr::null_mut();
         if get_text(
             result,
