@@ -1458,32 +1458,32 @@ fn accept_loop(
     idle: Option<Duration>,
     limit: usize,
 ) -> Result<(), String> {
-    let mut wake = listener.local_addr().map_err(|e| format!("accept failed: {}", e))?;
-    if wake.ip().is_unspecified() {
-        wake.set_ip(if wake.is_ipv4() {
-            std::net::Ipv4Addr::LOCALHOST.into()
-        } else {
-            std::net::Ipv6Addr::LOCALHOST.into()
-        });
-    }
+    let poll = idle.is_some();
     listener
-        .set_nonblocking(false)
+        .set_nonblocking(poll)
         .map_err(|e| format!("accept failed: {}", e))?;
     let done = Arc::new(AtomicBool::new(false));
-    {
+    // Hot path (no idle_timeout): a blocking accept() plus a watchdog thread that
+    // self-connects to unblock it on stop/close. Idle path (idle_timeout set): a
+    // non-blocking accept() polled every WATCH_EVERY, so the loop enforces
+    // stop/close/idle itself with no self-connect wake — robust on every OS (the
+    // self-connect did not reliably unblock a blocking accept() on Linux, so an
+    // idle server never returned there).
+    if !poll {
+        let mut wake = listener.local_addr().map_err(|e| format!("accept failed: {}", e))?;
+        if wake.ip().is_unspecified() {
+            wake.set_ip(if wake.is_ipv4() {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            });
+        }
         let (pool, done) = (Arc::clone(pool), Arc::clone(&done));
         std::thread::Builder::new()
             .name("killer-http-watch".to_string())
             .spawn(move || {
                 while !done.load(Ordering::SeqCst) {
                     std::thread::sleep(WATCH_EVERY);
-                    if let Some(d) = idle {
-                        let ms = |a: &AtomicU64| pool.born + Duration::from_millis(a.load(Ordering::SeqCst));
-                        let last = ms(&pool.last_accept_ms).max(ms(&pool.last_done_ms));
-                        if pool.open.load(Ordering::SeqCst) == 0 && last.elapsed() >= d {
-                            pool.closing.store(true, Ordering::SeqCst);
-                        }
-                    }
                     if (stop_requested() || pool.closing.load(Ordering::SeqCst)) && !done.load(Ordering::SeqCst) {
                         // wake the blocked accept (retried on the next round until the loop has ended)
                         let _ = TcpStream::connect_timeout(&wake, Duration::from_secs(1));
@@ -1495,6 +1495,13 @@ fn accept_loop(
     let result = loop {
         if stop_requested() || pool.closing.load(Ordering::SeqCst) {
             break Ok(());
+        }
+        if let Some(d) = idle {
+            let ms = |a: &AtomicU64| pool.born + Duration::from_millis(a.load(Ordering::SeqCst));
+            let last = ms(&pool.last_accept_ms).max(ms(&pool.last_done_ms));
+            if pool.open.load(Ordering::SeqCst) == 0 && last.elapsed() >= d {
+                break Ok(());
+            }
         }
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1527,11 +1534,15 @@ fn accept_loop(
                     connection_dropped("accept", &e);
                 }
             }
+            // poll mode (idle_timeout): nothing waiting — pause a tick, then the
+            // loop top re-checks stop/close/idle.
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(WATCH_EVERY);
+            }
             Err(e)
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::Interrupted
-                        | std::io::ErrorKind::WouldBlock
                         | std::io::ErrorKind::ConnectionAborted
                         | std::io::ErrorKind::ConnectionReset
                 ) => {}
