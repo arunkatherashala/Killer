@@ -7,12 +7,15 @@
 //! behind the `Provider` trait. v0.1 proves the engine against a mock
 //! provider; AWS S3 is the first real provider (next milestone).
 //! Architecture: DOCS/KIE_ARCHITECTURE.md
+pub mod aws;
 pub mod graph;
 pub mod ir;
 pub mod plan;
 pub mod policy;
 pub mod provider;
+pub mod sha256;
 pub mod state;
+pub mod syntax;
 
 #[cfg(test)]
 mod tests {
@@ -188,5 +191,83 @@ mod tests {
         let imported = provider.import("mock.bucket", &obs.provider_id).unwrap();
         assert_eq!(imported.props["versioning"], Value::Bool(true));
         assert!(provider.import("mock.bucket", "mock://nope").is_err());
+    }
+
+    #[test]
+    fn sha256_known_vectors() {
+        assert_eq!(super::sha256::sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(super::sha256::sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    }
+    #[test]
+    fn sigv4_aws_documented_example() {
+        // AWS SigV4 test-suite style check: deterministic, scope + signature shape.
+        let creds = super::aws::Credentials{access_key:"AKIDEXAMPLE".into(),
+            secret_key:"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(), session_token:None};
+        let a = super::aws::sigv4_authorization(&creds,"us-east-1","s3","GET",
+            "examplebucket.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
+        assert!(a.contains("Credential=AKIDEXAMPLE/20270101/us-east-1/s3/aws4_request"), "{}", a);
+        assert!(a.contains("Signature=") && a.len() > 120);
+        let b = super::aws::sigv4_authorization(&creds,"us-east-1","s3","PUT",
+            "examplebucket.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
+        assert_ne!(a, b); // method changes signature
+        assert!(!format!("{:?}", creds).contains("wJalr")); // secret never in Debug
+    }
+    #[test]
+    fn s3_provider_mock_http_create_read_delete() {
+        use super::aws::{Credentials, HttpResponse, MockTransport, S3Provider};
+        use super::provider::Provider;
+        let creds = Credentials{access_key:"AKIDEXAMPLE".into(), secret_key:"secret".into(), session_token:None};
+        let mut tags = BTreeMap::new(); tags.insert("env".to_string(), Value::s("prod"));
+        let r = Resource::new("aws.s3.bucket","lake")
+            .prop("bucket_name", Value::s("kore-lake-123"))
+            .prop("versioning", Value::Bool(true)).prop("tags", Value::Map(tags));
+        let mut p = S3Provider::new(MockTransport::default(), creds, "ap-south-1");
+        let obs = p.create(&r).unwrap();
+        assert_eq!(obs.provider_id, "s3://kore-lake-123");
+        let reqs = &p.transport.requests;
+        assert_eq!(reqs.len(), 3); // create + versioning + tagging
+        assert!(reqs[0].url.contains("kore-lake-123.s3.ap-south-1.amazonaws.com"));
+        assert!(reqs[0].body.contains("ap-south-1"));
+        assert!(reqs[1].url.contains("versioning") && reqs[1].body.contains("Enabled"));
+        assert!(reqs[2].body.contains("prod"));
+        assert!(reqs.iter().all(|q| q.headers.iter().any(|(k,v)| k=="authorization" && v.starts_with("AWS4-HMAC-SHA256"))));
+        // read: HEAD 200, versioning Enabled, tagging XML
+        p.transport.responses = vec![
+            HttpResponse{status:200, body:String::new()},
+            HttpResponse{status:200, body:"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>".into()},
+            HttpResponse{status:200, body:"<Tagging><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>".into()}];
+        let read = p.read("aws.s3.bucket", "s3://kore-lake-123").unwrap().unwrap();
+        assert_eq!(read.props["versioning"], Value::Bool(true));
+        // 404 -> None (drift/deleted outside)
+        p.transport.responses = vec![HttpResponse{status:404, body:String::new()}];
+        assert!(p.read("aws.s3.bucket", "s3://gone-bucket").unwrap().is_none());
+        // invalid bucket name rejected before any HTTP
+        let bad = Resource::new("aws.s3.bucket","x").prop("bucket_name", Value::s("Bad_Name!"));
+        assert!(p.create(&bad).is_err());
+        // non-empty delete error surfaces loudly
+        p.transport.responses = vec![HttpResponse{status:409, body:"<Error><Code>BucketNotEmpty</Code></Error>".into()}];
+        assert!(format!("{}", p.delete("aws.s3.bucket","s3://kore-lake-123").unwrap_err()).contains("BucketNotEmpty"));
+    }
+    #[test]
+    fn syntax_lowers_to_kir_and_plans() {
+        let src = r#"system "kore-platform" {
+            resource aws.s3.bucket lake {
+                bucket_name = "kore-lake-123"
+                versioning = true
+                protected = true
+                tags = { env = "prod" }
+            }
+            resource mock.queue jobs { retention = 7 depends_on = ["aws.s3.bucket.lake"] }
+        }"#;
+        let s = super::syntax::parse_system(src).unwrap();
+        assert_eq!(s.resources.len(), 2);
+        assert!(s.resources["aws.s3.bucket.lake"].protected);
+        let state = State::new("kore-platform");
+        let p = plan(&s, &state, &BTreeMap::new(), &["bucket_name".into()]).unwrap();
+        assert_eq!(p.steps[0].resource_id, "aws.s3.bucket.lake");
+        assert!(super::syntax::parse_system("system x { resource a.b c { k = } }").is_err());
+        assert!(super::syntax::parse_system("system x { resource a.b c {} resource a.b c {} }").is_err());
     }
 }
