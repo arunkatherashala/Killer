@@ -22,7 +22,7 @@ impl std::fmt::Debug for Credentials {
         write!(
             f,
             "Credentials({}… redacted)",
-            &self.access_key.chars().take(4).collect::<String>()
+            self.access_key.chars().take(4).collect::<String>()
         )
     }
 }
