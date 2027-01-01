@@ -554,6 +554,13 @@ Dicts: string, number or bool keys; a missing key reads as `null`. Insertion ord
 removes a key; `in` tests for a key. `for k in d` yields the keys and `for k, v in d` yields key and
 value (it iterates the `[key, value]` pairs; any non-dict is iterated as before).
 
+**Keys in a dict literal.** A bare identifier before the `:` is the *literal string* of that name:
+`{name: "Alice"}` is the same as `{"name": "Alice"}`, even if a variable called `name` exists. To use
+a variable's value (or any expression) as the key, wrap it in parentheses: `{(x): 1}` uses the value
+of `x`, and `{(a + b): 1}` uses the computed sum. Quoted keys (`{"name": 1}`) always mean the literal
+string. (In a dict *comprehension* like `{k: k * 2 for k in range(3)}` the key `k` is the loop
+variable, as usual.)
+
 ```killer
 d = {"a": 1}
 d["b"] = 2

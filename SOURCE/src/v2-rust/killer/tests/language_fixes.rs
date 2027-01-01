@@ -58,7 +58,7 @@ println(x in [5.0])
 println([7, 5].index_of(x))
 println(contains([1, 5], x))
 println(x in {"5": 1})
-println({x: "v"}[5])
+println({(x): "v"}[5])
 println(x == 5.0)
 println(json_stringify([b]))
 println(type(json_parse("[12345678901234567890]")[0]))
@@ -69,6 +69,24 @@ println(int(true))
         run(src),
         "5\nbigint\n12345678901234567890\nbigint\n-12345678901234567890\n42\n5\n12345678901234567890\n3\n12345678901234567890\n12345678901234567895\n5\n[2.5, 3, 5, 12345678901234567890]\n[0, 1, 2, 3, 4]\nA\ntrue\ntrue\ntrue\n1\ntrue\ntrue\nv\ntrue\n[12345678901234567890]\nbigint\n[12345678901234567890, 7, 1.5]\n1"
     );
+}
+
+#[test]
+fn dict_literal_bareword_keys_are_literal_parens_are_computed() {
+    // Bareword identifier keys are literal strings (JS-style): {name: v} == {"name": v}.
+    // To use a variable/expression as the key, parenthesize it: {(x): v}.
+    let src = r#"name = "ignored"
+d = {name: "Alice", age: 30}
+println(d["name"])
+println(d["age"])
+x = 5
+e = {(x): "by-var", (x + 1): "plus"}
+println(e[5])
+println(e[6])
+k = "dyn"
+println({(k): 1}["dyn"])
+"#;
+    assert_eq!(run(src), "Alice\n30\nby-var\nplus\n1");
 }
 
 #[test]
