@@ -147,17 +147,26 @@ fn widget_to_layout(widget: &Widget, index: usize) -> LayoutNode {
                 ..LayoutNode::default()
             }
         }
-        Widget::Tabs { children, .. } => {
+        Widget::Tabs { children, active, .. } => {
+            // Lay out ONLY the active panel (matches `widget_children`, which the
+            // renderer walks). Reserve the tab-strip height (26px) as top padding
+            // so the panel is placed below the strip, and let the height grow to
+            // fit that single panel instead of a fixed 200px gap.
             let cn: Vec<LayoutNode> = children
-                .iter()
-                .enumerate()
-                .map(|(i, c)| widget_to_layout(c, i))
+                .get(*active)
+                .map(|c| widget_to_layout(c, 0))
+                .into_iter()
                 .collect();
             LayoutNode {
                 id,
                 direction: FlexDirection::Column,
                 children: cn,
-                height: Unit::Px(200.0),
+                padding: BoxEdges {
+                    top: 30.0,
+                    right: 0.0,
+                    bottom: 4.0,
+                    left: 0.0,
+                },
                 ..LayoutNode::default()
             }
         }
@@ -996,5 +1005,69 @@ mod tests {
             ],
         };
         assert_eq!(count_nodes(&w), 4);
+    }
+
+    /// Regression test for the "Full Demo" overlap bug: build the full demo model,
+    /// run the real widget->layout + flex pass, and assert (a) no two sibling
+    /// rectangles overlap and (b) y strictly increases down every vertical column.
+    #[test]
+    fn full_demo_layout_no_overlap_and_flows_down() {
+        fn overlaps(a: &ComputedLayout, b: &ComputedLayout) -> bool {
+            let eps = 0.01;
+            a.x + eps < b.x + b.width
+                && b.x + eps < a.x + a.width
+                && a.y + eps < b.y + b.height
+                && b.y + eps < a.y + a.height
+        }
+        fn check(node: &LayoutNode) {
+            for i in 0..node.children.len() {
+                for j in (i + 1)..node.children.len() {
+                    let a = &node.children[i].computed;
+                    let b = &node.children[j].computed;
+                    assert!(
+                        !overlaps(a, b),
+                        "siblings '{}' {:?} and '{}' {:?} overlap under '{}'",
+                        node.children[i].id,
+                        a,
+                        node.children[j].id,
+                        b,
+                        node.id
+                    );
+                }
+            }
+            if matches!(node.direction, FlexDirection::Column) {
+                for w in node.children.windows(2) {
+                    assert!(
+                        w[1].computed.y > w[0].computed.y,
+                        "vertical container '{}': child '{}' (y={}) is not below '{}' (y={})",
+                        node.id,
+                        w[1].id,
+                        w[1].computed.y,
+                        w[0].id,
+                        w[0].computed.y
+                    );
+                }
+            }
+            for c in &node.children {
+                check(c);
+            }
+        }
+
+        let patch = UiPatch::demo_full();
+        let win = &patch.windows[0];
+        let mut ln = widget_to_layout(&win.root, 0);
+        compute_layout(&mut ln, 780.0, 1400.0);
+
+        // The Tabs node must lay out ONLY its single active panel.
+        fn find<'a>(n: &'a LayoutNode, id: &str) -> Option<&'a LayoutNode> {
+            if n.id == id {
+                return Some(n);
+            }
+            n.children.iter().find_map(|c| find(c, id))
+        }
+        let tabs = find(&ln, "demo_tabs").expect("tabs node present");
+        assert_eq!(tabs.children.len(), 1, "Tabs must lay out only the active panel");
+
+        check(&ln);
     }
 }

@@ -5,6 +5,48 @@
 
 use super::style::{AlignItems, BoxEdges, Display, FlexDirection, FlexWrap, JustifyContent, Unit};
 
+// ── Intrinsic (content) sizing ─────────────────────────────────────────────────
+
+/// Content-based size of `node` along one axis — width when `want_width` is true,
+/// otherwise height.
+///
+/// The flex pass has no content-measurement step, so a container whose size along
+/// an axis is [`Unit::Auto`] would otherwise report `0.0` as its flex-basis and let
+/// its siblings collapse on top of each other. This walks the subtree bottom-up:
+/// along the node's main axis it sums child sizes (plus gaps); along the cross axis
+/// it takes the max. Each child's margin and the node's own padding are included.
+fn intrinsic_size(node: &LayoutNode, want_width: bool) -> f64 {
+    // An explicit px size in the requested axis always wins.
+    if let Unit::Px(v) = if want_width { node.width } else { node.height } {
+        return v;
+    }
+    if node.children.is_empty() || matches!(node.display, Display::None) {
+        return 0.0;
+    }
+    let node_is_row = matches!(node.direction, FlexDirection::Row | FlexDirection::RowReverse);
+    let pad = if want_width {
+        node.padding.horizontal()
+    } else {
+        node.padding.vertical()
+    };
+    let child_outer = |c: &LayoutNode| {
+        let margin = if want_width {
+            c.margin.horizontal()
+        } else {
+            c.margin.vertical()
+        };
+        intrinsic_size(c, want_width) + margin
+    };
+    // When the requested axis is the node's main axis the children stack (sum +
+    // gaps); on the cross axis they overlap, so take the widest/tallest.
+    if want_width == node_is_row {
+        let gap_total = node.gap * node.children.len().saturating_sub(1) as f64;
+        node.children.iter().map(child_outer).sum::<f64>() + gap_total + pad
+    } else {
+        node.children.iter().map(child_outer).fold(0.0_f64, f64::max) + pad
+    }
+}
+
 // ── Computed layout result ───────────────────────────────────────────────────
 
 /// Final computed position and size for a layout node.
@@ -423,7 +465,9 @@ fn resolve_flex_basis(child: &LayoutNode, is_row: bool, parent_main: f64) -> f64
             match size {
                 Unit::Px(v) => v,
                 Unit::Percent(v) => parent_main * v / 100.0,
-                _ => 0.0,
+                // Auto size: measure the child's content so auto-sized containers
+                // get a real main-axis extent instead of collapsing to zero.
+                _ => intrinsic_size(child, is_row),
             }
         }
         _ => 0.0,
@@ -819,6 +863,36 @@ mod tests {
         assert_eq!(cells.len(), 6);
         assert!((cells[0].width - 193.3).abs() < 1.0); // (600 - 2*10) / 3
         assert!((cells[3].y - 205.0).abs() < 1.0); // row1_y = 195 + 10
+    }
+
+    #[test]
+    fn auto_height_containers_stack_without_overlap() {
+        // A column of nested auto-height containers (no explicit height on the
+        // inner columns) must each take their content height and stack top to
+        // bottom — the overlap bug was these collapsing to height 0.
+        let inner_a = LayoutNode::new("a")
+            .add_child(LayoutNode::new("a1").with_size(100.0, 20.0))
+            .add_child(LayoutNode::new("a2").with_size(100.0, 20.0));
+        let inner_b = LayoutNode::new("b")
+            .add_child(LayoutNode::new("b1").with_size(100.0, 30.0))
+            .add_child(LayoutNode::new("b2").with_size(100.0, 30.0));
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 600.0)
+            .with_gap(10.0)
+            .add_child(inner_a)
+            .add_child(inner_b);
+        compute_layout(&mut root, 400.0, 600.0);
+
+        // inner_a content height = 20 + 20 = 40 (no gap on inner).
+        assert_eq!(root.children[0].computed.y, 0.0);
+        assert_eq!(root.children[0].computed.height, 40.0);
+        // inner_b starts after inner_a + gap, not on top of it.
+        assert_eq!(root.children[1].computed.y, 50.0); // 40 + 10 gap
+        assert_eq!(root.children[1].computed.height, 60.0);
+        // Siblings do not overlap on the y axis.
+        let a = root.children[0].computed;
+        let b = root.children[1].computed;
+        assert!(a.y + a.height <= b.y, "containers must not overlap vertically");
     }
 
     #[test]
