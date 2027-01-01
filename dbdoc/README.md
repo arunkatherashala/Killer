@@ -121,6 +121,15 @@ dbdoc is written in Killer and runs on the Killer runtime.
   tables and columns, run queries, sort and filter the results, save them to Downloads, run doctor,
   and stop tunnels. It is read-only unless you switch on *Write mode* for a write target, and it is
   only reachable from your own machine.
+- **UI look and navigation**: a Home page with target cards, sparklines, KPIs and an activity
+  feed; a command palette (Ctrl+K) with fuzzy search over commands, targets, tables and history;
+  themes (Light, Dark, Midnight, High contrast, System) with compact density and reduced motion
+  (Alt+T).
+- **ER diagram** (UI, ER diagram tab): the tables and foreign keys of a target drawn as cards with
+  crow's-foot edges. You can drag, pan, zoom, fit, use the minimap and search, double-click a table
+  to query it, and export SVG or PNG. Card positions are remembered.
+- **Charts** (UI, *Chart* above a result, Alt+C): bar, horizontal bar, line, area, pie, donut and
+  scatter, with X/Y, aggregation, top-N, tooltips and PNG/SVG export.
 - **Discover** (UI, Discover button, or `dbdoc init --scan`): tick AWS profiles and kube contexts,
   scan, review the databases found (RDS/Aurora, DocumentDB, DynamoDB, OpenSearch, database services
   in kube) and add only the ones you choose. Existing targets are never changed, and the previous
@@ -148,7 +157,8 @@ dbdoc is written in Killer and runs on the Killer runtime.
 - **Column profile** (UI, *Profile*): reads the first rows (5,000 by default, up to 50,000) and
   shows per column the nulls, distinct count, min/max/mean, text lengths and most common values,
   like the Compass schema view.
-- **Visual EXPLAIN**: the *Explain* button shows the plan as a tree with cost and time bars, and
+- **Visual EXPLAIN**: the *Explain* button shows the plan as a graph (Graph/Text toggle) with
+  cost and time bars, and
   warns about full scans that keep few rows, sorts that spill to disk and row estimates that are
   far off. *analyze* runs the query for real timings (PostgreSQL in a read-only transaction).
   MySQL, SQLite, DuckDB and Athena plans are shown too.
@@ -320,6 +330,11 @@ monitoring skip the AWS CLI call. A login failure clears the cache and fetches t
 cd tests
 killer test
 ```
+
+The web UI is written in Killer too (`ui_app/`, entry `ui_app/main.killer`). `dbdoc ui` compiles it
+to one JavaScript page at startup with Killer's `js_compile_file`; set `DBDOC_UI_DEV=1` to
+recompile on every page load while you edit it. To see the generated page,
+run `killer js ui_app/main.killer --html -o page.html`.
 
 ## Roadmap
 

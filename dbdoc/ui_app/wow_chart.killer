@@ -6,6 +6,9 @@ WOW_CH = {"result": null, "sql": null, "cfg": null, "open": false, "hidden": {},
 
 fn wow_chart_init() {
     app_on("result", fn(d) { wow_chart_on_result(d) })
+    # a plan or another target replaces the result grid, so the chart of the old result goes too
+    app_on("plan", fn(d) { wow_chart_on_result(null) })
+    app_on("target", fn(d) { wow_chart_on_result(null) })
     app_command("wow.chart.toggle", "Chart the current result", "Charts", fn() { wow_chart_toggle() }, "Alt+C")
     app_command("wow.chart.png", "Chart: export PNG", "Charts", fn() { wow_chart_export("png") }, null)
     app_command("wow.chart.svg", "Chart: export SVG", "Charts", fn() { wow_chart_export("svg") }, null)

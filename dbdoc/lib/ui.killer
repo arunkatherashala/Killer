@@ -13,7 +13,6 @@ import "blast.killer"
 import "perflab.killer"
 import "pii.killer"
 import "replay.killer"
-import "ui_page.killer"
 
 # Settings for the running server (a dict, because functions cannot rebind globals).
 UI = {"token": "", "port": 0, "config": null, "max_rows": 500, "timeout": 300}
