@@ -19,6 +19,7 @@ import "bench.killer"
 import "quality.killer"
 import "watch.killer"
 import "backup.killer"
+import "security.killer"
 
 # Settings for the running server (a dict, because functions cannot rebind globals).
 UI = {"token": "", "port": 0, "config": null, "max_rows": 500, "timeout": 300}
@@ -581,6 +582,7 @@ fn ui_dq(method, path, query, body) {
 
 fn ui_api(method, path, query, body) {
   if bk_api_path(path) { return bk_api(fn() { return ui_config()["config"] }, method, path, query, body) }
+  if sec_api_path(path) { return sec_api(fn() { return ui_config() }, UI["timeout"], method, path, query, body) }
   if path == "/api/queries" { return pf_api_queries(UI["config"], method, query, body) }
   if starts_with(path, "/api/quality/") { return ui_dq(method, path, query, body) }
   if starts_with(path, "/api/watch/") || path == "/api/jobs" || starts_with(path, "/api/jobs/") {

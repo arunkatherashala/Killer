@@ -1,5 +1,6 @@
-# Lets `dbdoc watch` jobs of kind "security" call sec_scan (the security module). Killer resolves function names when
-# the program is compiled, so this file is only imported (in dbdoc.killer) next to the module that
-# defines sec_scan.
+# Lets `dbdoc watch` jobs of kind "security" call sec_scan (lib/security.killer). Killer resolves function names when
+# the program is compiled, so this file imports the module that defines sec_scan.
+
+import "security.killer"
 
 WT_FNS["security"] = fn(cfg, name, opts) { return sec_scan(cfg, name, opts) }

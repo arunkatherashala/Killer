@@ -1,0 +1,192 @@
+# Alerts & jobs (prefix wt_): the "Alerts" header view - firing/pending alerts, the rule list and
+# editor (threshold, anomaly, query, target down), the history timeline, notify channels with
+# "Send test", and the scheduled jobs. Server side: lib\watch.killer (/api/watch/*, /api/jobs*).
+
+import "wt_view.killer"
+import "wt_edit.killer"
+
+# tab: alerts | rules | history | notify | jobs. cfg: /api/watch/rules reply (the raw section).
+wt = {"tab": "alerts", "status": null, "cfg": null, "jobs": null, "timer": null, "busy": false, "history": null}
+
+fn wt_style() {
+    add_style(css({
+        ".wt-head": {"display": "flex", "gap": "10px", "align-items": "center", "flex-wrap": "wrap"},
+        ".wt-head h2": {"margin": "0", "font-size": "18px"},
+        ".wt-runner": {"font-size": "12px", "color": "var(--muted)"},
+        ".wt-runner.on": {"color": "var(--ok)"},
+        ".wt-body": {"flex": "1", "overflow": "auto", "min-height": "0", "display": "flex", "flex-direction": "column", "gap": "10px"},
+        ".wt-chips": {"display": "flex", "gap": "8px", "flex-wrap": "wrap"},
+        ".wt-chip": {"border": "1px solid var(--line)", "border-radius": "8px", "padding": "6px 12px", "background": "var(--panel)", "min-width": "90px"},
+        ".wt-chip b": {"display": "block", "font-size": "20px"},
+        ".wt-chip span": {"font-size": "11px", "color": "var(--muted)", "text-transform": "uppercase"},
+        ".wt-chip.firing b": {"color": "var(--bad)"},
+        ".wt-chip.pending b": {"color": "var(--warn)"},
+        ".wt-chip.ok b": {"color": "var(--ok)"},
+        ".wt-card": {"border": "1px solid var(--line)", "border-left-width": "4px", "border-radius": "8px", "padding": "8px 12px", "background": "var(--panel)", "display": "flex", "gap": "10px", "align-items": "center"},
+        ".wt-card.critical": {"border-left-color": "var(--bad)"},
+        ".wt-card.warning": {"border-left-color": "var(--warn)"},
+        ".wt-card.info": {"border-left-color": "var(--accent)"},
+        ".wt-card .wt-main": {"flex": "1", "min-width": "0"},
+        ".wt-card .wt-t": {"font-weight": "600"},
+        ".wt-card .wt-d": {"font-size": "12px", "color": "var(--muted)", "word-break": "break-word"},
+        ".wt-sev": {"font-size": "10px", "font-weight": "700", "padding": "1px 7px", "border-radius": "9px", "text-transform": "uppercase", "background": "var(--bg)", "color": "var(--muted)"},
+        ".wt-sev.critical": {"background": "var(--bad)", "color": "#fff"},
+        ".wt-sev.warning": {"background": "var(--warn-soft)", "color": "var(--warn)"},
+        ".wt-sev.info": {"background": "var(--accent-soft)", "color": "var(--accent)"},
+        ".wt-st": {"font-size": "11px", "font-weight": "700", "text-transform": "uppercase"},
+        ".wt-st.firing": {"color": "var(--bad)"},
+        ".wt-st.pending": {"color": "var(--warn)"},
+        ".wt-st.ok, .wt-st.resolved": {"color": "var(--ok)"},
+        ".wt-st.disabled, .wt-st.error": {"color": "var(--muted)"},
+        ".wt-wrap": {"overflow": "auto", "border": "1px solid var(--line)", "border-radius": "6px"},
+        ".wt-wrap table.grid": {"width": "100%"},
+        ".wt-acts": {"display": "flex", "gap": "4px", "white-space": "nowrap"},
+        ".wt-acts button": {"padding": "2px 8px", "font-size": "12px"},
+        ".wt-row": {"display": "flex", "gap": "8px", "align-items": "center", "flex-wrap": "wrap"},
+        ".wt-tl": {"list-style": "none", "margin": "0", "padding": "0 0 0 14px", "border-left": "2px solid var(--line)"},
+        ".wt-tl li": {"position": "relative", "padding": "4px 0 8px 10px"},
+        ".wt-tl li::before": {"content": "''", "position": "absolute", "left": "-21px", "top": "8px", "width": "10px", "height": "10px", "border-radius": "50%", "background": "var(--line)"},
+        ".wt-tl li.firing::before, .wt-tl li.job_failed::before": {"background": "var(--bad)"},
+        ".wt-tl li.pending::before": {"background": "var(--warn)"},
+        ".wt-tl li.resolved::before, .wt-tl li.job::before": {"background": "var(--ok)"},
+        ".wt-tl .wt-when": {"font-size": "11px", "color": "var(--muted)"},
+        ".wt-form": {"display": "grid", "grid-template-columns": "repeat(auto-fill, minmax(200px, 1fr))", "gap": "8px 14px"},
+        ".wt-field": {"display": "flex", "flex-direction": "column", "gap": "3px"},
+        ".wt-field.full": {"grid-column": "1 / -1"},
+        ".wt-field > span": {"font-size": "11px", "color": "var(--muted)", "text-transform": "uppercase", "letter-spacing": ".03em"},
+        ".wt-field input, .wt-field select, .wt-field textarea": {"padding": "5px 8px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--bg)", "color": "var(--text)"},
+        ".wt-field textarea": {"font-family": "var(--mono)", "font-size": "12px", "min-height": "70px"},
+        ".wt-hint": {"font-size": "12px", "color": "var(--muted)"},
+        ".wt-problems": {"font-size": "12px", "color": "var(--warn)"}
+    }), "wt")
+}
+
+fn wt_init() {
+    wt_style()
+    app_view("alerts", "Alerts", 60, fn(box) { wt_build(box) }, fn() { wt_show() })
+    app_on("view", fn(id) { wt_on_view(id) })
+    app_command("wt.alerts", "Alerts: firing and pending", "Alerts", fn() { wt_go("alerts") }, null)
+    app_command("wt.rules", "Alerts: rules", "Alerts", fn() { wt_go("rules") }, null)
+    app_command("wt.add_rule", "Alerts: add a rule", "Alerts", fn() { wt_go_add_rule() }, null)
+    app_command("wt.history", "Alerts: history", "Alerts", fn() { wt_go("history") }, null)
+    app_command("wt.notify", "Alerts: notify channels", "Alerts", fn() { wt_go("notify") }, null)
+    app_command("wt.notify_test", "Alerts: send a test notification", "Alerts", fn() { wt_test_all_channels() }, null)
+    app_command("wt.jobs", "Jobs: scheduled jobs", "Alerts", fn() { wt_go("jobs") }, null)
+}
+
+fn wt_go(tab) {
+    wt["tab"] = tab
+    app_show_view("alerts")
+    wt_render_tab()
+}
+
+async fn wt_go_add_rule() {
+    wt_go("rules")
+    if wt["cfg"] == null { await wt_load_cfg() }
+    wt_rule_edit(-1)
+}
+
+fn wt_on_view(id) {
+    if wt["timer"] != null { clear_timer(wt["timer"]) }
+    wt["timer"] = null
+    if id != "alerts" { return null }
+    wt["timer"] = set_interval(fn() { wt_tick() }, 10000)
+}
+
+# ---- shared helpers ----
+
+fn wt_msg(kind, text) { return el("div", {"class": "msg " + kind, "text": text}) }
+
+fn wt_put(box, nodes) {
+    if box == null { return null }
+    clear_children(box)
+    append(box, nodes)
+}
+
+fn wt_when(ms) {
+    if ms == null { return "" }
+    d = new Date(ms)
+    return d.toLocaleString()
+}
+
+fn wt_ago(ms) {
+    if ms == null { return "" }
+    s = floor((Date.now() - ms) / 1000)
+    if s < 0 { return "in " + wt_span(0 - s) }
+    return wt_span(s) + " ago"
+}
+
+fn wt_span(s) {
+    if s < 60 { return str(s) + "s" }
+    if s < 3600 { return str(floor(s / 60)) + "m" }
+    if s < 86400 { return str(floor(s / 3600)) + "h " + str(floor((s % 3600) / 60)) + "m" }
+    return str(floor(s / 86400)) + "d " + str(floor((s % 86400) / 3600)) + "h"
+}
+
+fn wt_num_text(v) {
+    if v == null { return "" }
+    return app_fmt_num(v)
+}
+
+fn wt_sev(s) { return el("span", {"class": "wt-sev " + str(s ?? ""), "text": str(s ?? "")}) }
+
+fn wt_state(s) { return el("span", {"class": "wt-st " + str(s ?? ""), "text": str(s ?? "")}) }
+
+fn wt_field(label, node, full) {
+    cls = "wt-field"
+    if full { cls = cls + " full" }
+    return el("label", {"class": cls}, [el("span", {"text": label}), node])
+}
+
+fn wt_input(id, value, placeholder) {
+    i = el("input", {"id": id, "type": "text", "placeholder": placeholder ?? ""})
+    if value != null { i.value = str(value) }
+    return i
+}
+
+fn wt_select(id, options, value) {
+    s = el("select", {"id": id})
+    for o in options { append(s, [el("option", {"value": o, "text": o})]) }
+    if value != null { s.value = str(value) }
+    return s
+}
+
+fn wt_val(id) {
+    x = by_id(id)
+    if x == null { return "" }
+    return trim(str(x.value))
+}
+
+fn wt_checked(id) {
+    x = by_id(id)
+    return x != null && x.checked
+}
+
+fn wt_table(columns, rows) {
+    head = el("tr", {})
+    for c in columns { append(head, [el("th", {"text": c})]) }
+    tb = el("tbody", {})
+    for r in rows { append(tb, [r]) }
+    return el("div", {"class": "wt-wrap"}, [el("table", {"class": "grid"}, [el("thead", {}, [head]), tb])])
+}
+
+fn wt_td(x) {
+    if type(x) == "string" || type(x) == "number" || x == null { return el("td", {"text": str(x ?? "")}) }
+    return el("td", {}, [x])
+}
+
+fn wt_tr(cells) {
+    tr = el("tr", {})
+    for c in cells { append(tr, [wt_td(c)]) }
+    return tr
+}
+
+# "15" -> 15, "" -> null, anything else stays text (durations like "5m").
+fn wt_num_or_text(s) {
+    if s == null || s == "" { return null }
+    n = Number(s)
+    if !isNaN(n) { return n }
+    return s
+}
+
+fn wt_copy(d) { return json_parse(json_stringify(d)) }

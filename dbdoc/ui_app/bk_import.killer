@@ -1,0 +1,245 @@
+# "Import data" drawer: pick or drop a file, preview it with the inferred schema (editable: type,
+# rename, skip), choose a write target and table, dry run, import (one transaction).
+
+bk_i = {"file": null, "plan": null}
+
+BK_IMPORT_TO = ["sqlite", "duckdb", "postgres", "mysql"]
+BK_I_TYPES = ["integer", "real", "boolean", "date", "timestamp", "text", "json"]
+BK_I_MAX = 20971520
+
+fn bk_open_import() {
+    b = app_drawer("Import data", {"wide": true})
+    picker = el("input", {"type": "file", "id": "bkFile", "accept": ".csv,.tsv,.tab,.txt,.json,.jsonl,.ndjson,.parquet,.kore", "style": "display:none"})
+    drop = el("div", {"class": "bk-drop", "id": "bkDrop", "text": "Drop a CSV, TSV, JSON, JSON lines, Parquet or KORE file here, or click to choose one (up to 20 MB; use dbdoc import for bigger files)"})
+    drop.addEventListener("click", fn(e) { picker.click() })
+    drop.addEventListener("dragover", fn(e) {
+        e.preventDefault()
+        drop.classList.add("over")
+    })
+    drop.addEventListener("dragleave", fn(e) { drop.classList.remove("over") })
+    drop.addEventListener("drop", fn(e) {
+        e.preventDefault()
+        drop.classList.remove("over")
+        if e.dataTransfer != null && e.dataTransfer.files.length > 0 { bk_i_load(e.dataTransfer.files.item(0)) }
+    })
+    picker.addEventListener("change", fn(e) { if picker.files.length > 0 { bk_i_load(picker.files.item(0)) } })
+    sel = bk_target_select("bkITo", fn(t) { return (t["type"] in BK_IMPORT_TO) && t["access"] == "write" }, null)
+    mode = el("select", {"id": "bkIMode"}, [
+        el("option", {"value": "auto", "text": "create if missing, else append"}),
+        el("option", {"value": "create", "text": "create a new table"}),
+        el("option", {"value": "append", "text": "append to the table"})
+    ])
+    fmt = el("select", {"id": "bkIFormat"}, [el("option", {"value": "", "text": "from the file name"})])
+    for f in ["csv", "tsv", "json", "jsonl", "parquet", "kore"] { append(fmt, [el("option", {"value": f, "text": f})]) }
+    append(b, [
+        el("div", {"class": "muted", "text": "Imports go only into targets with \"access\": \"write\", in one transaction: a bad row rolls everything back."}),
+        drop, picker,
+        el("div", {"id": "bkIFileInfo", "class": "muted"}),
+        el("div", {"class": "bk-form"}, [
+            bk_field("Into target", sel),
+            bk_field("Table", bk_input("bkITable", "table name", null)),
+            bk_field("Mode", mode),
+            bk_field("Format", fmt)
+        ]),
+        el("div", {"class": "bk-row"}, [
+            el("button", {"id": "bkIPrev", "text": "Preview", "onclick": fn(e) { bk_i_preview() }}),
+            bk_check("bkIProd", "I know this is production", false),
+            el("button", {"id": "bkIDry", "text": "Dry run", "title": "Insert every row, then roll back", "onclick": fn(e) { bk_i_run(true) }}),
+            el("button", {"id": "bkIGo", "class": "primary", "text": "Import", "onclick": fn(e) { bk_i_run(false) }})
+        ]),
+        el("div", {"id": "bkIOut"}),
+        el("div", {"id": "bkIPlan"})
+    ])
+    if len(filter(app_state["targets"], fn(t) { return (t["type"] in BK_IMPORT_TO) && t["access"] == "write" })) == 0 {
+        bk_put(by_id("bkIOut"), [bk_msg("warn", "No write targets: add \"access\": \"write\" to a SQLite, DuckDB, PostgreSQL or MySQL target in the config to import into it.")])
+    }
+    if bk_i["file"] != null { bk_i_show_file() }
+}
+
+async fn bk_i_b64(file) {
+    buf = await file.arrayBuffer()
+    bytes = new Uint8Array(buf)
+    parts = []
+    i = 0
+    n = bytes.length
+    while i < n {
+        j = Math.min(i + 32768, n)
+        push(parts, String.fromCharCode.apply(null, bytes.subarray(i, j)))
+        i = j
+    }
+    return btoa(join(parts, ""))
+}
+
+fn bk_i_safe(s) {
+    ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    out = ""
+    for ch in split(s, "") {
+        if index_of(ok, ch) >= 0 { out = out + ch } else if !ends_with(out, "_") { out = out + "_" }
+    }
+    return out == "" ? "imported" : out
+}
+
+fn bk_i_binary(name) {
+    l = lower(name)
+    return ends_with(l, ".parquet") || ends_with(l, ".kore")
+}
+
+async fn bk_i_load(file) {
+    out = by_id("bkIOut")
+    if file.size > BK_I_MAX {
+        bk_put(out, [bk_msg("err", file.name + " is " + bk_size(file.size) + "; the page takes up to 20 MB. Use: dbdoc import <file> --to <target> --table <name>")])
+        return null
+    }
+    bk_put(out, [el("div", {"class": "muted", "text": "Reading " + file.name + "..."})])
+    content = null
+    enc = "text"
+    try {
+        if bk_i_binary(file.name) {
+            content = await bk_i_b64(file)
+            enc = "base64"
+        } else {
+            content = await file.text()
+        }
+    } catch (e) {
+        bk_put(out, [bk_msg("err", "could not read the file: " + str(e))])
+        return null
+    }
+    bk_i["file"] = {"name": file.name, "content": content, "encoding": enc, "size": file.size}
+    bk_i["plan"] = null
+    tb = by_id("bkITable")
+    if tb != null && tb.value == "" {
+        stem = file.name
+        k = stem.lastIndexOf(".")
+        if k > 0 { stem = slice(stem, 0, k) }
+        tb.value = bk_i_safe(stem)
+    }
+    clear_children(out)
+    bk_i_show_file()
+    bk_i_preview()
+}
+
+fn bk_i_show_file() {
+    f = bk_i["file"]
+    set_text(by_id("bkIFileInfo"), "File: " + f["name"] + " (" + bk_size(f["size"]) + ")")
+}
+
+# The schema as edited in the preview table: [{name, type, rename, skip}].
+fn bk_i_schema() {
+    p = bk_i["plan"]
+    if p == null { return null }
+    out = []
+    i = 0
+    for c in p["schema"] {
+        ty = by_id("bkIT" + str(i))
+        rn = by_id("bkIR" + str(i))
+        sk = by_id("bkIS" + str(i))
+        if ty != null {
+            src = c["source"] == null ? c["name"] : c["source"]
+            push(out, {"name": src, "type": ty.value, "rename": rn.value == src ? "" : rn.value, "skip": sk.checked})
+        }
+        i += 1
+    }
+    return out
+}
+
+fn bk_i_body(dry) {
+    f = bk_i["file"]
+    if f == null { throw "choose a file first" }
+    to = bk_val("bkITo")
+    if to == "" { throw "choose a write target first" }
+    tb = bk_val("bkITable")
+    if tb == "" { throw "enter a table name" }
+    return {"name": f["name"], "content": f["content"], "encoding": f["encoding"], "format": bk_val("bkIFormat"), "to": to, "table": tb,
+        "mode": bk_val("bkIMode"), "schema": bk_i_schema(), "dry_run": dry, "confirm_prod": bk_checked("bkIProd")}
+}
+
+async fn bk_i_preview() {
+    out = by_id("bkIOut")
+    body = null
+    try { body = bk_i_body(false) } catch (e) {
+        bk_put(out, [bk_msg("warn", str(e))])
+        return null
+    }
+    btn = by_id("bkIPrev")
+    app_busy(btn, true, "Reading...")
+    try {
+        p = await app_api("POST", "/api/import/preview", body)
+        bk_i["plan"] = p
+        clear_children(out)
+        bk_i_render(p)
+    } catch (e) { bk_put(out, [bk_msg("err", str(e))]) }
+    app_busy(btn, false, null)
+}
+
+fn bk_i_type_select(i, cur) {
+    s = el("select", {"id": "bkIT" + str(i)})
+    for t in BK_I_TYPES { append(s, [el("option", {"value": t, "text": t})]) }
+    s.value = cur
+    return s
+}
+
+fn bk_i_schema_row(i, c) {
+    src = c["source"] == null ? c["name"] : c["source"]
+    rn = el("input", {"type": "text", "id": "bkIR" + str(i)})
+    rn.value = c["name"]
+    sk = el("input", {"type": "checkbox", "id": "bkIS" + str(i)})
+    sk.checked = c["skip"] == true
+    return el("tr", {}, [
+        el("td", {"text": str(src)}), el("td", {}, [rn]), el("td", {}, [bk_i_type_select(i, c["type"])]),
+        el("td", {"text": c["nullable"] ? "yes" : ""}), el("td", {}, [sk]), el("td", {"text": c["sample"] == null ? "" : str(c["sample"])})
+    ])
+}
+
+fn bk_i_render(p) {
+    box = by_id("bkIPlan")
+    kids = [el("div", {"class": "bk-sec", "text": p["file"] + ": " + p["format"] + ", " + str(p["total"]) + " rows -> " + p["to"] + "." + p["table"] + " (" + p["mode"] + (p["exists"] ? ", the table exists" : ", new table") + ")"})]
+    if p["prod"] { push(kids, bk_msg("warn", p["to"] + " is a production target")) }
+    for n in p["notes"] { push(kids, el("div", {"class": "muted", "text": n})) }
+    sb = el("tbody")
+    i = 0
+    for c in p["schema"] {
+        append(sb, [bk_i_schema_row(i, c)])
+        i += 1
+    }
+    head = el("tr", {}, [el("th", {"text": "column"}), el("th", {"text": "name in table"}), el("th", {"text": "type"}), el("th", {"text": "nulls"}), el("th", {"text": "skip"}), el("th", {"text": "sample"})])
+    push(kids, el("div", {"class": "muted", "text": "Inferred schema (edit types or names; Preview again to re-check the values):"}))
+    push(kids, el("div", {"class": "bk-wrap bk-schema"}, [el("table", {"class": "grid"}, [el("thead", {}, [head]), sb])]))
+    rb = el("tbody")
+    for r in p["rows"] {
+        tr = el("tr")
+        for v in r { append(tr, [el("td", {"class": v == null ? "null" : "", "text": v == null ? "NULL" : str(v)})]) }
+        append(rb, [tr])
+    }
+    hr = el("tr")
+    for c in p["columns"] { append(hr, [el("th", {"text": str(c)})]) }
+    push(kids, el("div", {"class": "muted", "text": "First " + str(len(p["rows"])) + " of " + str(p["total"]) + " rows:"}))
+    push(kids, el("div", {"class": "bk-wrap"}, [el("table", {"class": "grid"}, [el("thead", {}, [hr]), rb])]))
+    push(kids, el("div", {"class": "muted", "text": str(p["statements"]) + " statement(s), first ones:"}))
+    push(kids, el("div", {"class": "bk-sql", "text": p["sql"]}))
+    bk_put(box, kids)
+}
+
+async fn bk_i_run(dry) {
+    out = by_id("bkIOut")
+    body = null
+    try { body = bk_i_body(dry) } catch (e) {
+        bk_put(out, [bk_msg("warn", str(e))])
+        return null
+    }
+    if bk_is_prod(body["to"]) && !body["confirm_prod"] && !dry {
+        bk_put(out, [bk_msg("warn", body["to"] + " is a production target: tick \"I know this is production\"")])
+        return null
+    }
+    if !dry && !confirm("Import " + body["name"] + " into " + body["to"] + "." + body["table"] + "?") { return null }
+    btn = by_id(dry ? "bkIDry" : "bkIGo")
+    app_busy(btn, true, dry ? "Dry run..." : "Importing...")
+    try {
+        r = await app_api("POST", "/api/import", body)
+        txt = dry ? "Dry run OK: " + str(r["rows"]) + " rows would go into " + body["table"] + " (rolled back, nothing changed)" : "Imported " + str(r["rows"]) + " rows into " + body["to"] + "." + body["table"] + " (" + str(r["mode"]) + ") in " + str(r["ms"]) + " ms"
+        kids = [bk_msg("ok", txt)]
+        for n in r["notes"] { push(kids, el("div", {"class": "muted", "text": n})) }
+        bk_put(out, kids)
+        if !dry { app_toast("ok", "import done") }
+    } catch (e) { bk_put(out, [bk_msg("err", str(e))]) }
+    app_busy(btn, false, null)
+}

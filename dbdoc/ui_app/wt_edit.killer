@@ -1,0 +1,566 @@
+# Alerts view editors: the rule list (enable/disable, edit, add, delete, test), the rule editor
+# drawer, notify channels (edit, add, send test, default channels) and the job editor.
+# Everything saves through POST /api/watch/rules, which validates and keeps <config>.bak.
+
+WT_EVENTS = ["firing", "resolved", "job", "job_failed"]
+
+# The draft being edited in the drawer: {"what": rule|job|channel, "idx": n, "item": dict}.
+wt_draft = {"what": null, "idx": -1, "item": null, "name": null}
+
+fn wt_cfg_list(key) {
+    c = wt["cfg"]
+    if c == null || c[key] == null { return [] }
+    return wt_copy(c[key])
+}
+
+fn wt_target_options(with_local) {
+    out = []
+    if with_local { push(out, "local") }
+    c = wt["cfg"]
+    if c != null { for t in c["targets"] { push(out, t["name"]) } }
+    return out
+}
+
+fn wt_split(s) {
+    out = []
+    for p in split(s ?? "", ",") { if trim(p) != "" { push(out, trim(p)) } }
+    return out
+}
+
+fn wt_set(d, k, v) {
+    if v == null || v == "" || (type(v) == "array" && len(v) == 0) {
+        if d[k] != null { d[k] = null }
+    } else {
+        d[k] = v
+    }
+}
+
+# Drops the keys set to null by wt_set so the saved JSON stays tidy.
+fn wt_clean(d) {
+    out = {}
+    for k in keys(d) { if d[k] != null { out[k] = d[k] } }
+    return out
+}
+
+async fn wt_save_section(body, what) {
+    try {
+        r = await app_api("POST", "/api/watch/rules", body)
+        app_toast("ok", "Saved " + what + " to " + str(r["path"]) + (r["backup"] != null ? " (previous file kept as .bak)" : ""))
+        await wt_load_cfg()
+        wt_refresh()
+        return true
+    } catch (e) {
+        app_toast("err", str(e))
+        return false
+    }
+}
+
+# ---- rules tab ----
+
+fn wt_rules_nodes() {
+    c = wt["cfg"]
+    if c == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    out = [el("div", {"class": "wt-row"}, [
+        el("button", {"class": "primary", "text": "Add rule", "onclick": fn(e) { wt_rule_edit(-1) }}),
+        el("span", {"class": "wt-hint", "text": "Saved in the watch section of " + str(c["path"]) + ". Rules are checked every " + str(c["interval"]) + " while dbdoc watch or dbdoc ui --watch runs."})
+    ]), wt_problems_node(c["problems"])]
+    rules = c["rules"]
+    if len(rules) == 0 {
+        push(out, el("div", {"class": "muted", "text": "No rules yet."}))
+        return out
+    }
+    states = {}
+    if wt["status"] != null { for s in wt["status"]["rules"] { states[s["name"]] = s } }
+    rows = []
+    i = 0
+    for r in rules {
+        push(rows, wt_rule_row(r, i, states))
+        i += 1
+    }
+    push(out, wt_table(["on", "rule", "kind", "target", "condition", "severity", "state", "value", ""], rows))
+    return out
+}
+
+fn wt_rule_cond(r) {
+    k = r["kind"] ?? (r["sql"] != null ? "query" : "threshold")
+    if k == "anomaly" { return str(r["metric"]) + " unusual (z >= " + str(r["sensitivity"] ?? 3) + ", " + str(r["direction"] ?? "both") + ")" }
+    if k == "down" { return "cannot connect " + str(r["after"] ?? r["for"] ?? 3) + " times" }
+    if k == "query" { return (r["column"] != null ? r["column"] : "rows") + " " + str(r["op"] ?? ">") + " " + str(r["value"] ?? 0) }
+    f = r["for"] != null ? " for " + str(r["for"]) : ""
+    return str(r["metric"]) + " " + str(r["op"] ?? ">") + " " + str(r["value"]) + f
+}
+
+fn wt_rule_row(r, idx, states) {
+    on = el("input", {"type": "checkbox", "title": "enable or disable this rule", "onchange": fn(e) { wt_rule_toggle(idx, e.target.checked) }})
+    on.checked = r["enabled"] != false
+    st = states[r["name"]]
+    state = st != null ? st["state"] : ""
+    val = st != null ? wt_num_text(st["value"]) : ""
+    acts = el("div", {"class": "wt-acts"}, [
+        el("button", {"text": "Test", "onclick": fn(e) { wt_test_rule_name(r["name"], e.target) }}),
+        el("button", {"text": "Edit", "onclick": fn(e) { wt_rule_edit(idx) }}),
+        el("button", {"text": "Delete", "onclick": fn(e) { wt_rule_delete(idx) }})
+    ])
+    return wt_tr([on, r["name"] ?? "", r["kind"] ?? "", r["target"] ?? "", wt_rule_cond(r), wt_sev(r["severity"] ?? (r["kind"] == "down" ? "critical" : "warning")), wt_state(state), val, acts])
+}
+
+fn wt_rule_toggle(idx, on) {
+    rules = wt_cfg_list("rules")
+    rules[idx]["enabled"] = on
+    wt_save_section({"rules": rules}, (on ? "enabled " : "disabled ") + str(rules[idx]["name"]))
+}
+
+fn wt_rule_delete(idx) {
+    rules = wt_cfg_list("rules")
+    name = rules[idx]["name"]
+    if !window.confirm("Delete the alert rule " + str(name) + "?") { return null }
+    keep = []
+    i = 0
+    for r in rules {
+        if i != idx { push(keep, r) }
+        i += 1
+    }
+    wt_save_section({"rules": keep}, "rules")
+}
+
+# ---- rule editor ----
+
+fn wt_rule_edit(idx) {
+    rules = wt_cfg_list("rules")
+    item = {"kind": "threshold", "severity": "warning", "op": ">", "target": "local", "metric": "host.cpu_pct", "value": 90, "for": 3}
+    if idx >= 0 { item = rules[idx] }
+    wt_draft["what"] = "rule"
+    wt_draft["idx"] = idx
+    wt_draft["item"] = item
+    title = idx >= 0 ? "Edit rule " + str(item["name"]) : "Add an alert rule"
+    body = app_drawer(title, {"wide": true, "action": "Save rule", "on_action": fn() { wt_rule_save() }})
+    wt_rule_form(body)
+}
+
+fn wt_rule_form(body) {
+    d = wt_draft["item"]
+    kind = d["kind"] ?? (d["sql"] != null ? "query" : "threshold")
+    c = wt["cfg"]
+    tgt = wt_select("wtRTarget", wt_target_options(kind == "threshold" || kind == "anomaly"), d["target"])
+    ks = wt_select("wtRKind", c["kinds"], kind)
+    ks.onchange = fn(e) { wt_rule_rekind() }
+    en = el("input", {"type": "checkbox", "id": "wtREnabled"})
+    en.checked = d["enabled"] != false
+    common = el("div", {"class": "wt-form"}, [
+        wt_field("Name", wt_input("wtRName", d["name"], "e.g. orders-db-cpu"), false),
+        wt_field("Kind", ks, false),
+        wt_field("Target", tgt, false),
+        wt_field("Severity", wt_select("wtRSev", c["severities"], d["severity"] ?? (kind == "down" ? "critical" : "warning")), false),
+        wt_field("Cooldown", wt_input("wtRCool", d["cooldown"], "10m (least time between two firing messages)"), false),
+        wt_field("Repeat while firing", wt_input("wtRRepeat", d["repeat"], "empty: no repeats, or e.g. 1h"), false),
+        wt_field("Notify channels", wt_input("wtRNotify", join(d["notify"] ?? [], ", "), "empty: the default channels"), false),
+        el("label", {"class": "wt-field"}, [el("span", {"text": "Enabled"}), en])
+    ])
+    append(body, [common, el("h3", {"text": "Condition"}), el("div", {"id": "wtRKindBox"}), el("div", {"class": "wt-row", "style": "margin-top:10px"}, [
+        el("button", {"id": "wtRTest", "text": "Test now", "title": "evaluate this draft once (nothing is saved or sent)", "onclick": fn(e) { wt_rule_test_draft(e.target) }}),
+        el("span", {"class": "wt-hint", "id": "wtRTestOut"})
+    ])])
+    wt_rule_kind_fields(kind)
+}
+
+fn wt_rule_rekind() {
+    d = wt_rule_collect()
+    wt_draft["item"] = d
+    kind = d["kind"]
+    t = by_id("wtRTarget")
+    cur = t.value
+    clear_children(t)
+    for o in wt_target_options(kind == "threshold" || kind == "anomaly") { append(t, [el("option", {"value": o, "text": o})]) }
+    t.value = cur
+    if t.value != cur && t.options.length > 0 { t.selectedIndex = 0 }
+    wt_rule_kind_fields(kind)
+}
+
+fn wt_metric_input(d) {
+    i = wt_input("wtRMetric", d["metric"], "host.cpu_pct, connections, response_ms, xact_commit/s ...")
+    i.setAttribute("list", "wtMetricList")
+    dl = el("datalist", {"id": "wtMetricList"})
+    for m in (wt["cfg"]["host_metrics"] ?? []) { append(dl, [el("option", {"value": m["name"], "text": m["text"]})]) }
+    for m in ["response_ms", "connections", "size_bytes", "xact_commit/s", "deadlocks/s"] { append(dl, [el("option", {"value": m})]) }
+    return el("div", {}, [i, dl])
+}
+
+fn wt_rule_kind_fields(kind) {
+    d = wt_draft["item"]
+    c = wt["cfg"]
+    box = by_id("wtRKindBox")
+    f = []
+    hint = ""
+    if kind == "threshold" {
+        f = [wt_field("Metric", wt_metric_input(d), false), wt_field("Op", wt_select("wtROp", c["ops"], d["op"] ?? ">"), false),
+            wt_field("Value", wt_input("wtRValue", d["value"], "90"), false),
+            wt_field("For", wt_input("wtRFor", d["for"], "3 (checks) or 5m"), false)]
+        hint = c["db_metrics_hint"] + ". Host metrics (host.*) need target local or a target with host_metrics set."
+    }
+    if kind == "anomaly" {
+        f = [wt_field("Metric", wt_metric_input(d), false),
+            wt_field("Sensitivity (z-score)", wt_input("wtRSens", d["sensitivity"] ?? 3, "3 = rare; 2 = more alerts; 4 = fewer"), false),
+            wt_field("Warm-up samples", wt_input("wtRWarm", d["warmup"] ?? 10, "checks learned before it can fire"), false),
+            wt_field("Window (samples)", wt_input("wtRWindow", d["window"], "empty: alpha 0.1 (about 19 samples)"), false),
+            wt_field("Direction", wt_select("wtRDir", ["both", "up", "down"], d["direction"] ?? "both"), false),
+            wt_field("Minimum std", wt_input("wtRMinStd", d["min_std"], "optional floor, e.g. 5"), false),
+            wt_field("For", wt_input("wtRFor", d["for"], "1 (checks) or 5m"), false)]
+        hint = "A rolling baseline (EWMA mean and deviation) is learned per target and metric; it fires when a value is more than Sensitivity deviations away. It keeps learning, so a lasting new level stops alerting after a while."
+    }
+    if kind == "query" {
+        ta = el("textarea", {"id": "wtRSql", "spellcheck": "false", "placeholder": "select count(*) as n from payments where status = 'pending'"})
+        ta.value = d["sql"] ?? ""
+        f = [wt_field("Read-only SQL", ta, true), wt_field("Column", wt_input("wtRColumn", d["column"], "empty: the row count"), false),
+            wt_field("Op", wt_select("wtROp", c["ops"], d["op"] ?? ">"), false), wt_field("Value", wt_input("wtRValue", d["value"] ?? 0, "0"), false),
+            wt_field("For", wt_input("wtRFor", d["for"], "1 (checks) or 5m"), false)]
+        hint = "The first row's column (or the number of rows) is compared. Only read-only statements run."
+    }
+    if kind == "down" {
+        f = [wt_field("Failed connects in a row", wt_input("wtRAfter", d["after"] ?? 3, "3"), false)]
+        hint = "Fires when connecting to the target fails this many checks in a row (tunnels included)."
+    }
+    wt_put(box, [el("div", {"class": "wt-form"}, f), el("div", {"class": "wt-hint", "style": "margin-top:6px", "text": hint})])
+}
+
+WT_KIND_KEYS = {"threshold": ["metric", "op", "value", "for"], "anomaly": ["metric", "sensitivity", "warmup", "window", "direction", "min_std", "for"],
+    "query": ["sql", "column", "op", "value", "for"], "down": ["after"]}
+WT_ALL_KIND_KEYS = ["metric", "op", "value", "for", "sensitivity", "warmup", "window", "direction", "min_std", "sql", "column", "after"]
+
+fn wt_rule_collect() {
+    d = wt_copy(wt_draft["item"])
+    kind = wt_val("wtRKind")
+    wt_set(d, "name", wt_val("wtRName"))
+    wt_set(d, "kind", kind)
+    wt_set(d, "target", wt_val("wtRTarget"))
+    wt_set(d, "severity", wt_val("wtRSev"))
+    wt_set(d, "cooldown", wt_val("wtRCool"))
+    wt_set(d, "repeat", wt_val("wtRRepeat"))
+    wt_set(d, "notify", wt_split(wt_val("wtRNotify")))
+    d["enabled"] = wt_checked("wtREnabled") ? null : false
+    if by_id("wtRMetric") != null { wt_set(d, "metric", wt_val("wtRMetric")) }
+    if by_id("wtROp") != null { wt_set(d, "op", wt_val("wtROp")) }
+    if by_id("wtRValue") != null { wt_set(d, "value", wt_num_or_text(wt_val("wtRValue"))) }
+    if by_id("wtRFor") != null { wt_set(d, "for", wt_num_or_text(wt_val("wtRFor"))) }
+    if by_id("wtRSens") != null { wt_set(d, "sensitivity", wt_num_or_text(wt_val("wtRSens"))) }
+    if by_id("wtRWarm") != null { wt_set(d, "warmup", wt_num_or_text(wt_val("wtRWarm"))) }
+    if by_id("wtRWindow") != null { wt_set(d, "window", wt_num_or_text(wt_val("wtRWindow"))) }
+    if by_id("wtRDir") != null { wt_set(d, "direction", wt_val("wtRDir") == "both" ? null : wt_val("wtRDir")) }
+    if by_id("wtRMinStd") != null { wt_set(d, "min_std", wt_num_or_text(wt_val("wtRMinStd"))) }
+    if by_id("wtRSql") != null { wt_set(d, "sql", trim(by_id("wtRSql").value)) }
+    if by_id("wtRColumn") != null { wt_set(d, "column", wt_val("wtRColumn")) }
+    if by_id("wtRAfter") != null { wt_set(d, "after", wt_num_or_text(wt_val("wtRAfter"))) }
+    # keys of other kinds are dropped (switching kind keeps the shared ones, like metric)
+    keep = WT_KIND_KEYS[kind] ?? []
+    for k in WT_ALL_KIND_KEYS { if !(k in keep) { d[k] = null } }
+    return wt_clean(d)
+}
+
+async fn wt_rule_test_draft(btn) {
+    d = wt_rule_collect()
+    if d["name"] == null { d["name"] = "draft" }
+    out = by_id("wtRTestOut")
+    app_busy(btn, true, "Testing...")
+    try {
+        r = await app_api("POST", "/api/watch/test", {"rule": d})
+        set_text(out, wt_show_test(r))
+    } catch (e) {
+        set_text(out, str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+async fn wt_rule_save() {
+    d = wt_rule_collect()
+    if d["name"] == null { return app_toast("err", "Give the rule a name.") }
+    rules = wt_cfg_list("rules")
+    idx = wt_draft["idx"]
+    for i in range(len(rules)) {
+        if i != idx && rules[i]["name"] == d["name"] { return app_toast("err", "There is already a rule named " + d["name"] + ".") }
+    }
+    if idx >= 0 { rules[idx] = d } else { push(rules, d) }
+    if await wt_save_section({"rules": rules}, "rule " + d["name"]) { app_drawer_close() }
+}
+
+# ---- notify tab ----
+
+fn wt_channels() {
+    c = wt["cfg"]
+    if c == null || c["notify"] == null || c["notify"]["channels"] == null { return {} }
+    return c["notify"]["channels"]
+}
+
+fn wt_notify_nodes() {
+    c = wt["cfg"]
+    if c == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    chans = wt_channels()
+    dflt = c["notify"]["default"]
+    out = [el("div", {"class": "wt-row"}, [
+        el("button", {"class": "primary", "text": "Add channel", "onclick": fn(e) { wt_channel_edit(null) }}),
+        el("button", {"text": "Send test to all", "onclick": fn(e) { wt_test_all_channels() }}),
+        el("span", {"class": "wt-hint", "text": "Webhook (JSON POST), Slack, Teams, desktop, a command, or email (implicit TLS on 465 or a local relay). Secrets are shown as *** and never sent back; write env:NAME to keep a URL or password out of the file."})
+    ])]
+    names = keys(chans)
+    if len(names) == 0 {
+        push(out, el("div", {"class": "muted", "text": "No channels yet: alerts are only recorded in the history."}))
+    } else {
+        rows = []
+        for n in names { push(rows, wt_channel_row(n, chans[n])) }
+        push(out, wt_table(["channel", "type", "where", "min severity", "events", "on", ""], rows))
+    }
+    di = wt_input("wtDefault", join(dflt ?? [], ", "), "empty: every channel")
+    push(out, el("div", {"class": "wt-row"}, [el("span", {"text": "Default channels (rules without their own notify list):"}), di,
+        el("button", {"text": "Save defaults", "onclick": fn(e) { wt_save_defaults() }})]))
+    return out
+}
+
+fn wt_channel_where(ch) {
+    t = ch["type"]
+    if t == "command" { return type(ch["command"]) == "array" ? join(ch["command"], " ") : str(ch["command"] ?? "") }
+    if t == "email" { return str(ch["smtp"] ?? "") + " -> " + (type(ch["to"]) == "array" ? join(ch["to"], ", ") : str(ch["to"] ?? "")) }
+    if t == "desktop" { return "this computer" }
+    return str(ch["url"] ?? "")
+}
+
+fn wt_channel_row(name, ch) {
+    on = ch["enabled"] != false
+    acts = el("div", {"class": "wt-acts"}, [
+        el("button", {"text": "Send test", "onclick": fn(e) { wt_channel_test(name, e.target) }}),
+        el("button", {"text": "Edit", "onclick": fn(e) { wt_channel_edit(name) }}),
+        el("button", {"text": "Delete", "onclick": fn(e) { wt_channel_delete(name) }})
+    ])
+    return wt_tr([name, ch["type"], wt_channel_where(ch), ch["min_severity"] ?? "", type(ch["on"]) == "array" ? join(ch["on"], ", ") : "all", on ? "yes" : "no", acts])
+}
+
+async fn wt_channel_test(name, btn) {
+    app_busy(btn, true, "Sending...")
+    try {
+        r = await app_api("POST", "/api/watch/test", {"channel": name})
+        wt_sent_toast(r["sent"])
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn wt_sent_toast(sent) {
+    for x in sent {
+        if x["ok"] { app_toast("ok", str(x["channel"]) + ": sent" + (x["note"] != null ? " (" + str(x["note"]) + ")" : "")) } else { app_toast("err", str(x["channel"]) + ": " + str(x["error"])) }
+    }
+    if len(sent) == 0 { app_toast("warn", "No channel took the message (disabled, or filtered by min_severity / events).") }
+}
+
+async fn wt_test_all_channels() {
+    try {
+        r = await app_api("POST", "/api/watch/test", {"channel": ""})
+        wt_sent_toast(r["sent"])
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+}
+
+fn wt_notify_body(chans) {
+    c = wt["cfg"]
+    return {"notify": {"default": c["notify"]["default"], "channels": chans}}
+}
+
+fn wt_channel_delete(name) {
+    if !window.confirm("Delete the notify channel " + name + "? Rules that name it will fail validation until you change them.") { return null }
+    chans = wt_copy(wt_channels())
+    out = {}
+    for n in keys(chans) { if n != name { out[n] = chans[n] } }
+    wt_save_section(wt_notify_body(out), "notify channels")
+}
+
+fn wt_save_defaults() {
+    body = wt_notify_body(wt_copy(wt_channels()))
+    d = wt_split(wt_val("wtDefault"))
+    body["notify"]["default"] = len(d) > 0 ? d : null
+    wt_save_section(body, "default channels")
+}
+
+fn wt_channel_edit(name) {
+    chans = wt_channels()
+    item = {"type": "webhook", "url": ""}
+    if name != null { item = wt_copy(chans[name]) }
+    wt_draft["what"] = "channel"
+    wt_draft["name"] = name
+    wt_draft["item"] = item
+    body = app_drawer(name != null ? "Edit channel " + name : "Add a notify channel", {"wide": true, "action": "Save channel", "on_action": fn() { wt_channel_save() }})
+    ts = wt_select("wtCType", wt["cfg"]["notify_types"], item["type"])
+    ts.onchange = fn(e) { wt_channel_retype() }
+    en = el("input", {"type": "checkbox", "id": "wtCEnabled"})
+    en.checked = item["enabled"] != false
+    append(body, [el("div", {"class": "wt-form"}, [
+        wt_field("Name", wt_input("wtCName", name, "e.g. ops-hook"), false),
+        wt_field("Type", ts, false),
+        wt_field("Min severity", wt_select("wtCSev", ["", "info", "warning", "critical"], item["min_severity"] ?? ""), false),
+        wt_field("Events (empty: all)", wt_input("wtCOn", type(item["on"]) == "array" ? join(item["on"], ", ") : "", join(WT_EVENTS, ", ")), false),
+        el("label", {"class": "wt-field"}, [el("span", {"text": "Enabled"}), en])
+    ]), el("div", {"id": "wtCTypeBox", "style": "margin-top:10px"}), el("div", {"class": "wt-row", "style": "margin-top:10px"}, [
+        el("button", {"text": "Send test", "title": "send a test message with these settings (not saved)", "onclick": fn(e) { wt_channel_test_draft(e.target) }}),
+        el("span", {"class": "wt-hint", "id": "wtCTestOut"})
+    ])])
+    wt_channel_type_fields(item["type"])
+}
+
+fn wt_channel_retype() {
+    wt_draft["item"] = wt_channel_collect()
+    wt_channel_type_fields(wt_val("wtCType"))
+}
+
+fn wt_channel_type_fields(ty) {
+    d = wt_draft["item"]
+    f = []
+    hint = ""
+    if ty == "webhook" || ty == "slack" || ty == "teams" {
+        f = [wt_field("URL", wt_input("wtCUrl", d["url"], "https://hooks.example.test/... or env:ALERT_HOOK_URL"), true)]
+        if ty == "teams" { push(f, wt_field("Format", wt_select("wtCFormat", ["adaptive", "messagecard"], d["format"] ?? "adaptive"), false)) }
+        hint = ty == "webhook" ? "POSTs the alert as JSON (rule, event, severity, target, value, text, ts)." : (ty == "slack" ? "A Slack incoming webhook URL." : "A Teams workflow / incoming webhook URL. messagecard is the older connector format.")
+    }
+    if ty == "command" {
+        cmd = d["command"]
+        txt = type(cmd) == "array" ? json_stringify(cmd) : (cmd ?? "")
+        ta = el("textarea", {"id": "wtCCmd", "spellcheck": "false", "placeholder": "[\"notify-tool\", \"--title\", \"{title}\", \"{text}\"]"})
+        ta.value = txt
+        f = [wt_field("Command (JSON list)", ta, true)]
+        hint = "Runs the program with these arguments; {rule} {event} {severity} {target} {value} {title} {text} are filled in. The alert is also in DBDOC_ALERT_* variables and as JSON on stdin."
+    }
+    if ty == "email" {
+        f = [wt_field("SMTP host:port", wt_input("wtCSmtp", d["smtp"], "smtp.example.test:465"), false),
+            wt_field("TLS", wt_select("wtCTls", ["", "implicit", "none"], d["tls"] ?? ""), false),
+            wt_field("From", wt_input("wtCFrom", d["from"], "dbdoc@example.test"), false),
+            wt_field("To (comma separated)", wt_input("wtCTo", type(d["to"]) == "array" ? join(d["to"], ", ") : d["to"], "oncall@example.test"), false),
+            wt_field("User", wt_input("wtCUser", d["user"], "optional, or env:SMTP_USER"), false),
+            wt_field("Password", wt_input("wtCPass", d["password"], "env:SMTP_PASSWORD"), false)]
+        hint = "Implicit TLS (port 465) or a plain local relay (tls none). STARTTLS (587) is not supported: use a webhook or command channel for those servers."
+    }
+    if ty == "desktop" { hint = "A desktop notification on the computer that runs dbdoc watch (Windows, macOS, Linux with notify-send)." }
+    wt_put(by_id("wtCTypeBox"), [el("div", {"class": "wt-form"}, f), el("div", {"class": "wt-hint", "style": "margin-top:6px", "text": hint})])
+}
+
+fn wt_channel_collect() {
+    d = wt_copy(wt_draft["item"])
+    ty = wt_val("wtCType")
+    if ty != d["type"] {
+        for k in ["url", "format", "command", "smtp", "tls", "from", "to", "user", "password", "headers"] { d[k] = null }
+    }
+    d["type"] = ty
+    wt_set(d, "min_severity", wt_val("wtCSev"))
+    wt_set(d, "on", wt_split(wt_val("wtCOn")))
+    d["enabled"] = wt_checked("wtCEnabled") ? null : false
+    if by_id("wtCUrl") != null { wt_set(d, "url", wt_val("wtCUrl")) }
+    if by_id("wtCFormat") != null { wt_set(d, "format", wt_val("wtCFormat") == "adaptive" ? null : wt_val("wtCFormat")) }
+    if by_id("wtCCmd") != null {
+        raw = trim(by_id("wtCCmd").value)
+        v = raw
+        if starts_with(raw, "[") {
+            try { v = json_parse(raw) } catch (e) { v = raw }
+        }
+        wt_set(d, "command", v)
+    }
+    if by_id("wtCSmtp") != null {
+        wt_set(d, "smtp", wt_val("wtCSmtp"))
+        wt_set(d, "tls", wt_val("wtCTls"))
+        wt_set(d, "from", wt_val("wtCFrom"))
+        to = wt_split(wt_val("wtCTo"))
+        wt_set(d, "to", len(to) == 1 ? to[0] : to)
+        wt_set(d, "user", wt_val("wtCUser"))
+        wt_set(d, "password", wt_val("wtCPass"))
+    }
+    return wt_clean(d)
+}
+
+async fn wt_channel_test_draft(btn) {
+    d = wt_channel_collect()
+    d["name"] = wt_draft["name"] ?? "unsaved"
+    app_busy(btn, true, "Sending...")
+    try {
+        r = await app_api("POST", "/api/watch/test", {"channel": d})
+        x = r["sent"][0]
+        set_text(by_id("wtCTestOut"), x["ok"] ? "sent" + (x["note"] != null ? " (" + str(x["note"]) + ")" : "") : "failed: " + str(x["error"]))
+    } catch (e) {
+        set_text(by_id("wtCTestOut"), str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+async fn wt_channel_save() {
+    name = wt_val("wtCName")
+    if name == "" { return app_toast("err", "Give the channel a name.") }
+    old = wt_draft["name"]
+    chans = wt_copy(wt_channels())
+    if name != old && chans[name] != null { return app_toast("err", "There is already a channel named " + name + ".") }
+    d = wt_channel_collect()
+    out = {}
+    for n in keys(chans) { if n != old { out[n] = chans[n] } }
+    if old != null && old != name { d["renamed_from"] = old }
+    out[name] = d
+    if await wt_save_section(wt_notify_body(out), "channel " + name) { app_drawer_close() }
+}
+
+# ---- job editor ----
+
+fn wt_job_edit(idx) {
+    jobs = wt_cfg_list("jobs")
+    item = {"kind": "query", "every": "1h"}
+    if idx >= 0 { item = jobs[idx] }
+    wt_draft["what"] = "job"
+    wt_draft["idx"] = idx
+    wt_draft["item"] = item
+    c = wt["cfg"]
+    body = app_drawer(idx >= 0 ? "Edit job " + str(item["name"]) : "Add a scheduled job", {"wide": true, "action": "Save job", "on_action": fn() { wt_job_save() }})
+    en = el("input", {"type": "checkbox", "id": "wtJEnabled"})
+    en.checked = item["enabled"] != false
+    sql = el("textarea", {"id": "wtJSql", "spellcheck": "false", "placeholder": "select id, placed_at from orders where shipped_at is null (query jobs only)"})
+    sql.value = item["sql"] ?? ""
+    missing = c["job_kinds_missing"] ?? []
+    append(body, [el("div", {"class": "wt-form"}, [
+        wt_field("Name", wt_input("wtJName", item["name"], "e.g. late-orders"), false),
+        wt_field("Kind", wt_select("wtJKind", c["job_kinds"], item["kind"]), false),
+        wt_field("Target", wt_select("wtJTarget", wt_target_options(false), item["target"]), false),
+        wt_field("Every", wt_input("wtJEvery", item["every"], "15m, 1h, 1d (or use cron)"), false),
+        wt_field("Cron (m h dom mon dow)", wt_input("wtJCron", item["cron"], "30 2 * * *"), false),
+        wt_field("Notify when", wt_select("wtJWhen", ["attention", "always", "error", "never"], item["notify_when"] ?? "attention"), false),
+        wt_field("Notify channels", wt_input("wtJNotify", join(item["notify"] ?? [], ", "), "empty: the default channels"), false),
+        wt_field("Keep results", wt_input("wtJKeep", item["keep"], "30 (query results kept per job)"), false),
+        el("label", {"class": "wt-field"}, [el("span", {"text": "Enabled"}), en]),
+        wt_field("SQL (query jobs)", sql, true)
+    ]), el("div", {"class": "wt-hint", "style": "margin-top:6px", "text": "query: a read-only SQL, the result is saved under ~/.dbdoc/jobs and rows > 0 is worth a message. snapshot: a schema snapshot (changes are worth a message). backup, quality, bench, security: the dbdoc features of the same name." + (len(missing) > 0 ? " Not in this build: " + join(missing, ", ") + "." : "")}),
+    el("div", {"class": "wt-row", "style": "margin-top:10px"}, idx >= 0 ? [el("button", {"text": "Delete job", "onclick": fn(e) { wt_job_delete(idx) }})] : [])])
+}
+
+fn wt_job_collect() {
+    d = wt_copy(wt_draft["item"])
+    wt_set(d, "name", wt_val("wtJName"))
+    wt_set(d, "kind", wt_val("wtJKind"))
+    wt_set(d, "target", wt_val("wtJTarget"))
+    wt_set(d, "every", wt_val("wtJEvery"))
+    wt_set(d, "cron", wt_val("wtJCron"))
+    wt_set(d, "notify_when", wt_val("wtJWhen") == "attention" ? null : wt_val("wtJWhen"))
+    wt_set(d, "notify", wt_split(wt_val("wtJNotify")))
+    wt_set(d, "keep", wt_num_or_text(wt_val("wtJKeep")))
+    wt_set(d, "sql", d["kind"] == "query" ? trim(by_id("wtJSql").value) : null)
+    d["enabled"] = wt_checked("wtJEnabled") ? null : false
+    return wt_clean(d)
+}
+
+async fn wt_job_save() {
+    d = wt_job_collect()
+    if d["name"] == null { return app_toast("err", "Give the job a name.") }
+    if d["every"] != null && d["cron"] != null { return app_toast("err", "Use either Every or Cron, not both.") }
+    jobs = wt_cfg_list("jobs")
+    idx = wt_draft["idx"]
+    for i in range(len(jobs)) {
+        if i != idx && jobs[i]["name"] == d["name"] { return app_toast("err", "There is already a job named " + d["name"] + ".") }
+    }
+    if idx >= 0 { jobs[idx] = d } else { push(jobs, d) }
+    if await wt_save_section({"jobs": jobs}, "job " + d["name"]) { app_drawer_close() }
+}
+
+async fn wt_job_delete(idx) {
+    jobs = wt_cfg_list("jobs")
+    if !window.confirm("Delete the job " + str(jobs[idx]["name"]) + "?") { return null }
+    keep = []
+    for i in range(len(jobs)) { if i != idx { push(keep, jobs[i]) } }
+    if await wt_save_section({"jobs": keep}, "jobs") { app_drawer_close() }
+}

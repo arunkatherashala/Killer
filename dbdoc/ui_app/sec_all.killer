@@ -1,0 +1,68 @@
+# Security center (prefix sec_): the "Security" view (sec_view.killer) with the score gauge and
+# findings, the access matrix with grant chains, sessions by user and the audit timeline, plus a
+# score badge on Home target cards (sec_home.killer). Server side: lib\security.killer behind
+# /api/security/*. Everything is read-only; fixes are only copied or opened in the Query editor.
+
+import "sec_view.killer"
+import "sec_home.killer"
+
+fn sec_style() {
+    add_style(css({
+        ".sec-strip": {"display": "flex", "gap": "8px", "flex-wrap": "wrap"},
+        ".sec-pill": {"border": "1px solid var(--line)", "border-radius": "16px", "padding": "3px 10px", "cursor": "pointer", "font-size": "12px", "background": "var(--panel)", "display": "inline-flex", "gap": "6px", "align-items": "center"},
+        ".sec-pill.on": {"border-color": "var(--accent)"},
+        ".sec-grade": {"display": "inline-block", "min-width": "18px", "text-align": "center", "border-radius": "4px", "font-weight": "700", "padding": "0 4px"},
+        ".sec-g-A, .sec-g-B": {"background": "var(--ok-soft)", "color": "var(--ok)"},
+        ".sec-g-C": {"background": "var(--warn-soft)", "color": "var(--warn)"},
+        ".sec-g-D, .sec-g-F": {"background": "var(--bad-soft)", "color": "var(--bad)"},
+        ".sec-tabs": {"display": "flex", "gap": "4px", "border-bottom": "1px solid var(--line)", "margin": "8px 0"},
+        ".sec-tabs button": {"border": "none", "background": "none", "padding": "6px 12px", "border-bottom": "2px solid transparent", "color": "var(--muted)", "cursor": "pointer"},
+        ".sec-tabs button.on": {"border-bottom-color": "var(--accent)", "color": "var(--text)", "font-weight": "600"},
+        ".sec-head": {"display": "flex", "gap": "18px", "align-items": "center", "flex-wrap": "wrap", "margin": "6px 0 10px"},
+        ".sec-gauge text": {"fill": "var(--text)"},
+        ".sec-counts": {"display": "flex", "gap": "6px", "flex-wrap": "wrap"},
+        ".sec-chip": {"display": "inline-block", "padding": "1px 8px", "border-radius": "10px", "font-size": "11px", "font-weight": "700", "text-transform": "uppercase"},
+        ".sec-critical": {"background": "var(--bad)", "color": "#fff"},
+        ".sec-high": {"background": "var(--bad-soft)", "color": "var(--bad)"},
+        ".sec-medium": {"background": "var(--warn-soft)", "color": "var(--warn)"},
+        ".sec-low": {"background": "var(--bg)", "color": "var(--accent)"},
+        ".sec-info": {"background": "var(--bg)", "color": "var(--muted)"},
+        ".sec-group": {"margin-top": "10px"},
+        ".sec-f": {"border": "1px solid var(--line)", "border-radius": "8px", "padding": "8px 12px", "margin": "6px 0", "background": "var(--panel)", "display": "flex", "flex-direction": "column", "gap": "4px"},
+        ".sec-f .sec-t": {"font-weight": "600"},
+        ".sec-f .sec-ev": {"font-size": "12px", "color": "var(--muted)", "word-break": "break-word"},
+        ".sec-sql": {"font-family": "var(--mono)", "font-size": "12px", "white-space": "pre-wrap", "word-break": "break-word", "background": "var(--bg)", "padding": "6px 8px", "border-radius": "6px", "max-height": "160px", "overflow": "auto"},
+        ".sec-acts": {"display": "flex", "gap": "6px"},
+        ".sec-grid-wrap": {"overflow": "auto", "max-height": "calc(100vh - 260px)"},
+        ".sec-grid": {"border-collapse": "collapse", "font-size": "12px"},
+        ".sec-grid th, .sec-grid td": {"border": "1px solid var(--line)", "padding": "2px 4px", "text-align": "center", "white-space": "nowrap"},
+        ".sec-grid th.sec-obj": {"writing-mode": "vertical-rl", "transform": "rotate(180deg)", "max-height": "140px", "overflow": "hidden", "font-weight": "500"},
+        ".sec-grid td.sec-pr": {"text-align": "left", "position": "sticky", "left": "0", "background": "var(--panel)"},
+        ".sec-grid td.sec-c": {"cursor": "pointer", "min-width": "22px"},
+        ".sec-l0": {"background": "transparent", "color": "var(--muted)"},
+        ".sec-l1": {"background": "var(--ok-soft)", "color": "var(--ok)"},
+        ".sec-l2": {"background": "var(--warn-soft)", "color": "var(--warn)"},
+        ".sec-l3": {"background": "var(--bad-soft)", "color": "var(--bad)", "font-weight": "700"},
+        ".sec-tbl": {"border-collapse": "collapse", "width": "100%", "font-size": "12.5px"},
+        ".sec-tbl th, .sec-tbl td": {"border-bottom": "1px solid var(--line)", "padding": "4px 8px", "text-align": "left", "vertical-align": "top"},
+        ".sec-tbl th": {"color": "var(--muted)", "font-weight": "600"},
+        ".sec-days": {"display": "flex", "align-items": "flex-end", "gap": "2px", "height": "60px", "margin": "6px 0", "border-bottom": "1px solid var(--line)"},
+        ".sec-days span": {"display": "block", "width": "12px", "min-height": "2px", "background": "var(--accent)", "border-radius": "2px 2px 0 0"},
+        ".sec-chain": {"display": "flex", "gap": "4px", "align-items": "center", "flex-wrap": "wrap", "margin": "4px 0"},
+        ".sec-chain b": {"border": "1px solid var(--line)", "border-radius": "4px", "padding": "1px 6px", "font-weight": "500"},
+        ".sec-badge": {"margin-left": "6px", "font-size": "11px", "cursor": "pointer"},
+        "#secUser, #secTable, #secText": {"padding": "4px 6px", "border": "1px solid var(--line)", "border-radius": "6px", "background": "var(--panel)", "color": "var(--text)"}
+    }), "sec")
+}
+
+fn sec_init() {
+    sec_style()
+    app_view("security", "Security", 70, fn(box) { sec_build(box) }, fn() { sec_show() })
+    app_command("sec.scan", "Security: scan the current target", "Security", fn() { sec_go("findings", true) }, null)
+    app_command("sec.access", "Security: who can access what (access matrix)", "Security", fn() { sec_go("access", true) }, null)
+    app_command("sec.sessions", "Security: live sessions by user", "Security", fn() { sec_go("sessions", true) }, null)
+    app_command("sec.audit", "Security: audit trail (writes, exports, restores)", "Security", fn() { sec_go("audit", true) }, null)
+    app_on("overview", fn(ov) { sec_fill_targets() })
+    app_on("target", fn(t) { if t != null { sec_st["side"] = t["name"] } })
+    sec_home_init()
+}

@@ -1,0 +1,77 @@
+# Security grade badge on Home target cards (last saved scan per target). Cards are re-rendered
+# by the home view, so a MutationObserver on the card list re-adds the badge (like hm_home.killer).
+
+sec_home = {"scores": null, "obs": null, "box": null, "busy": false}
+
+fn sec_home_init() {
+    app_on("view", fn(id) { sec_home_view(id) })
+    app_on("sec_scores", fn(s) { sec_home_set(s) })
+}
+
+fn sec_home_set(scores) {
+    sec_home["scores"] = scores
+    sec_home_decorate()
+}
+
+fn sec_home_view(id) {
+    if id != "home" { return null }
+    sec_home_watch()
+    sec_home_load()
+}
+
+fn sec_home_watch() {
+    h = sec_home
+    box = by_id("wowCards")
+    if box == null || box == h["box"] { return null }
+    if h["obs"] != null { h["obs"].disconnect() }
+    h["box"] = box
+    h["obs"] = new MutationObserver(fn(muts) { sec_home_decorate() })
+    h["obs"].observe(box, {"childList": true})
+}
+
+async fn sec_home_load() {
+    h = sec_home
+    if h["busy"] { return null }
+    h["busy"] = true
+    try {
+        r = await app_api("GET", "/api/security/scores", null)
+        h["scores"] = r["scores"] ?? []
+    } catch (e) {
+        h["scores"] = null
+    }
+    h["busy"] = false
+    sec_home_watch()
+    sec_home_decorate()
+}
+
+fn sec_home_decorate() {
+    s = sec_home["scores"]
+    box = by_id("wowCards")
+    if box == null || s == null { return null }
+    by = {}
+    for x in s { by[x["target"]] = x }
+    for c in box.querySelectorAll(".wow-card") { sec_home_card(c, by) }
+}
+
+fn sec_home_card(c, by) {
+    nm = c.getAttribute("data-target")
+    x = nm == null ? null : by[nm]
+    b = c.querySelector(".wow-card-b")
+    if b == null { return null }
+    old = b.querySelector(".sec-badge")
+    if x == null {
+        if old != null { old.remove() }
+        return null
+    }
+    key = str(x["grade"]) + "|" + str(x["score"])
+    if old != null && old.getAttribute("data-k") == key { return null }
+    cn = x["counts"] ?? {}
+    tip = "Security " + str(x["score"]) + "/100: " + str(cn["critical"] ?? 0) + " critical, " + str(cn["high"] ?? 0) + " high, " + str(cn["medium"] ?? 0) + " medium. Click to open Security."
+    badge = el("span", {"class": "sec-badge sec-grade sec-g-" + str(x["grade"]), "data-k": key, "title": tip, "text": "sec " + str(x["grade"]), "onclick": fn(e) {
+        e.stopPropagation()
+        sec_st["side"] = nm
+        sec_st["target"] = nm
+        sec_go("findings", false)
+    }})
+    if old != null { b.replaceChild(badge, old) } else { append(b, [badge]) }
+}

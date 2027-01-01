@@ -1,0 +1,504 @@
+import "../lib/watch.killer"
+import "../lib/ffisock.killer"
+
+fn wtt_dir(tag) {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  d = pathJoin(base, "dbdoc-test-wt-" + tag + "-" + str(time_ms()))
+  mkdir(d)
+  return d
+}
+
+# A fresh DBDOC_HOME so state, history and job files start empty.
+fn wtt_home(tag) {
+  d = wtt_dir(tag)
+  env_set("DBDOC_HOME", d)
+  return d
+}
+
+fn wtt_err(f) {
+  try { f() } catch e { return str(e) }
+  return ""
+}
+
+fn wtt_sqlite(dir) {
+  p = pathJoin(dir, "shop.db")
+  c = conn_open("sqlite:" + p)
+  conn_script(c, "create table orders (id integer primary key, status text); insert into orders values (1, 'open'), (2, 'open'), (3, 'paid')")
+  conn_close(c)
+  return p
+}
+
+T0 = 1704067200000
+
+test "durations parse to seconds and print back" {
+  assert_eq(wt_duration_s("15m"), 900)
+  assert_eq(wt_duration_s("1h30m"), 5400)
+  assert_eq(wt_duration_s("1.5h"), 5400)
+  assert_eq(wt_duration_s("90"), 90)
+  assert_eq(wt_duration_s(45), 45)
+  assert_eq(wt_duration_s("2d"), 172800)
+  assert(index_of(wtt_err(fn() { wt_duration_s("15x") }), "bad duration") >= 0)
+  assert(index_of(wtt_err(fn() { wt_duration_s("m") }), "bad duration") >= 0)
+  assert(index_of(wtt_err(fn() { wt_duration_s("10 5") }), "needs a unit") >= 0)
+  assert_eq(wt_duration_text(5400), "1h30m")
+  assert_eq(wt_duration_text(900), "15m")
+  assert_eq(wt_duration_text(86400), "1d")
+}
+
+test "calendar and UTC offsets" {
+  c = wt_civil(T0, 0)
+  assert_eq([c["year"], c["month"], c["day"], c["dow"], c["hour"], c["minute"]], [2024, 1, 1, 1, 0, 0])
+  assert_eq(wt_time_text(T0, 330), "2024-01-01 05:30")
+  assert_eq(wt_time_text(T0, -480), "2023-12-31 16:00")
+  assert_eq(wt_stamp(T0 + 61000), "20240101-000101")
+  assert_eq(wt_days_from_civil(1970, 1, 1), 0)
+  assert_eq(wt_civil_from_days(wt_days_from_civil(2028, 2, 29))["day"], 29)
+  assert_eq(wt_parse_offset("+05:30"), 330)
+  assert_eq(wt_parse_offset("-0800"), -480)
+  assert_eq(wt_parse_offset("UTC"), 0)
+  assert_eq(wt_parse_offset("UTC+2"), 120)
+  assert_eq(wt_parse_offset("local"), null)
+  assert_eq(wt_parse_offset("+15"), null)
+  assert_eq(wt_tz_offset("+01:00"), 60)
+  assert(index_of(wtt_err(fn() { wt_tz_offset("Mars/Base") }), "must be local") >= 0)
+}
+
+test "cron: fields, names, steps, aliases, day-of-month OR day-of-week" {
+  assert_eq(wt_cron_next(wt_cron_parse("30 2 * * *"), T0, 0), T0 + 9000000)
+  # 02:30 at UTC+1 is 01:30 UTC
+  assert_eq(wt_cron_next(wt_cron_parse("30 2 * * *"), T0, 60), T0 + 5400000)
+  assert_eq(wt_cron_next(wt_cron_parse("*/15 * * * *"), T0 + 7 * 60000, 0), T0 + 15 * 60000)
+  # strictly after: a time that matches moves on to the next one
+  assert_eq(wt_cron_next(wt_cron_parse("*/15 * * * *"), T0, 0), T0 + 15 * 60000)
+  sat = T0 + 5 * 86400000
+  assert_eq(wt_cron_next(wt_cron_parse("0 9 * * mon-fri"), sat, 0), sat + 2 * 86400000 + 9 * 3600000)
+  # both restricted: the 13th OR a Friday (Jan 5 2024 is the first Friday)
+  assert_eq(wt_cron_next(wt_cron_parse("0 0 13 * fri"), T0, 0), T0 + 4 * 86400000)
+  assert_eq(wt_cron_next(wt_cron_parse("@daily"), T0, 0), T0 + 86400000)
+  assert_eq(wt_cron_next(wt_cron_parse("0 0 * * 7"), T0, 0), T0 + 6 * 86400000)
+  assert_eq(wt_cron_next(wt_cron_parse("0 12 1 jan,jul *"), T0 + 86400000, 0), T0 + (wt_days_from_civil(2024, 7, 1) - wt_days_from_civil(2024, 1, 1)) * 86400000 + 12 * 3600000)
+  leap = wt_cron_next(wt_cron_parse("0 0 29 2 *"), T0 + 90 * 86400000, 0)
+  assert_eq(wt_civil(leap, 0)["year"], 2028)
+  assert(wt_cron_matches(wt_cron_parse("0-10/5 0 1 1 *"), T0 + 10 * 60000, 0))
+  assert(!wt_cron_matches(wt_cron_parse("0-10/5 0 1 1 *"), T0 + 11 * 60000, 0))
+  assert(index_of(wtt_err(fn() { wt_cron_parse("61 * * * *") }), "outside 0-59") >= 0)
+  assert(index_of(wtt_err(fn() { wt_cron_parse("* * *") }), "needs 5 fields") >= 0)
+  assert(index_of(wtt_err(fn() { wt_cron_parse("5-1 * * * *") }), "backwards") >= 0)
+  assert(index_of(wtt_err(fn() { wt_cron_parse("* * * * someday") }), "not a number") >= 0)
+  assert(index_of(wtt_err(fn() { wt_cron_parse("*/0 * * * *") }), "bad step") >= 0)
+}
+
+test "anomaly baseline: EWMA mean/variance, z-score before learning, std floor" {
+  b = {"n": 0, "mean": null, "var": 0}
+  r = wt_ewma_step(b, 10, 0.5, 2, 0)
+  assert_eq(r["z"], null)
+  assert_eq(r["ready"], false)
+  assert_eq(b["mean"], 10)
+  r = wt_ewma_step(b, 12, 0.5, 2, 0)
+  # no variance yet: the floor is 1% of the mean
+  assert(abs(r["z"] - 20) < 0.000001)
+  assert_eq(r["ready"], false)
+  assert_eq(b["mean"], 11)
+  assert_eq(b["var"], 1)
+  r = wt_ewma_step(b, 11, 0.5, 2, 0)
+  assert_eq(r["z"], 0)
+  assert_eq(r["ready"], true)
+  r = wt_ewma_step(b, 20, 0.5, 2, 5)
+  # min_std 5 caps the z-score
+  assert_eq(r["std"], 5)
+  assert(wt_anomalous(3.2, 3, "both"))
+  assert(wt_anomalous(-3.2, 3, "both"))
+  assert(!wt_anomalous(-3.2, 3, "up"))
+  assert(wt_anomalous(-3.2, 3, "down"))
+  assert(!wt_anomalous(null, 3, "both"))
+  n = wt_rule_norm({"name": "a", "kind": "anomaly", "metric": "connections", "window": 9}, 0)
+  assert_eq(n["alpha"], 0.2)
+  assert_eq(n["sensitivity"], 3)
+  assert_eq(n["warmup"], 10)
+}
+
+test "state machine: pending, firing after `for`, resolved, cooldown, dedupe, repeat" {
+  rule = wt_rule_norm({"name": "r", "metric": "m", "value": 1, "for": 2, "cooldown": "10m", "repeat": "1h"}, 0)
+  assert_eq(rule["for_cycles"], 2)
+  st = wt_rule_state(null)
+  assert_eq(wt_step(st, true, rule, T0), ["pending"])
+  assert_eq(wt_step(st, true, rule, T0 + 60000), ["firing"])
+  assert_eq(st["state"], "firing")
+  assert_eq(wt_should_send(st, "firing", rule, T0 + 60000)["send"], true)
+  assert_eq(wt_should_send(st, "firing", rule, T0 + 60000)["send"], false)
+  assert_eq(wt_should_send(st, "repeat", rule, T0 + 1800000)["send"], false)
+  assert_eq(wt_should_send(st, "repeat", rule, T0 + 3700000)["send"], true)
+  assert_eq(wt_step(st, true, rule, T0 + 3700000), [])
+  assert_eq(wt_step(st, false, rule, T0 + 3760000), ["resolved"])
+  assert_eq(wt_should_send(st, "resolved", rule, T0 + 3760000)["send"], true)
+  assert_eq(wt_should_send(st, "resolved", rule, T0 + 3760000)["send"], false)
+  assert_eq(wt_step(st, false, rule, T0 + 3820000), [])
+  assert_eq(st["state"], "ok")
+  # fires again inside the cooldown: not sent, and then its resolved is not sent either
+  rule2 = wt_rule_norm({"name": "r", "metric": "m", "value": 1, "for": 1, "cooldown": "2h"}, 0)
+  assert_eq(wt_step(st, true, rule2, T0 + 3880000), ["pending", "firing"])
+  d = wt_should_send(st, "firing", rule2, T0 + 3880000)
+  assert_eq(d["send"], false)
+  assert(index_of(d["why"], "cooldown") >= 0)
+  wt_step(st, false, rule2, T0 + 3940000)
+  assert_eq(wt_should_send(st, "resolved", rule2, T0 + 3940000)["why"], "its firing was not sent")
+  # pending that clears never fires
+  st3 = wt_rule_state(null)
+  wt_step(st3, true, rule, T0)
+  assert_eq(wt_step(st3, false, rule, T0 + 1000), ["cleared"])
+  assert_eq(st3["state"], "ok")
+  # `for` as a duration
+  rule4 = wt_rule_norm({"name": "d", "metric": "m", "value": 1, "for": "5m"}, 0)
+  st4 = wt_rule_state(null)
+  assert_eq(wt_step(st4, true, rule4, T0), ["pending"])
+  assert_eq(wt_step(st4, true, rule4, T0 + 60000), [])
+  assert_eq(wt_step(st4, true, rule4, T0 + 300000), ["firing"])
+  # target down: `after` failed checks
+  rd = wt_rule_norm({"name": "x", "kind": "down", "target": "db", "after": 3}, 0)
+  assert_eq(rd["for_cycles"], 3)
+  assert_eq(rd["severity"], "critical")
+}
+
+test "notifier payloads: webhook, Slack, Teams, command; secrets redacted and routed" {
+  ev = {"event": "firing", "rule": "db-cpu", "kind": "threshold", "severity": "critical", "target": "orders-db", "metric": "host.cpu_pct",
+    "value": 97.5, "op": ">", "threshold": 90, "text": "host.cpu_pct = 97.5 (> 90)", "ts": T0}
+  wh = wt_payload_webhook(ev)
+  assert_eq(wh["title"], "[FIRING] db-cpu (critical) on orders-db")
+  assert_eq(wh["value"], 97.5)
+  assert_eq(wh["source"], "dbdoc")
+  sl = wt_payload_slack(ev)
+  assert_eq(sl["text"], wh["title"])
+  assert_eq(sl["attachments"][0]["ts"], 1704067200)
+  assert(len(sl["attachments"][0]["fields"]) > 0)
+  tm = wt_payload_teams(ev, null)
+  assert_eq(tm["attachments"][0]["contentType"], "application/vnd.microsoft.card.adaptive")
+  assert_eq(tm["attachments"][0]["content"]["body"][0]["color"], "attention")
+  assert_eq(wt_payload_teams(ev, "messagecard")["@type"], "MessageCard")
+  resolved = {"event": "resolved", "rule": "db-cpu", "severity": "critical", "target": "orders-db"}
+  assert_eq(wt_title(resolved), "[RESOLVED] db-cpu (critical) on orders-db")
+  cp = wt_channel_payload({"type": "command", "command": ["notify-tool", "{rule}:{severity}", "{value}", "{title}"]}, ev)
+  assert_eq(cp["argv"], ["notify-tool", "db-cpu:critical", "97.5", "[FIRING] db-cpu (critical) on orders-db"])
+  assert_eq(cp["env"]["DBDOC_ALERT_RULE"], "db-cpu")
+  assert_eq(json_parse(cp["env"]["DBDOC_ALERT_JSON"])["target"], "orders-db")
+  assert_eq(wt_redact("https://hooks.example.test/services/T000/B000/FAKE"), "https://hooks.example.test/***")
+  assert_eq(wt_redact("https://user:pw@hooks.example.test/x"), "https://hooks.example.test/***")
+  assert_eq(wt_redact("env:FAKE_HOOK"), "env:FAKE_HOOK")
+  pub = wt_channel_public("hook", {"type": "webhook", "url": "https://hooks.example.test/secret-path", "headers": {"Authorization": "Bearer fake"}})
+  assert_eq(pub["url"], "https://hooks.example.test/***")
+  assert_eq(pub["headers"]["Authorization"], "***")
+  back = wt_channel_restore(pub, {"type": "webhook", "url": "https://hooks.example.test/secret-path", "headers": {"Authorization": "Bearer fake"}})
+  assert_eq(back["url"], "https://hooks.example.test/secret-path")
+  assert_eq(back["headers"]["Authorization"], "Bearer fake")
+  assert_eq(wt_channel_restore({"url": "https://new.example.test/x"}, {"url": "https://old.example.test/y"})["url"], "https://new.example.test/x")
+  assert(index_of(wtt_err(fn() { wt_secret("env:DBDOC_TEST_NO_SUCH_VAR_WT", "hook") }), "not set") >= 0)
+  w = {"notify": {"channels": {
+    "crit": {"type": "webhook", "url": "u", "min_severity": "critical"},
+    "res": {"type": "webhook", "url": "u", "on": ["resolved"]},
+    "off": {"type": "webhook", "url": "u", "enabled": false},
+    "all": {"type": "slack", "url": "u"}}}}
+  names = fn(ev2) {
+    out = []
+    for p in wt_route(w, null, ev2) { push(out, p[0]) }
+    return sorted(out)
+  }
+  assert_eq(names({"event": "firing", "severity": "warning"}), ["all"])
+  assert_eq(names({"event": "firing", "severity": "critical"}), ["all", "crit"])
+  assert_eq(names({"event": "resolved", "severity": "warning"}), ["all", "res"])
+  assert_eq(names({"event": "test", "severity": "info"}), ["all", "crit", "res"])
+  w["notify"]["default"] = ["res"]
+  assert_eq(len(wt_route(w, null, {"event": "firing", "severity": "critical"})), 0)
+  assert_eq(len(wt_route(w, ["crit", "crit", "nope"], {"event": "firing", "severity": "critical"})), 1)
+  assert(len(wt_channel_problems("m", {"type": "email", "smtp": "mail.example.test:587", "tls": "starttls", "from": "a@example.test", "to": "b@example.test"})) == 1)
+  assert(len(wt_channel_problems("h", {"type": "slack"})) == 1)
+}
+
+# Killer has no listening sockets; the fake SMTP server uses the FFI sockets from lib/ffisock.
+fn wtt_line(h) {
+  parts = []
+  while true {
+    b = null
+    try { b = fsk_recv(h, 1) } catch e { return len(parts) == 0 ? null : join(parts, "") }
+    if b[0] == 10 { return join(parts, "") }
+    push(parts, chr(b[0]))
+  }
+}
+
+fn wtt_send(h, s) {
+  b = bytes_from_str(s)
+  out = []
+  i = 0
+  while i < bytes_len(b) {
+    push(out, bytes_get(b, i) + 0)
+    i = i + 1
+  }
+  fsk_send(h, out)
+}
+
+fn wtt_smtp_server(l) {
+  s = fsk_accept(l, 15000)
+  wtt_send(s, "220 fake.example.test ESMTP\r\n")
+  got = []
+  data = false
+  auth = 0
+  done = false
+  while !done {
+    line = wtt_line(s)
+    if line == null {
+      done = true
+    } else {
+      line = replace(line, "\r", "")
+      push(got, line)
+      u = upper(line)
+      if data {
+        if line == "." {
+          data = false
+          wtt_send(s, "250 queued\r\n")
+        }
+      } else if auth == 1 {
+        auth = 2
+        wtt_send(s, "334 UGFzc3dvcmQ6\r\n")
+      } else if auth == 2 {
+        auth = 3
+        wtt_send(s, "235 ok\r\n")
+      } else if starts_with(u, "EHLO") {
+        wtt_send(s, "250-fake.example.test\r\n250 AUTH LOGIN\r\n")
+      } else if u == "AUTH LOGIN" {
+        auth = 1
+        wtt_send(s, "334 VXNlcm5hbWU6\r\n")
+      } else if u == "DATA" {
+        data = true
+        wtt_send(s, "354 go ahead\r\n")
+      } else if u == "QUIT" {
+        wtt_send(s, "221 bye\r\n")
+        done = true
+      } else {
+        wtt_send(s, "250 ok\r\n")
+      }
+    }
+  }
+  fsk_close(s)
+  return got
+}
+
+test "email notifier talks SMTP (plain relay) with AUTH LOGIN from env secrets" {
+  l = fsk_listen("127.0.0.1", 0)
+  addr = "127.0.0.1:" + str(l["port"])
+  h = async_spawn(wtt_smtp_server, l)
+  env_set("WTT_SMTP_PASS", "fake-password")
+  ch = {"type": "email", "smtp": addr, "tls": "none", "from": "dbdoc@example.test", "to": ["oncall@example.test", "lead@example.test"], "user": "watcher", "password": "env:WTT_SMTP_PASS"}
+  note = wt_smtp_send(ch, "[FIRING] db-cpu", "line one\n.starts with a dot")
+  got = async_await(h)
+  fsk_close_raw(l["sock"])
+  assert_eq(note, "sent to 2 recipient(s)")
+  assert(base64_encode("fake-password") in got)
+  assert("MAIL FROM:<dbdoc@example.test>" in got)
+  assert("RCPT TO:<lead@example.test>" in got)
+  assert("Subject: [FIRING] db-cpu" in got)
+  assert("..starts with a dot" in got)
+  assert_eq(got[len(got) - 1], "QUIT")
+  r = wt_channel_send("mail", {"type": "email", "smtp": "127.0.0.1:" + str(free_port()), "tls": "none", "from": "a@example.test", "to": "b@example.test"}, {"event": "test", "rule": "x"})
+  assert_eq(r["ok"], false)
+}
+
+fn wtt_config(dir, extra) {
+  db = wtt_sqlite(dir)
+  cfg = {"targets": {"shop": {"type": "sqlite", "path": db}}}
+  for k in keys(extra) { cfg[k] = extra[k] }
+  p = pathJoin(dir, "dbdoc.json")
+  writeFile(p, json_pretty(cfg))
+  return p
+}
+
+test "saving the watch section validates, keeps a .bak and never stores redacted secrets" {
+  d = wtt_dir("save")
+  wtt_home("save-home")
+  p = wtt_config(d, {"watch": {"interval": "30s"}})
+  r = wt_save(p, {"rules": [{"name": "open-orders", "kind": "query", "target": "shop", "sql": "select count(*) as n from orders", "column": "n", "value": 5}],
+    "notify": {"channels": {"hook": {"type": "webhook", "url": "https://hooks.example.test/real-secret"}}}})
+  assert_eq(r["path"], p)
+  assert_eq(r["backup"], p + ".bak")
+  assert(fileExists(p + ".bak"))
+  saved = read_json_file(p)
+  assert_eq(saved["watch"]["interval"], "30s")
+  assert_eq(saved["watch"]["rules"][0]["name"], "open-orders")
+  assert_eq(saved["targets"]["shop"]["type"], "sqlite")
+  v = wt_rules_view(p)
+  assert_eq(v["notify"]["channels"]["hook"]["url"], "https://hooks.example.test/***")
+  assert(len(v["host_metrics"]) > 0)
+  # the UI sends the redacted form back (plus a rename): the real URL is kept
+  wt_save(p, {"notify": {"channels": {"ops": {"type": "webhook", "url": "https://hooks.example.test/***", "renamed_from": "hook"}}}})
+  assert_eq(read_json_file(p)["watch"]["notify"]["channels"]["ops"]["url"], "https://hooks.example.test/real-secret")
+  e1 = wtt_err(fn() { wt_save(p, {"rules": [{"name": "x", "kind": "bogus", "target": "shop"}]}) })
+  assert(index_of(e1, "not saved") >= 0)
+  e2 = wtt_err(fn() { wt_save(p, {"rules": [{"name": "y", "metric": "connections", "target": "nope", "value": 1}]}) })
+  assert(index_of(e2, "nope") >= 0)
+  e3 = wtt_err(fn() { wt_save(p, {"jobs": [{"name": "j", "kind": "query", "target": "shop", "cron": "99 * * * *", "sql": "select 1"}]}) })
+  assert(index_of(e3, "outside") >= 0)
+  e4 = wtt_err(fn() { wt_save(p, {"rules": [{"name": "w", "kind": "query", "target": "shop", "sql": "delete from orders"}]}) })
+  assert(index_of(e4, "not saved") >= 0)
+  assert(index_of(wtt_err(fn() { wt_save(p, {"unknown": 1}) }), "nothing to save") >= 0)
+  # rejected saves left the file alone
+  assert_eq(read_json_file(p)["watch"]["rules"][0]["name"], "open-orders")
+}
+
+test "jobs: dispatch to other modules (stubs), query results saved, notify_when, missing kinds" {
+  d = wtt_dir("jobs")
+  home = wtt_home("jobs-home")
+  db = wtt_sqlite(d)
+  WT_HOOK["capture"] = true
+  WT_HOOK["sent"] = []
+  WT_FNS["quality"] = fn(cfg, name, opts) { return {"ok": true, "passed": 3, "failed": 1, "warned": 0, "results": [], "ms": 5} }
+  WT_FNS["backup"] = fn(cfg, name, opts) { return {"ok": true, "id": "b1", "path": "C:\\fake\\backup", "bytes": 2048, "ms": 3, "notes": []} }
+  WT_FNS["bench"] = fn(cfg, name, opts) { return {"ok": false, "error": "fake failure"} }
+  WT_FNS["security"] = fn(cfg, name, opts) { return {"score": 71, "grade": "C", "findings": [{"severity": "high", "area": "auth", "text": "t", "fix": "f"}, {"severity": "low", "area": "x", "text": "t", "fix": "f"}]} }
+  cfg = {"targets": {"shop": {"type": "sqlite", "path": db}}, "watch": {
+    "notify": {"channels": {"cap": {"type": "webhook", "url": "https://hooks.example.test/x"}}},
+    "jobs": [
+      {"name": "dq", "kind": "quality", "target": "shop", "every": "1h"},
+      {"name": "bk", "kind": "backup", "target": "shop", "cron": "30 2 * * *"},
+      {"name": "bn", "kind": "bench", "target": "shop", "every": "1d", "options": {"sql": "select 1"}},
+      {"name": "sec", "kind": "security", "target": "shop", "every": "1d"},
+      {"name": "open", "kind": "query", "target": "shop", "every": "15m", "sql": "select id from orders where status = 'open'"},
+      {"name": "quiet", "kind": "query", "target": "shop", "every": "15m", "sql": "select id from orders", "notify_when": "never"},
+      {"name": "empty", "kind": "query", "target": "shop", "every": "15m", "sql": "select id from orders where 1 = 0"}]}}
+  r = wt_job_run(cfg, "dq", {})
+  assert_eq(r["status"], "attention")
+  assert_eq(r["note"], "3 passed, 1 failed, 0 warned")
+  assert_eq(len(WT_HOOK["sent"]), 1)
+  assert_eq(WT_HOOK["sent"][0]["payload"]["title"], "[JOB] dq on shop")
+  r = wt_job_run(cfg, "bk", {})
+  assert_eq(r["status"], "ok")
+  assert_eq(len(WT_HOOK["sent"]), 1)
+  r = wt_job_run(cfg, "bn", {})
+  assert_eq(r["status"], "error")
+  assert_eq(r["error"], "fake failure")
+  assert_eq(WT_HOOK["sent"][1]["event"]["event"], "job_failed")
+  r = wt_job_run(cfg, "sec", {})
+  assert_eq(r["status"], "attention")
+  assert(index_of(r["note"], "score 71 (C), 2 findings (1 high") >= 0)
+  r = wt_job_run(cfg, "open", {})
+  assert_eq(r["rows"], 2)
+  assert(fileExists(r["path"]))
+  assert(starts_with(r["path"], pathJoin(home, "jobs")))
+  n = len(WT_HOOK["sent"])
+  r = wt_job_run(cfg, "quiet", {})
+  assert_eq(r["status"], "attention")
+  assert_eq(len(WT_HOOK["sent"]), n)
+  assert_eq(wt_job_run(cfg, "empty", {})["status"], "ok")
+  delete(WT_FNS, "security")
+  r = wt_job_run(cfg, "sec", {})
+  assert_eq(r["status"], "error")
+  assert(index_of(r["error"], "needs sec_scan") >= 0)
+  # history and last status per job
+  assert_eq(wt_runs(100, "sec")[0]["status"], "error")
+  assert_eq(len(wt_runs(100, null)), 8)
+  l = wt_jobs_list(cfg)
+  assert_eq(l[0]["name"], "dq")
+  assert_eq(l[0]["last_status"], "attention")
+  assert(l[0]["next"] > time_ms())
+  # the scheduler: an `every` job that ran is not due; one never run is due at once
+  WT_FNS["security"] = fn(cfg2, name, opts) { return {"score": 100, "findings": []} }
+  cfg["watch"]["jobs"] = [{"name": "fresh", "kind": "query", "target": "shop", "every": "1h", "sql": "select 1 as x"}, {"name": "dq", "kind": "quality", "target": "shop", "every": "1h"}]
+  ran = wt_jobs_tick(cfg, {"quiet": true})
+  assert_eq(len(ran), 1)
+  assert_eq(ran[0]["job"], "fresh")
+  assert_eq(len(wt_jobs_tick(cfg, {"quiet": true})), 0)
+  assert(index_of(wtt_err(fn() { wt_job_run(cfg, "nope", {}) }), "no job named nope") >= 0)
+  WT_HOOK["capture"] = false
+}
+
+test "one watch cycle against a local SQLite target: query, threshold, down, anomaly" {
+  d = wtt_dir("cycle")
+  wtt_home("cycle-home")
+  db = wtt_sqlite(d)
+  WT_HOOK["capture"] = true
+  WT_HOOK["sent"] = []
+  cfg = {"targets": {"shop": {"type": "sqlite", "path": db}, "gone": {"type": "sqlite", "path": pathJoin(d, "missing-dir", "nope.db")}},
+    "watch": {"notify": {"channels": {"hook": {"type": "webhook", "url": "https://hooks.example.test/x"}, "chat": {"type": "slack", "url": "https://hooks.example.test/y", "on": ["resolved"]}}},
+      "rules": [
+        {"name": "open-orders", "kind": "query", "target": "shop", "sql": "select count(*) as n from orders where status = 'open'", "column": "n", "op": ">=", "value": 2},
+        {"name": "slow", "target": "shop", "metric": "response_ms", "op": ">", "value": 600000},
+        {"name": "size", "target": "shop", "metric": "size_bytes", "op": ">", "value": 0, "for": 2, "severity": "info"},
+        {"name": "gone-down", "kind": "down", "target": "gone", "after": 2},
+        {"name": "size-anomaly", "kind": "anomaly", "target": "shop", "metric": "size_bytes", "warmup": 1},
+        {"name": "off", "target": "shop", "metric": "size_bytes", "value": 0, "enabled": false}]}}
+  out = wt_rules_cycle(cfg, {"now": T0})
+  st = {}
+  for r in out["rules"] { st[r["name"]] = r["state"] }
+  assert_eq(st["open-orders"], "firing")
+  assert_eq(st["slow"], "ok")
+  assert_eq(st["size"], "pending")
+  assert_eq(st["gone-down"], "pending")
+  assert_eq(st["size-anomaly"], "ok")
+  assert_eq(len(out["rules"]), 5)
+  assert_eq(out["errors"], 0)
+  assert_eq(len(WT_HOOK["sent"]), 1)
+  assert_eq(WT_HOOK["sent"][0]["channel"], "hook")
+  assert_eq(WT_HOOK["sent"][0]["payload"]["rule"], "open-orders")
+  out = wt_rules_cycle(cfg, {"now": T0 + 60000})
+  st = {}
+  for r in out["rules"] { st[r["name"]] = r["state"] }
+  assert_eq(st["size"], "firing")
+  assert_eq(st["gone-down"], "firing")
+  assert_eq(st["open-orders"], "firing")
+  assert_eq(len(WT_HOOK["sent"]), 3)
+  # the condition clears: resolved goes to both channels (chat only takes resolved)
+  c = conn_open("sqlite:" + db)
+  conn_exec(c, "update orders set status = 'paid'")
+  conn_close(c)
+  wt_rules_cycle(cfg, {"now": T0 + 120000})
+  last = WT_HOOK["sent"][len(WT_HOOK["sent"]) - 1]
+  assert_eq(last["event"]["event"], "resolved")
+  assert_eq(last["channel"], "chat")
+  assert_eq(last["payload"]["text"], "[RESOLVED] open-orders (warning) on shop")
+  s = wt_status(cfg)
+  assert_eq(s["counts"]["firing"], 2)
+  assert_eq(s["counts"]["disabled"], 1)
+  assert_eq(s["last_cycle"]["ts"], T0 + 120000)
+  h = wt_history(50, "open-orders")
+  assert_eq(h[0]["event"], "resolved")
+  assert_eq(h[len(h) - 1]["event"], "pending")
+  # a dry-run test changes nothing
+  before = readFile(wt_state_path())
+  t = wt_rule_test(cfg, "open-orders")
+  assert_eq(t["verdict"], "ok")
+  assert_eq(readFile(wt_state_path()), before)
+  t2 = wt_rule_test(cfg, {"name": "draft", "kind": "query", "target": "shop", "sql": "select count(*) as n from orders", "column": "n"})
+  assert_eq(t2["value"], 3)
+  assert(index_of(wtt_err(fn() { wt_rule_test(cfg, "nope") }), "no rule named nope") >= 0)
+  sent = wt_notify_test(cfg, "hook", null)
+  assert_eq(sent[0]["ok"], true)
+  assert_eq(WT_HOOK["sent"][len(WT_HOOK["sent"]) - 1]["event"]["event"], "test")
+  WT_HOOK["capture"] = false
+}
+
+test "runner lock, --watch for dbdoc ui, and the API routes" {
+  d = wtt_dir("api")
+  wtt_home("api-home")
+  p = wtt_config(d, {"watch": {"rules": [{"name": "open", "kind": "query", "target": "shop", "sql": "select 1 as n", "column": "n", "value": 5}],
+    "jobs": [{"name": "j", "kind": "query", "target": "shop", "every": "1h", "sql": "select 1 as n"}]}})
+  assert_eq(wt_argv(["ui", "--watch", "--port", "8"]), ["ui", "--port", "8"])
+  assert_eq(env_get("DBDOC_UI_WATCH"), "1")
+  assert_eq(wt_argv(["--config", "x.json", "ui", "--watch"]), ["--config", "x.json", "ui"])
+  assert_eq(wt_argv(["query", "--watch"]), ["query", "--watch"])
+  env_set("DBDOC_UI_WATCH", "")
+  a = wt_lock_take("cli", 60, false)
+  assert(a["ok"])
+  assert(wt_runner()["alive"])
+  assert(wt_runner()["mine"])
+  wt_lock_release()
+  assert_eq(wt_runner(), null)
+  s = wt_api("GET", "/api/watch/status", {}, null, p)
+  assert_eq(s["rules"][0]["name"], "open")
+  assert_eq(len(wt_api("GET", "/api/watch/rules", {}, null, p)["rules"]), 1)
+  j = wt_api("POST", "/api/jobs/run", {}, {"job": "j"}, p)
+  assert_eq(j["status"], "attention")
+  assert_eq(len(wt_api("GET", "/api/jobs", {}, null, p)["runs"]), 1)
+  t = wt_api("POST", "/api/watch/test", {}, {"rule": "open"}, p)
+  assert_eq(t["value"], 1)
+  assert_eq(wt_api("GET", "/api/watch/history", {"limit": "5"}, null, p)["events"], [])
+  sv = wt_api("POST", "/api/watch/rules", {}, {"interval": "2m"}, p)
+  assert_eq(sv["saved"], ["interval"])
+  assert_eq(wt_api("GET", "/api/nothing", {}, null, p), null)
+}

@@ -56,7 +56,7 @@ import "wt_notify.killer"
 # Job kinds served by other dbdoc modules: kind -> fn(cfg, target_name, opts). Filled by the
 # lib/wt_bind_*.killer files (Killer has no lookup of functions by name), and by tests with stubs.
 WT_FNS = {}
-WT_FN_NAMES = {"backup": "bk_backup (lib/backup.killer)", "quality": "dq_run (lib/quality.killer)", "bench": "bench_run (lib/bench.killer)", "security": "sec_scan (the security module)"}
+WT_FN_NAMES = {"backup": "bk_backup (lib/backup.killer)", "quality": "dq_run (lib/quality.killer)", "bench": "bench_run (lib/bench.killer)", "security": "sec_scan (lib/security.killer)"}
 
 WT_KINDS = ["threshold", "anomaly", "query", "down"]
 WT_JOB_KINDS = ["query", "snapshot", "backup", "quality", "bench", "security"]
@@ -844,7 +844,7 @@ fn wt_job_work(cfg, job) {
     write_result_table(path, r["columns"], r["rows"], wt_safe(job["name"]))
     wt_job_keep(dir, max(1, job["keep"]))
     more = (r["total"] ?? n) > n ? f" (first {n} of {r['total']})" : ""
-    return {"status": job["alert_when"] == "never" ? "ok" : "attention", "rows": n, "path": path, "note": str(n) + (n == 1 ? " row" : " rows") + more}
+    return {"status": "attention", "rows": n, "path": path, "note": str(n) + (n == 1 ? " row" : " rows") + more}
   }
   if k == "snapshot" {
     prev = schema_latest(name)
@@ -879,7 +879,7 @@ fn wt_job_work(cfg, job) {
   if res["ok"] == false { throw res["error"] ?? "the security scan failed" }
   high = 0
   for f in (res["findings"] ?? []) { if wt_sev_high(f["severity"]) { high = high + 1 } }
-  note = "score " + wt_fmt(res["score"]) + ", " + str(len(res["findings"] ?? [])) + " findings (" + str(high) + " high or critical)"
+  note = "score " + wt_fmt(res["score"]) + (blank(res["grade"]) ? "" : " (" + str(res["grade"]) + ")") + ", " + str(len(res["findings"] ?? [])) + " findings (" + str(high) + " high or critical)"
   return {"status": high > 0 ? "attention" : "ok", "rows": high, "note": note, "result": res}
 }
 

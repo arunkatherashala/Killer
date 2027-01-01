@@ -1,0 +1,482 @@
+# Security view: score gauge + findings by severity (copy fix, open fix in Query), access matrix
+# heat grid (a cell opens the grant chain), sessions grouped by user/app/client, audit timeline.
+
+sec_st = {"target": null, "side": null, "tab": "findings", "scan": {}, "access": {}, "audit": null, "scores": []}
+
+SEC_SEVS = ["critical", "high", "medium", "low", "info"]
+SEC_MARK = [".", "r", "w", "A"]
+SEC_LEVEL_TEXT = ["no access", "read", "write", "all / superuser"]
+SEC_SQL_TYPES = ["postgres", "mysql", "mariadb", "sqlserver", "mssql", "clickhouse", "snowflake", "bigquery", "databricks", "trino", "sqlite", "duckdb"]
+
+fn sec_blank(s) { return s == null || trim(str(s)) == "" }
+
+fn sec_build(box) {
+    box.classList.add("scroll")
+    sel = el("select", {"id": "secTarget", "title": "Target"})
+    sel.addEventListener("change", fn(e) { sec_pick(sel.value) })
+    tabs = el("div", {"class": "sec-tabs", "id": "secTabs"})
+    for t in [["findings", "Findings"], ["access", "Access"], ["sessions", "Sessions"], ["audit", "Audit"]] {
+        append(tabs, [sec_tab_btn(t[0], t[1])])
+    }
+    append(box, [
+        el("div", {"class": "bar"}, [
+            el("b", {"text": "Security"}), sel,
+            el("button", {"id": "secScan", "class": "primary", "text": "Scan", "title": "Read-only scan of users, grants and settings", "onclick": fn(e) { sec_scan_now() }}),
+            el("span", {"class": "grow"}),
+            el("span", {"class": "muted", "text": "read-only: fixes are only shown, never run"})
+        ]),
+        el("div", {"id": "secStrip", "class": "sec-strip"}),
+        tabs,
+        el("div", {"id": "secInfo", "class": "muted"}),
+        el("div", {"id": "secBody"})
+    ])
+}
+
+fn sec_tab_btn(id, label) {
+    return el("button", {"id": "secTab_" + id, "text": label, "onclick": fn(e) { sec_tab(id) }})
+}
+
+fn sec_show() {
+    sec_fill_targets()
+    sec_load_scores()
+    sec_render()
+}
+
+fn sec_fill_targets() {
+    sel = by_id("secTarget")
+    if sel == null { return null }
+    ts = app_state["targets"]
+    if sec_st["target"] != null && app_target(sec_st["target"]) == null { sec_st["target"] = null }
+    if sec_st["target"] == null && sec_st["side"] != null { sec_st["target"] = sec_st["side"] }
+    if sec_st["target"] == null && len(ts) > 0 { sec_st["target"] = ts[0]["name"] }
+    clear_children(sel)
+    for t in ts { append(sel, [el("option", {"value": t["name"], "text": t["name"] + " (" + str(t["type"]) + ")"})]) }
+    if sec_st["target"] != null { sel.value = sec_st["target"] }
+}
+
+fn sec_pick(name) {
+    sec_st["target"] = name
+    sec_st["audit"] = null
+    sel = by_id("secTarget")
+    if sel != null { sel.value = name }
+    sec_render()
+    if sec_st["tab"] == "sessions" || sec_st["tab"] == "audit" { sec_load_audit() }
+}
+
+fn sec_tab(id) {
+    sec_st["tab"] = id
+    sec_render()
+    if (id == "sessions" || id == "audit") && sec_st["audit"] == null { sec_load_audit() }
+}
+
+# Palette entry: open the view on a tab and load it for the current target.
+async fn sec_go(tab, load) {
+    if sec_st["side"] != null { sec_st["target"] = sec_st["side"] }
+    app_show_view("security")
+    sec_fill_targets()
+    sec_st["tab"] = tab
+    sec_render()
+    if !load { return null }
+    if tab == "findings" { await sec_scan_now() }
+    if tab == "access" { await sec_load_access() }
+    if tab == "sessions" || tab == "audit" { await sec_load_audit() }
+}
+
+async fn sec_load_scores() {
+    try {
+        r = await app_api("GET", "/api/security/scores", null)
+        sec_st["scores"] = r["scores"] ?? []
+    } catch (e) {
+        sec_st["scores"] = []
+    }
+    sec_render_strip()
+    app_emit("sec_scores", sec_st["scores"])
+}
+
+fn sec_render_strip() {
+    box = by_id("secStrip")
+    if box == null { return null }
+    clear_children(box)
+    for s in sec_st["scores"] { append(box, [sec_pill(s)]) }
+}
+
+fn sec_pill(s) {
+    c = s["counts"] ?? {}
+    tip = str(c["critical"] ?? 0) + " critical, " + str(c["high"] ?? 0) + " high, " + str(c["medium"] ?? 0) + " medium, " + str(c["low"] ?? 0) + " low - scanned " + sec_ago(s["at"])
+    return el("span", {"class": "sec-pill" + (s["target"] == sec_st["target"] ? " on" : ""), "title": tip, "onclick": fn(e) { sec_pick(s["target"]) }}, [
+        el("span", {"text": s["target"]}),
+        el("span", {"class": "sec-grade sec-g-" + str(s["grade"]), "text": str(s["grade"])}),
+        el("span", {"class": "muted", "text": str(s["score"])})
+    ])
+}
+
+fn sec_ago(ms) {
+    if ms == null { return "never" }
+    d = (Date.now() - ms) / 1000
+    if d < 90 { return "just now" }
+    if d < 5400 { return str(round(d / 60)) + " min ago" }
+    if d < 129600 { return str(round(d / 3600)) + " h ago" }
+    return str(round(d / 86400)) + " days ago"
+}
+
+fn sec_time(ms) {
+    if ms == null { return "" }
+    return new Date(ms).toLocaleString()
+}
+
+fn sec_render() {
+    for t in ["findings", "access", "sessions", "audit"] {
+        b = by_id("secTab_" + t)
+        if b != null { if t == sec_st["tab"] { b.classList.add("on") } else { b.classList.remove("on") } }
+    }
+    sec_render_strip()
+    body = by_id("secBody")
+    if body == null { return null }
+    clear_children(body)
+    set_text(by_id("secInfo"), "")
+    if sec_st["target"] == null {
+        append(body, [el("div", {"class": "muted", "text": "Add a target to the config first."})])
+        return null
+    }
+    tab = sec_st["tab"]
+    if tab == "findings" { sec_render_findings(body) }
+    if tab == "access" { sec_render_access(body) }
+    if tab == "sessions" { sec_render_sessions(body) }
+    if tab == "audit" { sec_render_audit(body) }
+}
+
+# ---- findings ------------------------------------------------------------------------------
+
+async fn sec_scan_now() {
+    name = sec_st["target"]
+    if name == null {
+        app_toast("err", "Choose a target first")
+        return null
+    }
+    btn = by_id("secScan")
+    app_busy(btn, true, "Scanning...")
+    set_text(by_id("secInfo"), "scanning " + name + " (read-only) ...")
+    try {
+        r = await app_api("POST", "/api/security/scan", {"target": name})
+        sec_st["scan"][name] = r
+        if sec_st["tab"] != "findings" && sec_st["tab"] != "access" { sec_st["tab"] = "findings" }
+        sec_render()
+        c = r["counts"]
+        kind = "ok"
+        if c["medium"] > 0 { kind = "warn" }
+        if c["critical"] > 0 || c["high"] > 0 { kind = "err" }
+        app_toast(kind, name + ": score " + str(r["score"]) + " (" + r["grade"] + "), " + str(len(r["findings"])) + " findings")
+        await sec_load_scores()
+    } catch (e) {
+        set_text(by_id("secInfo"), "")
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn sec_gauge(score, grade) {
+    w = 120
+    r = 48
+    cx = 60
+    cy = 60
+    svg = ops_sv("svg", {"class": "sec-gauge", "width": w, "height": 74, "viewBox": "0 0 120 74"})
+    frac = Math.max(0, Math.min(1, score / 100))
+    ang = Math.PI * (1 - frac)
+    x = cx + r * Math.cos(ang)
+    y = cy - r * Math.sin(ang)
+    col = "var(--ok)"
+    if score < 80 { col = "var(--warn)" }
+    if score < 65 { col = "var(--bad)" }
+    svg.appendChild(ops_sv("path", {"d": "M 12 60 A 48 48 0 0 1 108 60", "fill": "none", "stroke": "var(--line)", "stroke-width": 10, "stroke-linecap": "round"}))
+    if frac > 0 {
+        svg.appendChild(ops_sv("path", {"d": "M 12 60 A 48 48 0 0 1 " + str(round(x * 10) / 10) + " " + str(round(y * 10) / 10), "fill": "none", "stroke": col, "stroke-width": 10, "stroke-linecap": "round"}))
+    }
+    t1 = ops_sv("text", {"x": 60, "y": 52, "text-anchor": "middle", "font-size": 22, "font-weight": 700})
+    t1.textContent = str(score)
+    t2 = ops_sv("text", {"x": 60, "y": 70, "text-anchor": "middle", "font-size": 12})
+    t2.textContent = "grade " + str(grade)
+    svg.appendChild(t1)
+    svg.appendChild(t2)
+    return svg
+}
+
+fn sec_render_findings(body) {
+    r = sec_st["scan"][sec_st["target"]]
+    if r == null {
+        append(body, [el("div", {"class": "muted", "text": "Not scanned in this session yet. Press Scan: it reads users, roles, grants and security settings (nothing is changed)."})])
+        return null
+    }
+    c = r["counts"]
+    counts = el("div", {"class": "sec-counts"})
+    for s in SEC_SEVS { if c[s] > 0 { append(counts, [el("span", {"class": "sec-chip sec-" + s, "text": str(c[s]) + " " + s})]) } }
+    append(body, [el("div", {"class": "sec-head"}, [
+        sec_gauge(r["score"], r["grade"]),
+        el("div", {}, [
+            el("div", {"text": r["target"] + " (" + str(r["type"]) + ")" + (r["partial"] ? " - partial: the database could not be read" : "")}),
+            counts,
+            el("div", {"class": "muted", "text": str(len(r["principals"])) + " principals, " + str(r["grants_total"]) + " grants, " + str(len(r["sessions"])) + " sessions, " + str(r["pii_tables"]) + " tables with personal data - " + str(r["ms"]) + " ms"})
+        ])
+    ])])
+    if len(r["findings"]) == 0 { append(body, [el("div", {"class": "msg ok", "text": "No findings."})]) }
+    for s in SEC_SEVS {
+        list = []
+        for f in r["findings"] { if f["severity"] == s { push(list, f) } }
+        if len(list) > 0 {
+            g = el("div", {"class": "sec-group"}, [el("div", {}, [el("span", {"class": "sec-chip sec-" + s, "text": s}), " " + str(len(list))])])
+            for f in list { append(g, [sec_finding_card(r, f)]) }
+            append(body, [g])
+        }
+    }
+    if len(r["notes"] ?? []) > 0 {
+        nb = el("div", {"class": "sec-group muted"}, [el("div", {"text": "Catalog reads that were skipped:"})])
+        for n in r["notes"] { append(nb, [el("div", {"text": "- " + str(n)})]) }
+        append(body, [nb])
+    }
+}
+
+fn sec_finding_card(r, f) {
+    kids = [
+        el("div", {}, [el("span", {"class": "sec-chip sec-" + f["severity"], "text": f["severity"]}), " ", el("span", {"class": "muted", "text": "[" + str(f["area"]) + "] "}), el("span", {"class": "sec-t", "text": f["text"]})])
+    ]
+    if !sec_blank(f["evidence"]) { push(kids, el("div", {"class": "sec-ev", "text": "evidence: " + str(f["evidence"])})) }
+    if !sec_blank(f["fix"]) { push(kids, el("div", {"text": "fix: " + str(f["fix"])})) }
+    acts = el("div", {"class": "sec-acts"})
+    if !sec_blank(f["fix_sql"]) {
+        push(kids, el("pre", {"class": "sec-sql", "text": f["fix_sql"]}))
+        append(acts, [el("button", {"text": "Copy fix", "onclick": fn(e) { sec_copy(f["fix_sql"]) }})])
+        if r["type"] in SEC_SQL_TYPES && !(f["area"] in ["file", "dbdoc config"]) && !starts_with(trim(f["fix_sql"]), "--") {
+            append(acts, [el("button", {"text": "Open fix in Query", "title": "Opens the statement in the editor without running it", "onclick": fn(e) { sec_open_sql(r["target"], f["fix_sql"]) }})])
+        }
+    } else if !sec_blank(f["fix"]) {
+        append(acts, [el("button", {"text": "Copy fix", "onclick": fn(e) { sec_copy(f["fix"]) }})])
+    }
+    push(kids, acts)
+    return el("div", {"class": "sec-f", "data-id": f["id"]}, kids)
+}
+
+fn sec_copy(text) {
+    try {
+        navigator.clipboard.writeText(text)
+        app_toast("ok", "Fix copied")
+    } catch (e) {
+        app_toast("err", "Copy failed: " + str(e))
+    }
+}
+
+fn sec_open_sql(target, sql) {
+    app_show_view("query")
+    app_emit("open_sql", {"sql": sql, "target": target, "run": false})
+}
+
+# ---- access matrix -------------------------------------------------------------------------
+
+fn sec_render_access(body) {
+    name = sec_st["target"]
+    a = sec_st["access"][name]
+    u = el("input", {"id": "secUser", "placeholder": "user or role", "value": a == null ? "" : (a["q_user"] ?? "")})
+    tb = el("input", {"id": "secTable", "placeholder": "table", "value": a == null ? "" : (a["q_table"] ?? "")})
+    append(body, [el("div", {"class": "bar"}, [u, tb,
+        el("button", {"id": "secAccessBtn", "class": "primary", "text": "Show access", "onclick": fn(e) { sec_load_access() }}),
+        el("span", {"class": "muted", "text": "cells: . none  r read  w write  A all/superuser - click a cell for the grant chain"})
+    ])])
+    if a == null {
+        append(body, [el("div", {"class": "muted", "text": "Press Show access to read the principals and grants."})])
+        return null
+    }
+    if a["error"] != null { append(body, [el("div", {"class": "msg err", "text": "could not read the catalog: " + str(a["error"])})]) }
+    for n in (a["notes"] ?? []) { append(body, [el("div", {"class": "muted", "text": str(n)})]) }
+    mx = a["matrix"]
+    objs = mx["objects"]
+    rows = mx["rows"]
+    if len(rows) == 0 || len(objs) == 0 {
+        append(body, [el("div", {"class": "muted", "text": "No principals or objects match."})])
+    } else {
+        maxc = Math.min(len(objs), 60)
+        maxr = Math.min(len(rows), 300)
+        head = el("tr", {}, [el("th", {"text": "principal"})])
+        for i in range(maxc) { append(head, [el("th", {"class": "sec-obj", "text": objs[i], "title": objs[i]})]) }
+        tbl = el("table", {"class": "sec-grid", "id": "secGrid"}, [head])
+        for j in range(maxr) { append(tbl, [sec_grid_row(name, rows[j], objs, maxc)]) }
+        append(body, [el("div", {"class": "sec-grid-wrap"}, [tbl])])
+        if len(objs) > maxc || len(rows) > maxr { append(body, [el("div", {"class": "muted", "text": "showing " + str(maxr) + " of " + str(len(rows)) + " principals and " + str(maxc) + " of " + str(len(objs)) + " objects - filter by user or table"})]) }
+    }
+    if a["effective"] != null {
+        t = el("table", {"class": "sec-tbl"}, [el("tr", {}, [el("th", {"text": "privilege"}), el("th", {"text": "object"}), el("th", {"text": "via"})])])
+        for e in a["effective"] { append(t, [el("tr", {}, [el("td", {"text": e["privilege"]}), el("td", {"text": e["object"]}), el("td", {"text": join(e["chain"] ?? [], " -> ")})])]) }
+        append(body, [el("h4", {"text": "Effective privileges of " + str(a["user"])}), t])
+    }
+    if a["who"] != null {
+        t2 = el("table", {"class": "sec-tbl"}, [el("tr", {}, [el("th", {"text": "principal"}), el("th", {"text": "access"})])])
+        for w in a["who"] { append(t2, [el("tr", {}, [el("td", {"text": w["principal"]}), el("td", {"text": SEC_LEVEL_TEXT[w["level"]]})])]) }
+        append(body, [el("h4", {"text": "Who can access " + str(a["q_table"])}), t2])
+    }
+}
+
+fn sec_grid_row(name, r, objs, maxc) {
+    tip = r["principal"] + (r["superuser"] ? " (superuser)" : "") + (r["login"] == false ? " (no login)" : "")
+    tr = el("tr", {}, [el("td", {"class": "sec-pr", "text": r["principal"] + (r["superuser"] ? " *" : ""), "title": tip})])
+    for i in range(maxc) { append(tr, [sec_grid_cell(name, r["principal"], objs[i], r["cells"][i])]) }
+    return tr
+}
+
+fn sec_grid_cell(name, who, obj, c) {
+    lv = c == null ? 0 : c["level"]
+    privs = c == null ? [] : c["privs"]
+    return el("td", {"class": "sec-c sec-l" + str(lv), "text": SEC_MARK[lv], "title": who + " on " + obj + ": " + (len(privs) == 0 ? "none" : join(privs, ", ")), "onclick": fn(e) { sec_show_chain(name, who, obj) }})
+}
+
+async fn sec_load_access() {
+    name = sec_st["target"]
+    if name == null { return null }
+    u = by_id("secUser")
+    tb = by_id("secTable")
+    uq = u == null ? "" : trim(u.value)
+    tq = tb == null ? "" : trim(tb.value)
+    btn = by_id("secAccessBtn")
+    app_busy(btn, true, "Reading...")
+    set_text(by_id("secInfo"), "reading principals and grants of " + name + " ...")
+    try {
+        r = await app_api("POST", "/api/security/access", {"target": name, "user": uq, "table": tq})
+        r["q_user"] = uq
+        r["q_table"] = tq
+        sec_st["access"][name] = r
+        sec_render()
+    } catch (e) {
+        set_text(by_id("secInfo"), "")
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+async fn sec_show_chain(name, who, obj) {
+    b = app_drawer("Grant chain: " + who + " on " + obj, {})
+    append(b, [el("div", {"class": "muted", "text": "reading ..."})])
+    try {
+        r = await app_api("POST", "/api/security/chain", {"target": name, "user": who, "object": obj})
+        clear_children(b)
+        if len(r["chain"]) == 0 { append(b, [el("div", {"class": "muted", "text": "No grant gives " + who + " access to " + obj + "."})]) }
+        for c in r["chain"] { append(b, [sec_chain_line(c)]) }
+        paths = r["roles"] ?? {}
+        if len(keys(paths)) > 1 {
+            append(b, [el("h4", {"text": "Role memberships"})])
+            for k in keys(paths) { if k != who { append(b, [el("div", {"class": "sec-chain"}, sec_chain_nodes(paths[k]))]) } }
+        }
+    } catch (e) {
+        clear_children(b)
+        append(b, [el("div", {"class": "msg err", "text": str(e)})])
+    }
+}
+
+fn sec_chain_nodes(list) {
+    out = []
+    i = 0
+    for n in list {
+        if i > 0 { push(out, el("span", {"class": "muted", "text": "->"})) }
+        push(out, el("b", {"text": n}))
+        i = i + 1
+    }
+    return out
+}
+
+fn sec_chain_line(c) {
+    kids = sec_chain_nodes(c["chain"] ?? [])
+    push(kids, el("span", {"class": "muted", "text": "->"}))
+    push(kids, el("span", {"class": "sec-chip sec-l" + str(c["level"] ?? 0), "text": c["privilege"]}))
+    push(kids, el("span", {"text": " on " + c["object"] + (c["source"] != null && c["source"] != "direct" ? " (" + str(c["source"]) + ")" : "")}))
+    return el("div", {"class": "sec-chain"}, kids)
+}
+
+# ---- sessions and audit --------------------------------------------------------------------
+
+fn sec_audit_query() {
+    since = by_id("secSince")
+    kind = by_id("secKind")
+    txt = by_id("secText")
+    q = {"target": sec_st["target"], "since": since == null ? "7d" : since.value}
+    if kind != null && kind.value != "" { q["kind"] = kind.value }
+    if txt != null && trim(txt.value) != "" { q["text"] = trim(txt.value) }
+    return q
+}
+
+async fn sec_load_audit() {
+    name = sec_st["target"]
+    if name == null { return null }
+    set_text(by_id("secInfo"), "reading the activity log and live sessions of " + name + " ...")
+    try {
+        sec_st["audit"] = await app_api("GET", "/api/security/audit" + app_qs(sec_audit_query()), null)
+        sec_st["audit"]["q"] = sec_audit_query()
+        sec_render()
+    } catch (e) {
+        set_text(by_id("secInfo"), "")
+        app_toast("err", str(e))
+    }
+}
+
+fn sec_render_sessions(body) {
+    a = sec_st["audit"]
+    append(body, [el("div", {"class": "bar"}, [el("button", {"id": "secSessBtn", "class": "primary", "text": "Refresh sessions", "onclick": fn(e) { sec_load_audit() }})])])
+    if a == null {
+        append(body, [el("div", {"class": "muted", "text": "loading ..."})])
+        return null
+    }
+    s = a["sessions"] ?? {"groups": [], "notes": []}
+    groups = s["groups"] ?? []
+    if len(groups) == 0 { append(body, [el("div", {"class": "muted", "text": "No live sessions visible (or this engine has no session list)."})]) }
+    if len(groups) > 0 {
+        t = el("table", {"class": "sec-tbl", "id": "secSessions"}, [el("tr", {}, [el("th", {"text": "user"}), el("th", {"text": "application"}), el("th", {"text": "client"}), el("th", {"text": "sessions"}), el("th", {"text": "idle in transaction"}), el("th", {"text": "unencrypted"}), el("th", {"text": "oldest transaction"})])])
+        for g in groups {
+            append(t, [el("tr", {}, [el("td", {"text": str(g["user"])}), el("td", {"text": sec_blank(g["app"]) ? "(none)" : g["app"]}), el("td", {"text": str(g["client"] ?? "")}), el("td", {"text": str(g["count"])}),
+                el("td", {"class": g["idle_in_tx"] > 0 ? "sec-l2" : "", "text": str(g["idle_in_tx"])}), el("td", {"class": g["unencrypted"] > 0 ? "sec-l2" : "", "text": str(g["unencrypted"])}), el("td", {"text": g["oldest_tx_s"] > 0 ? str(round(g["oldest_tx_s"])) + " s" : ""})])])
+        }
+        append(body, [t])
+    }
+    for n in (s["notes"] ?? []) { append(body, [el("div", {"class": "muted", "text": str(n)})]) }
+}
+
+fn sec_render_audit(body) {
+    a = sec_st["audit"]
+    q = a == null ? {} : (a["q"] ?? {})
+    since = el("select", {"id": "secSince"})
+    for p in [["1d", "last day"], ["7d", "last 7 days"], ["30d", "last 30 days"], ["365d", "last year"]] { append(since, [el("option", {"value": p[0], "text": p[1]})]) }
+    since.value = q["since"] ?? "7d"
+    kind = el("select", {"id": "secKind"})
+    for k in [["", "all kinds"], ["write", "writes"], ["export", "exports"], ["restore", "restores"], ["backup", "backups"], ["refused", "refused"], ["access", "tunnels / discover"], ["security", "security"], ["saved", "saved queries"]] { append(kind, [el("option", {"value": k[0], "text": k[1]})]) }
+    kind.value = q["kind"] ?? ""
+    txt = el("input", {"id": "secText", "placeholder": "search text", "value": q["text"] ?? ""})
+    append(body, [el("div", {"class": "bar"}, [since, kind, txt, el("button", {"id": "secAuditBtn", "class": "primary", "text": "Show", "onclick": fn(e) { sec_load_audit() }})])])
+    if a == null {
+        append(body, [el("div", {"class": "muted", "text": "loading ..."})])
+        return null
+    }
+    days = a["counts"]["day"] ?? {}
+    dk = sorted(keys(days), fn(d) { return d })
+    if len(dk) > 0 {
+        mx = 1
+        for d in dk { if days[d] > mx { mx = days[d] } }
+        bars = el("div", {"class": "sec-days", "id": "secDays"})
+        for d in dk { append(bars, [el("span", {"title": d + ": " + str(days[d]) + " events", "style": "height:" + str(round(days[d] * 100 / mx)) + "%"})]) }
+        append(body, [bars])
+    }
+    kc = a["counts"]["kind"] ?? {}
+    chips = el("div", {"class": "sec-counts"})
+    for k in keys(kc) { append(chips, [el("span", {"class": "sec-chip sec-info", "text": str(kc[k]) + " " + k})]) }
+    append(body, [el("div", {"class": "muted", "text": str(a["total"]) + " events from dbdoc's activity log for " + str(sec_st["target"])}), chips])
+    t = el("table", {"class": "sec-tbl", "id": "secAudit"}, [el("tr", {}, [el("th", {"text": "time"}), el("th", {"text": "kind"}), el("th", {"text": "action"}), el("th", {"text": "source"}), el("th", {"text": "ok"}), el("th", {"text": "detail"})])])
+    for e in a["events"] {
+        detail = sec_blank(e["error"]) ? str(e["text"] ?? "") : str(e["error"])
+        if len(detail) > 160 { detail = slice(detail, 0, 160) + "..." }
+        append(t, [el("tr", {}, [el("td", {"text": sec_time(e["ts"])}), el("td", {"text": e["kind"]}), el("td", {"text": str(e["action"])}), el("td", {"text": str(e["source"] ?? "")}), el("td", {"class": e["ok"] == false ? "sec-l3" : "", "text": e["ok"] == false ? "no" : "yes"}), el("td", {"text": detail})])])
+    }
+    append(body, [t])
+    d = a["db_audit"]
+    if d != null {
+        append(body, [el("h4", {"text": "Database audit: " + str(d["status"])})])
+        for x in (d["detail"] ?? []) { append(body, [el("div", {"class": "muted", "text": str(x)})]) }
+        if len(d["entries"] ?? []) > 0 {
+            t2 = el("table", {"class": "sec-tbl"})
+            for en in d["entries"] { append(t2, [el("tr", {}, [el("td", {"text": json_stringify(en)})])]) }
+            append(body, [t2])
+        }
+        for n in (d["notes"] ?? []) { append(body, [el("div", {"class": "muted", "text": str(n)})]) }
+    }
+}

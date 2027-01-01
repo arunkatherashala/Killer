@@ -1,0 +1,253 @@
+# Alerts view: header, tabs, the firing/pending list, the history timeline and the jobs table.
+# The rule and channel editors are in wt_edit.killer.
+
+WT_TABS = [["alerts", "Firing & pending"], ["rules", "Rules"], ["history", "History"], ["notify", "Notify"], ["jobs", "Jobs"]]
+
+fn wt_build(box) {
+    tabs = el("div", {"class": "tabs", "id": "wtTabs"})
+    for t in WT_TABS {
+        append(tabs, [el("button", {"id": "wtTab_" + t[0], "text": t[1], "onclick": fn(e) { wt_switch(t[0]) }})])
+    }
+    append(box, [
+        el("div", {"class": "wt-head"}, [
+            el("h2", {"text": "Alerts"}),
+            tabs,
+            el("span", {"style": "flex:1"}),
+            el("span", {"class": "wt-runner", "id": "wtRunner"}),
+            el("button", {"text": "Refresh", "title": "reload the rules, state and jobs", "onclick": fn(e) { wt_refresh() }})
+        ]),
+        el("div", {"class": "wt-body", "id": "wtBody"}, [el("div", {"class": "muted", "text": "Loading..."})])
+    ])
+}
+
+fn wt_show() { wt_refresh() }
+
+fn wt_switch(tab) {
+    wt["tab"] = tab
+    wt_render_tab()
+    wt_refresh()
+}
+
+async fn wt_tick() {
+    if app_state["view"] != "alerts" || document.hidden || wt["busy"] { return null }
+    # Do not redraw under an open editor or a focused field.
+    if by_id("drawer").classList.contains("open") { return null }
+    await wt_refresh()
+}
+
+async fn wt_load_cfg() {
+    wt["cfg"] = await app_api("GET", "/api/watch/rules", null)
+    return wt["cfg"]
+}
+
+async fn wt_refresh() {
+    wt["busy"] = true
+    try {
+        tab = wt["tab"]
+        wt["status"] = await app_api("GET", "/api/watch/status", null)
+        if tab == "rules" || tab == "notify" || wt["cfg"] == null { await wt_load_cfg() }
+        if tab == "history" {
+            r = await app_api("GET", "/api/watch/history" + app_qs({"limit": 300}), null)
+            wt["history"] = r["events"]
+        }
+        if tab == "jobs" { wt["jobs"] = await app_api("GET", "/api/jobs" + app_qs({"limit": 100}), null) }
+        wt_render_tab()
+    } catch (e) {
+        wt_put(by_id("wtBody"), [wt_msg("err", str(e))])
+    }
+    wt["busy"] = false
+}
+
+fn wt_render_runner() {
+    s = wt["status"]
+    r = by_id("wtRunner")
+    if r == null || s == null { return null }
+    rn = s["runner"]
+    if rn != null && rn["alive"] {
+        r.className = "wt-runner on"
+        r.textContent = "running: " + str(rn["mode"]) + " on " + str(rn["host"]) + ", checks every " + str(s["interval_s"]) + "s"
+        r.title = "heartbeat " + str(rn["age_s"]) + "s ago"
+    } else {
+        r.className = "wt-runner"
+        r.textContent = "not running - start dbdoc watch, or dbdoc ui --watch"
+        r.title = "Rules are only checked while a runner is active. The Test buttons work without one."
+    }
+}
+
+fn wt_render_tab() {
+    for t in WT_TABS {
+        b = by_id("wtTab_" + t[0])
+        if b != null { if t[0] == wt["tab"] { b.classList.add("on") } else { b.classList.remove("on") } }
+    }
+    wt_render_runner()
+    box = by_id("wtBody")
+    if box == null { return null }
+    tab = wt["tab"]
+    if tab == "alerts" { return wt_put(box, wt_alerts_nodes()) }
+    if tab == "rules" { return wt_put(box, wt_rules_nodes()) }
+    if tab == "history" { return wt_put(box, wt_history_nodes()) }
+    if tab == "notify" { return wt_put(box, wt_notify_nodes()) }
+    if tab == "jobs" { return wt_put(box, wt_jobs_nodes()) }
+}
+
+fn wt_problems_node(probs) {
+    if probs == null || len(probs) == 0 { return el("span", {}) }
+    return wt_msg("warn", "Config problems:\n- " + join(probs, "\n- "))
+}
+
+# ---- firing & pending ----
+
+fn wt_alerts_nodes() {
+    s = wt["status"]
+    if s == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    c = s["counts"]
+    chips = el("div", {"class": "wt-chips"}, [
+        wt_chip("firing", c["firing"], "firing"), wt_chip("pending", c["pending"], "pending"),
+        wt_chip("ok", c["ok"], "ok"), wt_chip("", c["disabled"], "disabled"), wt_chip("", c["error"], "errors")])
+    out = [chips, wt_problems_node(s["problems"])]
+    if len(s["rules"]) == 0 {
+        push(out, el("div", {"class": "msg warn", "text": "No alert rules yet. Add one in the Rules tab (thresholds on database or host metrics, anomalies, queries, target down), then run dbdoc watch or dbdoc ui --watch."}))
+        return out
+    }
+    active = []
+    for r in s["rules"] { if r["state"] == "firing" || r["state"] == "pending" { push(active, r) } }
+    rank = {"critical": 0, "warning": 1, "info": 2}
+    active = sorted(active, fn(r) { return (r["state"] == "firing" ? 0 : 10) + (rank[r["severity"]] ?? 3) })
+    if len(active) == 0 {
+        push(out, wt_msg("ok", "All clear: no rule is firing or pending."))
+    } else {
+        for r in active { push(out, wt_alert_card(r)) }
+    }
+    lc = s["last_cycle"]
+    if lc != null {
+        push(out, el("div", {"class": "wt-hint", "text": "Last check " + wt_ago(lc["ts"]) + " (" + str(lc["ms"]) + " ms). Times use " + str(s["timezone"]) + " (UTC" + str(s["offset"]) + ")."}))
+    }
+    errs = []
+    for r in s["rules"] { if r["error"] != null && r["enabled"] { push(errs, r["name"] + ": " + r["error"]) } }
+    if len(errs) > 0 { push(out, wt_msg("warn", "Could not check:\n" + join(errs, "\n"))) }
+    return out
+}
+
+fn wt_chip(cls, n, label) {
+    return el("div", {"class": "wt-chip " + cls}, [el("b", {"text": str(n ?? 0)}), el("span", {"text": label})])
+}
+
+fn wt_alert_card(r) {
+    since = r["state"] == "firing" ? r["fired_at"] : r["since"]
+    return el("div", {"class": "wt-card " + str(r["severity"])}, [
+        wt_sev(r["severity"]),
+        el("div", {"class": "wt-main"}, [
+            el("div", {"class": "wt-t"}, [wt_state(r["state"]), " " + r["name"] + "  ", el("span", {"class": "muted", "text": str(r["kind"]) + " on " + str(r["target"] ?? "")})]),
+            el("div", {"class": "wt-d", "text": str(r["text"] ?? "") + (since != null ? "  -  since " + wt_when(since) + " (" + wt_ago(since) + ")" : "")})
+        ]),
+        el("div", {"class": "wt-acts"}, [
+            el("button", {"text": "Test", "title": "check this rule now (changes nothing)", "onclick": fn(e) { wt_test_rule_name(r["name"], e.target) }}),
+            el("button", {"text": "History", "onclick": fn(e) { wt_go("history") }})
+        ])
+    ])
+}
+
+async fn wt_test_rule_name(name, btn) {
+    app_busy(btn, true, "Testing...")
+    try {
+        r = await app_api("POST", "/api/watch/test", {"rule": name})
+        wt_show_test(r)
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn wt_show_test(r) {
+    kind = "ok"
+    if r["verdict"] == "error" { kind = "err" } else if r["cond"] == true { kind = "warn" }
+    text = str(r["rule"]) + ": " + str(r["verdict"]) + " (now " + str(r["state"]) + ", " + str(r["ms"]) + " ms)"
+    detail = r["error"] ?? r["text"]
+    if detail != null { text = text + "\n" + str(detail) }
+    app_toast(kind, text)
+    return text
+}
+
+# ---- history ----
+
+fn wt_history_nodes() {
+    ev = wt["history"]
+    if ev == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    if len(ev) == 0 { return [el("div", {"class": "muted", "text": "No alert events yet. They appear here when rules change state (pending, firing, resolved)."})] }
+    ul = el("ul", {"class": "wt-tl"})
+    for e in ev { append(ul, [wt_history_item(e)]) }
+    return [el("div", {"class": "wt-hint", "text": "Newest first. Kept in ~/.dbdoc/watch/history.jsonl (bounded by watch.history_max)."}), ul]
+}
+
+fn wt_history_item(e) {
+    sent = []
+    for x in (e["sent"] ?? []) { push(sent, x["ok"] ? "sent " + x["channel"] : x["channel"] + " failed: " + str(x["error"])) }
+    val = e["value"] != null ? "  = " + wt_num_text(e["value"]) : ""
+    return el("li", {"class": str(e["event"])}, [
+        el("div", {"class": "wt-when", "text": wt_when(e["ts"]) + "  (" + wt_ago(e["ts"]) + ")"}),
+        el("div", {}, [wt_state(e["event"]), " " + str(e["rule"]) + " ", wt_sev(e["severity"]), el("span", {"class": "muted", "text": val})]),
+        el("div", {"class": "wt-d muted", "text": str(e["text"] ?? "") + (len(sent) > 0 ? "  [" + join(sent, ", ") + "]" : "")})
+    ])
+}
+
+# ---- jobs ----
+
+fn wt_jobs_nodes() {
+    j = wt["jobs"]
+    if j == null { return [el("div", {"class": "muted", "text": "Loading..."})] }
+    out = [el("div", {"class": "wt-row"}, [
+        el("button", {"class": "primary", "text": "Add job", "onclick": fn(e) { wt_job_edit(-1) }}),
+        el("span", {"class": "wt-hint", "text": "Jobs run on a cron schedule (5 fields) or every N minutes/hours while a runner is active. Run now works any time."})])]
+    if len(j["missing_kinds"] ?? []) > 0 {
+        push(out, wt_msg("warn", "Not available in this build: " + join(j["missing_kinds"], ", ") + " jobs (they fail with a clear error)."))
+    }
+    if len(j["jobs"]) == 0 {
+        push(out, el("div", {"class": "muted", "text": "No scheduled jobs yet."}))
+    } else {
+        rows = []
+        i = 0
+        for x in j["jobs"] {
+            push(rows, wt_job_row(x, i))
+            i += 1
+        }
+        push(out, wt_table(["job", "kind", "target", "schedule", "next run", "last run", "status", "note", ""], rows))
+    }
+    runs = []
+    for r in (j["runs"] ?? []) { push(runs, wt_run_row(r)) }
+    push(out, el("h3", {"text": "Recent runs"}))
+    if len(runs) == 0 { push(out, el("div", {"class": "muted", "text": "No runs yet."})) } else {
+        push(out, wt_table(["when", "job", "kind", "status", "ms", "note"], runs))
+    }
+    return out
+}
+
+fn wt_job_row(x, idx) {
+    nxt = x["enabled"] ? (x["next"] != null ? wt_when(x["next"]) : "-") : "disabled"
+    status = x["running"] ? "running" : (x["last_status"] ?? "")
+    note = x["last_error"] ?? x["last_note"] ?? ""
+    if len(x["problems"] ?? []) > 0 { note = join(x["problems"], "; ") }
+    st = el("span", {"class": "wt-st " + (status == "error" ? "firing" : (status == "attention" ? "pending" : "ok")), "text": status})
+    acts = el("div", {"class": "wt-acts"}, [
+        el("button", {"text": "Run now", "onclick": fn(e) { wt_job_run(x["name"], e.target) }}),
+        el("button", {"text": "Edit", "onclick": fn(e) { wt_job_edit(idx) }})
+    ])
+    return wt_tr([x["name"], x["kind"], x["target"] ?? "", x["schedule"], nxt, x["last_start"] != null ? wt_when(x["last_start"]) : "never", st, note, acts])
+}
+
+fn wt_run_row(r) {
+    st = el("span", {"class": "wt-st " + (r["status"] == "error" ? "firing" : (r["status"] == "attention" ? "pending" : "ok")), "text": str(r["status"]) + (r["manual"] ? " (manual)" : "")})
+    return wt_tr([wt_when(r["ts"]), r["job"], r["kind"], st, str(r["ms"] ?? ""), str(r["error"] ?? r["note"] ?? "")])
+}
+
+async fn wt_job_run(name, btn) {
+    app_busy(btn, true, "Running...")
+    try {
+        r = await app_api("POST", "/api/jobs/run", {"job": name})
+        kind = r["status"] == "error" ? "err" : (r["status"] == "attention" ? "warn" : "ok")
+        app_toast(kind, name + ": " + str(r["status"]) + " in " + str(r["ms"]) + " ms - " + str(r["error"] ?? r["note"] ?? ""))
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    app_busy(btn, false, null)
+    wt_refresh()
+}

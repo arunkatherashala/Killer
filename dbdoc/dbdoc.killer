@@ -20,7 +20,9 @@ import "lib/wt_cli.killer"
 import "lib/wt_bind_backup.killer"
 import "lib/wt_bind_quality.killer"
 import "lib/wt_bind_bench.killer"
+import "lib/wt_bind_security.killer"
 import "lib/backup.killer"
+import "lib/security.killer"
 
 USAGE = "dbdoc " + DBDOC_VERSION + """ - database connections without the runbook
 
@@ -110,6 +112,11 @@ Commands:
                                 file next to it unless --replace); shows what is created/replaced first
   import <file> --to <target> --table <name> [--create|--append] [--dry-run] [--format F]
                                 load CSV/TSV/JSON/JSONL/Parquet/KORE into a write target in one transaction
+  security <target> [--json]    read-only security scan: score/grade and findings with a fix (exit 1 on
+                                critical/high); --all scans every target; [--no-pii] [--timeout S]
+  access <target> [--user X] [--table T]   who can read/write what (matrix) and the grant chain
+  audit [--target T] [--since 7d] [--kind write|export|restore] [--grep TEXT] [--json]
+                                dbdoc's activity log as an audit trail, live sessions, DB audit status
 
 Config lookup: --config, $DBDOC_CONFIG, ./dbdoc.json, ~/.dbdoc/config.json
 (a sibling *.local.json is merged on top for personal settings)."""
@@ -675,6 +682,8 @@ fn main(argv) {
   if bn != null { return bn }
   bk = bk_cli(argv)
   if bk != null { return bk }
+  sc = sec_cli(argv)
+  if sc != null { return sc }
   parsed = parse_args(argv)
   opts = parsed["opts"]
   pos = parsed["pos"]

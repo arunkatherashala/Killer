@@ -1,0 +1,444 @@
+import "../lib/security.killer"
+
+fn sec_t_dir(tag) {
+  base = env_get("TEMP")
+  if base == null { base = "/tmp" }
+  d = pathJoin(base, "dbdoc-test-sec-" + tag + "-" + str(time_ms()))
+  mkdir(d)
+  return d
+}
+
+fn sec_t_home() {
+  d = sec_t_dir("home")
+  env_set("DBDOC_HOME", d)
+  return d
+}
+
+fn sec_t_find(findings, id) {
+  for f in findings { if f["id"] == id { return f } }
+  return null
+}
+
+fn sec_t_all(findings, id) {
+  out = []
+  for f in findings { if f["id"] == id { push(out, f) } }
+  return out
+}
+
+# ---- canned catalogs -----------------------------------------------------------------------------
+
+fn sec_t_pg_raw() {
+  roles = [
+    {"rolname": "postgres", "rolsuper": true, "rolcreaterole": true, "rolcreatedb": true, "rolcanlogin": true, "rolreplication": true, "rolbypassrls": true, "rolvaliduntil": null},
+    {"rolname": "alice_dba", "rolsuper": true, "rolcreaterole": false, "rolcreatedb": false, "rolcanlogin": true, "rolreplication": false, "rolbypassrls": false, "rolvaliduntil": "2030-01-01 00:00:00+00"},
+    {"rolname": "bob_ops", "rolsuper": "t", "rolcreaterole": "f", "rolcreatedb": "f", "rolcanlogin": "t", "rolreplication": "f", "rolbypassrls": "f", "rolvaliduntil": "infinity"},
+    {"rolname": "app_user", "rolsuper": false, "rolcreaterole": false, "rolcreatedb": false, "rolcanlogin": true, "rolreplication": false, "rolbypassrls": false, "rolvaliduntil": null},
+    {"rolname": "test", "rolsuper": false, "rolcreaterole": false, "rolcreatedb": false, "rolcanlogin": true, "rolreplication": false, "rolbypassrls": false, "rolvaliduntil": "2030-01-01"},
+    {"rolname": "analysts", "rolsuper": false, "rolcreaterole": false, "rolcreatedb": false, "rolcanlogin": false, "rolreplication": false, "rolbypassrls": false, "rolvaliduntil": null},
+    {"rolname": "pg_monitor", "rolsuper": false, "rolcreaterole": false, "rolcreatedb": false, "rolcanlogin": false, "rolreplication": false, "rolbypassrls": false, "rolvaliduntil": null}
+  ]
+  members = []
+  for i in [1, 2, 3, 4, 5] {
+    push(roles, {"rolname": "u" + str(i), "rolsuper": false, "rolcanlogin": true, "rolvaliduntil": "2030-01-01"})
+    push(members, {"role": "analysts", "member": "u" + str(i), "admin_option": false})
+  }
+  return {
+    "roles": roles,
+    "members": members,
+    "table_grants": [
+      {"schema": "public", "table_name": "customers", "grantee": "analysts", "privilege": "SELECT", "grantable": false},
+      {"schema": "public", "table_name": "orders", "grantee": "PUBLIC", "privilege": "SELECT", "grantable": false},
+      {"schema": "public", "table_name": "scratch", "grantee": "-", "privilege": "INSERT", "grantable": false},
+      {"schema": "public", "table_name": "orders", "grantee": "app_user", "privilege": "UPDATE", "grantable": false}
+    ],
+    "schema_grants": [{"schema": "public", "grantee": "PUBLIC", "privilege": "CREATE", "grantable": false}, {"schema": "public", "grantee": "PUBLIC", "privilege": "USAGE", "grantable": false}],
+    "settings": [{"name": "ssl", "setting": "off"}, {"name": "password_encryption", "setting": "md5"}, {"name": "log_connections", "setting": "off"}, {"name": "shared_preload_libraries", "setting": "pg_stat_statements"}],
+    "hba": [
+      {"type": "host", "database": "all", "user_name": "all", "address": "0.0.0.0", "auth_method": "trust", "line_number": 90},
+      {"type": "host", "database": "all", "user_name": "all", "address": "10.0.0.0", "auth_method": "md5", "line_number": 91},
+      {"type": "local", "database": "all", "user_name": "all", "address": "", "auth_method": "trust", "line_number": 89}
+    ],
+    "sessions": [
+      {"pid": 4242, "usename": "app_user", "application_name": "", "client_addr": "10.1.2.3", "state": "idle in transaction", "ssl": false, "xact_age_s": 300},
+      {"pid": 4243, "usename": "app_user", "application_name": "billing", "client_addr": "10.1.2.4", "state": "active", "ssl": true, "xact_age_s": 1}
+    ],
+    "columns": [
+      {"table_schema": "public", "table_name": "customers", "column_name": "email", "data_type": "text"},
+      {"table_schema": "public", "table_name": "customers", "column_name": "ssn", "data_type": "text"},
+      {"table_schema": "public", "table_name": "orders", "column_name": "total", "data_type": "numeric"}
+    ]
+  }
+}
+
+fn sec_t_mysql_raw() {
+  return {
+    "users": [
+      {"user": "root", "host": "localhost", "plugin": "caching_sha2_password", "account_locked": "N", "password_expired": "N", "password_lifetime": null, "super_priv": "Y", "grant_priv": "Y", "empty_password": 0},
+      {"user": "admin", "host": "%", "plugin": "caching_sha2_password", "account_locked": "N", "password_expired": "N", "password_lifetime": null, "super_priv": "Y", "grant_priv": "Y", "empty_password": 1},
+      {"user": "", "host": "localhost", "plugin": "mysql_native_password", "account_locked": "N", "password_expired": "N", "password_lifetime": null, "super_priv": "N", "grant_priv": "N", "empty_password": 0},
+      {"user": "app", "host": "10.%", "plugin": "mysql_native_password", "account_locked": "N", "password_expired": "N", "password_lifetime": 90, "super_priv": "N", "grant_priv": "N", "empty_password": 0},
+      {"user": "legacy", "host": "%", "plugin": "mysql_old_password", "account_locked": "N", "password_expired": "N", "password_lifetime": null, "super_priv": "N", "grant_priv": "N", "empty_password": 0},
+      {"user": "mysql.sys", "host": "localhost", "plugin": "caching_sha2_password", "account_locked": "Y", "super_priv": "N", "grant_priv": "N", "empty_password": 0}
+    ],
+    "table_privs": [{"grantee": "'app'@'10.%'", "table_schema": "shop", "table_name": "customers", "privilege_type": "SELECT", "is_grantable": "NO"}],
+    "schema_privs": [{"grantee": "'legacy'@'%'", "table_schema": "shop", "privilege_type": "SELECT", "is_grantable": "NO"}],
+    "variables": [{"Variable_name": "have_ssl", "Value": "YES"}, {"Variable_name": "require_secure_transport", "Value": "OFF"}, {"Variable_name": "general_log", "Value": "OFF"}, {"Variable_name": "default_password_lifetime", "Value": "0"}],
+    "plugins": [],
+    "sessions": [{"id": 7, "user": "app", "host": "10.0.0.9:51234", "command": "Sleep", "trx_age_s": 120, "program": "cron-job"}],
+    "columns": [{"TABLE_SCHEMA": "shop", "TABLE_NAME": "customers", "COLUMN_NAME": "email", "DATA_TYPE": "varchar"}]
+  }
+}
+
+fn sec_t_ms_raw() {
+  return {
+    "server_principals": [
+      {"name": "sa", "type_desc": "SQL_LOGIN", "is_disabled": "0", "is_policy_checked": "1", "is_expiration_checked": "0"},
+      {"name": "app_login", "type_desc": "SQL_LOGIN", "is_disabled": "0", "is_policy_checked": "0", "is_expiration_checked": "0"},
+      {"name": "CORP\\dba", "type_desc": "WINDOWS_LOGIN", "is_disabled": "0"},
+      {"name": "sysadmin", "type_desc": "SERVER_ROLE", "is_disabled": "0"},
+      {"name": "##MS_PolicyTsqlExecutionLogin##", "type_desc": "SQL_LOGIN", "is_disabled": "1"}
+    ],
+    "server_role_members": [{"role": "sysadmin", "member": "sa"}, {"role": "sysadmin", "member": "CORP\\dba"}],
+    "server_perms": [],
+    "db_principals": [{"name": "guest", "type_desc": "SQL_USER", "is_fixed_role": "0"}, {"name": "public", "type_desc": "DATABASE_ROLE", "is_fixed_role": "0"}, {"name": "app", "type_desc": "SQL_USER", "is_fixed_role": "0"}],
+    "db_role_members": [],
+    "db_perms": [
+      {"grantee": "guest", "permission_name": "CONNECT", "state_desc": "GRANT", "class_desc": "DATABASE", "schema_name": null, "object_name": null},
+      {"grantee": "public", "permission_name": "SELECT", "state_desc": "GRANT", "class_desc": "OBJECT_OR_COLUMN", "schema_name": "dbo", "object_name": "customers"},
+      {"grantee": "app", "permission_name": "DELETE", "state_desc": "DENY", "class_desc": "OBJECT_OR_COLUMN", "schema_name": "dbo", "object_name": "customers"}
+    ],
+    "props": [{"integrated_only": "0"}],
+    "audits": [],
+    "conns": [{"session_id": "51", "encrypt_option": "FALSE", "client_net_address": "10.0.0.5"}],
+    "sessions": [{"session_id": "51", "login_name": "app_login", "program_name": "Billing", "client": "10.0.0.5", "status": "sleeping", "open_transaction_count": "1", "idle_s": "120"}],
+    "columns": [{"table_schema": "dbo", "table_name": "customers", "column_name": "phone_number", "data_type": "nvarchar"}]
+  }
+}
+
+# ---- PostgreSQL ----------------------------------------------------------------------------------
+
+test "postgres model reads roles, memberships and grants" {
+  m = sec_build_model("postgres", sec_t_pg_raw())
+  assert_eq(len(m["principals"]), 12)
+  bob = sec_find_principal(m["principals"], "bob_ops")
+  assert(bob["superuser"])
+  assert_eq(bob["expires"], null)
+  assert(sec_find_principal(m["principals"], "pg_monitor")["builtin"])
+  assert_eq(sec_find_principal(m["principals"], "u3")["member_of"], ["analysts"])
+  pub = 0
+  for g in m["grants"] { if g["grantee"] == "PUBLIC" { pub = pub + 1 } }
+  assert_eq(pub, 4)
+}
+
+test "postgres checks find every canned problem with evidence and a fix" {
+  f = sec_checks(sec_build_model("postgres", sec_t_pg_raw()), {})
+  su = sec_t_find(f, "too_many_superusers")
+  assert_eq(su["severity"], "high")
+  assert(index_of(su["evidence"], "bob_ops") >= 0)
+  assert(index_of(su["fix_sql"], "NOSUPERUSER") >= 0)
+  assert_eq(sec_t_find(f, "public_grants")["severity"], "high")
+  assert(index_of(sec_t_find(f, "public_grants")["fix_sql"], "REVOKE INSERT ON public.scratch FROM PUBLIC") >= 0)
+  assert_eq(sec_t_find(f, "public_schema_create")["severity"], "medium")
+  assert_eq(sec_t_find(f, "tls_off")["severity"], "high")
+  assert_eq(sec_t_find(f, "md5_passwords")["severity"], "medium")
+  trusts = sec_t_all(f, "hba_trust")
+  assert_eq(len(trusts), 2)
+  assert_eq(f[0]["id"], "hba_trust")
+  assert_eq(f[0]["severity"], "critical")
+  assert_eq(sec_t_find(f, "hba_md5")["severity"], "medium")
+  assert_eq(sec_t_find(f, "audit_off")["severity"], "low")
+  idle = sec_t_find(f, "idle_in_tx")
+  assert_eq(idle["severity"], "medium")
+  assert(index_of(idle["fix_sql"], "pg_terminate_backend(4242)") >= 0)
+  assert_eq(sec_t_find(f, "plain_sessions")["severity"], "medium")
+  assert_eq(sec_t_find(f, "default_accounts")["severity"], "medium")
+  noexp = sec_t_find(f, "login_no_expiry")
+  assert(index_of(noexp["evidence"], "app_user") >= 0)
+  assert(index_of(noexp["evidence"], "alice_dba") < 0)
+  pii = sec_t_find(f, "pii_broad")
+  assert_eq(pii["severity"], "high")
+  assert(index_of(pii["evidence"], "analysts (5 members") >= 0)
+  assert(index_of(pii["fix_sql"], "REVOKE SELECT ON public.customers FROM analysts;") >= 0)
+}
+
+test "idle transactions from known apps are only low" {
+  raw = sec_t_pg_raw()
+  raw["sessions"][0]["application_name"] = "billing"
+  f = sec_checks(sec_build_model("postgres", raw), {"known_apps": ["billing"]})
+  assert_eq(sec_t_find(f, "idle_in_tx")["severity"], "low")
+}
+
+# ---- MySQL ---------------------------------------------------------------------------------------
+
+test "mysql grantee strings split into user and host" {
+  assert_eq(sec_mysql_account("'app'@'10.%'"), {"user": "app", "host": "10.%"})
+  assert_eq(sec_mysql_account("''@'localhost'"), {"user": "", "host": "localhost"})
+}
+
+test "mysql checks: any-host, anonymous, empty and weak passwords, TLS, audit" {
+  m = sec_build_model("mysql", sec_t_mysql_raw())
+  assert(sec_find_principal(m["principals"], "mysql.sys@localhost")["builtin"])
+  assert_eq(sec_find_principal(m["principals"], "app@10.%")["expires"], "90 days")
+  f = sec_checks(m, {})
+  hosts = sec_t_all(f, "any_host")
+  assert_eq(len(hosts), 2)
+  sev = {}
+  for h in hosts { sev[h["evidence"]] = h["severity"] }
+  assert_eq(sev["host: %, superuser"], "high")
+  assert_eq(sev["host: %"], "medium")
+  assert(index_of(sec_t_find(f, "anonymous_user")["fix_sql"], "DROP USER ''@'localhost'") >= 0)
+  assert_eq(sec_t_find(f, "empty_password")["severity"], "critical")
+  assert_eq(sec_t_find(f, "old_password")["severity"], "high")
+  assert_eq(sec_t_find(f, "native_password")["severity"], "low")
+  assert_eq(sec_t_find(f, "tls_not_required")["severity"], "medium")
+  assert_eq(sec_t_find(f, "audit_off")["severity"], "low")
+  assert_eq(sec_t_find(f, "idle_in_tx")["severity"], "low")
+  assert_eq(sec_t_find(f, "tls_off"), null)
+  assert_eq(f[0]["severity"], "critical")
+}
+
+# ---- SQL Server ----------------------------------------------------------------------------------
+
+test "sql server checks: sa, guest, public, policy, audit, encryption" {
+  m = sec_build_model("sqlserver", sec_t_ms_raw())
+  assert(sec_find_principal(m["principals"], "CORP\\dba")["superuser"])
+  assert(sec_find_principal(m["principals"], "##MS_PolicyTsqlExecutionLogin##")["builtin"])
+  denied = 0
+  for g in m["grants"] { if g["privilege"] == "DELETE" { denied = denied + 1 } }
+  assert_eq(denied, 0)
+  f = sec_checks(m, {})
+  assert_eq(sec_t_find(f, "sa_enabled")["fix_sql"], "ALTER LOGIN [sa] DISABLE;")
+  assert_eq(sec_t_find(f, "guest_enabled")["severity"], "medium")
+  pg = sec_t_find(f, "public_grants")
+  assert_eq(pg["severity"], "medium")
+  assert(index_of(pg["fix_sql"], "FROM public") >= 0)
+  assert(index_of(sec_t_find(f, "no_password_policy")["evidence"], "app_login") >= 0)
+  assert_eq(sec_t_find(f, "audit_off")["severity"], "low")
+  assert_eq(sec_t_find(f, "plain_sessions")["severity"], "medium")
+  idle = sec_t_find(f, "idle_in_tx")
+  assert_eq(idle["severity"], "low")
+  noexp = sec_t_find(f, "login_no_expiry")
+  assert(index_of(noexp["evidence"], "app_login") >= 0)
+  assert(index_of(noexp["evidence"], "CORP") < 0)
+  assert_eq(sec_t_find(f, "too_many_superusers"), null)
+}
+
+# ---- other engines -------------------------------------------------------------------------------
+
+test "redis ACL lines hide password hashes and flag nopass" {
+  p = sec_redis_acl_line("user app on #5e884898da28047151d0e56f8dc6292773603d0d ~app:* +get")
+  assert_eq(index_of(p["acl"], "5e88"), -1)
+  assert(index_of(p["acl"], "(password)") >= 0)
+  m = sec_build_model("redis", {"acl": ["user default on nopass ~* &* +@all"], "config:protected-mode": "no"})
+  f = sec_checks(m, {})
+  assert_eq(f[0]["id"], "empty_password")
+  assert_eq(sec_t_find(f, "redis_unprotected")["severity"], "medium")
+}
+
+test "mongo without authorization is critical" {
+  m = sec_build_model("mongodb", {"users": [{"user": "root", "db": "admin", "roles": [{"role": "root", "db": "admin"}], "mechanisms": ["SCRAM-SHA-256"]}], "cmdline": {"parsed": {"net": {"bindIp": "0.0.0.0"}}}})
+  f = sec_checks(m, {})
+  assert_eq(f[0]["id"], "mongo_noauth")
+  assert(sec_find_principal(m["principals"], "root@admin")["superuser"])
+}
+
+test "clickhouse no_password and plaintext users" {
+  m = sec_build_model("clickhouse", {"users": [{"name": "default", "auth_type": "['no_password']", "host_ip": "['::/0']"}, {"name": "etl", "auth_type": "plaintext_password", "host_ip": "['10.0.0.0/8']"}], "grants": [{"user_name": "default", "access_type": "ALL", "database": "", "table": ""}]})
+  f = sec_checks(m, {})
+  assert_eq(sec_t_find(f, "empty_password")["severity"], "critical")
+  assert_eq(sec_t_find(f, "plaintext_password")["severity"], "high")
+  assert_eq(sec_t_find(f, "any_host")["severity"], "high")
+}
+
+# ---- score ---------------------------------------------------------------------------------------
+
+test "score subtracts severity weights and grades" {
+  assert_eq(sec_score([]), 100)
+  assert_eq(sec_score([{"severity": "critical"}, {"severity": "high"}, {"severity": "medium"}, {"severity": "low"}, {"severity": "info"}]), 56)
+  assert_eq(sec_score([{"severity": "critical"}, {"severity": "critical"}, {"severity": "critical"}, {"severity": "critical"}, {"severity": "critical"}]), 0)
+  assert_eq(sec_grade(100), "A")
+  assert_eq(sec_grade(80), "B")
+  assert_eq(sec_grade(65), "C")
+  assert_eq(sec_grade(56), "D")
+  assert_eq(sec_grade(10), "F")
+  r = sec_rank_findings([{"severity": "low", "id": "a"}, {"severity": "critical", "id": "b"}, {"severity": "low", "id": "c"}])
+  assert_eq(r[0]["id"], "b")
+  assert_eq(r[1]["id"], "a")
+  assert_eq(r[2]["id"], "c")
+}
+
+# ---- access matrix -------------------------------------------------------------------------------
+
+test "access matrix and grant chains follow role membership" {
+  m = sec_build_model("postgres", sec_t_pg_raw())
+  mx = sec_access_matrix(m)
+  ci = -1
+  oi = -1
+  j = 0
+  for o in mx["objects"] {
+    if o == "public.customers" { ci = j }
+    if o == "public.orders" { oi = j }
+    j = j + 1
+  }
+  assert(ci >= 0)
+  cell = null
+  sup = null
+  app = null
+  pubrow = null
+  for r in mx["rows"] {
+    if r["principal"] == "u2" { cell = r["cells"][ci] }
+    if r["principal"] == "alice_dba" { sup = r["cells"][ci] }
+    if r["principal"] == "app_user" { app = r["cells"][oi] }
+    if r["principal"] == "PUBLIC" { pubrow = r }
+  }
+  assert_eq(cell["level"], 1)
+  assert_eq(cell["privs"], ["SELECT"])
+  assert_eq(sup["level"], 3)
+  assert_eq(app["level"], 2)
+  assert(pubrow != null)
+  ch = sec_grant_chain(m, "u2", "public.customers")
+  assert_eq(len(ch), 1)
+  assert_eq(ch[0]["chain"], ["u2", "analysts"])
+  ch2 = sec_grant_chain(m, "app_user", "public.orders")
+  found = false
+  for c in ch2 { if c["chain"] == ["app_user", "PUBLIC"] { found = true } }
+  assert(found)
+  only = sec_access_matrix(m, {"user": "u1", "table": "customers"})
+  assert_eq(len(only["rows"]), 1)
+  assert_eq(only["objects"], ["public.customers"])
+}
+
+test "mysql schema-wide grants cover the tables in the schema" {
+  m = sec_build_model("mysql", sec_t_mysql_raw())
+  assert(sec_covers("shop.*", "shop.customers"))
+  assert(!sec_covers("shop.*", "shopping.customers"))
+  ch = sec_grant_chain(m, "legacy@%", "shop.customers")
+  assert_eq(len(ch), 1)
+  assert_eq(ch[0]["object"], "shop.*")
+}
+
+# ---- file databases (live) -----------------------------------------------------------------------
+
+test "permission parsers" {
+  p = sec_parse_icacls("C:\\d\\a.db BUILTIN\\Administrators:(I)(F)\n         NT AUTHORITY\\SYSTEM:(I)(F)\n         Everyone:(R)\n\nSuccessfully processed 1 files; Failed processing 0 files", "C:\\d\\a.db")
+  assert_eq(len(p["entries"]), 3)
+  assert(p["world_read"])
+  assert(!p["world_write"])
+  q = sec_parse_icacls("C:\\d\\a.db BUILTIN\\Users:(I)(M)\n", "C:\\d\\a.db")
+  assert(q["world_write"])
+  l = sec_parse_ls_mode("-rw-r--r-- 1 1000 1000 8192 Jan  1 10:00 a.db")
+  assert(l["world_read"])
+  assert(!l["world_write"])
+  assert_eq(l["owner_uid"], "1000")
+  assert(!sec_parse_ls_mode("-rw------- 1 1000 1000 8192 Jan  1 10:00 a.db")["world_read"])
+}
+
+test "live sqlite scan checks file permissions and personal data" {
+  home = sec_t_home()
+  d = sec_t_dir("file")
+  p = pathJoin(d, "shop.db")
+  c = conn_open("sqlite:" + p)
+  conn_exec(c, "create table customers (id integer primary key, email text, ssn text)")
+  conn_close(c)
+  before = sec_file_info(p)
+  assert(before["exists"])
+  assert(!before["world_read"])
+  if sec_windows() {
+    r = proc_run(["icacls", p, "/grant", "Everyone:R"], {"timeout_ms": 15000})
+    assert_eq(r["code"], 0)
+  } else {
+    proc_run(["chmod", "644", p], {"timeout_ms": 15000})
+  }
+  after = sec_file_info(p)
+  assert(after["world_read"])
+  cfg = {"targets": {"shopfile": {"type": "sqlite", "path": p}}}
+  s = sec_scan(cfg, "shopfile", {})
+  assert_eq(s["type"], "sqlite")
+  assert_eq(s["pii_tables"], 1)
+  assert_eq(sec_t_find(s["findings"], "file_world_read")["severity"], "high")
+  assert_eq(sec_t_find(s["findings"], "file_no_encryption")["severity"], "low")
+  assert(s["score"] < 100)
+  assert(fileExists(pathJoin(home, "security", "shopfile.json")))
+  sc = sec_scores(cfg)
+  assert_eq(len(sc), 1)
+  assert_eq(sc[0]["grade"], s["grade"])
+  a = sec_access(cfg, "shopfile", {})
+  assert_eq(len(a["matrix"]["rows"]), 0)
+  assert(index_of(join(a["notes"], " "), "every local user can read it") >= 0)
+}
+
+# ---- dbdoc config --------------------------------------------------------------------------------
+
+test "config checks: inline secrets, write on prod, TLS, no local overlay" {
+  d = sec_t_dir("cfg")
+  shared = pathJoin(d, "dbdoc.json")
+  data = {"targets": {
+    "prod_pg": {"type": "postgres", "host": "db.example.internal", "user": "app", "password": "example-not-real", "prod": true, "access": "write"},
+    "dev_my": {"type": "mysql", "host": "127.0.0.1", "user": "dev", "auth": {"type": "env", "var": "DEV_PW"}},
+    "url_pg": {"type": "postgres", "host": "db2.example.internal", "url": "postgres://app:example-not-real@db2/x", "tls": {"mode": "require"}}
+  }}
+  writeFile(shared, json_stringify(data))
+  loaded = load_config(shared)
+  f = sec_config_checks(loaded["config"], loaded, null)
+  inl = sec_t_all(f, "cfg_inline_secret")
+  assert_eq(len(inl), 2)
+  assert_eq(inl[0]["severity"], "high")
+  assert_eq(index_of(json_stringify(f), "example-not-real"), -1)
+  assert_eq(sec_t_find(f, "cfg_write_prod")["severity"], "high")
+  tls = sec_t_all(f, "cfg_tls")
+  assert_eq(len(tls), 1)
+  assert_eq(tls[0]["severity"], "high")
+  assert_eq(sec_t_find(f, "cfg_no_local")["severity"], "low")
+  # The same password only in the local overlay is medium and the overlay check goes away.
+  data["targets"]["prod_pg"]["password"] = null
+  data["targets"]["url_pg"]["url"] = null
+  writeFile(shared, json_stringify(data))
+  writeFile(pathJoin(d, "dbdoc.local.json"), json_stringify({"targets": {"prod_pg": {"password": "example-not-real"}}}))
+  loaded2 = load_config(shared)
+  f2 = sec_config_checks(loaded2["config"], loaded2, "prod_pg")
+  assert_eq(sec_t_find(f2, "cfg_inline_secret")["severity"], "medium")
+  assert_eq(sec_t_find(f2, "cfg_no_local"), null)
+}
+
+# ---- audit ---------------------------------------------------------------------------------------
+
+test "audit filter keeps writes, exports and refusals, newest first" {
+  evs = [
+    {"ts": 1000, "source": "cli", "action": "query", "target": "a", "ok": true, "error": null, "text": "select 1"},
+    {"ts": 2000, "source": "ui", "action": "write", "target": "a", "ok": true, "error": null, "text": "update t set x = 1"},
+    {"ts": 3000, "source": "ui", "action": "export", "target": "b", "ok": true, "error": null, "text": "orders.csv"},
+    {"ts": 4000, "source": "cli", "action": "query", "target": "a", "ok": false, "error": "refused: the query uses 'delete'", "text": "delete from t"},
+    {"ts": 5000, "source": "ui", "action": "write blocked", "target": "b", "ok": false, "error": null, "text": "drop table t"},
+    {"ts": 6000, "source": "cli", "action": "restore", "target": "a", "ok": true, "error": null, "text": "backup-1"}
+  ]
+  every = sec_audit_filter(evs, {})
+  assert_eq(len(every), 5)
+  assert_eq(every[0]["ts"], 6000)
+  assert_eq(every[0]["kind"], "restore")
+  assert_eq(len(sec_audit_filter(evs, {"target": "a"})), 3)
+  assert_eq(len(sec_audit_filter(evs, {"kind": "refused"})), 2)
+  assert_eq(len(sec_audit_filter(evs, {"since": 2500, "until": 5500})), 3)
+  assert_eq(sec_audit_filter(evs, {"text": "orders"})[0]["action"], "export")
+  c = sec_audit_counts(every)
+  assert_eq(c["kind"]["write"], 1)
+  assert_eq(c["target"]["a"], 3)
+}
+
+test "since accepts durations, dates and ms" {
+  assert_eq(sec_parse_since("2024-01-02"), 1704153600000)
+  assert_eq(sec_parse_since("2h", 10000000), 2800000)
+  assert_eq(sec_parse_since("1d", 100000000), 100000000 - 86400000)
+  assert_eq(sec_parse_since("1700000000000"), 1700000000000)
+  assert_eq(sec_parse_since(""), null)
+  assert_eq(sec_parse_since("soon"), null)
+}
+
+test "audit reads the activity log" {
+  sec_t_home()
+  log_event({"source": "cli", "action": "export", "target": "shopfile", "type": "sqlite", "ok": true, "ms": 5, "rows": 3, "error": null, "text": "customers.csv"})
+  log_event({"source": "cli", "action": "query", "target": "shopfile", "type": "sqlite", "ok": true, "ms": 5, "rows": 3, "error": null, "text": "select 1"})
+  r = sec_audit({"targets": {}}, {"since": "1h"})
+  assert_eq(r["total"], 1)
+  assert_eq(r["events"][0]["kind"], "export")
+  assert_eq(r["sessions"], null)
+}

@@ -530,6 +530,8 @@ fn bk_sqlite_tables(c) {
 fn bk_backup_sqlite(target, dir, opts, notes) {
   src = bk_file_path(target)
   stage = pathJoin(dir, ".stage.db")
+  job = bk_opt(opts, "job", null)
+  bk_progress(job, "copying the file", 0, 0, null)
   fileCopy(src, stage)
   for sfx in ["-wal"] {
     if fileExists(src + sfx) { fileCopy(src + sfx, stage + sfx) }
@@ -593,7 +595,9 @@ fn bk_list_files(dir, prefix) {
 fn bk_backup_duckdb(target, dir, opts, notes) {
   src = bk_file_path(target)
   if bk_opt(opts, "method", null) == "copy" {
+    bk_progress(bk_opt(opts, "job", null), "copying the file", 0, 0, null)
     fileCopy(src, pathJoin(dir, "database.duckdb"))
+    if fileExists(src + ".wal") { push(notes, "the source has a .wal file (changes not yet checkpointed); a file copy can miss them, the Parquet export does not") }
     c0 = conn_open("duckdb:" + pathJoin(dir, "database.duckdb") + "?mode=ro")
     t0 = null
     err0 = null
@@ -609,6 +613,7 @@ fn bk_backup_duckdb(target, dir, opts, notes) {
   try {
     tables = bk_duck_tables(c, opts)
     filtered = len(bk_list_opt(bk_opt(opts, "tables", null))) > 0 || len(bk_list_opt(bk_opt(opts, "exclude", null))) > 0
+    bk_progress(bk_opt(opts, "job", null), "exporting to Parquet", 0, 0, null)
     if !filtered {
       conn_exec(c, "EXPORT DATABASE " + sql_literal(exp) + " (FORMAT parquet)")
     } else {

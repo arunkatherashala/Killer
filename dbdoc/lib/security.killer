@@ -46,6 +46,11 @@ fn sec_get(row, key) {
   return null
 }
 
+fn sec_tbl(row) {
+  t = sec_str(row, "table_name")
+  return t == "" ? sec_str(row, "table") : t
+}
+
 fn sec_str(row, key) {
   v = sec_get(row, key)
   if v == null { return "" }
@@ -388,7 +393,7 @@ fn sec_pg_model(raw) {
     g = sec_str(r, "grantee")
     if g == "" || g == "-" || g == "0" { g = "PUBLIC" }
     if lower(g) == "public" { g = "PUBLIC" }
-    push(m["grants"], sec_grant(g, sec_str(r, "schema") + "." + sec_str(r, "table"), "table", sec_str(r, "privilege"), sec_truthy(sec_get(r, "grantable")), "direct"))
+    push(m["grants"], sec_grant(g, sec_str(r, "schema") + "." + sec_tbl(r), "table", sec_str(r, "privilege"), sec_truthy(sec_get(r, "grantable")), "direct"))
   }
   for r in sec_rows(raw, "schema_grants") {
     g = sec_str(r, "grantee")
@@ -411,7 +416,7 @@ fn sec_pg_model(raw) {
     push(m["hba"], {"type": sec_str(r, "type"), "database": sec_str(r, "database"), "user": sec_str(r, "user_name"), "address": sec_str(r, "address"), "method": lower(sec_str(r, "auth_method")), "line": sec_str(r, "line_number")})
   }
   for r in sec_rows(raw, "rls_tables") {
-    push(m["rls"], {"table": sec_str(r, "schema") + "." + sec_str(r, "table"), "enabled": sec_truthy(sec_get(r, "rls_enabled")), "policies": sec_num(sec_get(r, "policies"))})
+    push(m["rls"], {"table": sec_str(r, "schema") + "." + sec_tbl(r), "enabled": sec_truthy(sec_get(r, "rls_enabled")), "policies": sec_num(sec_get(r, "policies"))})
   }
   for r in sec_rows(raw, "sessions") {
     push(m["sessions"], {"user": sec_str(r, "usename"), "app": sec_str(r, "application_name"), "client": sec_str(r, "client_addr"), "state": sec_str(r, "state"), "ssl": sec_get(r, "ssl") == null ? null : sec_truthy(sec_get(r, "ssl")), "xact_age_s": sec_num(sec_get(r, "xact_age_s")), "pid": sec_str(r, "pid")})
@@ -1119,16 +1124,17 @@ fn sec_check_pii(m, out) {
   n = 0
   for t in sorted(keys(pt), fn(x) { return x }) {
     broad = []
+    fixes = []
     readers = {}
     for g in m["grants"] {
       if !sec_covers(g["object"], t) { continue }
-      if g["grantee"] == "PUBLIC" { push(broad, "PUBLIC (" + g["privilege"] + ")") } else if members[g["grantee"]] != null && members[g["grantee"]] >= SEC_BROAD_MEMBERS { push(broad, g["grantee"] + " (" + str(members[g["grantee"]]) + " members, " + g["privilege"] + ")") } else { readers[g["grantee"]] = true }
+      if g["grantee"] == "PUBLIC" { push(broad, "PUBLIC (" + g["privilege"] + ")"); push(fixes, "REVOKE " + g["privilege"] + " ON " + t + " FROM PUBLIC;") } else if members[g["grantee"]] != null && members[g["grantee"]] >= SEC_BROAD_MEMBERS { push(broad, g["grantee"] + " (" + str(members[g["grantee"]]) + " members, " + g["privilege"] + ")"); push(fixes, "REVOKE " + g["privilege"] + " ON " + t + " FROM " + g["grantee"] + ";") } else { readers[g["grantee"]] = true }
     }
     if len(broad) == 0 && len(keys(readers)) >= SEC_BROAD_MEMBERS * 2 { push(broad, str(len(keys(readers))) + " separate accounts") }
     if len(broad) > 0 {
       n = n + 1
       if n <= 5 {
-        push(out, sec_finding("pii_broad", "high", "data", f"Table {t} holds personal data and is readable by a broad group", "PII: " + join(slice(pt[t], 0, len(pt[t]) > 4 ? 4 : len(pt[t])), ", ") + "; readable by " + join(broad, ", "), "Revoke the broad grant and give a narrow role SELECT (or expose a masked view).", "REVOKE SELECT ON " + t + " FROM PUBLIC;"))
+        push(out, sec_finding("pii_broad", "high", "data", f"Table {t} holds personal data and is readable by a broad group", "PII: " + join(slice(pt[t], 0, len(pt[t]) > 4 ? 4 : len(pt[t])), ", ") + "; readable by " + join(broad, ", "), "Revoke the broad grant and give a narrow role SELECT (or expose a masked view).", len(fixes) > 0 ? join(fixes, "\n") : null))
       }
     }
   }
@@ -1448,6 +1454,12 @@ fn sec_access(cfg, name, opts={}) {
   m = sec_model_for(cfg, name, o)
   mx = sec_access_matrix(m, {"user": opts["user"], "table": opts["table"]})
   out = {"target": name, "type": m["target_type"], "engine": m["engine"], "principals": m["principals"], "matrix": mx, "grants_total": len(m["grants"]), "notes": m["notes"], "error": m["error"]}
+  f = m["file"]
+  if f != null {
+    out["file"] = f
+    who = f["exists"] != true ? "the file was not found" : (f["world_write"] ? "every local user can modify it (" + join(f["world"], ", ") + ")" : (f["world_read"] ? "every local user can read it (" + join(f["world"], ", ") + ")" : "only its owner " + str(f["owner"]) + " and granted accounts can open it"))
+    push(out["notes"], "file database: no users or grants; access is whoever can open the file - " + who)
+  }
   if !blank(opts["user"]) {
     who = null
     for p in m["principals"] { if lower(p["name"]) == lower(opts["user"]) { who = p["name"] } }
@@ -1696,6 +1708,44 @@ fn sec_audit(cfg, opts={}) {
   }
   out["ms"] = time_ms() - t0
   return out
+}
+
+# ---- web API (lib/ui.killer routes /api/security/* here) -----------------------------------------
+
+fn sec_api_path(path) {
+  return starts_with(path, "/api/security/")
+}
+
+# loaded_fn returns the load_config result; timeout_s is the UI query timeout.
+fn sec_api(loaded_fn, timeout_s, method, path, query, body) {
+  if method == "GET" && path == "/api/security/scores" {
+    cfg = loaded_fn()["config"]
+    return {"scores": sec_scores(cfg), "targets": target_names(cfg)}
+  }
+  if method == "GET" && path == "/api/security/audit" {
+    cfg = loaded_fn()["config"]
+    tg = blank(query["target"]) ? null : query["target"]
+    return sec_audit(cfg, {"target": tg, "since": blank(query["since"]) ? "7d" : query["since"], "kind": blank(query["kind"]) ? null : query["kind"], "text": blank(query["text"]) ? null : query["text"], "live": query["live"] != "0"})
+  }
+  if method != "POST" { return null }
+  if body == null { body = {} }
+  if path == "/api/security/scan" {
+    if blank(body["target"]) { throw "choose a target" }
+    loaded = loaded_fn()
+    t0 = time_ms()
+    r = sec_scan(loaded["config"], body["target"], {"timeout_s": timeout_s, "loaded": loaded, "pii": body["pii"] != false})
+    try { log_event({"source": "ui", "action": "security", "target": body["target"], "type": r["type"], "ok": true, "ms": time_ms() - t0, "rows": len(r["findings"]), "error": null, "text": "score " + str(r["score"])}) } catch e { }
+    return r
+  }
+  if path == "/api/security/access" {
+    if blank(body["target"]) { throw "choose a target" }
+    return sec_access(loaded_fn()["config"], body["target"], {"user": blank(body["user"]) ? null : body["user"], "table": blank(body["table"]) ? null : body["table"], "timeout_s": timeout_s})
+  }
+  if path == "/api/security/chain" {
+    if blank(body["target"]) || blank(body["user"]) || blank(body["object"]) { throw "target, user and object are required" }
+    return sec_chain(loaded_fn()["config"], body["target"], body["user"], body["object"])
+  }
+  return null
 }
 
 # ---- command line --------------------------------------------------------------------------------

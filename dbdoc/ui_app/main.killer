@@ -8,6 +8,9 @@
 #   hm_all.killer     host metrics: Host section in Monitor, CPU/mem indicator on Home cards
 #   pf_all.killer     platform: team saved queries (Team / Mine) in the Saved queries tool
 #   bn_all.killer     Perf lab: benchmark queries (latency percentiles, histogram, compare runs)
+#   wt_all.killer     Alerts: alert rules, firing/pending, history, notify channels, scheduled jobs
+#   bk_all.killer     local operations: Backup & restore, Import data (Tools menu, wide drawers)
+#   sec_all.killer    Security: score/findings, access matrix, sessions by user, audit trail
 
 import "core.killer"
 import "style.killer"
@@ -19,7 +22,10 @@ import "wh_all.killer"
 import "hm_all.killer"
 import "pf_all.killer"
 import "bn_all.killer"
+import "wt_all.killer"
+import "bk_all.killer"
 import "dq_all.killer"
+import "sec_all.killer"
 
 fn main_start() {
     style_base()
@@ -31,7 +37,10 @@ fn main_start() {
     hm_init()
     pf_init()
     bn_init()
+    wt_init()
+    bk_init()
     dq_init()
+    sec_init()
     app_mount_views()
     shell_render_tools()
     first = localStorage.getItem("dbdoc.view")

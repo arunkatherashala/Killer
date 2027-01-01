@@ -335,10 +335,7 @@ fn wt_mail_clean(v) {
 fn wt_smtp_message(from, tos, subject, body) {
   lines = ["From: " + wt_mail_clean(from), "To: " + join(map(tos, wt_mail_clean), ", "), "Subject: " + wt_mail_clean(subject),
     "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "X-Mailer: dbdoc watch", ""]
-  for l in split(replace(str(body), "\r", ""), "\n") {
-    if starts_with(l, ".") { l = "." + l }
-    push(lines, l)
-  }
+  for l in split(replace(str(body), "\r", ""), "\n") { push(lines, starts_with(l, ".") ? "." + l : l) }
   return join(lines, "\r\n") + "\r\n.\r\n"
 }
 
