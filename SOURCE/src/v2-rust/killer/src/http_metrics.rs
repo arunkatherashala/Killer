@@ -128,9 +128,11 @@ pub fn os_process_start() -> Option<f64> {
     // u64s (a FILETIME is two u32 words, 8 bytes, and u64 is at least as aligned).
     let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) } != 0;
     // FILETIME: 100 ns intervals since 1601-01-01; 11644473600 s separate that from the unix epoch
-    (ok && c > 0)
-        .then(|| c as f64 / 1e7 - 11_644_473_600.0)
-        .filter(|t| *t > 0.0)
+    if ok && c > 0 {
+        Some(c as f64 / 1e7 - 11_644_473_600.0).filter(|t| *t > 0.0)
+    } else {
+        None
+    }
 }
 
 /// When the OS created this process (unix seconds): `/proc/self/stat` field 22 (clock ticks after
@@ -149,7 +151,11 @@ pub fn os_process_start() -> Option<f64> {
         .and_then(|v| v.trim().parse().ok())?;
     // SAFETY: sysconf only reads a system constant.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    (hz > 0).then(|| boot + ticks / hz as f64)
+    if hz > 0 {
+        Some(boot + ticks / hz as f64)
+    } else {
+        None
+    }
 }
 
 /// Not asked of the OS here (macOS would need `sysctl kern.proc.pid`): the time of `main` is used.

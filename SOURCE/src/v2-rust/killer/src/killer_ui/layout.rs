@@ -460,187 +460,6 @@ fn layout_to_json_inner(node: &LayoutNode, s: &mut String, indent: usize) {
 
 // ── Tests ────────────────────────────────────────────────────────────────────
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn simple_column_layout() {
-        let mut root = LayoutNode::new("root")
-            .with_size(400.0, 600.0)
-            .add_child(LayoutNode::new("a").with_size(400.0, 100.0))
-            .add_child(LayoutNode::new("b").with_size(400.0, 200.0));
-        compute_layout(&mut root, 400.0, 600.0);
-        assert_eq!(root.children[0].computed.y, 0.0);
-        assert_eq!(root.children[0].computed.height, 100.0);
-        assert_eq!(root.children[1].computed.y, 100.0);
-        assert_eq!(root.children[1].computed.height, 200.0);
-    }
-
-    #[test]
-    fn row_layout() {
-        let mut root = LayoutNode::new("root")
-            .with_size(600.0, 100.0)
-            .with_direction(FlexDirection::Row)
-            .add_child(LayoutNode::new("a").with_size(200.0, 50.0))
-            .add_child(LayoutNode::new("b").with_size(300.0, 50.0));
-        compute_layout(&mut root, 600.0, 100.0);
-        assert_eq!(root.children[0].computed.x, 0.0);
-        assert_eq!(root.children[0].computed.width, 200.0);
-        assert_eq!(root.children[1].computed.x, 200.0);
-        assert_eq!(root.children[1].computed.width, 300.0);
-    }
-
-    #[test]
-    fn flex_grow_distributes_space() {
-        let mut root = LayoutNode::new("root")
-            .with_size(600.0, 100.0)
-            .with_direction(FlexDirection::Row)
-            .add_child(LayoutNode::new("a").with_size(100.0, 50.0).with_flex_grow(1.0))
-            .add_child(LayoutNode::new("b").with_size(100.0, 50.0).with_flex_grow(2.0));
-        compute_layout(&mut root, 600.0, 100.0);
-        // 400px free space: a gets 133.3, b gets 266.7
-        let a_w = root.children[0].computed.width;
-        let b_w = root.children[1].computed.width;
-        assert!((a_w - 233.3).abs() < 1.0); // 100 + 133.3
-        assert!((b_w - 366.7).abs() < 1.0); // 100 + 266.7
-    }
-
-    #[test]
-    fn justify_center() {
-        let mut root = LayoutNode::new("root")
-            .with_size(400.0, 100.0)
-            .with_direction(FlexDirection::Row)
-            .with_justify(JustifyContent::Center)
-            .add_child(LayoutNode::new("a").with_size(100.0, 50.0));
-        compute_layout(&mut root, 400.0, 100.0);
-        assert!((root.children[0].computed.x - 150.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn justify_space_between() {
-        let mut root = LayoutNode::new("root")
-            .with_size(400.0, 100.0)
-            .with_direction(FlexDirection::Row)
-            .with_justify(JustifyContent::SpaceBetween)
-            .add_child(LayoutNode::new("a").with_size(50.0, 50.0))
-            .add_child(LayoutNode::new("b").with_size(50.0, 50.0));
-        compute_layout(&mut root, 400.0, 100.0);
-        assert_eq!(root.children[0].computed.x, 0.0);
-        assert!((root.children[1].computed.x - 350.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn align_items_center() {
-        let mut root = LayoutNode::new("root")
-            .with_size(400.0, 200.0)
-            .with_direction(FlexDirection::Row)
-            .with_align(AlignItems::Center)
-            .add_child(LayoutNode::new("a").with_size(100.0, 50.0));
-        compute_layout(&mut root, 400.0, 200.0);
-        assert!((root.children[0].computed.y - 75.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn stretch_cross_axis() {
-        let mut root = LayoutNode::new("root")
-            .with_size(400.0, 200.0)
-            .with_direction(FlexDirection::Row)
-            .with_align(AlignItems::Stretch)
-            .add_child(LayoutNode::new("a").with_size(100.0, 0.0)); // height=auto
-        root.children[0].height = Unit::Auto;
-        compute_layout(&mut root, 400.0, 200.0);
-        assert_eq!(root.children[0].computed.height, 200.0);
-    }
-
-    #[test]
-    fn gap_between_children() {
-        let mut root = LayoutNode::new("root")
-            .with_size(400.0, 400.0)
-            .with_gap(10.0)
-            .add_child(LayoutNode::new("a").with_size(400.0, 50.0))
-            .add_child(LayoutNode::new("b").with_size(400.0, 50.0));
-        compute_layout(&mut root, 400.0, 400.0);
-        assert_eq!(root.children[1].computed.y, 60.0); // 50 + 10 gap
-    }
-
-    #[test]
-    fn padding_offsets_children() {
-        let mut root = LayoutNode::new("root")
-            .with_size(400.0, 400.0)
-            .with_padding(BoxEdges::all(20.0))
-            .add_child(LayoutNode::new("a").with_size(100.0, 50.0));
-        compute_layout(&mut root, 400.0, 400.0);
-        assert_eq!(root.children[0].computed.x, 20.0);
-        assert_eq!(root.children[0].computed.y, 20.0);
-    }
-
-    #[test]
-    fn nested_layout() {
-        let mut root = LayoutNode::new("root")
-            .with_size(800.0, 600.0)
-            .with_direction(FlexDirection::Row)
-            .add_child(
-                LayoutNode::new("sidebar")
-                    .with_size(200.0, 600.0)
-                    .add_child(LayoutNode::new("nav").with_size(200.0, 300.0))
-                    .add_child(LayoutNode::new("ads").with_size(200.0, 300.0)),
-            )
-            .add_child(LayoutNode::new("main").with_size(600.0, 600.0));
-        compute_layout(&mut root, 800.0, 600.0);
-        assert_eq!(root.children[0].computed.x, 0.0);
-        assert_eq!(root.children[1].computed.x, 200.0);
-        // Nested children positioned within sidebar
-        assert_eq!(root.children[0].children[0].computed.y, 0.0);
-        assert_eq!(root.children[0].children[1].computed.y, 300.0);
-    }
-
-    #[test]
-    fn layout_to_json_works() {
-        let mut root = LayoutNode::new("root")
-            .with_size(100.0, 100.0)
-            .add_child(LayoutNode::new("child").with_size(50.0, 50.0));
-        compute_layout(&mut root, 100.0, 100.0);
-        let json = layout_to_json(&root);
-        assert!(json.contains("\"root\""));
-        assert!(json.contains("\"child\""));
-    }
-
-    #[test]
-    fn flex_wrap_creates_lines() {
-        let mut root = LayoutNode::new("root")
-            .with_size(200.0, 200.0)
-            .with_direction(FlexDirection::Row)
-            .with_wrap(FlexWrap::Wrap)
-            .add_child(LayoutNode::new("a").with_size(120.0, 40.0))
-            .add_child(LayoutNode::new("b").with_size(120.0, 40.0));
-        compute_layout(&mut root, 200.0, 200.0);
-        // b should wrap to line 2 (y > 0)
-        assert_eq!(root.children[0].computed.y, 0.0);
-        assert!(root.children[1].computed.y > 0.0, "b should be on line 2");
-    }
-
-    #[test]
-    fn grid_layout_basic() {
-        let grid = GridLayout::new(3, 2, 10.0, 10.0);
-        let cells = grid.compute(600.0, 400.0);
-        assert_eq!(cells.len(), 6);
-        assert!((cells[0].width - 193.3).abs() < 1.0); // (600 - 2*10) / 3
-        assert!((cells[3].y - 205.0).abs() < 1.0); // row1_y = 195 + 10
-    }
-
-    #[test]
-    fn responsive_breakpoint() {
-        let mut bp = BreakpointSet::new();
-        bp.add("sm", 0.0);
-        bp.add("md", 768.0);
-        bp.add("lg", 1024.0);
-        assert_eq!(bp.active(500.0), "sm");
-        assert_eq!(bp.active(800.0), "md");
-        assert_eq!(bp.active(1200.0), "lg");
-    }
-}
-
 // ── CSS Grid layout ──────────────────────────────────────────────────────────
 
 /// Simple CSS Grid: fixed column/row count with gap.
@@ -830,5 +649,186 @@ impl BreakpointSet {
             "xl" => 6,
             _ => 3,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simple_column_layout() {
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 600.0)
+            .add_child(LayoutNode::new("a").with_size(400.0, 100.0))
+            .add_child(LayoutNode::new("b").with_size(400.0, 200.0));
+        compute_layout(&mut root, 400.0, 600.0);
+        assert_eq!(root.children[0].computed.y, 0.0);
+        assert_eq!(root.children[0].computed.height, 100.0);
+        assert_eq!(root.children[1].computed.y, 100.0);
+        assert_eq!(root.children[1].computed.height, 200.0);
+    }
+
+    #[test]
+    fn row_layout() {
+        let mut root = LayoutNode::new("root")
+            .with_size(600.0, 100.0)
+            .with_direction(FlexDirection::Row)
+            .add_child(LayoutNode::new("a").with_size(200.0, 50.0))
+            .add_child(LayoutNode::new("b").with_size(300.0, 50.0));
+        compute_layout(&mut root, 600.0, 100.0);
+        assert_eq!(root.children[0].computed.x, 0.0);
+        assert_eq!(root.children[0].computed.width, 200.0);
+        assert_eq!(root.children[1].computed.x, 200.0);
+        assert_eq!(root.children[1].computed.width, 300.0);
+    }
+
+    #[test]
+    fn flex_grow_distributes_space() {
+        let mut root = LayoutNode::new("root")
+            .with_size(600.0, 100.0)
+            .with_direction(FlexDirection::Row)
+            .add_child(LayoutNode::new("a").with_size(100.0, 50.0).with_flex_grow(1.0))
+            .add_child(LayoutNode::new("b").with_size(100.0, 50.0).with_flex_grow(2.0));
+        compute_layout(&mut root, 600.0, 100.0);
+        // 400px free space: a gets 133.3, b gets 266.7
+        let a_w = root.children[0].computed.width;
+        let b_w = root.children[1].computed.width;
+        assert!((a_w - 233.3).abs() < 1.0); // 100 + 133.3
+        assert!((b_w - 366.7).abs() < 1.0); // 100 + 266.7
+    }
+
+    #[test]
+    fn justify_center() {
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 100.0)
+            .with_direction(FlexDirection::Row)
+            .with_justify(JustifyContent::Center)
+            .add_child(LayoutNode::new("a").with_size(100.0, 50.0));
+        compute_layout(&mut root, 400.0, 100.0);
+        assert!((root.children[0].computed.x - 150.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn justify_space_between() {
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 100.0)
+            .with_direction(FlexDirection::Row)
+            .with_justify(JustifyContent::SpaceBetween)
+            .add_child(LayoutNode::new("a").with_size(50.0, 50.0))
+            .add_child(LayoutNode::new("b").with_size(50.0, 50.0));
+        compute_layout(&mut root, 400.0, 100.0);
+        assert_eq!(root.children[0].computed.x, 0.0);
+        assert!((root.children[1].computed.x - 350.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn align_items_center() {
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 200.0)
+            .with_direction(FlexDirection::Row)
+            .with_align(AlignItems::Center)
+            .add_child(LayoutNode::new("a").with_size(100.0, 50.0));
+        compute_layout(&mut root, 400.0, 200.0);
+        assert!((root.children[0].computed.y - 75.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn stretch_cross_axis() {
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 200.0)
+            .with_direction(FlexDirection::Row)
+            .with_align(AlignItems::Stretch)
+            .add_child(LayoutNode::new("a").with_size(100.0, 0.0)); // height=auto
+        root.children[0].height = Unit::Auto;
+        compute_layout(&mut root, 400.0, 200.0);
+        assert_eq!(root.children[0].computed.height, 200.0);
+    }
+
+    #[test]
+    fn gap_between_children() {
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 400.0)
+            .with_gap(10.0)
+            .add_child(LayoutNode::new("a").with_size(400.0, 50.0))
+            .add_child(LayoutNode::new("b").with_size(400.0, 50.0));
+        compute_layout(&mut root, 400.0, 400.0);
+        assert_eq!(root.children[1].computed.y, 60.0); // 50 + 10 gap
+    }
+
+    #[test]
+    fn padding_offsets_children() {
+        let mut root = LayoutNode::new("root")
+            .with_size(400.0, 400.0)
+            .with_padding(BoxEdges::all(20.0))
+            .add_child(LayoutNode::new("a").with_size(100.0, 50.0));
+        compute_layout(&mut root, 400.0, 400.0);
+        assert_eq!(root.children[0].computed.x, 20.0);
+        assert_eq!(root.children[0].computed.y, 20.0);
+    }
+
+    #[test]
+    fn nested_layout() {
+        let mut root = LayoutNode::new("root")
+            .with_size(800.0, 600.0)
+            .with_direction(FlexDirection::Row)
+            .add_child(
+                LayoutNode::new("sidebar")
+                    .with_size(200.0, 600.0)
+                    .add_child(LayoutNode::new("nav").with_size(200.0, 300.0))
+                    .add_child(LayoutNode::new("ads").with_size(200.0, 300.0)),
+            )
+            .add_child(LayoutNode::new("main").with_size(600.0, 600.0));
+        compute_layout(&mut root, 800.0, 600.0);
+        assert_eq!(root.children[0].computed.x, 0.0);
+        assert_eq!(root.children[1].computed.x, 200.0);
+        // Nested children positioned within sidebar
+        assert_eq!(root.children[0].children[0].computed.y, 0.0);
+        assert_eq!(root.children[0].children[1].computed.y, 300.0);
+    }
+
+    #[test]
+    fn layout_to_json_works() {
+        let mut root = LayoutNode::new("root")
+            .with_size(100.0, 100.0)
+            .add_child(LayoutNode::new("child").with_size(50.0, 50.0));
+        compute_layout(&mut root, 100.0, 100.0);
+        let json = layout_to_json(&root);
+        assert!(json.contains("\"root\""));
+        assert!(json.contains("\"child\""));
+    }
+
+    #[test]
+    fn flex_wrap_creates_lines() {
+        let mut root = LayoutNode::new("root")
+            .with_size(200.0, 200.0)
+            .with_direction(FlexDirection::Row)
+            .with_wrap(FlexWrap::Wrap)
+            .add_child(LayoutNode::new("a").with_size(120.0, 40.0))
+            .add_child(LayoutNode::new("b").with_size(120.0, 40.0));
+        compute_layout(&mut root, 200.0, 200.0);
+        // b should wrap to line 2 (y > 0)
+        assert_eq!(root.children[0].computed.y, 0.0);
+        assert!(root.children[1].computed.y > 0.0, "b should be on line 2");
+    }
+
+    #[test]
+    fn grid_layout_basic() {
+        let grid = GridLayout::new(3, 2, 10.0, 10.0);
+        let cells = grid.compute(600.0, 400.0);
+        assert_eq!(cells.len(), 6);
+        assert!((cells[0].width - 193.3).abs() < 1.0); // (600 - 2*10) / 3
+        assert!((cells[3].y - 205.0).abs() < 1.0); // row1_y = 195 + 10
+    }
+
+    #[test]
+    fn responsive_breakpoint() {
+        let mut bp = BreakpointSet::new();
+        bp.add("sm", 0.0);
+        bp.add("md", 768.0);
+        bp.add("lg", 1024.0);
+        assert_eq!(bp.active(500.0), "sm");
+        assert_eq!(bp.active(800.0), "md");
+        assert_eq!(bp.active(1200.0), "lg");
     }
 }

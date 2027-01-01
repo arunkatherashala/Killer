@@ -35,6 +35,7 @@ fn err<T>(name: &str, msg: impl std::fmt::Display) -> Result<T, VmError> {
 }
 
 /// The SAPI XML grammar for a list of phrases: one top-level rule that accepts any one of them.
+#[cfg(any(windows, test))]
 pub(crate) fn grammar_xml(phrases: &[String]) -> String {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let mut xml = String::from("<GRAMMAR LANGID=\"409\"><RULE NAME=\"commands\" TOPLEVEL=\"ACTIVE\"><L>");

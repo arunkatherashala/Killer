@@ -415,148 +415,6 @@ impl MLModule {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_vector_creation() {
-        let v = Vector::new(vec![1.0, 2.0, 3.0]);
-        assert_eq!(v.data.len(), 3);
-        assert_eq!(v.dim(), 3);
-    }
-
-    #[test]
-    fn test_vector_magnitude() {
-        let v = Vector::new(vec![3.0, 4.0]);
-        assert_eq!(v.magnitude(), 5.0);
-    }
-
-    #[test]
-    fn test_vector_dot_product() {
-        let v1 = Vector::new(vec![1.0, 2.0, 3.0]);
-        let v2 = Vector::new(vec![4.0, 5.0, 6.0]);
-        let result = v1.dot(&v2).unwrap();
-        assert_eq!(result, 32.0); // 1*4 + 2*5 + 3*6
-    }
-
-    #[test]
-    fn test_vector_cosine_similarity() {
-        let v1 = Vector::new(vec![1.0, 0.0]);
-        let v2 = Vector::new(vec![1.0, 0.0]);
-        let sim = v1.cosine_similarity(&v2).unwrap();
-        assert_eq!(sim, 1.0); // Perfect similarity
-    }
-
-    #[test]
-    fn test_euclidean_distance() {
-        let v1 = Vector::new(vec![0.0, 0.0]);
-        let v2 = Vector::new(vec![3.0, 4.0]);
-        let dist = v1.euclidean_distance(&v2).unwrap();
-        assert_eq!(dist, 5.0);
-    }
-
-    #[test]
-    fn test_manhattan_distance() {
-        let v1 = Vector::new(vec![0.0, 0.0]);
-        let v2 = Vector::new(vec![3.0, 4.0]);
-        let dist = v1.manhattan_distance(&v2).unwrap();
-        assert_eq!(dist, 7.0);
-    }
-
-    #[test]
-    fn test_vector_normalize() {
-        let v = Vector::new(vec![3.0, 4.0]);
-        let normalized = v.normalize();
-        assert!((normalized.magnitude() - 1.0).abs() < 0.0001);
-    }
-
-    #[test]
-    fn test_kmeans_clustering() {
-        let data = vec![
-            Vector::new(vec![0.0, 0.0]),
-            Vector::new(vec![1.0, 1.0]),
-            Vector::new(vec![10.0, 10.0]),
-            Vector::new(vec![11.0, 11.0]),
-        ];
-
-        let mut km = KMeans::new(2);
-        let result = km.fit(&data, 10);
-        assert!(result.is_ok());
-        assert_eq!(km.assignments.len(), 4);
-    }
-
-    #[test]
-    fn test_neural_network_layer() {
-        let layer = NeuralNetworkLayer::new(3, 2, "linear".to_string());
-        let input = Vector::new(vec![1.0, 2.0, 3.0]);
-        let output = layer.forward(&input);
-        assert!(output.is_ok());
-    }
-
-    #[test]
-    fn test_neural_network_relu() {
-        let layer = NeuralNetworkLayer::new(2, 2, "relu".to_string());
-        let input = Vector::new(vec![1.0, -1.0]);
-        let output = layer.forward(&input).unwrap();
-        assert_eq!(output.dim(), 2);
-    }
-
-    #[test]
-    fn test_distance_metrics_euclidean() {
-        let v1 = Vector::new(vec![0.0, 0.0]);
-        let v2 = Vector::new(vec![3.0, 4.0]);
-        let dist = DistanceMetrics::euclidean(&v1, &v2).unwrap();
-        assert_eq!(dist, 5.0);
-    }
-
-    #[test]
-    fn test_feature_scaling_minmax() {
-        let data = vec![
-            Vector::new(vec![1.0, 2.0]),
-            Vector::new(vec![2.0, 4.0]),
-            Vector::new(vec![3.0, 6.0]),
-        ];
-        let scaled = FeatureScaler::min_max_scale(&data).unwrap();
-        assert_eq!(scaled.len(), 3);
-    }
-
-    #[test]
-    fn test_feature_scaling_standardize() {
-        let data = vec![
-            Vector::new(vec![1.0, 2.0]),
-            Vector::new(vec![2.0, 4.0]),
-            Vector::new(vec![3.0, 6.0]),
-        ];
-        let standardized = FeatureScaler::standardize(&data).unwrap();
-        assert_eq!(standardized.len(), 3);
-    }
-
-    #[test]
-    fn test_classification_accuracy() {
-        let predictions = vec![0, 1, 1, 0];
-        let actuals = vec![0, 1, 0, 0];
-        let acc = ClassificationMetrics::accuracy(&predictions, &actuals).unwrap();
-        assert_eq!(acc, 0.75);
-    }
-
-    #[test]
-    fn test_classification_precision() {
-        let predictions = vec![0, 1, 1, 0];
-        let actuals = vec![0, 1, 0, 0];
-        let prec = ClassificationMetrics::precision(&predictions, &actuals, 1).unwrap();
-        assert_eq!(prec, 0.5);
-    }
-
-    #[test]
-    fn test_classification_recall() {
-        let predictions = vec![0, 1, 1, 0];
-        let actuals = vec![0, 1, 1, 0];
-        let rec = ClassificationMetrics::recall(&predictions, &actuals, 1).unwrap();
-        assert_eq!(rec, 1.0);
-    }
-}
-
 // ============================================================================
 // STAGE 2: GRADIENTS & CALCULUS
 // ============================================================================
@@ -3814,5 +3672,147 @@ impl AgentTeam {
 
     pub fn agent_count(&self) -> usize {
         self.agents.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_vector_creation() {
+        let v = Vector::new(vec![1.0, 2.0, 3.0]);
+        assert_eq!(v.data.len(), 3);
+        assert_eq!(v.dim(), 3);
+    }
+
+    #[test]
+    fn test_vector_magnitude() {
+        let v = Vector::new(vec![3.0, 4.0]);
+        assert_eq!(v.magnitude(), 5.0);
+    }
+
+    #[test]
+    fn test_vector_dot_product() {
+        let v1 = Vector::new(vec![1.0, 2.0, 3.0]);
+        let v2 = Vector::new(vec![4.0, 5.0, 6.0]);
+        let result = v1.dot(&v2).unwrap();
+        assert_eq!(result, 32.0); // 1*4 + 2*5 + 3*6
+    }
+
+    #[test]
+    fn test_vector_cosine_similarity() {
+        let v1 = Vector::new(vec![1.0, 0.0]);
+        let v2 = Vector::new(vec![1.0, 0.0]);
+        let sim = v1.cosine_similarity(&v2).unwrap();
+        assert_eq!(sim, 1.0); // Perfect similarity
+    }
+
+    #[test]
+    fn test_euclidean_distance() {
+        let v1 = Vector::new(vec![0.0, 0.0]);
+        let v2 = Vector::new(vec![3.0, 4.0]);
+        let dist = v1.euclidean_distance(&v2).unwrap();
+        assert_eq!(dist, 5.0);
+    }
+
+    #[test]
+    fn test_manhattan_distance() {
+        let v1 = Vector::new(vec![0.0, 0.0]);
+        let v2 = Vector::new(vec![3.0, 4.0]);
+        let dist = v1.manhattan_distance(&v2).unwrap();
+        assert_eq!(dist, 7.0);
+    }
+
+    #[test]
+    fn test_vector_normalize() {
+        let v = Vector::new(vec![3.0, 4.0]);
+        let normalized = v.normalize();
+        assert!((normalized.magnitude() - 1.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn test_kmeans_clustering() {
+        let data = vec![
+            Vector::new(vec![0.0, 0.0]),
+            Vector::new(vec![1.0, 1.0]),
+            Vector::new(vec![10.0, 10.0]),
+            Vector::new(vec![11.0, 11.0]),
+        ];
+
+        let mut km = KMeans::new(2);
+        let result = km.fit(&data, 10);
+        assert!(result.is_ok());
+        assert_eq!(km.assignments.len(), 4);
+    }
+
+    #[test]
+    fn test_neural_network_layer() {
+        let layer = NeuralNetworkLayer::new(3, 2, "linear".to_string());
+        let input = Vector::new(vec![1.0, 2.0, 3.0]);
+        let output = layer.forward(&input);
+        assert!(output.is_ok());
+    }
+
+    #[test]
+    fn test_neural_network_relu() {
+        let layer = NeuralNetworkLayer::new(2, 2, "relu".to_string());
+        let input = Vector::new(vec![1.0, -1.0]);
+        let output = layer.forward(&input).unwrap();
+        assert_eq!(output.dim(), 2);
+    }
+
+    #[test]
+    fn test_distance_metrics_euclidean() {
+        let v1 = Vector::new(vec![0.0, 0.0]);
+        let v2 = Vector::new(vec![3.0, 4.0]);
+        let dist = DistanceMetrics::euclidean(&v1, &v2).unwrap();
+        assert_eq!(dist, 5.0);
+    }
+
+    #[test]
+    fn test_feature_scaling_minmax() {
+        let data = vec![
+            Vector::new(vec![1.0, 2.0]),
+            Vector::new(vec![2.0, 4.0]),
+            Vector::new(vec![3.0, 6.0]),
+        ];
+        let scaled = FeatureScaler::min_max_scale(&data).unwrap();
+        assert_eq!(scaled.len(), 3);
+    }
+
+    #[test]
+    fn test_feature_scaling_standardize() {
+        let data = vec![
+            Vector::new(vec![1.0, 2.0]),
+            Vector::new(vec![2.0, 4.0]),
+            Vector::new(vec![3.0, 6.0]),
+        ];
+        let standardized = FeatureScaler::standardize(&data).unwrap();
+        assert_eq!(standardized.len(), 3);
+    }
+
+    #[test]
+    fn test_classification_accuracy() {
+        let predictions = vec![0, 1, 1, 0];
+        let actuals = vec![0, 1, 0, 0];
+        let acc = ClassificationMetrics::accuracy(&predictions, &actuals).unwrap();
+        assert_eq!(acc, 0.75);
+    }
+
+    #[test]
+    fn test_classification_precision() {
+        let predictions = vec![0, 1, 1, 0];
+        let actuals = vec![0, 1, 0, 0];
+        let prec = ClassificationMetrics::precision(&predictions, &actuals, 1).unwrap();
+        assert_eq!(prec, 0.5);
+    }
+
+    #[test]
+    fn test_classification_recall() {
+        let predictions = vec![0, 1, 1, 0];
+        let actuals = vec![0, 1, 1, 0];
+        let rec = ClassificationMetrics::recall(&predictions, &actuals, 1).unwrap();
+        assert_eq!(rec, 1.0);
     }
 }
