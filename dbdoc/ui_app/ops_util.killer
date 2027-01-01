@@ -1,0 +1,195 @@
+# Ops area helpers: number/time formatting, grid tables, selects, SVG and tooltips.
+
+OPS_SVGNS = "http://www.w3.org/2000/svg"
+
+fn ops_sv(tag, attrs) {
+    n = document.createElementNS(OPS_SVGNS, tag)
+    if attrs != null {
+        for k in keys(attrs) { n.setAttribute(k, str(attrs[k])) }
+    }
+    return n
+}
+
+fn ops_is_num(v) { return type(v) == "number" && !Number.isNaN(v) }
+
+# Number(x) for the server's values: null when missing or not a number.
+fn ops_num(x) {
+    if x == null { return null }
+    if type(x) == "number" {
+        if Number.isNaN(x) { return null }
+        return x
+    }
+    n = Number(x)
+    if Number.isNaN(n) { return null }
+    return n
+}
+
+fn ops_fmt_number(v) {
+    a = abs(v)
+    if v == floor(v) || a >= 100 { return round(v).toLocaleString() }
+    if a >= 10 { return v.toFixed(1) }
+    return v.toFixed(2)
+}
+
+fn ops_fmt_bytes(n) {
+    if n == null { return "-" }
+    if n < 1024 { return str(n) + " B" }
+    if n < 1048576 { return (n / 1024).toFixed(1) + " KB" }
+    if n < 1073741824 { return (n / 1048576).toFixed(1) + " MB" }
+    return (n / 1073741824).toFixed(2) + " GB"
+}
+
+fn ops_fmt_val(v, u) {
+    if !ops_is_num(v) { return "-" }
+    if u == "B" { return ops_fmt_bytes(round(v)) }
+    if u == "B/s" { return ops_fmt_bytes(round(v)) + "/s" }
+    if u == "ms" {
+        if v < 1000 { return str(round(v)) + " ms" }
+        return (v / 1000).toFixed(2) + " s"
+    }
+    if u == "s" {
+        if v < 120 { return v.toFixed(1) + " s" }
+        if v < 7200 { return (v / 60).toFixed(1) + " min" }
+        return (v / 3600).toFixed(1) + " h"
+    }
+    if u == "%" { return v.toFixed(1) + "%" }
+    if u != null && u != "" { return ops_fmt_number(v) + " " + u }
+    return ops_fmt_number(v)
+}
+
+fn ops_fmt_time(ms, with_date) {
+    d = new Date(ms)
+    if with_date {
+        return d.toLocaleDateString([], {"month": "short", "day": "numeric"}) + " " + d.toLocaleTimeString([], {"hour": "2-digit", "minute": "2-digit"})
+    }
+    return d.toLocaleTimeString()
+}
+
+fn ops_int_text(n) {
+    if n == null { return "0" }
+    return n.toLocaleString()
+}
+
+fn ops_cell(v) {
+    if v == null { return el("td", {"class": "null", "text": "NULL"}) }
+    s = ""
+    t = type(v)
+    if t == "dict" || t == "list" { s = json_stringify(v) } else { s = str(v) }
+    cls = ""
+    if t == "number" { cls = "num" }
+    td = el("td", {"class": cls, "text": replace(s, APP_NL, " ")})
+    if len(s) > 40 { td.title = s }
+    return td
+}
+
+fn ops_thead(columns) {
+    ths = []
+    for c in columns { push(ths, el("th", {"text": c})) }
+    return el("thead", {}, [el("tr", {}, ths)])
+}
+
+# opts: {"bad": fn(row) -> bool, "click": fn(row, i, tr)} (both optional).
+fn ops_grid(columns, rows, opts) {
+    if opts == null { opts = {} }
+    bad = opts["bad"]
+    click = opts["click"]
+    tb = el("tbody")
+    i = 0
+    for row in rows {
+        cls = ""
+        if bad != null && bad(row) { cls = "err " }
+        if click != null { cls = cls + "click" }
+        append(tb, [ops_grid_tr(row, i, cls, click)])
+        i += 1
+    }
+    return el("table", {"class": "grid"}, [ops_thead(columns), tb])
+}
+
+# One row; a separate function so each click handler keeps its own row, index and node
+# (locals assigned in a loop body are shared by every closure made in that loop).
+fn ops_grid_tr(row, i, cls, click) {
+    tds = []
+    for v in row { push(tds, ops_cell(v)) }
+    tr = el("tr", {"class": cls}, tds)
+    if click != null { tr.addEventListener("click", fn(e) { click(row, i, tr) }) }
+    return tr
+}
+
+fn ops_opts(pairs, selected) {
+    out = []
+    for p in pairs {
+        o = el("option", {"value": p[0], "text": p[1]})
+        if selected != null && str(p[0]) == str(selected) { o.selected = true }
+        push(out, o)
+    }
+    return out
+}
+
+fn ops_select(id, pairs, selected, title) {
+    a = {"id": id}
+    if title != null { a["title"] = title }
+    return el("select", a, ops_opts(pairs, selected))
+}
+
+fn ops_check(id, label) {
+    return el("label", {"class": "muted"}, [el("input", {"type": "checkbox", "id": id}), " " + label])
+}
+
+fn ops_replace(node, kids) {
+    if node == null { return null }
+    clear_children(node)
+    append(node, kids)
+}
+
+fn ops_msg(kind, text) { return el("div", {"class": "msg " + kind, "text": text}) }
+
+fn ops_with_tip(wrap) {
+    tip = el("div", {"class": "tip"})
+    append(wrap, [tip])
+    return tip
+}
+
+fn ops_value(id) {
+    n = by_id(id)
+    if n == null { return "" }
+    return n.value
+}
+
+fn ops_checked(id) {
+    n = by_id(id)
+    return n != null && n.checked
+}
+
+fn ops_copy(text) {
+    try { navigator.clipboard.writeText(text) } catch (e) { app_toast("err", "Copy failed: " + str(e)) }
+}
+
+fn ops_err_text(e) { return str(e) }
+
+fn ops_target_names() {
+    out = []
+    for t in app_state["targets"] { push(out, t["name"]) }
+    return out
+}
+
+# Fills a target <select>, keeping its value when it still exists.
+fn ops_fill_targets(id, with_all) {
+    s = by_id(id)
+    if s == null { return null }
+    cur = s.value
+    names = ops_target_names()
+    pairs = []
+    if with_all { push(pairs, ["", "all targets"]) }
+    for n in names { push(pairs, [n, n]) }
+    clear_children(s)
+    append(s, ops_opts(pairs, null))
+    if cur != null && cur != "" && (cur in names) { s.value = cur }
+    if with_all && cur == "" { s.value = "" }
+}
+
+# Open SQL from the ops area in the query view (the query area owns the editor).
+fn ops_open_in_query(target, sql) {
+    if app_target(target) == null { return null }
+    app_show_view("query")
+    app_emit("open_sql", {"sql": sql, "target": target, "run": false})
+}

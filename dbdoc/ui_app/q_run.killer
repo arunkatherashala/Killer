@@ -1,0 +1,432 @@
+# Query area: run, results grid, Documents view, cell/row viewer, copy, export, test connection.
+
+fn q_current_sql() {
+    ta = by_id("sql")
+    sel = slice(ta.value, ta.selectionStart, ta.selectionEnd)
+    return trim(sel) != "" ? sel : ta.value
+}
+
+fn q_max_rows() {
+    n = Number(by_id("maxRows").value)
+    if !n { return app_state["max_rows"] }
+    return n
+}
+
+fn q_body(extra) {
+    b = {
+        "target": q_st["target"]["name"], "sql": q_current_sql(), "max_rows": q_max_rows(),
+        "confirm_prod": by_id("prodOk").checked, "mask_pii": by_id("maskPii").checked
+    }
+    if extra != null { for k in keys(extra) { b[k] = extra[k] } }
+    return b
+}
+
+fn q_need_prod_ok() {
+    if q_st["target"]["prod"] && !by_id("prodOk").checked {
+        app_status("warn", "This is a production target. Tick 'I know this is production' first.")
+        return true
+    }
+    return false
+}
+
+fn q_plural(n, word) { return str(n) + " " + word + (n == 1 ? "" : "s") }
+
+async fn q_run() {
+    if q_st["target"] == null || trim(by_id("sql").value) == "" { return null }
+    if q_writing() {
+        await q_run_write(false, null, null)
+        return null
+    }
+    if q_need_prod_ok() { return null }
+    btn = by_id("btnRun")
+    if btn.disabled { return null }
+    q_store_tabs()
+    app_busy(btn, true, "Running...")
+    app_status("", "")
+    try {
+        fed = by_id("fedMode").checked
+        sql = q_current_sql()
+        r = await app_api("POST", fed ? "/api/fed" : "/api/query", q_body(null))
+        r["sql"] = sql
+        q_st["result"] = r
+        q_st["sort_col"] = -1
+        q_st["edits"] = {}
+        q_add_history(q_st["target"]["name"], sql)
+        rows = r["rows"] == null ? [] : r["rows"]
+        r["rows"] = rows
+        text = q_plural(len(rows), "row") + " in " + str(r["ms"]) + " ms" + (r["note"] ? "  -  " + str(r["note"]) : "")
+        mk = r["masked"]
+        if mk != null && type(mk) == "dict" && len(keys(mk)) > 0 {
+            text += "  -  masked: " + join(map(keys(mk), fn(k) { return k + " (" + str(mk[k]) + ")" }), ", ")
+        }
+        if fed {
+            srcs = r["sources"] == null ? [] : r["sources"]
+            text += "  -  " + join(map(srcs, fn(s) { return "@" + str(s["target"]) + " " + str(s["alias"]) + ": " + str(s["rows"]) + " rows " + str(s["ms"]) + " ms" + (s["truncated"] ? " (cut)" : "") }), ", ")
+            nts = r["notes"] == null ? [] : r["notes"]
+            if len(nts) > 0 { text += "  -  " + join(nts, "; ") }
+        }
+        if r["total"] != null && r["total"] > len(rows) {
+            app_status("warn", "Showing the first " + str(len(rows)) + " of " + str(r["total"]) + " rows - raise max rows to see more (" + str(r["ms"]) + " ms)")
+        } else {
+            app_status("ok", text)
+        }
+        q_render_results()
+        q_emit_result(sql)
+        q_refresh_tunnels()
+    } catch (e) {
+        app_status("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn q_emit_result(sql) {
+    r = q_st["result"]
+    app_state["result"] = r
+    app_emit("result", {"result": r, "sql": sql, "box": by_id("results")})
+}
+
+# Comparator for the grid sort: nulls last, numbers (or numeric text) by value, else text.
+fn q_cmp_cells(x, y, dir) {
+    if x == null && y == null { return 0 }
+    if x == null { return 1 }
+    if y == null { return -1 }
+    if q_is_num(x) && q_is_num(y) { return (x - y) * dir }
+    if type(x) == "string" && type(y) == "string" && x != "" && y != "" {
+        nx = Number(x)
+        ny = Number(y)
+        if !isNaN(nx) && !isNaN(ny) { return (nx - ny) * dir }
+    }
+    return q_cell_text(x).localeCompare(q_cell_text(y)) * dir
+}
+
+fn q_row_matches(row, f) {
+    for v in row {
+        if v != null && contains(lower(q_cell_text(v)), f) { return true }
+    }
+    return false
+}
+
+fn q_sort_click(i) {
+    q_st["sort_asc"] = q_st["sort_col"] == i ? !q_st["sort_asc"] : true
+    q_st["sort_col"] = i
+    q_render_results()
+}
+
+fn q_head_cell(c, i) {
+    mark = ""
+    if q_st["sort_col"] == i { mark = q_st["sort_asc"] ? " ^" : " v" }
+    return el("th", {"text": c + mark, "title": "sort by " + c, "onclick": fn(e) { q_sort_click(i) }})
+}
+
+fn q_grid_cell(r, n, ci, v) {
+    col = r["columns"][ci]
+    ed = q_st["edits"][n - 1]
+    has = ed != null && col in ed
+    td = q_cell(has ? ed[col] : v)
+    td.classList.add("pick")
+    if has {
+        td.classList.add("edited")
+        td.title = "was: " + q_cell_text(v)
+    }
+    td.addEventListener("click", fn(e) {
+        if !q_can_edit_grid() {
+            q_open_cell(col, v, n)
+            return null
+        }
+        clear_timer(q_st["click_timer"])
+        q_st["click_timer"] = set_timeout(fn() { q_open_cell(col, v, n) }, 300)
+    })
+    if q_can_edit_grid() {
+        td.addEventListener("dblclick", fn(e) {
+            e.preventDefault()
+            clear_timer(q_st["click_timer"])
+            q_edit_cell(td, n - 1, col, v)
+        })
+    }
+    return td
+}
+
+fn q_grid_row(r, n, row) {
+    tds = [el("td", {"class": "rn", "text": str(n), "title": "show the whole row", "onclick": fn(e) { q_open_row(row, n) }})]
+    ci = 0
+    for v in row {
+        push(tds, q_grid_cell(r, n, ci, v))
+        ci += 1
+    }
+    return el("tr", {}, tds)
+}
+
+fn q_render_results() {
+    r = q_st["result"]
+    box = by_id("results")
+    if r == null || box == null { return null }
+    cols = r["columns"] == null ? [] : r["columns"]
+    if len(cols) == 0 {
+        q_fill(box, [el("div", {"class": "empty", "text": "The statement returned no columns."})])
+        return null
+    }
+    rows = []
+    i = 0
+    for row in r["rows"] {
+        i += 1
+        push(rows, [i, row])
+    }
+    f = lower(by_id("filter").value)
+    if f != "" { rows = filter(rows, fn(p) { return q_row_matches(p[1], f) }) }
+    if q_st["sort_col"] >= 0 {
+        c = q_st["sort_col"]
+        dir = q_st["sort_asc"] ? 1 : -1
+        js_call(rows, "sort", fn(a, b) { return q_cmp_cells(a[1][c], b[1][c], dir) })
+    }
+    q_st["shown"] = rows
+    if q_st["rview"] == "docs" {
+        q_fill(box, [q_render_docs(rows)])
+        return null
+    }
+    head = [el("th", {"class": "rn", "text": "#"})]
+    ci = 0
+    for c in cols {
+        push(head, q_head_cell(c, ci))
+        ci += 1
+    }
+    tb = el("tbody", {}, [])
+    for p in slice(rows, 0, Q_SHOW_ROWS) { append(tb, [q_grid_row(r, p[0], p[1])]) }
+    kids = [el("table", {"class": "grid"}, [el("thead", {}, [el("tr", {}, head)]), tb])]
+    if len(rows) == 0 { push(kids, el("div", {"class": "empty", "text": f != "" ? "No rows match the filter." : "No rows."})) }
+    if len(rows) > Q_SHOW_ROWS { push(kids, el("div", {"class": "empty", "text": "The page shows the first " + str(Q_SHOW_ROWS) + " of " + str(len(rows)) + " rows; use Save to get all of them."})) }
+    q_fill(box, kids)
+}
+
+fn q_empty_hint() {
+    t = q_st["target"]
+    l = t == null ? "sql" : t["lang"]
+    if l == "mongo" { return "Results show here. Read-only only: find, aggregate (no $out or $merge), countDocuments, distinct, getIndexes, stats, show collections." }
+    if l == "search" { return "Results show here. Write it as in the Kibana / OpenSearch Dashboards console (GET index/_search, then the JSON body), or SQL. Only read APIs run: _search, _count, _cat, _mapping, _cluster/health, SQL. With size 0, aggregations come back as rows." }
+    if l == "partiql" { return "Results show here. DynamoDB runs one PartiQL SELECT. Without the partition key in WHERE it is a full Scan; Explain tells you which." }
+    if l == "redis" { return "Results show here. Read-only Redis commands only (GET, HGETALL, SCAN, INFO, ...)." }
+    return "Results show here. Only read-only statements run (SELECT, WITH, SHOW, EXPLAIN, VALUES)."
+}
+
+fn q_clear_results() {
+    box = by_id("results")
+    if box != null { q_fill(box, [el("div", {"class": "empty", "text": q_empty_hint()})]) }
+}
+
+fn q_set_rview(v, quiet) {
+    q_st["rview"] = v
+    g = by_id("rvGrid")
+    d = by_id("rvDocs")
+    if v == "grid" { g.classList.add("on") } else { g.classList.remove("on") }
+    if v == "docs" { d.classList.add("on") } else { d.classList.remove("on") }
+    if !quiet && q_st["result"] != null { q_render_results() }
+}
+
+# ---- Documents view and JSON tree ----
+fn q_row_object(row) {
+    o = {}
+    i = 0
+    for c in q_st["result"]["columns"] {
+        o[c] = row[i]
+        i += 1
+    }
+    return o
+}
+
+fn q_row_doc(row, n) {
+    d = q_st["result"]["docs"]
+    if d != null && n - 1 < len(d) && d[n - 1] != null { return d[n - 1] }
+    return q_row_object(row)
+}
+
+# Parsed JSON for object values or JSON-looking text; null when it is not JSON.
+fn q_as_json(v) {
+    if q_is_obj(v) { return v }
+    if type(v) == "string" {
+        t = trim(v)
+        if (starts_with(t, "{") && ends_with(t, "}")) || (starts_with(t, "[") && ends_with(t, "]")) {
+            try { return json_parse(t) } catch (e) { return null }
+        }
+    }
+    return null
+}
+
+fn q_ejson_q(a) { return "'" + (q_is_obj(a) ? json_stringify(a) : str(a)) + "'" }
+
+fn q_ejson(v) {
+    if type(v) != "dict" { return null }
+    ks = keys(v)
+    if len(ks) != 1 { return null }
+    k = ks[0]
+    x = v[k]
+    if k == "$oid" { return "ObjectId(" + q_ejson_q(x) + ")" }
+    if k == "$date" { return "ISODate(" + q_ejson_q(x) + ")" }
+    if k == "$numberDecimal" { return "Decimal128(" + q_ejson_q(x) + ")" }
+    if k == "$numberLong" { return "Long(" + q_ejson_q(x) + ")" }
+    if k == "$uuid" { return "UUID(" + q_ejson_q(x) + ")" }
+    if type(x) == "dict" {
+        if k == "$regularExpression" { return "/" + str(x["pattern"]) + "/" + str(x["options"]) }
+        if k == "$timestamp" { return "Timestamp(" + str(x["t"]) + ", " + str(x["i"]) + ")" }
+        if k == "$binary" { return "Binary(" + q_ejson_q(x["base64"]) + ", " + str(x["subType"]) + ")" }
+    }
+    return null
+}
+
+fn q_json_leaf(v) {
+    e = q_ejson(v)
+    if e != null { return el("span", {"class": "jx", "text": e}) }
+    if v == null { return el("span", {"class": "jz", "text": "null"}) }
+    ty = type(v)
+    if ty == "string" { return el("span", {"class": "js", "text": json_stringify(v)}) }
+    if ty == "number" { return el("span", {"class": "jn", "text": str(v)}) }
+    if ty == "bool" { return el("span", {"class": "jb", "text": str(v)}) }
+    if ty != "dict" && ty != "array" { return el("span", {"text": str(v)}) }
+    return null
+}
+
+fn q_json_node(wrap, k, x, depth, open_depth) {
+    label = el("span", {"class": "jk", "text": str(k) + ": "})
+    lf = q_json_leaf(x)
+    if lf != null {
+        append(wrap, [el("div", {"class": "jl"}, [label, lf])])
+        return null
+    }
+    size = type(x) == "array" ? "Array (" + str(len(x)) + ")" : "Object (" + str(len(keys(x))) + " fields)"
+    kid = el("div", {"class": "jt"})
+    st = {"open": depth + 1 < open_depth, "built": false}
+    tog = el("span", {"class": "jz", "text": st["open"] ? "- " : "+ "})
+    build = fn() {
+        if !st["built"] {
+            append(kid, [q_json_tree(x, depth + 1, open_depth)])
+            st["built"] = true
+        }
+    }
+    if st["open"] { build() } else { kid.style.display = "none" }
+    line = el("div", {"class": "jl tg", "onclick": fn(e) {
+        st["open"] = !st["open"]
+        tog.textContent = st["open"] ? "- " : "+ "
+        if st["open"] { build() }
+        kid.style.display = st["open"] ? "" : "none"
+    }}, [tog, label, el("span", {"class": "jz", "text": size})])
+    append(wrap, [line, kid])
+}
+
+fn q_json_tree(v, depth, open_depth) {
+    leaf = q_json_leaf(v)
+    if leaf != null { return el("div", {"class": "jl"}, [leaf]) }
+    is_arr = type(v) == "array"
+    wrap = el("div", {})
+    ks = is_arr ? range(len(v)) : keys(v)
+    if len(ks) == 0 { append(wrap, [el("span", {"class": "jz", "text": is_arr ? "[]" : "{}"})]) }
+    for k in ks { q_json_node(wrap, k, v[k], depth, open_depth) }
+    return wrap
+}
+
+fn q_doc_card(n, row) {
+    doc = q_row_doc(row, n)
+    return el("div", {"class": "doc"}, [
+        el("div", {"class": "dt"}, [
+            el("span", {"text": "#" + str(n)}),
+            el("a", {"text": "copy JSON", "onclick": fn(e) { q_copy_text(json_stringify(doc, 2)) }}),
+            el("a", {"text": "open", "onclick": fn(e) { q_open_row(row, n) }})
+        ]),
+        q_json_tree(doc, 0, 2)
+    ])
+}
+
+fn q_render_docs(rows) {
+    box = el("div", {"class": "docs"})
+    maxd = 300
+    for p in slice(rows, 0, maxd) { append(box, [q_doc_card(p[0], p[1])]) }
+    if len(rows) == 0 { append(box, [el("div", {"class": "empty", "text": "No documents."})]) }
+    if len(rows) > maxd { append(box, [el("div", {"class": "empty", "text": "Showing the first " + str(maxd) + " of " + str(len(rows)) + " documents; use Save to get all of them."})]) }
+    return box
+}
+
+# ---- cell and row viewer ----
+fn q_open_cell(col, v, n) {
+    text = v == null ? "" : (q_is_obj(v) ? json_stringify(v, 2) : str(v))
+    b = app_drawer(str(col) + "  -  row " + str(n), {"action": "Copy value", "on_action": fn() { q_copy_text(text) }})
+    j = q_as_json(v)
+    if v == null { append(b, [el("div", {"class": "null", "text": "NULL"})]) }
+    else if j != null { append(b, [el("div", {"class": "doc"}, [q_json_tree(j, 0, 3)])]) }
+    else { append(b, [q_pre(text)]) }
+    info = "null"
+    if type(v) == "string" { info = str(len(v)) + " characters" }
+    else if v != null { info = js_typeof(v) }
+    if j != null && type(v) == "string" { info += "  -  JSON text" }
+    append(b, [q_muted(info)])
+}
+
+fn q_open_row(row, n) {
+    doc = q_row_doc(row, n)
+    b = app_drawer("Row " + str(n), {"action": "Copy as JSON", "on_action": fn() { q_copy_text(json_stringify(doc, 2)) }})
+    append(b, [el("div", {"class": "bar"}, [
+        el("button", {"text": "Copy as INSERT", "onclick": fn(e) { q_copy_text(q_insert_sql([row])) }}),
+        el("button", {"text": "Copy as TSV", "onclick": fn(e) { q_copy_text(join(map(row, fn(v) { return q_cell_text(v) }), Q_TAB)) }})
+    ])])
+    append(b, [el("div", {"class": "doc"}, [q_json_tree(doc, 0, 3)])])
+}
+
+# ---- copy and export ----
+fn q_flat(x) { return replace(replace(q_cell_text(x), Q_TAB, " "), APP_NL, " ") }
+fn q_md(x) { return replace(q_flat(x), "|", "/") }
+
+fn q_copy_rows() {
+    r = q_st["result"]
+    if r == null {
+        app_status("warn", "Run a query first, then copy its rows.")
+        return null
+    }
+    shown = q_st["shown"] == null ? [] : q_st["shown"]
+    rows = map(shown, fn(p) { return p[1] })
+    fmt = by_id("copyAs").value
+    cols = r["columns"]
+    text = ""
+    if fmt == "tsv" {
+        lines = [join(cols, Q_TAB)]
+        for row in rows { push(lines, join(map(row, fn(v) { return q_flat(v) }), Q_TAB)) }
+        text = join(lines, APP_NL)
+    } else if fmt == "json" {
+        text = json_stringify(map(shown, fn(p) { return q_row_doc(p[1], p[0]) }), 2)
+    } else if fmt == "sql" {
+        text = q_insert_sql(rows)
+    } else {
+        lines = ["| " + join(map(cols, fn(c) { return q_md(c) }), " | ") + " |", "|" + join(map(cols, fn(c) { return "---" }), "|") + "|"]
+        for row in rows { push(lines, "| " + join(map(row, fn(v) { return q_md(v) }), " | ") + " |") }
+        text = join(lines, APP_NL)
+    }
+    q_copy_text(text)
+}
+
+async fn q_export() {
+    if q_st["target"] == null || trim(by_id("sql").value) == "" { return null }
+    if q_need_prod_ok() { return null }
+    btn = by_id("btnExport")
+    app_busy(btn, true, "Saving...")
+    try {
+        r = await app_api("POST", "/api/export", q_body({"format": by_id("fmt").value}))
+        text = "Saved " + str(r["rows"]) + " rows (" + str(r["format"]) + ", " + q_fmt_bytes(r["bytes"]) + ") to " + str(r["path"])
+        if r["total"] != null && r["total"] > r["rows"] {
+            app_status("warn", text + APP_NL + "Only the first " + str(r["rows"]) + " of " + str(r["total"]) + " rows - raise max rows to save all.")
+        } else {
+            app_status("ok", text)
+        }
+    } catch (e) {
+        app_status("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+async fn q_test_connection() {
+    if q_st["target"] == null { return null }
+    btn = by_id("btnConnect")
+    app_busy(btn, true, "Connecting...")
+    try {
+        r = await app_api("POST", "/api/connect", {"target": q_st["target"]["name"]})
+        app_status("ok", str(r["message"]) + " (" + str(r["ms"]) + " ms)")
+        q_refresh_tunnels()
+    } catch (e) {
+        app_status("err", str(e))
+    }
+    app_busy(btn, false, null)
+}

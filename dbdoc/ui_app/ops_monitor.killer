@@ -1,0 +1,739 @@
+# Monitor view: live health (panels, sparklines, sessions, alerts), root cause and activity graphs.
+
+OPS_MON_KEEP = 720
+ops_mon = {"target": null, "samples": [], "timer": null, "busy": false, "running": false, "error": null, "last_alert": ""}
+ops_act = {"r": null, "timer": null, "resize": null}
+OPS_SEV_CLS = {"critical": "err", "high": "err", "warning": "warn", "medium": "warn", "info": "ok", "low": "ok"}
+
+# ---- metric specs ----
+# kind: "resp" (round trip ms), "val" (a value), "rate" (per second between two samples),
+# "hit" (hit / (hit + miss) %), "hot" ((total - miss) / total %). sub: subtitle from a value.
+fn ops_m(title, unit, kind, a, b, bad, sub) {
+    return {"title": title, "unit": unit, "kind": kind, "a": a, "b": b, "bad": bad, "sub": sub}
+}
+fn ops_mv(title, unit, key) { return ops_m(title, unit, "val", key, null, null, null) }
+fn ops_mvb(title, unit, key, bad) { return ops_m(title, unit, "val", key, null, bad, null) }
+fn ops_mr(title, unit, key) { return ops_m(title, unit, "rate", key, null, null, null) }
+fn ops_mrb(title, unit, key, bad) { return ops_m(title, unit, "rate", key, null, bad, null) }
+fn ops_resp() { return ops_m("Response time", "ms", "resp", null, null, null, null) }
+# subtitle: pre + value + post when the value is truthy (or not null with nn)
+fn ops_sub(key, pre, post, nn) { return {"key": key, "pre": pre, "post": post, "nn": nn} }
+
+fn ops_met_specs() {
+    search = [
+        ops_resp(), ops_m("Cluster status", "", "val", "status_level", null, 0, ops_sub("status", "", " (0 green, 1 yellow, 2 red)", false)),
+        ops_m("Nodes", "", "val", "nodes", null, null, ops_sub("data_nodes", "", " data nodes", true)), ops_mvb("Heap used (max node)", "%", "heap_pct", 85),
+        ops_mvb("CPU (max node)", "%", "cpu_pct", 90), ops_mr("Searches / s", "", "search_total"), ops_mv("Searches running", "", "searches_now"),
+        ops_mr("Indexing / s", "", "index_total"), ops_mvb("Unassigned shards", "", "unassigned_shards", 0), ops_mvb("Pending cluster tasks", "", "pending_tasks", 0),
+        ops_mv("Active shards", "", "active_shards"), ops_mv("Documents (incl. replicas)", "", "docs"), ops_mv("Store size", "B", "store_bytes"), ops_mv("Disk free", "B", "disk_free_bytes")]
+    return {
+        "postgres": [
+            ops_resp(), ops_m("Connections", "", "val", "connections", null, null, ops_sub("max_connections", "of ", " allowed", false)),
+            ops_mv("Active queries", "", "active"), ops_mvb("Idle in transaction", "", "idle_in_tx", 5), ops_mvb("Waiting on locks", "", "waiting_on_locks", 0),
+            ops_mvb("Longest running query", "s", "longest_query_s", 300), ops_mr("Commits / s", "", "xact_commit"), ops_mr("Rollbacks / s", "", "xact_rollback"),
+            ops_m("Cache hit", "%", "hit", "blks_hit", "blks_read", null, null), ops_mr("Rows read / s", "", "tup_returned"), ops_mr("Rows written / s", "", "tup_written"),
+            ops_mr("Temp files", "B/s", "temp_bytes"), ops_mv("Deadlocks (total)", "", "deadlocks"), ops_mv("Database size", "B", "size_bytes")],
+        "mysql": [
+            ops_resp(), ops_mv("Connections", "", "threads_connected"), ops_mv("Running threads", "", "threads_running"),
+            ops_mr("Queries / s", "", "questions"), ops_mr("Selects / s", "", "com_select"), ops_mrb("Slow queries / s", "", "slow_queries", 0),
+            ops_m("Buffer pool hit", "%", "hot", "innodb_buffer_pool_read_requests", "innodb_buffer_pool_reads", null, null),
+            ops_mr("Received", "B/s", "bytes_received"), ops_mr("Sent", "B/s", "bytes_sent"), ops_mv("Aborted connects (total)", "", "aborted_connects"), ops_mv("Uptime", "s", "uptime")],
+        "redis": [
+            ops_resp(), ops_mv("Clients", "", "connected_clients"), ops_mvb("Blocked clients", "", "blocked_clients", 0),
+            ops_mv("Ops / s", "", "instantaneous_ops_per_sec"), ops_mr("Commands / s", "", "total_commands_processed"), ops_m("Hit rate", "%", "hit", "keyspace_hits", "keyspace_misses", null, null),
+            ops_mv("Memory used", "B", "used_memory"), ops_mv("Memory (RSS)", "B", "used_memory_rss"), ops_mv("Fragmentation", "", "mem_fragmentation_ratio"),
+            ops_mv("Keys", "", "keys"), ops_mr("Expired / s", "", "expired_keys"), ops_mrb("Evicted / s", "", "evicted_keys", 0), ops_mv("Uptime", "s", "uptime_in_seconds")],
+        "dynamodb": [
+            ops_resp(), ops_mv("Read units / s", "", "read_units"), ops_mv("Write units / s", "", "write_units"),
+            ops_mvb("Throttled / s", "", "throttled", 0), ops_mv("User errors / s", "", "user_errors"), ops_mvb("System errors / s", "", "system_errors", 0),
+            ops_mv("Latency (avg)", "ms", "latency_ms"), ops_mv("Tables", "", "tables")],
+        "mongodb": [
+            ops_resp(), ops_m("Connections", "", "val", "connections", null, null, ops_sub("available", "", " more available", false)),
+            ops_mr("Queries / s", "", "op_query"), ops_mr("Commands / s", "", "op_command"), ops_mr("getMore / s", "", "op_getmore"),
+            ops_mr("Inserts / s", "", "op_insert"), ops_mr("Updates / s", "", "op_update"), ops_mr("Deletes / s", "", "op_delete"),
+            ops_mr("Network in", "B/s", "bytes_in"), ops_mr("Network out", "B/s", "bytes_out"), ops_mv("Memory (resident)", "B", "resident_bytes"), ops_mv("Uptime", "s", "uptime")],
+        "elasticsearch": search,
+        "opensearch": search,
+        "clickhouse": [
+            ops_resp(), ops_mv("Queries running", "", "queries_running"), ops_mr("Queries / s", "", "queries_total"),
+            ops_mr("Selects / s", "", "select_queries"), ops_mr("Inserts / s", "", "insert_queries"), ops_mrb("Failed queries / s", "", "failed_queries", 0),
+            ops_mr("Rows read / s", "", "read_rows"), ops_mr("Read", "B/s", "read_bytes"), ops_mr("Rows inserted / s", "", "inserted_rows"),
+            ops_mv("Connections", "", "connections"), ops_mv("Memory", "B", "memory_bytes"), ops_mv("Merges running", "", "merges_running"),
+            ops_mv("Active parts", "", "parts_active"), ops_mvb("Max parts per partition", "", "max_parts_per_partition", 300),
+            ops_mvb("Delayed inserts", "", "delayed_inserts_now", 0), ops_mv("p95 query (5 min)", "ms", "log_p95_ms"),
+            ops_mv("Disk used", "B", "disk_used_bytes"), ops_mv("Disk free", "B", "disk_free_bytes"), ops_mv("Uptime", "s", "uptime")],
+        "sqlserver": [
+            ops_resp(), ops_mr("Batch requests / s", "", "batch_requests"), ops_mr("Transactions / s", "", "transactions"),
+            ops_mr("Compilations / s", "", "compilations"), ops_mr("Recompilations / s", "", "recompilations"), ops_mv("User connections", "", "user_connections"),
+            ops_mv("Sessions running", "", "sessions_running"), ops_mvb("Idle in transaction", "", "idle_in_tx", 5), ops_mvb("Blocked requests", "", "blocked_requests", 0),
+            ops_mvb("Longest running query", "s", "longest_query_s", 300), ops_mr("Lock waits / s", "", "lock_waits"), ops_mrb("Deadlocks / s", "", "deadlocks", 0),
+            ops_mv("Buffer cache hit", "%", "buffer_cache_hit_pct"), ops_mv("Page life expectancy", "s", "page_life_expectancy"),
+            ops_mvb("Memory grants pending", "", "memory_grants_pending", 0), ops_mv("Server memory", "B", "server_memory_bytes"), ops_mv("Database size", "B", "size_bytes"), ops_mv("Uptime", "s", "uptime")],
+        "other": [ops_resp(), ops_mv("Size on disk", "B", "size_bytes")]
+    }
+}
+OPS_MET = ops_met_specs()
+
+fn ops_sv_get(c, k) {
+    vs = c["values"]
+    if vs == null { return null }
+    return ops_num(vs[k])
+}
+
+# The value of metric m at sample c (p = the sample before it, or null). null = unknown.
+fn ops_met_value(m, c, p) {
+    k = m["kind"]
+    if k == "resp" { return ops_num(c["ms"]) }
+    if k == "val" { return ops_sv_get(c, m["a"]) }
+    if k == "rate" {
+        if p == null { return null }
+        a = ops_sv_get(c, m["a"])
+        b = ops_sv_get(p, m["a"])
+        if a == null || b == null { return null }
+        secs = max(0.001, (c["ts"] - p["ts"]) / 1000)
+        return max(0, a - b) / secs
+    }
+    h1 = ops_sv_get(c, m["a"])
+    m1 = ops_sv_get(c, m["b"])
+    h0 = 0
+    m0 = 0
+    if p != null {
+        h0 = ops_sv_get(p, m["a"])
+        m0 = ops_sv_get(p, m["b"])
+    }
+    if h1 == null || m1 == null || h0 == null || m0 == null { return null }
+    dh = h1 - h0
+    dm = m1 - m0
+    if k == "hit" {
+        if dh + dm > 0 { return 100 * dh / (dh + dm) }
+        return null
+    }
+    if dh > 0 { return 100 * (dh - dm) / dh }
+    return null
+}
+
+fn ops_met_sub(m, c) {
+    s = m["sub"]
+    if s == null { return "" }
+    vs = c["values"]
+    if vs == null { return "" }
+    v = vs[s["key"]]
+    if s["nn"] {
+        if v == null { return "" }
+    } else {
+        if v == null || v == false || v == 0 || v == "" { return "" }
+    }
+    return s["pre"] + str(v) + s["post"]
+}
+
+# ---- alerts (kept in this browser) ----
+fn ops_alerts() {
+    a = null
+    try { a = local_get("dbdoc.alerts", {}) } catch (e) { a = {} }
+    if type(a) != "dict" { return {} }
+    return a
+}
+
+fn ops_set_alert(mtype, title) {
+    a = ops_alerts()
+    key = mtype + "|" + title
+    cur = a[key]
+    dflt = ""
+    if cur != null {
+        if cur["below"] { dflt = "<" }
+        dflt = dflt + str(cur["v"])
+    }
+    s = window.prompt("Alert for " + title + ": warn when the value goes above this number (start with < to warn below it). Leave empty to remove the alert.", dflt)
+    if s == null { return null }
+    t = trim(s)
+    na = {}
+    for k in keys(a) { if k != key { na[k] = a[k] } }
+    if t != "" {
+        below = starts_with(t, "<")
+        raw = t
+        if below { raw = trim(slice(t, 1, len(t))) }
+        v = ops_num(raw)
+        if v == null || raw == "" {
+            window.alert("Not a number: " + t)
+            return null
+        }
+        na[key] = {"v": v, "below": below}
+    }
+    local_set("dbdoc.alerts", na)
+    try {
+        if window.Notification && Notification.permission == "default" { Notification.requestPermission() }
+    } catch (e) { }
+    ops_render_mon()
+}
+
+fn ops_notify(title, body) {
+    try {
+        if window.Notification && Notification.permission == "granted" { new Notification(title, {"body": body}) }
+    } catch (e) { }
+}
+
+# ---- sparkline ----
+fn ops_spark(vals, ts, unit, wrap) {
+    W = 300
+    H = 50
+    n = max(len(vals) - 1, 1)
+    s = ops_sv("svg", {"class": "spark", "viewBox": "0 0 300 50", "preserveAspectRatio": "none"})
+    lo = 0
+    hi0 = null
+    for v in vals {
+        if v != null {
+            if v < lo { lo = v }
+            if hi0 == null || v > hi0 { hi0 = v }
+        }
+    }
+    if hi0 == null { return s }
+    hi = lo + 1
+    if hi0 > lo { hi = hi0 }
+    one = len(vals) == 1
+    X = fn(i) {
+        if one { return W }
+        return i / n * W
+    }
+    Y = fn(v) { return H - 2 - (v - lo) / (hi - lo) * (H - 4) }
+    line = ""
+    area = ""
+    start = -1
+    i = 0
+    for v in vals {
+        if v == null {
+            if start >= 0 {
+                area = area + " L" + str(X(i - 1)) + " " + str(H) + " L" + str(X(start)) + " " + str(H) + " Z"
+                start = -1
+            }
+        } else {
+            cmd = "L"
+            if start < 0 {
+                cmd = "M"
+                start = i
+                area = area + " M" + str(X(i)) + " " + str(H)
+            }
+            line = line + " " + cmd + str(X(i)) + " " + str(Y(v))
+            area = area + " L" + str(X(i)) + " " + str(Y(v))
+        }
+        i += 1
+    }
+    if start >= 0 { area = area + " L" + str(X(len(vals) - 1)) + " " + str(H) + " L" + str(X(start)) + " " + str(H) + " Z" }
+    s.appendChild(ops_sv("path", {"d": area, "fill": "var(--accent-soft)", "stroke": "none"}))
+    s.appendChild(ops_sv("path", {"d": line, "fill": "none", "stroke": "var(--accent)", "stroke-width": "1.6", "vector-effect": "non-scaling-stroke"}))
+    tip = ops_with_tip(wrap)
+    s.addEventListener("mousemove", fn(e) {
+        r = s.getBoundingClientRect()
+        k = min(len(vals) - 1, max(0, round((e.clientX - r.left) / r.width * n)))
+        tip.textContent = ops_fmt_time(ts[k], false) + "  " + ops_fmt_val(vals[k], unit)
+        tip.style.display = "block"
+        tip.style.left = str(min(e.clientX - wrap.getBoundingClientRect().left + 8, wrap.clientWidth - 140)) + "px"
+        tip.style.top = "4px"
+    })
+    s.addEventListener("mouseleave", fn(e) { tip.style.display = "none" })
+    return s
+}
+
+# ---- live health ----
+fn ops_render_mon() {
+    m = ops_mon
+    smp = m["samples"]
+    last = null
+    if len(smp) > 0 { last = smp[len(smp) - 1] }
+    btn = by_id("mStart")
+    if btn == null { return null }
+    if m["running"] { btn.textContent = "Pause" } else { btn.textContent = "Start" }
+    info = ""
+    if last != null {
+        info = "updated " + ops_fmt_time(last["ts"], false) + "  -  " + str(len(smp)) + " sample"
+        if len(smp) != 1 { info = info + "s" }
+        if m["busy"] { info = info + "  -  reading..." }
+    } else if m["running"] {
+        info = "connecting (the first time may open a tunnel)..."
+    }
+    set_text(by_id("mInfo"), info)
+    note = by_id("mNote")
+    clear_children(note)
+    if m["error"] != null {
+        append(note, [ops_msg("err", m["error"])])
+    } else if last != null && last["note"] != null && last["note"] != "" {
+        append(note, [ops_msg("warn", last["note"])])
+    }
+    box = by_id("mPanels")
+    if last == null {
+        t = "Choose a target to watch."
+        if m["target"] != null {
+            if m["running"] { t = "Waiting for the first sample..." } else { t = "Press Start to watch " + m["target"] + "." }
+        }
+        ops_replace(box, [el("div", {"class": "muted", "text": t})])
+        clear_children(by_id("mSessions"))
+        document.title = "dbdoc"
+        return null
+    }
+    spec = OPS_MET[last["type"]]
+    if spec == null { spec = OPS_MET["other"] }
+    ts = []
+    for c in smp { push(ts, c["ts"]) }
+    panels = []
+    alerts = ops_alerts()
+    fired = []
+    for sp in spec {
+        vals = []
+        i = 0
+        for c in smp {
+            p = null
+            if i > 0 { p = smp[i - 1] }
+            push(vals, ops_met_value(sp, c, p))
+            i += 1
+        }
+        waiting = sp["kind"] == "rate" && len(smp) == 1
+        known = false
+        for v in vals { if v != null { known = true } }
+        if !known && sp["kind"] != "resp" && !waiting { continue }
+        cur = vals[len(vals) - 1]
+        title = sp["title"]
+        unit = sp["unit"]
+        al = alerts[last["type"] + "|" + title]
+        crossed = false
+        if al != null && cur != null {
+            if al["below"] { crossed = cur < al["v"] } else { crossed = cur > al["v"] }
+        }
+        if crossed {
+            word = " (above "
+            if al["below"] { word = " (below " }
+            push(fired, title + " is " + ops_fmt_val(cur, unit) + word + ops_fmt_val(al["v"], unit) + ")")
+        }
+        bad = crossed || (sp["bad"] != null && cur != null && cur > sp["bad"])
+        cls = "panel"
+        if bad { cls = "panel bad" }
+        pv = ops_fmt_val(cur, unit)
+        if waiting { pv = "..." }
+        ps = ops_met_sub(sp, last)
+        if sp["sub"] == null && waiting { ps = "needs a second sample" }
+        push(panels, ops_mon_panel(last["type"], title, unit, cls, pv, ps, al, vals, ts))
+    }
+    ops_replace(box, panels)
+    fired_key = join(fired, "; ")
+    if len(fired) > 0 {
+        note.prepend(ops_msg("err", "ALERT on " + str(m["target"]) + ": " + fired_key))
+        if fired_key != m["last_alert"] { ops_notify("dbdoc alert - " + str(m["target"]), join(fired, APP_NL)) }
+        document.title = "(!) dbdoc"
+    } else {
+        document.title = "dbdoc"
+    }
+    m["last_alert"] = fired_key
+    sb = by_id("mSessions")
+    clear_children(sb)
+    s = last["sessions"]
+    if s != null {
+        rows = s["rows"]
+        if rows == null { rows = [] }
+        append(sb, [el("div", {"class": "sect"}, [el("h2", {"text": "Sessions doing work now (" + str(len(rows)) + ")"})])])
+        if len(rows) == 0 {
+            append(sb, [el("div", {"class": "muted", "text": "No other sessions are running queries right now."})])
+        } else {
+            cols = s["columns"]
+            data = []
+            for r in rows {
+                line = []
+                for c in cols { push(line, r[c]) }
+                push(data, line)
+            }
+            append(sb, [el("div", {"class": "box"}, [ops_grid(cols, data, null)])])
+        }
+    }
+}
+
+fn ops_mon_panel(mtype, title, unit, cls, pv, ps, al, vals, ts) {
+    wrap = el("div", {"class": cls}, [
+        el("div", {"class": "pt", "text": title, "title": title + " - click to set an alert", "onclick": fn(e) { ops_set_alert(mtype, title) }}),
+        el("div", {"class": "pv", "text": pv}),
+        el("div", {"class": "ps", "text": ps})
+    ])
+    if al != null {
+        dir = "> "
+        if al["below"] { dir = "< " }
+        append(wrap, [el("span", {"class": "al", "text": "alert " + dir + ops_fmt_val(al["v"], unit)})])
+    }
+    wrap.appendChild(ops_spark(vals, ts, unit, wrap))
+    return wrap
+}
+
+async fn ops_mon_tick() {
+    m = ops_mon
+    watching = len(keys(ops_alerts())) > 0
+    if m["busy"] || m["target"] == null { return null }
+    if !watching && (app_state["view"] != "monitor" || document.hidden) { return null }
+    m["busy"] = true
+    name = m["target"]
+    try {
+        r = await app_api("POST", "/api/metrics", {"target": name})
+        if m["target"] == name {
+            push(m["samples"], r)
+            if len(m["samples"]) > OPS_MON_KEEP { m["samples"] = slice(m["samples"], 1, len(m["samples"])) }
+            m["error"] = null
+        }
+    } catch (e) {
+        if m["target"] == name { m["error"] = str(e) }
+    }
+    m["busy"] = false
+    ops_render_mon()
+}
+
+fn ops_mon_stop() {
+    m = ops_mon
+    if m["timer"] != null { clear_timer(m["timer"]) }
+    m["timer"] = null
+    m["running"] = false
+    ops_render_mon()
+}
+
+fn ops_mon_start() {
+    m = ops_mon
+    if m["target"] == null { return null }
+    if m["timer"] != null { clear_timer(m["timer"]) }
+    m["running"] = true
+    every = ops_num(ops_value("mEvery"))
+    if every == null { every = 10000 }
+    m["timer"] = set_interval(fn() { ops_mon_tick() }, every)
+    ops_render_mon()
+    ops_mon_tick()
+}
+
+fn ops_mon_set_target(name) {
+    m = ops_mon
+    s = by_id("mTarget")
+    if s != null { s.value = name }
+    if m["target"] == name { return null }
+    m["target"] = name
+    m["samples"] = []
+    m["error"] = null
+    if m["running"] { ops_mon_start() } else { ops_render_mon() }
+}
+
+# ---- root cause ----
+async fn ops_diagnose() {
+    name = ops_value("mTarget")
+    if name == "" || name == null { return null }
+    btn = by_id("mDiagBtn")
+    box = by_id("mDiag")
+    app_busy(btn, true, "Diagnosing...")
+    try {
+        req = {"target": name}
+        cw = ops_value("mCw")
+        if cw != "" { req["cloudwatch"] = ops_num(cw) }
+        r = await app_api("POST", "/api/diagnose", req)
+        f = r["findings"]
+        if f == null { f = [] }
+        kind = "ok"
+        what = "nothing wrong found"
+        if len(f) > 0 {
+            kind = "warn"
+            what = str(len(f)) + " finding(s), worst first"
+        }
+        kids = [ops_msg(kind, "Root cause for " + name + ": " + what + " (" + str(r["ms"]) + " ms)")]
+        for x in f {
+            cls = OPS_SEV_CLS[x["severity"]]
+            if cls == null { cls = "warn" }
+            parts = [el("b", {"text": upper(str(x["severity"])) + " " + str(x["area"]) + ": "}), el("span", {"text": str(x["text"])})]
+            ev = x["evidence"]
+            if ev != null && ev != "" && ev != false {
+                et = ev
+                if type(ev) != "string" { et = json_stringify(ev) }
+                push(parts, el("div", {"class": "muted", "text": et}))
+            }
+            push(kids, el("div", {"class": "msg " + cls, "style": "margin-top:4px"}, parts))
+        }
+        notes = r["notes"]
+        if notes == null { notes = [] }
+        for x in notes { push(kids, el("div", {"class": "muted", "text": "note: " + str(x)})) }
+        facts = r["facts"]
+        cwf = null
+        if facts != null { cwf = facts["cloudwatch"] }
+        if cwf != null && cwf["metrics"] != null {
+            rows = []
+            ms = cwf["metrics"]
+            for k in keys(ms) {
+                mm = ms[k]
+                if mm["latest"] != null { push(rows, [k, ops_r2(mm["latest"]), ops_r2(mm["avg"]), ops_r2(mm["max"]), mm["unit"]]) }
+            }
+            if len(rows) > 0 {
+                push(kids, el("h3", {"text": "CloudWatch, last " + str(cwf["minutes"]) + " min"}))
+                push(kids, ops_grid(["metric", "now", "avg", "max", "unit"], rows, null))
+            }
+        }
+        ops_replace(box, kids)
+    } catch (e) {
+        ops_replace(box, [ops_msg("err", str(e))])
+    }
+    app_busy(btn, false, null)
+}
+
+fn ops_r2(v) {
+    if v == null { return null }
+    n = ops_num(v)
+    if n == null { return null }
+    return round(n * 100) / 100
+}
+
+# ---- activity graphs from the log ----
+fn ops_draw_chart(box, xs, series, unit, span_ms) {
+    W = max(300, box.clientWidth - 24)
+    H = 170
+    L = 58
+    B = 18
+    T = 6
+    n = len(xs)
+    s = ops_sv("svg", {"width": W, "height": H})
+    bars = []
+    lines = []
+    for sr in series {
+        if sr["kind"] == "bar" { push(bars, sr) } else { push(lines, sr) }
+    }
+    hi = 0
+    for i in range(n) {
+        tot = 0
+        for sr in bars {
+            v = sr["vals"][i]
+            if v != null { tot = tot + v }
+        }
+        hi = max(hi, tot)
+        for sr in lines {
+            v = sr["vals"][i]
+            if v != null { hi = max(hi, v) }
+        }
+    }
+    if hi <= 0 { hi = 1 }
+    pw = W - L - 4
+    ph = H - T - B
+    slot = pw / max(n, 1)
+    Y = fn(v) { return T + ph - v / hi * ph }
+    X = fn(i) { return L + slot * i + slot / 2 }
+    for f in [0, 0.5, 1] {
+        s.appendChild(ops_sv("line", {"x1": L, "x2": W - 4, "y1": Y(hi * f), "y2": Y(hi * f), "stroke": "var(--line)"}))
+        t = ops_sv("text", {"x": L - 6, "y": Y(hi * f) + 3, "text-anchor": "end"})
+        t.textContent = ops_fmt_val(hi * f, unit)
+        s.appendChild(t)
+    }
+    with_date = span_ms > 86400000
+    if n > 0 {
+        for i in [0, floor(n / 2), n - 1] {
+            t = ops_sv("text", {"x": min(max(X(i), L + 30), W - 34), "y": H - 4, "text-anchor": "middle"})
+            t.textContent = ops_fmt_time(xs[i], with_date)
+            s.appendChild(t)
+        }
+    }
+    for i in range(n) {
+        base = 0
+        for sr in bars {
+            v = sr["vals"][i]
+            if v == null { v = 0 }
+            if v > 0 {
+                s.appendChild(ops_sv("rect", {"x": L + slot * i + slot * 0.12, "width": max(1, slot * 0.76), "y": Y(base + v), "height": Y(base) - Y(base + v), "fill": sr["color"]}))
+            }
+            base = base + v
+        }
+    }
+    for sr in lines {
+        d = ""
+        pen = false
+        i = 0
+        for v in sr["vals"] {
+            if v == null {
+                pen = false
+            } else {
+                if pen { d = d + " L" } else { d = d + " M" }
+                d = d + str(X(i)) + " " + str(Y(v))
+                pen = true
+            }
+            i += 1
+        }
+        s.appendChild(ops_sv("path", {"d": d, "fill": "none", "stroke": sr["color"], "stroke-width": 1.8}))
+        i = 0
+        for v in sr["vals"] {
+            if v != null { s.appendChild(ops_sv("circle", {"cx": X(i), "cy": Y(v), "r": 2, "fill": sr["color"]})) }
+            i += 1
+        }
+    }
+    tip = ops_with_tip(box)
+    cursor = ops_sv("line", {"y1": T, "y2": T + ph, "stroke": "var(--muted)", "stroke-dasharray": "3 3", "visibility": "hidden"})
+    s.appendChild(cursor)
+    s.addEventListener("mousemove", fn(e) {
+        if n == 0 { return null }
+        r = s.getBoundingClientRect()
+        i = min(n - 1, max(0, floor((e.clientX - r.left - L) / slot)))
+        cursor.setAttribute("x1", str(X(i)))
+        cursor.setAttribute("x2", str(X(i)))
+        cursor.setAttribute("visibility", "visible")
+        txt = ops_fmt_time(xs[i], true)
+        for sr in series { txt = txt + APP_NL + sr["name"] + ": " + ops_fmt_val(sr["vals"][i], unit) }
+        tip.textContent = txt
+        tip.style.display = "block"
+        left = e.clientX - box.getBoundingClientRect().left + 12
+        tip.style.left = str(min(left, box.clientWidth - 170)) + "px"
+        tip.style.top = "26px"
+    })
+    s.addEventListener("mouseleave", fn(e) {
+        tip.style.display = "none"
+        cursor.setAttribute("visibility", "hidden")
+    })
+    leg = []
+    for sr in series { push(leg, el("span", {}, [el("i", {"style": "background:" + sr["color"]}), sr["name"]])) }
+    append(box, [s, el("div", {"class": "legend"}, leg)])
+}
+
+fn ops_kpi(title, value, sub, bad) {
+    cls = "panel"
+    if bad { cls = "panel bad" }
+    if sub == null { sub = "" }
+    return el("div", {"class": cls}, [el("div", {"class": "pt", "text": title}), el("div", {"class": "pv", "text": value}), el("div", {"class": "ps", "text": sub})])
+}
+
+fn ops_render_activity() {
+    r = ops_act["r"]
+    if r == null { return null }
+    if by_id("aKpis") == null { return null }
+    total = r["total"]
+    errs = r["errors"]
+    acts = []
+    ad = r["actions"]
+    if ad != null { for a in keys(ad) { push(acts, a + " " + str(ad[a])) } }
+    err_sub = ""
+    if total > 0 { err_sub = (100 * errs / total).toFixed(1) + "% of events" }
+    lat = r["latency"]
+    if lat == null { lat = {} }
+    ops_replace(by_id("aKpis"), [
+        ops_kpi("Events", ops_int_text(total), join(acts, ", "), false),
+        ops_kpi("Errors", ops_int_text(errs), err_sub, errs > 0),
+        ops_kpi("Median time (p50)", ops_fmt_val(lat["p50"], "ms"), null, false),
+        ops_kpi("p95 time", ops_fmt_val(lat["p95"], "ms"), null, false),
+        ops_kpi("Slowest", ops_fmt_val(lat["max"], "ms"), null, false)
+    ])
+    xs = []
+    ok_vals = []
+    err_vals = []
+    p50s = []
+    p95s = []
+    for sr in r["series"] {
+        push(xs, sr["start"])
+        push(ok_vals, sr["count"] - sr["errors"])
+        push(err_vals, sr["errors"])
+        push(p50s, sr["p50"])
+        push(p95s, sr["p95"])
+    }
+    span = r["until"] - r["since"]
+    c1 = el("div", {"class": "chart"}, [el("h3", {"text": "Requests per " + ops_fmt_val(r["bucket_ms"] / 1000, "s")})])
+    c2 = el("div", {"class": "chart"}, [el("h3", {"text": "Response time"})])
+    ops_replace(by_id("aCharts"), [c1, c2])
+    ops_draw_chart(c1, xs, [{"name": "ok", "kind": "bar", "color": "var(--accent)", "vals": ok_vals}, {"name": "errors", "kind": "bar", "color": "var(--bad)", "vals": err_vals}], "", span)
+    ops_draw_chart(c2, xs, [{"name": "p50", "kind": "line", "color": "var(--accent)", "vals": p50s}, {"name": "p95", "kind": "line", "color": "var(--warn)", "vals": p95s}], "ms", span)
+    tb = by_id("aTargets")
+    ops_replace(tb, [el("div", {"class": "sect"}, [el("h2", {"text": "By target"})])])
+    tl = r["targets"]
+    if tl == null { tl = [] }
+    if len(tl) == 0 {
+        append(tb, [el("div", {"class": "muted", "text": "Nothing recorded in this range yet. Run a query, test a connection or browse tables and it shows here."})])
+    } else {
+        rows = []
+        for t in tl {
+            last = null
+            if t["last"] != null && t["last"] != 0 { last = ops_fmt_time(t["last"], true) }
+            push(rows, [t["target"], t["type"], t["count"], t["errors"], ops_fmt_val(t["p50"], "ms"), ops_fmt_val(t["p95"], "ms"), ops_fmt_val(t["avg"], "ms"), ops_fmt_val(t["max"], "ms"), t["rows"], last])
+        }
+        append(tb, [el("div", {"class": "box"}, [ops_grid(["target", "type", "events", "errors", "p50", "p95", "avg", "max", "rows", "last"], rows, {
+            "bad": fn(row) { return row[3] != null && row[3] > 0 },
+            "click": fn(row, i, tr) {
+                v = row[0]
+                if v == "(none)" { v = "" }
+                by_id("aTarget").value = v
+                ops_load_activity()
+            }
+        })])])
+    }
+    sl = by_id("aSlow")
+    clear_children(sl)
+    slow = r["slowest"]
+    if slow != null && len(slow) > 0 {
+        append(sl, [el("div", {"class": "sect"}, [el("h2", {"text": "Slowest queries"}), el("span", {"class": "muted", "text": "click one to open it in Query"})])])
+        rows = []
+        for e in slow { push(rows, [ops_fmt_time(e["ts"], true), e["target"], ops_fmt_val(e["ms"], "ms"), e["rows"], e["text"]]) }
+        append(sl, [el("div", {"class": "box"}, [ops_grid(["time", "target", "took", "rows", "query"], rows, {
+            "click": fn(row, i, tr) {
+                x = slow[i]
+                text = str(x["text"])
+                if x["action"] == "export" { text = slice(text, index_of(text, ":") + 2, len(text)) }
+                ops_open_in_query(x["target"], text)
+            }
+        })])])
+    }
+}
+
+async fn ops_load_activity() {
+    if by_id("aRange") == null { return null }
+    until = time_ms()
+    since = until - ops_num(ops_value("aRange"))
+    try {
+        ops_act["r"] = await app_api("GET", "/api/stats" + app_qs({"since": since, "until": until, "buckets": 60, "target": ops_value("aTarget")}), null)
+        ops_render_activity()
+    } catch (e) {
+        ops_replace(by_id("aKpis"), [ops_msg("err", str(e))])
+    }
+}
+
+# ---- view ----
+fn ops_build_monitor(box) {
+    box.classList.add("scroll")
+    every = ops_select("mEvery", [["5000", "5 s"], ["10000", "10 s"], ["30000", "30 s"], ["60000", "1 min"]], "10000", null)
+    cw = ops_select("mCw", [["", "no CloudWatch"], ["60", "CloudWatch 1 h"], ["360", "CloudWatch 6 h"], ["1440", "CloudWatch 24 h"]], "", "Also pull RDS CloudWatch metrics for the last...")
+    append(box, [
+        el("div", {"class": "sect"}, [
+            el("h2", {"text": "Live health"}),
+            el("select", {"id": "mTarget", "onchange": fn(e) { ops_mon_set_target(e.target.value) }}),
+            el("span", {"class": "muted", "text": "every"}),
+            every,
+            el("button", {"class": "primary", "id": "mStart", "text": "Start", "onclick": fn(e) { ops_mon_toggle() }}),
+            el("span", {"class": "muted", "id": "mInfo"}),
+            el("span", {"class": "grow", "style": "flex:1"}),
+            cw,
+            el("button", {"id": "mDiagBtn", "text": "Root cause", "title": "Root cause: look at queries, locks, indexes, dead rows, cache and connections and rank what is wrong", "onclick": fn(e) { ops_diagnose() }})
+        ]),
+        el("div", {"id": "mDiag"}),
+        el("div", {"id": "mNote"}),
+        el("div", {"class": "panels", "id": "mPanels"}),
+        el("div", {"id": "mSessions"}),
+        el("div", {"class": "sect", "style": "margin-top:10px"}, [
+            el("h2", {"text": "Activity"}),
+            ops_select("aRange", [["900000", "last 15 min"], ["3600000", "last 1 hour"], ["21600000", "last 6 hours"], ["86400000", "last 24 hours"], ["604800000", "last 7 days"], ["2592000000", "last 30 days"]], "86400000", null),
+            el("select", {"id": "aTarget"}),
+            el("button", {"id": "aRefresh", "text": "Refresh", "onclick": fn(e) { ops_load_activity() }}),
+            ops_check("aAuto", "auto-refresh")
+        ]),
+        el("div", {"class": "panels", "id": "aKpis"}),
+        el("div", {"class": "charts", "id": "aCharts"}),
+        el("div", {"id": "aTargets"}),
+        el("div", {"id": "aSlow"})
+    ])
+    every.addEventListener("change", fn(e) { if ops_mon["running"] { ops_mon_start() } })
+    by_id("aRange").addEventListener("change", fn(e) { ops_load_activity() })
+    by_id("aTarget").addEventListener("change", fn(e) { ops_load_activity() })
+    by_id("aAuto").addEventListener("change", fn(e) { ops_sync_timers() })
+    ops_fill_selects()
+    ops_render_mon()
+}
+
+fn ops_mon_toggle() {
+    if ops_mon["running"] { ops_mon_stop() } else { ops_mon_start() }
+}
+
+fn ops_show_monitor() {
+    ops_fill_selects()
+    m = ops_mon
+    if m["target"] == null {
+        if app_state["target"] != null {
+            ops_mon_set_target(app_state["target"]["name"])
+        } else if len(app_state["targets"]) > 0 {
+            ops_mon_set_target(app_state["targets"][0]["name"])
+        }
+    }
+    if m["target"] != null && !m["running"] { ops_mon_start() } else { ops_render_mon() }
+    ops_load_activity()
+}

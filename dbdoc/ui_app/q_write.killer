@@ -1,0 +1,343 @@
+# Query area: write mode (preview / commit), blast radius, dangerous-change confirm and grid edit.
+
+Q_RISK_CLS = {"low": "ok", "medium": "warn", "high": "err"}
+Q_GRID_EDIT_TYPES = ["postgres", "mysql", "sqlite", "duckdb", "sqlserver"]
+
+fn q_writing() {
+    t = q_st["target"]
+    return t != null && t["access"] == "write" && by_id("writeMode").checked
+}
+
+fn q_set_write_mode(on) {
+    by_id("writeMode").checked = on
+    if on {
+        by_id("wmWrap").classList.add("on")
+        by_id("work").classList.add("writing")
+    } else {
+        by_id("wmWrap").classList.remove("on")
+        by_id("work").classList.remove("writing")
+    }
+    btn = by_id("btnRun")
+    btn.textContent = on ? "Preview" : "Run"
+    btn.dataset.label = btn.textContent
+    btn.title = on ? "Preview the change (SQL: run in a transaction and roll back). Commit after checking." : "Runs the selected text, or everything when nothing is selected"
+    q_st["pending"] = null
+    if q_st["result"] != null { q_render_results() }
+}
+
+fn q_toggle_write_mode() {
+    t = q_st["target"]
+    if t == null || t["access"] != "write" {
+        app_toast("warn", "Write mode needs a target with access: write")
+        return null
+    }
+    q_set_write_mode(!by_id("writeMode").checked)
+}
+
+async fn q_run_write(commit, conf, text) {
+    if q_st["target"] == null { return null }
+    sql = text ? text : q_current_sql()
+    if trim(sql) == "" { return null }
+    if q_need_prod_ok() { return null }
+    btn = by_id("btnRun")
+    if btn.disabled { return null }
+    q_store_tabs()
+    app_busy(btn, true, commit ? "Committing..." : "Previewing...")
+    app_status("", "")
+    try {
+        r = await app_api("POST", "/api/write", q_body({"sql": sql, "commit": commit, "confirm": conf}))
+        if r["needs_confirm"] {
+            app_busy(btn, false, null)
+            q_ask_confirm(r["danger"], sql, commit)
+            return null
+        }
+        q_add_history(q_st["target"]["name"], sql)
+        has_cols = r["columns"] != null && len(r["columns"]) > 0
+        if has_cols {
+            if r["rows"] == null { r["rows"] = [] }
+            r["sql"] = sql
+            q_st["result"] = r
+            q_st["sort_col"] = -1
+            q_st["edits"] = {}
+            q_render_results()
+            q_emit_result(sql)
+        }
+        q_show_write_result(r, sql, conf)
+        if r["committed"] {
+            had = q_edit_count() > 0
+            q_st["edits"] = {}
+            cur = q_st["result"]
+            if had && cur != null && cur["sql"] && !has_cols { await q_refresh_result() }
+            else if cur != null { q_render_results() }
+        }
+        q_refresh_tunnels()
+    } catch (e) {
+        app_status("err", str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn q_show_write_result(r, sql, conf) {
+    n = r["affected"] == null ? "?" : str(r["affected"])
+    note = r["note"] ? "  -  " + str(r["note"]) : ""
+    q_st["pending"] = null
+    if r["read"] {
+        app_status("ok", str(len(r["rows"] == null ? [] : r["rows"])) + " rows in " + str(r["ms"]) + " ms (read-only statement)" + note)
+        return null
+    }
+    if r["committed"] {
+        app_status("ok", "Committed: " + n + " row(s) affected in " + str(r["ms"]) + " ms" + note)
+        return null
+    }
+    text = "Nothing was run" + note
+    if r["estimate"] { text = "ESTIMATE: about " + n + " would change. Nothing was changed yet." + note }
+    else if r["previewed"] { text = "PREVIEW: " + n + " row(s) would change. It was rolled back - nothing is saved yet." + note }
+    q_st["pending"] = {"sql": sql, "confirm": conf}
+    s = by_id("status")
+    blast = el("div", {"class": "blast muted", "text": "Checking blast radius (cascades, views, locks)..."})
+    commit_btn = el("button", {"class": "danger", "id": "btnCommit", "text": "Commit", "title": "Run it for real", "onclick": fn(e) {
+        if blast.dataset.risk == "high" && !window.confirm("Blast radius is HIGH for this change. Commit anyway?") { return null }
+        q_run_write(true, conf, sql)
+    }})
+    q_fill(s, [el("div", {"class": "wbanner"}, [
+        q_msg("warn", text),
+        commit_btn,
+        el("button", {"text": "Discard", "onclick": fn(e) {
+            q_st["pending"] = null
+            app_status("", "Discarded - nothing changed.")
+        }})
+    ]), blast])
+    q_load_blast(blast, sql)
+}
+
+fn q_blast_lines(st) {
+    n = st["rows_affected"] != null ? str(st["rows_affected"]) : "~" + str(st["rows_estimated"])
+    lines = [str(st["op"]) + " " + str(st["table"] == null ? "" : st["table"]) + ": " + n + " row(s)"]
+    for c in (st["fk_cascades"] == null ? [] : st["fk_cascades"]) {
+        d = c["depth"] ? c["depth"] : 1
+        push(lines, repeat("  ", d) + "-> " + str(c["table"]) + " (" + str(c["action"]) + "): " + str(c["rows"]) + " rows " + str(c["effect"] == null ? "" : c["effect"]))
+    }
+    for v in (st["dependent_views"] == null ? [] : st["dependent_views"]) {
+        push(lines, "  view depends on it: " + (v["schema"] ? v["schema"] + "." : "") + str(v["name"]))
+    }
+    if st["lock"] != null { push(lines, "  lock: " + str(st["lock"]["mode"]) + " - " + str(st["lock"]["note"])) }
+    for x in (st["reasons"] == null ? [] : st["reasons"]) { push(lines, "  why: " + str(x)) }
+    return lines
+}
+
+async fn q_load_blast(box, sql) {
+    a = null
+    try {
+        a = await app_api("POST", "/api/blast", q_body({"sql": sql}))
+    } catch (e) {
+        q_fill(box, [el("span", {"class": "muted", "text": "blast radius: " + str(e)})])
+        return null
+    }
+    risk = str(a["risk"])
+    box.dataset.risk = risk
+    box.classList.remove("muted")
+    cls = Q_RISK_CLS[risk] == null ? "warn" : Q_RISK_CLS[risk]
+    kids = [q_msg(cls, "Blast radius: " + upper(risk))]
+    for st in (a["statements"] == null ? [] : a["statements"]) {
+        push(kids, el("pre", {"class": "code", "style": "white-space:pre-wrap;margin:4px 0", "text": join(q_blast_lines(st), APP_NL)}))
+    }
+    q_notes(kids, a["notes"])
+    push(kids, el("button", {"id": "btnRollback", "text": "Download rollback script", "title": "Saves the rows this change touches as SQL that puts them back",
+                             "onclick": fn(ev) { q_download_rollback(ev.target, sql) }}))
+    q_fill(box, kids)
+}
+
+async fn q_download_rollback(b, sql) {
+    app_busy(b, true, "Building...")
+    done = null
+    try {
+        r = await app_api("POST", "/api/blast", q_body({"sql": sql, "rollback": true}))
+        rb = r["rollback"]
+        app_download("dbdoc-rollback-" + q_st["target"]["name"] + ".sql", str(rb["sql"]), "text/plain")
+        done = "Rollback saved (" + str(rb["rows"]) + " rows" + (rb["capped"] ? ", capped" : "") + ")"
+    } catch (e) {
+        done = "Rollback failed: " + str(e)
+    }
+    # app_busy(false) restores the old label, so the result label goes on after it.
+    app_busy(b, false, null)
+    if done != null { b.textContent = done }
+}
+
+fn q_ask_confirm(danger, sql, commit) {
+    name = q_st["target"]["name"]
+    b = app_drawer("Dangerous change on " + name, null)
+    append(b, [q_msg("err", "This statement can destroy data:")])
+    for d in (danger == null ? [] : danger) { append(b, [el("div", {"text": "- " + str(d)})]) }
+    append(b, [q_pre(sql)])
+    append(b, [q_muted("Type the target name (" + name + ") to allow it. " + (commit ? "It will be committed." : "You will still get a preview first where the database supports it."))])
+    inp = el("input", {"placeholder": name, "style": "padding:6px 8px;border:1px solid var(--line);border-radius:6px;width:100%"})
+    go = el("button", {"class": "danger", "text": commit ? "Commit" : "Preview", "disabled": true, "onclick": fn(e) {
+        app_drawer_close()
+        q_run_write(commit, inp.value, sql)
+    }})
+    inp.addEventListener("input", fn(e) { go.disabled = inp.value != name })
+    append(b, [inp, el("div", {"class": "bar"}, [go, el("button", {"text": "Cancel", "onclick": fn(e) { app_drawer_close() }})])])
+    set_timeout(fn() { inp.focus() }, 50)
+}
+
+# ---- grid edit (write mode, SQL tables with a primary key) ----
+fn q_can_edit_grid() {
+    return q_writing() && contains(Q_GRID_EDIT_TYPES, q_st["target"]["type"]) && q_st["rview"] != "docs"
+}
+
+fn q_edit_cell(td, ri, col, orig) {
+    if td.querySelector("input") != null { return null }
+    if q_st["edits"][ri] == null { q_st["edits"][ri] = {} }
+    ed = q_st["edits"][ri]
+    cur = col in ed ? ed[col] : orig
+    inp = el("input", {"value": cur == null ? "NULL" : q_cell_text(cur), "style": "width:100%;min-width:80px;font:inherit"})
+    st = {"closed": false}
+    done = fn(save) {
+        if st["closed"] { return null }
+        st["closed"] = true
+        if save {
+            v = q_parse_edit(inp.value, orig)
+            same = v == orig || (v != null && orig != null && q_cell_text(v) == q_cell_text(orig))
+            if same { delete(ed, col) } else { ed[col] = v }
+            if len(keys(ed)) == 0 { delete(q_st["edits"], ri) }
+        }
+        q_render_results()
+        q_show_edit_bar()
+    }
+    inp.addEventListener("keydown", fn(e) {
+        if e.key == "Enter" { done(true) }
+        if e.key == "Escape" { done(false) }
+    })
+    inp.addEventListener("blur", fn(e) { done(true) })
+    q_fill(td, [inp])
+    inp.focus()
+    inp.select()
+}
+
+fn q_parse_edit(text, orig) {
+    if text == "NULL" { return null }
+    if type(orig) == "number" && trim(text) != "" && !isNaN(Number(text)) { return Number(text) }
+    if type(orig) == "bool" && (text == "true" || text == "false") { return text == "true" }
+    return text
+}
+
+fn q_edit_count() {
+    n = 0
+    e = q_st["edits"]
+    if e == null { return 0 }
+    for k in keys(e) { n += len(keys(e[k])) }
+    return n
+}
+
+async fn q_refresh_result() {
+    try {
+        q = q_st["result"]["sql"]
+        r = await app_api("POST", "/api/query", q_body({"sql": q}))
+        if r["rows"] == null { r["rows"] = [] }
+        r["sql"] = q
+        q_st["result"] = r
+        q_render_results()
+        q_emit_result(q)
+    } catch (e) {
+        return null
+    }
+}
+
+fn q_show_edit_bar() {
+    n = q_edit_count()
+    if n == 0 {
+        app_status("", "")
+        return null
+    }
+    q_fill(by_id("status"), [el("div", {"class": "wbanner"}, [
+        q_msg("warn", str(n) + " cell(s) changed in the grid - nothing is saved yet."),
+        el("button", {"class": "danger", "id": "btnReview", "text": "Review changes", "onclick": fn(e) { q_review_edits() }}),
+        el("button", {"text": "Undo all", "onclick": fn(e) {
+            q_st["edits"] = {}
+            q_render_results()
+            app_status("", "")
+        }})
+    ])])
+}
+
+fn q_qid_for(c) {
+    ty = q_st["target"]["type"]
+    if ty == "mysql" { return "`" + replace(str(c), "`", "``") + "`" }
+    if ty == "sqlserver" { return "[" + replace(str(c), "]", "]]") + "]" }
+    return q_qid(c)
+}
+
+fn q_edit_lit(v) {
+    if q_st["target"]["type"] == "sqlserver" && type(v) == "bool" { return v ? "1" : "0" }
+    if q_is_obj(v) { return "'" + replace(json_stringify(v), "'", "''") + "'" }
+    return q_sql_lit(v)
+}
+
+fn q_find_table(name, schema) {
+    for x in q_st["tables"] {
+        if lower(str(x["name"])) == lower(name) && (schema == null || lower(str(x["schema"])) == lower(schema)) { return x }
+    }
+    return null
+}
+
+async fn q_review_edits() {
+    r = q_st["result"]
+    raw = q_guess_table(r["sql"])
+    if raw == "result" {
+        app_status("err", "Cannot tell which table these rows come from. Query one table (select ... from my_table) to edit it.")
+        return null
+    }
+    parts = split(raw, ".")
+    name = parts[len(parts) - 1]
+    schema_given = len(parts) > 1 ? parts[len(parts) - 2] : null
+    known = q_find_table(name, schema_given)
+    if known == null {
+        app_status("err", "Table " + raw + " is not in the table list of this target, so dbdoc cannot check its primary key.")
+        return null
+    }
+    info = null
+    try {
+        info = await app_api("GET", "/api/table" + app_qs({"target": q_st["target"]["name"], "schema": known["schema"], "table": known["name"]}), null)
+    } catch (e) {
+        app_status("err", str(e))
+        return null
+    }
+    pk = map(filter(info["columns"], fn(c) { return c["pk"] }), fn(c) { return c["name"] })
+    if len(pk) == 0 {
+        app_status("err", "Table " + raw + " has no primary key, so grid editing is off (dbdoc cannot tell rows apart safely). Write an UPDATE instead.")
+        return null
+    }
+    cols = r["columns"]
+    missing = filter(pk, fn(c) { return !contains(cols, c) })
+    if len(missing) > 0 {
+        app_status("err", "Add the primary key column(s) " + join(missing, ", ") + " to the query to edit these rows.")
+        return null
+    }
+    tbl = (known["schema"] ? q_qid_for(known["schema"]) + "." : "") + q_qid_for(known["name"])
+    idx = map(keys(q_st["edits"]), fn(k) { return int(k) })
+    js_call(idx, "sort", fn(a, b) { return a - b })
+    stmts = []
+    for k in idx {
+        row = r["rows"][k]
+        ed = q_st["edits"][k]
+        sets = join(map(keys(ed), fn(c) { return q_qid_for(c) + " = " + q_edit_lit(ed[c]) }), ", ")
+        conds = []
+        for c in pk {
+            v = row[index_of(cols, c)]
+            push(conds, v == null ? q_qid_for(c) + " IS NULL" : q_qid_for(c) + " = " + q_edit_lit(v))
+        }
+        push(stmts, "UPDATE " + tbl + " SET " + sets + " WHERE " + join(conds, " AND ") + ";")
+    }
+    sql = join(stmts, APP_NL)
+    b = app_drawer("Save " + str(len(stmts)) + " row change(s)", null)
+    append(b, [q_muted("dbdoc will run this SQL. Preview runs it in a transaction and rolls back, so you see the row count first.")])
+    append(b, [q_pre(sql)])
+    append(b, [el("div", {"class": "bar"}, [
+        el("button", {"class": "primary", "id": "btnEditPreview", "text": "Preview", "onclick": fn(e) {
+            app_drawer_close()
+            q_run_write(false, null, sql)
+        }}),
+        el("button", {"text": "Copy SQL", "onclick": fn(e) { q_copy_text(sql) }}),
+        el("button", {"text": "Cancel", "onclick": fn(e) { app_drawer_close() }})
+    ])])
+}

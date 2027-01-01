@@ -1,0 +1,117 @@
+# Logs view: search the activity log, filter, live tail and export.
+
+OPS_LOG_ACTIONS = ["query", "export", "connect", "tables", "columns", "tunnel stop", "write", "snapshot", "diff", "ask", "fed", "blast",
+                   "indexlab", "diagnose", "pii", "replay", "inspect", "profile", "explain", "discover"]
+OPS_EXPORT_FORMATS = [["kore", "KORE"], ["csv", "CSV"], ["json", "JSON"], ["xlsx", "Excel"], ["parquet", "Parquet"], ["sql", "SQL INSERTs"]]
+
+fn ops_log_filter() {
+    until = time_ms()
+    return {"since": until - ops_num(ops_value("lRange")), "until": until, "target": ops_value("lTarget"), "action": ops_value("lAction"),
+            "status": ops_value("lStatus"), "text": ops_value("lText")}
+}
+
+async fn ops_search_logs() {
+    box = by_id("lResults")
+    if box == null { return null }
+    try {
+        q = ops_log_filter()
+        q["limit"] = 1000
+        r = await app_api("GET", "/api/logs" + app_qs(q), null)
+        evs = r["events"]
+        matched = r["matched"]
+        info = ops_int_text(matched) + " matching event"
+        if matched != 1 { info = info + "s" }
+        if matched > len(evs) { info = info + ", showing the newest " + str(len(evs)) }
+        info = info + " (" + ops_int_text(r["scanned"]) + " in range)  -  " + ops_fmt_time(time_ms(), false)
+        set_text(by_id("lInfo"), info)
+        if len(evs) == 0 {
+            ops_replace(box, [el("div", {"class": "empty", "text": "No events match. dbdoc records queries, exports, connection tests and table browsing from the CLI and this page."})])
+            return null
+        }
+        rows = []
+        for e in evs {
+            status = "error"
+            msg = str(e["error"])
+            if e["text"] != null && e["text"] != "" { msg = msg + "  |  " + str(e["text"]) }
+            if e["ok"] {
+                status = "ok"
+                msg = e["text"]
+            }
+            push(rows, [ops_fmt_time(e["ts"], true), e["source"], e["action"], e["target"], status, e["ms"], e["rows"], msg])
+        }
+        ops_replace(box, [ops_grid(["time", "from", "action", "target", "status", "ms", "rows", "message"], rows, {
+            "bad": fn(row) { return row[4] == "error" },
+            "click": fn(row, i, tr) { ops_log_detail(evs[i], tr) }
+        })])
+    } catch (e) {
+        ops_replace(box, [ops_msg("err", str(e))])
+    }
+}
+
+fn ops_log_detail(e, tr) {
+    nx = tr.nextSibling
+    if nx != null && nx.classList.contains("detailrow") {
+        nx.remove()
+        return null
+    }
+    td = el("td", {"class": "detail", "colspan": 8})
+    when = new Date(e["ts"])
+    append(td, [el("div", {"text": when.toString()})])
+    if e["error"] != null && e["error"] != "" { append(td, [el("div", {"class": "bad-t", "text": "error: " + str(e["error"])})]) }
+    if e["text"] != null && e["text"] != "" { append(td, [el("div", {"text": str(e["text"])})]) }
+    if e["action"] == "query" && e["text"] != null && e["text"] != "" {
+        append(td, [el("div", {"style": "margin-top:6px"}, [el("button", {"text": "Open in Query", "onclick": fn(ev) {
+            ev.stopPropagation()
+            ops_open_in_query(e["target"], e["text"])
+        }})])])
+    }
+    tr.after(el("tr", {"class": "detailrow"}, [td]))
+}
+
+async fn ops_export_logs() {
+    btn = by_id("lExport")
+    if btn == null { return null }
+    app_busy(btn, true, "Saving...")
+    try {
+        body = ops_log_filter()
+        body["format"] = ops_value("lFmt")
+        r = await app_api("POST", "/api/logs/export", body)
+        set_text(by_id("lInfo"), "Saved " + str(r["rows"]) + " events (" + str(r["format"]) + ", " + ops_fmt_bytes(r["bytes"]) + ") to " + str(r["path"]))
+    } catch (e) {
+        set_text(by_id("lInfo"), str(e))
+    }
+    app_busy(btn, false, null)
+}
+
+fn ops_build_logs(box) {
+    acts = [["", "all actions"]]
+    for a in OPS_LOG_ACTIONS { push(acts, [a, a]) }
+    append(box, [
+        el("div", {"class": "sect"}, [
+            el("h2", {"text": "Logs"}),
+            ops_select("lRange", [["900000", "last 15 min"], ["3600000", "last 1 hour"], ["86400000", "last 24 hours"], ["604800000", "last 7 days"], ["2592000000", "last 30 days"]], "86400000", null),
+            el("select", {"id": "lTarget"}),
+            ops_select("lAction", acts, "", null),
+            ops_select("lStatus", [["", "ok and errors"], ["error", "errors only"], ["ok", "ok only"]], "", null),
+            el("input", {"type": "text", "id": "lText", "placeholder": "search text, SQL or error", "style": "width:220px"}),
+            el("button", {"class": "primary", "id": "lSearch", "text": "Search", "onclick": fn(e) { ops_search_logs() }}),
+            ops_check("lLive", "live tail"),
+            el("span", {"class": "grow", "style": "flex:1"}),
+            ops_select("lFmt", OPS_EXPORT_FORMATS, "kore", null),
+            el("button", {"id": "lExport", "text": "Save to Downloads", "onclick": fn(e) { ops_export_logs() }})
+        ]),
+        el("div", {"id": "lInfo", "class": "muted"}),
+        el("div", {"class": "results", "id": "lResults"})
+    ])
+    for id in ["lRange", "lTarget", "lAction", "lStatus"] {
+        by_id(id).addEventListener("change", fn(e) { ops_search_logs() })
+    }
+    by_id("lLive").addEventListener("change", fn(e) { ops_sync_timers() })
+    by_id("lText").addEventListener("keydown", fn(e) { if e.key == "Enter" { ops_search_logs() } })
+    ops_fill_selects()
+}
+
+fn ops_show_logs() {
+    ops_fill_selects()
+    ops_search_logs()
+}

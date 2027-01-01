@@ -1,0 +1,342 @@
+# Query area: the table inspector drawer (columns, indexes, relations with a small ER picture,
+# DDL, profile).
+
+fn q_fmt_num(v) {
+    if v == null || type(v) != "number" || isNaN(v) { return str(v) }
+    a = abs(v)
+    if Number.isInteger(v) || a >= 100 { return Math.round(v).toLocaleString() }
+    return a >= 10 ? v.toFixed(1) : v.toFixed(2)
+}
+
+fn q_fmt_ms(v) {
+    if v == null || type(v) != "number" { return "-" }
+    return v < 1000 ? str(Math.round(v)) + " ms" : (v / 1000).toFixed(2) + " s"
+}
+
+fn q_pct(n, d) {
+    if !d { return "-" }
+    return ((100 * n) / d).toFixed(n && n < d / 1000 ? 2 : 1) + "%"
+}
+
+fn q_short(v) {
+    s = q_is_obj(v) ? json_stringify(v) : str(v)
+    return len(s) > 70 ? slice(s, 0, 70) + "..." : s
+}
+
+fn q_copy_button(text_fn) {
+    b = el("button", {"text": "Copy"})
+    b.onclick = fn(e) {
+        navigator.clipboard.writeText(text_fn())
+        b.textContent = "Copied"
+        set_timeout(fn() { b.textContent = "Copy" }, 1200)
+    }
+    return b
+}
+
+fn q_find_table_s(schema, name) {
+    n = lower(str(name))
+    s = schema ? lower(str(schema)) : null
+    for t in q_st["tables"] {
+        if lower(str(t["name"])) == n && (s == null || lower(str(t["schema"] == null ? "" : t["schema"])) == s) { return t }
+    }
+    return null
+}
+
+# gridTable from the old page: opts {"bad": fn(row), "click": fn(row, i)}.
+fn q_grid_table(columns, rows, opts) {
+    o = opts == null ? {} : opts
+    tb = el("tbody", {})
+    i = 0
+    for row in rows {
+        append(tb, [q_grid_table_row(row, i, o)])
+        i += 1
+    }
+    return el("table", {"class": "grid"}, [el("thead", {}, [el("tr", {}, map(columns, fn(c) { return el("th", {"text": c}) }))]), tb])
+}
+
+fn q_grid_table_row(row, i, o) {
+    bad = o["bad"]
+    click = o["click"]
+    cls = ""
+    if bad != null && bad(row) { cls = "err " }
+    if click != null { cls += "click" }
+    tr = el("tr", {"class": cls}, map(row, fn(v) { return q_cell(v) }))
+    if click != null { tr.addEventListener("click", fn(e) { click(row, i) }) }
+    return tr
+}
+
+fn q_inspector_tab_btn(ins, k, label) {
+    b = el("button", {"text": label, "onclick": fn(e) { q_inspector_show(ins, k) }})
+    b.dataset.k = k
+    return b
+}
+
+fn q_open_inspector(t, tab) {
+    if q_st["target"] == null { return null }
+    b = app_drawer(t["schema"] ? t["schema"] + "." + t["name"] : t["name"], {"wide": true, "action": "Open data", "on_action": fn() {
+        app_drawer_close()
+        app_show_view("query")
+        q_set_sql_run(t["query"])
+    }})
+    ins = {"t": t, "info": null, "prof": null, "target": q_st["target"], "sample": 5000, "names": []}
+    tabs = el("div", {"class": "tabs", "id": "inspTabs"})
+    pane = el("div", {"style": "display:flex;flex-direction:column;gap:10px"})
+    ins["tabs"] = tabs
+    ins["pane"] = pane
+    append(b, [tabs, pane])
+    names = [["structure", "Columns"], ["indexes", "Indexes"], ["relations", "Relations"], ["ddl", "DDL"]]
+    if ins["target"]["lang"] == "sql" { push(names, ["profile", "Profile"]) }
+    ins["names"] = map(names, fn(n) { return n[0] })
+    for n in names { append(tabs, [q_inspector_tab_btn(ins, n[0], n[1])]) }
+    k = tab
+    if !k { k = localStorage.getItem("dbdoc.itab") }
+    if !k { k = "structure" }
+    q_inspector_show(ins, k)
+}
+
+async fn q_inspector_show(ins, k) {
+    if !contains(ins["names"], k) { k = "structure" }
+    tabs = ins["tabs"]
+    pane = ins["pane"]
+    for btn in tabs.children {
+        if btn.dataset.k == k { btn.classList.add("on") } else { btn.classList.remove("on") }
+    }
+    localStorage.setItem("dbdoc.itab", k)
+    if k == "profile" {
+        q_show_profile(ins, pane)
+        return null
+    }
+    t = ins["t"]
+    if ins["info"] == null {
+        q_fill(pane, [q_muted("Reading the catalog...")])
+        try {
+            ins["info"] = await app_api("GET", "/api/table" + app_qs({"target": ins["target"]["name"], "schema": t["schema"], "table": t["name"]}), null)
+        } catch (e) {
+            q_fill(pane, [q_msg("err", str(e))])
+            return null
+        }
+        q_st["colcache"][q_tkey(t["schema"], t["name"])] = map(ins["info"]["columns"], fn(c) { return c["name"] })
+    }
+    on = tabs.querySelector(".on")
+    if on == null || on.dataset.k != k || !by_id("drawer").contains(pane) { return null }
+    q_render_inspector(ins, k, pane)
+}
+
+fn q_lst(v) { return v == null ? [] : v }
+
+fn q_render_inspector(ins, k, pane) {
+    i = ins["info"]
+    st = i["stats"] == null ? {} : i["stats"]
+    cols = q_lst(i["columns"])
+    kids = []
+    if len(q_lst(i["notes"])) > 0 { push(kids, q_msg("warn", "Some details could not be read:" + APP_NL + join(i["notes"], APP_NL))) }
+    if k == "structure" {
+        facts = []
+        if st["kind"] { push(facts, ["Kind", str(st["kind"])]) }
+        if st["rows_exact"] != null { push(facts, ["Rows", q_fmt_num(Number(st["rows_exact"]))]) }
+        else if st["rows_estimate"] != null { push(facts, ["Rows (estimate)", q_fmt_num(Number(st["rows_estimate"]))]) }
+        if st["live_rows"] != null { push(facts, ["Live / dead rows", q_fmt_num(Number(st["live_rows"])) + " / " + q_fmt_num(Number(st["dead_rows"]))]) }
+        if st["total_bytes"] != null { push(facts, ["Size", q_fmt_bytes(Number(st["total_bytes"])) + (st["index_bytes"] != null ? " (indexes " + q_fmt_bytes(Number(st["index_bytes"])) + ")" : "")]) }
+        push(facts, ["Columns", str(len(cols))])
+        for kv in [["seq_scans", "Seq scans"], ["index_scans", "Index scans"], ["last_autovacuum", "Last autovacuum"], ["last_autoanalyze", "Last autoanalyze"], ["owner", "Owner"], ["engine", "Engine"], ["collation", "Collation"], ["created", "Created"], ["updated", "Updated"], ["description", "Comment"]] {
+            v = st[kv[0]]
+            if v != null && v != "" { push(facts, [kv[1], str(v)]) }
+        }
+        push(kids, el("div", {"class": "facts"}, map(facts, fn(f) { return el("div", {}, [el("span", {"class": "muted", "text": f[0]}), el("b", {"text": f[1], "title": f[1]})]) })))
+        push(kids, el("div", {"class": "box"}, [q_grid_table(["key", "column", "type", "null", "default", "comment"], map(cols, fn(c) {
+            return [c["pk"] ? "PK" : "", c["name"], c["type"], c["nullable"] == "NO" ? "not null" : "", c["default"] == null ? "" : str(c["default"]), c["description"] ? c["description"] : ""]
+        }), null)]))
+        push(kids, el("div", {"class": "bar"}, [el("span", {"class": "muted", "text": "Column list:"}), q_copy_button(fn() { return join(map(cols, fn(c) { return c["name"] }), ", ") })]))
+    } else if k == "indexes" {
+        idx = q_lst(i["indexes"])
+        if len(idx) == 0 { push(kids, q_muted("No indexes.")) }
+        else {
+            rows = map(idx, fn(x) {
+                return [x["name"], x["is_unique"] ? "yes" : "", x["is_primary"] ? "yes" : "", x["definition"] ? x["definition"] : "", x["bytes"] != null ? q_fmt_bytes(Number(x["bytes"])) : "", x["scans"] != null ? q_fmt_num(Number(x["scans"])) : ""]
+            })
+            push(kids, el("div", {"class": "box"}, [q_grid_table(["name", "unique", "primary", "definition", "size", "scans"], rows, {"bad": fn(row) { return row[5] == "0" && row[2] != "yes" }})]))
+        }
+        unused = filter(idx, fn(x) { return x["scans"] != null && Number(x["scans"]) == 0 && !x["is_primary"] })
+        if len(unused) > 0 { push(kids, q_muted("Red rows: indexes never used since the stats were reset. They slow writes and may be safe to drop (check replicas first).")) }
+    } else if k == "relations" {
+        fks = q_lst(i["foreign_keys"])
+        refs = q_lst(i["referenced_by"])
+        push(kids, q_er_diagram(i))
+        push(kids, el("h3", {"class": "muted", "style": "margin:4px 0 0;font-size:12px", "text": "THIS TABLE REFERENCES"}))
+        if len(fks) == 0 { push(kids, q_muted("No foreign keys.")) }
+        else {
+            push(kids, el("div", {"class": "box"}, [q_grid_table(["constraint", "columns", "references", "columns there"], map(fks, fn(f) {
+                return [f["name"], f["columns"], (f["ref_schema"] ? f["ref_schema"] + "." : "") + str(f["ref_table"] == null ? "" : f["ref_table"]), f["ref_columns"] ? f["ref_columns"] : (f["definition"] ? f["definition"] : "")]
+            }), {"click": fn(row, n) { q_inspect_link(fks[n]["ref_schema"], fks[n]["ref_table"]) }})]))
+        }
+        push(kids, el("h3", {"class": "muted", "style": "margin:4px 0 0;font-size:12px", "text": "REFERENCED BY"}))
+        if len(refs) == 0 { push(kids, q_muted("No other table points here.")) }
+        else {
+            push(kids, el("div", {"class": "box"}, [q_grid_table(["constraint", "from table", "columns there", "columns here"], map(refs, fn(f) {
+                return [f["name"], (f["from_schema"] ? f["from_schema"] + "." : "") + str(f["from_table"]), f["columns"], f["ref_columns"] ? f["ref_columns"] : ""]
+            }), {"click": fn(row, n) { q_inspect_link(refs[n]["from_schema"], refs[n]["from_table"]) }})]))
+        }
+    } else if k == "ddl" {
+        ddl = i["ddl"] ? str(i["ddl"]) : "-- no DDL available"
+        ty = i["type"]
+        src = st["view_sql"] || ty == "mysql" || ty == "sqlite" || ty == "duckdb" ? "From the database" : "Rebuilt from the catalog"
+        push(kids, el("div", {"class": "bar"}, [
+            el("span", {"class": "muted", "text": src}), el("span", {"class": "grow"}),
+            q_copy_button(fn() { return ddl }),
+            el("button", {"text": "Open in editor", "onclick": fn(e) {
+                app_drawer_close()
+                app_show_view("query")
+                by_id("sql").value = ddl
+            }})
+        ]))
+        push(kids, el("pre", {"class": "code", "text": ddl}))
+    }
+    q_fill(pane, kids)
+}
+
+fn q_inspect_link(schema, table) {
+    t = q_find_table_s(schema, table)
+    if t != null { q_open_inspector(t, "relations") }
+}
+
+# ---- small ER picture: referencing tables left, this table in the middle, referenced right ----
+Q_ER = {"W": 200, "RH": 16, "HH": 22, "GAP": 18, "X": [10, 300, 590]}
+
+fn q_er_box_h(n) { return Q_ER["HH"] + max(1, n) * Q_ER["RH"] + 6 }
+
+fn q_er_cut(s, n) { return len(s) > n ? slice(s, 0, n - 1) + "..." : s }
+
+fn q_er_box(x, y, title, rows, me) {
+    w = Q_ER["W"]
+    hh = Q_ER["HH"]
+    kids = [
+        svg("rect", {"x": x, "y": y, "width": w, "height": q_er_box_h(len(rows)), "rx": 6, "class": "eb"}),
+        svg("rect", {"x": x, "y": y, "width": w, "height": hh, "rx": 6, "class": "eh"}),
+        svg("text", {"x": x + 8, "y": y + 15, "font-weight": "700", "text": q_er_cut(title, 28)})
+    ]
+    n = 0
+    for r in rows {
+        push(kids, svg("text", {"x": x + 8, "y": y + hh + 13 + n * Q_ER["RH"], "text": q_er_cut(str(r), 30)}))
+        n += 1
+    }
+    push(kids, svg("title", {"text": title}))
+    return svg("g", {"class": "t" + (me ? " me" : "")}, kids)
+}
+
+fn q_er_diagram(i) {
+    cx = Q_ER["X"]
+    w = Q_ER["W"]
+    hh = Q_ER["HH"]
+    items = []
+    ly = 10
+    ry = 10
+    for f in q_lst(i["referenced_by"]) {
+        cols = split(str(f["columns"]), ", ")
+        push(items, {"schema": f["from_schema"], "table": f["from_table"], "cols": cols, "x": cx[0], "y": ly, "side": "l"})
+        ly += q_er_box_h(len(cols)) + Q_ER["GAP"]
+    }
+    for f in q_lst(i["foreign_keys"]) {
+        cols = filter(split(str(f["ref_columns"] == null ? "" : f["ref_columns"]), ", "), fn(x) { return x != "" })
+        push(items, {"schema": f["ref_schema"], "table": f["ref_table"] == null ? "?" : f["ref_table"], "cols": cols, "x": cx[2], "y": ry, "side": "r"})
+        ry += q_er_box_h(len(cols)) + Q_ER["GAP"]
+    }
+    all_cols = q_lst(i["columns"])
+    me_cols = map(slice(all_cols, 0, 14), fn(c) { return (c["pk"] ? "PK " : "") + c["name"] })
+    if len(all_cols) > 14 { push(me_cols, "... " + str(len(all_cols) - 14) + " more") }
+    me_h = q_er_box_h(len(me_cols))
+    hgt = max(ly, ry, me_h + 20)
+    me_y = max(10, (hgt - me_h) / 2)
+    width = cx[2] + w + 10
+    parts = []
+    for it in items {
+        y1 = it["y"] + hh / 2
+        y2 = me_y + hh / 2
+        d = ""
+        if it["side"] == "l" {
+            d = "M" + str(it["x"] + w) + " " + str(y1) + " C" + str(cx[1] - 40) + " " + str(y1) + " " + str(cx[1] - 50) + " " + str(y2) + " " + str(cx[1]) + " " + str(y2)
+        } else {
+            d = "M" + str(cx[1] + w) + " " + str(y2) + " C" + str(cx[2] - 50) + " " + str(y2) + " " + str(cx[2] - 40) + " " + str(y1) + " " + str(it["x"]) + " " + str(y1)
+        }
+        push(parts, svg("path", {"d": d}))
+    }
+    push(parts, q_er_box(cx[1], me_y, (i["schema"] ? i["schema"] + "." : "") + str(i["table"]), me_cols, true))
+    for it in items { push(parts, q_er_item(it)) }
+    s = svg("svg", {"width": width, "height": hgt, "viewBox": "0 0 " + str(width) + " " + str(hgt)}, parts)
+    kids = [s]
+    if len(items) == 0 { push(kids, el("div", {"class": "muted", "style": "padding:6px 10px", "text": "No foreign keys in or out of this table."})) }
+    return el("div", {"class": "erd"}, kids)
+}
+
+fn q_er_item(it) {
+    g = q_er_box(it["x"], it["y"], (it["schema"] ? it["schema"] + "." : "") + str(it["table"]), it["cols"], false)
+    g.addEventListener("click", fn(e) { q_inspect_link(it["schema"], it["table"]) })
+    return g
+}
+
+# ---- profile tab ----
+fn q_show_profile(ins, pane) {
+    sample = el("select", {}, map([1000, 5000, 20000, 50000], fn(n) { return el("option", {"value": str(n), "text": n.toLocaleString() + " rows"}) }))
+    sample.value = str(ins["sample"])
+    go = el("button", {"class": "primary", "id": "btnProfile", "text": ins["prof"] != null ? "Profile again" : "Profile"})
+    out = el("div", {"style": "display:flex;flex-direction:column;gap:8px"})
+    q_fill(pane, [
+        q_muted("Reads the first rows and shows, per column: value types, empty values, distinct values, range, lengths and the most common values."),
+        el("div", {"class": "bar"}, [el("span", {"class": "muted", "text": "read"}), sample, go]), out
+    ])
+    go.onclick = fn(e) { q_profile_go(ins, sample, go, out) }
+    if ins["prof"] != null { q_render_profile(ins["prof"], out) }
+}
+
+async fn q_profile_go(ins, sample, go, out) {
+    if ins["target"]["prod"] && !by_id("prodOk").checked {
+        q_fill(out, [q_msg("warn", "This is a production target. Tick 'I know this is production' first.")])
+        return null
+    }
+    ins["sample"] = Number(sample.value)
+    app_busy(go, true, "Reading...")
+    q_fill(out, [q_muted("Reading up to " + ins["sample"].toLocaleString() + " rows...")])
+    t = ins["t"]
+    try {
+        ins["prof"] = await app_api("POST", "/api/profile", {"target": ins["target"]["name"], "schema": t["schema"], "table": t["name"], "sample": ins["sample"], "confirm_prod": by_id("prodOk").checked})
+        q_render_profile(ins["prof"], out)
+    } catch (e) {
+        q_fill(out, [q_msg("err", str(e))])
+    }
+    app_busy(go, false, null)
+    go.textContent = "Profile again"
+}
+
+fn q_profile_col(p, c) {
+    present = p["rows"] - c["nulls"]
+    kinds_d = c["kinds"] == null ? {} : c["kinds"]
+    kk = keys(kinds_d)
+    kinds = ""
+    if len(kk) > 1 { kinds = join(map(kk, fn(k) { return k + " " + q_pct(kinds_d[k], p["rows"]) }), ", ") }
+    else if len(kk) == 0 { kinds = "all null" }
+    stats = ["null " + q_pct(c["nulls"], p["rows"]), "distinct " + q_fmt_num(c["distinct"]) + (c["unique"] ? " (all unique)" : "")]
+    if c["min"] != null { push(stats, "min " + q_short(c["min"]) + "   max " + q_short(c["max"])) }
+    if c["mean"] != null { push(stats, "mean " + q_fmt_num(c["mean"])) }
+    if c["avg_len"] != null { push(stats, "length " + str(c["min_len"]) + " - " + str(c["max_len"]) + " (avg " + q_fmt_num(c["avg_len"]) + ")") }
+    tops = el("div", {})
+    if !c["unique"] {
+        for tv in q_lst(c["top"]) {
+            append(tops, [el("div", {"class": "tv", "title": q_cell_text(tv["value"])}, [
+                el("span", {"class": "tvb", "style": "width:" + ((100 * tv["count"]) / max(present, 1)).toFixed(1) + "%"}),
+                el("span", {"class": "tvl", "text": q_short(tv["value"])}),
+                el("span", {"class": "tvc", "text": q_fmt_num(tv["count"]) + "  " + q_pct(tv["count"], p["rows"])})
+            ])])
+        }
+    }
+    return el("div", {"class": "pcol"}, [
+        el("div", {"class": "pch"}, [el("b", {"text": c["name"]}), kinds != "" ? el("span", {"class": "badge", "text": kinds}) : null]),
+        el("div", {"class": "fill", "title": "filled " + q_pct(present, p["rows"])}, [el("i", {"style": "width:" + ((100 * present) / max(p["rows"], 1)).toFixed(1) + "%"})]),
+        el("div", {"class": "pd", "text": join(stats, "    ")}), tops
+    ])
+}
+
+fn q_render_profile(p, out) {
+    whole = p["rows"] < p["sample"] ? " - the whole table" : " - the first " + p["sample"].toLocaleString() + " rows, not a random sample"
+    kids = [q_muted(p["rows"].toLocaleString() + " rows read in " + q_fmt_ms(p["ms"]) + whole)]
+    for c in q_lst(p["columns"]) { push(kids, q_profile_col(p, c)) }
+    q_fill(out, kids)
+}

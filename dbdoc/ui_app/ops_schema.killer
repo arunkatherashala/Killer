@@ -1,0 +1,208 @@
+# Schema view: diff two sides (live or saved snapshots), migration SQL, snapshots and the timeline.
+
+ops_sch = {"inited": false, "last": null, "view": "changes"}
+OPS_SCH_COLORS = {"+": "ok-t", "-": "bad-t", "~": "warn"}
+
+async fn ops_schema_snaps(target, sel_id) {
+    s = by_id(sel_id)
+    cur = s.value
+    ops_replace(s, [el("option", {"value": "", "text": "now (live)"})])
+    if target == null || target == "" { return [] }
+    tl = []
+    try {
+        r = await app_api("GET", "/api/snapshots" + app_qs({"target": target, "limit": 50}), null)
+        tl = r["timeline"]
+    } catch (e) {
+        tl = []
+    }
+    if tl == null { tl = [] }
+    found = false
+    for x in tl {
+        append(s, [el("option", {"value": x["file"], "text": "snapshot " + str(x["taken"])})])
+        if x["file"] == cur { found = true }
+    }
+    if cur != "" && found { s.value = cur }
+    return tl
+}
+
+fn ops_schema_init() {
+    if !ops_sch["inited"] {
+        ops_sch["inited"] = true
+        names = ops_target_names()
+        left = by_id("sLeft")
+        right = by_id("sRight")
+        if app_state["target"] != null { left.value = app_state["target"]["name"] }
+        if len(names) > 1 && right.value == left.value {
+            for n in names {
+                if n != left.value {
+                    right.value = n
+                    break
+                }
+            }
+        }
+    }
+    ops_schema_left_changed()
+    ops_schema_snaps(ops_value("sRight"), "sRightSnap")
+}
+
+async fn ops_schema_left_changed() {
+    tl = await ops_schema_snaps(ops_value("sLeft"), "sLeftSnap")
+    ops_schema_timeline(tl)
+}
+
+fn ops_schema_changes_table(changes) {
+    if len(changes) == 0 { return ops_msg("ok", "No differences.") }
+    tb = el("tbody")
+    for c in changes {
+        cls = OPS_SCH_COLORS[c["change"]]
+        if cls == null { cls = "" }
+        append(tb, [el("tr", {}, [el("td", {"class": cls, "text": c["change"]}), ops_sch_td(c["object"]), ops_sch_td(c["table"]),
+                                  ops_sch_td(c["name"]), ops_sch_td(c["before"]), ops_sch_td(c["after"])])])
+    }
+    return el("table", {"class": "grid"}, [ops_thead(["", "object", "table", "name", "before", "after"]), tb])
+}
+
+fn ops_sch_td(v) {
+    t = ""
+    if v != null { t = str(v) }
+    return el("td", {"text": t})
+}
+
+fn ops_schema_render() {
+    r = ops_sch["last"]
+    out = by_id("sOut")
+    if ops_sch["view"] == "changes" { by_id("svChanges").classList.add("on") } else { by_id("svChanges").classList.remove("on") }
+    if ops_sch["view"] == "sql" { by_id("svSql").classList.add("on") } else { by_id("svSql").classList.remove("on") }
+    if r == null { return null }
+    if ops_sch["view"] == "sql" {
+        sql = r["sql"]
+        if sql == null { sql = "" }
+        left = r["left"]
+        pre = el("pre", {"class": "disc-json", "text": sql})
+        copy = el("button", {"text": "Copy SQL", "onclick": fn(e) { ops_copy(sql) }})
+        open = el("button", {"text": "Open in a query tab", "title": "Review it there; running it needs Write mode", "onclick": fn(e) { ops_schema_open_sql(left, sql) }})
+        ops_replace(out, [el("div", {"class": "bar"}, [copy, open, el("span", {"class": "muted", "text": "Review before running: DROP lines lose data."})]), pre])
+    } else {
+        ch = r["changes"]
+        if ch == null { ch = [] }
+        ops_replace(out, [ops_schema_changes_table(ch)])
+    }
+}
+
+fn ops_schema_open_sql(left, sql) {
+    target = ops_value("sLeft")
+    if app_target(target) == null { target = left }
+    app_show_view("query")
+    app_emit("open_sql", {"sql": sql, "target": target, "run": false})
+}
+
+fn ops_sch_side(t, s) {
+    if s != null && s != "" { return {"target": t, "snapshot": s} }
+    return {"target": t}
+}
+
+async fn ops_schema_diff() {
+    body = {"left": ops_sch_side(ops_value("sLeft"), ops_value("sLeftSnap")), "right": ops_sch_side(ops_value("sRight"), ops_value("sRightSnap"))}
+    if body["left"]["target"] == "" || body["right"]["target"] == "" { return null }
+    btn = by_id("sDiff")
+    app_busy(btn, true, "Comparing...")
+    ops_replace(by_id("sInfo"), [el("div", {"class": "muted", "text": "Reading both catalogs..."})])
+    try {
+        r = await app_api("POST", "/api/diff", body)
+        ops_sch["last"] = r
+        kind = "ok"
+        if len(r["changes"]) > 0 { kind = "warn" }
+        kids = [ops_msg(kind, str(r["left"]) + " (" + str(r["left_taken"]) + ") -> " + str(r["right"]) + " (" + str(r["right_taken"]) + "): " + str(r["summary"]))]
+        notes = r["notes"]
+        if notes == null { notes = [] }
+        for n in notes { push(kids, el("div", {"class": "muted", "text": "note: " + str(n)})) }
+        ops_replace(by_id("sInfo"), kids)
+        ops_schema_render()
+    } catch (e) {
+        ops_replace(by_id("sInfo"), [ops_msg("err", str(e))])
+    }
+    app_busy(btn, false, null)
+}
+
+async fn ops_schema_save() {
+    t = ops_value("sLeft")
+    if t == "" { return null }
+    btn = by_id("sSnap")
+    app_busy(btn, true, "Saving...")
+    try {
+        r = await app_api("POST", "/api/snapshot", {"target": t})
+        ops_replace(by_id("sInfo"), [ops_msg("ok", "Saved " + str(r["tables"]) + " tables of " + t + " to " + str(r["path"]))])
+        await ops_schema_left_changed()
+    } catch (e) {
+        ops_replace(by_id("sInfo"), [ops_msg("err", str(e))])
+    }
+    app_busy(btn, false, null)
+}
+
+fn ops_schema_timeline(tl) {
+    box = by_id("sTimeline")
+    if len(tl) == 0 {
+        ops_replace(box, [el("div", {"class": "muted", "text": "No snapshots yet. Save one now and again after the next release to see what moved."})])
+        return null
+    }
+    rows = []
+    for x in tl { push(rows, ops_schema_tl_row(x)) }
+    ops_replace(box, rows)
+}
+
+fn ops_schema_tl_row(x) {
+    ch = x["changes"]
+    if ch == null { ch = [] }
+    det = null
+    if len(ch) > 0 {
+        det = ops_schema_changes_table(ch)
+        det.style.display = "none"
+    }
+    scls = "muted"
+    if len(ch) > 0 { scls = "warn" }
+    hcls = "snip"
+    if det != null { hcls = "snip pt" }
+    head = el("div", {"class": hcls, "onclick": fn(e) {
+        if det != null {
+            if det.style.display != "" { det.style.display = "" } else { det.style.display = "none" }
+        }
+    }}, [el("span", {"class": "sn", "text": str(x["taken"])}), el("span", {"class": "muted", "text": str(x["tables"]) + " tables"}), el("span", {"class": scls, "text": str(x["summary"])})])
+    return el("div", {"style": "margin:4px 0"}, [head, det])
+}
+
+fn ops_build_schema(box) {
+    box.classList.add("scroll")
+    append(box, [
+        el("div", {"class": "sect"}, [
+            el("h2", {"text": "Schema diff"}),
+            el("select", {"id": "sLeft", "title": "Left side: the schema you have", "onchange": fn(e) { ops_schema_left_changed() }}),
+            el("select", {"id": "sLeftSnap", "title": "Now, or a saved snapshot"}),
+            el("span", {"class": "muted", "text": "to"}),
+            el("select", {"id": "sRight", "title": "Right side: the schema you want", "onchange": fn(e) { ops_schema_snaps(ops_value("sRight"), "sRightSnap") }}),
+            el("select", {"id": "sRightSnap", "title": "Now, or a saved snapshot"}),
+            el("button", {"class": "primary", "id": "sDiff", "text": "Compare", "onclick": fn(e) { ops_schema_diff() }}),
+            el("span", {"class": "grow", "style": "flex:1"}),
+            el("button", {"id": "sSnap", "text": "Save snapshot of left", "title": "Save the left target's schema now, to compare against later", "onclick": fn(e) { ops_schema_save() }})
+        ]),
+        el("div", {"id": "sInfo"}),
+        el("div", {"class": "tabs", "id": "sView", "style": "margin:6px 0"}, [
+            el("button", {"id": "svChanges", "class": "on", "text": "Changes", "onclick": fn(e) {
+                ops_sch["view"] = "changes"
+                ops_schema_render()
+            }}),
+            el("button", {"id": "svSql", "text": "Migration SQL", "title": "SQL that makes the left side match the right side", "onclick": fn(e) {
+                ops_sch["view"] = "sql"
+                ops_schema_render()
+            }})
+        ]),
+        el("div", {"id": "sOut", "class": "results"}, [el("div", {"class": "empty", "text": "Pick two targets, or a target and one of its saved snapshots, and press Compare. Only the catalog is read."})]),
+        el("div", {"class": "sect", "style": "margin-top:14px"}, [el("h2", {"text": "Timeline"}), el("span", {"class": "muted", "id": "sTlInfo", "text": "saved snapshots of the left target, newest first"})]),
+        el("div", {"id": "sTimeline"})
+    ])
+    ops_fill_selects()
+}
+
+fn ops_show_schema() {
+    ops_fill_selects()
+    ops_schema_init()
+}

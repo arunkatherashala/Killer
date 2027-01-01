@@ -1,0 +1,301 @@
+# Command palette: Ctrl+K / Cmd+K or the header button. Fuzzy search over commands, targets,
+# tables of the current target and the query history.
+
+WOW_PAL = {"open": false, "items": [], "shown": [], "sel": 0, "tables": {}, "loading": {}}
+
+fn wow_palette_init() {
+    hr = by_id("hdrRight")
+    if hr != null {
+        mac = index_of(str(navigator.platform), "Mac") >= 0
+        k = mac ? "⌘K" : "Ctrl K"
+        b = el("button", {"class": "wow-kbtn", "id": "wowPalBtn", "title": "Search commands, targets, tables and history",
+            "onclick": fn(e) { e.stopPropagation(); wow_palette_open() }}, [
+            el("span", {"class": "wow-kbtn-i", "text": "⌕"}), el("span", {"class": "wow-kbtn-t", "text": "Search…"}), el("kbd", {"text": k})])
+        hr.insertBefore(b, hr.firstChild)
+    }
+    document.addEventListener("keydown", fn(e) {
+        if (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key == "k" || e.key == "K") {
+            e.preventDefault()
+            e.stopPropagation()
+            if WOW_PAL["open"] { wow_palette_close() } else { wow_palette_open() }
+        }
+    }, true)
+    app_on("target", fn(t) { if t != null { wow_pal_tables(t["name"]) } })
+    app_command("wow.palette", "Open command palette", "General", fn() { wow_palette_open() }, "Ctrl+K")
+}
+
+fn wow_pal_recent() {
+    r = local_get("dbdoc.wow.recent", [])
+    if type(r) != "array" { r = [] }
+    return r
+}
+
+fn wow_pal_remember(id) {
+    r = [id]
+    for x in wow_pal_recent() { if x != id && len(r) < 8 { push(r, x) } }
+    local_set("dbdoc.wow.recent", r)
+}
+
+# Tables of a target for the palette, cached per target.
+async fn wow_pal_tables(name) {
+    if name == null || WOW_PAL["tables"][name] != null || WOW_PAL["loading"][name] == true { return null }
+    WOW_PAL["loading"][name] = true
+    try {
+        r = await app_api("GET", "/api/tables" + app_qs({"target": name}), null)
+        WOW_PAL["tables"][name] = r["tables"]
+    } catch (e) {
+        WOW_PAL["tables"][name] = []
+    }
+    WOW_PAL["loading"][name] = false
+    if WOW_PAL["open"] { wow_pal_collect(); wow_pal_filter() }
+}
+
+fn wow_pal_item(id, label, group, hint, keys, icon, f) {
+    return {"id": id, "label": label, "group": group, "hint": hint, "keys": keys, "icon": icon, "run": f}
+}
+
+fn wow_pal_group_icon(g) {
+    m = {"Views": "▦", "Tools": "⚒", "Appearance": "◐", "General": "⌘", "Targets": "◉", "Tables": "▤", "History": "↺", "Recent": "★", "ER diagram": "⬡", "Charts": "▥", "Home": "⌂", "Query": "▶"}
+    i = m[g]
+    if i == null { return "›" }
+    return i
+}
+
+fn wow_pal_collect() {
+    items = []
+    for c in app_commands {
+        if c["id"] != "wow.palette" {
+            push(items, wow_pal_item(c["id"], c["label"], c["group"] == null ? "Commands" : c["group"], null, c["keys"], null, c["run"]))
+        }
+    }
+    cur = wow_target_name()
+    for t in app_state["targets"] {
+        nm = t["name"]
+        hint = str(t["label"]) + (t["prod"] ? " · production" : "")
+        push(items, wow_pal_item("target." + nm, "Open target " + nm, "Targets", hint, null, null, fn() {
+            app_emit("select_target", nm)
+            if wow_has_view("query") && app_state["view"] == "home" { app_show_view("query") }
+        }))
+    }
+    if cur != null {
+        tabs = WOW_PAL["tables"][cur]
+        if tabs != null {
+            n = 0
+            for tb in tabs {
+                if n < 400 {
+                    n = n + 1
+                    full = (tb["schema"] != null && tb["schema"] != "" ? tb["schema"] + "." : "") + tb["name"]
+                    q = tb["query"]
+                    tname = tb["name"]
+                    tsch = tb["schema"]
+                    if q != null {
+                        push(items, wow_pal_item("table.q." + cur + "." + full, "Query table " + full, "Tables", cur + (tb["kind"] != null ? " · " + str(tb["kind"]) : ""), null, null, fn() {
+                            wow_open_sql(q, cur, true)
+                        }))
+                    }
+                    push(items, wow_pal_item("table.er." + cur + "." + full, "Show " + full + " in ER diagram", "Tables", cur, null, null, fn() {
+                        wow_er_focus_table(cur, tsch, tname)
+                    }))
+                }
+            }
+        }
+    }
+    hist = local_get("dbdoc.history", [])
+    if type(hist) == "array" {
+        n = 0
+        for h in hist {
+            if n < 40 && type(h) == "dict" && h["sql"] != null {
+                n = n + 1
+                sql = h["sql"]
+                tg = h["target"]
+                push(items, wow_pal_item("hist." + str(n), wow_trunc(wow_one_line(sql), 110), "History", str(tg), null, null, fn() {
+                    wow_open_sql(sql, tg, false)
+                }))
+            }
+        }
+    }
+    WOW_PAL["items"] = items
+}
+
+fn wow_palette_open() {
+    if WOW_PAL["open"] { return null }
+    WOW_PAL["open"] = true
+    WOW_PAL["sel"] = 0
+    shell_close_tools()
+    wow_theme_close()
+    cur = wow_target_name()
+    if cur != null { wow_pal_tables(cur) }
+    wow_pal_collect()
+    inp = el("input", {"class": "wow-pal-in", "id": "wowPalIn", "type": "text", "placeholder": "Type a command, target, table or past query…", "autocomplete": "off", "spellcheck": "false"})
+    list = el("div", {"class": "wow-pal-list", "id": "wowPalList", "role": "listbox"})
+    foot = el("div", {"class": "wow-pal-foot"}, [
+        el("span", {}, [el("kbd", {"text": "↑"}), el("kbd", {"text": "↓"}), " navigate"]),
+        el("span", {}, [el("kbd", {"text": "↵"}), " run"]),
+        el("span", {}, [el("kbd", {"text": "esc"}), " close"]),
+        el("span", {"class": "wow-pal-count", "id": "wowPalCount"})
+    ])
+    panel = el("div", {"class": "wow-pal", "onclick": fn(e) { e.stopPropagation() }}, [
+        el("div", {"class": "wow-pal-top"}, [el("span", {"class": "wow-pal-glass", "text": "⌕"}), inp, el("kbd", {"text": "esc"})]),
+        list, foot])
+    ov = el("div", {"class": "wow-pal-ov", "id": "wowPal", "onclick": fn(e) { wow_palette_close() }}, [panel])
+    document.body.appendChild(ov)
+    inp.addEventListener("input", fn(e) { WOW_PAL["sel"] = 0; wow_pal_filter() })
+    inp.addEventListener("keydown", fn(e) { wow_pal_key(e) })
+    wow_pal_filter()
+    set_timeout(fn() { inp.focus() }, 0)
+}
+
+fn wow_palette_close() {
+    WOW_PAL["open"] = false
+    o = by_id("wowPal")
+    if o != null { o.remove() }
+}
+
+fn wow_pal_key(e) {
+    k = e.key
+    n = len(WOW_PAL["shown"])
+    if k == "ArrowDown" || (k == "n" && e.ctrlKey) {
+        e.preventDefault()
+        if n > 0 { WOW_PAL["sel"] = (WOW_PAL["sel"] + 1) % n }
+        wow_pal_mark()
+    } else if k == "ArrowUp" || (k == "p" && e.ctrlKey) {
+        e.preventDefault()
+        if n > 0 { WOW_PAL["sel"] = (WOW_PAL["sel"] - 1 + n) % n }
+        wow_pal_mark()
+    } else if k == "PageDown" {
+        e.preventDefault()
+        if n > 0 { WOW_PAL["sel"] = min(n - 1, WOW_PAL["sel"] + 8) }
+        wow_pal_mark()
+    } else if k == "PageUp" {
+        e.preventDefault()
+        WOW_PAL["sel"] = max(0, WOW_PAL["sel"] - 8)
+        wow_pal_mark()
+    } else if k == "Enter" {
+        e.preventDefault()
+        if n > 0 { wow_pal_run(WOW_PAL["shown"][WOW_PAL["sel"]]) }
+    } else if k == "Escape" {
+        e.preventDefault()
+        e.stopPropagation()
+        wow_palette_close()
+    }
+}
+
+fn wow_pal_run(it) {
+    wow_palette_close()
+    wow_pal_remember(it["id"])
+    f = it["run"]
+    try { f() } catch (err) { app_toast("err", str(err)) }
+}
+
+fn wow_pal_filter() {
+    inp = by_id("wowPalIn")
+    if inp == null { return null }
+    q = trim(inp.value)
+    shown = []
+    if q == "" {
+        rec = wow_pal_recent()
+        byid = {}
+        for it in WOW_PAL["items"] { byid[it["id"]] = it }
+        seen = {}
+        for id in rec {
+            it = byid[id]
+            if it != null {
+                x = dict_merge(it, {"group": "Recent", "marks": [], "ogroup": it["group"]})
+                push(shown, x)
+                seen[id] = true
+            }
+        }
+        order = ["Views", "General", "Targets", "Tools", "Appearance", "Home", "ER diagram", "Charts", "Tables", "History"]
+        groups = {}
+        for it in WOW_PAL["items"] {
+            if seen[it["id"]] != true {
+                g = it["group"]
+                if groups[g] == null { groups[g] = [] }
+                push(groups[g], dict_merge(it, {"marks": []}))
+            }
+        }
+        for g in order {
+            if groups[g] != null {
+                lim = g == "Tables" || g == "History" ? 6 : 40
+                for k in range(min(lim, len(groups[g]))) { push(shown, groups[g][k]) }
+            }
+        }
+        for g in keys(groups) {
+            if index_of(order, g) < 0 { for it in groups[g] { push(shown, it) } }
+        }
+    } else {
+        scored = []
+        for it in WOW_PAL["items"] {
+            m = wow_fuzzy(q, it["label"])
+            hm = null
+            if m == null && it["hint"] != null {
+                hm = wow_fuzzy(q, it["hint"])
+                if hm != null { m = {"score": hm["score"] - 30, "marks": []} }
+            }
+            if m == null {
+                gm = wow_fuzzy(q, it["group"] + " " + it["label"])
+                if gm != null { m = {"score": gm["score"] - 20, "marks": []} }
+            }
+            if m != null {
+                boost = 0
+                if it["group"] == "History" { boost = -8 }
+                if it["group"] == "Tables" { boost = -2 }
+                push(scored, dict_merge(it, {"marks": m["marks"], "score": m["score"] + boost}))
+            }
+        }
+        shown = slice(sorted(scored, fn(x) { return -x["score"] }), 0, 80)
+    }
+    WOW_PAL["shown"] = shown
+    if WOW_PAL["sel"] >= len(shown) { WOW_PAL["sel"] = 0 }
+    wow_pal_render(q)
+}
+
+fn wow_pal_render(q) {
+    list = by_id("wowPalList")
+    if list == null { return null }
+    clear_children(list)
+    shown = WOW_PAL["shown"]
+    cnt = by_id("wowPalCount")
+    if cnt != null { cnt.textContent = wow_plural(len(shown), "result") }
+    if len(shown) == 0 {
+        append(list, [wow_empty("⌕", "No matches for “" + q + "”", "Try fewer letters - matching is fuzzy, so “qacc” finds “Query table accounts”.", null)])
+        return null
+    }
+    last = null
+    rows = []
+    for i in range(len(shown)) {
+        it = shown[i]
+        g = it["group"]
+        if q == "" && g != last {
+            push(rows, el("div", {"class": "wow-pal-g", "text": g}))
+            last = g
+        }
+        ig = it["ogroup"] != null ? it["ogroup"] : g
+        kids = [el("span", {"class": "wow-pal-ic", "text": wow_pal_group_icon(ig)}),
+                el("span", {"class": "wow-pal-l"}, wow_marked(it["label"], it["marks"]))]
+        if it["hint"] != null { push(kids, el("span", {"class": "wow-pal-h", "text": it["hint"]})) }
+        if q != "" { push(kids, el("span", {"class": "wow-pal-gb", "text": ig})) }
+        if it["keys"] != null { push(kids, el("kbd", {"text": it["keys"]})) }
+        idx = i
+        row = el("div", {"class": "wow-pal-it", "role": "option", "data-i": str(i),
+            "onmousemove": fn(e) { if WOW_PAL["sel"] != idx { WOW_PAL["sel"] = idx; wow_pal_mark() } },
+            "onclick": fn(e) { wow_pal_run(it) }}, kids)
+        push(rows, row)
+    }
+    append(list, rows)
+    wow_pal_mark()
+}
+
+fn wow_pal_mark() {
+    list = by_id("wowPalList")
+    if list == null { return null }
+    sel = str(WOW_PAL["sel"])
+    for n in list.querySelectorAll(".wow-pal-it") {
+        if n.getAttribute("data-i") == sel {
+            n.classList.add("on")
+            n.scrollIntoView({"block": "nearest"})
+        } else {
+            n.classList.remove("on")
+        }
+    }
+}

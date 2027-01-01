@@ -1,5 +1,32 @@
-# Wow area (owner: new UI features). Stub until built.
+# Wow area (owner: new UI features): themes, command palette, home dashboard, ER diagram,
+# charts from results and visual query plans. Every name starts with wow_.
+
+import "wow_util.killer"
+import "wow_style.killer"
+import "wow_theme.killer"
+import "wow_palette.killer"
+import "wow_home.killer"
+import "wow_er.killer"
+import "wow_chart.killer"
+import "wow_plan.killer"
 
 fn wow_init() {
+    wow_style()
+    wow_theme_init()
+    wow_palette_init()
+    wow_home_init()
+    wow_er_init()
+    wow_chart_init()
+    wow_plan_init()
+    app_on("view", fn(id) { wow_view_anim(id) })
     return null
+}
+
+# Fade/slide the view that just became visible (skipped with reduce motion through CSS).
+fn wow_view_anim(id) {
+    box = by_id("view_" + id)
+    if box == null { return null }
+    box.classList.remove("wow-enter")
+    w = box.offsetWidth
+    box.classList.add("wow-enter")
 }

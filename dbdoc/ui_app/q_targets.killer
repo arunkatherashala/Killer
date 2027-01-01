@@ -1,0 +1,198 @@
+# Query area: overview, targets sidebar, target selection, tables list and columns.
+
+fn q_placeholder(lang) {
+    q = "\""
+    if lang == "redis" { return "SCAN 0 MATCH user:* COUNT 100" }
+    if lang == "mongo" { return "db.orders.find({status: 'open'}).sort({_id: -1}).limit(100)" }
+    if lang == "search" {
+        return "GET my-index/_search" + APP_NL + "{" + q + "query" + q + ": {" + q + "match" + q + ": {" + q + "status" + q + ": " + q + "open" + q + "}}, " + q + "size" + q + ": 50}" + APP_NL + APP_NL + "or SQL: SELECT status, count(*) FROM my-index GROUP BY status"
+    }
+    if lang == "partiql" { return "SELECT * FROM " + q + "orders" + q + " WHERE " + q + "pk" + q + " = 'a1'" }
+    return "select * from my_table limit 100"
+}
+
+async fn q_load_overview() {
+    o = await app_api("GET", "/api/overview", null)
+    app_state["targets"] = o["targets"] == null ? [] : o["targets"]
+    app_state["tunnels"] = o["tunnels"] == null ? [] : o["tunnels"]
+    app_state["max_rows"] = o["max_rows"]
+    app_state["overview"] = o
+    set_text(by_id("cfg"), "dbdoc " + str(o["version"]) + "  -  " + str(o["config"]))
+    mr = by_id("maxRows")
+    if mr != null && !mr.value { mr.value = str(o["max_rows"]) }
+    q_render_targets()
+    app_emit("overview", o)
+    return o
+}
+
+# The old refreshTunnels: re-read the overview so tunnel dots stay current.
+async fn q_refresh_tunnels() {
+    try {
+        o = await app_api("GET", "/api/overview", null)
+        app_state["tunnels"] = o["tunnels"] == null ? [] : o["tunnels"]
+        app_state["overview"] = o
+        q_render_targets()
+        app_emit("overview", o)
+    } catch (e) { return null }
+}
+
+fn q_target_row(t) {
+    up = app_tunnel_up(t["name"])
+    title = "direct"
+    if t["tunnel"] { title = up ? "tunnel up" : "tunnel down" }
+    cur = q_st["target"]
+    sel = cur != null && cur["name"] == t["name"]
+    return el("div", {"class": "target" + (sel ? " sel" : ""), "onclick": fn(e) { q_select_target(t["name"]) }}, [
+        el("span", {"class": "dot" + (up ? " up" : ""), "title": title}),
+        el("span", {"class": "name", "text": t["name"], "title": t["where"]}),
+        el("span", {"class": "badge", "text": t["type"]}),
+        t["prod"] ? el("span", {"class": "badge prod", "text": "prod"}) : null
+    ])
+}
+
+fn q_render_targets() {
+    box = by_id("targets")
+    if box == null { return null }
+    clear_children(box)
+    ts = app_state["targets"]
+    if len(ts) == 0 { append(box, [el("div", {"class": "muted", "style": "padding:0 8px", "text": "No targets in the config"})]) }
+    for t in ts { append(box, [q_target_row(t)]) }
+}
+
+fn q_select_target(name) {
+    t = app_target(name)
+    if t == null { return null }
+    q_ensure_built()
+    cur = q_st["target"]
+    if cur != null && cur["name"] != name { q_store_tabs() }
+    q_st["target"] = t
+    q_st["tseq"] = q_st["tseq"] + 1
+    app_state["target"] = t
+    localStorage.setItem("dbdoc.target", name)
+    by_id("welcome").style.display = "none"
+    by_id("work").style.display = "flex"
+    set_text(by_id("tName"), t["name"])
+    set_text(by_id("tType"), t["label"] ? t["label"] : t["type"])
+    set_text(by_id("tWhere"), str(t["where"] == null ? "" : t["where"]) + (t["database"] ? "  db " + t["database"] : ""))
+    by_id("prodbar").style.display = t["prod"] ? "flex" : "none"
+    set_text(by_id("prodText"), t["access"] == "write" ? "PRODUCTION - changes here are real" : "PRODUCTION - read-only queries only")
+    by_id("prodOk").checked = false
+    by_id("wmWrap").style.display = t["access"] == "write" ? "flex" : "none"
+    q_set_write_mode(false)
+    q_load_tabs(name)
+    q_set_rview(t["lang"] == "mongo" || t["lang"] == "search" ? "docs" : "grid", true)
+    q_clear_results()
+    app_status("", "")
+    q_render_targets()
+    q_load_tables()
+    app_emit("target", t)
+}
+
+async fn q_load_tables() {
+    box = by_id("tables")
+    t = q_st["target"]
+    seq = q_st["tseq"]
+    can = t["lang"] != null && t["lang"] != ""
+    clear_children(box)
+    append(box, [el("div", {"class": "muted", "style": "padding:0 8px", "text": can ? "Loading tables... (first time opens the tunnel)" : "Browsing " + str(t["label"]) + " is not supported yet"})])
+    by_id("sql").placeholder = q_placeholder(t["lang"])
+    if !can { return null }
+    try {
+        r = await app_api("GET", "/api/tables" + app_qs({"target": t["name"]}), null)
+        if q_st["tseq"] != seq { return null }
+        q_st["tables"] = r["tables"] == null ? [] : r["tables"]
+        lang = t["lang"]
+        set_text(by_id("tablesTitle"), lang == "mongo" ? "Collections" : (lang == "search" ? "Indices" : "Tables"))
+        q_render_tables("")
+        q_refresh_tunnels()
+    } catch (e) {
+        if q_st["tseq"] != seq { return null }
+        q_fill(box, [q_msg("err", str(e)), el("div", {"style": "padding:6px 0"}, [el("button", {"text": "Open Doctor", "onclick": fn(ev) { q_open_doctor() }})])])
+    }
+}
+
+# Doctor belongs to the ops area; run its Tools/palette command when it exists.
+fn q_open_doctor() {
+    for c in app_commands {
+        if c["id"] == "tool.doctor" {
+            f = c["run"]
+            f()
+            return null
+        }
+    }
+    app_toast("warn", "Doctor is not available in this build")
+}
+
+fn q_table_row(t) {
+    full = t["schema"] ? t["schema"] + "." + t["name"] : t["name"]
+    row = el("div", {"class": "tbl", "title": full + " (" + str(t["kind"]) + ") - click for details, double-click to query"}, [
+        t["schema"] ? el("span", {"class": "sch", "text": t["schema"] + "."}) : null, t["name"]
+    ])
+    holder = el("div", {}, [row])
+    row.addEventListener("click", fn(e) { q_toggle_columns(holder, t) })
+    row.addEventListener("dblclick", fn(e) { q_set_sql_run(t["query"]) })
+    return holder
+}
+
+fn q_set_sql_run(sql) {
+    by_id("sql").value = sql
+    q_run()
+}
+
+fn q_render_tables(flt) {
+    box = by_id("tables")
+    f = lower(flt)
+    list = q_st["tables"]
+    input = el("input", {"placeholder": "filter " + str(len(list)) + " tables", "value": flt})
+    input.addEventListener("input", fn(e) {
+        v = input.value
+        q_render_tables(v)
+        i = by_id("tables").querySelector("input")
+        i.focus()
+        i.setSelectionRange(len(v), len(v))
+    })
+    kids = [input]
+    shown = 0
+    for t in list {
+        full = t["schema"] ? t["schema"] + "." + t["name"] : t["name"]
+        if f != "" && !contains(lower(full), f) { continue }
+        shown += 1
+        if shown > 500 {
+            push(kids, q_muted("... type to filter the rest"))
+            break
+        }
+        push(kids, q_table_row(t))
+    }
+    if len(list) == 0 { push(kids, q_muted("No tables visible to this login")) }
+    q_fill(box, kids)
+}
+
+fn q_tkey(schema, name) { return lower((schema ? schema + "." : "") + name) }
+
+async fn q_toggle_columns(holder, t) {
+    open = holder.querySelector(".cols")
+    if open != null {
+        open.remove()
+        return null
+    }
+    cols = el("div", {"class": "cols", "text": "loading..."})
+    append(holder, [cols])
+    tg = q_st["target"]
+    links = el("div", {"class": "colsbar"}, [
+        el("a", {"text": "Details", "onclick": fn(e) { q_open_inspector(t, "structure") }}),
+        tg["lang"] == "sql" ? el("a", {"text": "Profile", "onclick": fn(e) { q_open_inspector(t, "profile") }}) : null,
+        el("a", {"text": "Open", "onclick": fn(e) { q_set_sql_run(t["query"]) }})
+    ])
+    try {
+        r = await app_api("GET", "/api/columns" + app_qs({"target": tg["name"], "schema": t["schema"], "table": t["name"]}), null)
+        cl = r["columns"] == null ? [] : r["columns"]
+        if tg["lang"] == "sql" || tg["lang"] == "partiql" { q_st["colcache"][q_tkey(t["schema"], t["name"])] = map(cl, fn(c) { return c["name"] }) }
+        kids = [links]
+        for c in cl {
+            push(kids, el("div", {"title": c["name"] + " " + str(c["type"]) + (c["nullable"] == "YES" ? "" : " not null")}, [el("b", {"text": c["name"]}), " " + str(c["type"])]))
+        }
+        q_fill(cols, kids)
+    } catch (e) {
+        q_fill(cols, [links, el("div", {"text": str(e)})])
+    }
+}

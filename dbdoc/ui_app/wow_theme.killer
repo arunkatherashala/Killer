@@ -1,0 +1,166 @@
+# Themes: Light, Dark, Midnight, High contrast and System (follows prefers-color-scheme), plus
+# Compact density and Reduce motion. Applied as data-theme / data-density / data-motion on <html>.
+
+WOW_THEMES = [
+    {"id": "system", "label": "System", "hint": "Follows your OS setting", "sw": ["#f6f7f9", "#12151b", "#2f6fed"]},
+    {"id": "light", "label": "Light", "hint": "Bright and crisp", "sw": ["#f6f7f9", "#ffffff", "#2f6fed"]},
+    {"id": "dark", "label": "Dark", "hint": "Easy on the eyes", "sw": ["#0f1218", "#1a1e26", "#6a9cff"]},
+    {"id": "midnight", "label": "Midnight", "hint": "Deep blue with glowing accents", "sw": ["#080a1c", "#151937", "#8b7bff"]},
+    {"id": "contrast", "label": "High contrast", "hint": "Maximum legibility", "sw": ["#000000", "#000000", "#ffd400"]}
+]
+
+fn wow_theme_init() {
+    p = wow_prefs()
+    th = p["theme"]
+    if th == null || wow_theme_find(th) == null { th = "system" }
+    WOW["theme"] = th
+    WOW["density"] = p["density"] == "compact" ? "compact" : "comfortable"
+    mo = p["motion"]
+    if mo == null {
+        mo = "full"
+        if window.matchMedia("(prefers-reduced-motion: reduce)").matches { mo = "reduce" }
+    }
+    WOW["motion"] = mo
+    wow_theme_apply(false)
+    wow_theme_header()
+    mq = window.matchMedia("(prefers-color-scheme: dark)")
+    mq.addEventListener("change", fn(e) {
+        if WOW["theme"] == "system" {
+            wow_theme_apply(false)
+            app_emit("theme", "system")
+        }
+    })
+    for t in WOW_THEMES {
+        id = t["id"]
+        app_command("wow.theme." + id, "Theme: " + t["label"], "Appearance", fn() { wow_theme_set(id) }, null)
+    }
+    app_command("wow.density", "Toggle compact density", "Appearance", fn() { wow_density_toggle() }, null)
+    app_command("wow.motion", "Toggle reduce motion", "Appearance", fn() { wow_motion_toggle() }, null)
+    app_command("wow.theme.next", "Cycle theme", "Appearance", fn() { wow_theme_cycle() }, "Alt+T")
+    document.addEventListener("keydown", fn(e) {
+        if e.altKey && !e.ctrlKey && !e.metaKey && (e.key == "t" || e.key == "T") {
+            e.preventDefault()
+            wow_theme_cycle()
+        }
+    })
+    document.addEventListener("click", fn(e) { wow_theme_close() })
+}
+
+fn wow_theme_find(id) {
+    for t in WOW_THEMES { if t["id"] == id { return t } }
+    return null
+}
+
+fn wow_theme_dark() {
+    th = WOW["theme"]
+    if th == "dark" || th == "midnight" || th == "contrast" { return true }
+    if th == "light" { return false }
+    return window.matchMedia("(prefers-color-scheme: dark)").matches
+}
+
+fn wow_theme_apply(animate) {
+    r = document.documentElement
+    if animate && WOW["motion"] != "reduce" {
+        r.classList.add("wow-theming")
+        set_timeout(fn() { r.classList.remove("wow-theming") }, 450)
+    }
+    if WOW["theme"] == "system" { r.removeAttribute("data-theme") } else { r.setAttribute("data-theme", WOW["theme"]) }
+    r.setAttribute("data-density", WOW["density"])
+    r.setAttribute("data-motion", WOW["motion"])
+    dark = wow_theme_dark()
+    r.setAttribute("data-scheme", dark ? "dark" : "light")
+    r.style.colorScheme = dark ? "dark" : "light"
+    wow_theme_render_menu()
+}
+
+fn wow_theme_set(id) {
+    if wow_theme_find(id) == null { return null }
+    WOW["theme"] = id
+    wow_prefs_set("theme", id)
+    wow_theme_apply(true)
+    app_emit("theme", id)
+    app_toast("ok", "Theme: " + wow_theme_find(id)["label"])
+}
+
+fn wow_theme_cycle() {
+    i = 0
+    for k in range(len(WOW_THEMES)) { if WOW_THEMES[k]["id"] == WOW["theme"] { i = k } }
+    wow_theme_set(WOW_THEMES[(i + 1) % len(WOW_THEMES)]["id"])
+}
+
+fn wow_density_toggle() {
+    WOW["density"] = WOW["density"] == "compact" ? "comfortable" : "compact"
+    wow_prefs_set("density", WOW["density"])
+    wow_theme_apply(false)
+    app_emit("theme", WOW["theme"])
+}
+
+fn wow_motion_toggle() {
+    WOW["motion"] = WOW["motion"] == "reduce" ? "full" : "reduce"
+    wow_prefs_set("motion", WOW["motion"])
+    wow_theme_apply(false)
+    app_emit("theme", WOW["theme"])
+}
+
+fn wow_theme_icon(id) {
+    m = {"system": "◐", "light": "☀", "dark": "☾", "midnight": "✦", "contrast": "◑"}
+    return m[id]
+}
+
+# ---- header button and popover ---------------------------------------------------------------
+fn wow_theme_header() {
+    hr = by_id("hdrRight")
+    if hr == null { return null }
+    btn = el("button", {"class": "wow-hbtn", "id": "wowThemeBtn", "title": "Theme, density and motion (Alt+T cycles themes)",
+        "onclick": fn(e) {
+            e.stopPropagation()
+            shell_close_tools()
+            by_id("wowThemeMenu").classList.toggle("open")
+        }}, [el("span", {"class": "wow-ti", "id": "wowThemeIcon"}), el("span", {"class": "wow-caret", "text": "▾"})])
+    pop = el("div", {"class": "wow-pop", "id": "wowThemePop", "onclick": fn(e) { e.stopPropagation() }})
+    wrap = el("div", {"class": "wow-menu", "id": "wowThemeMenu"}, [btn, pop])
+    tools = by_id("toolsMenu")
+    if tools != null && tools.parentNode == hr { hr.insertBefore(wrap, tools) } else { append(hr, [wrap]) }
+    if tools != null {
+        tb = by_id("btnTools")
+        if tb != null { tb.addEventListener("click", fn(e) { wow_theme_close() }) }
+    }
+    wow_theme_render_menu()
+}
+
+fn wow_theme_close() {
+    m = by_id("wowThemeMenu")
+    if m != null { m.classList.remove("open") }
+}
+
+fn wow_switch(label, hint, on, f) {
+    return el("button", {"class": "wow-sw-row" + (on ? " on" : ""), "role": "switch", "aria-checked": on ? "true" : "false", "onclick": fn(e) { f() }}, [
+        el("div", {"class": "wow-sw-l"}, [el("b", {"text": label}), el("span", {"text": hint})]),
+        el("span", {"class": "wow-sw"}, [el("i", {})])
+    ])
+}
+
+fn wow_theme_render_menu() {
+    ic = by_id("wowThemeIcon")
+    if ic != null { ic.textContent = wow_theme_icon(WOW["theme"]) }
+    pop = by_id("wowThemePop")
+    if pop == null { return null }
+    clear_children(pop)
+    rows = [el("div", {"class": "wow-pop-h", "text": "Theme"})]
+    for t in WOW_THEMES {
+        id = t["id"]
+        sw = t["sw"]
+        chip = el("span", {"class": "wow-swatch", "style": "background:linear-gradient(135deg," + sw[0] + " 0 50%," + sw[1] + " 50% 100%);box-shadow:inset 0 0 0 1px rgba(127,127,127,.35), 0 0 0 0 " + sw[2]}, [
+            el("i", {"style": "background:" + sw[2]})])
+        cur = WOW["theme"] == id
+        push(rows, el("button", {"class": "wow-th" + (cur ? " on" : ""), "data-theme-id": id, "onclick": fn(e) { wow_theme_set(id) }}, [
+            chip,
+            el("div", {"class": "wow-th-l"}, [el("b", {"text": t["label"]}), el("span", {"text": t["hint"]})]),
+            el("span", {"class": "wow-check", "text": cur ? "✓" : ""})
+        ]))
+    }
+    push(rows, el("div", {"class": "wow-pop-sep"}))
+    push(rows, wow_switch("Compact", "Denser rows and controls", WOW["density"] == "compact", fn() { wow_density_toggle() }))
+    push(rows, wow_switch("Reduce motion", "No animations or transitions", WOW["motion"] == "reduce", fn() { wow_motion_toggle() }))
+    append(pop, rows)
+}

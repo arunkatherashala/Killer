@@ -1,0 +1,237 @@
+# Tools: tunnels (with a live count in the header), discover and doctor. All open in the drawer.
+
+# ---- tunnels ----
+fn ops_tun_badge(tunnels) {
+    b = by_id("tunCount")
+    if b == null || tunnels == null { return null }
+    n = 0
+    for t in tunnels { if t["up"] { n += 1 } }
+    set_text(b, str(n))
+    btn = by_id("btnTunnels")
+    if btn != null { btn.title = str(n) + " tunnel(s) up - click to see or stop them" }
+}
+
+async fn ops_refresh_tunnels() {
+    try {
+        o = await app_api("GET", "/api/overview", null)
+        app_state["tunnels"] = o["tunnels"]
+        app_state["overview"] = o
+        app_emit("overview", o)
+    } catch (e) { }
+}
+
+async fn ops_open_tunnels() {
+    b = app_drawer("Tunnels", {"action": "Stop all", "on_action": fn() { ops_stop_tunnel(null) }})
+    ops_replace(b, [el("div", {"class": "muted", "text": "Reading tunnels..."})])
+    await ops_refresh_tunnels()
+    clear_children(b)
+    tl = app_state["tunnels"]
+    if tl == null { tl = [] }
+    if len(tl) == 0 {
+        append(b, [el("div", {"class": "muted", "text": "No tunnels. dbdoc opens one when you query a target that needs it, and keeps it up for the next query."})])
+    }
+    for t in tl { append(b, [ops_tunnel_row(t)]) }
+}
+
+fn ops_tunnel_row(t) {
+    kind = "warn"
+    k = "down"
+    if t["up"] {
+        kind = "ok"
+        k = "up"
+    }
+    name = t["name"]
+    return el("div", {"class": "check " + kind}, [
+        el("div", {"class": "k", "text": k}),
+        el("div", {"class": "t"}, [el("b", {"text": str(name)}), " " + str(t["resource"]) + " on 127.0.0.1:" + str(t["port"]),
+            el("div", {"class": "muted", "text": "since " + str(t["started"]) + ", pid " + str(t["pid"])})]),
+        el("button", {"text": "Stop", "onclick": fn(e) { ops_stop_tunnel(name) }})
+    ])
+}
+
+async fn ops_stop_tunnel(name) {
+    body = {"all": true}
+    if name != null { body = {"target": name} }
+    try {
+        await app_api("POST", "/api/tunnels/stop", body)
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+    await ops_open_tunnels()
+}
+
+# ---- doctor ----
+async fn ops_doctor() {
+    b = app_drawer("Doctor", {"action": "Run again", "on_action": fn() { ops_doctor() }})
+    append(b, [el("div", {"class": "muted", "text": "Checking config, tools, AWS logins and cluster access..."})])
+    try {
+        r = await app_api("GET", "/api/doctor", null)
+        fails = r["fails"]
+        if fails != null && fails != 0 {
+            ops_replace(b, [ops_msg("err", str(fails) + " problem(s) found - each one has a fix below")])
+        } else {
+            ops_replace(b, [ops_msg("ok", "All checks passed.")])
+        }
+        for c in r["checks"] { append(b, [ops_doctor_check(c)]) }
+    } catch (e) {
+        ops_replace(b, [ops_msg("err", str(e))])
+    }
+}
+
+fn ops_doctor_check(c) {
+    t = el("div", {"class": "t", "text": str(c["text"])})
+    if c["details"] != null {
+        for d in c["details"] { append(t, [el("div", {"text": "- " + str(d)})]) }
+    }
+    hint = c["hint"]
+    if hint != null && hint != "" {
+        copy = el("button", {"text": "Copy"})
+        copy.addEventListener("click", fn(e) {
+            ops_copy(hint)
+            copy.textContent = "Copied"
+        })
+        append(t, [el("div", {"class": "fix"}, [el("span", {"class": "muted", "text": "fix:"}), el("code", {"text": hint}), copy])])
+    }
+    return el("div", {"class": "check " + str(c["kind"])}, [el("div", {"class": "k", "text": str(c["kind"])}), t])
+}
+
+# ---- discover: scan AWS profiles / kube contexts, preview, then add the chosen targets ----
+# items: [{"value": v, "label": text, "on": bool}]
+fn ops_check_list(items) {
+    box = el("div", {"class": "disc-list"})
+    for it in items {
+        cb = el("input", {"type": "checkbox", "value": it["value"]})
+        cb.checked = it["on"] == true
+        append(box, [el("label", {"class": "disc-item"}, [cb, el("span", {"text": " " + it["label"]})])])
+    }
+    return box
+}
+
+fn ops_checked_values(box) {
+    out = []
+    for x in Array.from(box.querySelectorAll("input:checked")) { push(out, x.value) }
+    return out
+}
+
+async fn ops_discover() {
+    b = app_drawer("Discover databases", {"wide": true})
+    append(b, [el("div", {"class": "muted", "text": "Reading AWS profiles and kube contexts..."})])
+    src = null
+    try {
+        src = await app_api("GET", "/api/discover/sources", null)
+    } catch (e) {
+        ops_replace(b, [ops_msg("err", str(e))])
+        return null
+    }
+    dflt = src["default_profile"]
+    if dflt == null || dflt == "" { dflt = "default" }
+    pitems = []
+    for p in src["profiles"] {
+        label = str(p["name"])
+        if p["region"] != null && p["region"] != "" { label = label + "  (" + str(p["region"]) + ")" }
+        if p["account"] != null && p["account"] != "" { label = label + "  " + str(p["account"]) }
+        push(pitems, {"value": p["name"], "label": label, "on": p["name"] == dflt})
+    }
+    citems = []
+    for c in src["contexts"] {
+        label = str(c)
+        if c == src["current_context"] { label = label + "  (current)" }
+        push(citems, {"value": c, "label": label, "on": false})
+    }
+    profs = ops_check_list(pitems)
+    ctxs = ops_check_list(citems)
+    out = el("div")
+    scan = el("button", {"class": "primary", "text": "Scan"})
+    scan.addEventListener("click", fn(e) { ops_discover_scan(scan, profs, ctxs, out) })
+    ops_replace(b, [
+        el("div", {"class": "muted", "text": "Nothing is written until you press Add. Existing targets are never changed; the old config is kept as .bak. Config: " + str(src["config"])}),
+        el("h4", {"text": "AWS profiles (RDS / Aurora, DocumentDB, DynamoDB, OpenSearch) - log in first with aws sso login"}), profs,
+        el("h4", {"text": "Kube contexts (database services)"}), ctxs,
+        el("div", {"style": "padding:8px 0"}, [scan]), out
+    ])
+}
+
+async fn ops_discover_scan(scan, profs, ctxs, out) {
+    body = {"profiles": ops_checked_values(profs), "contexts": ops_checked_values(ctxs)}
+    if len(body["profiles"]) == 0 && len(body["contexts"]) == 0 {
+        ops_replace(out, [ops_msg("err", "Tick at least one profile or context.")])
+        return null
+    }
+    app_busy(scan, true, "Scanning...")
+    picked = concat(body["profiles"], body["contexts"])
+    ops_replace(out, [el("div", {"class": "muted", "text": "Scanning " + join(picked, ", ") + " ... (kube clusters you cannot reach take up to a minute)"})])
+    try {
+        r = await app_api("POST", "/api/discover", body)
+        ops_discover_result(out, r)
+    } catch (e) {
+        ops_replace(out, [ops_msg("err", str(e))])
+    }
+    app_busy(scan, false, null)
+}
+
+fn ops_discover_result(out, r) {
+    clear_children(out)
+    for w in r["warnings"] { append(out, [ops_msg("err", "warning: " + str(w))]) }
+    for s in r["skipped"] { append(out, [el("div", {"class": "muted", "text": "already configured: " + str(s["name"]) + " (" + str(s["source"]) + ")"})]) }
+    if len(r["added"]) == 0 {
+        append(out, [ops_msg("ok", "No new databases found.")])
+        return null
+    }
+    tb = el("tbody")
+    for a in r["added"] { append(tb, [ops_discover_row(a)]) }
+    add = el("button", {"class": "primary", "text": "Add selected to config"})
+    add.addEventListener("click", fn(e) { ops_discover_apply(add, tb, out, r["id"]) })
+    append(out, [el("table", {"class": "grid disc-table"}, [ops_thead(["", "target", "type", "where", "found", "todo"]), tb]),
+                 el("div", {"style": "padding:8px 0"}, [add])])
+}
+
+fn ops_discover_row(a) {
+    cb = el("input", {"type": "checkbox", "value": a["name"]})
+    cb.checked = true
+    pre = el("pre", {"class": "disc-json", "text": json_stringify(a["target"], 2)})
+    pre.style.display = "none"
+    name = el("a", {"href": "#", "text": str(a["name"])})
+    name.addEventListener("click", fn(ev) {
+        ev.preventDefault()
+        if pre.style.display != "" { pre.style.display = "" } else { pre.style.display = "none" }
+    })
+    todo_cls = ""
+    todo = ""
+    if a["todo"] {
+        todo_cls = "warn"
+        todo = "set user / auth"
+    }
+    return el("tr", {}, [el("td", {}, [cb]), el("td", {}, [name, pre]), el("td", {"text": str(a["type"])}), el("td", {"text": str(a["where"])}),
+                         el("td", {"text": str(a["source"])}), el("td", {"class": todo_cls, "text": todo})])
+}
+
+async fn ops_discover_apply(add, tb, out, id) {
+    names = ops_checked_values(tb)
+    if len(names) == 0 { return null }
+    app_busy(add, true, "Adding...")
+    try {
+        w = await app_api("POST", "/api/discover/apply", {"id": id, "targets": names})
+        msg = "Added " + str(w["added"]) + " target(s) to " + str(w["path"])
+        if w["backup"] != null && w["backup"] != "" { msg = msg + " (previous version in " + str(w["backup"]) + ")" }
+        msg = msg + ". "
+        if w["note"] != null && w["note"] != "" { msg = msg + str(w["note"]) + ". " }
+        ops_replace(out, [ops_msg("ok", msg + "Fill in any CHANGE_ME values, then run Doctor.")])
+        ops_reload_overview()
+    } catch (e) {
+        append(out, [ops_msg("err", str(e))])
+        app_busy(add, false, null)
+    }
+}
+
+# New targets were added: reload the overview and tell every area.
+async fn ops_reload_overview() {
+    try {
+        o = await app_api("GET", "/api/overview", null)
+        app_state["targets"] = o["targets"]
+        app_state["tunnels"] = o["tunnels"]
+        app_state["overview"] = o
+        app_emit("overview", o)
+    } catch (e) {
+        app_toast("err", str(e))
+    }
+}

@@ -1,0 +1,328 @@
+# Shared helpers of the wow area: numbers, time, fuzzy matching, tooltips, skeletons, empty
+# states and SVG/PNG export.
+
+WOW = {"theme": "system", "density": "comfortable", "motion": "full", "tip": null}
+
+WOW_COLORS = ["#6366f1", "#10b981", "#f59e0b", "#ef4444", "#06b6d4", "#a855f7", "#ec4899", "#84cc16"]
+
+WOW_VARS = ["bg", "panel", "line", "text", "muted", "accent", "accent-soft", "ok", "ok-soft", "bad", "bad-soft", "warn", "warn-soft", "null", "mono"]
+
+fn wow_clamp(v, a, b) {
+    if v < a { return a }
+    if v > b { return b }
+    return v
+}
+
+# A number from a number or a numeric string, else null.
+fn wow_num(v) {
+    if v == null { return null }
+    if type(v) == "number" {
+        if v != v { return null }
+        return v
+    }
+    if type(v) == "string" {
+        s = trim(v)
+        if s == "" || len(s) > 40 { return null }
+        if regex_match(s, "^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$") { return float(s) }
+    }
+    return null
+}
+
+# Milliseconds since the epoch for date-like strings (2027-01-01, 2027-01-01 10:00:00, ISO), else null.
+fn wow_date(v) {
+    if type(v) != "string" { return null }
+    if !regex_match(trim(v), "^\\d{4}-\\d{2}(-\\d{2})?([ T]\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?)?(Z|[+-]\\d{2}:?\\d{2})?$") { return null }
+    s = trim(v)
+    if len(s) == 7 { s = s + "-01" }
+    t = Date.parse(replace(s, " ", "T"))
+    if t != t { return null }
+    return t
+}
+
+fn wow_trunc(s, n) {
+    if s == null { return "" }
+    s = str(s)
+    if len(s) <= n { return s }
+    return slice(s, 0, n - 1) + "…"
+}
+
+fn wow_one_line(s) {
+    if s == null { return "" }
+    return trim(regex_replace(str(s), "\\s+", " "))
+}
+
+fn wow_fmt(v) {
+    if v == null { return "–" }
+    return app_fmt_num(v)
+}
+
+fn wow_fmt_ms(ms) {
+    if ms == null { return "–" }
+    if ms < 1000 { return str(round(ms)) + " ms" }
+    if ms < 60000 { return str(round(ms / 100) / 10) + " s" }
+    return str(round(ms / 6000) / 10) + " min"
+}
+
+fn wow_ago(ts) {
+    if ts == null || ts == 0 { return "" }
+    d = (time_ms() - ts) / 1000
+    if d < 45 { return "just now" }
+    if d < 3600 { return str(round(d / 60)) + "m ago" }
+    if d < 86400 { return str(round(d / 3600)) + "h ago" }
+    return str(round(d / 86400)) + "d ago"
+}
+
+fn wow_plural(n, word) {
+    if n == 1 { return "1 " + word }
+    return app_fmt_num(n) + " " + word + "s"
+}
+
+fn wow_xml(s) {
+    return replace(replace(replace(replace(str(s), "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;")
+}
+
+fn wow_target_name() {
+    t = app_state["target"]
+    if t == null { return null }
+    return t["name"]
+}
+
+fn wow_has_view(id) {
+    for v in app_views { if v["id"] == id { return true } }
+    return false
+}
+
+fn wow_open_sql(sql, target, run) {
+    app_emit("open_sql", {"sql": sql, "target": target, "run": run})
+}
+
+# ---- fuzzy matching --------------------------------------------------------------------------
+# Returns {"score": n, "marks": [char indexes]} or null. Substring hits beat scattered ones;
+# hits at word starts and runs of consecutive characters score higher.
+fn wow_fuzzy(q, text) {
+    q = lower(trim(q))
+    if q == "" { return {"score": 0, "marks": []} }
+    t = lower(str(text))
+    tc = split(t, "")
+    qc = split(q, "")
+    i = index_of(t, q)
+    if i >= 0 {
+        marks = []
+        for k in range(len(qc)) { push(marks, i + k) }
+        sc = 100 - i * 0.5 - len(tc) * 0.05
+        if i == 0 || index_of(" ._-/:(@", tc[i - 1]) >= 0 { sc = sc + 20 }
+        return {"score": sc, "marks": marks}
+    }
+    marks = []
+    sc = 0
+    ti = 0
+    prev = -2
+    for ch in qc {
+        if ch != " " {
+            found = -1
+            while ti < len(tc) {
+                if tc[ti] == ch {
+                    found = ti
+                    break
+                }
+                ti = ti + 1
+            }
+            if found < 0 { return null }
+            s = 1
+            if found == prev + 1 { s = s + 5 }
+            if found == 0 || index_of(" ._-/:(@", tc[found - 1]) >= 0 { s = s + 4 }
+            sc = sc + s
+            push(marks, found)
+            prev = found
+            ti = found + 1
+        }
+    }
+    return {"score": sc - len(tc) * 0.05, "marks": marks}
+}
+
+# Text with the matched characters wrapped in <mark>.
+fn wow_marked(text, marks) {
+    text = str(text)
+    if marks == null || len(marks) == 0 { return [text] }
+    chars = split(text, "")
+    set = {}
+    for m in marks { set[str(m)] = true }
+    out = []
+    run = ""
+    hit = false
+    for i in range(len(chars)) {
+        h = set[str(i)] == true
+        if h != hit && run != "" {
+            if hit { push(out, el("mark", {"text": run})) } else { push(out, run) }
+            run = ""
+        }
+        hit = h
+        run = run + chars[i]
+    }
+    if run != "" {
+        if hit { push(out, el("mark", {"text": run})) } else { push(out, run) }
+    }
+    return out
+}
+
+# ---- small UI pieces -------------------------------------------------------------------------
+fn wow_skeleton(lines) {
+    kids = []
+    for i in range(lines) {
+        w = 92 - (i * 17) % 45
+        push(kids, el("div", {"class": "wow-sk", "style": "width:" + str(w) + "%"}))
+    }
+    return el("div", {"class": "wow-skel"}, kids)
+}
+
+fn wow_empty(icon, title, hint, actions) {
+    kids = [el("div", {"class": "wow-empty-ic", "text": icon}), el("div", {"class": "wow-empty-t", "text": title})]
+    if hint != null { push(kids, el("div", {"class": "wow-empty-h", "text": hint})) }
+    if actions != null && len(actions) > 0 { push(kids, el("div", {"class": "wow-empty-a"}, actions)) }
+    return el("div", {"class": "wow-empty"}, kids)
+}
+
+fn wow_btn(label, cls, title, f) {
+    return el("button", {"class": cls, "text": label, "title": title, "onclick": fn(e) { f(e) }})
+}
+
+fn wow_tip_node() {
+    t = by_id("wowTip")
+    if t == null {
+        t = el("div", {"class": "wow-tip", "id": "wowTip"})
+        document.body.appendChild(t)
+    }
+    return t
+}
+
+fn wow_tip_show(e, text) {
+    t = wow_tip_node()
+    t.textContent = text
+    t.style.display = "block"
+    x = e.clientX + 14
+    y = e.clientY + 14
+    w = t.offsetWidth
+    h = t.offsetHeight
+    if x + w > window.innerWidth - 8 { x = e.clientX - w - 14 }
+    if y + h > window.innerHeight - 8 { y = e.clientY - h - 14 }
+    t.style.left = str(x) + "px"
+    t.style.top = str(y) + "px"
+}
+
+fn wow_tip_hide() {
+    t = by_id("wowTip")
+    if t != null { t.style.display = "none" }
+}
+
+# Shows the data-tip attribute of whatever SVG/HTML node is under the mouse inside `host`.
+fn wow_tip_host(host) {
+    host.addEventListener("mousemove", fn(e) {
+        n = e.target
+        tip = null
+        if n != null && n.getAttribute != null { tip = n.getAttribute("data-tip") }
+        if tip == null && n != null && n.closest != null {
+            p = n.closest("[data-tip]")
+            if p != null { tip = p.getAttribute("data-tip") }
+        }
+        if tip != null && tip != "" { wow_tip_show(e, tip) } else { wow_tip_hide() }
+    })
+    host.addEventListener("mouseleave", fn(e) { wow_tip_hide() })
+}
+
+# ---- theme colors resolved (for exports that leave the page) ---------------------------------
+fn wow_resolved() {
+    cs = getComputedStyle(document.documentElement)
+    out = {}
+    for n in WOW_VARS { out[n] = trim(cs.getPropertyValue("--" + n)) }
+    return out
+}
+
+fn wow_resolve_css(text) {
+    r = wow_resolved()
+    # longer names first so --accent-soft is not eaten by --accent
+    for n in sorted(WOW_VARS, fn(x) { return -len(x) }) {
+        text = replace(text, "var(--" + n + ")", r[n])
+    }
+    return text
+}
+
+# Downloads an SVG node as .svg or .png. css is the stylesheet its classes need (var() allowed).
+fn wow_export(node, name, fmt, css_text) {
+    w = node.getAttribute("width")
+    h = node.getAttribute("height")
+    vb = node.getAttribute("viewBox")
+    wn = wow_num(w)
+    hn = wow_num(h)
+    if wn == null || hn == null {
+        r = node.getBoundingClientRect()
+        wn = round(r.width)
+        hn = round(r.height)
+    }
+    c = node.cloneNode(true)
+    c.setAttribute("xmlns", "http://www.w3.org/2000/svg")
+    c.setAttribute("width", str(wn))
+    c.setAttribute("height", str(hn))
+    if vb == null { c.setAttribute("viewBox", "0 0 " + str(wn) + " " + str(hn)) }
+    rv = wow_resolved()
+    bg = svg("rect", {"x": -100000, "y": -100000, "width": 200000, "height": 200000, "fill": rv["panel"]})
+    c.insertBefore(bg, c.firstChild)
+    st = svg("style", {})
+    st.textContent = wow_resolve_css("svg{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}\n" + css_text)
+    c.insertBefore(st, c.firstChild)
+    text = new XMLSerializer().serializeToString(c)
+    if fmt == "svg" {
+        app_download(name + ".svg", text, "image/svg+xml")
+        return null
+    }
+    img = new Image()
+    img.onload = fn() {
+        scale = 2
+        cv = document.createElement("canvas")
+        cv.width = wn * scale
+        cv.height = hn * scale
+        ctx = cv.getContext("2d")
+        ctx.scale(scale, scale)
+        ctx.drawImage(img, 0, 0, wn, hn)
+        cv.toBlob(fn(b) {
+            url = URL.createObjectURL(b)
+            a = el("a", {"href": url, "download": name + ".png"})
+            document.body.appendChild(a)
+            a.click()
+            a.remove()
+            set_timeout(fn() { URL.revokeObjectURL(url) }, 1500)
+        }, "image/png")
+    }
+    img.onerror = fn(e) { app_toast("err", "PNG export failed") }
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text)
+}
+
+# ---- persistence ---------------------------------------------------------------------------
+fn wow_prefs() {
+    p = local_get("dbdoc.wow.prefs", {})
+    if type(p) != "dict" { p = {} }
+    return p
+}
+
+fn wow_prefs_set(k, v) {
+    p = wow_prefs()
+    p[k] = v
+    local_set("dbdoc.wow.prefs", p)
+}
+
+# Color per database type for the small type badges.
+fn wow_type_color(ty) {
+    m = {"postgres": "#336791", "mysql": "#00758f", "sqlite": "#0f80cc", "duckdb": "#c99a00", "mongodb": "#3f9b36",
+         "redis": "#d82c20", "clickhouse": "#d6a700", "sqlserver": "#a91d22", "dynamodb": "#4053d6",
+         "elasticsearch": "#00a39a", "opensearch": "#005eb8", "athena": "#8c4fff", "kore": "#7c3aed"}
+    c = m[ty]
+    if c == null { return "#64748b" }
+    return c
+}
+
+fn wow_type_abbr(ty) {
+    m = {"postgres": "PG", "mysql": "My", "sqlite": "SQ", "duckdb": "DK", "mongodb": "MG", "redis": "RD",
+         "clickhouse": "CH", "sqlserver": "MS", "dynamodb": "DY", "elasticsearch": "ES", "opensearch": "OS", "athena": "AT", "kore": "KO"}
+    a = m[ty]
+    if a == null { return upper(slice(str(ty), 0, 2)) }
+    return a
+}

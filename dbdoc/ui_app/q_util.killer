@@ -1,0 +1,105 @@
+# Query area: shared state and small helpers (cell text, SQL literals, mini tables, copy).
+
+Q_SHOW_ROWS = 2000
+Q_TAB = "\t"
+
+# All query-area state lives in this dict (mutate entries, never reassign it).
+q_st = {
+    "target": null, "tseq": 0, "tables": [], "colcache": {},
+    "result": null, "sort_col": -1, "sort_asc": true, "shown": [], "edits": {},
+    "rview": "grid", "tabs": null, "pending": null, "click_timer": null, "built": false
+}
+
+fn q_el(id) { return by_id(id) }
+
+fn q_is_num(v) { return type(v) == "number" }
+
+fn q_is_obj(v) { return type(v) == "dict" || type(v) == "array" }
+
+fn q_cell_text(v) {
+    if v == null { return "" }
+    if q_is_obj(v) { return json_stringify(v) }
+    return str(v)
+}
+
+fn q_cell(v) {
+    if v == null { return el("td", {"class": "null", "text": "NULL"}) }
+    s = q_cell_text(v)
+    td = el("td", {"class": q_is_num(v) ? "num" : "", "text": replace(s, APP_NL, " ")})
+    if len(s) > 40 { td.title = s }
+    return td
+}
+
+fn q_fmt_bytes(n) {
+    if n == null { return "?" }
+    if n < 1024 { return str(n) + " B" }
+    if n < 1048576 { return (n / 1024).toFixed(1) + " KB" }
+    if n < 1073741824 { return (n / 1048576).toFixed(1) + " MB" }
+    return (n / 1073741824).toFixed(2) + " GB"
+}
+
+fn q_mini_table(cols, rows) {
+    head = el("tr", {}, map(cols, fn(c) { return el("th", {"text": str(c)}) }))
+    body = el("tbody", {}, map(rows, fn(r) { return el("tr", {}, map(r, fn(v) { return q_cell(v) })) }))
+    return el("table", {"class": "grid"}, [el("thead", {}, [head]), body])
+}
+
+fn q_qid(c) { return "\"" + replace(str(c), "\"", "\"\"") + "\"" }
+
+fn q_sql_lit(v) {
+    if v == null { return "NULL" }
+    if type(v) == "number" { return str(v) }
+    if type(v) == "bool" { return v ? "TRUE" : "FALSE" }
+    return "'" + replace(q_cell_text(v), "'", "''") + "'"
+}
+
+# Which table a query reads: the word after the first FROM (or db.<name>. for mongo shell syntax).
+fn q_guess_table(sql) {
+    s = str(sql == null ? "" : sql)
+    s = replace(replace(replace(s, APP_NL, " "), Q_TAB, " "), ";", " ")
+    w = filter(split(s, " "), fn(x) { return x != "" })
+    i = 0
+    while i + 1 < len(w) {
+        if lower(w[i]) == "from" && !starts_with(w[i + 1], "(") { return replace(w[i + 1], "\"", "") }
+        i += 1
+    }
+    if len(w) > 0 {
+        m = split(w[0], ".")
+        if len(m) > 2 && m[0] == "db" { return m[1] }
+    }
+    return "result"
+}
+
+fn q_insert_sql(rows) {
+    r = q_st["result"]
+    cols = join(map(r["columns"], fn(c) { return q_qid(c) }), ", ")
+    tbl = join(map(split(q_guess_table(r["sql"]), "."), fn(p) { return q_qid(p) }), ".")
+    lines = map(rows, fn(row) { return "INSERT INTO " + tbl + " (" + cols + ") VALUES (" + join(map(row, fn(v) { return q_sql_lit(v) }), ", ") + ");" })
+    return join(lines, APP_NL)
+}
+
+async fn q_copy_text(text) {
+    try {
+        await navigator.clipboard.writeText(text)
+        app_status("ok", "Copied " + q_fmt_bytes(len(text)) + " to the clipboard")
+    } catch (e) {
+        app_status("err", "Copy failed: " + str(e))
+    }
+}
+
+fn q_pre(text) { return el("pre", {"class": "code", "style": "white-space:pre-wrap;word-break:break-word", "text": text}) }
+
+fn q_msg(kind, text) { return el("div", {"class": "msg " + kind, "text": text}) }
+
+fn q_muted(text) { return el("div", {"class": "muted", "text": text}) }
+
+fn q_notes(kids, notes) {
+    if notes == null { return kids }
+    for x in notes { push(kids, q_muted("note: " + str(x))) }
+    return kids
+}
+
+fn q_fill(box, kids) {
+    clear_children(box)
+    append(box, kids)
+}

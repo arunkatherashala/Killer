@@ -1,0 +1,303 @@
+# Query area tools: saved queries, history, Ask AI, index lab, PII radar, workload replay.
+
+fn q_need_target() {
+    if q_st["target"] == null {
+        app_toast("warn", "Choose a target first")
+        return true
+    }
+    return false
+}
+
+# ---- saved queries ----
+fn q_get_snippets() {
+    v = local_get("dbdoc.snippets", [])
+    return type(v) == "array" ? v : []
+}
+
+fn q_put_snippets(list) { local_set("dbdoc.snippets", list) }
+
+fn q_save_snippet() {
+    if q_need_target() { return null }
+    text = trim(q_current_sql())
+    if text == "" {
+        app_status("warn", "Type a query first, then save it.")
+        return null
+    }
+    name = prompt("Name for this saved query", q_tab_title(text, 0))
+    if name == null || trim(name) == "" { return null }
+    nm = trim(name)
+    list = filter(q_get_snippets(), fn(x) { return x["name"] != nm })
+    t = q_st["target"]
+    insert(list, 0, {"id": str(Date.now()), "name": nm, "sql": text, "lang": t["lang"], "target": t["name"], "at": new Date().toISOString()})
+    q_put_snippets(slice(list, 0, 500))
+    q_open_snippets()
+}
+
+fn q_open_snippet(x) {
+    t = q_st["target"]
+    if (t == null || (x["lang"] && t["lang"] != x["lang"])) && app_target(x["target"]) != null { q_select_target(x["target"]) }
+    if q_st["target"] == null { return null }
+    app_show_view("query")
+    q_new_tab(x["sql"])
+    app_drawer_close()
+}
+
+fn q_snippet_row(x, redraw) {
+    return el("div", {"class": "snip", "title": x["sql"]}, [
+        el("span", {"class": "sn", "text": x["name"]}),
+        el("span", {"class": "badge", "text": x["target"] == null ? "" : x["target"]}),
+        el("span", {"class": "sq", "text": replace(str(x["sql"]), APP_NL, " ")}),
+        el("button", {"text": "Open", "onclick": fn(e) { q_open_snippet(x) }}),
+        el("button", {"text": "Delete", "onclick": fn(e) {
+            if window.confirm("Delete the saved query " + x["name"] + "?") {
+                q_put_snippets(filter(q_get_snippets(), fn(y) { return y["id"] != x["id"] }))
+                redraw()
+            }
+        }})
+    ])
+}
+
+fn q_open_snippets() {
+    b = app_drawer("Saved queries", {"action": "Save current query", "on_action": fn() { q_save_snippet() }})
+    f = el("input", {"placeholder": "filter saved queries", "style": "padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)"})
+    list = el("div", {"style": "display:flex;flex-direction:column;gap:6px"})
+    st = {"draw": null}
+    draw = fn() {
+        q = lower(f.value)
+        all = q_get_snippets()
+        kids = []
+        for x in all {
+            hay = lower(str(x["name"]) + " " + str(x["sql"]) + " " + str(x["target"]))
+            if q == "" || contains(hay, q) { push(kids, q_snippet_row(x, st["draw"])) }
+        }
+        if len(all) == 0 { push(kids, q_muted("Save a query with the button above or Ctrl+S. Saved queries stay in this browser.")) }
+        q_fill(list, kids)
+    }
+    st["draw"] = draw
+    f.addEventListener("input", fn(e) { draw() })
+    append(b, [f, list])
+    draw()
+    f.focus()
+}
+
+# ---- history ----
+fn q_get_history() {
+    v = local_get("dbdoc.history", [])
+    return type(v) == "array" ? v : []
+}
+
+fn q_add_history(target, sql) {
+    list = filter(q_get_history(), fn(x) { return !(x["target"] == target && x["sql"] == sql) })
+    insert(list, 0, {"target": target, "sql": sql, "at": new Date().toISOString()})
+    local_set("dbdoc.history", slice(list, 0, 50))
+}
+
+fn q_hist_row(x) {
+    return el("div", {"class": "hist", "title": x["sql"], "onclick": fn(e) {
+        q_select_target(x["target"])
+        app_show_view("query")
+        by_id("sql").value = x["sql"]
+        app_drawer_close()
+    }}, [el("span", {"class": "badge", "text": x["target"]}), " " + replace(str(x["sql"]), APP_NL, " ")])
+}
+
+fn q_open_history() {
+    b = app_drawer("Query history", null)
+    list = q_get_history()
+    if len(list) == 0 { append(b, [q_muted("Queries you run show here (kept in this browser only).")]) }
+    for x in list { append(b, [q_hist_row(x)]) }
+}
+
+# ---- Ask AI: answers go into the editor; nothing runs by itself ----
+fn q_last_err() { return by_id("status") == null ? null : by_id("status").querySelector(".msg.err") }
+
+async fn q_open_ai() {
+    if q_need_target() { return null }
+    tname = q_st["target"]["name"]
+    b = app_drawer("Ask AI - " + tname, {"wide": true})
+    st = null
+    try {
+        st = await app_api("GET", "/api/ai/status", null)
+    } catch (e) {
+        st = {"configured": false, "error": str(e)}
+    }
+    if !st["configured"] {
+        append(b, [q_msg("warn", st["error"] ? str(st["error"]) : "The AI assistant is off. Add an ai section to the config, for example a local model: ai: provider ollama, model llama3.1. Nothing is sent anywhere until you do.")])
+        return null
+    }
+    last_err = q_last_err()
+    mode = el("select", {}, [
+        el("option", {"value": "ask", "text": "Ask a question"}),
+        el("option", {"value": "explain", "text": "Explain and speed up the query in the editor"}),
+        el("option", {"value": "fix", "text": "Fix the query in the editor (last error)"})
+    ])
+    if last_err != null { mode.value = "fix" }
+    q = el("textarea", {"rows": "3", "style": "width:100%;font:inherit;padding:6px", "placeholder": "e.g. top 10 customers by number of orders this year"})
+    wr = el("input", {"type": "checkbox"})
+    go = el("button", {"class": "primary", "text": "Ask"})
+    out = el("div", {})
+    append(b, [
+        q_muted("Model: " + str(st["provider"]) + " / " + str(st["model"]) + ". Sent: your question and this target's schema (names, types, keys, row counts)" + (st["send_samples"] ? " plus 3 sample rows per table." : "; never row data.")),
+        el("div", {"style": "padding:6px 0"}, [mode]), q,
+        el("label", {"class": "muted"}, [wr, " allow a write statement (it still goes through preview)"]),
+        el("div", {"style": "padding:8px 0"}, [go]), out
+    ])
+    q.focus()
+    go.onclick = fn(e) { q_ai_ask(mode.value, q.value, wr.checked, last_err, go, out) }
+}
+
+async fn q_ai_ask(m, question, write, last_err, go, out) {
+    req = {"target": q_st["target"]["name"], "write": write, "confirm_prod": by_id("prodOk").checked}
+    if m == "ask" {
+        if trim(question) == "" { return null }
+        req["question"] = question
+    } else {
+        req["sql"] = q_current_sql()
+        if trim(req["sql"]) == "" {
+            q_fill(out, [q_msg("err", "Put a query in the editor first.")])
+            return null
+        }
+    }
+    if m == "fix" { req["error"] = last_err != null ? last_err.textContent : question }
+    app_busy(go, true, "Thinking...")
+    try {
+        r = await app_api("POST", "/api/ai/" + m, req)
+        kids = []
+        if r["explanation"] { push(kids, q_msg("ok", str(r["explanation"]))) }
+        for w in (r["warnings"] == null ? [] : r["warnings"]) { push(kids, q_msg("warn", "check: " + str(w))) }
+        if r["sql"] {
+            sql = str(r["sql"])
+            push(kids, el("pre", {"class": "disc-json", "text": sql}))
+            push(kids, el("button", {"class": "primary", "text": "Put in a new query tab", "onclick": fn(e) {
+                app_drawer_close()
+                app_show_view("query")
+                q_new_tab(sql)
+            }}))
+        }
+        push(kids, q_muted("grounded on: " + join(r["grounded_tables"] == null ? [] : r["grounded_tables"], ", ")))
+        q_fill(out, kids)
+    } catch (e) {
+        q_fill(out, [q_msg("err", str(e))])
+    }
+    app_busy(go, false, null)
+}
+
+# ---- index lab ----
+fn q_open_index_lab() {
+    if q_need_target() { return null }
+    if trim(q_current_sql()) == "" {
+        app_status("warn", "Put a query in the editor first.")
+        return null
+    }
+    if q_need_prod_ok() { return null }
+    t = q_st["target"]
+    b = app_drawer("Index lab - " + t["name"], {"wide": true})
+    local = t["type"] == "sqlite" || t["type"] == "duckdb"
+    meas = el("input", {"type": "checkbox"})
+    go = el("button", {"class": "primary", "id": "btnIdxGo", "text": "Find indexes"})
+    out = el("div", {})
+    append(b, [
+        q_muted("dbdoc reads the plan of the query in the editor and suggests indexes. " + (local ? "Measure really builds each index inside a transaction, times the query, then rolls it back." : "On server databases Measure uses hypothetical indexes (hypopg) when available, otherwise planner estimates - nothing is created.")),
+        el("label", {"class": "muted"}, [meas, " measure (before / after)"]),
+        el("div", {"style": "padding:8px 0"}, [go]), out
+    ])
+    go.onclick = fn(e) { q_index_lab_go(meas.checked, local, go, out) }
+}
+
+async fn q_index_lab_go(measure, local, go, out) {
+    app_busy(go, true, "Working...")
+    try {
+        r = await app_api("POST", "/api/indexlab", q_body({"measure": measure, "allow_local_index": measure && local, "analyze": by_id("exAnalyze").checked}))
+        c = r["candidates"] == null ? [] : r["candidates"]
+        kids = []
+        if len(c) == 0 { push(kids, q_msg("ok", "No index suggestions: the plan already uses indexes, or the tables are too small to matter.")) }
+        else if measure {
+            push(kids, q_mini_table(["index", "before", "after", "gain %", "measured", "why"], map(c, fn(x) { return [x["sql"], x["cost_before"], x["cost_after"], x["gain_pct"], x["measured"], x["error"] ? x["error"] : x["reason"]] })))
+        } else {
+            push(kids, q_mini_table(["index", "why"], map(c, fn(x) { return [x["sql"], x["reason"]] })))
+        }
+        if len(c) > 0 {
+            sql = join(map(c, fn(x) { return str(x["sql"]) + ";" }), APP_NL)
+            push(kids, el("button", {"text": "Put the CREATE INDEX in a new query tab", "onclick": fn(e) {
+                app_drawer_close()
+                app_show_view("query")
+                q_new_tab(sql)
+            }}))
+        }
+        q_notes(kids, r["notes"])
+        q_fill(out, kids)
+    } catch (e) {
+        q_fill(out, [q_msg("err", str(e))])
+    }
+    app_busy(go, false, null)
+}
+
+# ---- PII radar ----
+async fn q_open_pii() {
+    if q_need_target() { return null }
+    name = q_st["target"]["name"]
+    b = app_drawer("PII radar - " + name, {"wide": true})
+    append(b, [q_muted("Sampling up to 200 rows per table. Values never leave dbdoc unmasked.")])
+    try {
+        r = await app_api("POST", "/api/pii", {"target": name})
+        f = r["findings"] == null ? [] : r["findings"]
+        kids = [
+            q_msg(len(f) > 0 ? "warn" : "ok", len(f) > 0 ? str(len(f)) + " column(s) hold personal data" : "No personal data found"),
+            q_muted("scanned " + str(r["tables_scanned"]) + " of " + str(r["tables_total"]) + " tables, " + str(r["rows_sampled"]) + " sample rows, " + str(r["ms"]) + " ms")
+        ]
+        if len(f) > 0 {
+            push(kids, q_mini_table(["table", "column", "kind", "confidence", "example (masked)", "evidence"], map(f, fn(x) {
+                sm = x["sample_masked"]
+                return [x["table"], x["column"], x["kind"], x["confidence"], type(sm) == "array" ? join(map(sm, fn(s) { return str(s) }), ", ") : sm, x["evidence"]]
+            })))
+            push(kids, q_muted("Turn on 'mask PII' (More menu in the query bar) to mask these in results."))
+        }
+        q_notes(kids, r["notes"])
+        q_fill(b, kids)
+    } catch (e) {
+        q_fill(b, [q_msg("err", str(e))])
+    }
+}
+
+# ---- workload replay ----
+fn q_open_replay() {
+    if q_need_target() { return null }
+    if q_need_prod_ok() { return null }
+    name = q_st["target"]["name"]
+    b = app_drawer("Workload replay - " + name, {"wide": true})
+    opts = [el("option", {"value": "", "text": "queries recorded on any target of this type"})]
+    for t in app_state["targets"] { push(opts, el("option", {"value": t["name"], "text": "queries recorded on " + t["name"]})) }
+    src = el("select", {}, opts)
+    days = el("select", {}, map([1, 7, 30], fn(d) { return el("option", {"value": str(d), "text": "last " + str(d) + " day(s)"}) }))
+    days.value = "7"
+    go = el("button", {"class": "primary", "text": "Replay"})
+    out = el("div", {})
+    append(b, [
+        q_muted("Read-only queries from the activity log are run 3 times each on " + name + " and compared with their recorded p50. Writes are never replayed."),
+        el("div", {"class": "bar"}, [src, days, go]), out
+    ])
+    go.onclick = fn(e) { q_replay_go(src.value, Number(days.value), go, out) }
+}
+
+async fn q_replay_go(src, days, go, out) {
+    app_busy(go, true, "Replaying...")
+    try {
+        r = await app_api("POST", "/api/replay", {"target": q_st["target"]["name"], "from": src, "days": days, "confirm_prod": by_id("prodOk").checked})
+        s = r["summary"] == null ? {} : r["summary"]
+        kids = []
+        if r["note"] { push(kids, q_msg("warn", str(r["note"]))) }
+        else {
+            push(kids, q_msg(s["regressions"] ? "err" : "ok", str(s["replayed"]) + " queries replayed: " + str(s["regressions"]) + " slower, " + str(s["faster"]) + " faster, " + str(s["same"]) + " same, " + str(s["new"]) + " new, " + str(s["errors"]) + " errors"))
+        }
+        res = r["results"] == null ? [] : r["results"]
+        if len(res) > 0 {
+            push(kids, q_mini_table(["status", "runs", "recorded p50", "now p50", "now p95", "change %", "query"], map(res, fn(x) {
+                return [x["status"], x["count"], x["recorded_p50"], x["replay_p50"], x["replay_p95"], x["change_pct"], str(x["query"]) + (x["error"] ? "  [" + str(x["error"]) + "]" : "")]
+            })))
+        }
+        q_fill(out, kids)
+    } catch (e) {
+        q_fill(out, [q_msg("err", str(e))])
+    }
+    app_busy(go, false, null)
+}
