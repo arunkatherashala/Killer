@@ -32,7 +32,7 @@ fn wow_theme_init() {
     })
     for t in WOW_THEMES {
         id = t["id"]
-        app_command("wow.theme." + id, "Theme: " + t["label"], "Appearance", fn() { wow_theme_set(id) }, null)
+        app_command("wow.theme." + id, "Theme: " + t["label"], "Appearance", fn() { wow_theme_set(t["id"]) }, null)
     }
     app_command("wow.density", "Toggle compact density", "Appearance", fn() { wow_density_toggle() }, null)
     app_command("wow.motion", "Toggle reduce motion", "Appearance", fn() { wow_motion_toggle() }, null)
@@ -153,7 +153,7 @@ fn wow_theme_render_menu() {
         chip = el("span", {"class": "wow-swatch", "style": "background:linear-gradient(135deg," + sw[0] + " 0 50%," + sw[1] + " 50% 100%);box-shadow:inset 0 0 0 1px rgba(127,127,127,.35), 0 0 0 0 " + sw[2]}, [
             el("i", {"style": "background:" + sw[2]})])
         cur = WOW["theme"] == id
-        push(rows, el("button", {"class": "wow-th" + (cur ? " on" : ""), "data-theme-id": id, "onclick": fn(e) { wow_theme_set(id) }}, [
+        push(rows, el("button", {"class": "wow-th" + (cur ? " on" : ""), "data-theme-id": id, "onclick": fn(e) { wow_theme_set(t["id"]) }}, [
             chip,
             el("div", {"class": "wow-th-l"}, [el("b", {"text": t["label"]}), el("span", {"text": t["hint"]})]),
             el("span", {"class": "wow-check", "text": cur ? "✓" : ""})

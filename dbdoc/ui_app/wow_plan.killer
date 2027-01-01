@@ -486,12 +486,10 @@ fn wow_plan_draw(host, root, parsed, acc) {
             if len(n["warns"]) > 0 && w > 26 {
                 append(g, [svg("circle", {"cx": x + w - 13, "cy": y + 13, "r": 8, "class": "wow-pn-wb"}), svg("text", {"x": x + w - 13, "y": y + 17, "text-anchor": "middle", "class": "wow-pn-wt"}, ["!"])])
             }
-            nn = n
-            gg = g
             g.addEventListener("click", fn(e) {
                 for o in s.querySelectorAll(".wow-pn.sel") { o.classList.remove("sel") }
-                gg.classList.add("sel")
-                wow_plan_details(info, nn, acc)
+                e.currentTarget.classList.add("sel")
+                wow_plan_details(info, it["n"], acc)
             })
             append(s, [g])
         }

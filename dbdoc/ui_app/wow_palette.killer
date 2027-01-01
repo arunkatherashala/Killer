@@ -73,7 +73,7 @@ fn wow_pal_collect() {
         nm = t["name"]
         hint = str(t["label"]) + (t["prod"] ? " · production" : "")
         push(items, wow_pal_item("target." + nm, "Open target " + nm, "Targets", hint, null, null, fn() {
-            app_emit("select_target", nm)
+            app_emit("select_target", t["name"])
             if wow_has_view("query") && app_state["view"] == "home" { app_show_view("query") }
         }))
     }
@@ -90,11 +90,11 @@ fn wow_pal_collect() {
                     tsch = tb["schema"]
                     if q != null {
                         push(items, wow_pal_item("table.q." + cur + "." + full, "Query table " + full, "Tables", cur + (tb["kind"] != null ? " · " + str(tb["kind"]) : ""), null, null, fn() {
-                            wow_open_sql(q, cur, true)
+                            wow_open_sql(tb["query"], cur, true)
                         }))
                     }
                     push(items, wow_pal_item("table.er." + cur + "." + full, "Show " + full + " in ER diagram", "Tables", cur, null, null, fn() {
-                        wow_er_focus_table(cur, tsch, tname)
+                        wow_er_focus_table(cur, tb["schema"], tb["name"])
                     }))
                 }
             }
@@ -109,7 +109,7 @@ fn wow_pal_collect() {
                 sql = h["sql"]
                 tg = h["target"]
                 push(items, wow_pal_item("hist." + str(n), wow_trunc(wow_one_line(sql), 110), "History", str(tg), null, null, fn() {
-                    wow_open_sql(sql, tg, false)
+                    wow_open_sql(h["sql"], h["target"], false)
                 }))
             }
         }
@@ -278,8 +278,8 @@ fn wow_pal_render(q) {
         if it["keys"] != null { push(kids, el("kbd", {"text": it["keys"]})) }
         idx = i
         row = el("div", {"class": "wow-pal-it", "role": "option", "data-i": str(i),
-            "onmousemove": fn(e) { if WOW_PAL["sel"] != idx { WOW_PAL["sel"] = idx; wow_pal_mark() } },
-            "onclick": fn(e) { wow_pal_run(it) }}, kids)
+            "onmousemove": fn(e) { if WOW_PAL["sel"] != i { WOW_PAL["sel"] = i; wow_pal_mark() } },
+            "onclick": fn(e) { wow_pal_run(shown[i]) }}, kids)
         push(rows, row)
     }
     append(list, rows)

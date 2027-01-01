@@ -260,8 +260,9 @@ fn wow_chart_panel() {
             on = index_of(cfg["ys"], ci) >= 0
             push(ychips, el("button", {"class": "wow-ychip" + (on ? " on" : ""), "title": on ? "Remove this series" : "Add this series",
                 "onclick": fn(e) {
-                    i = index_of(cfg["ys"], ci)
-                    if i >= 0 { cfg["ys"] = filter(cfg["ys"], fn(v) { return v != ci }) } else { push(cfg["ys"], ci) }
+                    cc = c["i"]
+                    i = index_of(cfg["ys"], cc)
+                    if i >= 0 { cfg["ys"] = filter(cfg["ys"], fn(v) { return v != cc }) } else { push(cfg["ys"], cc) }
                     if len(cfg["ys"]) == 0 { cfg["agg"] = "count" } else if cfg["agg"] == "count" { cfg["agg"] = "sum" }
                     wow_chart_panel()
                 }}, [el("i", {"style": on ? "background:" + WOW_COLORS[index_of(cfg["ys"], ci) % len(WOW_COLORS)] : ""}), c["name"]]))
@@ -272,7 +273,7 @@ fn wow_chart_panel() {
     kb = []
     for k in kinds {
         kk = k[0]
-        push(kb, el("button", {"class": cfg["kind"] == kk ? "on" : "", "title": k[2], "onclick": fn(e) { cfg["kind"] = kk; wow_chart_panel() }}, [el("span", {"class": "wow-ki", "text": k[1]}), el("span", {"class": "wow-kl", "text": k[2]})]))
+        push(kb, el("button", {"class": cfg["kind"] == kk ? "on" : "", "title": k[2], "onclick": fn(e) { cfg["kind"] = k[0]; wow_chart_panel() }}, [el("span", {"class": "wow-ki", "text": k[1]}), el("span", {"class": "wow-kl", "text": k[2]})]))
     }
     aggs = el("div", {"class": "wow-seg sm"}, map(["sum", "avg", "count"], fn(a) {
         return el("button", {"class": cfg["agg"] == a ? "on" : "", "text": a, "onclick": fn(e) {
@@ -403,7 +404,7 @@ fn wow_chart_legend(data) {
         nm = s["name"]
         off = WOW_CH["hidden"][nm] == true
         append(lg, [el("button", {"class": "wow-leg-i" + (off ? " off" : ""), "title": "Show/hide", "onclick": fn(e) {
-            WOW_CH["hidden"][nm] = !off
+            WOW_CH["hidden"][s["name"]] = WOW_CH["hidden"][s["name"]] != true
             wow_chart_draw()
         }}, [el("i", {"style": "background:" + s["color"]}), nm])])
     }
@@ -696,7 +697,7 @@ fn wow_chart_scatter(stage, data, cfg, W, H) {
         for j in range(len(ys)) {
             yname = cfg["roles"][ys[j]]["name"]
             off = WOW_CH["hidden"][yname] == true
-            append(lg, [el("button", {"class": "wow-leg-i" + (off ? " off" : ""), "onclick": fn(e) { WOW_CH["hidden"][yname] = !off; wow_chart_draw() }}, [el("i", {"style": "background:" + WOW_COLORS[j % len(WOW_COLORS)]}), yname + " vs " + xname])])
+            append(lg, [el("button", {"class": "wow-leg-i" + (off ? " off" : ""), "onclick": fn(e) { yn = cfg["roles"][ys[j]]["name"]; WOW_CH["hidden"][yn] = WOW_CH["hidden"][yn] != true; wow_chart_draw() }}, [el("i", {"style": "background:" + WOW_COLORS[j % len(WOW_COLORS)]}), yname + " vs " + xname])])
         }
     }
 }

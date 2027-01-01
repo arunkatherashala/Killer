@@ -248,7 +248,7 @@ fn wow_home_render_cards() {
         for c in app_commands {
             if index_of(lower(c["id"]), "discover") >= 0 && len(acts) == 0 {
                 f = c["run"]
-                push(acts, el("button", {"class": "primary", "text": "Discover databases", "onclick": fn(e) { f() }}))
+                push(acts, el("button", {"class": "primary", "text": "Discover databases", "onclick": fn(e) { c["run"]() }}))
             }
         }
         append(box, [wow_empty("◎", "No targets yet", "Add a target to your dbdoc config (or run discover) and it shows up here with its activity.", acts)])
@@ -397,7 +397,7 @@ fn wow_home_render_feed() {
         if txt == null || txt == "" { txt = ev["action"] }
         attrs = {"class": "wow-ev" + (ev["ok"] ? "" : " bad") + (sql != null ? " click" : ""), "title": str(ev["text"])}
         if sql != null {
-            attrs["onclick"] = fn(e) { wow_open_sql(sql, tg, false) }
+            attrs["onclick"] = fn(e) { wow_open_sql(wow_home_sql_of(ev), ev["target"], false) }
             attrs["title"] = "Open in the editor:\n" + sql
         }
         push(rows, el("div", attrs, [

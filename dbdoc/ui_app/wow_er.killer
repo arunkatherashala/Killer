@@ -134,7 +134,7 @@ async fn wow_er_load() {
         btns = []
         for x in app_state["targets"] {
             nm = x["name"]
-            push(btns, el("button", {"class": "wow-pick", "onclick": fn(e) { app_emit("select_target", nm) }}, [
+            push(btns, el("button", {"class": "wow-pick", "onclick": fn(e) { app_emit("select_target", x["name"]) }}, [
                 el("span", {"class": "wow-tb", "style": "background:" + wow_type_color(x["type"]), "text": wow_type_abbr(x["type"])}), nm]))
         }
         wow_er_stage_msg(wow_empty("⬡", "Pick a target to draw its schema", "Tables become cards, foreign keys become edges. Drag, zoom and double-click a table to query it.", btns))
@@ -518,17 +518,12 @@ fn wow_er_edge_d(e) {
 # Crow's foot ("many") touching the card edge at x, opening towards the card.
 fn wow_er_crow(x, y, dir) {
     t = x + dir * 16
-    return "M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y - 7) +
-           " M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y) +
-           " M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y + 7) +
-           " M" + wow_er_r1(x + dir * 20) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 20) + " " + wow_er_r1(y + 6)
+    return "M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y - 7) + " M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y) + " M" + wow_er_r1(t) + " " + wow_er_r1(y) + " L" + wow_er_r1(x) + " " + wow_er_r1(y + 7) + " M" + wow_er_r1(x + dir * 20) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 20) + " " + wow_er_r1(y + 6)
 }
 
 # "Exactly one": two bars near the card edge.
 fn wow_er_bars(x, y, dir) {
-    return "M" + wow_er_r1(x) + " " + wow_er_r1(y) + " L" + wow_er_r1(x + dir * 14) + " " + wow_er_r1(y) +
-           " M" + wow_er_r1(x + dir * 6) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 6) + " " + wow_er_r1(y + 6) +
-           " M" + wow_er_r1(x + dir * 10) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 10) + " " + wow_er_r1(y + 6)
+    return "M" + wow_er_r1(x) + " " + wow_er_r1(y) + " L" + wow_er_r1(x + dir * 14) + " " + wow_er_r1(y) + " M" + wow_er_r1(x + dir * 6) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 6) + " " + wow_er_r1(y + 6) + " M" + wow_er_r1(x + dir * 10) + " " + wow_er_r1(y - 6) + " L" + wow_er_r1(x + dir * 10) + " " + wow_er_r1(y + 6)
 }
 
 fn wow_er_render() {
