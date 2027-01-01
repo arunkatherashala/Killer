@@ -273,7 +273,7 @@ fn wow_chart_panel() {
     kb = []
     for k in kinds {
         kk = k[0]
-        push(kb, el("button", {"class": cfg["kind"] == kk ? "on" : "", "title": k[2], "onclick": fn(e) { cfg["kind"] = k[0]; wow_chart_panel() }}, [el("span", {"class": "wow-ki", "text": k[1]}), el("span", {"class": "wow-kl", "text": k[2]})]))
+        push(kb, el("button", {"class": cfg["kind"] == kk ? "on" : "", "title": k[2], "onclick": fn(e) { cfg["kind"] = k[0]; wow_chart_scatter_axes(cfg); wow_chart_panel() }}, [el("span", {"class": "wow-ki", "text": k[1]}), el("span", {"class": "wow-kl", "text": k[2]})]))
     }
     aggs = el("div", {"class": "wow-seg sm"}, map(["sum", "avg", "count"], fn(a) {
         return el("button", {"class": cfg["agg"] == a ? "on" : "", "text": a, "onclick": fn(e) {
@@ -621,6 +621,20 @@ fn wow_chart_pie(stage, data, cfg, W, H) {
             svg("text", {"x": cx, "y": cy + 18, "text-anchor": "middle", "class": "wow-ch-tick"}, [sr["name"]])])
     }
     append(stage, [s])
+}
+
+# Scatter over a text X makes no sense: move X to the first numeric column when there are two.
+fn wow_chart_scatter_axes(cfg) {
+    if cfg["kind"] != "scatter" { return null }
+    xr = cfg["roles"][cfg["x"]]["role"]
+    if xr == "num" || xr == "date" { return null }
+    nums = []
+    for c in cfg["roles"] {
+        if c["role"] == "num" { push(nums, c["i"]) }
+    }
+    if len(nums) < 2 { return null }
+    cfg["x"] = nums[0]
+    cfg["ys"] = slice(nums, 1, min(len(nums), 4))
 }
 
 fn wow_chart_scatter(stage, data, cfg, W, H) {

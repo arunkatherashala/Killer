@@ -564,7 +564,7 @@ fn wow_er_render() {
 }
 
 fn wow_er_node(n, idx) {
-    g = svg("g", {"class": "wow-er-node" + (n["kind"] == "view" ? " view" : ""), "data-k": n["key"], "transform": "translate(" + str(n["x"]) + "," + str(n["y"]) + ")", "style": "--i:" + str(min(idx, 30))})
+    g = svg("g", {"class": "wow-er-node" + (n["kind"] == "view" ? " wow-er-isview" : ""), "data-k": n["key"], "transform": "translate(" + str(n["x"]) + "," + str(n["y"]) + ")", "style": "--i:" + str(min(idx, 30))})
     w = n["w"]
     h = n["h"]
     rows = n["rows"]
@@ -796,8 +796,9 @@ fn wow_er_events(root) {
             k = g.getAttribute("data-k")
             n = WOW_ER["byk"][k]
             WOW_ER["drag"] = {"mode": "node", "k": k, "g": g, "sx": e.clientX, "sy": e.clientY, "nx": n["x"], "ny": n["y"], "moved": false}
-            g.parentNode.appendChild(g)
+            WOW_ER["down_k"] = k
         } else {
+            WOW_ER["down_k"] = null
             v = WOW_ER["vp"]
             WOW_ER["drag"] = {"mode": "pan", "sx": e.clientX, "sy": e.clientY, "tx": v["tx"], "ty": v["ty"], "moved": false}
             st.classList.add("panning")
@@ -815,7 +816,10 @@ fn wow_er_events(root) {
         }
         dx = e.clientX - d["sx"]
         dy = e.clientY - d["sy"]
-        if abs(dx) + abs(dy) > 3 { d["moved"] = true }
+        if !d["moved"] && abs(dx) + abs(dy) > 3 {
+            d["moved"] = true
+            if d["mode"] == "node" { d["g"].parentNode.appendChild(d["g"]) }
+        }
         if !d["moved"] { return null }
         if d["mode"] == "pan" {
             v = WOW_ER["vp"]
@@ -852,9 +856,11 @@ fn wow_er_events(root) {
     root.addEventListener("pointerup", up)
     root.addEventListener("pointercancel", up)
     root.addEventListener("dblclick", fn(e) {
+        # pointer capture retargets dblclick to root, so use the node from the last pointerdown
         g = e.target.closest(".wow-er-node")
-        if g == null { return wow_er_fit(true) }
-        n = WOW_ER["byk"][g.getAttribute("data-k")]
+        k = g != null ? g.getAttribute("data-k") : WOW_ER["down_k"]
+        if k == null { return wow_er_fit(true) }
+        n = WOW_ER["byk"][k]
         if n != null && n["query"] != null {
             wow_open_sql(n["query"], WOW_ER["target"], true)
             if wow_has_view("query") { app_show_view("query") }

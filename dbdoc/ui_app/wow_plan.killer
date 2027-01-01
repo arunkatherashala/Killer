@@ -454,7 +454,7 @@ fn wow_plan_label_fit(s, px) {
 
 fn wow_plan_draw(host, root, parsed, acc) {
     clear_children(host)
-    W = max(560, host.clientWidth > 0 ? host.clientWidth : host.parentNode.clientWidth - 16)
+    W = max(560, (host.clientWidth > 0 ? host.clientWidth : host.parentNode.clientWidth - 16) - 24)
     depth = wow_plan_depth(root)
     rowh = 58
     H = depth * (rowh + 6) + 6
