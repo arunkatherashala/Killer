@@ -1,4 +1,4 @@
-//! KIE — Killer Infrastructure Engine (v0.1).
+//! KIE — Killer Infrastructure Engine (v0.3).
 //!
 //! Native infrastructure management for the Killer platform: typed K-IR,
 //! deterministic explainable plans, versioned state, provider capabilities,
@@ -202,17 +202,60 @@ mod tests {
     }
     #[test]
     fn sigv4_aws_documented_example() {
-        // AWS SigV4 test-suite style check: deterministic, scope + signature shape.
+        // AWS's own documented SigV4 example (IAM ListUsers): exact signature.
         let creds = super::aws::Credentials{access_key:"AKIDEXAMPLE".into(),
             secret_key:"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".into(), session_token:None};
-        let a = super::aws::sigv4_authorization(&creds,"us-east-1","s3","GET",
-            "examplebucket.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
-        assert!(a.contains("Credential=AKIDEXAMPLE/20270101/us-east-1/s3/aws4_request"), "{}", a);
-        assert!(a.contains("Signature=") && a.len() > 120);
-        let b = super::aws::sigv4_authorization(&creds,"us-east-1","s3","PUT",
-            "examplebucket.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
-        assert_ne!(a, b); // method changes signature
+        let headers = vec![
+            ("content-type".to_string(), "application/x-www-form-urlencoded; charset=utf-8".to_string()),
+            ("host".to_string(), "iam.amazonaws.com".to_string()),
+            ("x-amz-date".to_string(), "20150830T123600Z".to_string())];
+        let a = super::aws::sigv4_sign(&creds, "us-east-1", "iam", "GET", "/",
+            "Action=ListUsers&Version=2010-05-08", &headers,
+            &super::sha256::sha256_hex(b""), "20150830T123600Z");
+        assert_eq!(a, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, \
+            SignedHeaders=content-type;host;x-amz-date, \
+            Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7");
         assert!(!format!("{:?}", creds).contains("wJalr")); // secret never in Debug
+    }
+    #[test]
+    fn sigv4_session_token_is_signed_header() {
+        let base = super::aws::Credentials{access_key:"AKIDEXAMPLE".into(),
+            secret_key:"secret".into(), session_token:None};
+        let with = super::aws::Credentials{session_token:Some("TOKEN123".into()), ..base.clone()};
+        let a = super::aws::sigv4_authorization(&base,"us-east-1","s3","GET",
+            "b.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
+        let b = super::aws::sigv4_authorization(&with,"us-east-1","s3","GET",
+            "b.s3.us-east-1.amazonaws.com","/","", "", "20270101T000000Z");
+        assert!(b.contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token"), "{}", b);
+        assert_ne!(a, b); // token changes the signature, not just an unsigned header
+        // S3 call carries the token header itself.
+        use super::aws::{HttpResponse, MockTransport, S3Provider};
+        use super::provider::Provider;
+        let mut p = S3Provider::new(MockTransport::default(), with, "us-east-1");
+        p.amz_date = "20270101T000000Z".into();
+        p.transport.responses = vec![HttpResponse{status:404, body:String::new()}];
+        assert!(p.read("aws.s3.bucket", "s3://gone-bucket").unwrap().is_none());
+        assert!(p.transport.requests[0].headers.iter()
+            .any(|(k, v)| k == "x-amz-security-token" && v == "TOKEN123"));
+    }
+    #[test]
+    fn amz_date_real_clock_conversion() {
+        assert_eq!(super::aws::amz_date_from_unix(0), "19700101T000000Z");
+        assert_eq!(super::aws::amz_date_from_unix(1_440_938_160), "20150830T123600Z");
+        assert_eq!(super::aws::amz_date_from_unix(951_782_400), "20000229T000000Z"); // leap day
+        let now = super::aws::amz_date_now();
+        assert_eq!(now.len(), 16);
+        assert!(now.ends_with('Z') && now.as_bytes()[8] == b'T');
+        assert_ne!(now, "20270101T000000Z"); // not the old hardcoded value
+    }
+    #[test]
+    fn https_transport_refuses_plain_http() {
+        use super::aws::{HttpRequest, HttpTransport, HttpsTransport};
+        let mut t = HttpsTransport::default();
+        let req = HttpRequest{method:"GET".into(), url:"http://example.com/".into(),
+            headers:vec![], body:String::new()};
+        let err = t.send(&req).unwrap_err();
+        assert!(format!("{}", err).contains("non-https"), "{}", err);
     }
     #[test]
     fn s3_provider_mock_http_create_read_delete() {
