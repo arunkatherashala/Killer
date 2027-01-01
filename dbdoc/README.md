@@ -162,6 +162,38 @@ dbdoc is written in Killer and runs on the Killer runtime.
   or cache hit below 95 (`<95`). A crossed limit turns the panel red, shows a banner and a
   desktop notification. Monitoring keeps running in the background while alerts are set.
 
+### Intelligence features
+
+- **Schema diff, snapshots and time travel** (`dbdoc snapshot/snapshots/diff`, UI *Schema* tab):
+  compare two targets, or a target with a saved snapshot. You get a color-coded change list and
+  the migration SQL. The timeline shows how a schema changed from one snapshot to the next.
+- **AI assistant** (`dbdoc ask`, UI *Ask AI*): ask a question, explain and speed up a query, or
+  fix a failing query. The assistant sees only the target's schema (names, types, keys, row
+  counts); it sees sample rows only when `ai.send_samples` is `true`. Every table and column in
+  the answer is checked against the real schema. The SQL goes into a new query tab and never runs
+  by itself, unless you pass `--execute` on the CLI.
+- **Federated query** (`dbdoc fed`, UI *across targets*): one read-only SQL across databases.
+  Write `@target.table`, `@target.schema.table` or `@target:(native query)` after FROM/JOIN.
+  Each source is read (up to 100,000 rows) and then joined locally in DuckDB.
+- **Blast radius** (`dbdoc blast`, and shown under every write preview in the UI): before a write
+  runs, see the rows it changes, the foreign key cascades (recursively), the views that depend on
+  the table, the lock it takes, and a risk level. It can also give you a rollback script that puts
+  the touched rows back. When the risk is high, Commit asks you once more.
+- **Index lab** (`dbdoc indexlab`, UI *Index lab*): suggests indexes from the query plan.
+  `--measure` proves the gain. On SQLite/DuckDB with `--allow-local-index`, each index is really
+  built in a transaction, timed, and rolled back. On servers it uses hypothetical indexes (hypopg)
+  when available, otherwise planner estimates; nothing is created.
+- **Root cause** (`dbdoc diagnose`, Monitor *Root cause*): PostgreSQL and MySQL. Checks blocking
+  chains, long and idle transactions, the top queries (pg_stat_statements), missing indexes, dead
+  rows, cache hit and connections, and ranks the findings, worst first. `--cloudwatch MINUTES`
+  adds the RDS/Aurora CloudWatch metrics for that window.
+- **PII radar** (`dbdoc pii`, UI *PII scan*): samples every table and finds SSNs, cards (Luhn
+  checked), IBANs, emails, phones, IPs, birth dates and more. Only masked values are shown. Tick
+  *mask PII* in the query bar to mask results before they reach the page.
+- **Workload replay** (`dbdoc replay`, UI *Replay*): runs the read queries recorded in the
+  activity log again on a target and compares their p50/p95 with the recorded times, to catch
+  regressions after a migration or upgrade. Writes are never replayed.
+
 ## Install
 
 1. Install the Killer runtime and put `killer` on your PATH, or set `KILLER` to the binary's path.
@@ -202,6 +234,12 @@ The matching `*.local.json` file is merged on top.
 | `workgroup`, `catalog`, `output` | Athena settings (`output` is an `s3://` results location) |
 | `tools.dbeaver`, `tools.compass` | Paths to the desktop apps if they are not on PATH |
 | `tools.sqlcmd` | Path to `sqlcmd` (SQL Server targets) if it is not on PATH |
+| `ai.provider` | AI assistant: `ollama` (local), `openai`, `azure` or `anthropic`. Without it, nothing is sent anywhere |
+| `ai.model`, `ai.url` | Model name and API base URL (defaults per provider, e.g. Ollama at `http://localhost:11434`) |
+| `ai.api_key` | Never the key itself: `{"type":"env","var":"OPENAI_API_KEY"}` or `{"type":"secret","secret_id":"..."}` |
+| `ai.send_samples` | `true` also sends 3 sample rows per table (default `false`: schema and row counts only) |
+
+A local, private assistant: `"ai": {"provider": "ollama", "model": "llama3.1"}`.
 
 ## Use
 
@@ -230,6 +268,15 @@ dbdoc exec orders-dev --file fix.sql --commit                           apply th
 dbdoc exec orders-dev "delete from orders" --commit --confirm orders-dev   dangerous changes need the target name
 dbdoc exec cache "SET feature:x on" --commit                           Redis, MongoDB, DynamoDB, OpenSearch: no rollback, so commit runs it
 dbdoc tunnel list | stop <target> | stop --all
+dbdoc snapshot orders-dev             save the schema; dbdoc snapshots orders-dev lists them with changes
+dbdoc diff orders-dev orders-prod --sql   schema differences + migration SQL (a target or a snapshot file each side)
+dbdoc ask orders-dev "top 10 customers by orders this year" [--execute]
+dbdoc fed "select c.name, count(*) from @crm.customers c join @shop.orders o on o.customer_id = c.id group by 1"
+dbdoc blast orders-dev "delete from customers where id = 7" --out rollback.sql
+dbdoc indexlab orders-dev "select * from orders where status = 'open'" --measure [--allow-local-index] [--analyze]
+dbdoc diagnose orders-dev --cloudwatch 60
+dbdoc pii orders-dev
+dbdoc replay orders-new --from orders-dev --days 7
 dbdoc ui [--port N] [--no-open]       local web page (127.0.0.1 only)
 dbdoc config path | check | show
 ```
