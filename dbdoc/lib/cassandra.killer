@@ -932,7 +932,9 @@ fn cql_table_info(cfg, name, target, schema, table) {
     if c["kind"] == "clustering" { push(ck, c["column_name"] + " " + str(c["clustering_order"])) }
   }
   if len(cols) > 0 { info["ddl"] = cql_ddl(ks, table, cols) }
-  push(notes, "partition key: " + join(pk, ", ") + (len(ck) > 0 ? "; clustering: " + join(ck, ", ") : ""))
+  info["stats"]["kind"] = "table"
+  keydesc = "partition key: " + join(pk, ", ") + (len(ck) > 0 ? "; clustering: " + join(ck, ", ") : "")
+  info["stats"]["description"] = keydesc
   try {
     ix = cql_exec(cfg, name, target, "SELECT index_name, kind, options FROM system_schema.indexes WHERE keyspace_name = " + cql_literal(ks) + " AND table_name = " + cql_literal(table), 1000, 60)["rows"]
     for i in ix {
@@ -953,8 +955,9 @@ fn cql_table_info(cfg, name, target, schema, table) {
     if len(se) > 0 {
       info["stats"]["estimated_partitions"] = parts
       info["stats"]["estimated_bytes"] = bytes
+      info["stats"]["total_bytes"] = bytes
+      info["stats"]["description"] = keydesc + "; about " + str(parts) + " partitions (system.size_estimates on the node dbdoc reached)"
     }
   } catch e2 { }
-  push(notes, "estimates come from system.size_estimates on the node dbdoc reached")
   return info
 }

@@ -439,10 +439,11 @@ fn lake_table_info(cfg, name, target, schema, table) {
     }
     info["ddl"] = "CREATE VIEW " + lake_ident(table) + " AS SELECT * FROM " + t["from"] + ";"
     if t["files"] != null { info["stats"]["files"] = t["files"] }
+    info["stats"]["kind"] = t["kind"]
     if t["kind"] == "iceberg table" && t["source"] != null {
       lake_iceberg_info(h["conn"], t, info)
     } else {
-      push(notes, "source: " + (type(t["source"]) == "array" ? join(t["source"], ", ") : str(t["source"])))
+      info["stats"]["description"] = "source: " + (type(t["source"]) == "array" ? join(t["source"], ", ") : str(t["source"]))
     }
     return info
   })
@@ -461,17 +462,22 @@ fn lake_iceberg_info(c, t, info) {
     cur = snaps[len(snaps) - 1]
     info["stats"]["current_snapshot_id"] = cur["snapshot_id"]
     info["stats"]["current_snapshot_time"] = str(cur["timestamp_ms"])
+    info["stats"]["updated"] = str(cur["timestamp_ms"])
   }
   try {
     m = conn_query(c, "SELECT count(*) AS files, sum(record_count) AS records FROM iceberg_metadata(" + src + ", allow_moved_paths = true) WHERE status <> 'DELETED'")
     if len(m) > 0 {
       info["stats"]["data_files"] = m[0]["files"]
       info["stats"]["records"] = m[0]["records"]
+      if m[0]["records"] != null { info["stats"]["rows_estimate"] = m[0]["records"] }
     }
   } catch e2 { push(notes, "data files: " + first_line(str(e2))) }
   info["snapshots"] = snaps
+  travel = []
   for s in snaps {
-    push(notes, f"snapshot {s['snapshot_id']} (sequence {s['sequence_number']}, {s['timestamp_ms']}): time travel with SELECT * FROM iceberg_scan({src}, snapshot_from_id = {s['snapshot_id']})")
+    push(travel, f"snapshot {s['snapshot_id']} (sequence {s['sequence_number']}, {s['timestamp_ms']})")
   }
-  push(notes, "metadata: " + str(t["source"]))
+  desc = str(len(snaps)) + " snapshot(s)"
+  if len(travel) > 0 { desc = desc + ": " + join(travel, ", ") + f". Time travel: SELECT * FROM iceberg_scan({src}, snapshot_from_id = <snapshot id>)" }
+  info["stats"]["description"] = desc + ". Metadata: " + str(t["source"])
 }

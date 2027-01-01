@@ -118,6 +118,8 @@ test "cassandra end to end against the mock CQL server (paging, tables, columns,
     assert(contains(info["ddl"], "CLUSTERING ORDER BY (\"name\" ASC)"))
     assert_eq(info["indexes"][0]["name"], "orders_name_idx")
     assert_eq(info["stats"]["estimated_partitions"], 5)
+    assert_eq(info["notes"], [])
+    assert(contains(info["stats"]["description"], "partition key: id; clustering: name asc"))
     bad = null
     try { run_query(cfg, "cas", t, "SELECT nonsense", 10, 30) } catch e { bad = str(e) }
     assert(bad != null && contains(bad, "no viable alternative"))
@@ -215,7 +217,10 @@ test "iceberg warehouse: tables, snapshots and time travel" {
   info = table_info(cfg, "ice", t, "main", "orders")
   assert_eq(info["stats"]["snapshots"], 2)
   assert_eq(int(info["stats"]["current_snapshot_id"]), 1002)
-  assert(len(filter(info["notes"], fn(n) { return contains(n, "snapshot_from_id = 1001") })) == 1)
+  assert_eq(len(info["snapshots"]), 2)
+  assert(contains(info["stats"]["description"], "snapshot 1001"))
+  assert(contains(info["stats"]["description"], "snapshot_from_id"))
+  assert_eq(info["notes"], [])
 }
 
 # ---- ODBC / Oracle ---------------------------------------------------------------------------------

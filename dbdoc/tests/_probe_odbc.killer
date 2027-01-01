@@ -1,6 +1,0 @@
-﻿import "../lib/drivers.killer"
-import "../lib/odbc.killer"
-println(odb_parts("Driver={a;b}};c};Server=x;;PWD={p}"), odb_without_driver("Driver={a;b};Server=x;PWD={p};"))
-t0 = time_ms()
-try { c = odb_ffi_open("Driver={ODBC Driver 18 for SQL Server};Server=tcp:127.0.0.1,1;UID=u;PWD={p;w};Encrypt=no;LoginTimeout=3;") } catch e { println("E", e) }
-println(time_ms() - t0)
